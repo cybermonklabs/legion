@@ -28,7 +28,7 @@ func writeCountTriggers(t *testing.T, database *Store) int {
 }
 
 // openWriteCountsStore is a migrated test database with the write counts' triggers installed, as
-// the server's maintenance pass installs them (api.RunMaintenanceSweep).
+// the server's maintenance pass installs them (usecases.RunMaintenanceSweep).
 func openWriteCountsStore(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
@@ -76,6 +76,23 @@ func (g *lockGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 }
 
 func (g *lockGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+type installLockTimer struct{ waited time.Duration }
+
+type installLockStarted struct{}
+
+func (*installLockTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == "lock table public.embeddings in share row exclusive mode" {
+		return context.WithValue(ctx, installLockStarted{}, time.Now())
+	}
+	return ctx
+}
+
+func (timer *installLockTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if started, ok := ctx.Value(installLockStarted{}).(time.Time); ok {
+		timer.waited += time.Since(started)
+	}
+}
 
 // raceTracer is a pgx tracer that holds each install's first statement locking embeddings until
 // need installs have reached it, then lets them all go at once, so they request the lock together
@@ -226,7 +243,7 @@ func triggerComments(t *testing.T, database *Store) map[string]string {
 
 // TestAMissingOrDisagreeingCoverageStartIsAnIncompleteInstallThatTheNextAttemptRepairs installs the
 // triggers, then breaks the record of the coverage start two ways, a trigger with no comment and a
-// trigger whose comment records another time: each makes EmbeddingsWriteCountsTriggersInstalled
+// trigger whose comment records another time: each makes embeddingsWriteCountsTriggersInstalled
 // answer false, and the next attempt records one new coverage start, later than the one before, on
 // all three, and creates no trigger.
 func TestAMissingOrDisagreeingCoverageStartIsAnIncompleteInstallThatTheNextAttemptRepairs(t *testing.T) {
@@ -242,8 +259,8 @@ func TestAMissingOrDisagreeingCoverageStartIsAnIncompleteInstallThatTheNextAttem
 		{"a trigger whose comment records another time", `comment on trigger embeddings_write_counts_delete on public.embeddings is '2026-01-01T00:00:00Z'`},
 	} {
 		execFixture(t, ctx, database, breakage.what, breakage.statement)
-		if _, installed, err := EmbeddingsWriteCountsTriggersInstalled(ctx, database.Pool); err != nil || installed {
-			t.Fatalf("with %s, EmbeddingsWriteCountsTriggersInstalled answered %t, %v; want false", breakage.what, installed, err)
+		if _, installed, err := embeddingsWriteCountsTriggersInstalled(ctx, database.Pool); err != nil || installed {
+			t.Fatalf("with %s, embeddingsWriteCountsTriggersInstalled answered %t, %v; want false", breakage.what, installed, err)
 		}
 		start, changed, err := InstallEmbeddingsWriteCountsTriggers(ctx, database.Pool)
 		if err != nil || !changed || !start.After(previous) {
@@ -255,8 +272,8 @@ func TestAMissingOrDisagreeingCoverageStartIsAnIncompleteInstallThatTheNextAttem
 			comments["embeddings_write_counts_update"] != want || comments["embeddings_write_counts_delete"] != want {
 			t.Fatalf("with %s, after the repair the comments are %v, want %q on each of the three", breakage.what, comments, want)
 		}
-		if at, installed, err := EmbeddingsWriteCountsTriggersInstalled(ctx, database.Pool); err != nil || !installed || !at.Equal(start) {
-			t.Fatalf("with %s, after the repair EmbeddingsWriteCountsTriggersInstalled answered %s, %t, %v; want %s, true", breakage.what, at, installed, err, want)
+		if at, installed, err := embeddingsWriteCountsTriggersInstalled(ctx, database.Pool); err != nil || !installed || !at.Equal(start) {
+			t.Fatalf("with %s, after the repair embeddingsWriteCountsTriggersInstalled answered %s, %t, %v; want %s, true", breakage.what, at, installed, err, want)
 		}
 		previous = start
 	}
@@ -275,8 +292,8 @@ func TestTheMigrationsLeaveTheWriteCountsTriggersToTheServer(t *testing.T) {
 	if n := writeCountTriggers(t, database); n != 0 {
 		t.Fatalf("a migrated database carries %d write-count triggers, want none", n)
 	}
-	if _, installed, err := EmbeddingsWriteCountsTriggersInstalled(ctx, database.Pool); err != nil || installed {
-		t.Fatalf("before the install, EmbeddingsWriteCountsTriggersInstalled answered %t, %v; want false", installed, err)
+	if _, installed, err := embeddingsWriteCountsTriggersInstalled(ctx, database.Pool); err != nil || installed {
+		t.Fatalf("before the install, embeddingsWriteCountsTriggersInstalled answered %t, %v; want false", installed, err)
 	}
 	countedTx(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment', 'wc-before', 'a row', 'h')`)
 	if rows := writeCountRows(t, database); len(rows) != 0 {
@@ -314,8 +331,8 @@ func TestTheMigrationsLeaveTheWriteCountsTriggersToTheServer(t *testing.T) {
 	if err != nil || created || !second.Equal(first) {
 		t.Fatalf("a second install answered %s, created %t, %v; want the first's time %s, not created", second.Format(time.RFC3339Nano), created, err, first.Format(time.RFC3339Nano))
 	}
-	if at, installed, err := EmbeddingsWriteCountsTriggersInstalled(ctx, database.Pool); err != nil || !installed || !at.Equal(first) {
-		t.Fatalf("after the install, EmbeddingsWriteCountsTriggersInstalled answered %s, %t, %v; want %s, true", at.Format(time.RFC3339Nano), installed, err, first.Format(time.RFC3339Nano))
+	if at, installed, err := embeddingsWriteCountsTriggersInstalled(ctx, database.Pool); err != nil || !installed || !at.Equal(first) {
+		t.Fatalf("after the install, embeddingsWriteCountsTriggersInstalled answered %s, %t, %v; want %s, true", at.Format(time.RFC3339Nano), installed, err, first.Format(time.RFC3339Nano))
 	}
 	started := countedTx(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment', 'wc-after', 'a row', 'h')`)
 	if got := writeCountsAt(t, database, started); got["insert"] != 1 {
@@ -323,19 +340,21 @@ func TestTheMigrationsLeaveTheWriteCountsTriggersToTheServer(t *testing.T) {
 	}
 }
 
-// TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeaves: behind a holder of
-// embeddings (holdEmbeddings) the install gives up within its lock timeout and a second, answering
-// ErrEmbeddingsWriteCountsTriggersHeld, and adds no trigger. Once the holder commits, the install
-// adds the three.
+// TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeaves: one attempt spends
+// at most 1.5 seconds waiting for the lock. It answers ErrEmbeddingsWriteCountsTriggersHeld and
+// adds no trigger. Once the holder commits, the install adds the three.
 func TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openTestStore(t)
+	timer := &installLockTimer{}
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = timer })
 	holder := holdEmbeddings(t, database)
 	started := time.Now()
 	_, _, err := InstallEmbeddingsWriteCountsTriggers(ctx, database.Pool)
-	if took := time.Since(started); !errors.Is(err, ErrEmbeddingsWriteCountsTriggersHeld) || took > EmbeddingsWriteCountsTriggersLockTimeout+time.Second {
-		t.Fatalf("the install behind a holder answered %v after %v; want ErrEmbeddingsWriteCountsTriggersHeld within %v", err, took, EmbeddingsWriteCountsTriggersLockTimeout+time.Second)
+	const lockBound = 1500 * time.Millisecond
+	t.Logf("lock requests took %v in total, full install attempt took %v", timer.waited, time.Since(started))
+	if !errors.Is(err, ErrEmbeddingsWriteCountsTriggersHeld) || timer.waited <= 0 || timer.waited > lockBound {
+		t.Fatalf("the install behind a holder answered %v with a lock wait of %v; want ErrEmbeddingsWriteCountsTriggersHeld and a lock wait within %v", err, timer.waited, lockBound)
 	}
 	if n := writeCountTriggers(t, database); n != 0 {
 		t.Fatalf("after the install the holder turned away, embeddings carries %d write-count triggers, want none", n)
@@ -381,8 +400,8 @@ func TestAnInstallThatFailsAfterItsFirstTriggerLeavesNone(t *testing.T) {
 	if n := writeCountTriggers(t, database); n != 0 {
 		t.Fatalf("after the failed install embeddings carries %d write-count triggers, want none: the attempt is one transaction", n)
 	}
-	if _, installed, err := EmbeddingsWriteCountsTriggersInstalled(ctx, database.Pool); err != nil || installed {
-		t.Fatalf("after the failed install, EmbeddingsWriteCountsTriggersInstalled answered %t, %v; want false", installed, err)
+	if _, installed, err := embeddingsWriteCountsTriggersInstalled(ctx, database.Pool); err != nil || installed {
+		t.Fatalf("after the failed install, embeddingsWriteCountsTriggersInstalled answered %t, %v; want false", installed, err)
 	}
 }
 
@@ -544,4 +563,12 @@ func mapsEqual(a, b map[string]int64) bool {
 		}
 	}
 	return true
+}
+
+func embeddingsWriteCountsTriggersInstalled(ctx context.Context, pool *Pool) (coverageStart time.Time, installed bool, err error) {
+	present, start, err := writeCountsTriggers(ctx, pool)
+	if err != nil || !complete(present, start) {
+		return time.Time{}, false, err
+	}
+	return start, true, nil
 }

@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/access", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI},
+		Method: http.MethodPut, Pattern: "/projects/{key}/access", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI, AdminsReach: true,
 		Description: "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator " +
 			"(DISPATCH_ADMINS), each a full member. An administrator's agent credential writes only a project its own list " +
@@ -23,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A value the project has already is no change and writes nothing, except that visibility public cancels a switch " +
 			"to private that is not cancelled yet. Answers the project's access as the write left it.",
 		Handler:     (&Server{Server: s}).putProjectAccess,
-		GoingExempt: core.GoingWriteProjectAccess,
+		GoingExempt: GoingWriteProjectAccess,
 		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: projectAccessInput{}},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
 		Scope:       core.ScopeProjectForAPI,

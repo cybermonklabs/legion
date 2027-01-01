@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -33,27 +36,23 @@ const (
 	sightAskedSigns      = "session-that-the-outsider-asked-and-that-signs"
 )
 
-func (p sightPlanter) plantMembersAgents() {
+func (p sightPlanter) plantAgents() {
 	p.t.Helper()
-	for _, agent := range []struct {
-		session, project string
-		into             *testserver.TourCaller
-	}{
-		{testserver.SightHiddenAgentSession, apitest.SightHidden, &p.f.HiddenAgent},
-		{testserver.SightSeenAgentSession, apitest.SightSeen, &p.f.SeenAgent},
-	} {
-		*agent.into = sightAgentOf(p.t, p.tour, agent.session, apitest.SightControl, agent.project)
-	}
-	session := testserver.SightHiddenAgentSession
+	p.f.HiddenAgent = sightAgentOf(p.t, p.tour, testserver.SightHiddenAgentSession, apitest.SightControl, apitest.SightHidden)
+	p.f.SeenAgent = sightAgentOf(p.t, p.tour, testserver.SightSeenAgentSession, apitest.SightControl, apitest.SightSeen)
 	p.tour.Listener.Mu.Lock()
 	p.tour.Listener.Sessions = append(p.tour.Listener.Sessions, map[string]any{
-		"session_id": session, "title": testserver.SightHiddenAgentTitle, "dir": "/w/hidden", "machine_id": "m3", "roles": []string{},
+		"session_id": testserver.SightHiddenAgentSession, "title": testserver.SightHiddenAgentTitle, "dir": "/w/hidden", "machine_id": "m3", "roles": []string{},
 		"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
 	})
 	p.tour.Listener.Mu.Unlock()
 	p.f.Plant("planted90sessiontitle", "the title of the session of the member's agent in HIDDEN", "the listener's session list")
-	p.keep("session", session)
+	p.keep("session", testserver.SightHiddenAgentSession)
+}
 
+func (p sightPlanter) plantMembersAgents() {
+	p.t.Helper()
+	session := testserver.SightHiddenAgentSession
 	issue := p.inHidden("planted90issue", "the hidden issue the member's agent works on", map[string]any{})
 	if issue.Key != "" {
 		p.plantAgentsWork(session, issue)
@@ -343,7 +342,7 @@ func (p sightPlanter) plantCommandBar(issue sightSeeded) {
 		"words": "What stands there?" + p.f.Plant("planted92request", "the words of the member's question to the command bar", "going_runs")}), http.StatusCreated, "planted92request")
 	if asked {
 		p.keep("run", request.ID)
-		testserver.AwaitBackgroundWrites(p.t, p.tour.Served)
+		p.delivered()
 		p.say("going_events", "request_id", request.ID, "planted92answer", "a word of the answer to that question")
 		p.call("GET /api/v2/going-requests/{id}/stream", "/api/v2/going-requests/"+request.ID+"/stream", nil)
 		p.call("GET /api/v2/going-runs/{id}", "/api/v2/going-runs/"+request.ID, nil)
@@ -352,11 +351,26 @@ func (p sightPlanter) plantCommandBar(issue sightSeeded) {
 
 func (p sightPlanter) say(table, column, run, word, what string) {
 	p.t.Helper()
-	if p.exec("a text of a run", `with moved as (delete from `+table+` where `+column+` = $1::uuid returning *)
-		insert into `+table+` (`+column+`, sequence, name, data)
-		select `+column+`, sequence + 1000, name, data from moved union all select $1::uuid, 1, 'text', jsonb_build_object('text', $2::text)`, run, "Hidden words "+word) {
-		p.f.Plant(word, what, table)
+	var err error
+	p.turn.apart(func() {
+		ctx := context.Background()
+		err = pgx.BeginFunc(ctx, p.tour.Database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `with moved as (delete from `+table+` where `+column+` = $1::uuid returning *)
+				insert into `+table+` (`+column+`, sequence, name, data)
+				select `+column+`, sequence + 1000, name, data from moved union all select $1::uuid, 1, 'text', jsonb_build_object('text', $2::text)`, run, "Hidden words "+word); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `delete from graph_tuples where from_kind = 'interaction' and from_id = $1 and kind = 'frame'`, run); err != nil {
+				return err
+			}
+			return facts.Follow(ctx, tx)
+		})
+	})
+	if err != nil {
+		p.t.Errorf("seed a text of a run: %v", err)
+		return
 	}
+	p.f.Plant(word, what, table)
 }
 
 func (p sightPlanter) plantVisibleHistory() {
@@ -375,7 +389,7 @@ func (p sightPlanter) plantVisibleHistory() {
 			p.exec("the place of a session with a history", `insert into session_projects (session_id, project_key) values ($1, $2)`, session.id, project)
 		}
 		if session.person != "" {
-			if err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, session.id, session.person); err != nil {
+			if _, err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, session.id, session.person, access.ProofHeld); err != nil {
 				p.t.Errorf("seed %s as the proven person of session %s: %v", session.person, session.id, err)
 			}
 		}
@@ -392,7 +406,7 @@ func (p sightPlanter) plantStreamHistory() {
 	if !p.exec("a hidden session whose id is a uuid", `insert into session_projects (session_id, project_key) values ($1, $2)`, sightUUIDSession, apitest.SightHidden) {
 		return
 	}
-	if err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, sightUUIDSession, apitest.SightControl); err != nil {
+	if _, err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, sightUUIDSession, apitest.SightControl, access.ProofHeld); err != nil {
 		p.t.Errorf("seed the member as the proven person of the hidden session: %v", err)
 		return
 	}
@@ -405,6 +419,7 @@ func (p sightPlanter) plantStreamHistory() {
 			Target: version + "/agents/" + sightUUIDSession + "/stream/history?before=probe", Sent: []string{sightUUIDSession}, Held: sightUUIDSession})
 	}
 	p.keep("session", sightUUIDSession)
+	p.keep("unmet", sightUUIDSession)
 }
 
 func (p sightPlanter) plantGuest() {

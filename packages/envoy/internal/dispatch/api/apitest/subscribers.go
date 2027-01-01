@@ -12,7 +12,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topicmatch"
@@ -82,7 +83,7 @@ func RequestNamedBy(t *testing.T, what string, response *httptest.ResponseRecord
 	}
 	members := DecodeBody[map[string]json.RawMessage](t, response)
 	named := DecodeBody[struct {
-		core.UnsubscribeAnswer
+		conversationkit.UnsubscribeAnswer
 		Recipients model.WriteRecipients `json:"write_recipients"`
 	}](t, response).Recipients.EventIDs
 	if len(members) != 1 || len(named) != 1 {

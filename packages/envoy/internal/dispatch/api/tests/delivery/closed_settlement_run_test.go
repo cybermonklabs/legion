@@ -49,7 +49,7 @@ func storedBlockNodes(t *testing.T, database *store.Store, refKey string) map[st
 	return nodes
 }
 
-// on the request's own context, which carries the run (withinGoingRun), and that settlement is
+// on the request's own context, which carries the run (WithinGoingRun), and that settlement is
 func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 	t.Parallel()
 	for _, route := range []struct {
@@ -58,7 +58,7 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 		body         map[string]any
 		notes        bool
 	}{
-		{"PATCH", http.MethodPatch, func(key string) string { return "/api/v1/issues/" + key }, map[string]any{"status": "done"}, false},
+		{"PATCH", http.MethodPatch, func(key string) string { return "/api/v2/issues/" + key }, map[string]any{"status": "done"}, false},
 		{"PUT state", http.MethodPut, apitest.IssueStatePath, map[string]any{"state": "done", "reason": "Closed for the run."}, true},
 	} {
 		t.Run(route.name, func(t *testing.T) {

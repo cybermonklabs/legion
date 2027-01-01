@@ -34,7 +34,6 @@ type sightDecision struct{ lets, link string }
 
 const sightItemKind, sightOpenKind, sightCountedKind = "item", "open", "counted"
 
-// sightTellingKinds are for what an answer as a whole tells, (tells) and (status), and for nothing else.
 var sightTellingKinds = []string{sightOpenKind, sightCountedKind}
 
 var sightDecisions = map[string]sightDecision{
@@ -48,7 +47,7 @@ var sightDecisions = map[string]sightDecision{
 		"dispatch://INFRA-7181/comment/d4a2cffa-2334-4070-89b4-b82988372000"},
 	sightItemKind: {"the id of something hidden other than an agent, where it is the whole value",
 		"dispatch://INFRA-7181/comment/c15e2cec-628d-4c75-8cf3-a94a9aac2d16"},
-	sightOpenKind: {"that something hidden is there, where the answer holds no word and no id of it, until the repair is on main: #18327 for a mark (/me/marks/{kind}/{id}), #19002 for the state of a run (/going-runs/{id}/state)",
+	sightOpenKind: {"that something hidden is there, where the answer holds no word and no id of it, until the repair is on main",
 		"dispatch://INFRA-7181/comment/7f7848dd-93d7-447e-99a8-cf6ca96e329d, and for a mark dispatch://INFRA-7181/comment/ccb48454-1910-43d1-b1bf-7f404560179b"},
 	sightCountedKind: {"that something hidden from the reader still counts in what a write may do",
 		"dispatch://INFRA-10018/spec@v8"},
@@ -243,9 +242,8 @@ var sightEchoes = map[string]string{
 	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}":                                      sightRefusedKey,
 	"PUT /api/v1/issues/{key}/plans/{id}":                                                                               sightRefusedKey,
 	"PUT /api/v2/issues/{key}/plans/{id}":                                                                               sightRefusedKey,
-	"PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": sightRefusedKey,
 	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": sightRefusedKey,
-	"PUT /api/v1/issues/{key}/role-holders":                                                                             sightRefusedKey,
+	"POST /api/v2/issues/{key}/role-failures":                                                                           sightRefusedKey,
 	"PUT /api/v2/issues/{key}/role-holder-session-set":                                                                  sightRefusedKey,
 	"PUT /api/v2/issues/{key}/role-holder-set":                                                                          sightRefusedKey,
 	"PUT /api/v1/issues/{key}/steps/{id}/experiment":                                                                    sightRefusedKey,
@@ -451,7 +449,7 @@ const (
 
 func sightJudgeWithoutServer(t *testing.T) *sightJudge {
 	t.Helper()
-	f := &testserver.SightFixture{HiddenSession: apitest.SightHiddenSession, PlantedIDs: map[string][]string{"session": {testserver.SightHiddenAgentSession}, "comment": {sightTestItem}}}
+	f := &testserver.SightFixture{HiddenSession: apitest.SightHiddenSession, PlantedIDs: map[string][]string{"session": {testserver.SightHiddenAgentSession, sightUUIDSession}, "unmet": {sightUUIDSession}, "comment": {sightTestItem}}}
 	for _, word := range []string{"planted58program", "planted58url", "planted59head", "planted59holder", "planted59source", "planted59queued", "planted59group"} {
 		f.PlantOf("repository", word, "", "")
 	}
@@ -462,7 +460,7 @@ func sightJudgeWithoutServer(t *testing.T) *sightJudge {
 	f.WalkMarkers = append(f.WalkMarkers, sightTestMarker)
 	return &sightJudge{t: t, f: f, found: map[sightLeak]string{}, own: map[string]map[string]bool{}, echoed: map[string]bool{}, let: map[sightDecided]map[string]bool{},
 		asked: map[string]map[string]bool{}, known: map[sightLeak]bool{},
-		markers: append([]string{apitest.SightHidden, "HIDDEN-1", "HIDDEN-2", "HIDDEN-12", apitest.SightHiddenSession, testserver.SightHiddenAgentSession, sightTestItem}, f.WalkMarkers...)}
+		markers: append([]string{apitest.SightHidden, "HIDDEN-1", "HIDDEN-2", "HIDDEN-12", apitest.SightHiddenSession, testserver.SightHiddenAgentSession, sightUUIDSession, sightTestItem}, f.WalkMarkers...)}
 }
 
 func sightAnswerOf(status int, body string) *httptest.ResponseRecorder {
@@ -627,6 +625,8 @@ func TestADecidedFieldLetsThroughItsKindAlone(t *testing.T) {
 		{"an agent as the author", comment, "", `{"author":{"kind":"session","id":"` + agent + `"}}`, nil},
 		{"an agent that acts for a person", comment, "", `{"replies":[{"author":{"act":{"session":"` + member + `"}}}]}`, nil},
 		{"an agent as the recipient", comment, "", `{"target":"session:` + agent + `"}`, nil},
+		{"an agent that did nothing visible", comment, "", `{"author":{"id":"` + sightUUIDSession + `"}}`, []string{"author.id"}},
+		{"an agent as something hidden", events, "", `{"items":[{"payload":{"result_id":"` + sightUUIDSession + `"}}]}`, []string{"items[].payload.result_id"}},
 		{"an agent that nobody planted", comment, "", `{"author":{"id":"legion-daemon:HIDDEN"}}`, []string{"author.id"}},
 		{"a title as the author", comment, "", `{"author":{"id":"planted06original"}}`, []string{"author.id"}},
 		{"a title behind an agent", comment, "", `{"author":{"id":"` + agent + ` planted06original"}}`, []string{"author.id"}},

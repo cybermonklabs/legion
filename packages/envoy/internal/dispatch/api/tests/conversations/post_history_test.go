@@ -19,7 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -214,8 +215,8 @@ func TestDeletedPostHistoryGivesTheMarkAndNoBody(t *testing.T) {
 
 const (
 	seedPendingCommentAttempt = `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, state, resolve_error)
-		values ($1, 'role:reviewer', 1, 'steer', 'pending', 'session s0 (the title of an agent) does not advertise steer')
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state)
+		values ($1, 'role:reviewer', 1, 'steer', 'pending')
 	`
 	movePendingCommentAttempt = `update comment_deliveries set session_id = coalesce(session_id, 's1') where comment_id = $1`
 	seedPendingMessageAttempt = `
@@ -230,8 +231,7 @@ const (
 // its send resolved to (recordCommentIntentResolution), a message's the session its renewed
 // try goes to (renewMessageIntentClaimTx). The settle therefore holds each row it settles to that
 // read (queueDeletedPostSettlement). A row that stands as the read found it is settled, an
-// unresolved comment attempt's null session included, and one whose resolve error holds an agent's
-// title, which the read leaves out (core.ScanCommentDelivery). One whose session moved
+// unresolved comment attempt's null session and resolve error included. One whose session moved
 // after the read refuses the settle, as one the read never found does, with nothing settled.
 func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 	t.Parallel()
@@ -267,7 +267,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 					t.Fatalf("read the pending attempts of comment %s: %v", id, err)
 				}
 				pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDelivery, error) {
-					return core.ScanCommentDeliveryForTest(row)
+					return conversationkit.ScanCommentDeliveryForTest(row)
 				})
 				if err != nil {
 					t.Fatalf("read the pending attempts of comment %s: %v", id, err)
@@ -288,13 +288,13 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 			read: func(t *testing.T, id string) conversations.PendingAttemptsReadForTest {
 				t.Helper()
 				rows, err := database.Pool.Query(ctx, `
-					select `+core.MessageDeliveryColumnsForTest+` from message_deliveries where message_id = $1 and state = 'pending'
+					select `+conversationkit.MessageDeliveryColumnsForTest+` from message_deliveries where message_id = $1 and state = 'pending'
 				`, id)
 				if err != nil {
 					t.Fatalf("read the pending attempts of message %s: %v", id, err)
 				}
 				pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.MessageDelivery, error) {
-					return core.ScanMessageDeliveryForTest(row)
+					return conversationkit.ScanMessageDeliveryForTest(row)
 				})
 				if err != nil {
 					t.Fatalf("read the pending attempts of message %s: %v", id, err)

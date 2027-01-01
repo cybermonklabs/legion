@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -133,10 +134,8 @@ func TestListMyAnswersListsAnAnswerStoredInAnotherCase(t *testing.T) {
 	if moved.RowsAffected() != 1 {
 		t.Fatalf("restated %d ask.answered event(s) of ask %s, want the one the answer appended", moved.RowsAffected(), answeredAsk.ID)
 	}
-	if moved, err := database.Pool.Exec(context.Background(),
-		`update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, reply.ID); err != nil {
-		t.Fatalf("store the reply under \"Alice\": %v", err)
-	} else if moved.RowsAffected() != 1 {
+	if moved := facts.ExecItems(t, database.Pool,
+		`update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, reply.ID); moved.RowsAffected() != 1 {
 		t.Fatalf("restated %d comment(s) with id %s, want the reply", moved.RowsAffected(), reply.ID)
 	}
 
@@ -214,15 +213,12 @@ func TestListMyAnswersCollapsesRestoredAnswerEvents(t *testing.T) {
 	}
 	apitest.SettleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-delete")
 	if _, err := database.Pool.Exec(context.Background(), `
-		update asks
-		set state = 'resolved', answer = null,
-		    resolution = jsonb_build_object(
+		select by_hand.settle($1, 'resolved', null, jsonb_build_object(
 		      'kind', 'retracted',
 		      'reason', 'removed from the document in version 3',
 		      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'),
 		      'at', now()
-		    )
-		where id = $1
+		    ))
 	`, askID); err != nil {
 		t.Fatalf("seed legacy settlement retraction: %v", err)
 	}
@@ -489,14 +485,11 @@ func TestThePageAndCountOfMyAnswersReadTheIndexAloneForAReaderWhoMayNotReadEvery
 	t.Parallel()
 	f := seedAnswersOverATree(t)
 	hidden := apitest.CreateInteractionIssue(t, f.handler, "HIDE", "A hidden issue", "A spec").Key
-	apitest.SeedExec(t, f.database, "alice's reply in a project that is private afterwards", `
-		with asked as (
-			insert into asks (issue_key, author, question) values ($1, '{"kind":"session","id":"ses_agent"}', 'Hidden question')
-			returning issue_key, id
-		)
-		insert into comments (issue_key, ask_id, author, body, turn)
-		select issue_key, id, '{"kind":"user","id":"alice"}', 'Hidden reply', 'human' from asked`, hidden)
+	apitest.CreateThreadComment(t, f.handler, hidden, map[string]any{
+		"body": "Hidden reply", "ask_id": apitest.CreateAnswerListAsk(t, f.handler, hidden, "Hidden question").ID,
+	}, "alice")
 	apitest.SeedExec(t, f.database, "a private project", `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
+	apitest.VacuumUntilAllVisible(t, f.database, "person_answers")
 	for _, route := range []string{"/api/v1/me/answers", "/api/v2/me/answers"} {
 		listed := apitest.DispatchRequest(t, f.handler, http.MethodGet, route+"?limit=10", nil, "alice")
 		apitest.RequireTaken(t, "GET "+route, listed, http.StatusOK)

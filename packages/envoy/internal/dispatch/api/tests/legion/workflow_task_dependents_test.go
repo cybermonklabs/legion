@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -305,6 +306,7 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 	assertChange(after, "issue.closed")
 }
 
+//nolint:paralleltest // The staged writer setting is process-wide.
 func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 	apitest.UseQualifiedPlanWriter(t)
 	tour := testserver.NewRouteTour(t)
@@ -375,12 +377,10 @@ func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 
 	apitest.WantStatus(t, "select a qualified whole-issue need", tour.Serve(qualified.Selection(t, uuid.NewString(), 3,
 		apitest.GraphTask("wait", "dispatch://"+source.Issue.Key))), http.StatusOK)
-	if err := pgx.BeginFunc(t.Context(), tour.Database.Pool, func(tx pgx.Tx) error {
+	apitest.AccessWrite(t, tour.Database, "make the source's project private after the selection", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
-	}); err != nil {
-		t.Fatalf("make the source project private after selection: %v", err)
-	}
+	})
 	finalization := finalizeTaskDependencySource(t, tour, source.Issue.Key)
 	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), finalization.ID, recipients)
 }
@@ -441,7 +441,7 @@ func TestRemovedDependencyNotifiesTheRetainedPlanHolder(t *testing.T) {
 	`, waiting.Issue.Key, taken, producer.Need("target")).Scan(&targets); err != nil {
 		t.Fatal(err)
 	}
-	want := "role:" + core.LegionRoleTokenOfForTest(holder.Issue.Key, "architect")
+	want := "role:" + legionkit.LegionRoleTokenOfForTest(holder.Issue.Key, "architect")
 	if len(targets) != 1 || targets[0] != want {
 		t.Fatalf("the removal left durable notice targets %v, want only the original grant holder's architect %s", targets, want)
 	}

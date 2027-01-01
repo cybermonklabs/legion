@@ -26,6 +26,14 @@ type sightPlanter struct {
 	kept   *[]sightKept
 	pins   map[string][]string
 	silent *sightSilent
+	turn   *sightTurn
+	lane   map[string][]string
+}
+
+type sightSeeds struct {
+	hub                    apitest.ProjectFixture
+	routed                 sightRouted
+	seenChild, reportIssue string
 }
 
 type sightSeeded struct {
@@ -46,38 +54,91 @@ type sightSeeded struct {
 	} `json:"recipients"`
 }
 
-func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) (hub apitest.ProjectFixture, routed sightRouted) {
+func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) (seeds sightSeeds) {
 	t.Helper()
 	nameSightRecipients(tour, f)
-	p := sightPlanter{t: t, tour: tour, f: f, kept: &[]sightKept{}, pins: map[string][]string{}, silent: &sightSilent{}}
-	p.plantConversation()
-	p.plantHandoff()
-	p.plantNearCopy()
-	p.plantPriority()
-	p.plantDefinitions()
-	p.plantPlan()
-	p.plantPast(apitest.SightOutsider, "outsider", 40)
-	p.plantPast(apitest.SightControl, "control", 60)
-	hub = p.plantTouching()
-	p.plantReasoning(hub)
-	p.plantDelivery(hub)
-	p.plantMembersAgents()
-	p.plantAnsweredByBoth(hub.Issue)
-	p.plantAskedOfHidden()
-	p.plantRefusedSends(hub.Issue)
-	acted, undone := p.plantPublicActs()
-	routed = p.plantRouted()
+	handler := tour.Handler
+	turn := &sightTurn{Handler: handler}
+	tour.Handler, f.Rig.Handler = turn, turn
+	turn.taken.Lock()
+	p := sightPlanter{t: t, tour: tour, f: f, kept: &[]sightKept{}, pins: map[string][]string{}, silent: &sightSilent{}, turn: turn}
+	apitest.ApplySearchUpkeep(t, tour.Database)
+	p.plantSession()
+	p.plantAgents()
+	p.plantPod()
+	var acted, undone, replied, proven apitest.ProjectFixture
+	p.sideBySide(
+		func(p sightPlanter) {
+			p.plantNearCopy()
+			p.plantPriority()
+		},
+		func(p sightPlanter) {
+			p.plantConversation()
+			p.plantHandoff()
+			p.plantDefinitions()
+			p.plantDocuments()
+		},
+		func(p sightPlanter) {
+			p.plantAsking()
+			p.plantPlan()
+			p.plantAskedOfHidden()
+		},
+		func(p sightPlanter) {
+			acted, undone, replied = p.plantPublicActs()
+			p.plantSuperseded()
+		},
+		func(p sightPlanter) {
+			p.plantPast(apitest.SightOutsider, "outsider", 40)
+			seedHiddenReportReads(t, tour, f)
+		},
+		func(p sightPlanter) { p.plantPast(apitest.SightControl, "control", 60) },
+		func(p sightPlanter) { seeds.hub = p.plantTouching() },
+		func(p sightPlanter) { p.plantMembersAgents() },
+		func(p sightPlanter) { seeds.routed = p.plantRouted() },
+	)
+	p.sideBySide(
+		func(p sightPlanter) {
+			p.plantReasoning(seeds.hub)
+			p.plantDelivery(seeds.hub)
+			p.plantBoard()
+			p.plantAnsweredByBoth(seeds.hub.Issue)
+			p.plantRefusedSends(seeds.hub.Issue)
+		},
+		func(p sightPlanter) { p.plantWork() },
+		func(p sightPlanter) { p.plantMeaningSoFar() },
+		func(sightPlanter) { seedOwnRows(t, f, apitest.SightOutsider) },
+		func(sightPlanter) { seedOwnRows(t, f, apitest.SightControl) },
+		func(p sightPlanter) {
+			seedOwnReviews(t, f, apitest.SightOutsider)
+			seedOwnReviews(t, f, apitest.SightControl)
+			proven = p.plantCI()
+		},
+	)
+	p.plantSettings()
+	p.sideBySide(
+		func(sightPlanter) { seedHiddenPriorities(t, tour, f) },
+		func(sightPlanter) { f.Empty = seedEmptyProject(t, f.Rig) },
+		func(sightPlanter) {
+			seeds.seenChild = apitest.CreatedIssue(t, "file SEEN's child of HIDDEN's issue", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": apitest.SightSeen, "title": "Cross-project child", "parent": f.Hidden.Issue, "force": true})).Key
+			seeds.reportIssue = apitest.CreatedIssue(t, "file HIDDEN's issue for the report walk", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": apitest.SightHidden, "title": "Private report for the sight walk", "force": true})).Key
+		},
+	)
+	p.plantMarks()
 	p.askByMeaning()
-	p.plantBoard()
-	f.SeenMore = []apitest.ProjectFixture{acted, undone, p.plantCI()}
+	routed := &seeds.routed
+	f.SeenMore = []apitest.ProjectFixture{acted, undone, replied, proven}
 	if routed.visible.Key != "" {
 		moved := f.Seen
 		moved.Issue, moved.Document = routed.visible.Key, routed.visible.Document
 		f.SeenMore = append(f.SeenMore, moved)
 	}
-	testserver.AwaitBackgroundWrites(t, tour.Served)
+	p.delivered()
+	turn.taken.Unlock()
+	tour.Handler, f.Rig.Handler = handler, handler
 	routed.kept, routed.pins, routed.silent = *p.kept, p.pins, *p.silent
-	return hub, routed
+	return seeds
 }
 
 type sightKept struct {
@@ -132,7 +193,6 @@ func (p sightPlanter) plantDelivery(hub apitest.ProjectFixture) {
 	p.plantStreamHistory()
 	p.plantGuest()
 	p.plantAdmission(hub)
-	p.plantPod()
 	p.plantDeploy()
 	p.plantWindow()
 	apitest.OpenCIPass(p.t, p.tour.Database, uuid.NewString(), time.Minute)
@@ -161,7 +221,7 @@ func (p sightPlanter) verified(what, key string) {
 	uploaded, wrote := p.wrote("the check that CI proves on "+what, p.as("alice", http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
 		map[string]any{"name": "verification.md", "content": sightCICheck}), http.StatusCreated)
 	if wrote {
-		testserver.AwaitSettled(p.t, p.tour.Database, uploaded.Artifact.ID)
+		p.settled(uploaded.Artifact.ID)
 	}
 }
 
@@ -193,7 +253,9 @@ func (p sightPlanter) wroteResponse(what string, response *httptest.ResponseReco
 
 func (p sightPlanter) exec(what, query string, args ...any) bool {
 	p.t.Helper()
-	if _, err := p.tour.Database.Pool.Exec(context.Background(), query, args...); err != nil {
+	var err error
+	p.turn.apart(func() { _, err = p.tour.Database.Pool.Exec(context.Background(), query, args...) })
+	if err != nil {
 		p.t.Errorf("seed %s: %v", what, err)
 		return false
 	}
@@ -201,15 +263,18 @@ func (p sightPlanter) exec(what, query string, args ...any) bool {
 }
 
 func (p sightPlanter) keep(kind string, ids ...string) {
+	into := p.f.PlantedIDs
+	if p.lane != nil {
+		into = p.lane
+	}
 	for _, id := range ids {
 		if id != "" {
-			p.f.PlantedIDs[kind] = append(p.f.PlantedIDs[kind], id)
+			into[kind] = append(into[kind], id)
 		}
 	}
 }
 
-func (p sightPlanter) call(name, path string, query url.Values) {
-	var sent []string
+func (p sightPlanter) call(name, path string, query url.Values, sent ...string) {
 	for _, values := range query {
 		sent = append(sent, values...)
 	}

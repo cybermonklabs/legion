@@ -29,8 +29,8 @@ import (
 // the route list that the deal cannot cover fails the walk rather than leaving a row unwalked.
 
 // sightWalkParts is how many parts the sight walk deals its rows to: the tests
-// TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part12. The target access_cases_test runs
-// them four at a time, beside the ledger of the access cases.
+// TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part12. Each runs in a target of its own,
+// sight_walk_1_test to sight_walk_12_test, whose limit is 60 s.
 const sightWalkParts = 12
 
 var sightTurns = []int{3, 4, 5, 6, 7, 8, 9, 0, 2, 3, 4, 5, 6, 7, 8, 9, 1, 3, 4, 5, 6, 7, 8, 9, 0, 2, 3, 4, 5, 6, 7, 8, 9}
@@ -94,9 +94,6 @@ var (
 
 const sightSearchPart, sightOwnPart = sightWalkParts - 2, sightWalkParts - 1
 
-// sightHeldPart is the part that route has whatever its turn: the searches have one of their own,
-// since each takes long, so have the caller's own rows, with the writes that make them, and a heavy
-// row has the one that sightHeavyRows says.
 func sightHeldPart(route core.ApiRouteForTest) (part int, held bool) {
 	switch {
 	case sightOwnRows.MatchString(route.Pattern):
@@ -246,14 +243,14 @@ func nameOfTest(test func(*testing.T)) string {
 }
 
 // TestEveryPartOfTheSightWalkIsInItsGroup holds three numbers to one another: sightWalkParts, the
-// tests that walk a part, and the names in the group sight_walk, which the target access_cases_test
-// runs. A part that the group does not name would run in the package's own target, among its other
-// tests and under the race detector.
+// tests that walk a part, and the groups sight_walk_1, sight_walk_2 and so on, each of which holds
+// the test of its part alone, for a target of its own. A part whose test no group holds would run in
+// the package's own target, among its other tests and under the race detector.
 func TestEveryPartOfTheSightWalkIsInItsGroup(t *testing.T) {
 	t.Parallel()
 	var want []string
-	for _, test := range sightWalkTests() {
-		want = append(want, "test_membership/sight_walk/"+nameOfTest(test))
+	for at, test := range sightWalkTests() {
+		want = append(want, fmt.Sprintf("test_membership/sight_walk_%d/%s", at+1, nameOfTest(test)))
 	}
 	if len(want) != sightWalkParts {
 		t.Errorf("%d tests walk the %d parts", len(want), sightWalkParts)
@@ -263,14 +260,14 @@ func TestEveryPartOfTheSightWalkIsInItsGroup(t *testing.T) {
 			t.Errorf("sightHeavyRows puts %s in part %d, want one from 1 to %d", form, in, sightWalkParts)
 		}
 	}
-	held, err := filepath.Glob("test_membership/sight_walk/*")
+	held, err := filepath.Glob("test_membership/sight_walk_*/*")
 	if err != nil {
-		t.Fatalf("list the walk's group: %v", err)
+		t.Fatalf("list the walk's groups: %v", err)
 	}
 	slices.Sort(want)
 	slices.Sort(held)
 	if !slices.Equal(held, want) {
-		t.Errorf("the walk's group holds\n%s\nwant the test of each part:\n%s", strings.Join(held, "\n"), strings.Join(want, "\n"))
+		t.Errorf("the walk's groups hold\n%s\nwant each part's test in the group of its part:\n%s", strings.Join(held, "\n"), strings.Join(want, "\n"))
 	}
 }
 

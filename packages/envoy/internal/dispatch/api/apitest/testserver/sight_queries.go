@@ -170,7 +170,7 @@ func (f *SightFixture) driveValue(name string, of apitest.ProjectFixture) (strin
 		if hidden {
 			return f.HiddenSession, true
 		}
-		return "session-of-nobody-0001", true
+		return "session-beside-the-walk", true
 	case "person":
 		return "alice", true
 	case "phase":
@@ -255,6 +255,8 @@ func (f *SightFixture) ServeAgent(t *testing.T, caller TourCaller, method, targe
 
 var sightNarrowing = []string{"sort", "order", "status", "source", "source_kind", "fallback_reason", "caller_kind", "route_status", "kind", "type", "exclude"}
 
+var sightAskedAlone = []string{"mentions_out", "mentions_in"}
+
 func (f *SightFixture) Options(route core.ApiRouteForTest) []string {
 	query := sightQueryOf(route)
 	if query == nil {
@@ -284,7 +286,14 @@ func (f *SightFixture) Options(route core.ApiRouteForTest) []string {
 				options = append(options, "include=children")
 			case known == "":
 			case form == "comma":
-				options = append(options, key+"="+known)
+				alone := func(value string) bool { return slices.Contains(sightAskedAlone, value) }
+				values := strings.Split(known, ",")
+				options = append(options, key+"="+strings.Join(slices.DeleteFunc(slices.Clone(values), alone), ","))
+				for _, value := range values {
+					if alone(value) {
+						options = append(options, key+"="+value)
+					}
+				}
 			default:
 				for value := range strings.SplitSeq(known, ",") {
 					options = append(options, key+"="+value)
@@ -305,8 +314,13 @@ func (f *SightFixture) optionNeeds(option string, of apitest.ProjectFixture) []s
 	case "include_issue_open=1":
 		document, _ := f.driveValue("spec", of)
 		return []string{"state=all", "document=" + document}
+	case "include_issue_open=true":
+		document, _ := f.driveValue("spec", of)
+		return []string{"artifact=" + document}
 	case "keywords_only=true":
 		return []string{"q=" + sightProjectNames[of.Key]}
+	case "within=true":
+		return []string{"kind=prevented_by,part_of"}
 	}
 	return nil
 }

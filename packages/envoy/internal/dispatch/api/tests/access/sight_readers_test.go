@@ -77,8 +77,6 @@ func (w *sightWalk) end(part int) {
 	fmt.Printf("WALKED\t%s\t%d of %d rows\t%d open\n", sightPartName(part), w.walked, len(w.dealt), w.judge.open())
 }
 
-// cutOff is what a part that ended early says in place of its leaks. What it found is SEEN there and
-// not LEAK, so that nobody takes it for the whole list.
 func (w *sightWalk) cutOff(part int) []string {
 	lines := []string{fmt.Sprintf("NOT COMPLETE: %s, %d of %d rows: it ended at %s", sightPartName(part), w.walked, len(w.dealt), cmp.Or(w.last, "its seeds"))}
 	for _, name := range w.dealt[w.walked:] {
@@ -128,7 +126,6 @@ type sightWalk struct {
 	hearing              sync.Mutex
 	heard                map[string]bool
 	told                 map[string]*httptest.ResponseRecorder
-	wrote                map[string]string
 }
 
 func (w *sightWalk) admit() {

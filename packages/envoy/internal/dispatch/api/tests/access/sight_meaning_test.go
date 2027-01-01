@@ -4,16 +4,20 @@ package access_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -33,37 +37,61 @@ func (sightEmbedder) Embed(_ context.Context, texts []string, _ embed.InputType)
 	return vectors, nil
 }
 
-func embedSightMeaning(t *testing.T, tour *testserver.RouteTour) {
+func writeSightWindows(t *testing.T, database *store.Store, kind refs.ItemKind) {
 	t.Helper()
-	embedder := sightEmbedder{FakeEmbedder: &apitest.FakeEmbedder{}}
-	if !t.Run("the meaning of every planted text", func(t *testing.T) {
-		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
-			owed, err := refs.ItemsOwedWindows(t.Context(), tour.Database.Pool, kind, "", 500)
-			if err != nil {
-				t.Fatalf("list the %ss without their windows: %v", kind, err)
-			}
-			for _, id := range owed {
-				tx, err := tour.Database.Pool.Begin(t.Context())
-				if err != nil {
-					t.Fatalf("begin the windows of %s %s: %v", kind, id, err)
-				}
-				if _, err := refs.WriteItemWindows(t.Context(), tx, kind, id); err != nil {
-					_ = tx.Rollback(t.Context())
-					t.Fatalf("write the windows of %s %s: %v", kind, id, err)
-				}
-				if err := tx.Commit(t.Context()); err != nil {
-					t.Fatalf("keep the windows of %s %s: %v", kind, id, err)
-				}
-			}
+	owed, err := refs.ItemsOwedWindows(t.Context(), database.Pool, kind, "", 500)
+	if err != nil {
+		t.Fatalf("list the %ss without their windows: %v", kind, err)
+	}
+	for _, id := range owed {
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			_, err := refs.WriteItemWindows(t.Context(), tx, kind, id)
+			return err
+		}); err != nil {
+			t.Fatalf("write the windows of %s %s: %v", kind, id, err)
 		}
+	}
+}
+
+func windowSightTexts(t *testing.T, tour *testserver.RouteTour) {
+	t.Helper()
+	run, wait := apitest.SideBySide(t)
+	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+		run(fmt.Sprintf("the windows of every %s", kind), func(t *testing.T) { writeSightWindows(t, tour.Database, kind) })
+	}
+	run("the text of every file", func(t *testing.T) {
 		deps := api.ServerDepsForTest(tour.Served)
 		if _, err := tour.Database.ExtractFileTexts(t.Context(), documents.FileObjectOpenerForTest(deps.Files), store.FileTextLane{}); err != nil {
 			t.Fatalf("read the text of the planted files: %v", err)
 		}
+	})
+	wait()
+}
+
+func (p sightPlanter) plantMeaningSoFar() {
+	p.t.Helper()
+	p.turn.apart(func() {
+		windowSightTexts(p.t, p.tour)
+		queue, release := apitest.HeldSearchQueue(p.t, p.tour.Database, sightEmbedder{FakeEmbedder: &apitest.FakeEmbedder{}})
+		defer release()
+		for embedded := 1; embedded > 0; {
+			var err error
+			if embedded, _, _, _, err = embedqueue.ProcessBatch(p.t.Context(), queue); err != nil {
+				p.t.Fatalf("embed the texts planted so far: %v", err)
+			}
+		}
+	})
+}
+
+func embedSightMeaning(t *testing.T, tour *testserver.RouteTour) {
+	t.Helper()
+	embedder := sightEmbedder{FakeEmbedder: &apitest.FakeEmbedder{}}
+	if !t.Run("the meaning of every planted text", func(t *testing.T) {
+		windowSightTexts(t, tour)
+		apitest.ProcessAllPending(t, tour.Database, embedder)
 		if state := storedFileText(t, tour, "planted38filetext"); state != "text" {
 			t.Errorf("the planted file's text is %q in file_text, so no search reads it", state)
 		}
-		apitest.ProcessAllPending(t, tour.Database, embedder)
 	}) {
 		t.Errorf("seed the meaning of the planted texts: no search by meaning is walked")
 		return

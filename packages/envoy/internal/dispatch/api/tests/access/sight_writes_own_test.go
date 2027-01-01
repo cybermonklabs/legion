@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -98,20 +99,18 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 		ask("that question withdrawn", put, requests+"/{id}/cancellation", requests+"/"+asked+"/cancellation", map[string]any{"reason": "stopped"})
 	}
 
-	bar := writer
-	switch {
-	case writer.agent == nil && past.bearer != "":
-		bar.bearer = past.bearer
-	case writer.agent == nil:
-		bar.bearer = testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, person, model.ScopePerson)
+	bar, unlisted := writer, writer
+	if writer.agent == nil {
+		unlisted.bearer = testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, person, model.ScopePerson)
+		bar.bearer = cmp.Or(past.bearer, unlisted.bearer)
 	}
-	stop := func(response *httptest.ResponseRecorder, twin string) {
+	stop := func(by sightCaller, response *httptest.ResponseRecorder, twin string) {
 		if run := sightMadeID(response); run != "" {
-			w.try(bar, "", sightWrite{step: "an own run stopped", method: put, pattern: runs + "/{id}/state", path: runs + "/" + run + "/state", twin: twin,
-				body: map[string]any{"state": "stopped"}, headers: trees, sent: []string{cited}})
+			w.try(by, "", sightWrite{step: "an own run stopped", method: put, pattern: runs + "/{id}/state", path: runs + "/" + run + "/state", twin: twin,
+				body: map[string]any{"state": "stopped"}, headers: trees, sent: []string{cited}, again: true})
 		}
 	}
-	stop(send(bar, "a run that cites a hidden issue", post, runs, runs, map[string]any{"words": "Look at dispatch://" + cited + ".", "context": about(visible, apitest.SightSeen)}, false), "")
+	stop(unlisted, send(unlisted, "a run that cites a hidden issue", post, runs, runs, map[string]any{"words": "Look at dispatch://" + cited + ".", "context": about(visible, apitest.SightSeen)}, false), "")
 	const nobodysPage = "a run from the page of an issue that nobody made"
 	nobodys, twin := w.send(bar, sightWrite{step: nobodysPage, method: post, path: runs, headers: trees, body: map[string]any{"words": "Look at it.", "context": about("ZNOPE-1", "ZNOPE")}}), ""
 	if elsewhere := sightMadeID(nobodys); elsewhere != "" {
@@ -119,10 +118,10 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	} else if writer.agent == nil && nobodys.Code != http.StatusNotFound {
 		w.t.Errorf("%s, as %s: %d %.300s, want a run or a 404", nobodysPage, writer.who, nobodys.Code, nobodys.Body.String())
 	}
-	stop(send(bar, "a run from a hidden issue's page", post, runs, runs, map[string]any{"words": "Look at it.", "context": about(above, apitest.SightHidden)}, true, named...), twin)
+	stop(bar, send(bar, "a run from a hidden issue's page", post, runs, runs, map[string]any{"words": "Look at it.", "context": about(above, apitest.SightHidden)}, true, named...), twin)
 	if past.run != "" {
 		at := runs + "/" + past.run
-		stop(send(bar, "a run that goes on from an own run about a hidden issue", post, runs, runs, map[string]any{"words": "Go on.", "continues": past.run}, false), "")
+		stop(bar, send(bar, "a run that goes on from an own run about a hidden issue", post, runs, runs, map[string]any{"words": "Go on.", "continues": past.run}, false), "")
 		for how, reader := range map[string]sightCaller{"": writer, ", by a personal token": bar} {
 			if how != "" && writer.agent != nil {
 				continue
@@ -161,6 +160,7 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 		if at < len(past.tokens) && past.tokens[at] != "" {
 			ask("an own earlier token that lists HIDDEN changed", patch, tokens+"/{id}", tokens+"/"+past.tokens[at], map[string]any{"scopes": []string{model.ScopePerson}})
 			ask("an own earlier token that lists HIDDEN deleted", remove, tokens+"/{id}", tokens+"/"+past.tokens[at], nil)
+			ask("an own earlier token that lists HIDDEN revoked", remove, "/api/v2/tokens/{id}", "/api/v2/tokens/"+past.tokens[at], nil)
 		}
 	}
 	ask("an own GitHub account removed", remove, "/api/v2/me/github-account", "/api/v2/me/github-account", nil)

@@ -94,11 +94,13 @@ func TestTheBootHoldsEachRecordedRunOfARoleOfTheNewWay(t *testing.T) {
 	unrecorded := mustClaimToken(t, "LEGION-209", claim.RoleImplementer)
 	podless := mustClaimToken(t, "LEGION-210", claim.RoleImplementer)
 	newer := mustClaimToken(t, "LEGION-211", claim.RoleImplementer)
+	inPane := mustClaimToken(t, "LEGION-212", claim.RoleImplementer)
 	recorded := readTaskwayRuns{
 		implementer: {Claim: implementer, Generation: 7},
 		reviewer:    {Claim: reviewer, Generation: 4},
 		podless:     {Claim: podless, Generation: 2},
 		newer:       {Claim: newer, Generation: 5},
+		inPane:      {Claim: inPane, Generation: 5},
 	}
 	claims := []supervise.Claim{
 		{Token: implementer, Role: claim.RoleImplementer, Generation: 7, Locator: agentPodLocator(implementer, 7)},
@@ -106,6 +108,8 @@ func TestTheBootHoldsEachRecordedRunOfARoleOfTheNewWay(t *testing.T) {
 		{Token: unrecorded, Role: claim.RoleImplementer, Generation: 3, Locator: agentPodLocator(unrecorded, 3)},
 		{Token: podless, Role: claim.RoleImplementer, Generation: 2},
 		{Token: newer, Role: claim.RoleImplementer, Generation: 6, Locator: agentPodLocator(newer, 6)},
+		{Token: inPane, Role: claim.RoleImplementer, Generation: 5, Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: inPane,
+			Incarnation: "4242:77", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1", Generation: 5}}},
 	}
 	registry := taskway.NewRegistry()
 	if err := restoreAgentRuns(t.Context(), recorded, claims, registry); err != nil {
@@ -121,6 +125,8 @@ func TestTheBootHoldsEachRecordedRunOfARoleOfTheNewWay(t *testing.T) {
 			want: taskway.Run{Generation: 7, PodUID: "pod-uid-" + string(implementer)}},
 		{name: "a recorded living run outside the setting", token: reviewer, held: true,
 			want: taskway.Run{Generation: 4, PodUID: "pod-uid-" + string(reviewer)}},
+		{name: "the recorded run of a launcher in a tmux pane", token: inPane, held: true,
+			want: taskway.Run{Generation: 5, PodUID: string(inPane) + ".5"}},
 		{name: "a claim with no record", token: unrecorded},
 		{name: "a claim whose pod is gone", token: podless},
 		{name: "a claim whose living run is newer than its record", token: newer},
@@ -167,7 +173,7 @@ func TestARunOrderedWithAnAgentProgramIsHeldBeforeItStarts(t *testing.T) {
 	if run, held := registry.AgentRun(token); !held || run.Generation != 7 || run.PodUID != "pod-1" {
 		t.Fatalf("the registry holds %+v (%v), want run 7 in pod-1", run, held)
 	}
-	runs.Forgot(token)
+	runs.Forgot(token, false)
 	if _, held := registry.AgentRun(token); held {
 		t.Fatal("the registry holds the run of a claim that left this way")
 	}
@@ -274,6 +280,31 @@ func TestAStateToldBeforeTheMachinesAreThereIsToldAgainWhenThePumpStarts(t *test
 	}
 	if _, ok := events[0].(supervise.StreamHello); !ok {
 		t.Fatalf("the first event is %T, want the hello of the launcher", events[0])
+	}
+}
+
+// A daemon that restarted after a turn ended knows of that turn's end only from what the launcher says.
+func TestARestartedDaemonLearnsFromTheLaunchersStateThatAnEndIsNotSent(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	registry := taskway.NewRegistry()
+	registry.Ordered(token, taskway.Run{Generation: 7, PodUID: "pod-1"})
+	runs := newTaskwayRuns()
+	runs.serve(taskway.NewAgents(), registry, newToldEvents(true).post, recordsRuns{}, time.Now, quietLogger())
+	child := agentChild(7, "")
+	runs.AgentStateTold(token, "pod-1", 3, child)
+	if runs.owesTurnEnd(token, 7) {
+		t.Fatal("a run whose launcher holds no end owes one")
+	}
+	child.Agent.EndsUnsent = true
+	runs.AgentStateTold(token, "pod-1", 3, child)
+	if !runs.owesTurnEnd(token, 7) {
+		t.Fatal("a run whose launcher says it holds an end not sent owes nothing; its pod could go with the report")
+	}
+	child.Agent.EndsUnsent = false
+	runs.AgentStateTold(token, "pod-1", 3, child)
+	if runs.owesTurnEnd(token, 7) {
+		t.Fatal("a run whose launcher sent its end still owes one")
 	}
 }
 

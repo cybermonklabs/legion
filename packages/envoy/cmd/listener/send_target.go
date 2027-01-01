@@ -1,10 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -18,11 +22,75 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// errSendRefused is the send route's answer to a send that is refused before anything acts on it. The endpoint
+// sends_resolve answers bad_request with the same words.
+type errSendRefused struct {
+	status  int
+	outcome requestOutcome
+	text    string
+	fields  []string
+}
+
+func (e *errSendRefused) Error() string { return e.text }
+
+// taskSubagentRefusal refuses a send from or to a task subagent's address, unless it is a plain direct agent
+// message. It stands apart from sendRefusal since the route answers it before its refusals of the session that
+// the caller speaks for, of the role and of the message.
+func taskSubagentRefusal(sourceSession, targetSession string, plain bool) error {
+	if plain || !isTaskSubagentAddress(strings.TrimSpace(sourceSession)) && !isTaskSubagentAddress(targetSession) {
+		return nil
+	}
+	return &errSendRefused{status: http.StatusForbidden, outcome: outcomeCapabilityRefused, text: "task subagent addresses are only for plain direct agent messages"}
+}
+
+// sendRefusal is why item, which goes out on subject under msgID, is refused before anything acts on it or reads
+// its target. The send route and the endpoint sends_resolve both ask it, and each asks sendProjectRefusal,
+// taskSubagentRefusal and blankSenderRefusal by itself, in this order. A refusal that the route alone asks lets
+// Dispatch hand off a send that the route would refuse.
+//
+// ofCaller is the route's refusal of its caller, or nil. For the source dispatch it says only that the caller may
+// not write as Dispatch, since the check of the source is left out then. It is answered in its place among the
+// others, since that place decides which of two refusals a caller reads: one that may not write as Dispatch is
+// told so, and not that its sender is forged.
+func sendRefusal(d *listenerDeps, item contracts.Envelope, subject, msgID string, ofCaller error) error {
+	invalid := func(text string, fields ...string) error {
+		return &errSendRefused{status: http.StatusBadRequest, outcome: outcomeInvalidRequest, text: text, fields: fields}
+	}
+	if item.Source != "dispatch" || ofCaller == nil {
+		if refusal, field := routeSourceRefusal(d.client, item.Source, item.SourceSession, subject); refusal != "" {
+			return invalid(refusal, field)
+		}
+	}
+	if err := item.ValidateSend(); err != nil {
+		return invalid(err.Error())
+	}
+	if ofCaller != nil {
+		return ofCaller
+	}
+	if item.Source != "dispatch" {
+		if refusal := publisherSourceRefusal(item.Source); refusal != "" {
+			return invalid(refusal, "source")
+		}
+	}
+	return d.firstCopyTooLarge(item, msgID)
+}
+
+func (rec *requestRecord) refuseSend(w http.ResponseWriter, err error) {
+	var refused *errSendRefused
+	if errors.As(err, &refused) {
+		rec.refuse(w, refused.status, refused.outcome, refused.text, refused.fields...)
+		return
+	}
+	rec.refuseBusUnavailable(w, err)
+}
+
 type sendTarget struct {
 	soughtSession
 	sessionID string
 	hasEntry  bool
 	alias     bool
+	judged    sessionVerdict
+	repeat    *keyedRepeat
 }
 
 func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, project *string) (sendTarget, error) {
@@ -58,32 +126,58 @@ func (t sendTarget) verdict(address, payload string) forwardVerdict {
 	if t.hasEntry {
 		return deliveryModeVerdict(address, t.entry, payload)
 	}
-	return stoppedDeliveryModeVerdict(address, t.known, payload)
+	return recordDeliveryModeVerdict(address, t.known, payload)
 }
 
-func (t sendTarget) connection(ctx context.Context, d *listenerDeps, logger *logging.Logger) string {
-	if t.hasEntry && t.entry.Delivery == session.DeliveryConsumer {
-		switch {
-		case !probeSessionConnection(ctx, d.clk(), d.client, t.sessionID, logger):
-			return sessionStateStopped
-		case !t.alias && len(t.entry.Capabilities) == 0:
-			return sessionStateNoReceiver
-		}
-		return sessionStateConnected
+func (t *sendTarget) judgeEntry(ctx context.Context, logger *logging.Logger, probe relayProber) {
+	heard, err := relayUnprobed, error(nil)
+	if t.entry.Delivery == session.DeliveryConsumer {
+		heard, err = probe(ctx)
 	}
-	if t.hasEntry && !t.alias {
-		return sessionStateConnected
+	if heard == relayFailed {
+		logger.Warn("listener connection probe did not complete; the session counts as connected",
+			slog.String("session_id", t.sessionID), slog.String("error", err.Error()))
 	}
-	return sessionStateStopped
+	t.judged = judgeSession(sessionReading{standing: true, heard: heard, modeless: len(t.entry.Capabilities) == 0, alias: t.alias})
+}
+
+func (t *sendTarget) connection(ctx context.Context, d *listenerDeps, logger *logging.Logger, connectedOnly bool) string {
+	if t.hasEntry {
+		t.judgeEntry(ctx, logger, d.probeOf(t.sessionID))
+	}
+	if connectedOnly && !t.judged.connected() {
+		return sessionStateStopped
+	}
+	return cmp.Or(t.judged.state(), sessionStateConnected)
+}
+
+type relayProber func(ctx context.Context) (relayProbe, error)
+
+func (d *listenerDeps) probeOf(sessionID string) relayProber {
+	return func(ctx context.Context) (relayProbe, error) {
+		return probeRelaySubject(ctx, d.clk(), d.client, d.probeRequest, sessionID)
+	}
+}
+
+var errSendAnswered = errors.New("the send is answered")
+
+func sendAnswered(answered bool) error {
+	if answered {
+		return errSendAnswered
+	}
+	return nil
 }
 
 type sendDuty struct {
-	address string
-	subject string
-	payload string
-	hold    *privateHold
-	read    *legionEntryRead
-	handOff func(context.Context) (bool, error)
+	address   string
+	subject   string
+	payload   string
+	hold      *privateHold
+	read      *legionEntryRead
+	probe     relayProber
+	readAgent func(context.Context) error
+	lookUp    func(context.Context) error
+	handOff   func(context.Context) (bool, error)
 }
 
 type sendDecision struct {
@@ -93,52 +187,95 @@ type sendDecision struct {
 }
 
 func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty sendDuty) (sendDecision, error) {
-	var decision sendDecision
 	if !target.hasEntry {
-		if duty.handOff != nil {
-			handed, err := duty.handOff(ctx)
-			if err != nil {
+		if duty.readAgent != nil {
+			if err := duty.readAgent(ctx); err != nil {
 				return sendDecision{}, err
-			}
-			if handed {
-				return sendDecision{outcome: listenerwire.DispatchOutcomeHandedOff}, nil
 			}
 		}
 		var needsList bool
 		if target.soughtSession, needsList = target.withAgent(*duty.read, duty.hold); needsList {
 			return sendDecision{}, errPrivateProjectsUnknown
 		}
-		if !target.recorded {
-			return sendDecision{outcome: listenerwire.DispatchOutcomeUnknown, wakeOwed: true}, nil
-		}
-		if refusal := d.client.UndeployedRefusal(ctx, duty.subject); refusal != nil {
-			return sendDecision{}, refusal
-		}
-		decision.wakeOwed = true
 	}
-	if verdict := target.verdict(duty.address, duty.payload); verdict.refusal != "" {
+	if duty.lookUp != nil {
+		if err := duty.lookUp(ctx); err != nil {
+			return sendDecision{}, err
+		}
+	}
+	var decision sendDecision
+	if !target.hasEntry {
+		heard, probeErr := relayUnprobed, error(nil)
+		if target.recorded {
+			probe := duty.probe
+			if probe == nil {
+				probe = d.probeOf(target.sessionID)
+			}
+			heard, probeErr = probe(ctx)
+		}
+		target.judged = judgeSession(sessionReading{heard: heard, undeclared: !listenerwire.DeclaresDeliveryMode(target.known.Capabilities)})
+		if target.judged == sessionUnread {
+			return sendDecision{}, &sessionUnreadError{sessionID: duty.address, err: probeErr}
+		}
+		if target.judged == sessionStopped {
+			stopped, err := decideStopped(ctx, d, target, duty)
+			if err != nil || stopped.outcome != "" {
+				return stopped, err
+			}
+			decision = stopped
+		}
+	}
+	if verdict := target.verdict(duty.address, duty.payload); target.repeat == nil && verdict.refusal != "" {
 		decision.outcome, decision.refusal = listenerwire.DispatchOutcomeRefused, verdict.refusal
 	}
 	return decision, nil
 }
 
-func directSendReceiver(ctx context.Context, d *listenerDeps, target sendTarget, item contracts.Envelope, send *listenerwire.DirectSend, connectedOnly bool) (epoch, streamID string) {
+func decideStopped(ctx context.Context, d *listenerDeps, target *sendTarget, duty sendDuty) (sendDecision, error) {
+	if target.repeat == nil && duty.handOff != nil {
+		handed, err := duty.handOff(ctx)
+		if err != nil {
+			return sendDecision{}, err
+		}
+		if handed {
+			return sendDecision{outcome: listenerwire.DispatchOutcomeHandedOff}, nil
+		}
+	}
+	if target.repeat != nil {
+		return sendDecision{wakeOwed: target.repeat.handoff == nil}, nil
+	}
+	if !target.recorded {
+		return sendDecision{outcome: listenerwire.DispatchOutcomeUnknown, wakeOwed: true}, nil
+	}
+	if refusal := d.client.UndeployedRefusal(ctx, duty.subject); refusal != nil {
+		return sendDecision{}, refusal
+	}
+	return sendDecision{wakeOwed: true}, nil
+}
+
+func directSendReceiver(
+	ctx context.Context, d *listenerDeps, logger *logging.Logger, target sendTarget, item contracts.Envelope,
+	send *listenerwire.DirectSend, connectedOnly bool, until time.Time,
+) (epoch, streamID string) {
 	if send == nil || item.Source != "dispatch" || item.Role != "" || connectedOnly ||
 		!target.hasEntry || !sessionIsLive(target.state) || !receivesFirstHandling(target.entry) ||
 		!bus.FirstHandlingEpoch(target.entry.Epoch) || !bus.FirstHandlingKey(send.MessageID) || send.Attempt <= 0 {
 		return "", ""
 	}
-	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, directSendProofWriteBudget)
+	window, cancel := d.clk().WithDeadline(ctx, until)
 	defer cancel()
+	ctx, _ = clock.WithShownDeadline(window)
 	current, found, err := d.sessions.StoredByWriter(ctx, target.sessionID)
-	if err != nil || !found || current.Epoch != target.entry.Epoch || !receivesFirstHandling(current) {
-		return "", ""
+	if err == nil && found && current.Epoch == target.entry.Epoch && receivesFirstHandling(current) {
+		if streamID, err = d.client.StreamID(ctx); err == nil {
+			return current.Epoch, streamID
+		}
 	}
-	id, err := d.client.StreamID(ctx)
 	if err != nil {
-		return "", ""
+		logger.Warn("listener could not enroll a direct Send for its first handling",
+			slog.String("session_id", target.sessionID), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
 	}
-	return current.Epoch, id
+	return "", ""
 }
 
 func receivesFirstHandling(entry session.SessionEntry) bool {

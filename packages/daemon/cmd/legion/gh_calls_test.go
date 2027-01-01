@@ -40,8 +40,6 @@ if [ -n "$LEGION_TEST_SHIM_QUOTA_OTHER_ROOT" ]; then
 fi
 if [ "$LEGION_TEST_SHIM_CREDENTIAL" = 1 ]; then
   set -- git-credential "$@"
-elif [ "$LEGION_TEST_SHIM_PRE_PUSH" = 1 ]; then
-  set -- leak-check pre-push "$@"
 else
   set -- gh "$@"
 fi
@@ -245,7 +243,7 @@ func ghCountRig(t *testing.T, check string) (env map[string]string, proxy *captu
 	proxy = startCaptureProxy(t)
 	env = map[string]string{
 		"LEGION_GH_PATH": ghCountingStandIn(t), "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-		"PUBLIC_LEAK_CHECK": check, leakguard.CheckerVar: ghManifestOf(t, check), testProvenCheckEnv: ghProvenProgramSHA256,
+		"PUBLIC_LEAK_CHECK": check, leakguard.CheckerVar: ghManifestOf(t, check),
 		"GH_STANDIN_RECORD": filepath.Join(records, "gh"),
 		"LEAK_CHECK_RECORD": filepath.Join(records, "check"), "XDG_STATE_HOME": filepath.Join(records, "state"),
 		"XDG_CACHE_HOME": filepath.Join(records, "cache"),
@@ -336,7 +334,7 @@ func TestLegionGhLogsEachCallsRequestsOnTheContainersLog(t *testing.T) {
 	line := ghOneCallLine(t, run)
 	for key, want := range map[string]any{
 		"final": true, "counted": true, "role": "tester", "issue": "ACME-9", "app_slug": "legion-reviewer",
-		"owner": "acme", "repository": "acme/widgets", "command": "pr view", "guard": ghCheckedOnlyVisibility,
+		"owner": "acme", "repository": "acme/widgets", "command": "pr view", "guard": ghGuardWhole,
 	} {
 		if line[key] != want {
 			t.Errorf("the line's %s is %v, want %v: %v", key, line[key], want, line)
@@ -445,16 +443,15 @@ func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 		guard, source string
 		guardREST     int
 	}{
-		{name: "a write guarded whole", args: write, guard: ghGuardWhole, source: "github", guardREST: 1},
-		{name: "a read the check alone cleared", args: []string{"pr", "view", "1", "-R", "acme/widgets"}, guard: ghCheckedOnlyVisibility},
-		{name: "a write with no state directory", args: write, noState: true, guard: ghGuardWhole, source: "github", guardREST: 1},
-		{name: "a write with no XDG_STATE_HOME, under a HOME", args: write, noState: true, home: true, guard: ghGuardWhole, source: "github", guardREST: 1},
-		{name: "a write with a relative XDG_STATE_HOME, under a HOME", args: write, relativeState: "state", home: true, guard: ghGuardWhole, source: "github", guardREST: 1},
+		{name: "a write guarded whole", args: write, guard: ghGuardWhole},
+		{name: "a read the check alone cleared", args: []string{"pr", "view", "1", "-R", "acme/widgets"}, guard: ghGuardWhole},
+		{name: "a write with no state directory", args: write, noState: true, guard: ghGuardWhole},
+		{name: "a write with no XDG_STATE_HOME, under a HOME", args: write, noState: true, home: true, guard: ghGuardWhole},
+		{name: "a write with a relative XDG_STATE_HOME, under a HOME", args: write, relativeState: "state", home: true, guard: ghGuardWhole},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
-			env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())
 			if tc.noState {
 				delete(env, "XDG_STATE_HOME")
 			}
@@ -599,11 +596,10 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 		"GH_NO_UPDATE_NOTIFIER": "1", "GH_PROMPT_DISABLED": "1", "GH_TELEMETRY": "false",
 		"GH_CONFIG_DIR": ghconfig.Dir(root, "acme"), "LEGION_GH_OWNERS_DIR": root,
 		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
-		"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
-		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
-		testGhChildEnv:         "SSL_CERT_FILE=" + proxy.caFile + "\nSSL_CERT_DIR=" + t.TempDir(),
-		"LEGION_ROLE":          "implementer",
-		"LEGION_ISSUE":         "ACME-9",
+		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
+		testGhChildEnv:      "SSL_CERT_FILE=" + proxy.caFile + "\nSSL_CERT_DIR=" + t.TempDir(),
+		"LEGION_ROLE":       "implementer",
+		"LEGION_ISSUE":      "ACME-9",
 	}
 	direct := func(gh string, args ...string) (string, string, error) {
 		cmd := exec.Command(gh, args...)
@@ -647,29 +643,29 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 		output func(stdout, stderr string) string
 		want   want
 	}{
-		{name: "a read GitHub refuses", args: refused, want: want{rest: 1, network: 1, guardREST: 1},
+		{name: "a read GitHub refuses", args: refused, want: want{rest: 1, network: 1},
 			output: func(stdout, stderr string) string { return diff(stdout, wantStdout) + diff(stderr, wantStderr) }},
-		{name: "the read under 2>&1", args: refused, merge: true, want: want{rest: 1, network: 1, guardREST: 1},
+		{name: "the read under 2>&1", args: refused, merge: true, want: want{rest: 1, network: 1},
 			output: func(file, _ string) string { return ghOneFileDiff(file, wantStdout, wantStderr) }},
-		{name: "the read under --verbose", args: []string{"api", "--verbose", "repos/acme/widgets/pulls/9"}, want: want{rest: 1, network: 1, guardREST: 1},
+		{name: "the read under --verbose", args: []string{"api", "--verbose", "repos/acme/widgets/pulls/9"}, want: want{rest: 1, network: 1},
 			output: func(stdout, _ string) string {
 				if !strings.Contains(stdout, "* Request to https://api.github.com/repos/acme/widgets/pulls/9\n> GET /repos/acme/widgets/pulls/9 ") {
 					return "standard output " + stdout + " holds no request line of the read"
 				}
 				return ""
 			}},
-		{name: "a read whose query holds a quote and non-ASCII text", args: []string{"api", odd}, want: want{rest: 1, network: 1, guardREST: 1},
+		{name: "a read whose query holds a quote and non-ASCII text", args: []string{"api", odd}, want: want{rest: 1, network: 1},
 			output: func(stdout, stderr string) string { return diff(stdout, oddStdout) + diff(stderr, oddStderr) }},
-		{name: "that read under --verbose", args: []string{"api", "--verbose", odd}, want: want{rest: 1, network: 1, guardREST: 1},
+		{name: "that read under --verbose", args: []string{"api", "--verbose", odd}, want: want{rest: 1, network: 1},
 			output: func(stdout, _ string) string {
 				if !strings.Contains(stdout, "* Request to https://api.github.com/repos/acme/widgets/issues?labels=") {
 					return "standard output " + stdout + " holds no request line of the read"
 				}
 				return ""
 			}},
-		{name: "a cacheable read", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 1, network: 1, guardREST: 1},
+		{name: "a cacheable read", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 1, network: 1},
 			output: func(_, stderr string) string { return diff(stderr, "") }},
-		{name: "the same read again", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 0, network: 0, guardREST: 1},
+		{name: "the same read again", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 0, network: 0},
 			output: func(_, stderr string) string { return diff(stderr, "") }},
 	} {
 		if tc.answer {
@@ -808,10 +804,6 @@ func ghReportLine(t *testing.T, record *ghCallRecord, final bool) map[string]any
 func TestGhObservationsSeparateUpstreamAttemptsFromLocalOutcomes(t *testing.T) {
 	t.Parallel()
 	record := ghCallForTest(t, nil)
-	record.guardAnswered(leakguard.VisibilityFromCurl)
-	if record.guardREST != 0 || record.gh.Charged != 0 {
-		t.Fatal("a visibility source guessed a curl request or answer")
-	}
 	for _, row := range []struct {
 		kind   ghCallKind
 		method string

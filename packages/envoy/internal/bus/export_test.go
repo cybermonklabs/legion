@@ -6,20 +6,41 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-const ReconnectRecheck = reconnectRecheck
+const (
+	ReconnectRecheck       = reconnectRecheck
+	StreamConfigGeneration = streamConfigGeneration
+)
 
-const LeaderReadTry = leaderReadTry
+var LeaderReadTry = leaderReadTry.again
+
+func AsPublished(items []contracts.Envelope) []BatchItem {
+	batch := make([]BatchItem, len(items))
+	for i, item := range items {
+		batch[i] = BatchItem{Subject: item.Topic, Item: item, MsgID: StoredMsgID(item)}
+	}
+	return batch
+}
+
+func WithTestMessageIDKey(t *testing.T) ConnectOption {
+	return WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex)))
+}
+
+const PublishAcknowledgementTimeout = publishAcknowledgementTimeout
 
 const (
 	ConnectRetryWait     = connectRetryWait
 	RecoveryFirstBackoff = recoveryFirstBackoff
 	RecoveryMaxBackoff   = recoveryMaxBackoff
 )
+
+// InfoOf is a server's answer about stream, with fields besides its type and the stream's name.
+func InfoOf(stream, fields string) string {
+	return `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + stream + `"},` + fields + `}`
+}
 
 var RunEventWorkName = runtime.FuncForPC(reflect.ValueOf((*Client).runEventWork).Pointer()).Name()
 
@@ -74,10 +95,6 @@ const UnreadableSubjectLine = unreadableSubjectLine
 
 const ListedDeletedMax = listedDeletedMax
 
-func BeforeReportEndsLife(conn *nats.Conn, before func()) {
-	lifeOf(conn).reportTaken.Store(&before)
-}
-
 var (
 	SkipAsRoot         = skipAsRoot
 	GuardBucket        = guardBucket
@@ -104,10 +121,10 @@ func AwaitClientTimers(t testing.TB, client *Client, fake *clocktest.Fake) {
 	fake.AwaitArmedAt(t, "the connection's life check", fake.Now().Add(lifeCheckEvery))
 }
 func SealRoomForTest(rooms *Rooms, subject string, data []byte) []byte {
-	return rooms.seal.seal(subject, data, time.Now())
+	return rooms.seal.Seal(subject, data, time.Now())
 }
 
 func OpenRoomForTest(rooms *Rooms, subject string, data []byte) ([]byte, bool) {
-	opened, _, ok := rooms.seal.open(subject, data, time.Now())
+	opened, _, ok := rooms.seal.Open(subject, data, time.Now())
 	return opened, ok
 }

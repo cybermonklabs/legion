@@ -1,7 +1,10 @@
 package main
 
+import "time"
+
 type versionsBootConfig struct {
-	VersionPassOff bool
+	VersionPassOff      bool
+	VersionPassInterval time.Duration
 }
 
 func collectBootVersionsCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {

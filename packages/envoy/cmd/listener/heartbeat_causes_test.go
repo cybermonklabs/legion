@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -249,9 +250,7 @@ func anotherTaskAdminRefollow(t *testing.T) {
 	})
 	r.a.storeEvent(t, contracts.LegacyAgentSubject(r.s.id))
 	standIn.receive(t, 1)
-	relayClock.AwaitArmedAt(t, "the unanswered frame's receipt deadline", relayClock.Now().Add(relayReceiptWait))
-	relayClock.Advance(relayReceiptWait)
-	relayClock.AwaitArmedAt(t, "the paused relay's restart deadline", relayClock.Now().Add(relayPauseFirst))
+	expireReceiptWaitIntoPause(t, relayClock, relayPauseFirst)
 	if err := r.js(t).DeleteConsumer(bus.Stream, r.s.consumer); err != nil {
 		t.Fatalf("remove the consumer of %s: %v", r.s.id, err)
 	}
@@ -383,6 +382,92 @@ func TestAFollowMadeAgainOutlastsTheUnansweredUpdateThatLeftIt(t *testing.T) {
 	c.register(t, s, "the heartbeat after that registration", wantUnchangedPath)
 }
 
+// holdRemoval keeps back the write with which an unsubscribe takes left off s's interest row, and
+// ends the unsubscribe before that write is answered. land lets the write reach the bucket, and
+// returns once the bucket has answered it.
+func (c *causeCase) holdRemoval(t *testing.T, rows *testnats.UnansweredRelay, s *causeSession, left string) (land func()) {
+	t.Helper()
+	release := make(chan struct{})
+	unhold := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unhold)
+	rows.HoldNext(release)
+	calling, hangUp := context.WithCancel(testwait.Context(t))
+	defer hangUp()
+	body, answered := unsubscribeBody(t, s.id, left), make(chan int, 1)
+	go func() {
+		answered <- c.a.sendWithContext(calling, http.MethodPost, "/v1/interests/unsubscribe", body, nil).Code
+	}()
+	testwait.UntilBeforeAnswer(t, "the removal's write of the row was sent", "the unsubscribe", answered, func() (int, bool) {
+		sent := rows.Sent()
+		return sent, sent == 1
+	})
+	hangUp()
+	if code := testwait.Receive(t, "the unsubscribe to end with its caller", answered); code != http.StatusServiceUnavailable {
+		t.Fatalf("the plant did not take: the unsubscribe whose write got no answer answered %d, want 503", code)
+	}
+	watch := testnats.Connect(t, c.url)
+	t.Cleanup(watch.Close)
+	subscribe := func(subject string) *natsgo.Subscription {
+		sub, err := watch.SubscribeSync(subject)
+		if err != nil {
+			t.Fatalf("watch %s: %v", subject, err)
+		}
+		return sub
+	}
+	next := func(sub *natsgo.Subscription, what string) *natsgo.Msg {
+		t.Helper()
+		msg, err := sub.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("wait for %s: %v", what, err)
+		}
+		return msg
+	}
+	return func() {
+		t.Helper()
+		writes, answers := subscribe(rows.Subject()), subscribe(natsgo.InboxPrefix+">")
+		if err := watch.Flush(); err != nil {
+			t.Fatalf("flush the watch of the late write: %v", err)
+		}
+		unhold()
+		late := next(writes, "the late write of the row")
+		for {
+			if next(answers, "the bucket's answer to the late write").Subject == late.Reply {
+				return
+			}
+		}
+	}
+}
+
+func (c *causeCase) requireRowHolds(t *testing.T, s *causeSession, topic, when string) uint64 {
+	t.Helper()
+	row, revision, err := c.a.harness.registry.RefreshAtLeader(testwait.Context(t), s.id)
+	if err != nil || !slices.Contains(row.Topics, topic) {
+		t.Fatalf("%s: %s's row holds %v at revision %d (%v), want %s", when, s.id, row.Topics, revision, err, topic)
+	}
+	return revision
+}
+
+func TestAFollowMadeAgainOnTheFullPathOutlastsTheRowsUnansweredRemoval(t *testing.T) {
+	t.Parallel()
+	const left, kept = "notifications.team.row-left", "notifications.team.row-kept"
+	s := newCauseSession(t, "late_row", left, kept)
+	url := testnats.URL(t)
+	rows := testnats.StartUnansweredRelayOn(t, url, testnats.KVSubject(bus.InterestBucket, s.id))
+	c := newCauseCaseOn(t, url, causeRigConfig{interestURL: rows.URL()})
+	c.keep(t, s)
+	land := c.holdRemoval(t, rows, s, left)
+
+	s.body = s.body.with("title", "a title that the row does not hold")
+	c.register(t, s, "the registration that follows the topic again", wantFullPath)
+	land()
+	followed := c.requireRowHolds(t, s, left, "after the late removal")
+	s.body = s.body.with("title", "another title that the row does not hold")
+	c.register(t, s, "the second registration", wantFullPath)
+	if revision := c.requireRowHolds(t, s, left, "after the second registration"); revision != followed {
+		t.Errorf("the second registration moved the row of %s from revision %d to %d, want no write of an unchanged row", s.id, followed, revision)
+	}
+}
+
 func TestANewListenerSetsTheFilterAgainAfterALateUpdateOfTheOneBefore(t *testing.T) {
 	t.Parallel()
 	const left, kept = "notifications.team.handed-left", "notifications.team.handed-kept"
@@ -436,6 +521,11 @@ func TestANewListenerSetsTheFilterAgainAfterALateUpdateOfTheOneBefore(t *testing
 	}
 }
 
+// A create that got no answer, that was still in flight when the registration answered, or that
+// ended with a consumer another listener had published does not count, and costs the session one
+// more full registration. In the fixed naming mode nats-server answers a create that equals the
+// consumer it already has as if it had made it, so a consumer that another listener made a moment
+// before with the same settings counts as this listener's own.
 func TestARegistrationThatLostTheCreateToAnotherListenerIsNotKept(t *testing.T) {
 	t.Parallel()
 	c := newHeartbeatCase(t, causeRigConfig{})
@@ -735,6 +825,23 @@ func TestAHeartbeatPastTheTrustKeepsTheTimeOfItsEntryWrite(t *testing.T) {
 	c.fullThenUnchanged(t, s, "a heartbeat with too little time left")
 }
 
+func TestARegistrationIsNotRememberedWhileTheSideIsNotKnown(t *testing.T) {
+	t.Parallel()
+	c, session := newCauseCase(t, causeRigConfig{}), newCauseSession(t, "side_not_known", "notifications.team.moves")
+	records := followMoves(t, c.a.sessionConsumerRig)
+	c.register(t, session, "the first registration", wantFullPath)
+	awaitPulled(t, c.a.consumers, []string{session.id})
+	c.register(t, session, "the heartbeat after it", wantUnchangedPath)
+
+	records.reads.fail.Store(true)
+	session.body["delivery"] = map[string]any{"consumer": true, "epoch": "epoch-2"}
+	for _, what := range []string{"a registration that takes the consumer as it stands", "the heartbeat after it"} {
+		c.register(t, session, what, wantFullPath)
+	}
+	records.reads.fail.Store(false)
+	c.fullThenUnchanged(t, session, "the end of the outage")
+}
+
 func TestAHeartbeatPastTheTrustFollowsTheErrorThatTheHubAnswers(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -750,7 +857,7 @@ func TestAHeartbeatPastTheTrustFollowsTheErrorThatTheHubAnswers(t *testing.T) {
 		{
 			"ARefusalTakesTheFullPath",
 			&jetstream.APIError{Code: http.StatusInternalServerError, Description: "a consumer read the row planted the server to refuse"},
-			causeWant{path: causeFull, status: http.StatusServiceUnavailable, reason: string(refusedConsumerError)},
+			causeWant{path: causeFull, status: http.StatusServiceUnavailable, reason: refusal.ConsumerError.String()},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -779,12 +886,12 @@ func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 	c.keep(t, s)
 	requireRegistrationMemory(t, c.a, 1, "the kept session, before the listener loses its binding")
 
-	c.a.relays.setOwned(false)
+	c.a.relays.clearOwned(nil)
 	awaitRegistrationMemory(t, c.a, 0, "the listener lost its machine's durable binding")
 	c.register(t, s, "a heartbeat while the listener holds no durable binding", wantFullPath)
 	c.register(t, s, "a second heartbeat while the listener holds no durable binding", wantFullPath)
 
-	c.a.relays.setOwned(true)
+	c.a.relays.setOwned(endlessTerm())
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	requireRegistrationMemory(t, c.a, 0, "the listener regained its machine's durable binding, before any heartbeat")
 	c.register(t, s, "the first registration once the listener regained its machine's durable binding", wantFullPath)
@@ -793,12 +900,28 @@ func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 
 func TestAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T) {
 	t.Parallel()
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the stream read after its create refused: %t", refused), func(t *testing.T) {
+			t.Parallel()
+			testAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t, refused)
+		})
+	}
+}
+
+func testAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T, refused bool) {
+	url := testnats.URL(t)
+	stall := startSubjectStallRelay(t, url)
 	relayClock := clocktest.New(time.Now())
-	c := newHeartbeatCase(t, causeRigConfig{relayClock: relayClock})
+	c := newCauseCaseOn(t, url, causeRigConfig{relayClock: relayClock, clientURL: stall.relayed}, heartbeatWireSubject)
 	s := newCauseSession(t, "restart_start", "notifications.team.restart-start")
 	c.keep(t, s)
 	old := c.a.startSeq(t, s.id)
-	c.recreateAtFloor(t, s, relayClock)
+	var recreated []func()
+	if refused {
+		refuse := refuseStreamReadAfterCreate(t, stall, c.a.deps.consumers.consumers, testnats.Connect(t, url))
+		recreated = append(recreated, refuse)
+	}
+	c.recreateAtFloor(t, s, relayClock, recreated...)
 	start := c.a.startSeq(t, s.id)
 	if start <= old {
 		t.Fatalf("the plant did not take: the restart left the consumer of %s at %d, want a start past %d", s.id, start, old)

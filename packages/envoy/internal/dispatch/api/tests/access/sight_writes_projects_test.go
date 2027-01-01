@@ -17,7 +17,7 @@ import (
 )
 
 var sightMachineWrites = regexp.MustCompile(`/runs/|/steps/\{id\}/(rating|experiment)|attestations/|/role-holder|/notice-comments|/tasks/|/workflow/|/legion/fence|/legion-outages|/privacy-state/` +
-	`|/session-moves/(assign|consume)|/projects/\{key\}/results|/credential-|/machine-login-lookups|/members/|/projects/\{key\}/access|/deliveries/\{attempt\}|/settings/delivery`)
+	`|/session-moves/(assign|consume)|/projects/\{key\}/(spec-check-)?results|/credential-|/machine-login-lookups|/members/|/projects/\{key\}/access|/deliveries/\{attempt\}|/settings/delivery`)
 
 func (w *sightWalk) machines(writer sightCaller) {
 	w.t.Helper()
@@ -61,12 +61,12 @@ func (w *sightWalk) projects(writer sightCaller, repo string) {
 			ask("the gated steps", put, v+key+"/gated-steps", at+"/gated-steps", map[string]any{"steps": []string{"spec"}})
 			ask("proven sessions on", put, v+key+"/proven-sessions", at+"/proven-sessions", map[string]any{})
 			ask("proven sessions off", remove, v+key+"/proven-sessions", at+"/proven-sessions", map[string]any{})
-			ask("a source of specs", put, v+key+"/spec-sources/{owner}/{repo}", at+"/spec-sources/"+repo, map[string]any{"branch": "main"})
-			ask("the source of specs removed", remove, v+key+"/spec-sources/{owner}/{repo}", at+"/spec-sources/"+repo, map[string]any{})
 		} else {
 			ask("the project's settings", patch, v+key, at, map[string]any{"default_assignee": "alice", "gated_steps": []string{"spec"}})
 			ask("the project's settings back", patch, v+key, at, map[string]any{"gated_steps": []string{}})
 		}
+		ask("a source of specs", put, v+key+"/spec-sources/{owner}/{repo}", at+"/spec-sources/"+repo, map[string]any{"branch": "main"})
+		ask("the source of specs removed", remove, v+key+"/spec-sources/{owner}/{repo}", at+"/spec-sources/"+repo, map[string]any{})
 		w.send(sightCaller{login: "alice"}, sightWrite{step: "the controller", method: put, path: at + "/controller", body: map[string]any{"session": nil}})
 		ask("the controller cleared", put, v+key+"/controller", at+"/controller", map[string]any{"session": nil})
 		ask("a source of the architecture", put, v+key+"/architecture-sources/{owner}/{repo}", at+"/architecture-sources/"+repo, map[string]any{"branch": "main"})

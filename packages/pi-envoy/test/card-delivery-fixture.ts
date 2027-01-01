@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   type Envelope,
@@ -16,6 +16,7 @@ import {
   deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
+  natsConnection,
   type OmpNatsGuard,
   ompNatsGuard,
   ompRoot,
@@ -339,7 +340,11 @@ export interface CardSession {
   send(
     label: string,
     message?: PersonMessage,
-    options?: { readonly mode?: "aside" | "steer"; readonly storedAt?: string }
+    options?: {
+      readonly isGivenAgain?: boolean;
+      readonly mode?: "aside" | "steer";
+      readonly storedAt?: string;
+    }
   ): Promise<string>;
   post(label: string, message?: PersonMessage): Promise<string>;
   issueMessage(
@@ -366,6 +371,7 @@ export interface CardSession {
   startupEnded(): string | undefined;
   setupHeld(): Promise<void>;
   releaseSetup(): void;
+  heartbeats(count: number): Promise<void>;
 }
 
 async function until<T>(
@@ -396,6 +402,8 @@ async function startSession(
     readonly watchAgentParking?: boolean;
     readonly probeTaskThreads?: boolean;
     readonly showsSubagentNotices?: boolean;
+    readonly heartbeatMs?: number;
+    readonly skill?: { readonly name: string; readonly words: string };
   } = {}
 ): Promise<CardSession> {
   const {
@@ -562,6 +570,15 @@ async function startSession(
     for (const turn of turns) turn.reply([text("Case over.")]);
   });
   await writeStandinProfile(home, base, config);
+  if (options.skill !== undefined) {
+    const { name, words } = options.skill;
+    const skill = path.join(home, ".omp", "agent", "skills", name);
+    await mkdir(skill, { recursive: true });
+    await writeFile(
+      path.join(skill, "SKILL.md"),
+      `---\nname: ${name}\ndescription: The skill of a case\n---\n\n${words}\n`
+    );
+  }
 
   const extensionsFor = async (): Promise<string[]> => {
     const loaded: string[] = [];
@@ -651,12 +668,16 @@ export default function (pi) {
         home,
         workspace,
         sessions,
+        skills: options.skill !== undefined,
         env: {
           ENVOY_URL: base,
           ENVOY_NATS_URL: nats,
           DISPATCH_URL: base,
           DISPATCH_TOKEN,
           ...(holdStartup ? { ENVOY_PASS_DEADLINE_MS: String(Math.floor(timeLeft())) } : {}),
+          ...(options.heartbeatMs === undefined
+            ? {}
+            : { ENVOY_HEARTBEAT_MS: String(options.heartbeatMs) }),
         },
         args,
         onFrame: (frame) => {
@@ -692,7 +713,7 @@ export default function (pi) {
   await start([]);
   let sid = await registered(0);
 
-  const connection: NatsConnection = await connect({ servers: nats });
+  const connection: NatsConnection = await natsConnection(connect, nats, "the card deliveries");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();
@@ -814,12 +835,14 @@ export default function (pi) {
       expect(refusal instanceof errors.RequestError && refusal.isNoResponders()).toBe(true);
     },
     async send(label, message = personMessage("SEND", label), sendOptions = {}) {
-      const { mode = "steer", storedAt } = sendOptions;
+      const { isGivenAgain = false, mode = "steer", storedAt } = sendOptions;
       sends.set(message.id, { body: message.body, mode });
       await relayFrame(
         `the session to take Send ${label}`,
         dispatchMessageEnvelope(sid, message.id, message.body, label, mode),
-        storedAt
+        storedAt,
+        stored(),
+        isGivenAgain ? listener : connection
       );
       await until(
         `Dispatch's accept of Send ${label}`,
@@ -981,6 +1004,14 @@ export default function (pi) {
       );
     },
     releaseSetup,
+    async heartbeats(count) {
+      const due = registrations().length + count;
+      await until(
+        `${count} more heartbeats`,
+        () => (registrations().length >= due ? true : undefined),
+        closed
+      );
+    },
   };
   return session;
 }

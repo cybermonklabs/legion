@@ -1,7 +1,15 @@
 import type { RoleReleaseMode } from "@legion/contracts/envoy-native";
 import type { RoleNotice } from "../../../src/native/host";
 import type { RoleAnswer } from "../../../src/native/role";
-import { asksWho, type Calls, epochOf, type Flight, type Verb } from "./calls";
+import {
+  asksWho,
+  type Calls,
+  epochOf,
+  type Flight,
+  SETTLES_AT_END_MS,
+  SETTLES_MS,
+  type Verb,
+} from "./calls";
 import { isMine, ME, type RoleService } from "./service";
 
 const CLAIM_WITHIN_MS = 3_000;
@@ -9,6 +17,7 @@ const LET_GO_MS = 11_000;
 const RECEIPTS_FIRST_MS = 10_000;
 const TOLD_AT_LAST_MS = 5 * 60_000;
 const LOOKS_MS = 12 * 60_000;
+const SLOW_LOOK_MS = 5 * 60_000;
 const LONGEST_PAUSE_MS = 60_000;
 const LONGEST_REPEAT_MS = 24_000;
 const YOUNG_MS = 10_000;
@@ -29,7 +38,12 @@ export interface Word {
   mustWin: boolean;
   isEnded: boolean;
   isLeftToKnown: boolean;
+  isHeldOpen: boolean;
+  wasGranted: boolean;
   goesOn: boolean;
+  isByForce: boolean;
+  isForced: boolean;
+  mustLook: boolean;
   claims: number;
   looks: number;
   freeEpoch: bigint | undefined;
@@ -57,12 +71,18 @@ export interface Answered {
   readonly epoch: bigint | undefined;
   readonly isOfProcess: boolean;
   readonly isHandedBack: boolean;
+  readonly isLeftOver: boolean;
   settled(): void;
 }
 
 interface Free {
   readonly at: number;
   readonly epoch: bigint | undefined;
+}
+
+interface Unnamed {
+  readonly at: number;
+  readonly flight: number;
 }
 
 interface LeftOver {
@@ -105,6 +125,11 @@ export class RoleJudge {
   isPending = false;
   isDoubled = false;
   hasLookedLast = false;
+  lookedAt = Number.NEGATIVE_INFINITY;
+  hasBeaten = false;
+  beatAt = Number.NEGATIVE_INFINITY;
+  isLastSlow = false;
+  askedAfter: number | undefined;
   moves = 0;
   lastRead = 0;
   spoke = 0;
@@ -112,11 +137,11 @@ export class RoleJudge {
   newest: Knowledge = { epoch: 0n, who: NOBODY, named: 0n, keeps: false };
   doubtedAt: number | undefined;
   againAt = Number.NEGATIVE_INFINITY;
+  countedAt = Number.NEGATIVE_INFINITY;
+  restsUntil: number | undefined;
   isLossOpen = false;
   givingBack: string | undefined;
   contested: { readonly at: number; readonly call: number } | undefined;
-  isRestoredLate = false;
-  isRestoredAfterLooks = false;
   mayAskOwn = false;
   isReadAnswered = false;
   askedInVain: Knowledge | undefined;
@@ -126,12 +151,14 @@ export class RoleJudge {
   letGoAt: number | undefined;
   rightsAt = Number.NEGATIVE_INFINITY;
   free: Free | undefined;
+  unnamed: Unnamed | undefined;
   readonly readMoves = new Map<number, number>();
   look: { readonly at: number; readonly moves: number } | undefined;
   endedAt: number | undefined;
   claimedAt = Number.NEGATIVE_INFINITY;
   claimOwedAt: number | undefined;
   silentAt = Number.NEGATIVE_INFINITY;
+  lastAsking = 0;
   upAt: number;
   reads = 0;
   readonly #then = new Map<number, Knowledge>();
@@ -201,8 +228,34 @@ export class RoleJudge {
     );
   }
 
+  get slowLookAt(): number {
+    const isGivenUp = !this.isWanted && this.claimedAt > Number.NEGATIVE_INFINITY;
+    const isAsking = this.askedAfter !== undefined || this.#isReading;
+    const isQuiet = isGivenUp && this.hasLookedLast && !isAsking;
+    return isQuiet ? this.lookedAt + SLOW_LOOK_MS : Number.POSITIVE_INFINITY;
+  }
+
+  get #isForNewRights(): boolean {
+    const isLast = ({ sentAt }: Flight) => sentAt - this.rightsAt >= LOOKS_MS;
+    return this.hasBeaten && !this.#calls.of("claim").some((one) => one.isSettled && isLast(one));
+  }
+
+  get #isReading(): boolean {
+    const read = this.#calls.of("read").find(({ id }) => id === this.lastRead);
+    return read !== undefined && !read.isSlowLook && this.#calls.isHere(read);
+  }
+
+  #isSlowLookDue(now: number): boolean {
+    return now >= this.slowLookAt;
+  }
+
   #isFree(now: number): boolean {
     return this.#service.isFree(now, this.wasOurs ? undefined : this.previous);
+  }
+
+  #isHidden(now: number): boolean {
+    const hold = this.#service.holdAt(now);
+    return hold !== undefined && this.#service.hidden.has(hold.session);
   }
 
   rests(verb: Verb, until: number): void {
@@ -216,13 +269,15 @@ export class RoleJudge {
   says(kind: Word["kind"], seen: bigint | undefined, now: number, previous?: string): void {
     this.previous = previous ?? this.previous;
     const { isAllowed } = this.#service;
-    const canWin = seen !== undefined || this.#isFree(now);
+    const canWin =
+      seen !== undefined || this.#isFree(now) || (kind === "take" && this.#isHidden(now));
     this.words += 1;
     this.moves += 1;
     const isAsking = kind === "want" || kind === "take";
     this.isLossOpen &&= isAsking && this.told?.kind !== "lost";
     this.told = undefined;
     this.free = undefined;
+    this.unnamed = undefined;
     this.askedInVain = undefined;
     this.isLeftAlone = false;
     this.isNameOwed = false;
@@ -236,12 +291,20 @@ export class RoleJudge {
       mustWin: isAllowed && canWin,
       isEnded: false,
       isLeftToKnown: false,
+      isHeldOpen: false,
+      wasGranted: false,
       goesOn: false,
+      isByForce: kind === "take" && seen === undefined,
+      isForced: false,
+      mustLook: false,
       claims: 0,
       looks: 0,
       freeEpoch: undefined,
     };
-    if (isAsking) return;
+    if (isAsking) {
+      this.lastAsking = this.words;
+      return;
+    }
     this.mode = kind;
     this.handedOver = { mode: kind, word: this.words };
     this.isPending = false;
@@ -252,16 +315,19 @@ export class RoleJudge {
 
   sent(flight: Flight, now: number, receiptsBy: number): void {
     const epoch = epochOf(flight);
-    const { newest, leftOver, free } = this;
+    const { newest, leftOver, free, unnamed } = this;
     this.#then.set(flight.id, newest);
     const isOfLeftOver = flight.request.verb === "release" && epoch === leftOver?.epoch;
     if (epoch !== undefined && (this.over.has(epoch) || isOver(newest, epoch)) && !isOfLeftOver) {
       this.fail("a call goes out under an epoch that is over");
     }
-    if (asksWho(flight)) this.free = undefined;
+    if (asksWho(flight)) {
+      this.free = undefined;
+      this.unnamed = undefined;
+    }
     switch (flight.request.verb) {
       case "claim":
-        this.#claimSent(flight, free?.at === now ? free : undefined);
+        this.#claimSent(flight, free?.at === now ? free : undefined, unnamed?.at === now);
         this.claimedAt = now;
         this.claimOwedAt ??= now;
         break;
@@ -272,16 +338,22 @@ export class RoleJudge {
         this.reads += 1;
         this.askedInVain = undefined;
         if (this.word !== undefined) this.word.looks += 1;
-        const isOfRole = this.isHeard || this.question !== undefined;
+        const isKnown = this.isWanted && this.knowsOurs;
+        const isOfRole = this.isHeard || isKnown || this.askedAfter !== undefined;
         const isOfWish = this.isBlind && !this.word?.isEnded;
-        const isRepeat = this.lastRead > 0 && !this.isReadAnswered;
+        const isRepeat = this.lastRead > 0 && !this.isReadAnswered && !this.isLastSlow;
         this.isReadAnswered = false;
         const isOther = !isOfRole && !isOfWish && !isRepeat && !this.mayAskOwn;
         this.mayAskOwn = false;
-        if (this.hasLookedLast && isOther && !this.#isWaiting(now)) {
+        const isGivenUp = this.hasLookedLast && this.endedAt === undefined;
+        flight.isSlowLook = isGivenUp && isOther && !this.#isWaiting(now);
+        if (flight.isSlowLook && !(this.hasBeaten && this.#isSlowLookDue(now))) {
           this.fail("the looks go on after one that went out after the 12 minutes is answered");
         }
-        if (this.look?.at === now && this.look.moves === this.moves) {
+        this.isLastSlow = flight.isSlowLook;
+        this.hasBeaten = false;
+        const isAgain = this.look?.at === now && this.look.moves === this.moves;
+        if (isAgain && !this.#canSettle(now)) {
           this.fail("the same look goes again at once, and nothing has moved");
         }
         this.lastRead = flight.id;
@@ -296,9 +368,13 @@ export class RoleJudge {
     }
   }
 
-  #claimSent(flight: Flight, free: Free | undefined): void {
+  #claimSent(flight: Flight, free: Free | undefined, isUnnamed: boolean): void {
     const { word, newest } = this;
-    if (word !== undefined && word.claims > 0) this.againAt = flight.sentAt;
+    if (word !== undefined && word.claims > 0) {
+      this.againAt = flight.sentAt;
+      if (this.restsUntil !== undefined) this.countedAt = flight.sentAt;
+    }
+    this.restsUntil = undefined;
     if (this.endedAt !== undefined) this.fail("a claim goes after the end of the program");
     const { request } = flight.request;
     const named = "previous_session_id" in request ? request.previous_session_id : undefined;
@@ -308,6 +384,7 @@ export class RoleJudge {
     if (flight.request.verb === "claim" && flight.request.request.mode === "hard") {
       const seen = flight.request.request.if_epoch;
       const isOfHost = word?.seen !== undefined;
+      if (seen === undefined && isUnnamed && word !== undefined) this.#forces(word);
       if (word?.kind !== "take" || (isOfHost && word.seen !== seen)) {
         this.fail("a claim by force goes against a newer word of the host");
       } else if (word.isEnded) this.fail("a claim by force goes for a wish that has ended");
@@ -317,28 +394,30 @@ export class RoleJudge {
       if (seen !== undefined && !isOfHost && seen !== word?.freeEpoch) {
         this.fail("a claim by force names an epoch that neither the host nor its look has named");
       }
-      const isOut = ({ id, word: of, isSettled }: Flight) =>
-        id !== flight.id && of === this.words && !isSettled;
-      if (seen === undefined && this.#calls.of("claim").some(isOut)) {
-        this.fail("a claim by force without an epoch goes twice, and the first has no answer");
-      }
-      if (seen === undefined && free === undefined) {
-        this.fail("a claim by force without an epoch goes, and the last thing was no free role");
-      } else if (seen === undefined && free?.epoch !== undefined) {
+      if (seen === undefined && free?.epoch !== undefined) {
         this.fail("a claim by force goes without the epoch that its look has named");
+      } else if (seen === undefined && !isUnnamed) {
+        this.fail(
+          "a claim by force without an epoch goes, and no refusal without a name asks for it"
+        );
       }
     } else if (word?.kind === "take" && !word.isEnded) {
       const isNamed = word.seen !== undefined || free?.epoch !== undefined;
       if (isNamed && word.claims === 0) {
         this.fail("a soft claim goes for a claim by force that has an epoch to name");
       }
+      if (word.mustLook) {
+        this.fail("a soft claim follows one by force without an epoch, and no look has an answer");
+      }
+      if (!isNamed && free !== undefined) this.#goesSoftly(word);
     }
     if (this.#isHeldBack) {
       this.fail("a claim goes while the release of an epoch that is over still has to go");
     }
-    if (this.isLeftAlone) {
+    if (this.isLeftAlone && !this.#isForNewRights) {
       this.fail("a claim follows a refusal in its own name beside a hold, and nothing asks for it");
     }
+    this.isLeftAlone = false;
     if (word?.isLeftToKnown) {
       this.fail("a claim goes before the library has asked who took the role");
     }
@@ -360,12 +439,19 @@ export class RoleJudge {
     if (word !== undefined) word.claims += 1;
     this.contested = undefined;
     this.hasLookedLast = false;
-    this.isRestoredLate = false;
-    this.isRestoredAfterLooks = false;
+    this.hasBeaten = false;
     if (this.isPending) this.pendingWaits += 1;
     this.pendingAt = undefined;
     this.doubtedAt = undefined;
     this.letGoAt = undefined;
+  }
+
+  #forces(word: Word): void {
+    Object.assign(word, { kind: "take", isForced: false, mustLook: true });
+  }
+
+  #goesSoftly(word: Word): void {
+    Object.assign(word, { kind: "want", isForced: true });
   }
 
   #releaseSent(flight: Flight, now: number, receiptsBy: number): void {
@@ -374,12 +460,20 @@ export class RoleJudge {
     const isOfLeftOver = leftOver !== undefined && leftOver.epoch === epochOf(flight);
     if (isOfLeftOver) leftOver.hasGone = true;
     const isOfHold = !isOfLeftOver && ours !== undefined && ours.epoch === epochOf(flight);
+    const isSame = (one: Flight) => one.id !== flight.id && epochOf(one) === epochOf(flight);
+    const triesHere = this.#calls.of("release").filter((one) => this.#calls.isHere(one));
+    const isOwedHere = isOfHold && this.isOwed && !this.isNamed("receipt", now);
+    const waitsBy = Math.min(this.upAt + LOOK_COUNTS_MS, receiptsBy);
+    if (isOwedHere && !triesHere.some(isSame) && now < waitsBy) {
+      this.fail("a release goes out beside an open receipt of its epoch on a new connection");
+    }
     if (this.isLetGo) {
       const mode = flight.request.verb === "release" ? flight.request.request.mode : this.mode;
       if (this.mode !== undefined && mode !== this.mode)
         this.fail(`the role goes by ${mode} and not by ${this.mode}`);
       const by = Math.min((word?.at ?? 0) + RECEIPTS_FIRST_MS, receiptsBy);
-      if (isOfHold && this.isOwed && !this.isNamed("receipt", now) && now < by) {
+      const isEarly = now < by && !this.#isRepeatedRelease(flight);
+      if (isOfHold && this.isOwed && !this.isNamed("receipt", now) && isEarly) {
         this.fail("the role is released before a handled message has its receipt");
       }
       const isOpen = this.isWithHost && !this.isRefused && this.endedAt === undefined;
@@ -407,6 +501,31 @@ export class RoleJudge {
     }
   }
 
+  #isRepeatedRelease(flight: Flight): boolean {
+    const isEarlier = (one: Flight) => one.id !== flight.id && one.word > this.lastAsking;
+    return this.#calls
+      .of("release")
+      .some((one) => isEarlier(one) && epochOf(one) === epochOf(flight));
+  }
+
+  beats(now: number): void {
+    this.hasBeaten = true;
+    this.beatAt = now;
+  }
+
+  isPassedOver({ isSlowLook }: Flight, answer: RoleAnswer): boolean {
+    return isSlowLook && ownEpochIn(answer) === undefined;
+  }
+
+  looked(flight: Flight, answer: RoleAnswer, now: number): void {
+    const isDefinite = answer.result !== "unavailable";
+    if (isDefinite && flight.id === this.lastRead) this.isReadAnswered = true;
+    if (isDefinite && flight.sentAt - this.claimedAt >= LOOKS_MS) this.hasLookedLast = true;
+    if (isDefinite) this.lookedAt = Math.max(this.lookedAt, flight.sentAt);
+    if (isDefinite && flight.id > (this.askedAfter ?? flight.id)) this.askedAfter = undefined;
+    this.look = isDefinite ? { at: now, moves: this.readMoves.get(flight.id) ?? 0 } : undefined;
+  }
+
   answered(flight: Flight, answer: RoleAnswer, now: number): Answered {
     const { word, told, words, reads, newest } = this;
     const wasOpen = word?.isEnded === false;
@@ -424,12 +543,17 @@ export class RoleJudge {
     const isForced = request.verb === "claim" && request.request.mode === "hard";
     if (isForced && isOwnName && !isEarlierTry && isOfWord && word !== undefined) {
       word.mustWin &&= this.#isFree(now);
+      if (request.request.if_epoch === undefined) this.#goesSoftly(word);
     }
     const isOfHolder = (verb === "claim" || verb === "read") && !isRefusal;
     const own = ownEpochIn(answer);
     const isOld = own !== undefined && isOver(newest, own);
     const isLeftOver = isOld && isOver(then, own) && (verb === "claim" || newest.who !== OURS);
     const isLastTry = isTaken && !isEarlierTry;
+    const isSoft = request.verb === "claim" && request.request.mode === "soft";
+    const isOfForce = isSoft && isOfWord && wasOpen && word?.isForced === true;
+    const isUnnamed = isOfForce && isLastTry && whoIn(answer) === UNNAMED;
+    this.unnamed = isUnnamed ? { at: now, flight: flight.id } : undefined;
     const isSameHolder = whoIn(answer) === then.who;
     const hasLeft = newest.who === NOBODY && newest.named === then.named;
     const isOfBefore = isLastTry && isSameHolder && hasLeft;
@@ -469,15 +593,10 @@ export class RoleJudge {
     const { leftOver } = this;
     const isOfOldRelease = verb === "release" && epoch === leftOver?.epoch;
     const isOfLeftOver = isOfOldRelease && leftOver !== undefined && flight.id > leftOver.after;
-    if (verb === "read") {
-      const isDefinite = answer.result !== "unavailable";
-      if (isDefinite && flight.id === this.lastRead) this.isReadAnswered = true;
-      if (isDefinite && flight.sentAt - this.claimedAt >= LOOKS_MS) this.hasLookedLast = true;
-      this.look = isDefinite ? { at: now, moves: this.readMoves.get(flight.id) ?? 0 } : undefined;
-    } else {
+    if (verb === "read") this.looked(flight, answer, now);
+    else {
       const isSecond = isRefusal && this.isRefused && flight.id < this.lastRead;
-      const isCrossed = answer.result === "done" && flight.id < this.lastRead;
-      if (!isSecond && (!isOfOldRelease || isCrossed)) this.moves += 1;
+      if (!isSecond && !isOfOldRelease) this.moves += 1;
     }
     if (isRefusal) {
       this.isHeard = false;
@@ -503,13 +622,10 @@ export class RoleJudge {
       verb === "release" && leftOver?.isLate && epoch !== undefined && epoch > leftOver.epoch;
     const isLook = verb === "read" && isOfHolder && answer.result !== "unavailable";
     const isFoundGone = isLook && leftOver !== undefined && flight.id > leftOver.after;
-    if (own !== undefined && !flight.isFromBeforeRestore) {
-      this.isRestoredLate = false;
-      this.isRestoredAfterLooks = false;
-    }
     if (isLeftOver) {
       const isLate = newest.who === OURS && newest.epoch > then.epoch;
       const after = this.#calls.all.length;
+      if (word !== undefined && verb === "read") word.isHeldOpen = false;
       this.leftOver = { epoch: own, at: now, after, isLate, hasGone: false };
     } else if (isFoundGone && own !== leftOver.epoch) {
       for (const release of this.#calls.of("release")) {
@@ -523,8 +639,12 @@ export class RoleJudge {
     }
     const holder = holderIn(answer);
     const isOther = holder !== undefined && holder.session !== ME.session;
-    if (saysWho && (holder !== undefined || answer.result === "held")) {
-      this.isOfOther = holder !== undefined && !isMine(holder);
+    if (saysWho && holder !== undefined && !isMine(holder) && word !== undefined) {
+      word.isByForce = false;
+      word.isForced = false;
+    }
+    if (saysWho && (holder !== undefined || isTaken || answer.result === "held")) {
+      this.isOfOther = isTaken || (holder !== undefined && !isMine(holder));
       if (this.isOfOther && this.isHandled) this.isPassedOn = true;
     }
     this.wasOurs ||= own !== undefined || (verb === "read" && !!holder && isMine(holder));
@@ -538,6 +658,12 @@ export class RoleJudge {
     if (isOwnName && !isFollowed && this.newest.who === OURS && word?.isEnded) {
       this.isLeftAlone = this.isWish;
     }
+    const isOwnFree = verb === "read" && freeEpoch !== undefined && this.known.has(freeEpoch);
+    const isOverNow = isLeftOver || isOfLeftOver || isOwnFree;
+    if (isOverNow || isOwnName || ["claim_again", "no_lease"].includes(answer.result)) {
+      const isQuiet = now - this.countedAt >= LONGEST_PAUSE_MS;
+      this.restsUntil ??= isQuiet ? now : now + LONGEST_PAUSE_MS;
+    }
     const hasClaimed = this.#calls.of("claim").some(({ id }) => id > flight.id);
     const isLeft = told?.kind === "lost" && word?.isEnded;
     if (this.newest.who !== OURS || this.isRefused || this.#isHeldBack) this.doubtedAt = undefined;
@@ -547,13 +673,20 @@ export class RoleJudge {
       if (!isForced) this.doubtedAt ??= isPaused ? now + LONGEST_PAUSE_MS : now;
       else if (this.isBlind && isOfWord && !isFree) word.kind = "want";
     }
+    const isClaimAnswered = verb === "claim" && (!isFollowed || own !== undefined);
+    if (word !== undefined && isOfWord && (verb === "read" || isClaimAnswered)) {
+      word.mustLook &&= answer.result === "unavailable";
+    }
     const isCrossed = isLastTry && isOfWord && !saysWho && !isOfBefore;
     const [refused, last] = [whoIn(answer), newest.who].map((who) => nameOf(who).session);
     const isKept = refused === last && this.keepsFromUs(flight, answer) && this.#isKept;
-    if (isCrossed && !isKept && word?.isEnded === false) {
+    if (isUnnamed) {
+      if (saysWho && word !== undefined) this.#forces(word);
+    } else if (isCrossed && !isKept && word?.isEnded === false) {
       this.contested = { at: now, call: this.#calls.all.length };
       word.goesOn = true;
     } else if (word !== undefined && this.isWish && !word.isEnded) {
+      word.wasGranted ||= answer.result === "held" && isOfWord && !isLeftOver;
       const isOfTry = !isEarlierTry && !isOwnName && !isLeftOver;
       const isClaimOfWish = verb === "claim" && isOfWord && isOfTry;
       const isReleasing = this.#calls
@@ -561,17 +694,41 @@ export class RoleJudge {
         .some((release) => !release.isSettled && epochOf(release) === own);
       const isFound = verb === "read" && isOfWord && saysWho && own !== undefined && !isReleasing;
       const isAskedSince = isOfWord && flight.id > this.refusedBy;
-      const isNamedWait = this.isNamed("claim", now) && !this.isClaimOut();
+      const isNamedWait = this.isNamed("claim", now);
       const isShown = verb === "read" && isAskedSince && saysWho && isAnother(this.newest.who);
       const isBeyond = word.seen === undefined || this.newest.named > word.seen;
       const isTaken = isShown && isBeyond && (this.isBlind || isNamedWait);
+      const isSameKeeper = isOfWord && newest.who === this.newest.who && this.#isKept;
+      const isOfOpen = verb === "read" && saysWho && word.isHeldOpen;
+      const isSettling = isOfOpen && (isAskedSince || isSameKeeper);
+      const isLossTold = word.isHeldOpen && told?.kind === "lost";
+      const isLastOut = verb === "claim" && isLossTold && !this.isClaimOut();
       const { contested } = this;
       const isDecided = verb === "read" && contested !== undefined && flight.id > contested.call;
       if (isDecided) this.contested = undefined;
-      word.isLeftToKnown ||= isClaimOfWish || isTaken || isFound;
+      word.isLeftToKnown ||= isClaimOfWish || isTaken || isFound || isSettling || isLastOut;
       this.#weighs(word);
     }
     const { claims } = word ?? { claims: 0 };
+    const isHidden = answer.result === "no_lease" && isOfWord && !saysWho && this.#isKept;
+    const isSettledByAge = isHidden && word?.isHeldOpen === true && !this.isClaimOut();
+    if (isSettledByAge) {
+      word.isHeldOpen = false;
+      if (told?.kind === "lost") word.isEnded = true;
+      else {
+        word.kind = "want";
+        this.newest = { ...this.newest, who: NOBODY };
+      }
+    }
+    const isKnownFree = freeEpoch !== undefined || this.newest.who === NOBODY;
+    const isFound =
+      this.isBlind && isOfWord && word?.isEnded === false && isKnownFree && this.free?.at === now;
+    const isFoundAgain = isFound && freeEpoch === undefined && claims > 0;
+    const isSoftNow = word?.isByForce === true && word.kind === "want" && !word.isEnded;
+    const isForcedAgain = isSoftNow && this.free?.at === now && freeEpoch === undefined;
+    if (isFoundAgain || (isForcedAgain && this.newest.who === NOBODY)) this.#goesSoftly(word);
+    if (word !== undefined && this.free?.at === now && freeEpoch !== undefined)
+      word.isForced = false;
     return {
       isRefusal,
       isOfWord,
@@ -582,6 +739,7 @@ export class RoleJudge {
       epoch: "holder_epoch" in answer ? answer.holder_epoch : undefined,
       isOfProcess: holder?.session === ME.session,
       isHandedBack: holder?.handedBack === true && holder.isLive,
+      isLeftOver,
       settled: () => {
         if (this.words !== words || this.endedAt !== undefined || !this.isWish) return;
         if (isPassed && this.reads === reads && !this.isNamed("read", now)) {
@@ -598,7 +756,9 @@ export class RoleJudge {
         const last = told?.kind === "lost" ? told.holder : undefined;
         const isNews = saysWho && isOther && last !== undefined && last !== holder.session;
         const isForced = word?.kind === "take" && wasOpen && about <= (word.seen ?? -1n);
-        if (isNews && !isForced && verb === "read" && this.told?.holder !== holder.session) {
+        const isKeptOpen = word?.isEnded === false && (word.isHeldOpen || !this.#isKept);
+        const isDue = isNews && !isForced && !isKeptOpen;
+        if (isDue && verb === "read" && this.told?.holder !== holder.session) {
           this.fail("a look names another holder than the last lost, and the host is not told");
         }
         const { session } = nameOf(this.newest.who);
@@ -608,26 +768,32 @@ export class RoleJudge {
           this.fail("a wish ends with another session, and the host does not hear its name");
         }
         const isOpen = this.isBlind && isOfWord && word?.isEnded === false;
-        const isFree = freeEpoch !== undefined || this.newest.who === NOBODY;
-        const isFound = isOpen && this.free?.at === now && isFree;
-        if (isFound && word.claims === claims && this.#canClaim(now)) {
-          this.fail("a look finds nobody, and the claim by force does not go at once");
+        const isStanding = word?.isEnded === false && word.claims === claims && this.#canClaim(now);
+        const isResting = this.restsUntil !== undefined && now < this.restsUntil;
+        if (isStanding && isFound && !isFoundAgain && !isResting) {
+          this.fail("a look finds nobody, and no claim goes at once");
+        }
+        if (isStanding && isUnnamed && saysWho) {
+          this.fail("a refusal has no name, and no claim by force goes at once");
         }
         const isVain = isOpen && verb === "read" && this.free === undefined;
         if (isVain && this.reads === reads && answer.result !== "unavailable") {
           this.askedInVain = then;
         }
         const { askedInVain } = this;
-        const isStill = this.isBlind && this.word?.isEnded === false && word?.claims === claims;
+        const isUndecided = this.word?.isEnded === false && !this.word.isHeldOpen;
+        const isStill = this.isBlind && isUndecided && word?.claims === claims;
         const isStirred = askedInVain !== undefined && hasLearned(this.newest, askedInVain);
-        if (isStill && isStirred && this.#canClaim(now) && !this.isNamed("read", now)) {
+        const canAsk = this.#canClaim(now) && !this.isNamed("read", now);
+        if (isStill && isStirred && canAsk && !isResting) {
           this.fail("a look waits, though the library has learned something since the last one");
         }
       },
     };
   }
 
-  #keeps({ request }: Flight, answer: RoleAnswer): boolean {
+  #keeps({ id, request }: Flight, answer: RoleAnswer): boolean {
+    if (this.unnamed?.flight === id) return false;
     const holder = holderIn(answer);
     const isSoft = request.verb === "claim" && request.request.mode === "soft";
     if (isSoft) return !(holder?.isLive && holder.handedBack);
@@ -646,10 +812,15 @@ export class RoleJudge {
     return !isOurs && this.#keeps(flight, answer);
   }
 
-  isClaimOut(): boolean {
-    const isOut = (claim: Flight) =>
-      claim.word === this.words && this.#calls.isHere(claim) && !this.#calls.isAskedAfter(claim);
-    return this.#calls.of("claim").some(isOut);
+  #canSettle(now: number): boolean {
+    const isPast = ({ sentAt, isPutOff }: Flight) => isPutOff || now - sentAt >= SETTLES_MS;
+    const claims = this.#calls.claimsOut(SETTLES_MS);
+    const isWaiting = this.word?.isHeldOpen === true || (this.isLetGo && claims.length > 0);
+    return isWaiting && claims.every(isPast);
+  }
+
+  isClaimOut(margin = SETTLES_MS): boolean {
+    return this.word?.wasGranted !== true && this.#calls.claimsOut(margin).length > 0;
   }
 
   get #isKept(): boolean {
@@ -674,8 +845,11 @@ export class RoleJudge {
     if (!word.isLeftToKnown) return;
     const { who } = this.newest;
     const isAsked = who === UNKNOWN;
-    if (isAsked && this.told?.kind !== "lost") return;
+    const isTold = this.told?.kind === "lost";
+    if (isAsked && (!isTold || this.isClaimOut())) return;
     word.isLeftToKnown = false;
+    word.isHeldOpen = this.#isKept && this.isClaimOut(isTold ? SETTLES_MS : SETTLES_AT_END_MS);
+    if (word.isHeldOpen) return;
     const isOpen = isAnother(who) ? !this.#isKept : who !== OURS && who !== UNKNOWN;
     if (isOpen) word.kind = "want";
     else word.isEnded = true;
@@ -693,9 +867,14 @@ export class RoleJudge {
   hears(notice: RoleNotice, now: number): void {
     if (notice.kind === "silent") {
       this.silentAt = now;
-      const isDone = this.#calls.all.every((flight) => flight.isSettled || !asksWho(flight));
-      if (this.isRefused && isDone && !this.isNamed("release", now)) {
+      const isOver = (flight: Flight) => flight.isSettled || flight.isSlowLook || !asksWho(flight);
+      const isAskedAgain = this.isRefused && this.isWish && this.word?.isEnded === false;
+      const isNothingOwed = this.#calls.all.every(isOver) && !this.isNamed("release", now);
+      const isDone = isNothingOwed && !isAskedAgain;
+      if (this.isRefused && isDone) {
         this.fail("the host hears silent for a role that its rights do not reach");
+      } else if (!this.isWanted && this.hasLookedLast && isDone && !this.isOwed) {
+        this.fail("the host hears silent for a role that it has given up");
       }
     }
     if (notice.kind === "silent" || notice.kind === "answers" || notice.kind === "newer") return;
@@ -729,7 +908,7 @@ export class RoleJudge {
     }
     if (kind !== "lost" || word === undefined) return;
     if (holder === undefined && this.isLossOpen) word.mustWin = false;
-    word.isLeftToKnown ||= word.goesOn && holder !== undefined;
+    word.isLeftToKnown ||= word.isHeldOpen || (word.goesOn && holder !== undefined);
     this.#weighs(word);
     if (word.isEnded) this.claimOwedAt = undefined;
     this.isNameOwed = holder === undefined && !word.isEnded;
@@ -758,6 +937,7 @@ export class RoleJudge {
   asks(ask: number, now: number): void {
     this.moves += 1;
     this.question = { ask, reads: this.reads, wasBusy: this.#calls.busyUntil() > now };
+    this.askedAfter = this.#calls.all.length;
   }
 
   isAnswered(ask: number, isKnown: boolean, now: number): void {
@@ -777,8 +957,10 @@ export class RoleJudge {
     const { believed } = this;
     const isGoing = this.isLetGo && believed !== undefined && !this.over.has(believed);
     const waitsForMail = isGoing || this.isWithHost;
-    const isInTime = now - this.claimedAt < LOOKS_MS || this.#isWaiting(now);
-    return this.word !== undefined && isInTime && isFree && !waitsForMail;
+    if (this.word === undefined || waitsForMail) return false;
+    if (now - this.claimedAt < LOOKS_MS || this.#isWaiting(now)) return isFree;
+    const isBusy = this.#calls.busyUntil() > now || this.isNamed("read", now);
+    return !isBusy && this.#isSlowLookDue(now);
   }
 
   isClaimDue(now: number): boolean {
@@ -877,7 +1059,7 @@ export class RoleJudge {
       }
       return;
     }
-    if (this.isDoubled) return;
+    if (this.isDoubled || (ours.isLate && !this.#calls.canStillWin())) return;
     if (isEarly) this.fail("the program ends though a claim of its own can still have the role");
     else if (
       (this.named.get("read") ?? 0) < overAt &&
@@ -887,24 +1069,12 @@ export class RoleJudge {
     }
   }
 
-  restored(): void {
-    const isLost = this.told?.kind === "lost" && this.word?.isEnded === true;
-    const isBarred = this.told?.kind === "not-allowed" && !this.#service.isAllowed;
-    const isOver = !this.isWish || isLost || isBarred;
-    this.isRestoredLate = this.hasLookedLast && isOver;
-    this.isRestoredAfterLooks = this.hasLookedLast;
-    for (const flight of this.#calls.all) flight.isFromBeforeRestore ||= flight.isServed;
-  }
-
   rested(now: number): void {
     const { word, told } = this;
     const { ours, isAllowed, hasMessage } = this.#service;
     const isHeld = ours !== undefined && !ours.handedBack;
-    const isAllowedAgain = this.isWish && told?.kind === "not-allowed" && isAllowed;
-    if (isHeld && this.isRestoredLate && !isAllowedAgain) return;
     if (!this.isWish || word === undefined) {
-      const isExcepted = this.isRestoredAfterLooks;
-      if (isHeld && !isExcepted) this.fail("a role that the host gave up is still held");
+      if (isHeld) this.fail("a role that the host gave up is still held");
       return;
     }
     if (isHeld) {
@@ -944,6 +1114,7 @@ export class RoleJudge {
 
   breaks(): void {
     this.free = undefined;
+    this.unnamed = undefined;
     this.isLeftAlone = false;
   }
 

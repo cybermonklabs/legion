@@ -411,7 +411,7 @@ type outstandingWindow struct {
 
 // The backlog's gate counts sends outstanding one at a time, so this rig keeps each lane's sends one
 // at a time.
-func (s outstandingWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
+func (s outstandingWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	return (publishOnly{}).PublishBatchAsync(ctx, items)
 }
 
@@ -526,7 +526,7 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	return rig
 }
 
-func seedRoleHolders(t *testing.T, client *envoybustest.Client, holders map[string]string) {
+func seedRoleHolders(t testing.TB, client *envoybustest.Client, holders map[string]string) {
 	t.Helper()
 	stamp := fixtureTime.UnixMilli()
 	claims := envoybustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: envoybustest.RoleClaimBucket, Storage: natsgo.FileStorage})

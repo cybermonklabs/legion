@@ -20,6 +20,7 @@ const (
 	pollInterval      = time.Second
 	maxReleaseTimeout = 2 * time.Second
 	rollbackTimeout   = 2 * time.Second
+	gateTimeout       = 5 * time.Second
 )
 
 func rollback(ctx context.Context, tx pgx.Tx) {
@@ -121,27 +122,37 @@ func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan 
 
 	periodic := true
 	wake := r.Wake
+	var gate Gate
+	var asked time.Time
 	for ctx.Err() == nil {
-		g, err := ReadGate(ctx, r.Leases)
+		var err error
+		if !gate.On || time.Since(asked) >= pollInterval {
+			asked = time.Now()
+			if gate, err = ReadGate(ctx, r.Leases); err == nil {
+				r.noteGate(gate)
+			}
+		}
 		if err == nil {
-			r.noteGate(g)
 			switch {
-			case g.On:
+			case gate.On:
 				var more bool
 				more, err = r.batch(ctx)
 				if err == nil && more {
 					periodic = false
 					continue
 				}
-			case periodic && g.canStart:
+			case periodic && gate.canStart:
 				err = r.activate(ctx)
 				if err == nil {
 					periodic = false
 					continue
 				}
-			case periodic && (g.KeptTriggers && g.older || !g.marking):
+			case periodic && (gate.KeptTriggers && gate.older || !gate.marking):
 				err = r.gateOff(ctx)
 			}
+		}
+		if err != nil {
+			gate = Gate{}
 		}
 		if errors.Is(err, duty.ErrHoldLost) {
 			return err

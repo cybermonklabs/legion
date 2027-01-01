@@ -636,7 +636,7 @@ func TestARefusedInPlaceResubscriptionKeepsTheLeaseAcrossMonitorRounds(t *testin
 	if after.AcquisitionID != before.AcquisitionID || after.Released {
 		t.Fatalf("the refusal changed the lease: before %+v, after %+v", before.leaseFields, after.leaseFields)
 	}
-	if line := disconnectLine(listener.Output.String(), "envoy-listener "+instance); line != "" {
+	if line := disconnectLine(listener.Output.String(), listenerConnectionName(instance, noSettings)); line != "" {
 		t.Fatalf("the receive connection changed during the in-place refusal: %s", line)
 	}
 	if code, raw := callListener(t, listener.port, http.MethodGet, "/livez", ""); code != http.StatusNoContent {

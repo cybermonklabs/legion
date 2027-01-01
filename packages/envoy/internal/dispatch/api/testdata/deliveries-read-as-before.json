@@ -627,7 +627,7 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "session s-mode-refused does not advertise steer",
+        "error": "session s-mode-refused (mode refused) does not advertise steer",
         "resolve_error": null,
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
@@ -645,7 +645,7 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "session s-mode-refused does not advertise steer",
+        "error": "session s-mode-refused (mode refused) does not advertise steer",
         "resolve_error": null,
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
@@ -661,7 +661,7 @@
           "proven": true
         },
         "payload": {
-          "error": "session s-mode-refused does not advertise steer",
+          "error": "session s-mode-refused (mode refused) does not advertise steer",
           "state": "failed",
           "ask_id": null,
           "target": "session:s-mode-refused",
@@ -686,8 +686,8 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "session s-btw-only does not advertise steer",
-        "resolve_error": "session s-btw-only does not advertise steer",
+        "error": "session s-btw-only (btw only) does not advertise steer",
+        "resolve_error": "session s-btw-only (btw only) does not advertise steer",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "first_tried_at": "2026-01-01T00:00:02Z",
@@ -704,8 +704,8 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "session s-btw-only does not advertise steer",
-        "resolve_error": "session s-btw-only does not advertise steer",
+        "error": "session s-btw-only (btw only) does not advertise steer",
+        "resolve_error": "session s-btw-only (btw only) does not advertise steer",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "first_tried_at": "2026-01-01T00:00:02Z",
@@ -720,7 +720,7 @@
           "proven": true
         },
         "payload": {
-          "error": "session s-btw-only does not advertise steer",
+          "error": "session s-btw-only (btw only) does not advertise steer",
           "state": "failed",
           "ask_id": null,
           "target": "session:s-btw-only",
@@ -1794,7 +1794,7 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "session s-mode-refused does not advertise steer",
+        "error": "session s-mode-refused (mode refused) does not advertise steer",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "requested_by": {
@@ -1817,7 +1817,7 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "session s-mode-refused does not advertise steer",
+        "error": "session s-mode-refused (mode refused) does not advertise steer",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "requested_by": {
@@ -1839,7 +1839,7 @@
           "proven": true
         },
         "payload": {
-          "error": "session s-mode-refused does not advertise steer",
+          "error": "session s-mode-refused (mode refused) does not advertise steer",
           "state": "failed",
           "title": "mode refused",
           "target": "session:s-mode-refused",
@@ -1862,7 +1862,7 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "session s-btw-only does not advertise steer",
+        "error": "session s-btw-only (btw only) does not advertise steer",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "requested_by": {
@@ -1885,7 +1885,7 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "session s-btw-only does not advertise steer",
+        "error": "session s-btw-only (btw only) does not advertise steer",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "requested_by": {
@@ -1907,7 +1907,7 @@
           "proven": true
         },
         "payload": {
-          "error": "session s-btw-only does not advertise steer",
+          "error": "session s-btw-only (btw only) does not advertise steer",
           "state": "failed",
           "title": "btw only",
           "target": "session:s-btw-only",
@@ -2584,7 +2584,6 @@
       "edited_at": null,
       "deleted_at": null,
       "deleted_by": null,
-      "suggestion": null,
       "created_at": "2026-01-01T00:00:01Z",
       "mentions": [
         {
@@ -2609,6 +2608,7 @@
           "created_at": "2026-01-01T00:00:02Z"
         }
       ],
+      "suggestion": null,
       "reply_block": null,
       "advice": {
         "issue_status": "triage",
@@ -2729,7 +2729,6 @@
       "edited_at": null,
       "deleted_at": null,
       "deleted_by": null,
-      "suggestion": null,
       "created_at": "2026-01-01T00:00:01Z",
       "mentions": [
         {
@@ -2754,6 +2753,7 @@
           "created_at": "2026-01-01T00:00:02Z"
         }
       ],
+      "suggestion": null,
       "reply_block": null,
       "advice": {
         "issue_status": "triage",
@@ -2828,8 +2828,8 @@
       "envelope_id": null,
       "duplicate": false,
       "state": "failed",
-      "error": "session s-btw-only does not advertise steer",
-      "resolve_error": "session s-btw-only does not advertise steer",
+      "error": "session s-btw-only (btw only) does not advertise steer",
+      "resolve_error": "session s-btw-only (btw only) does not advertise steer",
       "reply_id": null,
       "created_at": "2026-01-01T00:00:01Z",
       "first_tried_at": "2026-01-01T00:00:02Z",
@@ -2911,7 +2911,7 @@
       "envelope_id": null,
       "duplicate": false,
       "state": "failed",
-      "error": "session s-btw-only does not advertise steer",
+      "error": "session s-btw-only (btw only) does not advertise steer",
       "reply_id": null,
       "created_at": "2026-01-01T00:00:01Z",
       "requested_by": {

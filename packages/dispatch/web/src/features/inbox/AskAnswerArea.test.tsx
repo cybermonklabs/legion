@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
@@ -33,6 +34,8 @@ const planner: Agent = {
 };
 
 const PLANNER_MENTION = "[@Planner](dispatch://agent/A)";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

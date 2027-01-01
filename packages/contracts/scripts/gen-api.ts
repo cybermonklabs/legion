@@ -34,6 +34,11 @@ const MODULES = [
     split: false,
   },
   {
+    document: "schemas/dispatch-openapi-internal.json",
+    output: "src/dispatch-api-internal.generated.ts",
+    split: false,
+  },
+  {
     document: "schemas/dispatch-openapi-test-hooks.json",
     output: "src/dispatch-api-test-hooks.generated.ts",
     split: false,

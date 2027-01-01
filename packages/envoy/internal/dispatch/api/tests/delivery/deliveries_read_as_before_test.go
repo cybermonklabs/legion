@@ -1047,7 +1047,7 @@ func (l *readAsBeforeListener) writeSend(t *testing.T, w http.ResponseWriter, r 
 		return
 	case readAsBeforeModeRefused:
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"error":"session ` + target + ` does not advertise steer"}`))
+		_, _ = w.Write([]byte(`{"error":"session ` + target + ` (` + session.title + `) does not advertise steer"}`))
 		return
 	case readAsBeforeOtherAnswer:
 		w.WriteHeader(http.StatusBadRequest)

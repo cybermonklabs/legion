@@ -111,11 +111,7 @@ func TestAPlanThatClearsAPriorityIsJudgedWithTheParentThatStays(t *testing.T) {
 			map[string]any{"project": apitest.CommandWitnessProject, "title": row.title, "parent": row.parent, "priority": 2, "force": true}, "")).Key
 		arguments := map[string]any{"issue": issue}
 		maps.Copy(arguments, row.fields)
-		change, err := json.Marshal(arguments)
-		if err != nil {
-			t.Fatal(err)
-		}
-		run, _, err := proposeChange(t, w, token, agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: change})
+		run, _, err := proposeChange(t, w, token, agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, arguments)})
 		var refusal *agentwire.Error
 		if errors.As(err, &refusal) != row.refused || row.refused && refusal.Code != apicode.AgentCallRefused.FrameName() || !row.refused && err != nil {
 			t.Errorf("%s: the plan answers %v, want it refused: %t", row.title, err, row.refused)

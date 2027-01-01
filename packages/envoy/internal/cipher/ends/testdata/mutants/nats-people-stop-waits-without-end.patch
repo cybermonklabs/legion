@@ -1,0 +1,14 @@
+# nats-people-stop-waits-without-end: a login waits for a shared read of the stop as long as that takes.
+# package: ./internal/cipher/natshold/
+# must fail: TestALoginGivesUpItsSharedReadOfTheHoldAfterHalfASecond
+--- a/packages/envoy/internal/cipher/natshold/natshold.go
++++ b/packages/envoy/internal/cipher/natshold/natshold.go
+@@ -68,8 +68,6 @@
+ 		return slices.Repeat([]row{{reading, found}}, len(logins)), err
+ 	})
+ 	return func(ctx context.Context) (Reading, bool, error) {
+-		ctx, cancel := context.WithTimeout(ctx, ReadDeadline)
+-		defer cancel()
+ 		got, err := rows.Ask(ctx, struct{}{})
+ 		return got.Reading, got.found, err
+ 	}

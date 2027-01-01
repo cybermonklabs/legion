@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -148,13 +148,15 @@ func (w *sightWalk) documents(writer sightCaller) {
 			}
 			ask("a remark on the "+what+"'s document", post, v+"/artifacts/{id}/comments", at+"/comments", map[string]any{"body": "A remark." + cite})
 			ask("a question on the "+what+"'s document", post, v+"/artifacts/{id}/asks", at+"/asks", map[string]any{"question": "Which way, given dispatch://" + cited + "?"})
-			ask("the "+what+"'s document renamed", patch, v+"/artifacts/{id}", at, map[string]any{"name": slug + ", renamed.md"})
+			w.try(writer, "", sightWrite{step: "the " + what + "'s document renamed", method: patch, pattern: v + "/artifacts/{id}", path: at,
+				body: map[string]any{"name": slug + ", renamed.md"}, headers: trees, sent: []string{cited}, again: true})
 			settled(document)
 			w.tour.Listener.Mu.Lock()
 			w.tour.Listener.Interests[sightVisibleDocumentFollower] = []string{contracts.DispatchDocumentSubject(apitest.SightSeen, slug, ">")}
 			w.tour.Listener.Mu.Unlock()
 			w.try(writer, "", sightWrite{step: "a hidden follower's end on the project's document", method: remove, pattern: "/api/v2/artifacts/{id}/subscribers/{session_id}",
-				path: "/api/v2/artifacts/" + document + "/subscribers/" + sightVisibleDocumentFollower, headers: trees, sent: []string{cited}})
+				path: "/api/v2/artifacts/" + document + "/subscribers/" + sightVisibleDocumentFollower,
+				twin: "/api/v2/artifacts/" + document + "/subscribers/" + sightNobodysFollower, headers: trees, sent: []string{cited}})
 		}
 
 		ask("the spec's approval asked for", post, v+"/artifacts/{id}/approval-requests", v+"/artifacts/"+spec+"/approval-requests", map[string]any{"summary": "Please read it, " + writer.who + "." + cite})
@@ -181,7 +183,7 @@ func (w *sightWalk) documents(writer sightCaller) {
 			settled(choices)
 			sum := ""
 			read := apitest.DispatchRequest(w.t, w.f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+visible+"/decisions", nil, "alice")
-			for _, held := range apitest.DecodeBody[apiMoveIssues.IssueDecisionsForTest](w.t, read).Decisions {
+			for _, held := range apitest.DecodeBody[apiissues.IssueDecisionsForTest](w.t, read).Decisions {
 				if held.BlockID == "keep-"+short {
 					sum = held.TextSHA256
 				}
@@ -201,12 +203,17 @@ func (w *sightWalk) documents(writer sightCaller) {
 		lens := ask("a lens whose verdict cites a hidden issue", post, v+"/issues/{key}/lenses", on+"/lenses", map[string]any{"on": "dispatch://" + visible + "/spec", "kind": graphstore.LensKindPreMortem,
 			"verdict": "It holds." + cite, "findings": []string{"It takes an hour." + cite}})
 		address := sightMadeAt(lens, "address")
-		if first && address != "" {
+		if address != "" {
 			nodes := v + "/issues/{key}/nodes/{id}"
 			ask("a finding of that lens", post, nodes+"/findings", on+apitest.NodePath(address, "findings"), map[string]any{"text": "It takes two hours." + cite})
 			ask("a risk of that lens", post, v+"/issues/{key}/risks", on+"/risks", map[string]any{"lens": address, "heading": "It locks." + cite, "early_warning": "Writes queue." + cite, "prevention": "Build it first." + cite})
-			ask("that lens proposed", post, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateProposed})
-			ask("that lens settled", post, nodes+"/settle", on+apitest.NodePath(address, "settle"), map[string]any{})
+			if first {
+				ask("that lens proposed", post, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateProposed})
+				ask("that lens settled", post, nodes+"/settle", on+apitest.NodePath(address, "settle"), map[string]any{})
+			} else {
+				ask("that lens proposed", put, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateProposed})
+				ask("that lens settled", put, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateSettled})
+			}
 			if hiddenLens != "" {
 				pair("that lens laid to a hidden lens", post, nodes+"/pointers", on+apitest.NodePath(address, "pointers"), map[string]any{"kind": "triggered_by", "action": "append", "to": "dispatch://lens/" + hiddenLens})
 			}
@@ -245,8 +252,11 @@ func (w *sightWalk) documents(writer sightCaller) {
 			rank([]string{visible, w.f.SeenWaiting}, []string{w.f.Seen.Issue}, []string{visible}, []string{w.f.Seen.Issue, w.f.SeenWaiting}))
 		pair("the rank order of visible and hidden issues", post, v+"/projects/{key}/delivery-rank", v+"/projects/"+apitest.SightSeen+"/delivery-rank",
 			rank([]string{visible, w.routed.above.Key, w.routed.below.Key}, []string{w.routed.waiting.Key}, []string{visible}, []string{w.routed.below.Key}))
-		ask("a hidden follower's end on the visible issue", remove, v+"/issues/{key}/subscribers/{session_id}", on+"/subscribers/"+sightVisibleIssueFollower, nil)
-		pair("a hidden agent's end on the visible issue", remove, v+"/issues/{key}/subscribers/{session_id}", on+"/subscribers/"+hidden, nil)
+		if !first {
+			w.try(writer, "", sightWrite{step: "a hidden follower's end on the visible issue", method: remove, pattern: v + "/issues/{key}/subscribers/{session_id}",
+				path: on + "/subscribers/" + sightVisibleIssueFollower, twin: on + "/subscribers/" + sightNobodysFollower, headers: trees, sent: []string{cited, hidden}})
+			pair("a hidden agent's end on the visible issue", remove, v+"/issues/{key}/subscribers/{session_id}", on+"/subscribers/"+hidden, nil)
+		}
 	}
 	w.reset()
 }

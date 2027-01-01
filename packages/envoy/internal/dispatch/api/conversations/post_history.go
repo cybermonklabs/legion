@@ -141,10 +141,10 @@ var (
 		target:       "d.target",
 		laterRelease: model.LaterReleaseCommentAttemptSQL("d"),
 		matches: `exists (
-			select from unnest($3::text[], $4::int[], $5::text[], $6::text[])
-				as seen(target, attempt, delivery, session_id)
-			where (seen.target, seen.attempt, seen.delivery, seen.session_id)
-				is not distinct from (d.target, d.attempt, d.delivery, d.session_id)
+			select from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[])
+				as seen(target, attempt, delivery, session_id, resolve_error)
+			where (seen.target, seen.attempt, seen.delivery, seen.session_id, seen.resolve_error)
+				is not distinct from (d.target, d.attempt, d.delivery, d.session_id, d.resolve_error)
 		)`,
 		key: func(attempt model.CommentDelivery) pendingAttemptKey {
 			return pendingAttemptKey{attempt.Target, attempt.Attempt}
@@ -154,10 +154,12 @@ var (
 			attempts := make([]int32, len(pending))
 			modes := make([]string, len(pending))
 			sessions := make([]*string, len(pending))
+			resolveErrors := make([]*string, len(pending))
 			for i, attempt := range pending {
-				targets[i], attempts[i], modes[i], sessions[i] = attempt.Target, int32(attempt.Attempt), attempt.Delivery, attempt.SessionID
+				targets[i], attempts[i], modes[i] = attempt.Target, int32(attempt.Attempt), attempt.Delivery
+				sessions[i], resolveErrors[i] = attempt.SessionID, attempt.ResolveError
 			}
-			return []any{targets, attempts, modes, sessions}
+			return []any{targets, attempts, modes, sessions, resolveErrors}
 		},
 	}
 	MessagePostAttempts = postAttempts[model.MessageDelivery]{
@@ -246,26 +248,38 @@ func (s *Server) getCommentHistory(w http.ResponseWriter, r *http.Request) {
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	s.writePostHistory(w, r, refs.ItemComment)
+	window, ok := historyWindow(w, r)
+	if !ok {
+		return
+	}
+	s.writePostHistory(w, r, refs.ItemComment, window)
 }
 
 func (s *Server) getMessageHistory(w http.ResponseWriter, r *http.Request) {
+	window, ok := historyWindow(w, r)
+	if !ok {
+		return
+	}
 	if _, ok := s.readableMessageThread(w, r); !ok {
 		return
 	}
-	s.writePostHistory(w, r, refs.ItemMessage)
+	s.writePostHistory(w, r, refs.ItemMessage, window)
 }
 
-func (s *Server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
+func historyWindow(w http.ResponseWriter, r *http.Request) (postHistoryWindow, bool) {
 	before, err := core.ParseOptionalRFC3339(r.URL.Query(), "before", time.Time{})
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidQuery, err.Error())
-		return
+		return postHistoryWindow{}, false
 	}
 	window := postHistoryWindow{limit: contracts.PostHistoryPageLimit}
 	if !before.IsZero() {
 		window.before = &postHistoryPosition{at: before}
 	}
+	return window, true
+}
+
+func (s *Server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind, window postHistoryWindow) {
 	read, _, err := s.postHistory(r.Context(), kind, r.PathValue("id"), window)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

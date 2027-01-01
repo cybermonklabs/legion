@@ -28,7 +28,7 @@ type sightWrite struct {
 	body                        map[string]any
 	headers                     map[string]string
 	sent                        []string
-	pair, later                 bool
+	pair, later, again          bool
 	keep                        func(*httptest.ResponseRecorder)
 }
 
@@ -48,7 +48,7 @@ func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *http
 	if write.keep != nil {
 		write.keep(response)
 	}
-	call := apitest.SightCall{Target: write.path + " (" + step + ")", Sent: append([]string{w.routed.visible.Key}, w.carried(writer, write)...), Body: write.body}
+	call := apitest.SightCall{Target: write.path + " (" + step + ")", Sent: append([]string{w.routed.visible.Key}, w.carried(write)...), Body: write.body}
 	if writer.seesHidden() {
 		w.judge.witness(route, writer.who, call, response)
 		if write.method != http.MethodGet {
@@ -85,14 +85,13 @@ func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *http
 	return response
 }
 
-func (w *sightWalk) carried(writer sightCaller, write sightWrite) []string {
+func (w *sightWalk) carried(write sightWrite) []string {
 	w.t.Helper()
-	words := w.wordsOf(write.body)
-	earlier, agents := w.wrote[writer.who], w.f.OfKind("agent")
-	w.wrote[writer.who] = earlier + "\n" + words
-	return slices.DeleteFunc(slices.Clone(write.sent), func(value string) bool {
-		return !strings.Contains(write.path+"\n"+words, value) && (slices.Contains(agents, value) || !strings.Contains(earlier, value))
-	})
+	if write.again {
+		return write.sent
+	}
+	words := write.path + "\n" + w.wordsOf(write.body)
+	return slices.DeleteFunc(slices.Clone(write.sent), func(value string) bool { return !strings.Contains(words, value) })
 }
 
 func (w *sightWalk) wordsOf(body map[string]any) string {
@@ -202,7 +201,7 @@ func (w *sightWalk) statuses(writer sightCaller) {
 	w.try(writer, "", status("its status moves", http.MethodPost, key2+"/status-writes", two+"/status-writes", "todo",
 		map[string]any{"expected_sequence": seq(), "write_id": uuid.NewString()}))
 
-	w.try(writer, "", sightWrite{step: "a marked status write", method: http.MethodPost, pattern: key1 + "/status-writes", path: one + "/status-writes",
+	w.try(writer, "", sightWrite{step: "a marked status write", method: http.MethodPost, pattern: key2 + "/status-writes", path: two + "/status-writes",
 		body: map[string]any{"status": "in_progress", "expected_sequence": seq(), "write_id": uuid.NewString()}})
 	w.try(writer, "", sightWrite{step: "a state with its reason", method: http.MethodPut, pattern: key2 + "/state", path: two + "/state",
 		body: map[string]any{"state": "todo", "reason": "Not yet."}})
@@ -264,6 +263,7 @@ func (w *sightWalk) walkStatuses() {
 
 func (w *sightWalk) walkWrites(part int, hub apitest.ProjectFixture) {
 	w.t.Helper()
+	w.f.NextNobody()
 	w.f.Typed = append(w.f.Typed, "dispatch://"+w.cited(), "dispatch://"+w.f.PlantedIDs["issue"][0])
 	switch part {
 	case 0:

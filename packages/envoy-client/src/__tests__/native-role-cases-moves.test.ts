@@ -42,6 +42,32 @@ async function claimsEachSecond(bench: Bench, other: Program, seconds: number): 
 }
 
 describe("a program moves its role to a new session", () => {
+  for (const isTaken of [false, true]) {
+    test(`K8, 6: the new session signs in under another principal, its soft claim is refused in the old one's name, and its claim by force with that epoch ${isTaken ? "is refused, since another session has the role by then" : "has the role in one step"}`, async () => {
+      const bench = newBench();
+      start(bench, SESSION);
+      await bench.run(1);
+      const { epoch } = bench.service.role("reviewer");
+      bench.hears();
+      bench.forgetAsked();
+      bench.service.plan("claim", { answer: { raw: REFUSED_FOR_THE_FIRST } });
+      const next = start(bench, NEXT_SESSION, SESSION);
+      await bench.run(1);
+      expect(bench.hears()).toEqual([`reviewer lost to ${SESSION}`]);
+      if (isTaken) bench.service.give("reviewer", OTHER_SESSION);
+      next.mail.take(REVIEWER, epoch);
+      await bench.run(1);
+      expect(bench.asked("claim")).toEqual([
+        `claim reviewer soft after ${SESSION}`,
+        `claim reviewer hard after ${SESSION} seen ${epoch}`,
+      ]);
+      expect(bench.hears()).toEqual([
+        isTaken ? `reviewer lost to ${OTHER_SESSION}` : "reviewer held",
+      ]);
+      expect(holderOf(bench)).toBe(isTaken ? OTHER_SESSION : NEXT_SESSION);
+    });
+  }
+
   test("K8, 3: the old session ends once the new one has had its word, and a session that claims each second never has the role", async () => {
     const bench = newBench();
     const old = start(bench, SESSION);

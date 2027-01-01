@@ -27,6 +27,7 @@ type AfterMergeGitHub struct {
 	PullStatus        map[int]int
 	Compares          map[string]int
 	PullReads         map[int]int
+	commitPulls       map[string][]map[string]any
 	BeforeExactBranch func()
 }
 
@@ -89,6 +90,24 @@ func (g *AfterMergeGitHub) SetPull(number int, pull map[string]any, status int) 
 	g.Pulls[number] = pull
 	if status != 0 {
 		g.PullStatus[number] = status
+	}
+}
+
+func (g *AfterMergeGitHub) SetCommitPulls(commit string, pulls ...map[string]any) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	if g.commitPulls == nil {
+		g.commitPulls = map[string][]map[string]any{}
+	}
+	g.commitPulls[commit] = pulls
+}
+
+func (g *AfterMergeGitHub) CommitPulls(w http.ResponseWriter, r *http.Request) {
+	g.Mu.Lock()
+	pulls := append([]map[string]any{}, g.commitPulls[r.PathValue("sha")]...)
+	g.Mu.Unlock()
+	if err := json.NewEncoder(w).Encode(pulls); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
 	}
 }
 

@@ -19,8 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -28,9 +29,17 @@ func sightTourRig(tour *testserver.RouteTour) *testserver.BrokerTokenRig {
 	return &testserver.BrokerTokenRig{Handler: tour.Handler, Deps: (*api.ServerDepsForTest(tour.Served)), Database: tour.Database, Broker: tour.BrokerTokens, Served: tour.Served}
 }
 
-func seedHiddenTable(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture, issue string) {
-	t.Helper()
-	table := tour.IssueDocument(t, issue, "table.md", "# Days\n\n| Day | What"+f.Plant("planted37header", "the header of a table's column", issue+", table.md")+
+func (p sightPlanter) document(issue, name, content string) model.Artifact {
+	p.t.Helper()
+	document := apitest.UploadDocument(p.t, p.tour.Handler, "/api/v1/issues/"+issue, name, content).Artifact
+	p.settled(document.ID)
+	return document
+}
+
+func (p sightPlanter) plantTable(issue string) {
+	p.t.Helper()
+	t, tour, f := p.t, p.tour, p.f
+	table := p.document(issue, "table.md", "# Days\n\n| Day | What"+f.Plant("planted37header", "the header of a table's column", issue+", table.md")+
 		" |\n| --- | --- |\n| One | A visit"+f.Plant("planted37cell", "a cell of a table", issue+", table.md")+" |\n")
 	made := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body": "A remark on one cell.", "anchor": map[string]any{"artifact": table.Slug, "quote": "planted37cell"}}, "alice")
@@ -44,7 +53,7 @@ func seedHiddenTable(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 		t.Errorf("seed a comment on a table's cell: %d %.400s", made.Code, made.Body.String())
 		return
 	}
-	f.PlantedIDs["comment"] = append(f.PlantedIDs["comment"], comment.ID)
+	p.keep("comment", comment.ID)
 	f.WalkMarkers = append(f.WalkMarkers, comment.ID)
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		route := "GET " + version + "/artifacts/{id}/blocks/{block_id}"
@@ -53,10 +62,17 @@ func seedHiddenTable(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	}
 }
 
-func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
-	t.Helper()
-	issue := apitest.TourIssue{Key: f.Hidden.Issue,
-		Document: f.Lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, f.Hidden.Issue)}
+func (p sightPlanter) hiddenIssue() apitest.TourIssue {
+	return apitest.TourIssue{Key: p.f.Hidden.Issue,
+		Document: p.f.Lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, p.f.Hidden.Issue)}
+}
+
+func (p sightPlanter) plantDocuments() {
+	p.t.Helper()
+	t, tour, f, issue := p.t, p.tour, p.f, p.hiddenIssue()
+	if issue.Document == "x" {
+		t.Fatal("HIDDEN's issue holds no document")
+	}
 	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: "acme/hidden", Number: 17, State: "open", Issue: issue.Key})
 	if second := testserver.CreateProjectDocument(t, tour.Handler, apitest.SightHidden, "notes.md", "# Notes\n\nHIDDEN's second version."+
 		f.Plant("planted23documentv2", "the text of a project document's second version", "HIDDEN's notes.md, version 2")+
@@ -77,11 +93,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	}, ""); reviewed.Code != http.StatusCreated {
 		t.Fatalf("review HIDDEN's spec: %d %s", reviewed.Code, reviewed.Body.String())
 	}
-	spec := f.Lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, f.Hidden.Issue)
-	if spec == "x" {
-		t.Fatal("HIDDEN's issue holds no document")
-	}
-	f.PlantedIDs["named"] = append(f.PlantedIDs["named"], spec)
+	p.keep("named", issue.Document)
 	if f.HiddenHandoff == "" {
 		f.HiddenHandoff = tour.Handoff(t, issue)
 	}
@@ -96,11 +108,19 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 		"question": "Which way does the tour go?" + f.Plant("planted35agentquestion", "a question by another agent", issue.Key),
 		"actor":    map[string]any{"kind": "session", "id": apitest.TourSession},
 	}), http.StatusCreated)
-	tour.IssueDocument(t, issue.Key, "choices.md", ":::decision{#keep-the-tour-short}\nThe tour reads one decision."+
+	p.document(issue.Key, "choices.md", ":::decision{#keep-the-tour-short}\nThe tour reads one decision."+
 		f.Plant("planted36decision", "the text of a decision", issue.Key+", choices.md")+"\n:::\n")
-	seedHiddenTable(t, tour, f, issue.Key)
+	p.plantTable(issue.Key)
 	tour.WriteTwoTasks(t, issue)
-	seedHiddenReportReads(t, tour, f)
+	const label = "private-label-for-sight"
+	f.WalkMarkers = append(f.WalkMarkers, label)
+	apitest.RequireTaken(t, "assign and label HIDDEN's issue", apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+		map[string]any{"assignee": apitest.SightControl, "labels": []string{label}}, "alice"), http.StatusOK)
+}
+
+func (p sightPlanter) plantWork() {
+	p.t.Helper()
+	t, tour, f, issue := p.t, p.tour, p.f, p.hiddenIssue()
 	f.Plant(testserver.TourHolders[0].Session, "a session that holds a role on a hidden issue", issue.Key)
 	apitest.SeedExec(t, tour.Database, "place that session in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
 		testserver.TourHolders[0].Session, apitest.SightHidden)
@@ -114,43 +134,14 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 		t.Fatalf("file HIDDEN's finished issue: %d %s", created.Code, created.Body.String())
 	}
 	finished := apitest.DecodeBody[apitest.TourIssue](t, created)
-	testserver.AwaitSettled(t, tour.Database, finished.Document)
+	p.settled(finished.Document)
 	tour.WritePlan(t, finished, uuid.NewString(), apitest.TourDefaultPlan())
 	apitest.CloseIssue(t, tour.Handler, finished.Key)
-	repo := tour.ArchitectureRepo(t)
-	f.Plant(repo, "the repository of HIDDEN's architecture and specs", "architecture_sources and spec_sources")
-	daemon := sightHiddenDaemon(t)
-	f.Plant(daemon, "the address of HIDDEN's Legion daemon", "the project's settings")
-	if saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+apitest.SightHidden+"/architecture-sources/"+repo,
-		map[string]any{"branch": "main"}, "alice"); saved.Code != http.StatusOK {
-		t.Fatalf("save HIDDEN's architecture source %s: %d %s", repo, saved.Code, saved.Body.String())
-	}
-	apitest.SeedExec(t, tour.Database, "sign "+apitest.SightControl+" in", `insert into people (email) values ($1) on conflict (email) do nothing`, apitest.SightControl)
-	const hiddenLabel = "private-label-for-sight"
-	f.WalkMarkers = append(f.WalkMarkers, hiddenLabel)
-	for path, body := range map[string]map[string]any{
-		"/api/v1/projects/" + apitest.SightHidden + "/spec-sources/" + repo: {"branch": "main"},
-		"/api/v1/projects/" + apitest.SightHidden + "/legion/daemon":        {"state_url": daemon},
-		"/api/v1/issues/" + issue.Key:                                       {"assignee": apitest.SightControl, "labels": []string{hiddenLabel}},
-	} {
-		method := http.MethodPut
-		if strings.HasPrefix(path, "/api/v1/issues/") {
-			method = http.MethodPatch
-		}
-		if written := apitest.DispatchRequest(t, tour.Handler, method, path, body, "alice"); written.Code != http.StatusOK {
-			t.Fatalf("%s %s: %d %s", method, path, written.Code, written.Body.String())
-		}
-	}
-	apitest.SeedExec(t, tour.Database, "name HIDDEN's controller", `insert into project_controllers
-		(project_key, session, written_at, publication_revision, published_session) values ($1, $2, now(), 1, $2)`,
-		apitest.SightHidden, apitest.SightHiddenSession)
 	if asked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which way for HIDDEN's work?", "options": []map[string]string{{"label": "North"}, {"label": "South"}},
 	}, "alice"); asked.Code != http.StatusCreated {
 		t.Fatalf("ask on HIDDEN's issue: %d %s", asked.Code, asked.Body.String())
 	}
-	apitest.RequireTaken(t, "name HIDDEN's session in the new-issue settings", apitest.DispatchRequest(t, tour.Handler, http.MethodPut,
-		"/api/v2/settings/new-issue", map[string]any{"label": "", "session": apitest.SightHiddenSession}, "alice"), http.StatusOK)
 	if sub := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": apitest.SightHidden, "title": "A HIDDEN sub-issue", "parent": issue.Key,
 	}, "alice"); sub.Code != http.StatusCreated {
@@ -161,6 +152,10 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	apitest.SeedExec(t, tour.Database, "record HIDDEN's spec check", `insert into spec_check_results
 		(project_key, repository, check_id, commit_sha, procedure_digest, job, leg, check_run_id, run_id, attempt, verdict, attestation, session)
 		values ($1, 'legion/arch', 'k1', $2, 'digest', 'spec', 'leg', 1, 1, 1, 'pass', '{"_type": "planted39attestation"}', $3)`, apitest.SightHidden, apitest.HeadCommit, apitest.SightHiddenSession)
+	apitest.SeedExec(t, tour.Database, "record Dispatch's read of HIDDEN's CI run", `insert into spec_check_run_reads
+		(repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, results)
+		values ('legion/arch', 1, 1, $1, '.github/workflows/' || $3 || '.yaml', 'push', $2, 'recorded', 1)`, apitest.SightHidden, apitest.HeadCommit,
+		f.Plant("planted39workflow", "the workflow of HIDDEN's CI run that Dispatch read", "spec_check_run_reads"))
 	f.Plant("planted39attestation", "the kind of a result of HIDDEN's spec check", "spec_check_results")
 	standard, reference := f.Plant("planted29constraint", "the standard of a constraint", issue.Key), f.Plant("planted29reference", "the reference of a constraint", issue.Key)
 	for _, proposed := range []bool{false, true} {
@@ -186,21 +181,44 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 			t.Fatalf("correct %s: %d %s", path, edited.Code, edited.Body.String())
 		}
 	}
-	apitest.RequireTaken(t, "name HIDDEN's default assignee", apitest.DispatchRequest(t, tour.Handler, http.MethodPut,
-		"/api/v1/projects/"+apitest.SightHidden+"/default-assignee", map[string]any{"assignee": "planted55guest@example.com"}, "alice"), http.StatusOK)
-	for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
-		seedOwnRows(t, f, login)
-		seedOwnReviews(t, f, login)
+	seedHiddenBroadcastsHandoffsLenses(t, tour, f)
+	seedHiddenRunReport(t, tour, f)
+}
+
+func (p sightPlanter) plantSettings() {
+	p.t.Helper()
+	t, tour, f := p.t, p.tour, p.f
+	repo, daemon := tour.ArchitectureRepo(t), sightHiddenDaemon(t)
+	f.Plant(repo, "the repository of HIDDEN's architecture and specs", "architecture_sources and spec_sources")
+	f.Plant(daemon, "the address of HIDDEN's Legion daemon", "the project's settings")
+	apitest.SeedExec(t, tour.Database, "sign "+apitest.SightControl+" in", `insert into people (email) values ($1) on conflict (email) do nothing`, apitest.SightControl)
+	const hidden = "/api/v1/projects/" + apitest.SightHidden
+	for _, setting := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/api/v2/projects/" + apitest.SightHidden + "/architecture-sources/" + repo, map[string]any{"branch": "main"}},
+		{"/api/v2/projects/" + apitest.SightHidden + "/spec-sources/" + repo, map[string]any{"branch": "main"}},
+		{hidden + "/legion/daemon", map[string]any{"state_url": daemon}},
+		{hidden + "/default-assignee", map[string]any{"assignee": "planted55guest@example.com"}},
+		{"/api/v2/settings/new-issue", map[string]any{"label": "", "session": apitest.SightHiddenSession}},
+	} {
+		apitest.RequireTaken(t, "write "+setting.path, apitest.DispatchRequest(t, tour.Handler, http.MethodPut, setting.path, setting.body, "alice"), http.StatusOK)
 	}
+	apitest.SeedExec(t, tour.Database, "name HIDDEN's controller", `insert into project_controllers
+		(project_key, session, written_at, publication_revision, published_session) values ($1, $2, now(), 1, $2)`,
+		apitest.SightHidden, apitest.SightHiddenSession)
+	seedHiddenSnippet(t, tour, f)
+}
+
+func (p sightPlanter) plantMarks() {
+	p.t.Helper()
+	t, tour, f := p.t, p.tour, p.f
 	f.WalkValues["GET /api/v1/asks/open ?"] = "project=" + apitest.SightHidden
 	seedHiddenAttestation(t, tour, f)
-	seedHiddenBroadcastsHandoffsLenses(t, tour, f)
 	seedHiddenDesignGateChange(t, tour, f)
 	seedHiddenLabel(t, tour, f)
 	seedHiddenNearCopyCheck(t, f)
-	seedHiddenPriorities(t, tour, f)
-	seedHiddenRunReport(t, tour, f)
-	seedHiddenSnippet(t, tour, f)
 	seedHiddenWorkflowChange(t, tour, f)
 	f.WalkValues["GET /api/v1/people/{login}/nodes {login}"] = apitest.BrokerTestPerson
 	f.WalkValues["GET /api/v2/nodes ?"] = "person=" + apitest.BrokerTestPerson
@@ -357,9 +375,9 @@ func seedHiddenSnippet(t *testing.T, tour *testserver.RouteTour, f *testserver.S
 	apitest.SeedExec(t, tour.Database, "keep the snippet's file in the shared cache", `
 		insert into github_snippet_files (cache_key, repository, commit_sha, path, content, undrawable, charge)
 		values ($1, $2, $3, $4, $5, false, $6)`,
-		store.GitHubCacheKey(sightSnippetRepository, apitest.SightSnippetCommit, apitest.SightSnippetPath), sightSnippetRepository,
+		github.CacheKey(sightSnippetRepository, apitest.SightSnippetCommit, apitest.SightSnippetPath), sightSnippetRepository,
 		apitest.SightSnippetCommit, apitest.SightSnippetPath, content,
-		len(sightSnippetRepository)+len(apitest.SightSnippetCommit)+len(apitest.SightSnippetPath)+len(content)+store.GitHubSnippetEntryBytes)
+		len(sightSnippetRepository)+len(apitest.SightSnippetCommit)+len(apitest.SightSnippetPath)+len(content)+github.SnippetEntryBytes)
 	owner, repo, _ := strings.Cut(sightSnippetRepository, "/")
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		route := http.MethodGet + " " + version + "/repositories/{owner}/{repo}/snippet"
