@@ -398,7 +398,7 @@ func TestAReadOfSearchItemsWithTooFewBytesDoesNotCount(t *testing.T) {
 	file := filepath.Join(r.dir, "read.json")
 	short := fmt.Sprintf("bytes=%d", whole-longTexts)
 	got := r.checkSearchRead(file, short)
-	if !strings.Contains(got.Refused, strconv.FormatInt(whole-longTexts, 10)) || !strings.Contains(got.Refused, strconv.FormatInt(whole, 10)) || got.Bytes != whole-longTexts || got.ExpectedBytes != whole {
+	if !strings.Contains(got.Refused, strconv.FormatInt(whole-longTexts, 10)) || !strings.Contains(got.Refused, strconv.FormatInt(whole, 10)) || got.Bytes != whole-longTexts || got.ExpectedBytes != whole || got.LeftOut != nil {
 		t.Errorf("a read without the long texts, %d of %d bytes, on a machine with room for them gives %+v", whole-longTexts, whole, got)
 	}
 	if got := r.checkSearchRead(file, fmt.Sprintf("bytes=%d", whole)); got.Refused != "" || got.LeftOut != nil {
