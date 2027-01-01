@@ -365,15 +365,19 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	flag.set(pause)
 	h.clock.Advance(waitingAt(t, held).Sub(h.clock.Now()))
 	testwait.Returns(t, "the held machine's decisions in flight to end", held.Wait)
-	flag.set(0)
 	h.wantStarts(heldToken, 0)
-	if got := held.Claim(); got.State != StateQueued || held.View().WakeWaiting != nil {
-		t.Fatalf("the launch the pause met at its turn left its claim %s with wake %+v, want it queued by the gate's end with no wake",
-			got.State, held.View().WakeWaiting)
+	if got := held.View(); got.State != StateLaunching || got.Locator != nil || got.WakeWaiting != nil {
+		t.Fatalf("the launch the pause met at its turn left its claim %s with process %+v and paced wake %+v, want a launch held by the pause",
+			got.State, got.Locator, got.WakeWaiting)
 	}
-	dropped := h.oneLineOf(heldToken, "the drop line of the launch the pause's end abandoned", dropFields...)
+	if lines := h.linesOf(heldToken, dropFields...); len(lines) != 0 {
+		t.Fatalf("the held launch wrote drop lines %+v, want none while its launch is still owed", lines)
+	}
+	h.mustPostTo(held, RequestStop{Claim: heldToken, By: AskedByOperator})
+	flag.set(0)
+	dropped := h.oneLineOf(heldToken, "the drop line of the launch the operator stopped during the pause", dropFields...)
 	wantTime(t, dropped, "due", field(t, heldJoin, "due").Time())
-	wantCause(t, dropped, string(onPauseTimer))
+	wantCause(t, dropped, string(onStop))
 
 	refused := h.machineFor(wakeClaim(refusedToken, StateQueued))
 	refusing := &refusingStore{memStore: h.store, err: checkRefusal()}

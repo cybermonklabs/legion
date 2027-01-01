@@ -1243,7 +1243,7 @@ test("a card that comes again after only the server started again shows once, by
   await run.until("both cards' answers", () =>
     [again, behind].every((sent) => sent.answers().includes("done")),
   )
-  run.send(run.mail("evt-after", "The branch is merged."))
+  expect(await run.relayUntilTaken(run.mail("evt-after", "The branch is merged."))).toBe("queued")
   expect((await run.nextRun()).message).toContain("The branch is merged.")
   expect(run.queuedRuns()).toBe(1)
 })

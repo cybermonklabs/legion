@@ -11,8 +11,6 @@ import (
 
 const ActReadForTest = ActRead
 
-type AdviceAsksForTest = adviceAsks
-
 type ApprovedSpecDocumentFieldsForTest struct {
 	Id      string
 	Issue   string
@@ -43,8 +41,6 @@ func NewApprovedSpecDocumentForTest(f ApprovedSpecDocumentFieldsForTest) *approv
 	return &approvedSpecDocument{id: f.Id, issue: f.Issue, name: f.Name, terms: f.Terms, version: f.Version}
 }
 
-var NewestReviewAsApprovalForTest = newestReviewAsApproval
-
 var OrderDefinitionsForTest = orderDefinitions
 
 type ParentChangeForTest = parentChange
@@ -52,12 +48,6 @@ type ParentChangeForTest = parentChange
 var ParentHistoryAboveForTest = parentHistory.above
 
 const ParentHistoryQueryForTest = parentHistoryQuery
-
-var ReadDocumentBlocksForTest = readDocumentBlocks
-
-var SessionWriteTypesForTest = sessionWriteTypes
-
-var SessionWritesSinceHumanQueryForTest = sessionWritesSinceHumanQuery
 
 func SpecFormDocumentFindingsForTest(v *specFormDocument) []SpecFormFinding { return v.Findings }
 

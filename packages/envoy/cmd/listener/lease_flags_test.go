@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -440,6 +444,67 @@ func TestLeaseSubscribedIsWrittenAtOnce(t *testing.T) {
 	})
 	if took := written.Sub(set); took > leaseRenewEvery/2 {
 		t.Fatalf("subscribed written %s after Subscribed, want at once rather than at the next renewal", took)
+	}
+}
+
+type releaseHeldUntilARead struct {
+	jetstream.KeyValue
+	wrote   atomic.Bool
+	written chan struct{}
+	proceed chan struct{}
+	answer  func()
+	ended   chan struct{}
+}
+
+func (k *releaseHeldUntilARead) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	revision, err := k.KeyValue.Update(ctx, key, value, last)
+	if k.wrote.CompareAndSwap(false, true) {
+		close(k.written)
+		<-k.proceed
+	}
+	return revision, err
+}
+
+func (k *releaseHeldUntilARead) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+	entry, err := k.KeyValue.Get(ctx, key)
+	if k.wrote.Load() {
+		k.answer()
+		<-k.ended
+	}
+	return entry, err
+}
+
+func TestTwoReleasesOfOneLeaseAtOnceWriteOneRelease(t *testing.T) {
+	t.Parallel()
+	kv := leaseBucket(t)
+	a := testLease(kv, "pod-a", productionLeaseConfig(), newFakeLeaseClock().now)
+	a.step()
+	if !a.Holding() {
+		t.Fatalf("pod-a status = %+v, want held", a.Status())
+	}
+	_, taken := readLease(t, kv)
+	held := &releaseHeldUntilARead{KeyValue: kv.WatchHandle(), written: make(chan struct{}), proceed: make(chan struct{}), ended: make(chan struct{})}
+	held.answer = sync.OnceFunc(func() { close(held.proceed) })
+	defer held.answer()
+	a.mu.Lock()
+	a.kv = bus.NewKeyValue(kv.Legacy(), held, kv.Streams())
+	a.mu.Unlock()
+	var first error
+	go func() {
+		first = a.Release(context.Background())
+		close(held.ended)
+	}()
+	testwait.Receive(t, "the first release to have written its record", held.written)
+	if err := a.Release(context.Background()); err != nil {
+		t.Fatalf("the second release, during the first: %v", err)
+	}
+	held.answer()
+	testwait.Receive(t, "the first release to return", held.ended)
+	if first != nil {
+		t.Fatalf("the first release: %v", first)
+	}
+	if record, entry := readLease(t, kv); !record.Released || entry.Revision() != taken.Revision()+1 {
+		t.Fatalf("the record after two releases = %+v at revision %d, want released once, at revision %d", record.leaseFields, entry.Revision(), taken.Revision()+1)
 	}
 }
 

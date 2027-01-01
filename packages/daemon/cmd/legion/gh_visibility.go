@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -130,24 +129,6 @@ func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Rep
 			onRead(repo, read.Env)
 		}
 		return read, nil
-	}
-}
-
-func ghPrivateNodes(gh, dir string, environ []string, relays *ghRelays) func(context.Context, []byte) ([]byte, error) {
-	return func(ctx context.Context, payload []byte) ([]byte, error) {
-		bounded, cancel := context.WithTimeout(ctx, programbound.Of(&visibilityAnswerBound))
-		defer cancel()
-		env, err := relays.child(ghChildEnviron(environ, map[string]string{
-			"GH_CONFIG_DIR": dir, "GH_PAGER": "cat", leakguard.RunByRealGhVar: gh,
-		}), ghKindGuardRead)
-		if err != nil {
-			return nil, err
-		}
-		cmd := exec.CommandContext(bounded, gh, "api", "graphql", "--input", "-")
-		cmd.Env = env
-		cmd.Stdin = bytes.NewReader(payload)
-		procgroup.Configure(cmd)
-		return cmd.Output()
 	}
 }
 

@@ -3,6 +3,7 @@ import {
   infiniteQueryOptions,
   type QueryKey,
   replaceEqualDeep,
+  type UseQueryResult,
   useInfiniteQuery,
   useQueries,
   useQuery,
@@ -19,7 +20,14 @@ import {
   userStateQuery,
 } from "../../api/queries";
 import { pageRetry } from "../../api/query-client";
-import type { HandoffSummary, InboxRow, MyReplyRow } from "../../api/types";
+import type {
+  AskRead,
+  CommentRead,
+  Handoff,
+  InboxRow,
+  MessageRead,
+  MyReplyRow,
+} from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
@@ -27,7 +35,7 @@ import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
 import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
-import { type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
+import { type HandoffHead, type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
 import {
   askReadRow,
   comparePositions,
@@ -147,6 +155,7 @@ export interface IssueThreadList {
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
   readonly more: (() => Promise<unknown>) | undefined;
+  readonly handoffsWaiting: boolean;
   readonly pending: boolean;
   readonly refreshFailed: boolean;
   readonly retry: () => Promise<unknown>;
@@ -488,7 +497,8 @@ export function useIssueThreads(
       (olderUnread || drawnLeft > 0) && (!paged.wanting || moreFailed) ? paged.showMore : undefined,
     partFailed: !failed && lost > 0,
     refreshFailed: !failed && lost === 0 && stale,
-    pending: (merged === undefined || (handoffsWaiting && paged.rows.length === 0)) && !failed,
+    handoffsWaiting,
+    pending: merged === undefined && !failed,
     retry: () =>
       Promise.all(
         [
@@ -721,7 +731,7 @@ function newestAt(turns: readonly { readonly created_at: string }[]): string | u
 export type IssueThreadOpening =
   | { readonly kind: "elsewhere"; readonly issueKey: string; readonly thread: string }
   | { readonly kind: "failed" }
-  | { readonly kind: "handoff"; readonly handoff: HandoffSummary }
+  | { readonly kind: "handoff"; readonly handoff: HandoffHead }
   | { readonly kind: "held"; readonly thread: string }
   | { readonly kind: "missing" }
   | { readonly kind: "opening" }
@@ -747,7 +757,7 @@ export function useIssueThread(
   listed: IssueThreadsEntry | undefined
 ): IssueThreadOpening | undefined {
   const look = id !== undefined && listed === undefined;
-  const [ask, comment, message, handoff] = useQueries({
+  const reads = useQueries({
     queries: [
       { ...askQuery(id), enabled: look, retry: false },
       { ...commentQuery(id), enabled: look, retry: false },
@@ -755,6 +765,31 @@ export function useIssueThread(
       { ...handoffQuery(id ?? ""), enabled: look, retry: false },
     ],
   });
+  const opening = threadOpening(issue, id, listed, reads);
+  const [shown, setShown] = useState<HandoffHead | undefined>(undefined);
+  const holds = opening?.kind === "opening" && shown?.id === id && !reads[3].isError;
+  const kept = opening?.kind === "handoff" ? opening.handoff : holds ? shown : undefined;
+  if (kept?.id !== shown?.id) setShown(kept === undefined ? undefined : unsigned(kept));
+  return holds && shown !== undefined ? { handoff: shown, kind: "handoff" } : opening;
+}
+
+function unsigned({ created_at, id, issue_key, phase, version }: HandoffHead): HandoffHead {
+  return { created_at, id, issue_key, phase, version };
+}
+
+type ThreadReads = readonly [
+  UseQueryResult<AskRead>,
+  UseQueryResult<CommentRead>,
+  UseQueryResult<MessageRead>,
+  UseQueryResult<Handoff>,
+];
+
+function threadOpening(
+  issue: IssueOfThreads,
+  id: string | undefined,
+  listed: IssueThreadsEntry | undefined,
+  [ask, comment, message, handoff]: ThreadReads
+): IssueThreadOpening | undefined {
   if (id === undefined) return undefined;
   if (listed !== undefined) {
     return isHandoffEntry(listed)

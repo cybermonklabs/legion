@@ -197,9 +197,7 @@ func (s *oneSourceServers) newWorld(t *testing.T, through *dispatchProcess, name
 		}
 	}
 	w.token = through.personalToken(t, w.login("answerer"), model.ScopePerson)
-	if err := w.findBlockQuestion(); err != nil {
-		t.Fatal(err)
-	}
+	w.findBlockQuestion(t)
 	return w
 }
 

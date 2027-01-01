@@ -13,6 +13,14 @@ A blank line separates list items.
 Add a new item next to the item it belongs with, never at the end of a list unless it belongs there, so two pull requests that add items or change different sentences do not conflict.
 `bun scripts/semantic-line-breaks.ts packages/envoy/cmd/listener/README.md` checks the layout, and `--write` fixes it.
 
+## Cloud webhook intake
+
+`ENVOY_INTAKE_FAILURE_LIMIT` sets how long the listener retries a failing delivery while other deliveries in its lane succeed.
+It defaults to `12h` and accepts a positive duration such as `90m`.
+An invalid value stops listener startup.
+A delivery that keeps failing warns once at one hour if it is still being retried.
+See the [deployment guide](../../deploy/README.md#cloud-webhook-intake) for the work and failed queues.
+
 ## Run model: an active pod and standbys
 
 Every pod of a machine id, active or standby:
@@ -99,6 +107,8 @@ A poll whose read fails or finds a record, and one made while the pod's receive 
 A new pod with no earlier record or bucket-loss evidence takes an absent record at once, including an empty remade bucket while an older holder is still valid.
 Without earlier subscription evidence, it waits for the old push binding, receives nothing and owns no session relays until the old holder unsubscribes.
 The old term gives up relay ownership before unsubscribing.
+An overlap between leased pods can last a few seconds after the lease's bucket was deleted: a new pod took the absent record while the old holder was still valid, and the old holder's receive link drops and comes back.
+Both then handle the durable's messages, and both relay.
 Every lease-backed receiving start also checks the durable's outstanding messages and settles when it finds messages this term did not receive, after the binding wait.
 Messages delayed for unread copies stay outstanding, so a take-over waits the full settle cap before deciding other messages.
 A take whose answer is lost or whose read-back lags keeps an unresolved ownership obligation.
@@ -277,7 +287,9 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   A holder whose term is a hand-back candidate (below) clears it too once that hand-back's mark is there:
   the mark says the binding it subscribed beside was the stopping pod's own linger.
   The first graceful release keeps the flags and stays before the drain, so the successor may subscribe beside the draining holder without a delivery gap.
-  After the drain completes, a second write at that release's revision always clears `subscribed` and clears `stale_binding` if one durable read proves it unbound.
+  After the drain completes, a second write at that release's revision always clears `subscribed` and clears `stale_binding` if a durable read proves it unbound.
+  The server can count the drained subscription for a moment longer, so where the released record carries `stale_binding` the stop reads again every 20 ms (`handBackReadEvery`), for 250 ms at most (`handBackReadWait`).
+  Elsewhere the answer clears nothing, and the stop reads once.
   A conflict leaves the newer holder alone.
   An unfinished drain or exhausted stop budget leaves the flags unchanged.
   `unsettled` remains until the outstanding-message hold ends, so a stop during that hold hands the debt on.
@@ -359,7 +371,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    A message on the broker's lane or the notice lane is read again first: if that read fails once the handling is cancelled, the message goes back.
    Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order; the session relays then stop and wait up to 250 ms (`handBackRelayWritesWait`, inside `handBackMax`) for in-flight answer writes and owed role receipts before the lease is marked released and `unsettled` (2 s at most).
    The subscription then stays until the lease record names another holder `subscribed`, 3 s after the NAKs at most and 1.25 s after the release at least (the floor that holds the deliver subject while a standby subscribes), and then drains (2 s at most); when every part of the hand-over went through, the clean-hand-back mark is written (one bucket call, 250 ms at most, `handBackMarkWait`).
-   The stop budget bounds the pre-release relay write wait, the release, the post-drain durable read (250 ms at most) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
+   The stop budget bounds the pre-release relay write wait, the release, the post-drain durable reads (250 ms at most together) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
    These bounds add up to 11.25 s (`handBackMax`), so a hand-back whose every step runs to its bound outlasts the 10 s budget.
    The stopped relays' settle is not in `handBackMax`: the shutdown's next step waits up to 750 ms (`relaySettleGrace`) for each stopped relay to settle the frame it had unanswered.
    The budget also bounds how long the shutdown waits for the receive stop.
@@ -383,7 +395,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 7. once the receive stop's hand-back has ended, or 11.25 s have passed since the stop began (step 2), the NATS client drains while the lease's own connection closes, and the stop waits for a delivery, a request or a report of one that still runs.
    All of these share 13 s.
-   At their end each report that is still open logs its line and is counted (`docs/architecture.md`, "Kept reports");
+   At their end each report that is still open logs its line and is counted;
 
 8. the listener writes its stopping record, and then the event lines still queued, until the stop's 28 s have passed.
    No report's line begins once it writes that queue.
@@ -466,7 +478,7 @@ An answer to the CI copies stream's identity read from a copy that is not the st
 That answer supplies no epoch; the start waits for the leader's answer.
 
 Meanwhile the pod is live (`/livez` 204) and not ready (`/healthz` `503 starting`, or `503 unhealthy` naming the refusal while a connect waits out a refused credential), `/v1` stays closed, and a SIGTERM or SIGINT ends it at once.
-The start installs no handler for either before the listener can keep a report; from then on it names each report that it still keeps and exits 1 (`docs/architecture.md`, "Kept reports").
+The start installs no handler for either before the listener can keep a report; from then on it names each report that it still keeps and exits 1.
 `host:Listener` waits at most 90 s for its health check unless `waitForHealthy: false`, so `pulumi up` fails when the listener takes longer to become ready.
 ECS replaces an `aws:WebhookListener` task whose health check keeps failing: that check reads `/healthz` until it has passed once with a status other than `starting`, and `/livez` from then on.
 
@@ -523,6 +535,7 @@ An edge listener opens no last-seen bucket: its grant holds no call of it (`nats
 - `200 {"status":"healthy","role":"active",…}`:
   The pod receives the durable.
   The body carries the durable's lag, `num_pending` and `num_ack_pending`.
+  It leaves both out while NATS still counts the messages that wait, since the number in that answer can be too high.
 
 - `200 {"status":"healthy","role":"standby",…}`:
   The pod is ready, does not deliver, and another pod of the machine holds the lease: `active_instance` names it.
@@ -538,8 +551,8 @@ An edge listener opens no last-seen bucket: its grant holds no call of it (`nats
 - `200 {"status":"degraded","missing_buckets":[…]}`:
   A running pod, active or standby, whose check found a copied bucket missing while every other check that can answer `503` passes: the checks of a cache whose bucket is missing are skipped, so its stopped watcher answers this and not `503`.
   The body carries `status`, the repair in `error` and the buckets in `missing_buckets`, beside the `oidc` and `google` every answer carries: no `role` and no other report.
-  The pod stays in service for the routes that need no missing bucket, and a write to a missing bucket answers `503`, except for `envoy_known_sessions`: its store writes nothing (`session.KnownSessions.RecordWithin`), a registration is answered `200` with a warning that its principal is not recorded or, where its token leaves out a private project of the session's entry, `503` until two hours after the entry's `updated_at`, and every claim is refused its handover while the bucket is missing (`knownBucketNotOpenWarning`).
-  Without that bucket a session's entry alone says who may change the session: a broker token whose principal and key the entry does not name is answered `503` with `Retry-After: 1` for a registration, a role claim, a deletion or an unsubscribe, a registration only until the same two hours have passed (`entryRule`).
+  The pod stays in service for the routes that need no missing bucket, and a write to a missing bucket answers `503`, except for `envoy_known_sessions`: its store writes nothing (`session.KnownSessions.ReconcileTopicsWithin`), a registration is answered `200` with a warning that its principal is not recorded or, where its token leaves out a private project of the session's entry, `503` until the session bucket's TTL (default two hours) after the entry's `updated_at`, and every claim is refused its handover while the bucket is missing (`knownBucketNotOpenWarning`).
+  Without that bucket a session's entry alone says who may change the session: a broker token whose principal and key the entry does not name is answered `503` with `Retry-After: 1` for a registration, a role claim, a deletion or an unsubscribe, a registration only until the same time has passed (`entryRule`).
 
 - `503 {"status":"unhealthy",…}`:
   A NATS flush failed (`nats unavailable`), the role lane's subscription is not valid (`role lane subscription inactive`), a cache watcher stopped;
@@ -684,10 +697,10 @@ A listener without the delivery lease's bucket, an edge listener among them, kee
 ### When a session can see a message twice
 
 The listener delivers a stored message to a session through that session's own consumer, relayed as a frame, and the consumer's ack floor is what says the session has it.
-Under a delivery lease the relay also writes each `done` the session sends, other than one for a frame withheld from it, to the delivery ledger (`relay.<stream id>.<stream sequence>` for the session, `sessionRelays.recordAnswer`) before it acks the frame with an ack the server confirms (`AckSync`, 2 s), both off the reply callback that every session shares (a pause probe's `done` that owes no receipt and no expiry write is written before the relay takes the session's delivery lock to check and ack it); a run's dones that owe no receipt and no expiry write are written and acked in the order the session sent them, and the run's hand-over ends only once the last of them is (`sessionRelays.handOver`), and a relay that is handed a message again (a delivery count over one, or a sequence the consumer had delivered before its restart) acks it rather than relay it when the ledger holds that answer, for `dedupe.DeliveredAge` (10 min from the answer's last write by the server's timestamp; `sessionRelays.answeredBefore`).
+Under a delivery lease the relay also writes each `done` the session sends, other than one for a frame withheld from it, to the delivery ledger (`relay.<stream id>.<stream sequence>` for the session, `sessionRelays.recordAnswer`) before it acks the frame with an ack the server confirms (`AckSync`, 2 s), both off the reply callback that every session shares (a pause probe's `done` that owes no receipt and no expiry write is written before the relay takes the session's delivery lock to check and ack it); a run's dones that owe no receipt and no expiry write are written and acked in the order the session sent them, and the run's hand-over ends, and a role receipt's result is judged, only once the last of them is (`sessionRelays.handOver`, `sessionRelays.sendOwedReceipt`), so a receipt finds a message that such a done settled already acknowledged, as when the ack ran on the callback, and a relay that is handed a message again (a delivery count over one, or a sequence the consumer had delivered before its restart) acks it rather than relay it when the ledger holds that answer, for `dedupe.DeliveredAge` (10 min from the answer's last write by the server's timestamp; `sessionRelays.answeredBefore`).
 Every restart of a session's consumer (`bus.SessionConsumers.RestartAtFloor`) sends again every message that awaits an ack.
 Most restarts keep the consumer and have the server put those messages back (`keepAtFloor`).
-A few delete it and create it again after its ack floor; `docs/architecture.md` names them.
+A few delete it and create it again after its ack floor: the doc comments of `bus.SessionConsumers.RestartAtFloor` and its two variants name when, and `sessionRelays.restart` chooses the variant.
 Such a restart also sends again a frame the session answered `done` out of order above one it is still holding:
 the server cannot move the floor past a frame still unacked, so the frames acked after it are above the floor and come again.
 Every repeat carries the message's own event id, and the client's dedupe writes it once
@@ -734,7 +747,7 @@ A same-epoch registration starts an ended relay, wakes a paused relay and leaves
 A pod that does not relay the session rewrites that entry unchanged through a compare-and-set when a consumer creation finishes after the entry write.
 This notifies the active pod without another heartbeat, while preserving a newer registration or a removed entry.
 The active pod tells its own relay instead and writes nothing.
-When it cannot learn whether its creation succeeded, it starts the relay, which looks for the consumer for up to 30 s (`relayMissingBound`): NATS can finish the creation later.
+When it cannot learn whether its creation succeeded, it starts the relay, which looks for the consumer until it is there or the session has ended: NATS can finish the creation later.
 
 Outside the relay, a repeat also comes from the role lane's take-over of a former boot's unresolved attempt, and from the kept lane's drain forwarding again a copy whose pod was killed before it settled the forward (`role_keep.go`).
 Each of those carries its own event id too.
@@ -799,11 +812,11 @@ The session drops the repeat by its id.
 The two-build check still requires every durable message once, every session message present and first arrivals in stream order; an allowed same-id repeat can arrive after a later message.
 
 A relay restart that is cut between its delete and its create leaves the session with no consumer, and so without messages, until the next restart of its relay, on this pod or on the pod that takes the lease, or its next registration.
-Before that delete this build stores where the consumer stopped (`docs/architecture.md`), so that restart creates the consumer there, and a registration creates it no later than there, whatever resume point it sends; the messages stored meanwhile arrive late.
+Before that delete this build stores where the consumer stopped, so that restart creates the consumer there, and a registration creates it no later than there, whatever resume point it sends; the messages stored meanwhile arrive late.
 An older build stores nothing before the delete of a restart, so only the registration creates the consumer, up to 90 s later, after the session's resume point: a session that registers without one can lose those messages, and a message below the resume point that never reached the session is lost.
 In the first roll, an old build whose link returns relays beside the active pod until its self-health check finds the durable no longer bound to its own subscription, up to 30 s later.
 Each of its relay restarts deletes a session's consumer and makes it again.
-The active pod's relay can look in between and find none, so it looks again for 30 s before it pauses, and goes on once the consumer is back.
+The active pod's relay can look in between and find none, so it looks again for 2 minutes (`relayMissingBound`) before it pauses, and goes on once the consumer is back.
 The check can also end such a restart between its delete and its create, which leaves the session with no consumer.
 
 An unreleased record stays in the bucket for 20 minutes.
@@ -988,7 +1001,7 @@ Each fact has its own proof and ownership.
 | Failure to deliver or use the lease cannot stay silent | Affected pods time failures, report their reason and duration, and emit the bounded ERROR alarm. | `TestALeaseNoPodCanUseIsReportedAndAlarmed`, `TestAPreLeaseBindingIsWaitedOutAndAlarmedOn` |
 | Reapers, interest-marker collection, kept-role sweep and session-consumer sweep have one owner | Holder loops start for the accepted receive term and stop when it ends; no-lease mode has one pod. | `TestATermHandlesOnlyItsOwnMessages` |
 | Failed consumer deletes observed from a standby get a retry | The term installs record hooks before relay ownership starts its consumer list. Retries and full sweeps remain holder-owned. | `TestTheHolderRetriesAStandbysFailedDeleteAfterItsEmptyTermListBeforeItsLoopsStart`, `TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList` |
-| A registration through any pod restarts or resumes its relay correctly | Shared entry changes carry registration/epoch evidence; a late create on another pod writes the entry again; the active pod looks for the consumer of a create it could not confirm. | `TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay`, `TestAConsumerCreatedPastItsBoundIsRelayedWithoutAnotherRegistration` |
+| A registration through any pod restarts or resumes its relay correctly | Shared entry changes carry registration/epoch evidence; a late create on another pod writes the entry again; the active pod looks for the consumer of a create it could not confirm. | `TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay`, `TestAConsumerCreatedPastItsBoundIsRelayedWithoutAnotherRegistration`, `TestARelayFindsTheConsumerThatTheServerMadeAfterTheCreatesBound` |
 | Accepted GitHub deliveries survive a late merge-state open | Each pod that missed deliveries refreshes once after opening; only the holder runs the ongoing loop. | `TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened` |
 | CI repair folding, wake reports and presence observations remain process-owned | They run independently of receive terms. A wake liveness report proves no delivery ownership. | `TestARepairAnswerFoldsOnlyOntoHeldRecords`, `TestAWakeReportIsRetriedUntilTheBusTakesIt`, `TestPresenceReadsAreBoundedAndNoneIsDropped` |
 | Holder-produced gauges remain last-pass observations | Only holder passes write `envoy_ci_legacy_records_held` and `envoy_role_kept_sweep_hold_age_seconds`; each process retains its last value after handover. They are not live fleet totals. | `TestTheHeldBacklogIsCountedAndLoggedOnce`, `TestTheSweepReportsTheCopiesItWalkedAndTheCopyThatHoldsItsWalk` |

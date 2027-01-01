@@ -31,6 +31,8 @@ type failAtTx struct {
 	failAt, seen int
 }
 
+func (tx *failAtTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx *failAtTx) fails() bool {
 	tx.seen++
 	return tx.seen == tx.failAt

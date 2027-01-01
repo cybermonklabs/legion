@@ -142,6 +142,7 @@ type taskAdmissionRead struct {
 	ownsStandingWait bool
 	waitKnown        bool
 	positionalPlan   bool
+	approved         bool
 	entryPlan        *dispatch.WorkflowPlan
 	canResumeInSlot  bool
 	err              error
@@ -202,7 +203,7 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 		}
 		readings[key] = taskAdmissionRead{facts: snapshot.Admission, visibleBlockers: visible, revision: snapshot.Revision, status: snapshot.Status,
 			parent: parent, boundParent: boundParent, readyTaskWork: readyTaskWork, positionalPlan: positional, entryPlan: entryPlan, err: err,
-			ownsStandingWait: ownsWait, waitKnown: waitKnown,
+			ownsStandingWait: ownsWait, waitKnown: waitKnown, approved: err == nil && snapshot.Approval.Required && snapshot.Approval.Approved,
 			canResumeInSlot: snapshot.Open && snapshot.Labeled && inFlightStatus(snapshot.Status)}
 	}
 	return context.WithValue(ctx, taskAdmissionReadKey{}, readings)
@@ -1739,6 +1740,9 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		stored.OwnState, stored.Awaiting = record.IssueAdmitted, nil
 		if !claim.IsTreeRoot(stored.Key, oldTree) {
 			stored.TakenBack = false
+			if err := a.giveBackFinishedTreeSlot(ctx, tx, stored.Key, oldTree); err != nil {
+				return err
+			}
 		}
 		if stored.Ancestry, err = a.engine.Ancestry(ctx, tx, stored, o.Ancestry); err != nil {
 			return fmt.Errorf("read whether re-admitted %s ran as a tree of its own: %w", stored.Key, err)
@@ -1933,6 +1937,49 @@ func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string
 		a.logSlot(ctx, "released", key, inUse)
 		moves.take(key, record.TakenRootReadmitted, inUse)
 	}
+	a.logPassMoves(ctx, &moves)
+	return nil
+}
+
+// giveBackFinishedTreeSlot gives back the slot that a member, re-admitted with no run to carry, holds in the
+// tree it leaves, where that tree no longer runs because its root lingers or ended. The root's close gives
+// back every slot of its tree at the next pass (releaseSlots). A pass that finds the member locked or
+// rewritten by the end of the linger leaves it to the pass after, so the hand-over can come first. The member
+// then takes its place in the waiting line as a root of its own, as it does where the pass came first. A
+// member that leaves a tree that still runs keeps its slot.
+func (a *Admission) giveBackFinishedTreeSlot(ctx context.Context, tx pgx.Tx, member, tree string) error {
+	root, err := a.store.Issue(ctx, tx, tree)
+	if err != nil {
+		return fmt.Errorf("read the root of the tree %s leaves: %w", member, err)
+	}
+	var left record.Issue
+	if root != nil {
+		live, err := record.TreeLive(ctx, a.store, tx, *root, a.engine.GatedSteps())
+		if err != nil {
+			return fmt.Errorf("read whether the tree %s leaves runs: %w", member, err)
+		}
+		if live {
+			return nil
+		}
+		left = *root
+	}
+	if err := store.LockAdmission(ctx, tx); err != nil {
+		return err
+	}
+	own, err := a.store.SlottedIssues(ctx, tx, a.project)
+	if err != nil {
+		return fmt.Errorf("list this project's slotted issues: %w", err)
+	}
+	if !slices.ContainsFunc(own, func(issue record.Issue) bool { return issue.Key == member }) {
+		return nil
+	}
+	if err := a.store.ReleaseSlot(ctx, tx, member); err != nil {
+		return fmt.Errorf("release the slot %s holds in the tree it leaves: %w", member, err)
+	}
+	inUse := len(own) - 1
+	a.logSlot(ctx, "released", member, inUse)
+	var moves passMoves
+	moves.take(member, releaseReason(record.Issue{Key: member, Tree: tree}, left, false), inUse)
 	a.logPassMoves(ctx, &moves)
 	return nil
 }
@@ -2907,7 +2954,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if !takes {
 					a.readTaskAfterCommit(ctx, issue.Key)
 				}
-				opened = opened || facts.Gates[issue.Tree].Open()
+				opened = opened || facts.MembersEnter(issue.Tree)
 			case record.LineQueuedRoot:
 				carriedSlot := candidate.Holds && issue.HandedOverFrom != "" && issue.Phase == phase.Implementing
 				issue.Status = "in_progress"
@@ -2943,7 +2990,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						}
 					}
 				}
-				opened = opened || facts.Gates[issue.Tree].Open()
+				opened = opened || facts.MembersEnter(issue.Tree)
 			case record.LineFirstPhase:
 				if issue.Key != issue.Tree && (issue.Status == "todo" || statusAlreadyMoved) && (takes || candidate.Holds) {
 					issue.Status = "in_progress"
@@ -2961,9 +3008,8 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					if err := a.engine.StartAdmittedChildArchitect(ctx, tx, issue); err != nil {
 						return admitted, released, fmt.Errorf("start the architect of admitted child %s: %w", issue.Key, err)
 					}
-					if err := a.enqueue(ctx, tx, issue.Key, workflow.ChildAdmittedNotice(issue.Key, issue.Tree, rows[issue.Key].Blockers), now); err != nil {
-						return admitted, released, err
-					}
+					a.logOnCommit(ctx, "admission: a child was admitted and its architect is queued", "issue", issue.Key, "tree", issue.Tree,
+						"waited_on", rows[issue.Key].Blockers)
 				}
 				if !takes {
 					a.readTaskAfterCommit(ctx, issue.Key)
@@ -3090,12 +3136,44 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
 	if a.taskAdmission == nil {
 		return facts, nil
 	}
+	facts.TaskTrees, facts.ApprovedTrees = make(map[string]bool), make(map[string]bool)
+	mark := func(root record.Issue) {
+		if runsAsTasks(ctx, root) {
+			facts.TaskTrees[root.Key] = true
+		}
+		if approvedInDispatch(ctx, root) {
+			facts.ApprovedTrees[root.Key] = true
+		}
+	}
 	for _, issue := range issues {
 		if !a.usesLegacyChildWaits(ctx, issue) {
 			facts.SuppressImplicitChildWaits(issue)
 		}
+		mark(issue)
+	}
+	for _, root := range facts.Roots {
+		mark(root)
 	}
 	return facts, nil
+}
+
+// runsAsTasks reports a root whose current Dispatch read shows its work as tasks. A root that
+// Dispatch shows on the earlier positional wire, or that this pass could not read, keeps the
+// local design gate.
+func approvedInDispatch(ctx context.Context, root record.Issue) bool {
+	if !claim.IsTreeRoot(root.Key, root.Tree) {
+		return false
+	}
+	read, known := knownTaskAdmission(ctx, root)
+	return known && read.err == nil && read.approved
+}
+
+func runsAsTasks(ctx context.Context, root record.Issue) bool {
+	if !claim.IsTreeRoot(root.Key, root.Tree) {
+		return false
+	}
+	read, known := knownTaskAdmission(ctx, root)
+	return known && read.err == nil && !read.fromOlderWire()
 }
 
 func readAdmissionStop(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {

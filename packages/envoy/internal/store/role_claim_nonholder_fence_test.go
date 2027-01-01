@@ -277,7 +277,7 @@ func uncertainRemovalAfterCleanRead(t *testing.T, absent, topicPresent bool, sch
 		t.Fatalf("the delayed CAS has no unchanged topic-present preimage: %+v at %d, %v; expected %d", preimage, preimageRevision, err, pending.revision)
 	}
 	if !topicPresent {
-		if err := outside.removeInterestTopics(application, claimant, []string{roleTopic}, nil); err != nil {
+		if _, err := outside.removeInterestTopics(application, claimant, []string{roleTopic}, nil); err != nil {
 			t.Fatal(err)
 		}
 		preimage, preimageRevision, err = outside.FromLeader(application, claimant)

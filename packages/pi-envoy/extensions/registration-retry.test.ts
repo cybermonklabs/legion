@@ -188,10 +188,11 @@ async function withOutageHost<T>(
       sent,
       deleted,
       notes,
-      switchTo: (id, reason) => {
+      switchTo: async (id, reason) => {
+        await fixture.handlers.get("session_before_switch")?.({ reason }, context);
         hostID = id;
         failedAttempts.delete(id);
-        return Promise.resolve(fixture.handlers.get("session_switch")?.({ reason }, context));
+        await fixture.handlers.get("session_switch")?.({ reason }, context);
       },
       subscribe: (topics) =>
         Promise.resolve(
@@ -1634,16 +1635,8 @@ describe("envoy OMP extension", () => {
             "the tool's registration at the listener",
             rowProbe(() => first.at() >= 0)
           );
-          let unsubscribeAnswered = false;
-          const unsubscribing = session
-            .tool("envoy_unsubscribe", { topics: [FIRST] })
-            .finally(() => {
-              unsubscribeAnswered = true;
-            });
-          await until(
-            "the unsubscribe to answer or reach the listener",
-            rowProbe(() => unsubscribeAnswered || session.unsubscribed.includes(FIRST))
-          );
+          const unsubscribing = session.tool("envoy_unsubscribe", { topics: [FIRST] });
+          await settle();
           first.release();
           await Promise.all([asking, unsubscribing]);
           expect({
@@ -1914,7 +1907,7 @@ describe("envoy OMP extension", () => {
     );
 
     test(
-      "a topic whose tool's registration met a 503 stays out of the session file's record, so a return to the session after a switch away does not carry it",
+      "a topic whose tool's registration met a 503 is in the session file's record, and a return to the session after a switch away carries it",
       inRow(() =>
         withToolTopics(
           "tool-topic-failed-return",
@@ -1926,16 +1919,20 @@ describe("envoy OMP extension", () => {
             const onReturn = await awayAndBack(session, "ses_tool_topic_failed_return_b");
             expect({
               added: answered.details.added,
+              error: typeof answered.details.registration_error,
+              saved: answered.details.saved,
               remembered,
               followed: (await session.followed()).includes(FIRST),
               registeredOnReturn: onReturn.length > 0,
               carriedOnReturn: onReturn.some(({ topics }) => topics.includes(FIRST)),
             }).toEqual({
               added: [FIRST],
-              remembered: false,
-              followed: false,
+              error: "string",
+              saved: undefined,
+              remembered: true,
+              followed: true,
               registeredOnReturn: true,
-              carriedOnReturn: false,
+              carriedOnReturn: true,
             });
           },
           { transcripts: true }
@@ -1982,7 +1979,7 @@ describe("envoy OMP extension", () => {
     );
 
     test(
-      "of two topics asked for in one turn, the one whose registration still waits at a switch away stays out of the session file's record, so a return to the session does not carry it",
+      "of two topics asked for in one turn, the one whose registration still waits at a switch away leaves the session file's record, so a return to the session does not carry it",
       inRow(() =>
         withToolTopics(
           "tool-topic-pending-return",
@@ -2026,7 +2023,7 @@ describe("envoy OMP extension", () => {
               secondOnReturn: onReturn.some(({ topics }) => topics.includes(SECOND)),
             }).toEqual({
               secondAdded: [],
-              remembered: { first: true, second: false },
+              remembered: { first: true, second: true },
               registeredOnReturn: true,
               firstOnReturn: true,
               secondOnReturn: false,

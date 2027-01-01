@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -720,30 +721,32 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	rig.register(t, s, token, "epoch-1")
 	senderToken := rig.mustTrade(t, sender).token
 
-	send := func() (string, error) {
+	type sendState struct {
+		State          string `json:"state"`
+		RecipientState string `json:"recipient_state"`
+	}
+	send := func() (sendState, error) {
 		t.Helper()
 		status, body, gaveUp := rig.callInWait(t, sender, rig.a, senderToken, http.MethodPost, "/v1/messages/send",
 			`{"target_session":"`+s.id+`","source_session":"`+sender.id+`","source":"agent","message":"are you there?"}`)
 		if gaveUp != nil {
-			return "", gaveUp
+			return sendState{}, gaveUp
 		}
 		if status != http.StatusOK {
 			t.Fatalf("the send to %s was answered %d %s", s.id, status, body)
 		}
-		var answer struct {
-			State string `json:"state"`
-		}
+		var answer sendState
 		if err := json.Unmarshal([]byte(body), &answer); err != nil {
 			t.Fatalf("decode the send's answer %s: %v", body, err)
 		}
-		return answer.State, nil
+		return answer, nil
 	}
-	state, gaveUp := send()
+	first, gaveUp := send()
 	if gaveUp != nil {
 		t.Fatalf("POST /v1/messages/send: %v", gaveUp)
 	}
-	if state != sessionStateConnected {
-		t.Fatalf("a send to %s, whose socket subscribes its relay subject, read %q, want %q", s.id, state, sessionStateConnected)
+	if first.State != sessionStateConnected {
+		t.Fatalf("a send to %s, whose socket subscribes its relay subject, read %+v, want state %q", s.id, first, sessionStateConnected)
 	}
 	frame := client.next(testwait.UntilGiveUp(t))
 	if _, probe := frame.Headers[bus.ConnectionProbeHeader]; probe {
@@ -760,12 +763,13 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	}
 	testwait.Receive(t, "the client-closed socket's close", client.closed)
 	rig.awaitClientExit(t, client)
-	testwait.Until(t, "a send to "+s.id+" to read its closed socket as stopped", func() (string, bool) {
+	unanswered := sendState{RecipientState: string(session.Unresponsive)}
+	testwait.Until(t, "a send to "+s.id+" to read its closed socket as unresponsive", func() (string, bool) {
 		read, err := send()
 		if err != nil {
 			return fmt.Sprintf("its send had no answer by the give-up (%v)", err), false
 		}
-		return read, read == sessionStateStopped
+		return fmt.Sprintf("%+v", read), read == unanswered
 	})
 	rig.requireNoViolation(t)
 }

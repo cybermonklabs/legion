@@ -4,11 +4,11 @@ package issues_test
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -51,12 +51,12 @@ func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 		return len(apitest.DecodeBody[[]issue](t, response))
 	}
 
-	atLimit := distinctIdeographs(1)
+	atLimit := issuestest.DistinctIdeographs(1)
 	created := create("  " + atLimit + "  ")
 	if created.Title != atLimit {
 		t.Fatalf("created title is %d units, want the %d it was sent without its spaces", text.Units16(created.Title), contracts.IssueTitleMax)
 	}
-	retitledTo := distinctIdeographs(2)
+	retitledTo := issuestest.DistinctIdeographs(2)
 	retitled := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"title": " " + retitledTo + " "}, "alice")
 	if retitled.Code != http.StatusOK {
 		t.Fatalf("retitle at the limit: status=%d body=%.300s", retitled.Code, retitled.Body.String())
@@ -80,18 +80,4 @@ func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 			}
 		})
 	}
-}
-
-func distinctIdeographs(seed uint32) string {
-	const first, span = 0x4e00, 0x9fff - 0x4e00 + 1
-	seen := make(map[rune]bool, contracts.IssueTitleMax)
-	var title strings.Builder
-	for x := seed; len(seen) < contracts.IssueTitleMax; {
-		x = x*1664525 + 1013904223
-		if r := rune(first + x%span); !seen[r] {
-			seen[r] = true
-			title.WriteRune(r)
-		}
-	}
-	return title.String()
 }

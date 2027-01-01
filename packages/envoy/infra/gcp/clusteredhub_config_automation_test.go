@@ -180,44 +180,20 @@ func closedLimitHubArgs() *gcp.ClusteredNatsHubArgs {
 	}
 }
 
+var closedLimitAPIKinds = map[string]map[string]string{
+	"v1":        {"configmaps": "ConfigMap", "services": "Service", "namespaces": "Namespace", "pods": "Pod", "persistentvolumeclaims": "PersistentVolumeClaim"},
+	"apps/v1":   {"statefulsets": "StatefulSet"},
+	"policy/v1": {"poddisruptionbudgets": "PodDisruptionBudget"},
+}
+
 func (a *closedLimitAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	write := func(value any) { _ = json.NewEncoder(w).Encode(value) }
-	switch r.URL.Path {
-	case "/version":
-		write(map[string]string{"major": "1", "minor": "35", "gitVersion": "v1.35.0"})
-		return
-	case "/api":
-		write(map[string]any{"kind": "APIVersions", "apiVersion": "v1", "versions": []string{"v1"}})
-		return
-	case "/apis":
-		var groups []any
-		for _, group := range []string{"apps", "policy"} {
-			groups = append(groups, map[string]any{"name": group, "versions": []any{map[string]string{"groupVersion": group + "/v1", "version": "v1"}}, "preferredVersion": map[string]string{"groupVersion": group + "/v1", "version": "v1"}})
-		}
-		write(map[string]any{"kind": "APIGroupList", "apiVersion": "v1", "groups": groups})
-		return
-	case "/api/v1", "/apis/apps/v1", "/apis/policy/v1":
-		group := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/apis/"), "/api/")
-		kinds := map[string]string{"configmaps": "ConfigMap", "services": "Service", "namespaces": "Namespace", "pods": "Pod", "persistentvolumeclaims": "PersistentVolumeClaim"}
-		if group == "apps/v1" {
-			kinds = map[string]string{"statefulsets": "StatefulSet"}
-		}
-		if group == "policy/v1" {
-			kinds = map[string]string{"poddisruptionbudgets": "PodDisruptionBudget"}
-		}
-		var resources []any
-		for name, kind := range kinds {
-			resources = append(resources, map[string]any{"name": name, "singularName": "", "namespaced": kind != "Namespace", "kind": kind, "verbs": []string{"get", "list", "create", "update", "patch", "delete", "watch"}})
-		}
-		write(map[string]any{"kind": "APIResourceList", "apiVersion": "v1", "groupVersion": group, "resources": resources})
-		return
-	case "/openapi/v2":
-		w.Header().Set("Content-Type", "application/octet-stream")
+	if answeredDiscovery(w, r, closedLimitAPIKinds) {
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
+	write := func(value any) { _ = json.NewEncoder(w).Encode(value) }
 	if r.Method == http.MethodDelete {
 		delete(a.objects, r.URL.Path)
 		write(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Success", "code": 200})

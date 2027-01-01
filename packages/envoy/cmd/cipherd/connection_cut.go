@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
@@ -20,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natscred"
@@ -31,6 +35,9 @@ const (
 	lookEvery  = 2 * time.Second
 	lookLate   = 4 * time.Second
 	rowOverdue = 8 * time.Second
+
+	// lostNamesLate leaves the most of a look for the hub while the broker's own database hangs.
+	lostNamesLate = time.Second
 
 	hubPart = "hub"
 
@@ -75,6 +82,7 @@ func newCutMetrics(registry *metrics.Registry) *cutMetrics {
 }
 
 type cutLooks struct {
+	rights       *oauthstore.Store
 	ends         ends.Store
 	lists        sessionlist.Store
 	servers      []string
@@ -86,6 +94,7 @@ type cutLooks struct {
 	unknown      map[int64]bool
 	unheld       string
 	listsFailing bool
+	endsFailing  bool
 }
 
 func (l *cutLooks) look(ctx context.Context) error {
@@ -99,6 +108,8 @@ func (l *cutLooks) look(ctx context.Context) error {
 	if since > lookLate {
 		l.metrics.late.Inc([2]string{"part", hubPart})
 	}
+	endsErr := l.writeEnded(ctx)
+	l.logEnded(endsErr)
 	open, err := l.ends.Open(ctx)
 	if err != nil {
 		return err
@@ -115,7 +126,56 @@ func (l *cutLooks) look(ctx context.Context) error {
 		}
 	}
 	l.logLists(listsErr)
+	if endsErr != nil {
+		return nil
+	}
 	return l.ends.Looked(ctx, hubPart)
+}
+
+// writeEnded writes the end of each token that a loss of access ended and of each right that was revoked.
+// It forgets them only after that, so a process that stops in between leaves them to the next look, and a
+// row that stands two times does no harm.
+func (l *cutLooks) writeEnded(ctx context.Context) error {
+	ctx, cancel := l.clock.WithTimeout(ctx, lostNamesLate)
+	defer cancel()
+	lost, err := l.rights.UnwrittenEnds(ctx)
+	if err != nil {
+		return err
+	}
+	revoked, err := l.rights.EndedRights(ctx)
+	if err != nil || len(lost)+len(revoked) == 0 {
+		return err
+	}
+	losses := make([]string, len(lost))
+	var ended []ends.End
+	for i, loss := range lost {
+		losses[i] = loss.Loss
+		for _, token := range loss.Tokens {
+			ended = append(ended, ends.End{Kind: "token", Record: token, Cause: "access_lost"})
+		}
+	}
+	numbers := make([]int64, len(revoked))
+	for i, right := range revoked {
+		numbers[i] = right.Number
+		ended = append(ended, ends.End{Kind: right.Kind, Record: right.Record, Cause: right.Cause})
+	}
+	err = logindb.InTx(ctx, l.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
+		return true, l.ends.WriteAll(ctx, tx, ended)
+	})
+	if err != nil {
+		return err
+	}
+	return errors.Join(l.rights.EndsWritten(ctx, losses), l.rights.EndedRightsWritten(ctx, numbers))
+}
+
+func (l *cutLooks) logEnded(err error) {
+	switch {
+	case err != nil && !l.endsFailing:
+		slog.Error("broker: the tokens, credentials and bindings that ended could not be read or written down for the cut of their NATS connections, so those connections stay until that succeeds", "error", err)
+	case err == nil && l.endsFailing:
+		slog.Info("broker: the NATS connections of tokens, credentials and bindings that end are cut again")
+	}
+	l.endsFailing = err != nil
 }
 
 func (l *cutLooks) withoutUnknown(open []ends.Row) []ends.Row {
@@ -270,9 +330,9 @@ type connectionCut struct {
 	login  *loginDatabase
 }
 
-func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpool.Pool, registry *metrics.Registry) (*connectionCut, error) {
+func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpool.Pool, rights *oauthstore.Store, registry *metrics.Registry) (*connectionCut, error) {
 	looks := &cutLooks{
-		ends: ends.Store{Pool: pool, Schema: login.Schema}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
+		rights: rights, ends: ends.Store{Pool: pool, Schema: login.Schema}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
 		servers: cfg.ServerNames, clock: clock.Real(), metrics: newCutMetrics(registry),
 	}
 	signIn, _ := natscred.ConnectionCut(natscred.ServiceFile(cfg.ServiceTokenFile, natscred.ServiceTokenFileEnvVar))

@@ -30,10 +30,6 @@ var calls = map[string]func(context.Context, *Conn, *Session) error{
 		_, err := c.New(ctx, acp.NewSessionRequest{Cwd: "/w", McpServers: []acp.McpServer{}})
 		return err
 	},
-	acp.AgentMethodSessionResume: func(ctx context.Context, c *Conn, _ *Session) error {
-		_, err := c.Resume(ctx, "ses-1", ReopenRequest{Cwd: "/w"})
-		return err
-	},
 	acp.AgentMethodSessionLoad: func(ctx context.Context, c *Conn, _ *Session) error {
 		_, err := c.Load(ctx, "ses-1", ReopenRequest{Cwd: "/w"})
 		return err
@@ -65,7 +61,7 @@ func everyCall() map[string]func(context.Context, *Conn, *Session) error {
 
 // everything offers each method that the package asks an agent's leave for.
 func everything() acp.AgentCapabilities {
-	offered := resumeAndLoad
+	offered := loads
 	offered.SessionCapabilities.Close = &acp.SessionCloseCapabilities{}
 	return offered
 }
@@ -216,7 +212,7 @@ func TestACallWithAnEndedContextSendsNothing(t *testing.T) {
 // same moment. The two answers below have codes that the SDK's own errors have too.
 func TestAnAnswerOfTheAgentStaysOne(t *testing.T) {
 	t.Parallel()
-	c, a := connect(t, resumeAndLoad, nil, newRecorder())
+	c, a := connect(t, loads, nil, newRecorder())
 	stopped, stop := context.WithCancel(t.Context())
 	stop()
 	refusal := &acp.RequestError{Code: -32601, Message: "Method not found", Data: json.RawMessage(`{"method":"x"}`)}
@@ -248,7 +244,7 @@ func TestAnAnswerOfTheAgentStaysOne(t *testing.T) {
 // are written out here as acp-go-sdk v0.20.0 makes them, because the call itself can return first.
 func TestTheSDKsOwnErrorOfAStoppedCallIsNoAnswer(t *testing.T) {
 	t.Parallel()
-	c, _ := connect(t, resumeAndLoad, nil, newRecorder())
+	c, _ := connect(t, loads, nil, newRecorder())
 	ctx, stop := context.WithCancel(t.Context())
 	stop()
 	for _, made := range []*acp.RequestError{

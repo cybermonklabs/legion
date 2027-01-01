@@ -428,7 +428,17 @@ func (r *expiryRig) judgeStop(t testing.TB) {
 	t.Helper()
 	evidence := r.relays.watchStop(r.sessionID)
 	defer evidence.release()
-	r.deps.consumers.keepSettledPosition(testwait.Context(t), r.sessionID, evidence)
+	r.saveAtStop(t, evidence)
+}
+
+func (r *expiryRig) saveAtStop(t testing.TB, evidence *stopEvidence) {
+	t.Helper()
+	gone := func(context.Context, string) (session.SessionEntry, error) {
+		return session.SessionEntry{}, natsgo.ErrKeyNotFound
+	}
+	if registered, err := r.deps.consumers.keepSettledPosition(testwait.Context(t), gone, r.sessionID, evidence); registered || err != nil {
+		t.Errorf("the save of a session with no entry found one: %t, %v", registered, err)
+	}
 }
 
 // A machine can sleep between what its listener knows of a session and the write of it. The session's mail grows old
@@ -518,7 +528,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			}
 			testwait.Eventually(t, "the listener's copy of the record to hold the open set", func() bool {
 				record, _ := rig.deps.known.Get(rig.sessionID)
-				return expiryPending(record.Expiry)
+				return expiryPending(record.Expiry, nil)
 			})
 			if row.before {
 				sleep(t)
@@ -830,10 +840,14 @@ func (r *expiryRig) awaitLook(t *testing.T) {
 type lateExpiryReads struct {
 	presenceReads
 	between func()
+	begun   bool
 }
 
-func (r lateExpiryReads) StreamPresence(ctx context.Context) (bus.StreamPresence, error) {
-	r.between()
+func (r *lateExpiryReads) StreamPresence(ctx context.Context) (bus.StreamPresence, error) {
+	if r.begun {
+		r.between()
+	}
+	r.begun = true
 	return r.presenceReads.StreamPresence(ctx)
 }
 
@@ -841,7 +855,7 @@ func (r *expiryRig) cycle(t *testing.T, between func()) {
 	t.Helper()
 	observer := &presenceObserver{
 		relays: r.relays, logger: logging.New("test"), present: map[uint64]struct{}{}, clock: clocktest.New(r.reached(r.now())),
-		reads: lateExpiryReads{streamPresenceReads{consumers: r.deps.consumers.consumers, client: r.harness.client}, between},
+		reads: &lateExpiryReads{presenceReads: streamPresenceReads{consumers: r.deps.consumers.consumers, client: r.harness.client}, between: between},
 	}
 	observer.cycle(testwait.Context(t))
 }
@@ -928,6 +942,7 @@ func (r *readingRig) takes(t *testing.T, sequence uint64) {
 	t.Helper()
 	r.hearsFrame(t, r.standIn.receive(t, 1)[0])
 	awaitAcked(t, r.consumers, r.sessionID, sequence)
+	r.awaitAnswersJudged(t)
 	for {
 		select {
 		case frame := <-r.standIn.frames:

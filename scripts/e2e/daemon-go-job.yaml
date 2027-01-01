@@ -55,15 +55,13 @@ spec:
             sizeLimit: ${SCRATCH}
         - name: shm
           emptyDir: {medium: Memory, sizeLimit: 1Gi}
-        - name: shm-pg-stat
-          emptyDir: {medium: Memory, sizeLimit: 1Gi}
         - name: role-private
           emptyDir: {sizeLimit: 1Gi}
       initContainers:
         - name: postgres
           image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
           restartPolicy: Always
-          command: &postgres-command
+          command:
             - /bin/bash
             - -c
             - |
@@ -102,36 +100,6 @@ spec:
             limits:
               cpu: "4"
               memory: 8Gi
-        - name: postgres-pg-stat
-          image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
-          restartPolicy: Always
-          command: *postgres-command
-          args: ${PG_STAT_ARGS}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-            seccompProfile:
-              type: RuntimeDefault
-          env:
-            - {name: POSTGRES_PASSWORD, value: ci}
-            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256"}
-            - {name: PGDATA, value: /scratch/postgres-pg-stat}
-          volumeMounts:
-            - {name: scratch, mountPath: /scratch}
-            - {name: shm-pg-stat, mountPath: /dev/shm}
-          startupProbe:
-            exec:
-              command: [pg_isready, -h, 127.0.0.1, -p, "5433", -U, postgres]
-            periodSeconds: 1
-            failureThreshold: 600
-          resources:
-            requests:
-              cpu: "2"
-              memory: 4Gi
-            limits:
-              cpu: "2"
-              memory: 4Gi
       containers:
         - name: test
           image: ${IMAGE}

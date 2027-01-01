@@ -3,7 +3,13 @@ import { postDeletion } from "../refs/post-marks";
 import { ownWords } from "../threads/quote-reply";
 import { SendStoppedError } from "../writes/keyed-write";
 import type { ComposerKind, ReplyListing, ReplyParent, ReplyTarget } from "./composer-model";
-import { COMPOSER_WORDS, type ComposerWords, DISCARD_DRAFT_LABEL } from "./composer-words";
+import {
+  COMPOSER_WORDS,
+  type ComposerWords,
+  DISCARD_DRAFT_LABEL,
+  OFFER_REFUSAL,
+  THREAD_UNREAD_REFUSAL,
+} from "./composer-words";
 import {
   addressWords,
   commandWithoutTextRefusal,
@@ -78,6 +84,7 @@ interface SubmitReasonInput {
   readonly replacement: string;
   readonly preparedRefusal: string | null | undefined;
   readonly refusalWords: ComposerWords["refusals"];
+  readonly readPending: boolean;
 }
 
 export function resolveSubmitReason(
@@ -93,6 +100,7 @@ export function resolveSubmitReason(
     replacement,
     preparedRefusal,
     refusalWords,
+    readPending,
   }: SubmitReasonInput
 ): string | undefined {
   if (refusedKind) return "This issue is closed. Reopen it to send.";
@@ -100,9 +108,10 @@ export function resolveSubmitReason(
     deletedReply ??
     elsewhereReason ??
     (changed === undefined ? undefined : refusalWords.editChanged) ??
-    (offered === undefined ? undefined : "Use your draft or discard it before you send.") ??
+    (offered === undefined ? undefined : OFFER_REFUSAL) ??
     preparedRefusal ??
-    draftRefusal(kind, body, replacement, outbound, refusalWords)
+    draftRefusal(kind, body, replacement, outbound, refusalWords) ??
+    (readPending ? THREAD_UNREAD_REFUSAL : undefined)
   );
 }
 

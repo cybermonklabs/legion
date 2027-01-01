@@ -24,5 +24,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor: core.SuccessorIs(http.MethodGet, "/artifacts/{id}/references"),
 	ID:        &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: core.ArtifactReferencesRead{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: ArtifactReferencesRead{}},
 })

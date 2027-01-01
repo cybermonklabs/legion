@@ -621,13 +621,11 @@ func TestMultiLeadDelivery(t *testing.T) {
 				case body.output(fixtureWaitCall) != "":
 					item = fixtureAssistant("child did not finish")
 				case body.output(fixtureSpawnCall) != "":
+					t.Logf("%s: spawn_agent answered: %.1000s", name, body.output(fixtureSpawnCall))
 					item = body.delegationCall(fixtureWaitCall, "wait_agent", map[string]int{"timeout_ms": 90000})
 				default:
 					item = body.delegationCall(fixtureSpawnCall, "spawn_agent", map[string]string{"message": "tv-child", "task_name": "fixture_child", "fork_turns": "none"})
 				}
-
-			case strings.Contains(latest, "tv-warmup"):
-				item = fixtureAssistant("ready")
 
 			case strings.Contains(latest, "tv-tools"):
 				out := body.output("root_probe")
@@ -653,7 +651,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 		}))
 		defer model.Close()
 
-		install := runtime.CodexInstall{Binary: codex, Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
+		install := runtime.CodexInstall{Binary: codexWithoutProjectDocs(write, codex), Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
 		if err := install.Validate(); err != nil {
 			t.Fatal(err)
 		}
@@ -689,7 +687,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 			workerPath = "/usr/bin:/bin"
 		}
 		worker.Env = append([]string{
-			"HOME=" + root, "PATH=" + workerPath, "TMPDIR=" + filepath.Join(root, "tmp"),
+			"HOME=" + root, "PATH=" + workerPath, "TMPDIR=/tmp",
 			testMainEnv + "=1", "LEGION_BOOT_TOKEN_FILE=" + boot,
 			"LEGION_ROLE=implementer", "LEGION_ISSUE=" + strings.ToUpper(name) + "-1",
 			"LEGION_GENERATION=1", "LEGION_WORKSPACE=" + workspace,
@@ -700,10 +698,6 @@ func TestMultiLeadDelivery(t *testing.T) {
 			"ENVOY_URL=" + listener, "ENVOY_NATS_URL=" + natsURL,
 			"XDG_RUNTIME_DIR=" + root,
 		}, install.Environment(home, prompt, spec)...)
-
-		if err := os.MkdirAll(filepath.Join(root, "tmp"), 0o700); err != nil {
-			t.Fatal(err)
-		}
 
 		rig := startCodexFixtureWorker(t, ctx, worker)
 		defer func() { stopCodexFixtureWorker(t, rig) }()
@@ -724,9 +718,6 @@ func TestMultiLeadDelivery(t *testing.T) {
 		}
 
 		writeDiagScript(t, dataProbe, sessionID, myPayload)
-
-		rig.start("warmup", "tv-warmup")
-		rig.end("warmup", "completed")
 
 		rig.start("tools", "tv-tools generation 1")
 		rig.end("tools", "completed")

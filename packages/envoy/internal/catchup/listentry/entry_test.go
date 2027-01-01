@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const body = `{"context_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scope":{"scope":"public","member":"full"},"topics":["notifications.github.>"],"list_id":"list-a","rests_on":null,"sign_in":true,"taken_off":{},"left_out":0,"owner":"runtime-a","came_by":7,"future":{"keep":true}}`
+const body = `{"context_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scope":{"scope":"public","member":"full"},"topics":["notifications.github.>"],"list_id":"list-a","rests_on":null,"sign_in":true,"taken_off":{},"left_out":0,"came_by":7,"future":{"keep":true}}`
 
 func headers() map[string][]string {
 	return map[string][]string{
@@ -32,7 +32,6 @@ func TestAListEntryKeepsIdentityCountRightsAndUnknownFields(t *testing.T) {
 	require.Equal(t, uint64(17), entry.Count)
 	require.Equal(t, uint64(90211), entry.Before)
 	require.Equal(t, "abcdef0123456789abcdef0123456789", entry.WriteBefore)
-	require.Equal(t, "runtime-a", entry.List.Owner)
 	require.Equal(t, uint64(7), *entry.List.CameBy)
 	require.Empty(t, entry.List.FirstWrite)
 	header, encoded, err := listentry.Encode(entry)
@@ -94,10 +93,10 @@ func TestAListEntryRefusesRepeatedHeadersAndMalformedNumbers(t *testing.T) {
 func TestAnExtraFieldCannotReplaceAKnownOne(t *testing.T) {
 	list, err := listentry.DecodeList([]byte(body))
 	require.NoError(t, err)
-	list.Extra["owner"] = json.RawMessage(`"runtime-b"`)
+	list.Extra["came_by"] = json.RawMessage(`8`)
 	_, err = listentry.EncodeList(list)
 	require.Error(t, err)
-	delete(list.Extra, "owner")
+	delete(list.Extra, "came_by")
 	_, err = listentry.EncodeList(list)
 	require.NoError(t, err)
 }
@@ -470,7 +469,7 @@ func TestAClearedFieldOfAListOrItsPartsStaysCleared(t *testing.T) {
 	}
 	optional := map[string]string{
 		"topics": `["notifications.github.>"]`, "first_seq": `8`, "first_write": `"` + firstWrite + `"`, "left_out_since": `5`,
-		"owner": `"runtime-a"`, "came_by": `7`, "left_by": `6`, "ended": `"session"`,
+		"came_by": `7`, "left_by": `6`, "ended": `"session"`,
 	}
 	maps.Copy(optional, parts)
 	object := func(t *testing.T, body []byte) map[string]json.RawMessage {
@@ -582,7 +581,7 @@ func TestTheLargestListEntryFitsItsBound(t *testing.T) {
 		`,"from":{"log_id":"` + strings.Repeat("l", 97) + `","log_seq":` + number + `}` +
 		`,"handover":{"of_list":` + number + `,"of_write":"` + repeatedWrite + `","own_end":false,"since":` + moment + `,"to":"` + strings.Repeat("s", sessionBytes) + `"}` +
 		`,"left_out":` + number + `,"left_out_since":` + moment +
-		`,"list_id":"` + strings.Repeat("i", 97) + `","owner":"` + strings.Repeat("o", 64) + `"` +
+		`,"list_id":"` + strings.Repeat("i", 97) + `"` +
 		`,"rests_on":` + number + `,"scope":` + string(rights) + `,"sign_in":false` +
 		`,"taken_off":{` + strings.Join(takenOff, ",") + `}` +
 		`,"topics":` + list(topics[8:116]) +
@@ -592,20 +591,20 @@ func TestTheLargestListEntryFitsItsBound(t *testing.T) {
 	require.Equal(t, listentry.Handover, entry.Kind())
 	_, encoded, err := listentry.Encode(entry)
 	require.NoError(t, err)
-	require.Equal(t, 81_845, len(encoded))
+	require.Equal(t, 81_770, len(encoded))
 	require.True(t, stored == string(encoded), "the entry was written back with other bytes")
 
 	withFuture := func(n int) string {
 		return strings.TrimSuffix(stored, "}") + `,"future":"` + strings.Repeat("a", n) + `"}`
 	}
-	full, err := listentry.DecodeList([]byte(withFuture(63)))
+	full, err := listentry.DecodeList([]byte(withFuture(138)))
 	require.NoError(t, err)
 	encoded, err = listentry.EncodeList(full)
 	require.NoError(t, err)
 	require.Equal(t, 81_920, len(encoded))
-	_, err = listentry.DecodeList([]byte(withFuture(64)))
+	_, err = listentry.DecodeList([]byte(withFuture(139)))
 	require.Error(t, err)
-	full.Extra["future"] = json.RawMessage(`"` + strings.Repeat("a", 64) + `"`)
+	full.Extra["future"] = json.RawMessage(`"` + strings.Repeat("a", 139) + `"`)
 	_, err = listentry.EncodeList(full)
 	require.Error(t, err)
 }

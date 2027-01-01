@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -647,8 +648,8 @@ func newWalkTwinFiltered(t *testing.T, w *walkTwinWorld) *walkTwinFiltered {
 }
 
 var walkTwinPathNames = [...]string{
-	core.MeaningFilteredPassForTest: "pass", core.MeaningFilteredCodeForTest: "code read", core.MeaningFilteredWalkForTest: "walk",
-	core.MeaningFilteredFallbackForTest: "fallback", core.MeaningFilteredFirstSearchForTest: "first-search walk", core.MeaningFilteredKeptForTest: "kept items",
+	searchkit.MeaningFilteredPassForTest: "pass", searchkit.MeaningFilteredCodeForTest: "code read", searchkit.MeaningFilteredWalkForTest: "walk",
+	searchkit.MeaningFilteredFallbackForTest: "fallback", searchkit.MeaningFilteredFirstSearchForTest: "first-search walk", searchkit.MeaningFilteredKeptForTest: "kept items",
 }
 
 func (f *walkTwinFiltered) list(t *testing.T, target, graph string, rows int64) (walkTwinAnswer, map[string][]string) {
@@ -767,7 +768,7 @@ func TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk(t *test
 					started map[string][]string
 				}{{fixture.side, gotStarted}, {twin.side, wantStarted}} {
 					for _, project := range []string{"HOME", "SIDE"} {
-						if !slices.Equal(side.started[project], []string{walkTwinPathNames[core.MeaningFilteredCodeForTest]}) {
+						if !slices.Equal(side.started[project], []string{walkTwinPathNames[searchkit.MeaningFilteredCodeForTest]}) {
 							t.Errorf("%s: the %s's %s slice started %v, want one code read", what, side.name, project, side.started[project])
 						}
 					}
@@ -1046,10 +1047,10 @@ func testHiddenVectorsChangeNoFilteredMeaningResult(t *testing.T, kind string) {
 						started map[string][]string
 					}{{fixture.side, gotStarted}, {twin.side, wantStarted}} {
 						for _, project := range form.projects {
-							if !walked && !slices.Equal(side.started[project], []string{walkTwinPathNames[core.MeaningFilteredCodeForTest]}) {
+							if !walked && !slices.Equal(side.started[project], []string{walkTwinPathNames[searchkit.MeaningFilteredCodeForTest]}) {
 								t.Errorf("%s: the %s's %s slice started %v, want one code read", what, side.name, project, side.started[project])
 							}
-							if walked && !slices.Equal(side.started[project], []string{walkTwinPathNames[core.MeaningFilteredWalkForTest]}) {
+							if walked && !slices.Equal(side.started[project], []string{walkTwinPathNames[searchkit.MeaningFilteredWalkForTest]}) {
 								t.Errorf("%s: the %s's %s slice started %v, want one filtered walk", what, side.name, project, side.started[project])
 							}
 						}

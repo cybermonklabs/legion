@@ -46,7 +46,6 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 			want string
 		}{
 			{"a child's own architect", claim.RoleArchitect, "the daemon starts it again at LEGION-209's next phase start"},
-			{"a role outside its issue's phase", claim.RoleReviewer, "the reviewer does not work LEGION-209's phase testing; nothing is held"},
 			{"the phase's worker", claim.RoleTester, ""},
 		} {
 			t.Run(string(cause)+": "+tc.name, func(t *testing.T) {
@@ -100,7 +99,7 @@ func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 	}
 }
 
-func TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt(t *testing.T) {
+func TestAProductionCheckRoleFailedForCyberPolicyNamesItsCauseAndTheChecksNotRunClose(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []supervise.FailureCause{supervise.CauseCyberPolicy, supervise.CauseProviderError} {
 		t.Run(string(cause), func(t *testing.T) {
@@ -112,8 +111,14 @@ func TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt(t *te
 			if len(notices) != 1 {
 				t.Fatalf("the outbox holds %d worker-died notices of the ended look, want one", len(notices))
 			}
-			if reason := notices[0].Reason; !strings.Contains(reason, "look 2 retries the claim at ") || strings.Contains(reason, "does not start again") {
-				t.Fatalf("the worker-died says %q, want the look that retries the claim", reason)
+			reason := notices[0].Reason
+			for _, want := range []string{"; its cause is " + string(cause), "; the check closed as not run, since Legion starts no production look"} {
+				if !strings.Contains(reason, want) {
+					t.Fatalf("the worker-died says %q, want it to say %q", reason, want)
+				}
+			}
+			if strings.Contains(reason, "retries") {
+				t.Fatalf("the worker-died says %q, which promises a retry", reason)
 			}
 		})
 	}

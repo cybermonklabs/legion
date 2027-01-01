@@ -386,7 +386,7 @@ func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 	if m := c.MicroVM; m != nil {
 		settled.MicroVM = &sandbox.MicroVM{
 			ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, RuntimeClass: m.RuntimeClass, DefaultMemory: m.DefaultMemory,
-			KeepVolume: m.KeepVolume,
+			KeepVolume: m.KeepVolume, KeepVolumeLimit: m.KeepVolumeLimit,
 		}
 		if work := m.BlockWork; work != nil {
 			settled.MicroVM.BlockWork = &sandbox.BlockWork{Image: work.Image, WorkerImage: work.WorkerImage, Issues: work.Issues}

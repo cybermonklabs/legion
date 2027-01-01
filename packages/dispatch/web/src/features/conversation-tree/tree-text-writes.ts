@@ -1,3 +1,4 @@
+import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { NEWER_WORDS_IN_ROW } from "../writes/conflicts";
 import type { KeptState, KeptWrite } from "../writes/write-storage";
 import { defineWriteKind } from "../writes/write-store";
@@ -6,7 +7,6 @@ import type { Line } from "./tree-lines";
 
 const EARLIER_LABELS = new Set(["Save the words", "Undo"]);
 const POSTED = /^\/api\/(v1\/comments|v2\/asks)\/([^/]+)$/u;
-const NODE = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/u;
 const NAME = "tree-text-of-an-earlier-page";
 const NOT_SAVED: KeptState = {
   refusal: {
@@ -52,14 +52,14 @@ function earlierEdit({ issue, key, kind, label, request }: KeptWrite): Line | un
   }
   const [op, ...more] = ops ?? [];
   if (op?.op !== "text" || op.text === undefined || more.length > 0) return undefined;
-  const [, node, id = ""] = NODE.exec(op.node ?? "") ?? [];
-  if ((node !== "requirement" && node !== "check") || op.revision === undefined) return undefined;
+  const node = parseDispatchReference(op.node ?? "");
+  if (!isTreeNodeRoute(node) || op.revision === undefined) return undefined;
   return {
     ...place,
     edit: { key, over: [], request, text: op.text },
-    key: rowLineKey(`${node}/${id}`),
-    kind: node,
-    stored: { id, kind: node, revision: op.revision },
+    key: rowLineKey(`${node.kind}/${node.id}`),
+    kind: node.kind,
+    stored: { id: node.id, kind: node.kind, revision: op.revision },
     text: op.text,
   };
 }

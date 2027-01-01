@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"strconv"
 
@@ -49,11 +50,24 @@ func ackAnswered(acker bus.SessionAcker) error {
 	return acker.Ack()
 }
 
-func (m *sessionRelays) answeredBefore(run *relayRun, streamID string, msg bus.SessionMessage, start bus.SessionConsumerStart) bool {
+func (m *sessionRelays) awaitDoneAcks(stop context.Context, run *relayRun) {
+	m.framesMu.Lock()
+	acked := run.ackEnded
+	m.framesMu.Unlock()
+	if acked != nil {
+		select {
+		case <-acked:
+		case <-stop.Done():
+		}
+	}
+}
+
+func (m *sessionRelays) answeredBefore(run *relayRun, held relayHeldMessage, msg bus.SessionMessage, start bus.SessionConsumerStart) bool {
 	ledger := m.answerLedger()
 	if ledger == nil || msg.Delivered <= 1 && msg.StreamSeq > start.PriorDelivered {
 		return false
 	}
+	streamID := held.key.streamID
 	answered, err := ledger.WasAnswered(relayAnswerKey(streamID, msg.StreamSeq), run.sessionID)
 	if err != nil {
 		m.logger.Warn(relayAnswerUnreadLine, slog.String("session_id", run.sessionID),
@@ -71,6 +85,7 @@ func (m *sessionRelays) answeredBefore(run *relayRun, streamID string, msg bus.S
 		m.logger.Warn(relayAnsweredBeforeUnacked, append(attrs, slog.String("error", err.Error()))...)
 		return true
 	}
+	m.acknowledged(held)
 	m.logger.Info(relayAnsweredBeforeLine, attrs...)
 	return true
 }

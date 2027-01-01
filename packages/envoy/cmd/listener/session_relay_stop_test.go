@@ -1,7 +1,8 @@
+//go:build testhooks
+
 package main
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"sync"
@@ -60,11 +61,6 @@ func (f *flushEnds) requireEach(t *testing.T, want bus.SessionPullFlushEnd, most
 	if len(f.ends) == 0 || len(f.ends) > most || slices.ContainsFunc(f.ends, func(end bus.SessionPullFlushEnd) bool { return end != want }) {
 		t.Fatalf("the pull's flushes ended %v, want from one to %d, each %s", f.ends, most, want)
 	}
-}
-
-func stopRelays(t *testing.T, rig *relayRig) {
-	t.Helper()
-	testwait.Returns(t, "the relays' stop to return", func() { rig.relays.stop(context.Background()) })
 }
 
 func requireStopEndedHandOver(t *testing.T, rig *relayRig, sessionID string, reason relayCancelReason) {

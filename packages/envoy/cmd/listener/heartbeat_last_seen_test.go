@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -37,7 +40,7 @@ func newClockedCase(t *testing.T, url string, sessionOptions ...session.SessionR
 	start := time.Now().Add(10 * time.Minute).Truncate(time.Millisecond)
 	fake, timers := clocktest.New(start), clocktest.New(start)
 	var sessions atomic.Pointer[session.SessionRegistry]
-	touches := session.KnownSessionTouches{Sessions: func() []session.ListedSession {
+	touches := session.KnownSessionTouches{Sessions: func() []session.ListEntry {
 		if registry := sessions.Load(); registry != nil {
 			return knownTouchSessions(registry, "test-machine").Sessions()
 		}
@@ -293,10 +296,16 @@ func lastSeenRowLaterKept(t *testing.T) {
 // Each heartbeat that the unchanged path writes (registerUnchanged, session.PutAt) records the
 // session's last-seen time, as a full registration's write does: after three of them the record
 // in the last-seen bucket holds the server time of the newest registration write, not the time of
-// the registration that took the full path.
+// the registration that took the full path. A write that waited out its 2 s bound on a loaded box
+// (the registry's WARN names the deadline) is UNKNOWN, not a missing write.
 func TestUnchangedHeartbeatsRecordTheLastSeenTimeOfTheirWrite(t *testing.T) {
 	t.Parallel()
-	c := newClockedCase(t, testnats.URL(t))
+	logs := &cmdtest.LockedBuffer{}
+	c := newClockedCase(t, testnats.URL(t), session.WithSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+	boundSpent := func() bool {
+		got := logs.String()
+		return strings.Contains(got, "session last-seen not recorded") && strings.Contains(got, context.DeadlineExceeded.Error())
+	}
 	seen, sessionRows := openLastSeenBucket(t)
 	c.a.harness.sessions.SetLastSeenBucket(seen)
 	s := newCauseSession(t, "last_seen_unchanged", "notifications.team.last-seen")
@@ -312,6 +321,9 @@ func TestUnchangedHeartbeatsRecordTheLastSeenTimeOfTheirWrite(t *testing.T) {
 		t.Helper()
 		entry, err := seen.Get(bus.LastSeenKey(s.id))
 		if err != nil {
+			if boundSpent() {
+				t.Fatalf("UNKNOWN: the last-seen record of %s is missing (%v) after a write that waited out its 2 s bound:\n%s", s.id, err, logs.String())
+			}
 			t.Fatalf("read the last-seen record of %s: %v", s.id, err)
 		}
 		var record struct {
@@ -330,6 +342,9 @@ func TestUnchangedHeartbeatsRecordTheLastSeenTimeOfTheirWrite(t *testing.T) {
 		t.Fatalf("UNKNOWN: the heartbeats' newest write at %d is not after the record %d they found, so a record that did not move reads as one that did", last, before)
 	}
 	if at := recorded(); at != last {
+		if boundSpent() {
+			t.Fatalf("UNKNOWN: the last-seen record of %s holds %d, not the newest registration write at %d, after a write that waited out its 2 s bound:\n%s", s.id, at, last, logs.String())
+		}
 		t.Fatalf("after three unchanged heartbeats the last-seen record of %s holds %d, %s behind the newest registration write at %d (the record before them held %d)",
 			s.id, at, time.Duration(last-at)*time.Millisecond, last, before)
 	}

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const relayRefusedReplyLine = "session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged"
@@ -53,6 +54,8 @@ func (s *sessionUser) entry() string {
 	}
 	return fmt.Sprintf("{ nkey: %q, permissions: %s }", s.public, grantPermissions(grant))
 }
+
+var storeWords = natslayout.StoreAccountWords()
 
 func grantPermissions(grant natsgrant.Permissions) string {
 	quote := func(subjects []string) string {
@@ -97,12 +100,8 @@ func (s *sessionUser) refusals() []string {
 	return slices.Clone(s.refused)
 }
 
-func startSessionGrantHub(t *testing.T, binary, machineID string, sessions ...*sessionUser) (string, string, *listenerProcess) {
+func startGrantServer(t *testing.T, entries ...string) (string, string) {
 	t.Helper()
-	entries := make([]string, len(sessions))
-	for i, user := range sessions {
-		entries[i] = user.entry()
-	}
 	config := fmt.Sprintf(`jetstream {}
 authorization {
   users = [
@@ -112,7 +111,16 @@ authorization {
 }
 `, strings.Join(entries, "\n    "))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
-	listenerURI := asListenerUser(t, uri)
+	return uri, asListenerUser(t, uri)
+}
+
+func startSessionGrantHub(t *testing.T, binary, machineID string, sessions ...*sessionUser) (string, string, *listenerProcess) {
+	t.Helper()
+	entries := make([]string, len(sessions))
+	for i, user := range sessions {
+		entries[i] = user.entry()
+	}
+	uri, listenerURI := startGrantServer(t, entries...)
 	listener := startListenerProcess(t, binary, listenerURI, machineID)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -299,11 +307,11 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		if err := publisher.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, s2.id), natsgo.Context(ctx)); err != nil {
 			t.Fatalf("delete the consumer of %s: %v", s2.id, err)
 		}
-		pausedLine := []string{`"msg":"session relay paused: the session has no consumer; its next registration creates one"`, `"session_id":"` + s2.id + `"`}
-		testwait.Until(t, "the relay to pause "+s2.id+" for its deleted consumer", func() (string, bool) {
+		missingLine := []string{`"msg":"` + relayFoundNoConsumer + `"`, `"session_id":"` + s2.id + `"`}
+		testwait.Until(t, "the relay to find the consumer of "+s2.id+" deleted", func() (string, bool) {
 			output := listener.Output.String()[before:]
 			for line := range strings.SplitSeq(output, "\n") {
-				if !slices.ContainsFunc(pausedLine, func(field string) bool { return !strings.Contains(line, field) }) {
+				if !slices.ContainsFunc(missingLine, func(field string) bool { return !strings.Contains(line, field) }) {
 					return line, true
 				}
 			}
@@ -453,7 +461,7 @@ func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 	run := &relayRun{sessionID: "ses_two", outstanding: map[string]*relayFrame{}}
 	acker := &countingAcker{}
 	const token = "TOKENOFTHEFRAMEOFSESTWO234"
-	frame := &relayFrame{run: run, acker: acker, sentAt: fake.Now(), delivered: 1}
+	frame := &relayFrame{run: run, acker: acker, sentAt: fake.Now(), delivered: 1, whole: &relayToken{}}
 	relays.frames[token] = frame
 	run.outstanding[token] = frame
 	forge := func(word string) {
@@ -520,7 +528,7 @@ func TestAReplyWithATokenPastItsSessionIDMovesNoFrameAndLogsNothing(t *testing.T
 	run := &relayRun{sessionID: "ses_two", outstanding: map[string]*relayFrame{}}
 	acker := &countingAcker{}
 	const token = "TOKENOFTHEFRAMEOFSESTWO234"
-	frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1}
+	frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1, whole: &relayToken{}}
 	relays.frames[token] = frame
 	run.outstanding[token] = frame
 
@@ -563,7 +571,7 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 	frameFor := func(relays *sessionRelays, sessionID, token, gapMark string) *countingAcker {
 		run := &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}}
 		acker := &countingAcker{}
-		frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1, gapMark: gapMark}
+		frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1, gapMark: gapMark, whole: &relayToken{}}
 		relays.framesMu.Lock()
 		relays.frames[token] = frame
 		run.outstanding[token] = frame
@@ -787,7 +795,8 @@ func TestALedgerThatFailsLeavesTheMessageToTheConsumerAndSaysWhy(t *testing.T) {
 	}
 	repeated := func(t *testing.T, ledger *dedupe.KV, seq uint64, acker bus.SessionAcker) bool {
 		t.Helper()
-		return relaysOver(ledger).answeredBefore(run, "test-stream", bus.SessionMessage{StreamSeq: seq, Delivered: 2, SessionAcker: acker}, bus.SessionConsumerStart{})
+		relays := relaysOver(ledger)
+		return relays.answeredBefore(run, relays.messageHeld(run, "test-stream", seq), bus.SessionMessage{StreamSeq: seq, Delivered: 2, SessionAcker: acker}, bus.SessionConsumerStart{})
 	}
 
 	t.Run("a done the ledger refuses is acknowledged all the same", func(t *testing.T) {
@@ -841,7 +850,7 @@ func TestAWithheldDoneIsNotTakenAsAnsweredByALaterRelay(t *testing.T) {
 	ledger := testDeliveryLedger(t, conn, "test-machine", "0123456789abcdef")
 	sessionID := "ses_withheld_" + id.New()
 	record := &relayRecord{sessionID: sessionID, expiry: relayExpiry{streamID: "test-stream", progress: &session.ExpiryProgress{}}}
-	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test"), term: endlessTerm(),
+	relays := &sessionRelays{replyPrefix: bus.RelayReplyPrefix, frames: map[string]*relayFrame{}, logger: logging.New("test"), term: endlessTerm(),
 		records: map[*relayRecord]struct{}{record: {}}, cfg: listenerDeliveryHandlerConfig{ledger: ledger}}
 	run := &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}, relay: record}
 	for _, row := range []struct {
@@ -864,7 +873,7 @@ func TestAWithheldDoneIsNotTakenAsAnsweredByALaterRelay(t *testing.T) {
 			relays.onReply(reply)
 			testwait.Returns(t, "the done's ledger write and acknowledgement", relays.lines.Wait)
 			record.expiry.progress.Take(session.ExpiryCandidate{StreamID: "test-stream", Sequence: row.seq}, 2)
-			again := relays.answeredBefore(run, "test-stream", bus.SessionMessage{StreamSeq: row.seq, ConsumerSeq: 2, Delivered: 2, SessionAcker: repeat}, bus.SessionConsumerStart{})
+			again := relays.answeredBefore(run, relays.messageHeld(run, "test-stream", row.seq), bus.SessionMessage{StreamSeq: row.seq, ConsumerSeq: 2, Delivered: 2, SessionAcker: repeat}, bus.SessionConsumerStart{})
 			waits := relays.expiryWaits(sessionID, session.ExpiryKey{StreamID: "test-stream", Sequence: row.seq})
 			if acker.acks.Load() != 1 || again == row.withheld || repeat.acks.Load() != map[bool]int32{true: 0, false: 1}[row.withheld] || waits != row.withheld {
 				t.Fatalf("the done was acknowledged %d times; its repeat was taken as answered %t, acknowledged %d times and waits in the relay's expiry progress %t; want one acknowledgement, and the repeat answered, acknowledged and let go only for a done that was not withheld",
@@ -1081,7 +1090,7 @@ func TestTwoReMarksOfOneSessionDoNotRunAtOnce(t *testing.T) {
 	const sessionID = "ses_remark_serial"
 	frameFor := func(token string) {
 		run := &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}}
-		frame := &relayFrame{run: run, acker: &countingAcker{}, sentAt: time.Now(), delivered: 1, gapMark: "a-gap-mark"}
+		frame := &relayFrame{run: run, acker: &countingAcker{}, sentAt: time.Now(), delivered: 1, gapMark: "a-gap-mark", whole: &relayToken{}}
 		relays.framesMu.Lock()
 		relays.frames[token] = frame
 		run.outstanding[token] = frame

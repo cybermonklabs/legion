@@ -1469,7 +1469,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		interval := roleWakeInterval
 		phase := sweepPhase("hour-sweep-loop kept role sweep", interval)
 		ctx, cancel := context.WithCancel(rig.ctx)
-		done := startKeptRoleSweep(ctx, first.cfg, interval, phase)
+		done := startSweepingWalks(ctx, first.cfg, interval, phase)
 		t.Cleanup(func() {
 			cancel()
 			testwait.Receive(t, "the sweep's loop to return once its context ended", done)

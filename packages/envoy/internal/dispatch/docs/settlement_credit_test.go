@@ -949,6 +949,8 @@ type cancelAfterCommitTx struct {
 	cancel context.CancelFunc
 }
 
+func (tx cancelAfterCommitTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx cancelAfterCommitTx) Commit(ctx context.Context) error {
 	err := tx.Tx.Commit(ctx)
 	if err == nil {

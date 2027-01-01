@@ -1,0 +1,58 @@
+//go:build testhooks
+
+package core
+
+import "context"
+
+type resultsTestHooks struct {
+	ResultsPrefetched      func()                                                      `json:"-" dispatch:"private"`
+	ResultsReadingThrough  func(ctx context.Context, repo, sha string)                 `json:"-" dispatch:"private"`
+	ResultsClaiming        func(ctx context.Context, repo, sha string)                 `json:"-" dispatch:"private"`
+	ResultsClaimed         func(ctx context.Context, repo, sha string)                 `json:"-" dispatch:"private"`
+	ResultsStored          func(ctx context.Context, repo, sha string)                 `json:"-" dispatch:"private"`
+	StoredHeadsReadContext func(ctx context.Context, repo, sha string) context.Context `json:"-" dispatch:"private"`
+	ResultsLearningWait    func(ctx context.Context, issue string)                     `json:"-" dispatch:"private"`
+}
+
+func (h *resultsTestHooks) AfterResultsPrefetch() {
+	if h.ResultsPrefetched != nil {
+		h.ResultsPrefetched()
+	}
+}
+
+func (h *resultsTestHooks) BeforeResultsReadThrough(ctx context.Context, repo, sha string) {
+	if h.ResultsReadingThrough != nil {
+		h.ResultsReadingThrough(ctx, repo, sha)
+	}
+}
+
+func (h *resultsTestHooks) BeforeResultsClaim(ctx context.Context, repo, sha string) {
+	if h.ResultsClaiming != nil {
+		h.ResultsClaiming(ctx, repo, sha)
+	}
+}
+
+func (h *resultsTestHooks) AfterResultsClaim(ctx context.Context, repo, sha string) {
+	if h.ResultsClaimed != nil {
+		h.ResultsClaimed(ctx, repo, sha)
+	}
+}
+
+func (h *resultsTestHooks) AfterResultsStore(ctx context.Context, repo, sha string, err error) {
+	if err == nil && h.ResultsStored != nil {
+		h.ResultsStored(ctx, repo, sha)
+	}
+}
+
+func (h *resultsTestHooks) BeforeStoredHeadsRead(ctx context.Context, repo, sha string) context.Context {
+	if h.StoredHeadsReadContext == nil {
+		return ctx
+	}
+	return h.StoredHeadsReadContext(ctx, repo, sha)
+}
+
+func (h *resultsTestHooks) beforeResultsLearningWait(ctx context.Context, issue string) {
+	if h.ResultsLearningWait != nil {
+		h.ResultsLearningWait(ctx, issue)
+	}
+}

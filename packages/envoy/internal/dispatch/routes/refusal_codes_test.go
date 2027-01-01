@@ -183,16 +183,17 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 
 	t.Run("an unknown path outside /api/v1", func(t *testing.T) {
 		handler, _ := newTestRouter(t)
-		const hint = "GET /api/v2 lists every route"
-		for _, test := range []struct{ path, code string }{
-			{"/api/v2/does-not-exist", "NO_ROUTE"},
-			{"/v1/issues", "NOT_FOUND"},
+		const index = "GET /api/v2 lists every route"
+		for _, test := range []struct{ path, code, hint string }{
+			{"/api/v2/does-not-exist", "NO_ROUTE", index},
+			{"/api/internal/does-not-exist", "NO_ROUTE", "GET /api/internal/openapi describes every call"},
+			{"/v1/issues", "NOT_FOUND", index},
 		} {
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test"+test.path, nil))
 			body := requireCodedRefusal(t, "GET "+test.path, response, http.StatusNotFound, test.code)
-			if body.Error != "no route for GET "+test.path || body.Hint != hint {
-				t.Fatalf("GET %s: body=%s, want error %q and hint %q", test.path, response.Body.String(), "no route for GET "+test.path, hint)
+			if body.Error != "no route for GET "+test.path || body.Hint != test.hint {
+				t.Fatalf("GET %s: body=%s, want error %q and hint %q", test.path, response.Body.String(), "no route for GET "+test.path, test.hint)
 			}
 		}
 	})

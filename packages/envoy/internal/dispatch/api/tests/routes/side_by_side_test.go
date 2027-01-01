@@ -27,9 +27,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -330,7 +332,7 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	if err := json.Unmarshal(encoded, &fakes); err != nil {
 		t.Fatalf("decode the fakes of %s: %v", of.Name, err)
 	}
-	world := &sideBySideServed{outbox: &apitest.RecordingOutboxPublisher{}, agents: api.NewAgentPublishRecorder()}
+	world := &sideBySideServed{outbox: &apitest.RecordingOutboxPublisher{}, agents: conversations.NewAgentPublishRecorder()}
 	world.Secrets = apitest.NewTourSecretsBroker(t)
 	fakes.AgentSecrets = world.Secrets.Server.URL
 	setting := callerServer{hooks: of.Hooks, issueCreateScope: of.IssueCreateScope, public: of.Public}
@@ -375,11 +377,11 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	return world
 }
 
-func sideBySideTokenKey() []byte { return apitest.TestSigningKey.Derive(store.GitHubTokenKeyInfo)[0] }
+func sideBySideTokenKey() []byte { return apitest.TestSigningKey.Derive(github.TokenKeyInfo)[0] }
 
 func openSideBySideRooms(t *testing.T, served *api.ServerForTest) []string {
 	t.Helper()
-	rooms, ok := api.ServerDepsForTest(served).Docs.(core.DocumentTestHooksForTest)
+	rooms, ok := api.ServerDepsForTest(served).Docs.(documentkit.DocumentTestHooksForTest)
 	if !ok {
 		t.Fatalf("the world's documents are a %T, which answers no open rooms", api.ServerDepsForTest(served).Docs)
 	}

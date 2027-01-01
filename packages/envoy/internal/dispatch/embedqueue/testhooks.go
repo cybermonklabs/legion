@@ -4,9 +4,13 @@ package embedqueue
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -41,6 +45,11 @@ func (h countsHooks) runAfterRecountInputsLocked() {
 	}
 }
 
+// DevDepsForTest lets a test drain the queue from a package that may not import embed.
+func DevDepsForTest(database *store.Store) Deps {
+	return Deps{Store: database, Embedder: embed.NewDev(), Holder: uuid.New()}
+}
+
 func ShortenCoverageBoundForTest(timeout time.Duration) (restore func()) {
 	healthy := coverageStatementTimeout
 	coverageStatementTimeout = store.StatementTimeout(timeout)
@@ -55,7 +64,7 @@ func (d Deps) PaceIntervalForTest() time.Duration {
 }
 
 func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocked, throttled bool, err error) {
-	if ready, err := deps.batchReady(ctx); err != nil || !ready {
+	if may, err := deps.mayRun(ctx); err != nil || !may {
 		return 0, 0, false, false, err
 	}
 	rows, _, err := scanPending(ctx, deps, nil, scanStart)
@@ -73,7 +82,18 @@ func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocke
 	return settled + succeeded, failed, blocked, throttled, err
 }
 
+func (d Deps) mayRun(ctx context.Context) (bool, error) {
+	err := d.askMayRun(ctx, d.Store.Pool)
+	if errors.Is(err, errQueueGateOff) || errors.Is(err, errIdentityInactive) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func Cover(ctx context.Context, deps Deps) error {
+	if may, err := deps.mayRun(ctx); err != nil || !may {
+		return err
+	}
 	_, err := coverPass(ctx, deps)
 	return err
 }

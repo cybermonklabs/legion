@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package session
 
 import (
@@ -17,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -215,7 +218,7 @@ func TestARegistrationWhoseLastSeenRecordFailsIsStillWritten(t *testing.T) {
 	}
 	giveSeen(reg, bus.NewKeyValue(failingPutKV{KeyValue: state.Legacy()}, failingPutJS{KeyValue: state.WatchHandle()}, state.Streams()))
 	t.Cleanup(reg.StopWatch)
-	if _, _, err := reg.PutWithin(testnats.Context(t), "ses_unrecorded", SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
+	if _, err := reg.PutWithin(testnats.Context(t), "ses_unrecorded", SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
 		t.Fatalf("register with a failing last-seen record: %v, want the registration written", err)
 	}
 	if _, err := reg.watcher.KV().Get("ses_unrecorded"); err != nil {
@@ -229,7 +232,7 @@ func TestARegistrationWhoseLastSeenRecordFailsIsStillWritten(t *testing.T) {
 func giveSeen(reg *SessionRegistry, kv bus.KeyValue) {
 	reg.SetLastSeenBucket(kv)
 	reg.mu.Lock()
-	reg.seenBudget = time.Hour
+	reg.seenBound.set = time.Hour
 	reg.mu.Unlock()
 }
 
@@ -252,16 +255,16 @@ func TestAnUnchangedHeartbeatRecordsItsLastSeen(t *testing.T) {
 	giveSeen(reg, state)
 	ctx := testnats.Context(t)
 	entry := SessionEntry{Port: 4242, MachineID: "box-a"}
-	registered, _, err := reg.PutWithin(ctx, sessionID, entry, nil)
+	registered, err := reg.PutWithin(ctx, sessionID, entry, nil)
 	if err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	if err := state.Legacy().Delete(bus.LastSeenKey(sessionID)); err != nil {
 		t.Fatalf("delete the full registration's last-seen record: %v", err)
 	}
-	written, _, lost, err := reg.PutAt(ctx, sessionID, entry, registered, nil)
+	written, _, lost, err := reg.PutAt(ctx, sessionID, entry, registered.Revision, nil)
 	if err != nil || lost {
-		t.Fatalf("the unchanged heartbeat at revision %d: lost=%v err=%v", registered, lost, err)
+		t.Fatalf("the unchanged heartbeat at revision %d: lost=%v err=%v", registered.Revision, lost, err)
 	}
 	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -282,6 +285,60 @@ func TestAnUnchangedHeartbeatRecordsItsLastSeen(t *testing.T) {
 	var seen seenRecord
 	if err := json.Unmarshal(record.Value(), &seen); err != nil || seen.At != heartbeat.Created().UnixMilli() {
 		t.Fatalf("last-seen record %q (%v), want the heartbeat's timestamp %d", record.Value(), err, heartbeat.Created().UnixMilli())
+	}
+	if got := logs.String(); strings.Contains(got, "level=WARN") {
+		t.Fatalf("the registry warned:\n%s", got)
+	}
+}
+
+// A renewal, the write the registration route makes in place of a registration while a
+// private-project or repository read fails (RenewWithin), records the session's last-seen time as a
+// registration does: the server's timestamp of the renewal's write. Without it a session that kept
+// renewing through such an outage reads, once lapsed, as last seen at its last full registration.
+func TestARenewalRecordsItsLastSeen(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_renewed"
+	client := setupNATS(t)
+	var logs syncBuffer
+	state := lastSeenBucket(t, client.Conn)
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1),
+		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(reg.StopWatch)
+	giveSeen(reg, state)
+	ctx := testnats.Context(t)
+	registered, err := reg.PutWithin(ctx, sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil)
+	if err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
+	if err := state.Legacy().Delete(bus.LastSeenKey(sessionID)); err != nil {
+		t.Fatalf("delete the registration's last-seen record: %v", err)
+	}
+	renewedAt, err := reg.RenewWithin(ctx, sessionID, func(SessionEntry) bool { return true }, nil)
+	if err != nil || renewedAt == 0 {
+		t.Fatalf("UNKNOWN: the renewal of %s renewed nothing (at %d): %v", sessionID, renewedAt, err)
+	}
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	sessions, err := js.KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket: %v", err)
+	}
+	renewal, err := sessions.Get(sessionID)
+	if err != nil || renewal.Revision() <= registered.Revision {
+		t.Fatalf("UNKNOWN: the session bucket answers %s with %v (%v), not a renewal after the registration at revision %d", sessionID, renewal, err, registered.Revision)
+	}
+	record, err := state.Get(bus.LastSeenKey(sessionID))
+	if err != nil {
+		t.Fatalf("read the renewal's last-seen record: %v\nregistry log:\n%s", err, logs.String())
+	}
+	var seen seenRecord
+	if err := json.Unmarshal(record.Value(), &seen); err != nil || seen.At != renewal.Created().UnixMilli() {
+		t.Fatalf("last-seen record %q (%v), want the renewal's timestamp %d", record.Value(), err, renewal.Created().UnixMilli())
 	}
 	if got := logs.String(); strings.Contains(got, "level=WARN") {
 		t.Fatalf("the registry warned:\n%s", got)
@@ -319,7 +376,7 @@ func TestAHangingLastSeenBucketLeavesTheRegistrationItsContext(t *testing.T) {
 	reg.SetLastSeenBucket(bus.NewKeyValue(hangingGetKV{KeyValue: state.Legacy(), release: release}, state.WatchHandle(), state.Streams()))
 	ctx, cancel := context.WithTimeout(testnats.Context(t), 20*lastSeenRecordBudget)
 	defer cancel()
-	if _, _, err := reg.PutWithin(ctx, sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
+	if _, err := reg.PutWithin(ctx, sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
 		t.Fatalf("register %s beside a hanging last-seen bucket: %v, want the registration written", sessionID, err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -397,8 +454,8 @@ func TestALastSeenReadOnAnEndedContextSendsNothingAndLogsNothing(t *testing.T) {
 // A registration through a connection holding exactly the listener's grant
 // (testnats.ListenerGrant, the grant envoy-infra renders) records the session's last-seen time,
 // with no WARN: the registration write is read back by key, a direct get on the key's subject,
-// which the grant allows. A read by revision is a direct get on the session stream's bare subject,
-// which the grant refuses, so the read waited out its budget and no record was written.
+// which the grant allows. A read by revision would be a direct get on the session stream's bare
+// subject, which the grant refuses: that read would wait out its bound and write no record.
 func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_granted"
@@ -410,7 +467,7 @@ func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 	}
 	t.Cleanup(conn.Close)
 	var logs syncBuffer
-	bus.CreateCopiedBucketsOn(conn)
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
 	reg, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1),
 		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	if err != nil {
@@ -418,7 +475,7 @@ func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 	}
 	t.Cleanup(reg.StopWatch)
 	giveSeen(reg, lastSeenBucket(t, conn))
-	if _, _, err := reg.PutWithin(testnats.Context(t), sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
+	if _, err := reg.PutWithin(testnats.Context(t), sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 
@@ -616,7 +673,7 @@ func (p *seenOrderPod) warnings() int {
 func (r *seenOrderRig) register(p *seenOrderPod, port int) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := p.reg.PutWithin(r.ctx, seenOrderSession, SessionEntry{Port: port, MachineID: "box-a"}, nil)
+		_, err := p.reg.PutWithin(r.ctx, seenOrderSession, SessionEntry{Port: port, MachineID: "box-a"}, nil)
 		done <- err
 	}()
 	return done
@@ -911,10 +968,11 @@ func TestALastSeenReadBackThatACopyBehindAnswersIsReadAgainFromTheLeader(t *test
 // last-seen time where its last registration put it, and a renewal of the stored entry
 // (RenewWithin) moves it to the renewal's stamp: the mark says nothing of whether the session
 // answers, and a renewal stands for the heartbeats a repository outage refuses. The registry has
-// no last-seen bucket, as the edge listener's has none (it opens none), so LastSeen
-// answers the stamp of the entry its copy holds. Its clock moves on a second before each write,
-// so a write that stamped the entry would show. Control: with SetRepositoryGap stamping the entry
-// as RenewWithin does, the mark's write moves the last-seen time and the row fails.
+// no last-seen bucket, as the edge listener's has none (it opens none), so once the session lapses
+// LastSeen answers the stamp of the last entry its copy held (lastSeenLocked), and the test reads
+// that stamp from the entry the copy holds. Its clock moves on a second before each write, so a
+// write that stamped the entry would show. Control: with SetRepositoryGap stamping the entry as
+// RenewWithin does, the mark's write moves the last-seen time and the row fails.
 func TestAGapMarkWriteLeavesTheSessionsLastSeenAndARenewalMovesIt(t *testing.T) {
 	t.Parallel()
 	const sessionID, mark = "ses_mark_last_seen", "a-mark"
@@ -930,8 +988,15 @@ func TestAGapMarkWriteLeavesTheSessionsLastSeenAndARenewalMovesIt(t *testing.T) 
 	if err := reg.Put(sessionID, SessionEntry{MachineID: "box-a"}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
+	stamp := func(after string) int64 {
+		entry, err := reg.Get(sessionID)
+		if err != nil {
+			t.Fatalf("UNKNOWN: read %s's entry after %s: %v", sessionID, after, err)
+		}
+		return entry.UpdatedAt
+	}
 	registered := clock.Load()
-	if seen := reg.LastSeen(t.Context(), sessionID); seen != registered {
+	if seen := stamp("its registration"); seen != registered {
 		t.Fatalf("UNKNOWN: %s's last-seen time after its registration is %d, not the registration's stamp %d, so the row reads nothing", sessionID, seen, registered)
 	}
 
@@ -950,7 +1015,7 @@ func TestAGapMarkWriteLeavesTheSessionsLastSeenAndARenewalMovesIt(t *testing.T) 
 		if entry, err := reg.Get(sessionID); err != nil || entry.RepositoryGap != write.mark {
 			t.Fatalf("UNKNOWN: after %s %s's entry is %+v (%v), not marked %q, so the write did not land and the row holds nothing", write.what, sessionID, entry, err, write.mark)
 		}
-		if seen := reg.LastSeen(t.Context(), sessionID); seen != registered {
+		if seen := stamp(write.what); seen != registered {
 			t.Fatalf("%s moved %s's last-seen time to %d from the registration's %d: a write of the mark alone says nothing of whether the session answers",
 				write.what, sessionID, seen, registered)
 		}
@@ -960,7 +1025,7 @@ func TestAGapMarkWriteLeavesTheSessionsLastSeenAndARenewalMovesIt(t *testing.T) 
 	if _, err := reg.RenewWithin(t.Context(), sessionID, func(SessionEntry) bool { return true }, nil); err != nil {
 		t.Fatalf("renew %s: %v", sessionID, err)
 	}
-	if seen, renewed := reg.LastSeen(t.Context(), sessionID), clock.Load(); seen != renewed {
+	if seen, renewed := stamp("the renewal"), clock.Load(); seen != renewed {
 		t.Fatalf("after the renewal %s's last-seen time is %d, want the renewal's stamp %d", sessionID, seen, renewed)
 	}
 }

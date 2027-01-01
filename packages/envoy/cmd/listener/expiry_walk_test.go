@@ -1551,11 +1551,14 @@ func (s *expiryStopCase) asking(t *testing.T) *causePause {
 
 func (s *expiryStopCase) endRelay(t *testing.T) {
 	t.Helper()
+	s.rig.relays.framesMu.Lock()
+	relay := s.run.relay
+	s.rig.relays.framesMu.Unlock()
 	s.handover.release()
 	awaitEnded(t, s.run)
 	s.rig.relays.framesMu.Lock()
-	_, retained := s.rig.relays.records[s.run.relay]
-	ended, done := s.run.relay.ended, len(s.run.relay.done)
+	_, retained := s.rig.relays.records[relay]
+	ended, done := relay.ended, len(relay.done)
 	s.rig.relays.framesMu.Unlock()
 	if !ended || retained || done != 0 {
 		t.Fatalf("the returned relay is ended %t, retained %t, with %d answered streams, want its record and answers removed", ended, retained, done)

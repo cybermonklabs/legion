@@ -37,7 +37,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import {
   dwellOn,
   type IntersectionControl,
@@ -1586,6 +1586,29 @@ test("each handoff version is a card naming its phase, version and author, and e
   }
 });
 
+test("a handoff card opened after the connection was lost shows the fields read again, not the ones read before", async () => {
+  const user = userEvent.setup();
+  const record = handoffRecord("handoff-1", 1, '{"summary":"Read before"}', "2026-09-10T09:00:00Z");
+  const stub = stubLists({ handoffs: [record] });
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    await screen.findByText("Read before");
+
+    stub.lists.handoffs = [{ ...record, body: '{"summary":"Read again"}' }];
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(screen.queryByText("Read before")).not.toBeInTheDocument());
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    expect(await screen.findByText("Read again")).toBeInTheDocument();
+    expect(screen.queryByText("Read before")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
+
 test("a handoff body that is not a JSON object is drawn whole by the renderer", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -2838,9 +2861,7 @@ test("the Retry of a kept reply under a decided suggestion keeps the focus by it
     await act(async () => answer.resolve(landed));
     await waitFor(() => expect(form.isConnected).toBe(false));
     await afterFrameAndTasks();
-    expect(
-      screen.getByRole("button", { name: `Copy reference dispatch://CORE-1/comment/${root.id}` })
-    ).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Collapse thread" })).toHaveFocus();
   } finally {
     answer.resolve(landed);
     view.unmount();
@@ -3657,7 +3678,7 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while a
     const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     const back = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" });
     expect({
-      back: back.disabled,
+      back: heldNotDisabled(back, "Back"),
       reply: within(dialog).getByRole("button", { name: "Reply" }).getAttribute("aria-disabled"),
     }).toEqual({ back: false, reply: "true" });
     act(() => field.focus());
@@ -3733,10 +3754,14 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while t
     const dialog = await screen.findByRole("dialog", { name: "Thread" });
     await within(dialog).findByText(stoppedText);
     const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const back = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" });
     expect({
-      back: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled,
+      back: heldNotDisabled(back, "Back"),
       reply: within(dialog).getByRole("button", { name: "Reply" }).getAttribute("aria-disabled"),
     }).toEqual({ back: true, reply: "true" });
+    expect(back).toHaveAttribute("aria-busy", "true");
+    await user.click(back);
+    expect(screen.getByRole("dialog", { name: "Thread" })).toBe(dialog);
     act(() => field.focus());
 
     await user.keyboard("{Escape}");
@@ -4027,7 +4052,9 @@ test("a change of the delivery targets' rows draws no text of a targeted message
     await act(() => queryClient.invalidateQueries({ queryKey: ["agent-states"] }));
     await waitFor(() => expect(screen.queryAllByText(unsupported)).toHaveLength(0));
     expect(
-      screen.getAllByRole("button", { name: "Send again" }).map((b) => b.hasAttribute("disabled"))
+      screen
+        .getAllByRole("button", { name: "Send again" })
+        .map((b) => b.hasAttribute("aria-disabled"))
     ).toEqual([false, false]);
     expect(bodies, "the message's text and its reply's are not drawn again").not.toHaveBeenCalled();
   } finally {
@@ -4086,12 +4113,51 @@ test("Retry of a delivery keeps the focus while the retry runs", async () => {
     const button = await screen.findByRole("button", { name: "Retry" });
     await pressHeld(user, button, { name: "Retry", sent: () => retry.mock.calls.length });
     expect(button).toHaveTextContent("Retrying…");
+    expect(button).toHaveAttribute("aria-busy", "true");
   } finally {
     await act(async () =>
       answer.resolve(mentionAttempt({ attempt: 2, error: null, state: "sent" }))
     );
     view.unmount();
     retry.mockRestore();
+    stub.restore();
+  }
+});
+
+test("Collapse thread keeps the focus and the thread open while the thread's reply is out", async () => {
+  const user = userEvent.setup();
+  const queryClient = newQueryClient();
+  const stub = stubLists({ comments: [comment("comment-a")] });
+  const answer = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(answer.promise);
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    const collapse = screen.getByRole<HTMLButtonElement>("button", { name: "Collapse thread" });
+    expect(heldNotDisabled(collapse, "Collapse thread")).toBe(false);
+    act(() => collapse.focus());
+    act(() => {
+      heldSends(queryClient).send(cardReplyKey, sentRequest("A reply", commentAReply));
+    });
+    expect(heldNotDisabled(collapse, "Collapse thread")).toBe(true);
+    expect(collapse).toHaveAttribute("aria-busy", "true");
+    await afterFrameAndTasks();
+    expect(collapse).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.click(collapse);
+    expect(collapse).toHaveAttribute("aria-expanded", "true");
+    expect(collapse).toHaveTextContent("Collapse thread");
+
+    await act(async () => answer.resolve(comment("reply-1", { reply_to: "comment-a" })));
+    await waitFor(() => expect(heldNotDisabled(collapse, "Collapse thread")).toBe(false));
+    await user.click(collapse);
+    expect(collapse).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    answer.resolve(comment("reply-1", { reply_to: "comment-a" }));
+    view.unmount();
+    stopFocusFixup();
+    createComment.mockRestore();
     stub.restore();
   }
 });
@@ -4193,9 +4259,12 @@ test("a root targeted-message retry checks the role's current holder after a han
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const sendNormally = await screen.findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute("disabled");
+    const sendNormally = await screen.findByRole<HTMLButtonElement>("button", { name: "Retry" });
+    expect(heldNotDisabled(sendNormally, "Retry")).toBe(true);
+    expect(sendNormally).toHaveAccessibleDescription(/ does not support Send\.$/);
+    expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
   } finally {
     view.unmount();
     stub.restore();
@@ -4241,9 +4310,12 @@ test("a reply's targeted-message retry checks the thread's current role holder a
 
   try {
     await screen.findByText("Any update?");
-    const sendNormally = await screen.findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute("disabled");
+    const sendNormally = await screen.findByRole<HTMLButtonElement>("button", { name: "Retry" });
+    expect(heldNotDisabled(sendNormally, "Retry")).toBe(true);
+    expect(sendNormally).toHaveAccessibleDescription(/ does not support Send\.$/);
+    expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
   } finally {
     view.unmount();
     stub.restore();

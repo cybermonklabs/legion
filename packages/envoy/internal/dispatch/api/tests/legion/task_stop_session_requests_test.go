@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
 // TestAStoppedLaunchCannotDeclareATaskWait binds the local team's launch of one task and an outside
@@ -131,7 +132,7 @@ func TestAStoppedArchitectCannotDeclareAnAskWait(t *testing.T) {
 			if tc.bound {
 				team := uuid.NewString()
 				testserver.ActivateTaskTeamRun(t, rig, team)
-				custody := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the team's plan grant",
+				custody := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the team's plan grant",
 					rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
 				if custody == nil || custody.Attempt == "" {
 					t.Fatalf("premise: the team holds no plan grant: %+v", custody)

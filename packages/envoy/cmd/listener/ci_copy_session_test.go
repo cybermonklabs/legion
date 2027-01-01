@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -101,7 +103,7 @@ func TestACICopyNamesItsRepositoryToTheRelayAsItsBodyDoes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, named, err := ciFrameRepository(raw)
+		want, named, err := copyrules.CIRepository(raw)
 		if err != nil || !named {
 			t.Fatalf("UNKNOWN: the %s body without its full name names no repository (%v)", name, err)
 		}
@@ -109,7 +111,7 @@ func TestACICopyNamesItsRepositoryToTheRelayAsItsBodyDoes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: project: %v", name, err)
 		}
-		if got, named, err := ciFrameRepository([]byte(copied)); err != nil || !named || got != want {
+		if got, named, err := copyrules.CIRepository([]byte(copied)); err != nil || !named || got != want {
 			t.Errorf("the %s copy %s names repository %q (named %t, %v) to the relay, the body %q", name, copied, got, named, err, want)
 		}
 	}
@@ -574,6 +576,85 @@ func testSessionRelayCICopyStreamCase(t *testing.T, row ciCopyStreamCase) {
 	requireUnsettledBefore(t, rig.consumers, follower, refSeq, fenceSeq)
 }
 
+// The relay acknowledges a frame whose CI copy reference names a raw copy the copies stream no
+// longer holds, where the session is sent the copy's receipt (ci_copy_absent), outside any frame's
+// answer. That acknowledgement settles the message. The session naked its first copy, so no client
+// entry of the message is open: once the stream removes it, the removal counts no stream_removed,
+// and the floor that the next start reads drops it from the record. Control: an absent copy's
+// acknowledgement that the record does not take leaves the message owed, so its removal counts one
+// stream_removed.
+func TestAnAbsentCICopysAcknowledgementSettlesTheMessage(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now))
+	rig.relays.nakDelay = 20 * time.Millisecond
+	rig.relays.setOwned(endlessTerm())
+	counted := &outcomeRig{relayRig: rig, met: countOutcomes(rig)}
+	ctx := testwait.Context(t)
+	js := rig.harness.client.JS()
+	if _, err := js.AddStream(&natsgo.StreamConfig{
+		Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}, MaxAge: 12 * time.Hour,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = "ses_ci_absent_acknowledged"
+	subjects := []string{contracts.LegacyAgentSubject(sessionID), "notifications.github.acme.widgets.ci.>"}
+	registerFollowedSession(t, rig.sessionConsumerRig, sessionID, "first", subjects...)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	const body = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":52,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
+	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "d-absent", EventID: "raw", TraceID: "trace"}
+	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := contracts.GithubCICopy(input, []byte(body))
+	if !ok {
+		t.Fatal("fixture has no raw copy")
+	}
+	delivery := raw
+	raw.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
+	store := func(item contracts.Envelope) uint64 {
+		t.Helper()
+		ack, err := js.Publish(item.Topic, marshalListenerEnvelope(t, item), natsgo.Context(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ack.Sequence
+	}
+	rawSeq := store(raw)
+	input.EventID = "receipt"
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, rawSeq, testCopyEpoch(t, js))
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiptSeq := store(receipt)
+	refSeq := store(ciReference(t, delivery, receipt, receiptSeq))
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "resume", subjects...))
+	first := standIn.receive(t, 1)[0]
+	if first.seq != receiptSeq {
+		t.Fatalf("UNKNOWN: the session was sent the message at %d first, want the receipt at %d", first.seq, receiptSeq)
+	}
+	standIn.reply(first, bus.RelayReplyDone)
+	frame := standIn.receive(t, 1)[0]
+	if frame.seq != refSeq || frame.item.Payload != body {
+		t.Fatalf("the session was sent %+v at %d, want the raw copy's body at the reference's sequence %d", frame.item, frame.seq, refSeq)
+	}
+	if err := js.DeleteMsg("ENVOY_CI_COPIES", rawSeq, natsgo.Context(ctx)); err != nil {
+		t.Fatalf("delete the raw copy: %v", err)
+	}
+	standIn.reply(frame, bus.RelayReplyNak)
+	awaitAcked(t, rig.consumers, sessionID, refSeq)
+	relayPassedTo(t, rig, standIn, sessionID)
+	counted.streamRemoved(t, refSeq)
+	requireCounts(t, counted.met, outcomeCounts{
+		expirySeries(expiryStreamRemoved): 0, outcomeSeries(outcomeNak): 1, outcomeSeries(outcomeDone): 2,
+	})
+	view := counted.restartedView(t, standIn, sessionID, consumerRegistration(sessionID, "resume-2", subjects...))
+	if slices.Contains(view.kept, refSeq) || slices.Contains(view.identities, refSeq) {
+		t.Fatalf("after the restart's floor read the record holds messages %v and settled %v, want neither to hold %d", view.identities, view.kept, refSeq)
+	}
+}
+
 const (
 	ciLaneTopic    = "notifications.github.acme.widgets.ci.>"
 	ciCopyTopic    = "notifications.github.acme.widgets.ci.workflow_job.completed"
@@ -878,9 +959,9 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 	delivery := raw
 	delivery.Topic = alias
 	raw.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
-	store := func(item contracts.Envelope, add string) *natsgo.RawStreamMsg {
+	storeBytes := func(subject string, data []byte) *natsgo.RawStreamMsg {
 		t.Helper()
-		ack, err := js.Publish(item.Topic, sourceRuleSenderBody(t, item, "", add), natsgo.Context(ctx))
+		ack, err := js.Publish(subject, data, natsgo.Context(ctx))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -890,7 +971,12 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 		}
 		return held
 	}
+	store := func(item contracts.Envelope, add string) *natsgo.RawStreamMsg {
+		t.Helper()
+		return storeBytes(item.Topic, sourceRuleSenderBody(t, item, "", add))
+	}
 	copy := store(raw, `,"Source_Session":"slack"`)
+	doubledCopy := storeBytes(raw.Topic, withKeyAfter(t, raw, "Topic", "notifications.team.a"))
 	raw.Topic = "envoy.ci.copies.acme.third.workflow_job.completed"
 	third := store(raw, "")
 	gone := store(raw, "")
@@ -905,6 +991,7 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 	}{
 		{"configured alias", "acme/old-widgets=acme/widgets", copy.Sequence, true, true, ""},
 		{"configured alias with a topic in another case", "acme/old-widgets=acme/widgets", copy.Sequence, true, true, "notifications.team.a"},
+		{"a raw copy with a topic in another case", "acme/old-widgets=acme/widgets", doubledCopy.Sequence, true, true, ""},
 		{"unconfigured alias", "", copy.Sequence, false, false, ""},
 		{"different alias target", "acme/old-widgets=acme/else", copy.Sequence, false, false, ""},
 		{"another repository at the referenced sequence", "acme/old-widgets=acme/widgets", third.Sequence, true, false, ""},

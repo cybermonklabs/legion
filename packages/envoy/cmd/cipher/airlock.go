@@ -643,7 +643,7 @@ const githubURL = "https://" + githubHost + "/"
 
 const githubOwnerStarts = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
-const gitRouteProbeURL = githubURL + "a"
+const gitRouteProbeURL = githubURL
 
 const gitRouteProbeWait = 10 * time.Second
 

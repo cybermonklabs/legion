@@ -35,10 +35,15 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 		case reflect.Bool:
 			field.SetBool(true)
 		case reflect.Pointer:
-			if field.Type() == reflect.TypeFor[*KnownExpiry]() {
-				field.Set(reflect.ValueOf(&KnownExpiry{StreamID: "stream", Owed: []ExpiryCandidate{{Sequence: 3}}}))
-			} else {
+			switch field.Type() {
+			case reflect.TypeFor[*KnownScope]():
 				field.Set(reflect.ValueOf(NewKnownScope(record.Principal, TokenProjects{Named: built, Refused: []string{"INFRA"}}).WithCredential(true)))
+			case reflect.TypeFor[*pendingRegistrationMove]():
+				field.Set(reflect.ValueOf(&pendingRegistrationMove{PriorPrincipal: "service:example", Principal: "person:ada@example.com", SandboxUID: "example-sandbox"}))
+			case reflect.TypeFor[*KnownExpiry]():
+				field.Set(reflect.ValueOf(&KnownExpiry{StreamID: "stream", Owed: []ExpiryCandidate{{Sequence: 3}}}))
+			default:
+				t.Fatalf("KnownSession.%s has unexpected pointer type %s", value.Type().Field(i).Name, field.Type())
 			}
 		default:
 			t.Fatalf("KnownSession.%s is a %s, which this test sets no value of", value.Type().Field(i).Name, field.Kind())
@@ -128,7 +133,7 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 			r := openBindingRegistry(t, client, WithSessionClock(now.Now))
 			ctx := testwait.Context(t)
 			const sessionID = "ses_claim_credential"
-			if _, _, err := r.PutWithin(ctx, sessionID, row.registered, nil); err != nil {
+			if _, err := r.PutWithin(ctx, sessionID, row.registered, nil); err != nil {
 				t.Fatalf("register %s: %v", sessionID, err)
 			}
 			read := func(what string) SessionEntry {
@@ -177,7 +182,7 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 				now.Advance(time.Second)
 			}
 			entry := SessionEntry{MachineID: "edge-a", Projects: projects, BrokerToken: brokerToken, AdmissionToken: admission}
-			if _, _, err := r.PutWithin(testwait.Context(t), sessionID, entry, nil); err != nil {
+			if _, err := r.PutWithin(testwait.Context(t), sessionID, entry, nil); err != nil {
 				t.Fatalf("register %s: %v", sessionID, err)
 			}
 		}
@@ -261,7 +266,7 @@ func TestAClaimThatNamesNoProjectIsRecordedOnlyForAService(t *testing.T) {
 		{"a broker claim over a service's session", "ses_none_service", SessionEntry{MachineID: "listener-a", Projects: []string{}}, true},
 		{"a service's claim over its own session", "ses_none_own", SessionEntry{MachineID: "listener-a", Projects: []string{}}, false},
 	} {
-		if _, _, err := r.PutWithin(ctx, row.sessionID, row.registered, nil); err != nil {
+		if _, err := r.PutWithin(ctx, row.sessionID, row.registered, nil); err != nil {
 			t.Fatalf("%s: register: %v", row.name, err)
 		}
 		if err := register(t, known, scoped(row.sessionID, principal, row.registered.Projects)); err != nil {
@@ -330,7 +335,7 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 			}
 			entry := SessionEntry{MachineID: "listener-a", Projects: []string{"INFRA", "PRIV"}, BrokerToken: true, AdmissionToken: admission,
 				Delivery: DeliveryConsumer, Epoch: "epoch-1", ConsumerStart: 7}
-			if _, _, err := r.PutWithin(testwait.Context(t), sessionID, entry, nil); err != nil {
+			if _, err := r.PutWithin(testwait.Context(t), sessionID, entry, nil); err != nil {
 				t.Fatalf("register %s: %v", sessionID, err)
 			}
 		}
@@ -474,7 +479,7 @@ func TestAnEntryReadsAsNarrowedUntilTheRegistrationThatNarrowedItIsStored(t *tes
 	}
 	register := func(mark string) func() error {
 		return func() error {
-			_, _, err := r.PutWithin(ctx, sessionID, entry(mark, both...), nil)
+			_, err := r.PutWithin(ctx, sessionID, entry(mark, both...), nil)
 			return err
 		}
 	}
@@ -538,7 +543,7 @@ func TestAnEntryReadsAsNarrowedUntilTheRegistrationThatNarrowedItIsStored(t *tes
 		{"the rest of it", pass(time.Millisecond), kept, false},
 		{"a narrowing of a listener's admission alone", narrow("fourth", true), kept, true},
 		{"its registration's full write, which sets a told resume point back", func() error {
-			_, _, err := r.PutSettingTold(ctx, sessionID, entry("fourth", both...), nil, nil)
+			_, err := r.PutSettingTold(ctx, sessionID, entry("fourth", both...), nil, nil)
 			return err
 		}, both, false},
 	} {
@@ -554,7 +559,7 @@ func TestAnEntryReadsAsNarrowedUntilTheRegistrationThatNarrowedItIsStored(t *tes
 		}
 	}
 	const absent = "ses_narrowed_absent"
-	if _, _, err := r.PutWithin(ctx, absent, entry("fourth", both...), nil); err != nil {
+	if _, err := r.PutWithin(ctx, absent, entry("fourth", both...), nil); err != nil {
 		t.Fatalf("register %s: %v", absent, err)
 	}
 	if stored, err := r.Get(absent); err != nil || stored.NarrowedUntil != 0 {
@@ -578,7 +583,7 @@ func TestARefusedRegistrationNarrowsNoServiceEntry(t *testing.T) {
 		{"a service's entry", "ses_service_refused", SessionEntry{MachineID: "listener-a", Projects: []string{}}, false},
 		{"control: a broker token's entry", "ses_broker_refused", SessionEntry{MachineID: "listener-a", Projects: []string{"PRIV"}, BrokerToken: true}, true},
 	} {
-		if _, _, err := r.PutWithin(ctx, row.sessionID, row.entry, nil); err != nil {
+		if _, err := r.PutWithin(ctx, row.sessionID, row.entry, nil); err != nil {
 			t.Fatalf("%s: register: %v", row.name, err)
 		}
 		held, err := r.ReadCredential(ctx, row.sessionID)
@@ -615,7 +620,7 @@ func TestARefusedRegistrationThatReadNoEntryNarrowsNone(t *testing.T) {
 	if narrowed, err := r.NarrowTokenProjectsWithin(ctx, sessionID, held, TokenProjects{Named: []string{"INFRA"}}, time.Second, false); narrowed.Mark != 0 || err != nil {
 		t.Fatalf("control: the narrowing of no entry left the mark %d, %v", narrowed.Mark, err)
 	}
-	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "listener-a", Projects: []string{"INFRA", "PRIV"}, BrokerToken: true, AdmissionToken: "admission-a"}, nil); err != nil {
+	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "listener-a", Projects: []string{"INFRA", "PRIV"}, BrokerToken: true, AdmissionToken: "admission-a"}, nil); err != nil {
 		t.Fatalf("register: %v", err)
 	}
 	if narrowed, err := r.NarrowTokenProjectsWithin(ctx, sessionID, held, TokenProjects{Named: []string{"INFRA"}}, time.Second, false); narrowed.Mark != 0 || !errors.Is(err, ErrCredentialReplaced) {
@@ -638,7 +643,7 @@ func TestAnEntrysCredentialIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 		t.Fatalf("open %s: %v", bus.SessionBucket, err)
 	}
 	const sessionID = "ses_credential_stamp"
-	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{}}, nil); err != nil {
+	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{}}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	read := func(what string) SessionEntry {
@@ -715,15 +720,7 @@ func scoped(sessionID, principal string, projects []string) KnownSession {
 
 func storedProjects(t *testing.T, known *KnownSessions, sessionID string) []string {
 	t.Helper()
-	entry, err := known.watch().KV().Get(sessionID)
-	if err != nil {
-		t.Fatalf("read %s's record from the bucket: %v", sessionID, err)
-	}
-	var record KnownSession
-	if err := json.Unmarshal(entry.Value(), &record); err != nil {
-		t.Fatalf("decode %s's record %s: %v", sessionID, entry.Value(), err)
-	}
-	return record.ScopeProjects()
+	return storedRecord(t, known, sessionID).ScopeProjects()
 }
 
 func TestAKnownRecordKeepsTheKindOfItsLastCredential(t *testing.T) {
@@ -912,7 +909,9 @@ func TestAKnownRecordsScopeStandsOnlyUnderThePrincipalItWasRecordedUnder(t *test
 	if !recorded(registered, "the registration's record") {
 		t.Errorf("control: a registration of this build left its scope unrecorded")
 	}
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: registered, Topics: []string{"notifications.team.changed"}}, nil); err != nil {
+	if err := known.ReconcileTopicsWithin(testwait.Context(t), registered, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
+		return []string{"notifications.team.changed"}, true, nil
+	}, nil); err != nil {
 		t.Fatalf("record the interest change: %v", err)
 	}
 	if !recorded(registered, "the interest change's record") || !slices.Equal(storedProjects(t, known, registered), []string{"INFRA"}) {
@@ -1172,12 +1171,16 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 			t.Errorf("%s: the record's scope reads recorded %t with projects %v, want recorded %v", what, record.ScopeRecorded(), record.ScopeProjects(), want)
 		}
 	}
-	if err := register(t, known, scoped(sessionID, person, []string{"PUB"})); err != nil {
+	registered := scoped(sessionID, person, []string{"PUB"})
+	registered.Topics = []string{"notifications.team.changed", "notifications.team.left"}
+	if err := register(t, known, registered); err != nil {
 		t.Fatalf("record the registration: %v", err)
 	}
 	requireScope("control: the registration", read("the registration's record"), []string{"PUB"})
 	clock.Advance(time.Second)
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.changed"}}, nil); err != nil {
+	if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) {
+		return []string{"notifications.team.changed"}, true, nil
+	}, nil); err != nil {
 		t.Fatalf("record the interest change: %v", err)
 	}
 	requireScope("an interest change", read("the interest change's record"), []string{"PUB"})
@@ -1195,7 +1198,7 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 		t.Errorf("the claim's write left principal %q (recorded %t), want the registration's %q", claimed.Principal, claimed.PrincipalRecorded, person)
 	}
 	clock.Advance(time.Second)
-	if err := known.TouchWithin(testwait.Context(t), sessionID, nil); err != nil {
+	if err := known.TouchWithin(testwait.Context(t), sessionID, registrationNaming("PRIV"), nil); err != nil {
 		t.Fatalf("touch the record for a clean stop: %v", err)
 	}
 	requireScope("a clean stop after the claim", read("the stop's record"), []string{"PRIV"})
@@ -1361,7 +1364,7 @@ func TestAStopCopiesTheLiveEntrysScopeOntoTheKnownRecord(t *testing.T) {
 			if err := known.RecordStopScopeWithin(testwait.Context(t), sessionID, standing(row.entry, row.found), nil); err != nil {
 				t.Fatalf("copy the live entry's scope: %v", err)
 			}
-			if err := known.TouchWithin(testwait.Context(t), sessionID, nil); err != nil {
+			if err := known.TouchWithin(testwait.Context(t), sessionID, row.entry, nil); err != nil {
 				t.Fatalf("touch the record for the clean stop: %v", err)
 			}
 			stored, found, err := known.Read(testwait.Context(t), sessionID)
@@ -1383,7 +1386,7 @@ func TestAStopWhoseCopyFailsDeletesNothing(t *testing.T) {
 	known := openKnown(t, time.Now)
 	ctx := testwait.Context(t)
 	const sessionID = "ses_stop_copy_fails"
-	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, BrokerToken: true}, nil); err != nil {
+	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, BrokerToken: true}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	failed := errors.New("the known-session bucket did not answer")
@@ -1544,7 +1547,7 @@ func TestAClaimsKnownScopeStaysWithTheAuthorityItChecked(t *testing.T) {
 func TestTouchWithinDoesNotReadAnUnopenedStoreClock(t *testing.T) {
 	t.Parallel()
 	var known KnownSessions
-	if err := known.TouchWithin(testwait.Context(t), "ses_unavailable_touch", nil); err != nil {
+	if err := known.TouchWithin(testwait.Context(t), "ses_unavailable_touch", registrationNaming(), nil); err != nil {
 		t.Fatalf("touch a session before its known store opens: %v", err)
 	}
 }
@@ -1594,7 +1597,7 @@ func TestALegacyAdmissionTokenStaysUnboundThroughAClaim(t *testing.T) {
 			registry := openBindingRegistry(t, setupNATS(t))
 			const sessionID = "ses_legacy_admission"
 			entry := SessionEntry{MachineID: "edge-a", AdmissionToken: token, BrokerToken: true, Projects: []string{"PUB"}}
-			if _, _, err := registry.PutWithin(ctx, sessionID, entry, nil); err != nil {
+			if _, err := registry.PutWithin(ctx, sessionID, entry, nil); err != nil {
 				t.Fatal(err)
 			}
 			prior, own, claim, err := registry.PutClearingGap(ctx, sessionID, "edge-b", true)

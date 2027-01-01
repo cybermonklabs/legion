@@ -35,12 +35,9 @@ func (d cutShortRosterDispatch) RetireReportLaunch(ctx context.Context, issue, a
 	return d.secondDeathDispatch.RetireReportLaunch(ctx, issue, attempt, number)
 }
 
-// TestATaskWorkerWhoseCutShortStartItsOwnRetryEndedAfterTheResumeIsStartedOnceByTheRosterPass: a Dispatch task worker's
-// first confirmed start, made by the pass a task roster read runs (launchSelectedTask), is cut short by a pause's stop
-// whose end fails once while the pause stands. The project resumes, the stop row tried again finds its pause ended and
-// does nothing, and the claim's own retry then ends the start. Only a roster pass starts a task worker's process, and
-// the resume's own pass ran while the start was still launching. The retry's end must ask a new roster read, and the
-// passes that read runs must start the worker exactly once.
+// An earlier daemon's stop cut a task worker's start short, and the stop's end initially failed.
+// Resume reads the roster while the task worker is still launching.
+// The claim's own retry must ask for another roster read after it queues the worker, and that pass must start the worker once.
 func TestATaskWorkerWhoseCutShortStartItsOwnRetryEndedAfterTheResumeIsStartedOnceByTheRosterPass(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -111,10 +108,10 @@ func TestATaskWorkerWhoseCutShortStartItsOwnRetryEndedAfterTheResumeIsStartedOnc
 	}
 	defer unpin()
 
-	held, _, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
+	held, asked, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
 		At: time.Now(), StopRow: pause.StopRow})
-	if err != nil {
-		t.Fatalf("pause LEGION: %v", err)
+	if err != nil || len(asked) != 1 || asked[0].Claim != launch.Claim {
+		t.Fatalf("seed the earlier pause's stop of %s: stops %+v, error %v", launch.Claim, asked, err)
 	}
 	if err := pz.service.Refresh(ctx); err != nil {
 		t.Fatal(err)
@@ -128,11 +125,11 @@ func TestATaskWorkerWhoseCutShortStartItsOwnRetryEndedAfterTheResumeIsStartedOnc
 		dispatchProject: "LEGION", log: log, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	failStands.Store(true)
 	stopped := make(chan error, 1)
-	go func() { stopped <- runner.execute(ctx, row) }()
+	go func() { stopped <- m.Handle(ctx, legacyPauseEnd(held, launch.Claim)) }()
 	testwait.Receive(t, "the stop cutting the start short", cutOnce.cut)
 	close(cutOnce.release)
 	firstErr := testwait.Receive(t, "the cut-short roster pass's answer", first)
-	if err := testwait.Receive(t, "the stop row's first answer", stopped); !errors.Is(err, planted) {
+	if err := testwait.Receive(t, "the earlier stop's first end", stopped); !errors.Is(err, planted) {
 		t.Fatalf("the premise: the stop's end answered %v (the roster pass answered %v), want the planted failure", err, firstErr)
 	}
 	if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator != nil {

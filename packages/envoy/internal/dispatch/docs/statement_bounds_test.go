@@ -68,7 +68,7 @@ func TestTheVersionEventReadRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 	issue := "DOC-1"
 
 	probe := &boundsProbe{Tx: storetest.BoundedTransaction(t, database, boundsCallersTimeout)}
-	if _, err := versionEventID(ctx, probe, artifactOwner{IssueKey: &issue}, artifactID, 1); err != nil {
+	if _, err := versionEventID(ctx, probe, &issue, artifactID, 1); err != nil {
 		t.Fatalf("read the event of the version: %v", err)
 	}
 	if !slices.Equal(probe.seen, []time.Duration{versionEventStatementTimeout}) {
@@ -378,10 +378,9 @@ func blockAskIn(t *testing.T, database *store.Store, document, blockID string) a
 	return ask
 }
 
-// The block-index reconciliation's pass over an owed document (indexOwedDocument) runs every
-// statement of its transaction under wholeVersionStatementTimeout, not the role's default, as a
-// settlement does: a document whose write left its blocks to the pass (deferBlockIndexBlocks) is
-// indexed in that transaction alone. A transaction of the test's holds document_blocks in access
+// The block-index reconciliation's pass over an owed document runs every statement of its
+// transactions under wholeVersionStatementTimeout, not the role's default, as a settlement does: each
+// reads the index of a whole version. A transaction of the test's holds document_blocks in access
 // exclusive mode until a read of the pass's queues behind the lock. The statement_timeout that read
 // waited under is read as the read ends, on its connection and in its transaction (readBounds). The
 // role keeps its default, so a statement of the tick outside the pass's transaction may take as long
@@ -417,7 +416,7 @@ func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testin
 	requireWholeVersionInserts(t, "the block-index pass", recorded, queued)
 }
 
-// The index of a whole version in a transaction that wholeVersionBeginQuery did not begin - the
+// The index of a whole version in a transaction that did not begin under its bound - the
 // decisions step's restore, whose writes run at once (joinAtOnce), and a request's write, whose
 // writes are queued for its write phase (Join) - runs its reads and its writes under
 // wholeVersionStatementTimeout and gives the transaction back the bound it had, so the
@@ -456,16 +455,16 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 			defer ledger.Discard()
 			issue := "CORE-1"
 			var indexed error
-			queued := holdDocumentBlocks(t, database, "the index", tx.Conn().PgConn().PID(), bounds, func() {
+			queued := holdDocumentBlocks(t, database, "the index", store.BackendPID(tx), bounds, func() {
 				_, indexed = service.indexStoredVersion(joined, tx, artifactOwner{IssueKey: &issue}, owed, 1, time.Now(), markdown, blocks, nil)
 			})
 			if indexed != nil {
 				t.Fatalf("the index answered %v after its read waited for document_blocks, want nil", indexed)
 			}
-			if pid := tx.Conn().PgConn().PID(); !slices.Contains(queued, pid) {
+			if pid := store.BackendPID(tx); !slices.Contains(queued, pid) {
 				t.Fatalf("the backends whose reads queued behind the held document_blocks are %v, want the caller's, backend %d, among them", queued, pid)
 			}
-			bounds.requireFirst(t, "the index's read behind the held document_blocks", tx.Conn().PgConn().PID(), wholeVersionStatementTimeout)
+			bounds.requireFirst(t, "the index's read behind the held document_blocks", store.BackendPID(tx), wholeVersionStatementTimeout)
 			got := seen(tx)
 			if len(got) == 0 || slices.ContainsFunc(got, func(bound time.Duration) bool { return bound != wholeVersionStatementTimeout }) {
 				t.Fatalf("the index's inserts into document_blocks ran under statement_timeout %v, want each under %s", got, wholeVersionStatementTimeout)
@@ -611,7 +610,7 @@ func readsBehind(t *testing.T, database *store.Store, holder pgx.Tx, pid uint32,
 			  and l.database = (select oid from pg_database where datname = current_database())
 			  and l.relation = 'document_blocks'::regclass and $1::integer = any(pg_blocking_pids(l.pid))
 			  and ($2::integer = 0 or l.pid = $2::integer)
-		`, int32(holder.Conn().PgConn().PID()), int32(pid))
+		`, int32(store.BackendPID(holder)), int32(pid))
 		if err != nil {
 			return reading{Err: err}, false
 		}
