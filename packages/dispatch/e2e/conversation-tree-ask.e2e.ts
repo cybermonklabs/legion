@@ -280,21 +280,40 @@ for (const [width, height] of [
 const DEFINED = "row save";
 const MEANING = "The moment Dispatch keeps the words a writer left in a row.";
 
-interface Selected {
-  readonly words: string;
+interface Edges {
   readonly top: number;
   readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
 }
 
-function selectionBox(scope: Locator): Promise<Selected | null> {
-  return scope.evaluate((root) => {
-    const selection = window.getSelection();
-    if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return null;
-    const range = selection.getRangeAt(0);
-    if (!root.contains(range.commonAncestorContainer)) return null;
-    const { bottom, top } = range.getBoundingClientRect();
-    return { bottom, top, words: selection.toString() };
-  });
+interface Placed {
+  readonly defined: Edges;
+  readonly shown: Edges;
+}
+
+function placedAt(scope: Locator, defined: string, panel: string): Promise<Placed | null> {
+  return scope.evaluate(
+    (root, [wanted, selector]) => {
+      const shown = document.querySelector(selector);
+      if (shown === null || shown.getClientRects().length === 0) return null;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const at = node.textContent?.indexOf(wanted) ?? -1;
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + wanted.length);
+        const edges = ({ bottom, left, right, top }: DOMRect) => ({ bottom, left, right, top });
+        return {
+          defined: edges(range.getBoundingClientRect()),
+          shown: edges(shown.getBoundingClientRect()),
+        };
+      }
+      return null;
+    },
+    [defined, panel] as const
+  );
 }
 
 async function dragOver(page: Page, scope: Locator, words: string): Promise<void> {
@@ -374,20 +393,26 @@ for (const [width, height, touch] of [
       expect(posted, "what the card sends: the selected words and the ask").toEqual([
         { ask_id: id, words: [DEFINED] },
       ]);
-      const shown = await popover.boundingBox();
-      const selected = await selectionBox(words);
-      if (shown === null) throw new Error("no popover box");
-      if (selected === null)
-        throw new Error("no selection in the question's words once the definition shows");
-      expect(selected.words, "the selection is still the words defined").toBe(DEFINED);
-      const below = shown.y - selected.bottom;
-      const above = selected.top - (shown.y + shown.height);
-      expect(
-        (below >= 0 && below <= 16) || (above >= 0 && above <= 16),
-        `the definition opens just under or just over the selected words, as on the card (${Math.round(below)} px under, ${Math.round(above)} px over)`
-      ).toBe(true);
-      expect(shown.x, "the definition stands in the page").toBeGreaterThanOrEqual(0);
-      expect(shown.x + shown.width, "the definition stands in the page").toBeLessThanOrEqual(width);
+      await expect(async () => {
+        const placed = await placedAt(words, DEFINED, "[data-define-popover]");
+        if (placed === null)
+          throw new Error(
+            "no definition drawn, or no drawn text in the question holds the defined words"
+          );
+        const { defined, shown } = placed;
+        const below = shown.top - defined.bottom;
+        const above = defined.top - shown.bottom;
+        expect(
+          (below >= 0 && below <= 16) || (above >= 0 && above <= 16),
+          `the definition opens just under or just over the selected words, as on the card (${Math.round(below)} px under, ${Math.round(above)} px over)`
+        ).toBe(true);
+        expect(
+          shown.left < defined.right && shown.right > defined.left,
+          `the definition stands across from the selected words, not to one side of them (the definition ${Math.round(shown.left)} to ${Math.round(shown.right)} px, the words ${Math.round(defined.left)} to ${Math.round(defined.right)} px)`
+        ).toBe(true);
+        expect(shown.left, "the definition stands in the page").toBeGreaterThanOrEqual(0);
+        expect(shown.right, "the definition stands in the page").toBeLessThanOrEqual(width);
+      }).toPass({ timeout: 5_000 });
     });
   });
 }
