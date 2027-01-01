@@ -11,6 +11,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { ClaimHolderLiveness, Issue, IssueDetails, Subscriber } from "../../api/types";
 import { runningAgent } from "../../features/credentials/agent-fixture";
@@ -129,6 +130,36 @@ test("a holder confirmed gone by the issue read has a takeable claim", async () 
     expect(within(chip).getByRole("img", { name: "Not running" })).toBeDefined();
   } finally {
     view.unmount();
+    agents.mockRestore();
+    subscribers.mockRestore();
+  }
+});
+
+test("the header's holder chip has the full radius on one line and 8 px corners on more, by its drawn height", async () => {
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
+  );
+  const sizes = installResizeObserver();
+  let height = 24;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 0, 120, height)
+  );
+  const view = header({ ...base, claim });
+  try {
+    const chip = await screen.findByTestId("issue-claim");
+    expect(chip.className).toContain("rounded-full");
+    height = 44;
+    sizes.resize(chip);
+    expect(chip.className).toContain("rounded-lg");
+    expect(chip.className).not.toContain("rounded-full");
+    height = 24;
+    sizes.resize(chip);
+    expect(chip.className).toContain("rounded-full");
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    sizes.restore();
     agents.mockRestore();
     subscribers.mockRestore();
   }

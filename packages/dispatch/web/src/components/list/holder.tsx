@@ -101,7 +101,7 @@ export function ClaimChip({
   const sinceGroup = wrapping
     ? undefined
     : "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1";
-  const pill = usePillWrapped(claim !== null && !inDetails);
+  const { ref: pillRef, wrapped } = usePillWrapped(claim !== null && !inDetails);
   if (claim === null) {
     return null;
   }
@@ -149,12 +149,12 @@ export function ClaimChip({
       className={
         inDetails
           ? `block min-w-0 max-w-full py-1 text-sm [overflow-wrap:anywhere] xl:py-0 ${pageInkText}`
-          : `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
+          : `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, wrapped)} min-w-0 max-w-full gap-1`
       }
       data-list-part="holder"
       data-list-form="chip"
       data-testid="issue-claim"
-      ref={pill.ref}
+      ref={pillRef}
       title={tooltips ? claimTitle() : undefined}
     >
       <ChipGroup box={holderGroup}>
