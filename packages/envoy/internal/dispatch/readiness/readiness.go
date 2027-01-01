@@ -18,7 +18,6 @@ const (
 	PassPersonAnswersFill           = "person-answers-fill"
 	PassWorkflowStepOrderFill       = "workflow-step-order-fill"
 	PassWorkflowTaskAttemptKeysFill = "workflow-task-attempt-keys-fill"
-	PassDecisionsPhase1             = "decisions-phase-1"
 	PassParentStatusRepair          = "parent-status-repair"
 	PassProjectOwners               = "project-owners"
 	PassDashboardAssets             = "dashboard-assets"
@@ -34,7 +33,6 @@ type Build struct {
 	// ParentStatusRepair is whether DISPATCH_PARENT_STATUS_RULE_PROJECTS lists a project, so that
 	// the parent status repair must record its end for this release build.
 	ParentStatusRepair bool
-	DecisionsStepHold
 }
 
 // Report lists every missing prerequisite in migration and pass order.
@@ -136,9 +134,6 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 			query: `select exists (select 1 from public.workflow_step_fill where singleton and done)`},
 		{name: PassWorkflowTaskAttemptKeysFill, table: "workflow_task_attempt_keys_fill",
 			query: store.WorkflowTaskAttemptKeysReadySQL},
-		{name: PassDecisionsPhase1, table: "release_pass_receipts",
-			query: releasePassReceiptQuery,
-			args:  []any{PassDecisionsPhase1, build.ReleaseBuild}, skip: build.DecisionsStepHeld()},
 		{name: PassParentStatusRepair, table: "release_pass_receipts",
 			query: releasePassReceiptQuery,
 			args:  []any{PassParentStatusRepair, build.ReleaseBuild}, skip: !build.ParentStatusRepair},
