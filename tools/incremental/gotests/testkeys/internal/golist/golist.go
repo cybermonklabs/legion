@@ -351,7 +351,9 @@ func includeDir(flag, pkgDir string) (string, bool) {
 func goCommand(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
-	cmd.Env = append(append(os.Environ(), "GOTOOLCHAIN=local"), env...)
+	// The list of a large program is much memory for a short time. Collecting it less often saves a fifth of the processor time, and
+	// a GOGC of the caller wins.
+	cmd.Env = append(append(append([]string{"GOGC=400"}, os.Environ()...), "GOTOOLCHAIN=local"), env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

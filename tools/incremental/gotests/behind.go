@@ -183,21 +183,23 @@ func numbersIn(from io.Reader) (map[uint32]bool, error) {
 // reach finds the tests that can reach a declaration by mention.
 type reach struct {
 	uses []analysis.Use
-	// by are for each declaration those that mention it, and tests the names of the tests among all.
+	// by are for each declaration those that mention it, and tests the name of each that is a test.
 	by    [][]int32
-	tests map[int32]string
+	tests []string
+	// seen holds for each declaration the last search that came by it, and queue is the memory of a search.
+	seen   []int32
+	search int32
+	queue  []int32
 }
 
 func newReach(b *analysis.Binary) *reach {
-	r := &reach{uses: b.Uses, by: make([][]int32, len(b.Uses)), tests: map[int32]string{}}
+	r := &reach{uses: b.Uses, by: make([][]int32, len(b.Uses)), tests: make([]string, len(b.Uses)), seen: make([]int32, len(b.Uses))}
 	names := map[string]string{}
 	for _, test := range b.Tests {
 		names[b.Path+"."+test], names[b.Path+"_test."+test] = test, test
 	}
 	for i, u := range b.Uses {
-		if test, ok := names[u.ID]; ok {
-			r.tests[int32(i)] = test
-		}
+		r.tests[i] = names[u.ID]
 		for _, j := range u.Refs {
 			r.by[j] = append(r.by[j], int32(i))
 		}
@@ -236,17 +238,17 @@ func cutLast(text, by string) (before, after string, ok bool) {
 }
 
 func (r *reach) reachedBy(i int32) (tests []string) {
-	seen := map[int32]bool{i: true}
-	for queue := []int32{i}; len(queue) > 0; {
-		at := queue[0]
-		queue = queue[1:]
-		if test, ok := r.tests[at]; ok {
+	r.search++
+	r.seen[i], r.queue = r.search, append(r.queue[:0], i)
+	for k := 0; k < len(r.queue); k++ {
+		at := r.queue[k]
+		if test := r.tests[at]; test != "" {
 			tests = append(tests, test)
 		}
 		for _, j := range r.by[at] {
-			if !seen[j] {
-				seen[j] = true
-				queue = append(queue, j)
+			if r.seen[j] != r.search {
+				r.seen[j] = r.search
+				r.queue = append(r.queue, j)
 			}
 		}
 	}

@@ -33,7 +33,11 @@ go_binary(
 go_test(
     name = "gotests_test",
     size = "medium",  # keep
-    srcs = ["plugin_test.go"],
+    srcs = [
+        "behind_test.go",
+        "plugin_test.go",
+    ],
     embed = [":gotests_lib"],
     tools = ["go_sdk"],  # keep
+    deps = ["//tools/incremental/gotests/testkeys/analysis"],
 )
