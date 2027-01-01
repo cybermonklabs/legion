@@ -122,7 +122,7 @@ The two commits are the build targets `//scripts/skew-live:daemon-pack` and `//s
 The launcher records the memory and CPU limits of its container's cgroup with no verdict.
 These pages describe the parts of the test:
 
-- [`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md), the target's launcher, which checks the two prebuilt binaries against their build records, runs both arms, checks what each arm leaves behind and keeps the evidence.
+- [`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md), the target's launcher, which checks the two prebuilt binaries against their build records, runs the arm that `SKEW_LIVE_ARM` names, checks what the arm leaves behind and keeps the evidence.
 
 - [`daemon-dispatch-skew-build.sh`](daemon-dispatch-skew-build.md), which builds one pack's binary, the daemon's test binary or Dispatch, offline in a `SkewGoBuild` action and writes its build record.
 

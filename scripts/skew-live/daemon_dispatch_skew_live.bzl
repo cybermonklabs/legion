@@ -54,27 +54,30 @@ def daemon_dispatch_skew_live_test(name):
         "SKEW_POSTGRES_BINARY": "$(rlocationpath %s)" % _SKEW_POSTGRES,
         "SKEW_WITH_TOOLS": "$(rlocationpath %s)" % _WITH_TOOLS,
     } | {variable: "$(rlocationpath %s)" % label for variable, label in pack_labels.items()}
-    docker_images_check(name, tags, [_IMAGE], env)
-    deadline_test(
-        name = name,
-        src = _LAUNCHER,
-        data = merge_data([
-            _LAUNCHER,
-            _SKEW_POSTGRES,
-            _WITH_TOOLS,
-            "//scripts:e2e/daemon-dispatch-skew-event.jq",
-            "//scripts:e2e/daemon-dispatch-skew-go-failures.sh",
-            "//scripts:e2e/daemon-dispatch-skew-live-go.sh",
-            "//scripts:e2e/daemon-dispatch-skew.sh",
-            "//scripts:e2e/import-daemon-dispatch-skew-pack.sh",
-        ] + pack_labels.values(), images.data + tools.data),
-        deadline = 840,
-        env = env | images.env | tools.env,
-        env_inherit = images.env_inherit,
-        size = "large",
-        tags = tags + images.tags,
-        target_compatible_with = [
-            "@platforms//cpu:x86_64",
-            "@platforms//os:linux",
-        ],
-    )
+    data = merge_data([
+        _LAUNCHER,
+        _SKEW_POSTGRES,
+        _WITH_TOOLS,
+        "//scripts:e2e/daemon-dispatch-skew-event.jq",
+        "//scripts:e2e/daemon-dispatch-skew-go-failures.sh",
+        "//scripts:e2e/daemon-dispatch-skew-live-go.sh",
+        "//scripts:e2e/daemon-dispatch-skew.sh",
+        "//scripts:e2e/import-daemon-dispatch-skew-pack.sh",
+    ] + pack_labels.values(), images.data + tools.data)
+    for arm, target in [("pass", name), ("failure", name.removesuffix("_test") + "_failure_test")]:
+        arm_env = env | {"SKEW_LIVE_ARM": arm}
+        docker_images_check(target, tags, [_IMAGE], arm_env)
+        deadline_test(
+            name = target,
+            src = _LAUNCHER,
+            data = data,
+            deadline = 60,
+            env = arm_env | images.env | tools.env,
+            env_inherit = images.env_inherit,
+            size = "small",
+            tags = tags + images.tags,
+            target_compatible_with = [
+                "@platforms//cpu:x86_64",
+                "@platforms//os:linux",
+            ],
+        )

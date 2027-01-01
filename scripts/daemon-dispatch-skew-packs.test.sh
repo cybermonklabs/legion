@@ -403,20 +403,23 @@ wal() {
     fail() { printf 'fail: %s\n' "$*"; exit 1; }
     # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
     source "$live_go"
-    wal_comparison "$2" "$3"
+    "wal_$2" "$3"
   ) >"$work/wal.out" && got=accepted || got=refused
   cat "$work/wal.out"
-  [[ $got == "$1" ]] || { echo "the WAL comparison $got a pass arm of '$2' bytes beside a failure arm of '$3', want $1" >&2; exit 1; }
+  [[ $got == "$1" ]] || { echo "the WAL $2 $got '$3' bytes, want $1" >&2; exit 1; }
 }
-wal accepted 23709872 105568
-wal refused 120000 105568
-wal refused 1048575 0
-wal accepted 1048576 0
-wal refused 1048576 104858
-wal accepted 1048580 104858
-wal refused 'UNKNOWN (psql exited 2)' 105568
-wal refused 23709872 ''
-wal refused -5 0
+wal accepted floor 23709872
+wal refused floor 2621439
+wal accepted floor 2621440
+wal refused floor 'UNKNOWN (psql exited 2)'
+wal refused floor ''
+wal refused floor -5
+wal accepted ceiling 105568
+wal accepted ceiling 0
+wal accepted ceiling 262144
+wal refused ceiling 262145
+wal refused ceiling 'UNKNOWN (psql exited 2)'
+wal refused ceiling ''
 
 sampler=$work/sampler
 mkdir -p "$sampler/bin" "$sampler/evidence" "$sampler/private"
@@ -763,7 +766,7 @@ printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong t
 printf 'skew launcher fixture: refused a Docker that is not the test Docker, a cgroup that is not <prefix>/legion-test-net/tests, and neither, each before any Docker call or evidence; reached docker version with /job/legion-test-net/tests and with //legion-test-net/tests, each recording the process cgroup, which is not that cgroup, with no verdict and no memory-guard.txt\n'
 printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"
 printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run or for a package that printed FAIL lines and passed, kept the FAIL line of a stream cut before its fail event, kept the FAIL line of the script log of run 3 with no events file, an empty one or one of text alone, started each record with one line for each failure, kept the first and last 30 lines of each long block, kept the FAIL line of the tested package in a killed run after a copied go test exited 0, printed nothing for a summary line alone at exit 0, listed no path but the tested package outside a test block, and named exit 2 with no terminal event\n'
-printf 'skew launcher Go fixture: imported a pack at its pin and refused a pack of another commit; kept a go-failures.txt that starts with the setup failure from the events, a test-binary-stderr.txt with no download line and no password, the first 400 lines and a count of a longer record, the exit status or UNKNOWN in test-binary.exit, and a WAL comparison that refuses a pass arm under 1 MiB or under ten times the failure arm\n'
+printf 'skew launcher Go fixture: imported a pack at its pin and refused a pack of another commit; kept a go-failures.txt that starts with the setup failure from the events, a test-binary-stderr.txt with no download line and no password, the first 400 lines and a count of a longer record, the exit status or UNKNOWN in test-binary.exit, a WAL floor that refuses a pass arm under 2.5 MiB and a WAL ceiling that refuses a failure arm over 256 KiB\n'
 printf 'skew pack fetch fixture: fetched a commit by its ID into a pack that the import accepts and a files.tar of the modules it pins, the same bytes twice; refused an absent ID, a root tree that is not the pinned tree, and a go.sum that does not match, with no output; a copy without its own tree check failed the test\n'
 printf 'skew build fixture: built a Dispatch-shaped pack from its own files.tar with a record of its kind, commit, command, unchanged sums, testhooks, vcs.revision and sha256; refused a main-like files.tar with go naming example.com/skewdep, a build that wrote go.work.sum with exit 3, and a module archive of another commit, with no output; the launcher kept the record, refused a swapped binary by sha256 and a record of another commit; a launcher without its sha256 comparison failed the test\n'
 printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work, a pack of two commits, a pack that lacks a blob of its commit, a pack of another commit than the pinned one and a pack whose commit has another tree than the pinned one, before any download; refused a go command that is not an absolute path to an executable file named go\n'

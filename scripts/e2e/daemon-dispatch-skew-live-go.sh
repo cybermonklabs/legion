@@ -80,17 +80,33 @@ failure_arm_rejected() {
   echo "failure arm: the skew script exited 1; $name.exit is 0; verdict.tsv is empty; $name.json holds no test result and one terminal event of $package, pass"
 }
 
-wal_comparison() {
-  local pass=$1 failure=$2
-  if [[ ! $pass =~ ^(0|[1-9][0-9]*)$ || ! $failure =~ ^(0|[1-9][0-9]*)$ ]]; then
-    echo "WAL comparison: FAILED: the pass arm's bytes '$pass' or the failure arm's bytes '$failure' are no count"
+wal_ceiling_bytes=262144
+wal_floor_bytes=$((10 * wal_ceiling_bytes))
+
+wal_floor() {
+  local pass=$1
+  if [[ ! $pass =~ ^(0|[1-9][0-9]*)$ ]]; then
+    echo "WAL floor: FAILED: the pass arm's bytes '$pass' are no count"
     return 1
   fi
-  if ((pass < 1048576 || pass < 10 * failure)); then
-    echo "WAL comparison: FAILED: the pass arm wrote $pass bytes of WAL, the failure arm $failure; the pass arm needs at least 1048576 and at least 10 times the failure arm's"
+  if ((pass < wal_floor_bytes)); then
+    echo "WAL floor: FAILED: the pass arm wrote $pass bytes of WAL, under $wal_floor_bytes, ten times the $wal_ceiling_bytes that the failure arm may write"
     return 1
   fi
-  echo "WAL comparison: the pass arm wrote $pass bytes of WAL, the failure arm $failure: at least 1048576 and at least 10 times the failure arm's"
+  echo "WAL floor: the pass arm wrote $pass bytes of WAL, at least $wal_floor_bytes, ten times the $wal_ceiling_bytes that the failure arm may write"
+}
+
+wal_ceiling() {
+  local failure=$1
+  if [[ ! $failure =~ ^(0|[1-9][0-9]*)$ ]]; then
+    echo "WAL ceiling: FAILED: the failure arm's bytes '$failure' are no count"
+    return 1
+  fi
+  if ((failure > wal_ceiling_bytes)); then
+    echo "WAL ceiling: FAILED: the failure arm wrote $failure bytes of WAL, over $wal_ceiling_bytes"
+    return 1
+  fi
+  echo "WAL ceiling: the failure arm wrote $failure bytes of WAL, at most $wal_ceiling_bytes"
 }
 
 sample_rows() {

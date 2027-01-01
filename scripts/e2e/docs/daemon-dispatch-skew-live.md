@@ -1,8 +1,8 @@
 # daemon-dispatch-skew-live.sh
 
-The launcher of `//scripts/skew-live:daemon_dispatch_skew_live_test`, a large Bazel test tagged `requires-docker`, which runs in main's full run with the rest of `//...`.
-It runs [`daemon-dispatch-skew.sh`](daemon-dispatch-skew.md) twice against a scratch PostgreSQL in the Job's test Docker:
-the pass arm runs one named database test, which must pass, and the failure arm runs a selector that matches no test, which the script must reject.
+The launcher of `//scripts/skew-live:daemon_dispatch_skew_live_test` and `//scripts/skew-live:daemon_dispatch_skew_live_failure_test`, small Bazel tests tagged `requires-docker`, which run in main's full run with the rest of `//...`.
+It runs [`daemon-dispatch-skew.sh`](daemon-dispatch-skew.md) against a scratch PostgreSQL in the Job's test Docker, in two arms, each its own small Bazel target with a short timeout and a deadline of 60 s:
+the pass arm, `//scripts/skew-live:daemon_dispatch_skew_live_test`, runs one named database test, which must pass, and the failure arm, `//scripts/skew-live:daemon_dispatch_skew_live_failure_test`, runs a selector that matches no test, which the script must reject.
 [The skew script's page](daemon-dispatch-skew.md#the-bazel-test) lists the pages of the test's parts.
 
 ## Before the test starts
@@ -39,7 +39,7 @@ That test also builds a fixture pack from the module tree that the pack's own fi
 It also calls the functions of `daemon-dispatch-skew-live-go.sh` that the launcher calls [below](#the-two-arms), with fixture packs and trees.
 It checks that `import_skew_pack` imports a pack at its pin and refuses a pack of another commit by name.
 It checks that `keep_go_output` writes the exit status from the script's status file to the arm's `test-binary.exit`, or `UNKNOWN` when the script wrote none, a `go-failures.txt` that starts with the setup failure from the events, a `test-binary-stderr.txt` with no `go: downloading` line and no password, and, for 20 failed builds, the record's first 400 lines and a line that counts the rest.
-It checks that `wal_comparison` accepts a pass arm of at least 1 MiB of WAL and at least ten times the failure arm's, and refuses less, and a reading that is not a count.
+It checks that `wal_floor` accepts a pass arm of at least 2621440 bytes of WAL and refuses less, that `wal_ceiling` accepts a failure arm of at most 262144 bytes and refuses more, and that both refuse a reading that is not a count.
 It checks that `check_build_record` accepts a fixture binary beside its record and refuses a changed binary by its sha256 and a record of another commit, as [the build script's page](daemon-dispatch-skew-build.md) describes.
 The launcher passes `keep_go_output` the script's `test-binary.exit`, `test-binary.json` and `test-binary.stderr.log`, and calls `failure_arm_rejected` with the name `test-binary`, so it reads the script's `test-binary.exit` and `test-binary.json`;
 `//scripts:daemon_dispatch_skew_test` runs `failure_arm_rejected` with that name on the skew script's own files.
@@ -153,7 +153,10 @@ That event's `Package` must be `github.com/sjawhar/legion/daemon/internal/daemon
 The failure arm is judged from the script's files, not from its log, into which the script copies the package's output:
 `failure_arm_rejected` of `daemon-dispatch-skew-live-go.sh` requires exit status 1, a `test-binary.exit` of `0`, an empty `verdict.tsv`, and a `test-binary.json` whose every line is a JSON object, with no event of a test whose action is `pass`, `fail` or `skip`, and exactly one terminal event of a package, a `pass` of `github.com/sjawhar/legion/daemon/internal/daemon`.
 It writes its decision to `failure-decision.txt`, and the launcher then writes `failure.txt`.
-After both arms, `wal_comparison` requires the pass arm's WAL bytes to be at least 1 MiB, 1048576 bytes, and at least ten times the failure arm's, and appends its decision to the pass arm's `database.txt`.
+Each arm is its own Bazel target, and `SKEW_LIVE_ARM` names it: `//scripts/skew-live:daemon_dispatch_skew_live_test` runs the pass arm and `//scripts/skew-live:daemon_dispatch_skew_live_failure_test` the failure arm.
+After the pass arm, `wal_floor` requires its WAL bytes to be at least 2621440, ten times 262144, and appends its decision to the pass arm's `database.txt`.
+After the failure arm, `wal_ceiling` requires its WAL bytes to be at most 262144, and appends its decision to the failure arm's `database.txt`.
+So a pass of both targets shows that the pass arm wrote at least ten times the WAL of the failure arm.
 Both readings are cumulative over the test binary's run, so no sampling gap can miss a write:
 the failure arm runs no test, and a named test that wrote to another server leaves the limited server's WAL near the failure arm's.
 The launcher judges the exit status first and the two records after it, so a run that fails both ways names its exit status.
@@ -277,6 +280,6 @@ A run that stopped early lacks the files of the steps it did not reach.
 
 - That an executor that builds the binaries again writes the same bytes: two uncached builds in output bases at different paths gave different sizes and sha256, as [the build script's page](daemon-dispatch-skew-build.md) records, so the launcher checks each binary against the record of the action that wrote it.
 
-- The WAL threshold, 1 MiB and ten times the empty arm's, comes from one run, 23.7 MB against 0.1 MB; a test change that writes much less would need it set again.
+- The WAL bounds, a floor of 2621440 bytes for the pass arm and a ceiling of 262144 for the failure arm, come from one run, 23709872 bytes against 105568; a test change that writes much less would need them set again.
 
 - That no container is left when Docker finishes a create after the census's last listing.

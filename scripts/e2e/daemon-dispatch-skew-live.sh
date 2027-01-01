@@ -312,6 +312,7 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 # shellcheck source=/dev/null # daemon-dispatch-skew-live-go.sh, beside this script
 source "$here/daemon-dispatch-skew-live-go.sh"
 work=${SKEW_WORK:?}
+[[ ${SKEW_LIVE_ARM:-} == pass || ${SKEW_LIVE_ARM:-} == failure ]] || fail "SKEW_LIVE_ARM is '${SKEW_LIVE_ARM:-}', not pass or failure"
 mkdir -p "$work/home"
 export HOME=$work/home GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 SKEW_DOCKER=$(command -v docker)
@@ -515,7 +516,15 @@ run_arm() {
     tee "$SKEW_ARM_EVIDENCE/named-test.json" || arm_error "pass arm recorded no single passing terminal event of $name in $package"
 }
 
-run_arm pass "^$name\$"
-run_arm failure '^$'
-wal_comparison "$(<"$work/pass/wal-bytes")" "$(<"$work/failure/wal-bytes")" | tee -a "$evidence/pass/database.txt" ||
-  fail 'the pass arm cannot show that its named test wrote to its limited Postgres'
+case $SKEW_LIVE_ARM in
+  pass)
+    run_arm pass "^$name\$"
+    wal_floor "$(<"$work/pass/wal-bytes")" | tee -a "$evidence/pass/database.txt" ||
+      fail 'the pass arm cannot show that its named test wrote to its limited Postgres'
+    ;;
+  failure)
+    run_arm failure '^$'
+    wal_ceiling "$(<"$work/failure/wal-bytes")" | tee -a "$evidence/failure/database.txt" ||
+      fail 'the failure arm wrote more WAL than a run of no Go test may'
+    ;;
+esac
