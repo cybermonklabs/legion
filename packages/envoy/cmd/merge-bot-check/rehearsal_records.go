@@ -325,14 +325,13 @@ type rehearsalAlertPolicy struct {
 }
 
 type rehearsalLine struct {
-	at       time.Time
-	level    string
-	message  string
-	fields   map[string]string
-	labels   map[string]string
-	insert   string
-	app      string
-	resource string
+	at      time.Time
+	level   string
+	message string
+	fields  map[string]string
+	labels  map[string]string
+	insert  string
+	app     string
 }
 
 var (
@@ -343,7 +342,7 @@ var (
 func (e rehearsalLogEntry) line() (rehearsalLine, error) {
 	out := rehearsalLine{at: e.Timestamp, level: e.Severity, fields: map[string]string{}, labels: map[string]string{}, insert: e.InsertID, app: e.Labels["k8s-pod/app"]}
 	if e.Resource != nil {
-		out.labels, out.resource = e.Resource.Labels, e.Resource.Type
+		out.labels = e.Resource.Labels
 	}
 	unparsed := fmt.Errorf("the entry at %s (insertId %s) is neither the bot's JSON line nor slog's text line", utcText(e.Timestamp), e.InsertID)
 	if e.JSONPayload != nil {
@@ -879,11 +878,21 @@ func (v *rehearsalView) lines() ([]rehearsalLine, error) {
 	}
 	var out []rehearsalLine
 	for _, entry := range log.Entries {
+		if !v.inWindow(entry.Timestamp) {
+			continue
+		}
+		bot, err := v.botEntry(entry)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", rehearsalLogKey, err)
+		}
+		if !bot {
+			continue
+		}
 		line, err := entry.line()
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", rehearsalLogKey, err)
 		}
-		if !rehearsalLogKept(line) || !v.inWindow(line.at) || !v.botLine(line) {
+		if !rehearsalLogKept(line) {
 			continue
 		}
 		if repo, named := line.fields["repo"]; named && !strings.EqualFold(repo, v.repo) {
@@ -895,9 +904,25 @@ func (v *rehearsalView) lines() ([]rehearsalLine, error) {
 	return out, nil
 }
 
-func (v *rehearsalView) botLine(l rehearsalLine) bool {
-	return l.resource == "k8s_container" && l.labels["project_id"] == v.log.Project && l.labels["cluster_name"] == v.log.Cluster &&
-		l.labels["namespace_name"] == v.log.Namespace && l.labels["container_name"] == v.log.Container
+func (v *rehearsalView) botEntry(e rehearsalLogEntry) (bool, error) {
+	var missing []string
+	if e.Resource == nil || e.Resource.Type == "" {
+		missing = append(missing, "resource type")
+	}
+	var labels map[string]string
+	if e.Resource != nil {
+		labels = e.Resource.Labels
+	}
+	for _, label := range []string{"project_id", "cluster_name", "namespace_name", "container_name"} {
+		if labels[label] == "" {
+			missing = append(missing, label)
+		}
+	}
+	if len(missing) > 0 {
+		return false, fmt.Errorf("the entry at %s (insertId %s) names no %s, so whether it is a line of the bot's container is unknown", utcText(e.Timestamp), e.InsertID, strings.Join(missing, ", "))
+	}
+	return e.Resource.Type == "k8s_container" && labels["project_id"] == v.log.Project && labels["cluster_name"] == v.log.Cluster &&
+		labels["namespace_name"] == v.log.Namespace && labels["container_name"] == v.log.Container, nil
 }
 
 type rehearsalPage struct {
@@ -956,6 +981,9 @@ func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) 
 		return lines[i], true, true
 	}
 	for _, a := range alerts.Alerts {
+		if alerts.ReadAt != nil && a.OpenTime.After(*alerts.ReadAt) {
+			continue
+		}
 		id := a.Name[strings.LastIndex(a.Name, "/")+1:]
 		same := a.Log != nil && slices.ContainsFunc(labels, func(label string) bool { return a.Log.ExtractedLabels[label] == value })
 		otherValue := !same && a.Log != nil && slices.ContainsFunc(labels, func(label string) bool { return a.Log.ExtractedLabels[label] != "" })

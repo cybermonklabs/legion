@@ -329,20 +329,33 @@ func (v *rehearsalView) land(s rehearsalStep) {
 			continue
 		}
 		confirmed := true
+		var first time.Time
 		for _, layer := range layers {
-			_, ok, why, err := v.merged(layer.Number, layer.Commit)
+			at, ok, why, err := v.merged(layer.Number, layer.Commit)
 			switch {
 			case err != nil:
 				unknown, confirmed = err, false
 			case !ok:
 				s.fail("#%d's receipt from staging %s names merge commit %s, and %s", layer.Number, st.ID, layer.Commit, why)
 				return
+			case first.IsZero() || at.Before(first):
+				first = at
 			}
 		}
-		if confirmed {
-			s.note("staging %s of group %s merged the whole group in land mode: %s", st.ID, st.GroupID, numbers(st.Members))
+		if !confirmed {
+			continue
+		}
+		_, why, err := v.passedAttempt(st, first)
+		switch {
+		case err != nil:
+			unknown = fmt.Errorf("staging %s's run: %w", st.ID, err)
+			continue
+		case why != "":
+			s.fail("staging %s of group %s merged the whole group, %s, from %s, and its run did not pass at its commit %s before the first merge: %s", st.ID, st.GroupID, numbers(st.Members), utcText(first), st.SHA, why)
 			return
 		}
+		s.note("staging %s of group %s merged the whole group in land mode: %s", st.ID, st.GroupID, numbers(st.Members))
+		return
 	}
 	if unknown != nil {
 		s.unread(unknown)
@@ -624,7 +637,23 @@ func (v *rehearsalView) treeDifference(parent, below, tested, merge rehearsalCom
 			out = append(out, path)
 		}
 	}
+	var held []string
+	out = slices.DeleteFunc(out, func(path string) bool {
+		be, inB := b[path]
+		te, inT := t[path]
+		me, inM := m[path]
+		if inB && inT && inM && be == te && me == te {
+			held = append(held, path)
+			return true
+		}
+		return false
+	})
 	slices.Sort(out)
+	if len(out) == 0 && len(held) > 0 {
+		slices.Sort(held)
+		return nil, fmt.Errorf("the merge holds %s as staging commit %s tested it, and main as it stood did not, where the staging did not change it after commit %s: the bot merges the member's own head onto main, and that head may hold it, but the check does not read the member's own head",
+			strings.Join(held, ", "), tested.SHA, below.SHA)
+	}
 	return out, nil
 }
 
@@ -1852,7 +1881,10 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 		stopped := false
 		ran := map[string]bool{}
 		for _, p := range processes {
-			if !p.started.IsZero() && p.started.After(began) {
+			if _, joined := v.joinedAt(p, began); joined {
+				continue
+			}
+			if _, on := v.windowOnAt(p); !p.started.IsZero() && !on {
 				continue
 			}
 			first, last := p.lines[0].at, p.lines[len(p.lines)-1].at
@@ -1871,15 +1903,19 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 				ran[p.pod] = true
 			}
 		}
+		limit := end
+		if stopped {
+			limit = v.until
+		}
 		started := map[string]bool{}
 		for _, p := range processes {
-			if p.started.After(began) && !p.started.After(end) && !ran[p.pod] {
+			if at, joined := v.joinedAt(p, began); joined && !at.After(limit) && !ran[p.pod] {
 				started[p.pod] = true
 			}
 		}
 		if len(started) > len(ran) {
-			unsure = append(unsure, fmt.Sprintf("pods of the bot that started during the landing of staging %s, from %s to %s: %s; pods that the bot's log shows ran when it began: %s; a rollout replaces each pod, so a pod that ran the landing may be missing from the log, and whether the bot restarted during the landing is unknown",
-				st.ID, utcText(began), utcText(end), podCount(started), podCount(ran)))
+			unsure = append(unsure, fmt.Sprintf("pods of the bot that started during the landing of staging %s, or after it where a process stopped, from %s to %s: %s; pods that the bot's log shows ran when it began: %s; a rollout replaces each pod, so a pod that ran the landing may be missing from the log, and whether the bot restarted during the landing is unknown",
+				st.ID, utcText(began), utcText(limit), podCount(started), podCount(ran)))
 		}
 		var ranOn []string
 		var last time.Time
@@ -1942,10 +1978,9 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 		}
 		var on []rehearsalProcess
 		for _, p := range processes {
-			if p.started.After(began) && slices.ContainsFunc(p.lines, func(l rehearsalLine) bool {
-				return l.message == rehearsalWindowOn && (firstIntent.IsZero() || !l.at.After(firstIntent)) &&
-					slices.ContainsFunc(windowRepositories(l.fields["repositories"]), func(repo string) bool { return strings.EqualFold(repo, v.repo) })
-			}) {
+			_, joined := v.joinedAt(p, began)
+			at, windowOn := v.windowOnAt(p)
+			if joined && windowOn && (firstIntent.IsZero() || !at.After(firstIntent)) {
 				on = append(on, p)
 			}
 		}
@@ -2035,6 +2070,26 @@ func (v *rehearsalView) processes(lines []rehearsalLine) []rehearsalProcess {
 		}
 	}
 	return out
+}
+
+func (v *rehearsalView) windowOnAt(p rehearsalProcess) (time.Time, bool) {
+	for _, l := range p.lines {
+		if l.message == rehearsalWindowOn && slices.ContainsFunc(windowRepositories(l.fields["repositories"]), func(repo string) bool { return strings.EqualFold(repo, v.repo) }) {
+			return l.at, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func (v *rehearsalView) joinedAt(p rehearsalProcess, began time.Time) (time.Time, bool) {
+	switch {
+	case p.started.IsZero():
+		return time.Time{}, false
+	case p.started.After(began):
+		return p.started, true
+	}
+	at, on := v.windowOnAt(p)
+	return at, on && at.After(began)
 }
 
 func podCount(pods map[string]bool) string {

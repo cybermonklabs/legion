@@ -26,12 +26,14 @@ log (Cloud Logging); and the pages: Cloud Monitoring's alert policies and alerts
 failed notification deliveries.
 Each step prints FAIL or UNKNOWN lines that start with its name:
   land        one group merged whole in land mode, each member of the group from its staging by a call of
-              the bot's; a member whose only receipt is a found_done row, which found the merge done and
-              made no call, reads UNKNOWN
+              the bot's, after the staging's run passed at the staging's commit; a member whose only
+              receipt is a found_done row, which found the merge done and made no call, reads UNKNOWN
   tree        after each merge in the window, main's tree is the tree of the member's staging commit, and
               the merge is on main; a file main and the staging both changed, a file both removed while
               each added others (two renames), a path that is a file on one side and a directory on the
-              other, and a path one side added in a directory the other removed whole read UNKNOWN; the
+              other, and a path one side added in a directory the other removed whole read UNKNOWN; so
+              does a path that the merge holds as the staging tested it, where main did not hold it and
+              the staging did not change it below the member (the member's own head may hold it); the
               step judges each merge whose staging and journal rows it read, where other reads failed
   planted     the member whose staging commit adds fail-on-test-branch at the root left with its reason
               in one comment of the bot's on its Dispatch issue, in the bot's words for the reason its
@@ -62,11 +64,16 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               landing began stopped, and a process that started after it logged the merge window on for
               the repository by the journal's first merge intent of a member that remained; a process
               whose lines carry a pod label app other than --log-app (an API pod's) is not the bot's, and
-              one whose lines carry no app is; each try of a worker at the merge window's lease logs a
-              line when it ends, a failed try too; a rollout replaces each pod, so where more pods start
-              during the landing than the log shows pods that ran when it began, a pod may be missing
-              from the log, and the restart reads UNKNOWN; a process that ran when the landing began
-              and logged after
+              one whose lines carry no app is; a process runs the merge window only after it logs the
+              merge window on, so one that started before the landing began and logged that line after
+              it began counts as started after it, and one whose start the log holds and that never
+              logged the line for the repository ran no landing; each try of a worker at the merge
+              window's lease logs a line when it ends, a failed try too, but a try that finds the
+              process's own pass running, a long pass, and a process killed before it logs can leave a
+              process with no line; a rollout replaces each pod, so where more pods start during the
+              landing (up to the window's end, where a process stopped) than the log shows pods that ran
+              when it began, a pod may be missing from the log, and the restart reads UNKNOWN; a process
+              that ran when the landing began and logged after
               the staging ended, with no line that it stopped, shows no restart; an intent written before
               one of those processes could last write the journal (its last line, and 30 seconds after its
               shutdown line, as a merge unit it began before then runs on), or a process whose start the
@@ -655,12 +662,14 @@ func googlePages(name, key string, page func(token string) ([]byte, error)) (jso
 		if err := json.Unmarshal(b, &answer); err != nil || answer == nil {
 			return nil, fmt.Errorf("%s: invalid JSON", name)
 		}
+		held := 0
 		if raw, listed := answer[key]; listed {
 			var more []json.RawMessage
 			if err := json.Unmarshal(raw, &more); err != nil || more == nil {
 				return nil, fmt.Errorf("%s: %s is not a list", name, key)
 			}
 			rows = append(rows, more...)
+			held = len(more)
 		}
 		if raw, named := answer["totalSize"]; named {
 			var size int
@@ -676,7 +685,7 @@ func googlePages(name, key string, page func(token string) ([]byte, error)) (jso
 			}
 		}
 		if next == "" {
-			if len(rows) < estimate {
+			if held > 0 && len(rows) < estimate {
 				return nil, fmt.Errorf("%s: a page estimates %d rows, and the pages hold %d, so the list may be partial", name, estimate, len(rows))
 			}
 			return json.Marshal(map[string][]json.RawMessage{key: rows})
