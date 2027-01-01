@@ -500,7 +500,7 @@ func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *t
 	const messages = 20
 	machines := []string{"role-lane-grant-a", "role-lane-grant-b"}
 	seed, public := testnats.User(t)
-	allow := []string{"_INBOX.>", contracts.AgentTopicPrefix + ">"}
+	allow := []string{"_INBOX.>", bus.TransferReplyPrefix + ">", contracts.AgentTopicPrefix + ">"}
 	for _, machine := range machines {
 		allow = append(allow, contracts.RoleTopicPrefix+"> "+bus.ListenerQueue(machine))
 	}

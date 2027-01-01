@@ -53,7 +53,7 @@ test.each([
   }
 );
 
-test("rule 7: a follow that the library made is known for its own after a start too", () => {
+test("FO34 and rule 7: a follow that the library made is known for its own after a start too", () => {
   const state = waiting();
   const words = [...state.changes.values()].map(({ id, topic, kind }) => ({ id, topic, kind }));
   expect(goes(forgotten(restarted(state, words)))).toEqual({
@@ -134,5 +134,13 @@ test.each([
 
 test("rule 7: a topic that the saved list has and whose follow waits is named once", () => {
   const state = forgotten(remembered(hostList(["A", "T"]), { changes: [marked] }));
-  expect(goes(state)).toEqual({ whole: true, add: ["A", "T"], changes: [] });
+  expect(goes(state)).toEqual({ whole: true, add: ["A", "T"], changes: ["h"] });
+});
+
+test("rule 7: the stored of a remembered list settles the follow of a topic that the saved list has, and no end", () => {
+  const changes = [unfollow("e", "A"), follow("n", "T"), follow("f", "B"), unfollow("g", "B")];
+  const state = forgotten(remembered(hostList(["A", "T", "B"]), { changes }));
+  const next = answer(state, stored(list(11, ["A", "T", "B"])));
+  expect(next.news[0]?.news).toMatchObject({ answered: ["n", "f"], takenOn: [], takenOff: [] });
+  expect(nextList(saved(next), 0)).toMatchObject({ whole: false, add: [], remove: ["A", "B"] });
 });

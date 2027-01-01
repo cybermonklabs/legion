@@ -12,7 +12,7 @@ import (
 type TaskWaitClient interface {
 	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
 	DeclareTaskWait(context.Context, string, string, report.TaskWaitDeclaration) (report.TaskWait, error)
-	EndTaskWait(context.Context, string, string, report.TaskWaitProof) (report.TaskWait, error)
+	EndTaskWait(context.Context, string, string, report.TaskWaitEnd) (report.TaskWait, error)
 }
 
 func (c *HTTPClient) DeclareTaskWait(ctx context.Context, issue, id string, input report.TaskWaitDeclaration) (report.TaskWait, error) {
@@ -21,9 +21,9 @@ func (c *HTTPClient) DeclareTaskWait(ctx context.Context, issue, id string, inpu
 	}{input})
 }
 
-func (c *HTTPClient) EndTaskWait(ctx context.Context, issue, id string, input report.TaskWaitProof) (report.TaskWait, error) {
+func (c *HTTPClient) EndTaskWait(ctx context.Context, issue, id string, input report.TaskWaitEnd) (report.TaskWait, error) {
 	return c.writeTaskWait(ctx, issue, id, "/acknowledgement", struct {
-		Wait report.TaskWaitProof `json:"task_wait"`
+		Wait report.TaskWaitEnd `json:"task_wait"`
 	}{input})
 }
 
