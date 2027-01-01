@@ -11,7 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -55,7 +56,7 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "an issue's comment thread page",
-		query:      core.CommentThreadPageQueryForTest,
+		query:      conversationkit.CommentThreadPageQueryForTest,
 		relation:   "comments",
 		index:      "comments_issue_created",
 		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "timestamptz", "uuid", "integer", "text", "text"},
