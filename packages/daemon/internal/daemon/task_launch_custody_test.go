@@ -292,7 +292,7 @@ func TestATaskClaimOfATreeMemberRunsInItsRootsTree(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := st.AdmitTaskClaim(ctx, supervise.Claim{Token: worker, Project: "legion", Issue: custodyTestIssue, Tree: custodyTestIssue,
-					Role: claim.RolePlanner, State: supervise.StateQueued}); err != nil {
+					Role: claim.RolePlanner, State: supervise.StateQueued}, ""); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -943,7 +943,7 @@ func checkOutsideTaskOpenAfterLosingExecutionEndReply(t *testing.T, retired bool
 		t.Fatal(err)
 	}
 	if err := st.AdmitTaskClaim(ctx, supervise.Claim{Token: worker, Issue: custodyTestIssue, Project: "legion",
-		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued}); err != nil {
+		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
 		t.Fatal(err)
 	}
 	const source = "LEGION-210"

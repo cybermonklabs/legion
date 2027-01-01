@@ -82,7 +82,7 @@ func TestARelistWhoseReadFailsLeavesAdmissionToDecideTheUnlabelledChildAgain(t *
 			writeChild, got.Generation, got.Status, done.Generation)
 	}
 	r.queue.mu.Lock()
-	owed := r.queue.retryAdmissions[writeChild]
+	_, owed := r.queue.retryAdmissions[writeChild]
 	r.queue.mu.Unlock()
 	if !owed {
 		t.Fatalf("after the relist's read of %s failed no admission retry is owed; the issue worker hands no unlabelled child to admission, so its todo waits for another listing\nlog:\n%s",
@@ -183,7 +183,7 @@ func TestAChildListedJustBeforeACommentIsReadAgain(t *testing.T) {
 			writeChild, commented, got.Generation, got.Status, done.Generation)
 	}
 	r.queue.mu.Lock()
-	owed := r.queue.retryAdmissions[writeChild]
+	_, owed := r.queue.retryAdmissions[writeChild]
 	r.queue.mu.Unlock()
 	if !owed {
 		t.Fatalf("after the listing at 4 met a workflow at 5 no admission retry is owed; the issue worker hands no unlabelled child to admission, so its todo waits for another listing\nlog:\n%s",

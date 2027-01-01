@@ -908,7 +908,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	if !exists {
+		var recordProject string
 		if !outsideTask {
+			recordProject = w.dispatchProject
 			recorded, err := store.ReadIssueTree(ctx, w.bootStore.Pool(), w.dispatchProject, issue)
 			if err != nil {
 				return err
@@ -917,7 +919,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		c := supervise.Claim{Token: worker, Project: w.projectID, Issue: issue, Tree: tree,
 			Role: role, State: supervise.StateQueued}
-		if err := w.bootStore.AdmitTaskClaim(ctx, c); err != nil {
+		if err := w.bootStore.AdmitTaskClaim(ctx, c, recordProject); err != nil {
+			var moved *store.TaskClaimTreeMovedError
+			if errors.As(err, &moved) {
+				w.readTaskIssueAgain(snapshot.Issue)
+				return nil
+			}
 			return err
 		}
 		m, unpin, exists, err = sup.MachineOf(ctx, worker)

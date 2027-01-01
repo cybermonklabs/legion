@@ -824,7 +824,7 @@ func TestOutsideLaunchesCannotBothBindTheSameRoleGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := st.AdmitTaskClaim(ctx, supervise.Claim{Token: worker, Issue: teamIssue, Project: "legion",
-		Tree: teamIssue, Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1}); err != nil {
+		Tree: teamIssue, Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1}, ""); err != nil {
 		t.Fatal(err)
 	}
 	loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: worker, Incarnation: runtime.SandboxIncarnation("team-pod", 1),

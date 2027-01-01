@@ -471,7 +471,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 		t.Fatal(err)
 	}
 	if err := st.AdmitTaskClaim(ctx, supervise.Claim{Token: worker, Issue: custodyTestIssue, Project: rig.project,
-		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1}); err != nil {
+		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1}, ""); err != nil {
 		t.Fatal(err)
 	}
 	identity := claim.TaskLaunch{Issue: take.Issue, Task: take.Task, Attempt: custodyTestAttempt, Launch: 1}
@@ -740,7 +740,7 @@ func TestOutsideParkLeavesRetiredPredecessorToExactScopeSettlement(t *testing.T)
 		t.Fatal(err)
 	}
 	if err := st.AdmitTaskClaim(ctx, supervise.Claim{Token: worker, Issue: custodyTestIssue, Project: "legion", Tree: custodyTestIssue,
-		Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1}); err != nil {
+		Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1}, ""); err != nil {
 		t.Fatal(err)
 	}
 	const predecessor = "573d12f7-38bb-40f0-8485-242e6636f47a"

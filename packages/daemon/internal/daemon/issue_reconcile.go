@@ -74,14 +74,21 @@ func (w *workflowRuntime) runIssueReconciliation(ctx context.Context, clock legi
 	for ctx.Err() == nil {
 		at := now()
 		work.stand(w.owesIssueReconcile() || w.taskIssues != nil && w.taskIssues.owesRetry(), at, retry)
+		due := work.due
+		if w.taskIssues != nil {
+			at := w.taskIssues.nextAdmissionRetry()
+			if !at.IsZero() && (due.IsZero() || at.Before(due)) {
+				due = at
+			}
+		}
 		var timer <-chan time.Time
 		var armed legionclock.Timer
 		switch {
-		case work.due.IsZero():
+		case due.IsZero():
 		case w.recheckAfter != nil:
-			timer = w.recheckAfter(max(0, work.due.Sub(at)))
+			timer = w.recheckAfter(max(0, due.Sub(at)))
 		default:
-			armed = clock.NewTimer(max(0, work.due.Sub(at)))
+			armed = clock.NewTimer(max(0, due.Sub(at)))
 			timer = armed.C()
 		}
 		select {
@@ -95,6 +102,9 @@ func (w *workflowRuntime) runIssueReconciliation(ctx context.Context, clock legi
 				}
 				w.reconcileOwed(ctx)
 				work.ran(retry)
+			} else if w.taskIssues != nil {
+				w.taskIssues.retryAdmissionReads(now(), false)
+				w.reconcileOwed(ctx)
 			}
 		}
 		if armed != nil {

@@ -48,6 +48,7 @@ type Admission struct {
 	taskWaitFacts     sync.Map
 	taskAdmission     func(context.Context, string) (dispatch.WorkflowSnapshot, error)
 	taskAdmissionOwed func(string)
+	boundReopenRetry  func(string, time.Time)
 	taskWorkNeedsSlot func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskWaitOwned     func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskGrantCurrent  func(context.Context, record.SlotReservation) (int64, error)
@@ -145,6 +146,7 @@ type taskAdmissionRead struct {
 	visibleBlockers  []string
 	revision         int64
 	status           string
+	open             bool
 	parent           string
 	boundParent      string
 	readyTaskWork    bool
@@ -161,6 +163,14 @@ func (r taskAdmissionRead) fromOlderWire() bool {
 	return dispatch.NoRouteAtV2(r.err) || r.err == nil && r.positionalPlan
 }
 
+// TaskBoundParent returns the issue that assigns this open issue to one of its tasks.
+func TaskBoundParent(snapshot dispatch.WorkflowSnapshot) string {
+	if snapshot.Open && snapshot.Parent != nil && snapshot.Parent.TaskKey != "" {
+		return snapshot.Parent.Issue
+	}
+	return ""
+}
+
 // ReadTaskAdmission gets Dispatch's answers before the admission transaction takes its lock.
 func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) context.Context {
 	if a.taskAdmission == nil {
@@ -175,8 +185,8 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 			err = fmt.Errorf("received workflow of %s in %s for %s in %s", snapshot.Issue, snapshot.Project, key, a.project)
 		}
 		var parent, boundParent string
-		if err == nil && snapshot.Open && snapshot.Parent != nil && snapshot.Parent.TaskKey != "" {
-			boundParent = snapshot.Parent.Issue
+		if err == nil {
+			boundParent = TaskBoundParent(snapshot)
 			if snapshot.Status == "todo" {
 				parent = boundParent
 			}
@@ -213,9 +223,21 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 		readings[key] = taskAdmissionRead{facts: snapshot.Admission, visibleBlockers: visible, revision: snapshot.Revision, status: snapshot.Status,
 			parent: parent, boundParent: boundParent, readyTaskWork: readyTaskWork, positionalPlan: positional, entryPlan: entryPlan, err: err,
 			ownsStandingWait: ownsWait, waitKnown: waitKnown, approved: err == nil && snapshot.Approval.Required && snapshot.Approval.Approved,
-			canResumeInSlot: snapshot.Open && snapshot.Labeled && dispatch.ActiveStatus(snapshot.Status)}
+			open: snapshot.Open, canResumeInSlot: snapshot.Open && snapshot.Labeled && dispatch.ActiveStatus(snapshot.Status)}
 	}
 	return context.WithValue(ctx, taskAdmissionReadKey{}, readings)
+}
+
+// ReadTaskBoundParent takes the parent binding from the workflow snapshot already read for admission.
+func ReadTaskBoundParent(ctx context.Context, key string, seq int64) (string, error) {
+	read, found := taskAdmissionReadOf(ctx, key)
+	if read.err != nil {
+		return "", read.err
+	}
+	if !found || read.revision < seq || !read.open {
+		return "", fmt.Errorf("the workflow snapshot for %s does not cover its open revision %d", key, seq)
+	}
+	return read.boundParent, nil
 }
 
 func knownTaskAdmission(ctx context.Context, issue record.Issue) (taskAdmissionRead, bool) {
@@ -343,7 +365,9 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 			return intake.Result{}, err
 		}
 	default:
-		op.pendingRank = fact
+		if reopenDecisionOf(ctx, fact) == nil {
+			op.pendingRank = fact
+		}
 	}
 	if op.rankNeedsTaskRead {
 		op.fact.owes = true
@@ -566,6 +590,9 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		}
 		a.oweWritten(ctx)
 		return nil, nil
+	}
+	if reopenDecisionOf(ctx, fact) != nil {
+		return nil, a.issuePass(ctx, tx, true)
 	}
 	if err := a.applyReread(ctx, tx, observation.Reread); err != nil {
 		return nil, err
@@ -1099,8 +1126,9 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 	if err != nil {
 		return summaryApplied, fmt.Errorf("read reconciled issue %s: %w", summary.Key, err)
 	}
-	if stored != nil && !listedAncestorReopen(*stored, summary) && (a.engine.TaskRootStatusWaitsForHistory(*stored, summary) ||
-		a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus) {
+	if stored != nil && !listedAncestorReopen(*stored, summary) && !boundAncestorReopen(stored, summary) &&
+		(a.engine.TaskRootStatusWaitsForHistory(*stored, summary) ||
+			a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus) {
 		return summaryAwaitingReopen, nil
 	}
 	if stored == nil {
@@ -1125,6 +1153,16 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 		}
 		outcome = summaryHeld
 	}
+	decision, err := a.planReopenedIssue(ctx, tx, stored, summary, nil)
+	if err != nil {
+		return summaryApplied, err
+	}
+	if decision.Deferred {
+		return summaryAwaitingReopen, nil
+	}
+	if decision.Join != nil {
+		return outcome, a.engine.EnterBoundReopen(ctx, tx, *decision.Join, summary)
+	}
 	if err := a.applyListed(ctx, tx, summary, stored, live); err != nil {
 		return summaryApplied, err
 	}
@@ -1137,8 +1175,10 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 }
 
 func listedAncestorReopen(stored record.Issue, summary intake.DispatchIssue) bool {
-	return summary.HasAncestorReopen() && stored.Parent == nil && stored.Readmittable() &&
-		stored.StoppedBy == "" && stored.Behind(summary.AncestorReopenSeq)
+	return summary.HasAncestorReopen() && summary.HandedOver && stored.Readmittable() &&
+		stored.StoppedBy == "" && !dispatch.Parked(stored.Status) && stored.Behind(summary.AncestorReopenSeq) &&
+		sameParent(stored.Parent, record.ParentOf(summary.Parent)) &&
+		(summary.Parent == "" || summary.TaskBoundKnown && !summary.TaskBound)
 }
 
 // listedMemberReopen is a closed member of a tree, under the parent it had, that Dispatch's parent-status
@@ -1153,12 +1193,14 @@ const reopenedMemberWaitLine = "admission: a member Dispatch's parent-status rul
 
 func NeedsRetainedListing(stored *record.Issue, summary intake.DispatchIssue) bool {
 	if stored == nil {
-		return len(summary.ReopenedAncestors) != 0
+		return len(summary.ReopenedAncestors) != 0 || boundAncestorReopen(nil, summary)
 	}
 	if stored.Outdates(record.ReadSeq, summary.Seq) {
 		return false
 	}
-	return len(summary.ReopenedAncestors) != 0 || stored.Status != summary.Status || stored.RepoChange != nil ||
+	return len(summary.ReopenedAncestors) != 0 || boundAncestorReopen(stored, summary) ||
+		summary.TaskBoundKnown && summary.TaskBound && stored.Behind(summary.Seq) ||
+		stored.Status != summary.Status || stored.RepoChange != nil ||
 		summary.HandedOver && stored.Readmittable() || summary.RepositoryRead != nil || summary.RepositoryRefusal != "" ||
 		listingMovesTodoChild(*stored, summary)
 }
@@ -1232,6 +1274,72 @@ func NeedsReopenedAncestors(child intake.DispatchIssue, stored *record.Issue) bo
 	return child.Status == "todo" && child.UnderParentOfItsProject() && (stored == nil || stored.Behind(child.Seq))
 }
 
+func boundAncestorReopen(stored *record.Issue, fact intake.DispatchIssue) bool {
+	return fact.HasAncestorReopen() && fact.HandedOver && fact.UnderParentOfItsProject() && fact.TaskBoundKnown && fact.TaskBound &&
+		(stored == nil || stored.Readmittable() && stored.StoppedBy == "" && stored.Behind(fact.AncestorReopenSeq))
+}
+
+// UseBoundReopenRetry arranges a fresh Dispatch read for a placement that cannot complete yet.
+func (a *Admission) UseBoundReopenRetry(retry func(string, time.Time)) {
+	a.boundReopenRetry = retry
+}
+
+func (a *Admission) waitForBoundReopen(ctx context.Context, issue, reason string, retryAt time.Time, retry bool) {
+	a.logOnCommit(ctx, "admission: a bound issue waits to join its parent's tree", "issue", issue, "reason", reason)
+	if retry && a.boundReopenRetry != nil {
+		afterCommit(ctx, func() { a.boundReopenRetry(issue, retryAt) })
+	} else if retry && a.taskAdmissionOwed != nil {
+		afterCommit(ctx, func() { a.taskAdmissionOwed(issue) })
+	}
+}
+
+// PlanReopenedIssue takes the ancestor proofs and decides whether custody can proceed for the child.
+func (a *Admission) PlanReopenedIssue(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue,
+	clearsStop func(record.Issue) bool,
+) (ReopenDecision, error) {
+	stored, err := a.store.Issue(ctx, tx, fact.Key)
+	if err != nil {
+		return ReopenDecision{}, err
+	}
+	return a.planReopenedIssue(ctx, tx, stored, fact, clearsStop)
+}
+
+func (a *Admission) planReopenedIssue(ctx context.Context, tx pgx.Tx, stored *record.Issue, fact intake.DispatchIssue,
+	clearsStop func(record.Issue) bool,
+) (ReopenDecision, error) {
+	decision := ReopenDecision{Issue: fact.Key}
+	waiting, err := a.applyReopenedAncestors(ctx, tx, stored, fact)
+	if err != nil {
+		return decision, err
+	}
+	if waiting {
+		decision.Deferred = true
+		a.waitForBoundReopen(ctx, fact.Key, "an ancestor still needs admission", time.Time{}, true)
+		return decision, nil
+	}
+	join, err := a.engine.PlanBoundReopen(ctx, tx, stored, fact)
+	if err != nil || join == nil {
+		return decision, err
+	}
+	if stored != nil && stored.StoppedBy != "" && (clearsStop == nil || !clearsStop(*stored)) {
+		decision.Deferred = true
+		a.waitForBoundReopen(ctx, fact.Key, "this fact does not clear its stop", time.Time{}, clearsStop == nil)
+		return decision, nil
+	}
+	if join.Waiting != "" {
+		decision.Deferred = true
+		a.waitForBoundReopen(ctx, fact.Key, join.Waiting, join.RetryAt, true)
+		return decision, nil
+	}
+	decision.Join = join
+	return decision, nil
+}
+
+// EnterReopenedIssue applies a placement validated by PlanReopenedIssue in this transaction.
+func (a *Admission) EnterReopenedIssue(ctx context.Context, tx pgx.Tx, decision ReopenDecision, fact intake.DispatchIssue) error {
+	return a.engine.EnterBoundReopen(ctx, tx, *decision.Join, fact)
+}
+
 // ApplyReopenedAncestors takes the ancestor facts the child's read returned, root first, under the
 // admission lock. Both a listing and the child's event use the ordinary listing rules.
 func (a *Admission) ApplyReopenedAncestors(ctx context.Context, tx pgx.Tx, child intake.DispatchIssue) error {
@@ -1242,31 +1350,37 @@ func (a *Admission) ApplyReopenedAncestors(ctx context.Context, tx pgx.Tx, child
 	if err != nil {
 		return err
 	}
+	_, err = a.applyReopenedAncestors(ctx, tx, stored, child)
+	return err
+}
+
+func (a *Admission) applyReopenedAncestors(ctx context.Context, tx pgx.Tx, stored *record.Issue, child intake.DispatchIssue) (bool, error) {
 	if !NeedsReopenedAncestors(child, stored) {
-		return nil
+		return false, nil
 	}
+	var waiting bool
 	for _, fact := range child.ReopenedAncestors {
 		ancestor, err := a.store.Issue(ctx, tx, fact.Key)
 		if err != nil {
-			return err
+			return false, err
 		}
-		if ancestor == nil || ancestor.Project != a.project ||
-			!listedAncestorReopen(*ancestor, fact) && !listedMemberReopen(*ancestor, fact) {
+		bound := boundAncestorReopen(ancestor, fact)
+		if !bound && (ancestor == nil || ancestor.Project != a.project ||
+			!listedAncestorReopen(*ancestor, fact) && !listedMemberReopen(*ancestor, fact)) {
 			continue
 		}
-		if _, err := a.applySummary(ctx, tx, fact, nil, false); err != nil {
-			return err
+		outcome, err := a.applySummary(ctx, tx, fact, nil, false)
+		if err != nil {
+			return false, err
 		}
+		waiting = waiting || bound && outcome == summaryAwaitingReopen
 	}
-	return nil
+	return waiting, nil
 }
 
 func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, stored *record.Issue, live map[string]struct{}) error {
 	if stored != nil && stored.Outdates(record.ReadSeq, summary.Seq) {
 		return nil
-	}
-	if err := a.ApplyReopenedAncestors(ctx, tx, summary); err != nil {
-		return err
 	}
 	handed := summary.HandedOver
 	if stored == nil {

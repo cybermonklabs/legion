@@ -92,14 +92,22 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			}
 			continue
 		}
-		if recorded := records[fact.Key]; w.taskIssues != nil && recorded != nil && takesAncestorReopen(*recorded, fact, w.dispatchProject) {
-			reopen, err := readAncestorReopen(ctx, *recorded)
+		if recorded := records[fact.Key]; w.taskIssues != nil && takesAncestorReopen(recorded, fact, w.dispatchProject) {
+			reopen, err := readAncestorReopen(ctx, fact.Key, recorded)
 			if err != nil {
 				w.log.Warn("could not read whether Dispatch's parent-status rule reopened the issue; the issue reconcile reads it again", "issue", fact.Key, "error", err)
 				w.taskIssues.deferAdmissionRead(fact.Key)
 				continue
 			}
 			fact = reopen
+		}
+		if fact.HasAncestorReopen() && fact.TaskBoundKnown && fact.TaskBound {
+			prepared, err := w.prepareListed(ctx, records, ancestry, fact, boot)
+			if err != nil {
+				return fmt.Errorf("prepare reopened member %s: %w", fact.Key, err)
+			}
+			retained = append(retained, prepared)
+			continue
 		}
 		if !fact.AdmissionBound() {
 			if recorded := records[fact.Key]; recorded != nil {
@@ -297,7 +305,8 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			return fmt.Errorf("prepare admission of %s: %w", summary.Key, err)
 		}
 		summaries = append(summaries, summary)
-		if admit.NeedsRetainedListing(records[prepared.Key], prepared) {
+		if admit.NeedsRetainedListing(records[prepared.Key], prepared) ||
+			w.taskIssues != nil && needsReopenTaskBinding(prepared, records[prepared.Key], records[prepared.Parent]) {
 			retained = append(retained, prepared)
 			continue
 		}
@@ -326,10 +335,30 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			candidates[i].Blockers = nil
 		}
 	}
-	for i := range retained {
-		if w.admission.UsesTypedAdmission(ctx, retained[i].Key) {
-			retained[i].Blockers = nil
+	deferBinding := map[string]bool{}
+	ready := retained[:0]
+	for _, summary := range retained {
+		if w.taskIssues != nil && needsReopenTaskBinding(summary, records[summary.Key], records[summary.Parent]) {
+			parent, err := admit.ReadTaskBoundParent(ctx, summary.Key, summary.Seq)
+			if err == nil {
+				err = setReopenTaskBinding(&summary, parent)
+			}
+			if err != nil {
+				w.log.Warn("could not read the listed child's task binding; the issue reconcile reads it again",
+					"issue", summary.Key, "error", err)
+				w.taskIssues.deferAdmissionRead(summary.Key)
+				deferBinding[summary.Key] = true
+				continue
+			}
 		}
+		if w.admission.UsesTypedAdmission(ctx, summary.Key) {
+			summary.Blockers = nil
+		}
+		ready = append(ready, summary)
+	}
+	retained = ready
+	if len(deferBinding) != 0 {
+		summaries = slices.DeleteFunc(summaries, func(summary dispatch.IssueSummary) bool { return deferBinding[summary.Key] })
 	}
 	changed, err := w.changedPriorities(ctx, slices.Concat(standing, candidates))
 	if err != nil {
@@ -376,20 +405,46 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 	})
 }
 
-// takesAncestorReopen reports whether a listing of a recorded issue at an active status past its record
-// can be the parent-status rule's reopen (INFRA-3570 R41): a closed handed-over root, or a closed member
-// of a tree under the parent it had, neither stopped. The listing reads the issue's history for it.
-func takesAncestorReopen(recorded record.Issue, fact intake.DispatchIssue, project string) bool {
+func takesAncestorReopen(recorded *record.Issue, fact intake.DispatchIssue, project string) bool {
+	if recorded == nil {
+		return fact.HandedOver && fact.UnderParentOfItsProject() && dispatch.ActiveStatus(fact.Status) && fact.Seq > 0
+	}
 	if recorded.Project != project || recorded.StoppedBy != "" || !dispatch.ActiveStatus(fact.Status) || !recorded.Behind(fact.Seq) {
 		return false
 	}
-	if recorded.Parent == nil {
-		return recorded.Readmittable() && fact.Parent == "" && fact.HandedOver
+	if claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return recorded.Readmittable() && !dispatch.Parked(recorded.Status) && fact.HandedOver &&
+			(fact.Parent != "" || recorded.Parent == nil)
 	}
-	return !claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Phase == phase.Done && *recorded.Parent == fact.Parent
+	return recorded.Phase == phase.Done && recorded.Parent != nil && *recorded.Parent == fact.Parent
 }
 
-type taskAncestorReopenRead func(context.Context, record.Issue) (intake.DispatchIssue, error)
+func reopenTaskBinding(fact *intake.DispatchIssue, snapshot dispatch.WorkflowSnapshot, project string) error {
+	if snapshot.Issue != fact.Key || snapshot.Project != project || snapshot.Revision < fact.Seq || !snapshot.Open {
+		return fmt.Errorf("the workflow snapshot for %s does not cover its open revision %d", fact.Key, fact.Seq)
+	}
+	return setReopenTaskBinding(fact, admit.TaskBoundParent(snapshot))
+}
+
+func setReopenTaskBinding(fact *intake.DispatchIssue, parent string) error {
+	if parent != "" && parent != fact.Parent {
+		return fmt.Errorf("the workflow snapshot for %s binds it to %s instead of %s", fact.Key, parent, fact.Parent)
+	}
+	fact.TaskBound, fact.TaskBoundKnown = parent != "", true
+	return nil
+}
+
+func needsReopenTaskBinding(fact intake.DispatchIssue, stored, parent *record.Issue) bool {
+	if stored == nil || !admit.NeedsReopenedAncestors(fact, stored) {
+		return false
+	}
+	if claim.IsTreeRoot(stored.Key, stored.Tree) {
+		return fact.HandedOver && stored.Readmittable()
+	}
+	return stored.Phase == phase.Done && (parent == nil || parent.Tree != stored.Tree)
+}
+
+type taskAncestorReopenRead func(context.Context, string, *record.Issue) (intake.DispatchIssue, error)
 
 func (w *workflowRuntime) taskAncestorReopenReader(listed []dispatch.IssueSummary) (
 	func(context.Context, string) (dispatch.Issue, error), taskAncestorReopenRead,
@@ -415,31 +470,58 @@ func (w *workflowRuntime) taskAncestorReopenReader(listed []dispatch.IssueSummar
 		err  error
 	}
 	reads := make(map[string]answer)
-	readReopen := func(ctx context.Context, recorded record.Issue) (intake.DispatchIssue, error) {
-		if read, ok := reads[recorded.Key]; ok {
+	readReopen := func(ctx context.Context, key string, recorded *record.Issue) (intake.DispatchIssue, error) {
+		if read, ok := reads[key]; ok {
 			return read.fact, read.err
 		}
 		read := func() (intake.DispatchIssue, error) {
-			row, ok := rows[recorded.Key]
+			row, ok := rows[key]
 			if !ok {
-				_, err := readRow(ctx, recorded.Key)
+				_, err := readRow(ctx, key)
 				if err != nil {
-					return intake.DispatchIssue{}, fmt.Errorf("read reopened ancestor %s: %w", recorded.Key, err)
+					return intake.DispatchIssue{}, fmt.Errorf("read reopened ancestor %s: %w", key, err)
 				}
-				row = rows[recorded.Key]
+				row = rows[key]
 			}
 			fact := intake.ListedIssue(row)
 			if takesAncestorReopen(recorded, fact, w.dispatchProject) {
-				seq, err := intake.ReadTaskAncestorReopen(ctx, w.dispatch.EventsPage, fact.Key, recorded.LastDispatchSeq, fact.Seq)
+				var after int64
+				if recorded != nil {
+					after = recorded.LastDispatchSeq
+				} else {
+					snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, key)
+					if err != nil {
+						return intake.DispatchIssue{}, fmt.Errorf("read the task binding of unrecorded %s: %w", key, err)
+					}
+					if err := reopenTaskBinding(&fact, snapshot, w.dispatchProject); err != nil {
+						return intake.DispatchIssue{}, err
+					}
+					if !fact.TaskBound || !snapshot.Labeled || !snapshot.Admission.Eligible {
+						return fact, nil
+					}
+				}
+				seq, err := intake.ReadTaskAncestorReopen(ctx, w.dispatch.EventsPage, fact.Key, after, fact.Seq)
 				if err != nil {
 					return intake.DispatchIssue{}, fmt.Errorf("read reopen history of %s: %w", fact.Key, err)
 				}
 				fact.AncestorReopenSeq = seq
+				if recorded != nil && fact.HasAncestorReopen() && fact.Parent != "" && claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+					snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, fact.Key)
+					if err != nil {
+						return intake.DispatchIssue{}, fmt.Errorf("read the task binding of reopened %s: %w", fact.Key, err)
+					}
+					if err := reopenTaskBinding(&fact, snapshot, w.dispatchProject); err != nil {
+						return intake.DispatchIssue{}, err
+					}
+					if !fact.TaskBound && intake.ParentKey(recorded.Parent) != fact.Parent {
+						fact.AncestorReopenSeq = 0
+					}
+				}
 			}
 			return fact, nil
 		}
 		fact, err := read()
-		reads[recorded.Key] = answer{fact, err}
+		reads[key] = answer{fact, err}
 		return fact, err
 	}
 	return readRow, readReopen
@@ -451,20 +533,28 @@ func (w *workflowRuntime) readReopenedAncestors(ctx context.Context, chain []str
 	var reopened []intake.DispatchIssue
 	for _, key := range slices.Backward(chain) {
 		ancestor := records[key]
-		if ancestor == nil || ancestor.Project != w.dispatchProject || ancestor.StoppedBy != "" ||
-			ancestor.Phase != phase.Done && !ancestor.Readmittable() {
+		if ancestor != nil && (ancestor.Project != w.dispatchProject || ancestor.StoppedBy != "" ||
+			ancestor.Phase != phase.Done && !ancestor.Readmittable()) {
 			continue
 		}
-		observed, err := read(ctx, *ancestor)
+		observed, err := read(ctx, key, ancestor)
 		if err != nil {
 			return nil, err
 		}
 		if !observed.HasAncestorReopen() {
 			continue
 		}
-		observed, owesFollow := w.prepareRecorded(ctx, observed, ancestor, false, nil)
-		if owesFollow {
-			w.requestFollowOf(observed.Key)
+		if ancestor != nil {
+			var owesFollow bool
+			observed, owesFollow = w.prepareRecorded(ctx, observed, ancestor, false, nil)
+			if owesFollow {
+				w.requestFollowOf(observed.Key)
+			}
+		} else {
+			observed, err = w.prepareUnrecorded(ctx, observed, false)
+			if err != nil {
+				return nil, fmt.Errorf("prepare reopened member %s: %w", observed.Key, err)
+			}
 		}
 		reopened = append(reopened, observed)
 	}

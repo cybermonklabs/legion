@@ -642,9 +642,88 @@ func (s *Store) TaskClaimsHeld(ctx context.Context, tokens []claim.Token) (map[c
 	})
 }
 
-func (s *Store) AdmitTaskClaim(ctx context.Context, c supervise.Claim) error {
-	_, err := s.PutClaim(ctx, c)
+// TaskClaimTreeMovedError means that the task must be read again before its claim can be created.
+type TaskClaimTreeMovedError struct {
+	Issue, Claimed, Recorded string
+}
+
+func (e *TaskClaimTreeMovedError) Error() string {
+	return fmt.Sprintf("admit the task claim of %s in tree %s: its recorded tree is %s", e.Issue, e.Claimed, e.Recorded)
+}
+
+func (*TaskClaimTreeMovedError) Unwrap() error { return ErrTaskCustodyChanged }
+
+// LockNativeTaskIssue orders a first issue row with a native claim when there is no issue row to lock.
+func LockNativeTaskIssue(ctx context.Context, tx pgx.Tx, issue string) error {
+	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('legion.native_task_issue/' || $1, 0))`, issue)
 	return err
+}
+
+func (s *Store) AdmitTaskClaim(ctx context.Context, c supervise.Claim, recordProject string) error {
+	return TransactWith(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
+		return s.admitTaskClaim(ctx, tx, c, recordProject)
+	})
+}
+
+func (s *Store) admitTaskClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, recordProject string) error {
+	if recordProject != "" {
+		var tree string
+		readTree := `select tree from issues where project = $1 and key = $2 for share`
+		err := tx.QueryRow(ctx, readTree, recordProject, c.Issue).Scan(&tree)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if err := LockNativeTaskIssue(ctx, tx, c.Issue); err != nil {
+				return err
+			}
+			err = tx.QueryRow(ctx, readTree, recordProject, c.Issue).Scan(&tree)
+		}
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return err
+		case tree != c.Tree:
+			return &TaskClaimTreeMovedError{Issue: c.Issue, Claimed: c.Tree, Recorded: tree}
+		}
+	}
+	_, err := s.putClaim(ctx, tx, c)
+	return err
+}
+
+// MovingIssueClaim holds the state that can keep an issue in its previous tree.
+type MovingIssueClaim struct {
+	Token               claim.Token
+	Issue, Tree         string
+	State               supervise.ClaimState
+	HasProcess, Pending bool
+}
+
+func (c MovingIssueClaim) Live() bool {
+	return !supervise.RunsNothingState(c.State) || c.HasProcess || c.Pending
+}
+
+// LockMovingIssueClaims reads claims after locking the issues. A move that also checks a lifecycle
+// takes its issue rows first, then the lifecycle, then calls this function. Taking a claim before
+// its lifecycle would deadlock with an architect grant, which takes the lifecycle before the claim.
+func LockMovingIssueClaims(ctx context.Context, tx pgx.Tx, recordProject, claimProject string, issues []string) ([]MovingIssueClaim, error) {
+	if _, err := tx.Exec(ctx, `select key from issues where project = $1 and key = any($2) order by key for update`,
+		recordProject, issues); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `select token from claims where project = $1 and issue = any($2) order by token for update`,
+		claimProject, issues); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select token, issue, tree, state,
+		locator is not null and (process_ended_at is null or process_ended_generation <> generation),
+		exists (select 1 from pending_task_deliveries where claim_token = c.token)
+		from claims c where project = $1 and issue = any($2) order by token`, claimProject, issues)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (MovingIssueClaim, error) {
+		var c MovingIssueClaim
+		err := row.Scan(&c.Token, &c.Issue, &c.Tree, &c.State, &c.HasProcess, &c.Pending)
+		return c, err
+	})
 }
 
 func TaskDeliveryHeld(ctx context.Context, pool *Pool, launch claim.TaskLaunch, proof claim.TaskLaunchProof, token claim.Token, generation uint64, session string) (bool, error) {

@@ -1490,6 +1490,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	if err != nil {
 		t.Fatalf("SETUP: create queue: %v", err)
 	}
+	w.admission.UseBoundReopenRetry(q.deferAdmissionReadUntil)
 	w.handlers = admit.Handlers(w.records, project, w.engine, w.admission)
 	q.life, q.lifecycleHandlers = t.Context(), w.handlers
 	w.taskIssues, w.life = q, t.Context()
@@ -1715,7 +1716,8 @@ deciding:
 		}
 	}
 	q.mu.Lock()
-	deferred := q.retryAdmissions[childKey] || q.retryReads[childKey] > 0
+	_, admissionOwed := q.retryAdmissions[childKey]
+	deferred := admissionOwed || q.retryReads[childKey] > 0
 	deferred = deferred || slices.ContainsFunc(q.retryReplays, func(replay listedReplay) bool {
 		return replay.listed.Issue == childKey
 	})

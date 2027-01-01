@@ -67,7 +67,7 @@ func TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacem
 		Token: worker, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue,
 		Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1,
 		EndedWork: supervise.EndedWork{Cause: "the earlier checkout failed", Death: runtime.DeathMissingCheckout, At: clock.Now(), Generation: 1},
-	}); err != nil {
+	}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {

@@ -76,7 +76,7 @@ type taskIssueQueue struct {
 	bootPass        int64
 	pass            *rosterPass
 	retryReplays    []listedReplay
-	retryAdmissions map[string]bool
+	retryAdmissions map[string]time.Time
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
 	offerClosedChildCheckNotice func(context.Context, pgx.Tx, string, record.ClosedChildCheckNotice) error
@@ -2080,10 +2080,10 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 	})
 }
 
-func (q *taskIssueQueue) readTaskReopenedAncestors(ctx context.Context, fact intake.DispatchIssue) ([]intake.DispatchIssue, error) {
+func (q *taskIssueQueue) readTaskReopenedAncestors(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact *intake.DispatchIssue) error {
 	w := q.work
-	if w.admission == nil || !admit.NeedsReopenedAncestors(fact, nil) {
-		return nil, nil
+	if w.admission == nil || !admit.NeedsReopenedAncestors(*fact, nil) {
+		return nil
 	}
 	readRow, readReopen := w.taskAncestorReopenReader(nil)
 	chain := fact.Ancestors
@@ -2091,7 +2091,7 @@ func (q *taskIssueQueue) readTaskReopenedAncestors(ctx context.Context, fact int
 		var err error
 		chain, err = dispatchChain(ctx, ancestry{}, fact.Key, fact.Parent, readRow)
 		if err != nil {
-			return nil, err
+			return err
 		}
 	} else {
 		for i, key := range chain {
@@ -2102,7 +2102,7 @@ func (q *taskIssueQueue) readTaskReopenedAncestors(ctx context.Context, fact int
 		}
 	}
 	if len(chain) == 0 {
-		return nil, nil
+		return nil
 	}
 	keys := append(slices.Clone(chain), fact.Key)
 	rows, err := store.ReadOnly(ctx, w.pool, "read the records of the Dispatch ancestors of a child's todo",
@@ -2110,13 +2110,19 @@ func (q *taskIssueQueue) readTaskReopenedAncestors(ctx context.Context, fact int
 			return w.records.IssuesOf(ctx, tx, w.dispatchProject, keys)
 		})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	records := recordsByKey(rows)
-	if !admit.NeedsReopenedAncestors(fact, records[fact.Key]) {
-		return nil, nil
+	if !admit.NeedsReopenedAncestors(*fact, records[fact.Key]) {
+		return nil
 	}
-	return w.readReopenedAncestors(ctx, chain, records, readReopen)
+	if needsReopenTaskBinding(*fact, records[fact.Key], records[fact.Parent]) {
+		if err := reopenTaskBinding(fact, snapshot, w.dispatchProject); err != nil {
+			return err
+		}
+	}
+	fact.ReopenedAncestors, err = w.readReopenedAncestors(ctx, chain, records, readReopen)
+	return err
 }
 
 func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
@@ -2381,7 +2387,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	if !snapshot.PositionalPlan() {
 		fact.Blockers = nil
 	}
-	if fact.ReopenedAncestors, err = q.readTaskReopenedAncestors(ctx, fact); err != nil {
+	if err := q.readTaskReopenedAncestors(ctx, snapshot, &fact); err != nil {
 		return false, err
 	}
 	records := q.work.records
@@ -2389,9 +2395,13 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	var stoppedBeforeBind []store.SavedTaskLaunch
 	var readmitGeneration uint64
 	askedResumed := false
+	var reopen admit.ReopenDecision
 	write := taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, settled intake.Fact) (err error) {
 		changed, stoppedBeforeBind, askedResumed = nil, nil, false
 		readmitGeneration = 0
+		if reopen.Deferred {
+			return nil
+		}
 		// Recovery takes admission before changing the issue or its Dispatch copy.
 		if err := store.LockAdmission(ctx, tx); err != nil {
 			return err
@@ -2438,46 +2448,17 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 			if current, err = records.Issue(ctx, tx, hint.Issue); err != nil || current == nil {
 				return err
 			}
-			// Only a person's own todo after an authorized reopen admits a root at its verified close
-			// (intake.ReadTaskReopenRecovery), so the daemon's todo for a person leaves that root's stop:
-			// else admission would refuse the todo and the root would stand unheld at its old generation.
-			if asked && current.VerifiedClosedRoot() {
-				held := current.StoppedBy
-				pg.OnCommit(ctx, func() {
-					q.work.log.Info(todoVerifiedCloseLine, "issue", hint.Issue, "seq", issue.Seq, "stopped_by", held)
-				})
-				return nil
-			}
-			// The workflow re-enters the issue on the same authorized move back to todo, so a stop
-			// this write clears never leaves the issue unheld outside its tree.
-			if !workflow.TodoMoveClearsStop(*current, issue) {
-				held := current.StoppedBy
-				pg.OnCommit(ctx, func() {
-					q.work.log.Info(todoNotMoveLine, "issue", hint.Issue, "seq", issue.Seq, "stopped_by", held)
-				})
-				return nil
-			}
-			// A hold whose record names no event is proven from the issue's own log, read before
-			// this transaction: a todo after that event clears it, as one after a recorded event does.
-			if current.StopSeq == 0 && existing.seq > 0 && existing.seq < issue.Seq && current.StoppedBy == existing.by {
-				if _, err = records.HoldStopSeq(ctx, tx, hint.Issue, existing.by, existing.seq); err != nil {
+			holdSeq, refusal := taskTodoStopRelease(*current, issue, asked, existing, laterStop)
+			if holdSeq != 0 && current.StopSeq == 0 {
+				if _, err = records.HoldStopSeq(ctx, tx, hint.Issue, existing.by, holdSeq); err != nil {
 					return err
 				}
-				current.StopSeq = existing.seq
 			}
-			if !current.TodoClearsHold(issue.Seq) {
-				held, at := current.StoppedBy, current.StopSeq
+			if refusal != "" {
+				held := current.StoppedBy
 				pg.OnCommit(ctx, func() {
-					q.work.log.Info(todoBeforeHoldLine, "issue", hint.Issue, "todo", issue.Seq, "stopped_by", held, "stop_seq", at)
-				})
-				return nil
-			}
-			// A root's own stop after this todo in its log holds it again (ownStopAfterTodo), so only a
-			// todo after that stop resumes it.
-			if laterStop > issue.Seq && current.StoppedBy == current.Key && claim.IsTreeRoot(current.Key, current.Tree) {
-				at := current.StopSeq
-				pg.OnCommit(ctx, func() {
-					q.work.log.Info(todoStoppedAgainLine, "issue", hint.Issue, "todo", issue.Seq, "stop_seq", at, "later_stop_seq", laterStop)
+					q.work.log.Info(refusal, "issue", hint.Issue, "seq", issue.Seq, "todo", issue.Seq,
+						"stopped_by", held, "stop_seq", holdSeq, "later_stop_seq", laterStop)
 				})
 				return nil
 			}
@@ -2496,21 +2477,45 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	})
 	// Apply the issue fact in the same transaction as its stop marker so
 	// the mirror and admission see the status even after a restart.
-	handlers := []intake.Handler{write}
-	if len(fact.ReopenedAncestors) != 0 {
+	var handlers []intake.Handler
+	applyCtx := ctx
+	if q.work.admission != nil && admit.NeedsReopenedAncestors(fact, nil) {
+		applyCtx = admit.WithReopenDecision(applyCtx, &reopen)
 		handlers = append(handlers, taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, settled intake.Fact) error {
-			issue, ok := settled.(intake.DispatchIssue)
-			if !ok {
-				return nil
+			reopen = admit.ReopenDecision{}
+			if err := store.LockAdmission(ctx, tx); err != nil {
+				return err
 			}
-			return q.work.admission.ApplyReopenedAncestors(ctx, tx, issue)
+			issue := settled.(intake.DispatchIssue)
+			var err error
+			reopen, err = q.work.admission.PlanReopenedIssue(ctx, tx, issue, func(current record.Issue) bool {
+				if !resumeStopped || stop {
+					return false
+				}
+				if ownResume && !change.Resumed {
+					return record.SessionStop(change.Actor) && current.StoppedBy == current.Key &&
+						current.StopActor == change.Actor && current.StopSeq < hint.Revision
+				}
+				_, refusal := taskTodoStopRelease(current, issue, asked, existing, laterStop)
+				return refusal == ""
+			})
+			return err
+		}), write, taskLifecycleResultWrite(func(ctx context.Context, tx pgx.Tx, settled intake.Fact) (intake.Result, error) {
+			if reopen.Deferred {
+				return intake.Result{Unspent: true}, nil
+			}
+			if reopen.Join != nil {
+				return intake.Result{}, q.work.admission.EnterReopenedIssue(ctx, tx, reopen, settled.(intake.DispatchIssue))
+			}
+			return intake.Result{}, nil
 		}))
+	} else {
+		handlers = append(handlers, write)
 	}
 	handlers = append(handlers, q.lifecycleHandlers...)
-	applyCtx := ctx
 	if stop {
 		// The workflow's stop releases the legacy claims of the issues this custody write marked.
-		applyCtx = workflow.WithTaskStopMarks(ctx, func(key string) bool { return slices.Contains(changed, key) })
+		applyCtx = workflow.WithTaskStopMarks(applyCtx, func(key string) bool { return slices.Contains(changed, key) })
 		// Its walk reaches the trees beneath the stopped issue through what this walk of Dispatch's
 		// children read, so an intermediate this daemon does not record hides none of them. It leaves
 		// out each descendant that has already taken this stop from its own notice (stopNotTakenYet):
@@ -2795,6 +2800,31 @@ func stopActorOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) str
 	}
 	controller := status.WriterRole != nil && *status.WriterRole == record.StopActorController
 	return record.StopActorOf(source.Actor.Kind, source.Actor.ID, controller)
+}
+
+func taskTodoStopRelease(current record.Issue, issue intake.DispatchIssue, asked bool, existing provenHold, laterStop int64) (int64, string) {
+	if asked && (!issue.PersonAskedOwnStatus() || issue.Status != "todo" || current.VerifiedClosedRoot()) {
+		return 0, todoVerifiedCloseLine
+	}
+	if !workflow.TodoMoveClearsStop(current, issue) {
+		return 0, todoNotMoveLine
+	}
+	if current.StopSeq == 0 && existing.seq > 0 && existing.seq < issue.Seq && current.StoppedBy == existing.by {
+		current.StopSeq = existing.seq
+	}
+	if !current.TodoClearsHold(issue.Seq) {
+		return current.StopSeq, todoBeforeHoldLine
+	}
+	if laterStop > issue.Seq && current.StoppedBy == current.Key && claim.IsTreeRoot(current.Key, current.Tree) {
+		return current.StopSeq, todoStoppedAgainLine
+	}
+	return current.StopSeq, ""
+}
+
+type taskLifecycleResultWrite func(context.Context, pgx.Tx, intake.Fact) (intake.Result, error)
+
+func (fn taskLifecycleResultWrite) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	return fn(ctx, tx, fact)
 }
 
 type taskLifecycleWrite func(context.Context, pgx.Tx) error
@@ -3179,8 +3209,8 @@ func (q *taskIssueQueue) owesRetry() bool {
 
 func (q *taskIssueQueue) retry(ctx context.Context) {
 	q.mu.Lock()
-	roster, reads, replays, admissions := q.retryRoster, q.retryReads, q.retryReplays, q.retryAdmissions
-	q.retryRoster, q.retryReads, q.retryReplays, q.retryAdmissions = false, nil, nil, nil
+	roster, reads, replays := q.retryRoster, q.retryReads, q.retryReplays
+	q.retryRoster, q.retryReads, q.retryReplays = false, nil, nil
 	q.mu.Unlock()
 	if roster {
 		q.requestRoster()
@@ -3194,7 +3224,36 @@ func (q *taskIssueQueue) retry(ctx context.Context) {
 	for _, replay := range replays {
 		q.work.offerListedEvents(ctx, replay.events, replay.listed, func(rest []intake.IssueHint) { q.deferReplay(rest, replay.listed) })
 	}
-	for issue := range admissions {
+	var now time.Time
+	if q.work.now != nil {
+		now = q.work.now()
+	}
+	q.retryAdmissionReads(now, true)
+}
+
+func (q *taskIssueQueue) nextAdmissionRetry() time.Time {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var next time.Time
+	for _, at := range q.retryAdmissions {
+		if !at.IsZero() && (next.IsZero() || at.Before(next)) {
+			next = at
+		}
+	}
+	return next
+}
+
+func (q *taskIssueQueue) retryAdmissionReads(now time.Time, includeUndated bool) {
+	q.mu.Lock()
+	var ready []string
+	for issue, at := range q.retryAdmissions {
+		if at.IsZero() && includeUndated || isDue(at, now) {
+			ready = append(ready, issue)
+			delete(q.retryAdmissions, issue)
+		}
+	}
+	q.mu.Unlock()
+	for _, issue := range ready {
 		q.work.wakeIssueReconcile(issue)
 	}
 }
@@ -3277,11 +3336,17 @@ func (q *taskIssueQueue) deferReplay(events []intake.IssueHint, listed intake.Is
 }
 
 func (q *taskIssueQueue) deferAdmissionRead(issue string) {
+	q.deferAdmissionReadUntil(issue, time.Time{})
+}
+
+func (q *taskIssueQueue) deferAdmissionReadUntil(issue string, at time.Time) {
 	q.mu.Lock()
 	if q.retryAdmissions == nil {
-		q.retryAdmissions = make(map[string]bool)
+		q.retryAdmissions = make(map[string]time.Time)
 	}
-	q.retryAdmissions[issue] = true
+	if prior, exists := q.retryAdmissions[issue]; !exists || at.After(prior) {
+		q.retryAdmissions[issue] = at
+	}
 	q.mu.Unlock()
 	wake(q.work.issueReconcileWake)
 }

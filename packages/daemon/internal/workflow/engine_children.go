@@ -2,6 +2,12 @@ package workflow
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -11,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
@@ -219,6 +227,193 @@ func (e *Engine) ReenterReopenedChild(ctx context.Context, tx pgx.Tx, child reco
 	e.logOnCommit(ctx, reopenedChildReentryLine, "issue", child.Key, "tree", root.Key, "status", fact.Status,
 		"reopened", fact.AncestorReopenSeq, "generation", next)
 	return true, nil
+}
+
+// BoundReopen is the decision to place an issue in its Dispatch task parent's tree.
+// The caller holds the admission lock and keeps this decision in the transaction that read it.
+type BoundReopen struct {
+	root       record.Issue
+	moving     []record.Issue
+	repository Resolution
+	Waiting    string
+	RetryAt    time.Time
+}
+
+// PlanBoundReopen checks the current tree and the work it still holds before moving any issue.
+func (e *Engine) PlanBoundReopen(ctx context.Context, tx pgx.Tx, child *record.Issue, fact intake.DispatchIssue) (*BoundReopen, error) {
+	if !fact.UnderParentOfItsProject() || !fact.TaskBoundKnown || !fact.TaskBound ||
+		fact.Status != "todo" && !fact.HasAncestorReopen() {
+		return nil, nil
+	}
+	if child == nil && (!fact.HandedOver || !fact.HasAncestorReopen()) {
+		return nil, nil
+	}
+	if child != nil && (!child.Behind(fact.Seq) ||
+		(claim.IsTreeRoot(child.Key, child.Tree) && (!fact.HandedOver || !child.Readmittable())) ||
+		(!claim.IsTreeRoot(child.Key, child.Tree) && child.Phase != phase.Done)) {
+		return nil, nil
+	}
+	parent, err := e.store.Issue(ctx, tx, fact.Parent)
+	if err != nil {
+		return nil, err
+	}
+	if parent == nil {
+		return &BoundReopen{Waiting: "the bound parent has no admission record"}, nil
+	}
+	if child != nil && parent.Tree == child.Tree {
+		return nil, nil
+	}
+	if !fact.HasAncestorReopen() {
+		if _, proven := fact.ReadmissionSeq(); !proven {
+			return &BoundReopen{Waiting: "the child's move to todo needs proof"}, nil
+		}
+	}
+	root, err := e.store.Issue(ctx, tx, parent.Tree)
+	if err != nil {
+		return nil, err
+	}
+	if root == nil || parent.StoppedBy != "" || record.OutOfWorkflow(parent.Status) {
+		return &BoundReopen{Waiting: "the bound parent is outside its live tree"}, nil
+	}
+	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	if err != nil {
+		return nil, err
+	}
+	if !live {
+		return &BoundReopen{Waiting: "the bound parent's tree is not live"}, nil
+	}
+	join := &BoundReopen{root: *root}
+	project, err := claim.ProjectToken(root.Project)
+	if err != nil {
+		return nil, err
+	}
+	if child == nil {
+		if err := store.LockNativeTaskIssue(ctx, tx, fact.Key); err != nil {
+			return nil, err
+		}
+		latest, err := e.store.Issue(ctx, tx, fact.Key)
+		if err != nil {
+			return nil, err
+		}
+		if latest != nil {
+			return &BoundReopen{Waiting: "the issue gained a record during admission"}, nil
+		}
+		join.repository, err = e.ResolveIssueRepository(fact)
+		if err != nil {
+			return nil, err
+		}
+		if join.repository.Refusal != "" {
+			return &BoundReopen{Waiting: join.repository.Refusal}, nil
+		}
+	} else {
+		join.moving = []record.Issue{*child}
+		formerRoot := claim.IsTreeRoot(child.Key, child.Tree)
+		if formerRoot {
+			join.moving, err = e.store.TreeIssues(ctx, tx, child.Tree)
+			if err != nil {
+				return nil, err
+			}
+		}
+		slices.SortFunc(join.moving, func(a, b record.Issue) int { return strings.Compare(a.Key, b.Key) })
+		for _, member := range join.moving {
+			if err := e.store.KeepIssue(ctx, tx, member); err != nil {
+				return nil, err
+			}
+			if record.Lingering(member, e.now()) {
+				return &BoundReopen{Waiting: "the former tree still lingers", RetryAt: *member.LingerUntil}, nil
+			}
+			if member.Phase != phase.Done || !record.OutOfWorkflow(member.Status) {
+				return &BoundReopen{Waiting: "the former tree still has unfinished work"}, nil
+			}
+		}
+		if formerRoot {
+			_, err := treelifecycle.BindWork(ctx, tx, project, child.Tree)
+			switch {
+			case err == nil, errors.Is(err, treelifecycle.ErrCleanupReserved):
+				return &BoundReopen{Waiting: "the former tree's cleanup has not completed"}, nil
+			case !errors.Is(err, treelifecycle.ErrLifecycleAbsent) && !errors.Is(err, treelifecycle.ErrLifecycleClosed):
+				return nil, err
+			}
+		}
+	}
+	keys := make([]string, 0, max(1, len(join.moving)))
+	for _, member := range join.moving {
+		keys = append(keys, member.Key)
+	}
+	if len(keys) == 0 {
+		keys = append(keys, fact.Key)
+	}
+	claims, err := store.LockMovingIssueClaims(ctx, tx, root.Project, project, keys)
+	if err != nil {
+		return nil, err
+	}
+	for _, kept := range claims {
+		if kept.Live() {
+			return &BoundReopen{Waiting: "a moving issue still holds work in a claim"}, nil
+		}
+	}
+	var held bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from slots where issue = any($1))
+		or exists (select 1 from issue_holds where issue = any($1))`, keys).Scan(&held); err != nil {
+		return nil, err
+	}
+	if held {
+		return &BoundReopen{Waiting: "a moving issue still has a slot or a hold"}, nil
+	}
+	return join, nil
+}
+
+// EnterBoundReopen applies a validated move after custody has settled any stop on the deciding issue.
+func (e *Engine) EnterBoundReopen(ctx context.Context, tx pgx.Tx, join BoundReopen, fact intake.DispatchIssue) error {
+	current, err := e.store.Issue(ctx, tx, fact.Key)
+	if err != nil {
+		return err
+	}
+	if current != nil && (current.StoppedBy != "" || current.Generation == math.MaxUint64) {
+		return fmt.Errorf("enter bound issue %s at revision %d: its stop or generation prevents entry", fact.Key, fact.Seq)
+	}
+	for _, member := range join.moving {
+		if member.Key != fact.Key {
+			member.Tree, member.TreeGeneration = join.root.Tree, join.root.TreeRun()
+			member.Ancestry = nil
+			if err := e.WriteIssue(ctx, tx, member); err != nil {
+				return err
+			}
+		}
+	}
+	generation := join.root.TreeRun()
+	resolution := join.repository
+	if current != nil {
+		generation, resolution = current.Generation+1, recordedResolution(*current)
+		if err := e.RetireOpenLook(ctx, tx, current.Key); err != nil {
+			return err
+		}
+		if err := e.EndOpenRetro(ctx, tx, *current, record.RetroEndTodo); err != nil {
+			return err
+		}
+		if err := e.ClearGeneration(ctx, tx, *current, e.now()); err != nil {
+			return err
+		}
+		if err := record.ForgetPodFailures(ctx, tx, current.Key); err != nil {
+			return err
+		}
+	}
+	entered := childRecord(join.root, fact, current, generation, true, resolution)
+	entered.TreeGeneration = join.root.TreeRun()
+	if fact.HasAncestorReopen() {
+		entered.ReadmittedSeq = fact.AncestorReopenSeq
+	}
+	if err := e.WriteIssue(ctx, tx, entered); err != nil {
+		return err
+	}
+	if current == nil {
+		e.HearRepository(ctx, resolution.GitHubRepo)
+		if err := experiment.DrawAndRecord(ctx, tx, e.store, fact.Key, e.cfg.Experiments, config.ExperimentIssue, e.cfg.ExperimentSource, e.now(), fact.CreatedAt); err != nil {
+			return err
+		}
+	}
+	e.logOnCommit(ctx, "workflow: a reopened issue joined its bound parent's tree", "issue", fact.Key, "tree", join.root.Tree, "generation", generation)
+	return nil
 }
 
 func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, recorded *record.Issue, generation uint64,

@@ -59,15 +59,23 @@ func asTheDaemonOn(t testing.TB, ctx context.Context, pool store.TxPool, records
 		return fact, handlers
 	}
 	for _, h := range handlers {
-		if engine, ok := h.(*workflow.Engine); ok {
-			built, err := routeFact(ctx, pool, completion)
-			if err != nil {
-				t.Fatalf("build completion %s as the route does: %v", id, err)
-			}
-			runner := workflowcore.Runner(pool.(corerun.Pool), workflowcore.New(records, engine)).WithClock(engine)
-			return built, append([]intake.Handler{workflowcore.Completion(runner, id)}, handlers...)
+		var engine *workflow.Engine
+		switch h := h.(type) {
+		case reopenEngine:
+			engine = h.Engine
+		case *workflow.Engine:
+			engine = h
+		default:
+			continue
 		}
+		built, err := routeFact(ctx, pool, completion)
+		if err != nil {
+			t.Fatalf("build completion %s as the route does: %v", id, err)
+		}
+		runner := workflowcore.Runner(pool.(corerun.Pool), workflowcore.New(records, engine)).WithClock(engine)
+		return built, append([]intake.Handler{workflowcore.Completion(runner, id)}, handlers...)
 	}
+	t.Fatalf("completion %s requires a workflow engine", id)
 	return fact, handlers
 }
 

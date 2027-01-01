@@ -791,7 +791,7 @@ func TestAFreshReviewProcessHoldsOnlyForAClosedPull(t *testing.T) {
 			if tc.boot {
 				c := supervise.Claim{Token: token, Project: r.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
 					Role: claim.RoleReviewer, State: supervise.StateQueued}
-				if err := st.AdmitTaskClaim(ctx, c); err != nil {
+				if err := st.AdmitTaskClaim(ctx, c, ""); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := r.sup.restore(ctx, []supervise.Claim{c}); err != nil {

@@ -125,7 +125,7 @@ func TestSelectedClaimAdmissionPublishesSyntheticPresenceOnce(t *testing.T) {
 					return err
 				}
 				if held {
-					return r.claims.AdmitTaskClaim(ctx, c)
+					return r.claims.AdmitTaskClaim(ctx, c, "")
 				}
 				var err error
 				c, err = r.claims.AdmitClaim(ctx, c)

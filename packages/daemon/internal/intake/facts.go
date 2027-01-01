@@ -135,6 +135,9 @@ type DispatchIssue struct {
 
 	ReopenedAncestors []DispatchIssue
 
+	TaskBound      bool `json:",omitempty"`
+	TaskBoundKnown bool `json:",omitempty"`
+
 	LabelSetter string
 
 	// ControllerStatusMove is a status move Dispatch itself attributed to the project's controller

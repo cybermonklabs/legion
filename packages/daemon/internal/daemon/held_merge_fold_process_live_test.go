@@ -152,7 +152,7 @@ func (r *heldMergeCloseLive) bindFoldWorker(rt *heldMergeFoldProcessRuntime, chi
 		Token: token, Project: r.project, Tree: r.key, Issue: child.key, Role: role,
 		Generation: generation, State: supervise.StateReady, Locator: &loc, Session: session,
 		SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion(),
-	}); err != nil {
+	}, ""); err != nil {
 		t.Fatalf("seed %s's initial live claim: %v", token, err)
 	}
 	id := claim.TaskLaunch{Issue: child.key, Task: slot.Key, Attempt: slot.Attempt, Launch: 1}

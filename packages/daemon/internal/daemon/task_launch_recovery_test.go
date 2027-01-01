@@ -145,7 +145,7 @@ func newOutsideStart(t *testing.T, state supervise.ClaimState, generation uint64
 	if supervise.IsGone(state) {
 		c.Failure, c.FailureCause, c.FailedAt = "launch failures ran out", supervise.CauseDied, time.Now()
 	}
-	if err := r.st.AdmitTaskClaim(ctx, c); err != nil {
+	if err := r.st.AdmitTaskClaim(ctx, c, ""); err != nil {
 		t.Fatal(err)
 	}
 	r.launch, err = r.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: "LEGION-210", Task: "build", Attempt: custodyTestAttempt, Launch: 1}, team.TeamRun, c.Token)

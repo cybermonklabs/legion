@@ -104,7 +104,7 @@ func TestFirstTaskLaunchRespectsTheClaimStop(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := r.st.AdmitTaskClaim(r.ctx, supervise.Claim{Token: token, Project: r.w.projectID, Issue: r.root,
-				Tree: r.root, Role: claim.RoleImplementer, State: supervise.StateQueued}); err != nil {
+				Tree: r.root, Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
 				t.Fatalf("seed the queued worker: %v", err)
 			}
 			persisted := func() supervise.Claim {
