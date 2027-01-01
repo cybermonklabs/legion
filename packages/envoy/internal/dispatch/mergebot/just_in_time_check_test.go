@@ -330,7 +330,7 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 		g.mergeOutside(3)
 		r.step(t)
 		r.step(t)
-		if got := failedOn(g, "head-1", "head-2"); len(got) != 0 || g.check("head-3") != "failure" || g.check("head-4") != "failure" {
+		if got := failedOn(g, "head-1", "head-2"); len(got) != 0 || g.check("head-3") != "" || g.check("head-4") != "failure" {
 			t.Fatalf("failures on merged heads %v; head-3 %q head-4 %q", got, g.check("head-3"), g.check("head-4"))
 		}
 		var merged int

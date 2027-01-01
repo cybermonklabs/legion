@@ -1198,14 +1198,13 @@ type stackCallsThatFail struct {
 }
 
 func (g stackCallsThatFail) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
-	if *g.sent++; *g.sent == 1 {
+	switch *g.sent++; *g.sent {
+	case 1:
 		return "", &mergebot.MergeNotSent{Reason: "no route to the proxy"}
+	case 2:
+		return "", &mergebot.MergeRefusal{Reason: notMergeable}
 	}
 	return g.landingGitHub.MergeStack(ctx, repo, top, head, message, workflows)
-}
-
-func (stackCallsThatFail) StackMerge(context.Context, string, int, string) (mergebot.StackMerge, error) {
-	return mergebot.StackMerge{Status: mergebot.StackMergeFailed, Message: notMergeable}, nil
 }
 
 // The minute before the second call of a refused stack counts from the refusal, not from an earlier call
@@ -1218,7 +1217,7 @@ func TestARefusedStackWaitsItsMinuteAfterACallThatWasNotSent(t *testing.T) {
 	w.stepAfter(t, mergebot.MergeCallWait)
 	w.step(t)
 	if sent != 2 {
-		t.Fatalf("the bot sent %d stack calls, want the one that did not reach GitHub and the one that GitHub failed: %v\n%s", sent, w.g.calls, w.logs.String())
+		t.Fatalf("the bot sent %d stack calls, want the one that did not reach GitHub and the one that GitHub refused: %v\n%s", sent, w.g.calls, w.logs.String())
 	}
 	w.stepAfter(t, mergebot.MergeCallWait)
 	if sent != 3 {

@@ -30,6 +30,12 @@ func (s *modeStepStore) RecordGroup(_ context.Context, g mergebot.Group) (bool, 
 func (s *modeStepStore) ExcludedHeads(context.Context, string, []mergebot.Member) (map[int][]string, error) {
 	return s.excluded, s.exclusionError
 }
+func (s *modeStepStore) SilentHeads(context.Context, string, []mergebot.Member) ([]mergebot.SilentHead, error) {
+	return nil, nil
+}
+func (s *modeStepStore) ForgetSilentHeads(context.Context, string, []mergebot.Member, []mergebot.Member) error {
+	return nil
+}
 func (s *modeStepStore) LandedHeads(context.Context, string, []mergebot.Member) (map[int][]string, error) {
 	return nil, nil
 }
