@@ -38,7 +38,7 @@ func readByAnEdit(t *testing.T, start *RenderedDocument, operations []*Node, kep
 		}
 		before = after
 	}
-	if start.ReadChanges(last.Tree, last.Markdown, last.Layout, start.RunsTo(last.Tree)).Known() {
+	if start.ReadChanges(last, start.RunsTo(last.Tree)).Known() {
 		return read
 	}
 	if verdict, err := RefuseMisreadStored(start.Tree, start.Markdown, last.Tree, last.Markdown, kept); err != nil || verdict.Refusal != nil {
@@ -71,6 +71,19 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 			doc.Children[at] = &table
 		}
 	}
+	container := func(children int) string {
+		return ":::plan_task{#t1}\n" + paragraphs(children) + "The last child.\n:::\n\n"
+	}
+	addChild := func(at, child int) func(*Node) {
+		return func(doc *Node) {
+			edited := *doc.Children[at]
+			edited.Children = slices.Insert(slices.Clone(edited.Children), child, parsedDoc(t, "Added.\n").Children[0])
+			doc.Children[at] = &edited
+		}
+	}
+	tableInPlaceOf := func(at, count int) func(*Node) {
+		return func(doc *Node) { doc.Children[at] = parsedDoc(t, rows(count)).Children[0] }
+	}
 	type edit = []func(*Node)
 	for _, test := range []struct {
 		name, before string
@@ -85,13 +98,20 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 		{"a paragraph deleted between them", items("-", 20) + "Between.\n\n" + items("-", 25) + paragraphs(36), edit{remove(1)}, 0, true},
 		{"a list that turns one of 60%", "Intro.\n\n" + items("-", 60) + paragraphs(20), edit{add(1, "- z\n")}, 1, false},
 		{"a paragraph beside a long address", "[link](https://example.com/" + strings.Repeat("a", 1024) + ")\n\nEnd.\n", edit{add(1, "New.\n")}, 1, false},
-		{"a row of a table that is most of the document", "Before.\n\n" + rows(400) + "After.\n", edit{addRow(1)}, 1, false},
-		{"a paragraph beside that table", "Before.\n\n" + rows(400) + "After.\n", edit{add(2, "Added.\n")}, 1, false},
+		{"a row of a table that is most of the document", "Before.\n\n" + rows(400) + "After.\n", edit{addRow(1)}, 0, true},
+		{"a paragraph beside that table", "Before.\n\n" + rows(400) + "After.\n", edit{add(2, "Added.\n")}, 0, true},
+		{"another table in the place of that table", "Before.\n\n" + rows(400) + "After.\n", edit{tableInPlaceOf(1, 300)}, 1, false},
+		{"a row of the table of a short document", "Before.\n\n" + rows(1), edit{addRow(1)}, 1, false},
+		{"a child of a container that is most of the document", "Before.\n\n" + container(400) + "After.\n", edit{addChild(1, 200)}, 0, true},
+		{"rows of that table and children of a container", "Before.\n\n" + rows(200) + container(200) + "After.\n", edit{addRow(1), addChild(2, 50), addRow(1), addChild(2, 150)}, 0, true},
+		{"a paragraph of a document with a footnote", paragraphs(40) + "See[^1].\n\n[^1]: There.\n", edit{add(5, "Added.\n")}, 0, true},
+		{"a paragraph beside a reference to that footnote", paragraphs(40) + "See[^1].\n\n[^1]: There.\n", edit{add(40, "Added.\n"), add(41, "And[^1].\n")}, 0, true},
+		{"a footnote's definition that goes, and a paragraph", paragraphs(40) + "See.\n\n[^1]: There.\n", edit{remove(41), add(5, "Added.\n")}, 2, false},
 		{"a row of a small table", paragraphs(40) + rows(5), edit{addRow(40)}, 0, true},
 		{"a long text in a short document", paragraphs(10), edit{add(5, paragraphs(90))}, 0, true},
-		{"small changes and a large one", "Before.\n\n" + rows(40) + paragraphs(20), edit{add(22, "Added.\n"), add(12, "Added.\n"), addRow(1)}, 1, true},
+		{"small changes and a large one", "Before.\n\n" + rows(40) + paragraphs(20), edit{add(22, "Added.\n"), add(12, "Added.\n"), addRow(1)}, 0, true},
 		{"small changes that grow past half of the document", paragraphs(40), edit{add(5, "Added.\n"), add(15, "Added.\n"), add(25, "Added.\n"), add(35, "Added.\n"), add(1, paragraphs(3)), remove(9), remove(13), remove(20), remove(24), remove(30), remove(33)}, 1, true},
-		{"a large change and a small one", "Before.\n\n" + rows(40) + paragraphs(20), edit{addRow(1), add(12, "Added.\n")}, 2, false},
+		{"a large change and a small one", "Before.\n\n" + rows(40) + paragraphs(20), edit{tableInPlaceOf(1, 30), add(12, "Added.\n")}, 2, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			start, ok := readWhole(t, test.name, parsedDoc(t, test.before))
