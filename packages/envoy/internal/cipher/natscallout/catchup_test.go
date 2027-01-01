@@ -27,6 +27,7 @@ const (
 	catchupAccount = "system:serviceaccount:example-ns:example-read-service"
 
 	catchupHeartbeat   = "envoy.catchup.v1.heartbeat.session.ses_a.context-a"
+	catchupQuestion    = "envoy.catchup.v1.old_mail.service.ses_a.context-a"
 	catchupReply       = "_INBOX_envoy.session.ses_a.context-a.catchup.reply"
 	catchupImportReply = "_R_.x"
 
@@ -232,7 +233,7 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 		natsgrant.CatchupStoreInbox + ".reply", catchupImportReply, catchupHeartbeat,
 	}
 	refusedSubscribes := []string{
-		natsgrant.CatchupHeartbeats + " another-queue", "envoy.catchup.v1.read.session.*.*", "envoy.catchup.v1.read.session.*.* another-queue",
+		natsgrant.CatchupHeartbeats + " another-queue", "envoy.catchup.v1.old_mail.session.*.*", "envoy.catchup.v1.read.session.*.*", "envoy.catchup.v1.read.session.*.* another-queue",
 		catchupReply, natsgrant.CatchupStoreInbox + ".reply", "_INBOX.other.reply",
 	}
 	for _, row := range []struct {
@@ -266,6 +267,11 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 				require.Equal(t, row.reaches, hub.storesPresence(t, key), "%s is stored", key)
 			}
 			require.True(t, hub.receives(t, login, natsgrant.CatchupHeartbeats, "", catchupHeartbeat), "the heartbeats with no queue")
+			for _, subject := range []string{catchupQuestion, natsgrant.CatchupAnswerInbox + ".a.b"} {
+				require.True(t, hub.publishes(t, login, subject), "a publish on %s", subject)
+			}
+			require.True(t, hub.receives(t, login, natsgrant.CatchupOldMail, "", catchupQuestion), "the questions for old mail with no queue")
+			require.True(t, hub.receives(t, login, natsgrant.CatchupAnswerInbox+".>", "", natsgrant.CatchupAnswerInbox+".a.b"), "the word that comes back")
 			for _, subject := range []string{"envoy.catchup.v1.list.session.*.*", "envoy.catchup.v1.mail.session.*.*", "envoy.catchup.v1.receipt.session.*.*", "envoy.catchup.v1.refuse.session.*.*", "envoy.catchup.v1.read.session.*.*"} {
 				probe := strings.ReplaceAll(subject, "*.*", "ses_a.context-a")
 				require.True(t, hub.receives(t, login, subject, natsgrant.CatchupQueue, probe))
@@ -300,13 +306,14 @@ func TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress(t *testing.T
 	t.Parallel()
 	refusedPublishes := []string{
 		catchupReply, catchupImportReply, "_INBOX_envoy.session.ses_a.context-a.roles.reply", "_INBOX.other.reply", catchupHeartbeat,
+		catchupQuestion, natsgrant.CatchupAnswerInbox + ".reply",
 		"$KV.envoy_role_claims.INFRA.controller", "$O.envoy_intake_bodies.C.x",
 		"$JS.API.DIRECT.GET." + presenceStream, "$JS.API.DIRECT.GET." + presenceStream + "." + presenceKey,
 		"$JS.API.INFO", "$JS.API.STREAM.MSG.DELETE." + presenceStream, "$JS.API.STREAM.PURGE." + presenceStream,
 		"$JS.API.STREAM.DELETE." + presenceStream, "$JS.API.CONSUMER.CREATE." + presenceStream + ".reader",
 		"notifications.agent.ses_a",
 	}
-	refusedSubscribes := []string{natsgrant.CatchupHeartbeats, catchupReply, natsgrant.CatchupAnswerInbox + ".reply", "_INBOX.other.reply", presenceKey}
+	refusedSubscribes := []string{natsgrant.CatchupHeartbeats, natsgrant.CatchupOldMail, catchupReply, natsgrant.CatchupAnswerInbox + ".reply", "_INBOX.other.reply", presenceKey}
 	for _, row := range []struct {
 		name    string
 		widened natsgrant.Permissions
