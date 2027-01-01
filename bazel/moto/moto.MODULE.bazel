@@ -4,7 +4,7 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 
 http_archive(
     name = "moto_python",
-    build_file_content = 'exports_files(["bin/python3.12"]) filegroup(name = "files", srcs = ["bin/python3.12"] + glob(["lib/python3.12/**"], exclude = ["lib/python3.12/ensurepip/**", "lib/python3.12/idlelib/**", "lib/python3.12/site-packages/**", "lib/python3.12/tkinter/**", "lib/python3.12/turtledemo/**"]), visibility = ["//visibility:public"])',
+    build_file_content = 'exports_files(["bin/python3.12"])\nfilegroup(name = "files", srcs = ["bin/python3.12"] + glob(["lib/python3.12/**"], exclude = ["lib/python3.12/ensurepip/**", "lib/python3.12/idlelib/**", "lib/python3.12/site-packages/**", "lib/python3.12/tkinter/**", "lib/python3.12/turtledemo/**"]), visibility = ["//visibility:public"])',
     sha256 = "482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad",
     strip_prefix = "python",
     urls = ["https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"],

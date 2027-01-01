@@ -1,4 +1,4 @@
-"""Pin the moto server that the `moto` test service runs: write moto.MODULE.bazel and wheels.bzl.
+"""Pin the moto server that the `moto` test service runs: write moto.MODULE.bazel and pins.bzl.
 
 Run it from the repository root, with uv on PATH: python3 bazel/moto/lock.py
 
@@ -60,11 +60,12 @@ def archive(name, build, sha256, url, **extra):
 
 
 def main():
-    stdlib = f"lib/python{SERIES}"
+    python = f"python{SERIES}"
+    stdlib = f"lib/{python}"
     left_out = json.dumps([f"{stdlib}/{part}/**" for part in STDLIB_LEFT_OUT])
     python_build = (
-        f'exports_files(["bin/python{SERIES}"]) '
-        f'filegroup(name = "files", srcs = ["bin/python{SERIES}"] + glob(["{stdlib}/**"], exclude = {left_out}), '
+        f'exports_files(["bin/{python}"])\\n'
+        f'filegroup(name = "files", srcs = ["bin/{python}"] + glob(["{stdlib}/**"], exclude = {left_out}), '
         'visibility = ["//visibility:public"])'
     )
     python_url = f"{RELEASE}/{ASSET.replace('+', '%2B')}"
@@ -82,8 +83,10 @@ def main():
     use = 'http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")\n\n'
     (HERE / "moto.MODULE.bazel").write_text(HEADER + use + "\n".join(blocks))
     listed = "".join(f'    "{name}",\n' for name in names)
-    doc = '"""The repositories of the wheels that moto.MODULE.bazel pins."""\n\n'
-    (HERE / "wheels.bzl").write_text(HEADER + doc + "MOTO_WHEELS = [\n" + listed + "]\n")
+    doc = '"""The interpreter and the wheel repositories that moto.MODULE.bazel pins."""\n\n'
+    (HERE / "pins.bzl").write_text(
+        HEADER + doc + f'MOTO_PYTHON = "{python}"\n\nMOTO_WHEELS = [\n' + listed + "]\n"
+    )
     print(f"lock.py: pinned CPython {PYTHON} and {len(names)} wheels")
 
 
