@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -414,6 +416,35 @@ func (h *heldRig) carriesOn(t *testing.T, s *side, when string) {
 	}
 }
 
+func TestTheNextProxyCallRefusesAHoldNote(t *testing.T) {
+	t.Parallel()
+	h := newHeldRig(t, metrics.New(), nil)
+	ada := &side{
+		who: "ada", placeholder: workerPlaceholder, value: workerValue,
+		grantID: testGrantID, open: h.client(workerPlaceholder),
+	}
+	h.served(t, ada.open, ada, "before the hold note")
+	h.dispatch.SetDown(true)
+
+	const bound = 10 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), bound)
+	defer cancel()
+	notes := oauthstore.New(h.store.Pool)
+	if err := notes.EndLost(ctx, []wire.AccessLoss{{
+		ID: "01a27f00-a000-7000-8000-000000000001", Person: heldPerson,
+		Held: true, RecordedAt: h.clock.read(),
+	}}); err != nil {
+		t.Fatalf("apply the hold note: %v", err)
+	}
+
+	start := time.Now()
+	ada.open.Timeout = bound
+	h.refusedOnOpen(t, ada, http.StatusForbidden, "MEMBERSHIP_HELD", adaHeld, "after the hold note")
+	if elapsed := time.Since(start); elapsed > bound {
+		t.Errorf("next proxy request took %v after the note, want at most %v", elapsed, bound)
+	}
+}
+
 // TestHeldAirlockOpenConnectionIsRefused: for ada, a new connection, a request on an open bound
 // connection with the grant's values cached, a joined connection and a streamed answer are each
 // served; the stand-in then answers ada held and the gate's clock moves past 30 seconds. A new
@@ -424,7 +455,7 @@ func (h *heldRig) carriesOn(t *testing.T, s *side, when string) {
 // all the same. With the stand-in refusing the broker's account, a new request is refused 503
 // HOLD_UNCHECKABLE, and a carried call is left alone. Bob's are served throughout the hold.
 //
-// The named reverts: take the gate's check out of serveProxy, serveBound or watchHold, and the
+// The named reverts: take the gate's check out of serveProxy, serveBound or readCarried, and the
 // row of that path fails naming ada served; read hold.ErrUncheckable as nil in holdRefusal, and
 // the rows of the uncheckable case fail naming it.
 // If this test fails because it is brittle, delete it.
