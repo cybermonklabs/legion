@@ -21,6 +21,7 @@ import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff"
 import { pageHairBorder, pagePaperBg, textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
 import { MentionComposer } from "../conversation/MentionComposer";
+import { useCardReadPending } from "../inbox/ask-read-copy";
 import { PaneFrame } from "../inbox/PaneDocument";
 import type { ThreadTurn, TurnActions } from "../inbox/ThreadBody";
 import { PaneCard } from "../inbox/ThreadPane";
@@ -92,7 +93,11 @@ export function ConversationPin({
   readonly kind: ConversationPinKind;
   readonly onMenuPress?: (() => void) | undefined;
 }): ReactNode {
-  const [pinned, toggle] = usePin(issueKey, conversationItemId(kind, id));
+  const [pinned, togglePin] = usePin(issueKey, conversationItemId(kind, id));
+  const readPending = useCardReadPending();
+  const toggle = () => {
+    if (!readPending()) togglePin();
+  };
   if (onMenuPress === undefined) return <CardPin onPin={toggle} pinned={pinned} />;
   return (
     // biome-ignore lint/plugin/native-control: a row of the card head's More menu, drawn as its other rows are; the design MenuItem stands only in the design Menu

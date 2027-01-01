@@ -35,6 +35,7 @@ import {
 } from "../../api/query-client";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
+import { useCardReadPending } from "../inbox/ask-read-copy";
 import { sendMade } from "../shell/typing-hold";
 import { isConflict } from "./conflicts";
 import {
@@ -510,6 +511,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   });
   const mutation = useMutation(mutationOptions);
   const { mutate: makePress, mutateAsync: makePressAsync } = mutation;
+  const readPending = useCardReadPending();
   const newPress = useCallback(
     (variables: TVariables, ending?: Error | null): Press<TVariables> => {
       const press = { key: newSendKey(), unseen: unseenUnderANewKey(ending), variables };
@@ -526,9 +528,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         UseMutateFunction<TData | null, DefaultError, TVariables, TContext>
       >
     ) => {
+      if (readPending()) return;
       makePress(newPress(variables as TVariables), pressCallbacks(callbacks));
     },
-    [makePress, newPress]
+    [makePress, newPress, readPending]
   );
   const mutateAsync = useCallback(
     (
@@ -546,7 +549,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   const again = useCallback(
     (press: KeyedPress<TVariables>) => {
       const made = held.current.find((each) => each === press);
-      if (made === undefined) {
+      if (made === undefined || readPending()) {
         return false;
       }
       held.current = held.current.filter((each) => each !== made);
@@ -555,7 +558,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       makePress(made);
       return true;
     },
-    [makePress]
+    [makePress, readPending]
   );
   const newest = mutation.variables;
   const newestMethod =
@@ -564,9 +567,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       : undefined;
   const newestEnding = mutation.error;
   const anew = useCallback(
-    (variables: TVariables, ending: Error | null | undefined) =>
-      makePress(newPress(variables, ending)),
-    [makePress, newPress]
+    (variables: TVariables, ending: Error | null | undefined) => {
+      if (!readPending()) makePress(newPress(variables, ending));
+    },
+    [makePress, newPress, readPending]
   );
   const retry = useCallback(() => {
     if (newest !== undefined && !again(newest)) anew(newest.variables, newestEnding);
@@ -624,6 +628,7 @@ export function useSubjectWrites<TData>({
   readonly own: OwnPresses;
 }): SubjectWrites {
   const writes = useWrites();
+  const readPending = useCardReadPending();
   const ownRef = useRef(own);
   ownRef.current = own;
   const [retriedKeptId, setRetriedKeptId] = useState<number | undefined>(undefined);
@@ -765,6 +770,7 @@ export function useSubjectWrites<TData>({
       refusal,
       refused,
       retry: () => {
+        if (readPending()) return;
         retriedKeptRef.current = id;
         retriedKeptBodyRef.current = keptRequest.body;
         retriedKeptRefusalRef.current = refusal;
@@ -777,7 +783,17 @@ export function useSubjectWrites<TData>({
         writes.retry(id);
       },
     };
-  }, [alertedKeptId, drawnFor, heldRetry, keptRow, retries, shownRefused, surface, writes]);
+  }, [
+    alertedKeptId,
+    drawnFor,
+    heldRetry,
+    keptRow,
+    readPending,
+    retries,
+    shownRefused,
+    surface,
+    writes,
+  ]);
 
   useEffect(
     () =>

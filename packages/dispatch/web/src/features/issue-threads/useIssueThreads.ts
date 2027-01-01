@@ -1,6 +1,8 @@
+import type { AskThreadRow } from "@legion/contracts";
 import {
   hashKey,
   infiniteQueryOptions,
+  type QueryClient,
   type QueryKey,
   replaceEqualDeep,
   type UseQueryResult,
@@ -32,6 +34,8 @@ import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
+import { isDecisionAsk } from "../inbox/ask-decision";
+import { offerAskRead } from "../inbox/ask-read-copy";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
 import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
@@ -100,18 +104,42 @@ export const issueMessageThreadsQuery = (key: string, narrowing: MessageNarrowin
     retry: pageRetry,
   });
 
+function offerListedAsks(
+  client: QueryClient,
+  rows: readonly AskThreadRow[],
+  listedAt: number
+): void {
+  for (const row of rows) {
+    const { last_activity_at: _activity, last_reply: _reply, thread, ...ask } = row;
+    if (
+      thread === undefined ||
+      thread === null ||
+      ask.kind === "approval" ||
+      (ask.approval !== undefined && ask.approval !== null) ||
+      isDecisionAsk(ask)
+    ) {
+      continue;
+    }
+    offerAskRead(client, { ...thread, ask }, listedAt);
+  }
+}
+
 export const issueAskThreadsQuery = (key: string, author?: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
     queryKey: ["asks", key, "threads", TAB_READ, { author: author ?? null }],
-    queryFn: ({ pageParam }) =>
-      api.listAskThreads(key, {
+    queryFn: async ({ client, pageParam }) => {
+      const listedAt = Date.now();
+      const page = await api.listAskThreads(key, {
         author,
         before: pageParam ?? undefined,
         limit: ISSUE_THREADS_PAGE,
         thread: "1",
-      }),
+      });
+      offerListedAsks(client, page.threads ?? [], listedAt);
+      return page;
+    },
     getNextPageParam: (page) => page.before ?? undefined,
     retry: pageRetry,
   });
@@ -757,9 +785,21 @@ export function useIssueThread(
   listed: IssueThreadsEntry | undefined
 ): IssueThreadOpening | undefined {
   const look = id !== undefined && listed === undefined;
+  const client = useQueryClient();
+  const askRead = askQuery(id);
   const reads = useQueries({
     queries: [
-      { ...askQuery(id), enabled: look, retry: false },
+      {
+        enabled: look,
+        meta: askRead.meta,
+        queryKey: [...askRead.queryKey],
+        queryFn: async () => {
+          const read = await api.getAsk(id ?? "");
+          offerAskRead(client, read);
+          return read;
+        },
+        retry: false,
+      },
       { ...commentQuery(id), enabled: look, retry: false },
       { ...messageQuery(issue.key, id), enabled: look, retry: false },
       { ...handoffQuery(id ?? ""), enabled: look, retry: false },

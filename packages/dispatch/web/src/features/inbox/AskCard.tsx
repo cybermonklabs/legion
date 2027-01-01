@@ -40,6 +40,7 @@ import type { AskCardHead } from "./AskFrameHead";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
+import { HeldAskContext } from "./ask-read-copy";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
@@ -134,7 +135,15 @@ export type AskCardProps = AskCardParts &
     | { head: AskCardHead | undefined; headFrame: AskCardHeadFrameComponent }
   );
 
-export const AskCard = memo(function AskCard({
+export const AskCard = memo(function AskCard(props: AskCardProps): ReactNode {
+  return (
+    <HeldAskContext value={props.ask.id}>
+      <AskCardBody {...props} />
+    </HeldAskContext>
+  );
+});
+
+function AskCardBody({
   artifactSlug,
   ask,
   owner,
@@ -469,4 +478,4 @@ export const AskCard = memo(function AskCard({
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
     </>
   );
-});
+}

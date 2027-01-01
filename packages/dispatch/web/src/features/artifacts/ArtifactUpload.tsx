@@ -33,6 +33,7 @@ import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { useCardReadPending } from "../inbox/ask-read-copy";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import {
   dangerText,
@@ -290,6 +291,7 @@ export function useDraftUploadWithCounter<Draft = void>({
 }: DraftUploadCounter<Draft>): DraftUpload<Draft> {
   const queryClient = useQueryClient();
   const retryGuard = useSubmitGuard();
+  const readPending = useCardReadPending();
   const upload = useKeyedWrite<
     UploadResult,
     {
@@ -334,6 +336,7 @@ export function useDraftUploadWithCounter<Draft = void>({
     draft: Draft,
     uploadSource?: UploadSource
   ) => {
+    if (readPending()) return;
     upload.forgetUnanswered();
     void send(files, owner, draft, uploadSource);
   };
@@ -343,7 +346,7 @@ export function useDraftUploadWithCounter<Draft = void>({
     draft: Draft,
     uploadSource?: UploadSource
   ): boolean => {
-    if (files === null || files.length === 0) return false;
+    if (files === null || files.length === 0 || readPending()) return false;
     take([...files], owner, draft, uploadSource);
     return true;
   };
@@ -364,7 +367,7 @@ export function useDraftUploadWithCounter<Draft = void>({
     refusedDraft: upload.variables?.draft,
     retry: () => {
       const last = upload.variables;
-      if (last === undefined) {
+      if (last === undefined || readPending()) {
         return;
       }
       retryGuard.guard(() => {

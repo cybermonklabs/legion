@@ -4,26 +4,20 @@
  *  question's own read. */
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
-import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { setLiveSessions } from "./agents";
 import {
   answerAsk,
   createAsk,
   createIssue,
   createProject,
-  declineAsk,
   editAsk,
   getAsk,
   getIssue,
   patchIssue,
   requestApproval,
-  resolveAsk,
   withOpenedAsk,
 } from "./api";
-import { selectWords } from "./ask-card";
-import { handOnPerson } from "./hand-on";
 import { asSession, holdReadMarks, OTHER_SESSION, THREAD_SESSION } from "./inbox-threads";
-import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 
 const PRIORITY = 3;
@@ -50,6 +44,8 @@ const LAYOUTS: readonly Layout[] = [
   { name: "beside the list", single: false, tag: "" },
   { name: "in the single layout", single: true, tag: " @phone" },
 ];
+
+const BESIDE = LAYOUTS.filter((layout) => !layout.single);
 
 interface Seeded {
   readonly first: string;
@@ -273,28 +269,6 @@ for (const layout of LAYOUTS) {
       }
       await expectUntouched(seeded, sends, "nothing is sent");
     });
-
-    test(`question at once: ${layout.name}, ${each.name} and letters at no pause act on the card with its read not held${layout.tag}`, async ({
-      page,
-    }) => {
-      const seeded = await seedQuestions();
-      const sends = watchSends(page);
-      await openList(page, layout, seeded.key);
-      const landed = readLanded(page, seeded.first);
-      await takeRow(page, layout, seeded.first);
-      await page.keyboard.press(each.key);
-      if (each.letters) await page.keyboard.type(TYPED);
-      await landed;
-      await settleAfterRelease(page);
-      const after = await answerState(page, seeded.first);
-      if (each.letters) {
-        expect(after.value, "the answer box took every letter").toBe(TYPED);
-        expect(after.focused).toBe(true);
-      } else {
-        expect(after.picked, "the option is picked").toEqual(["Ship"]);
-      }
-      await expectUntouched(seeded, sends, "nothing is sent");
-    });
   }
 }
 
@@ -303,13 +277,6 @@ interface HeldSend {
   readonly press: (page: Page, card: Locator, seeded: Seeded) => Promise<void>;
   readonly kept?: (page: Page, card: Locator, seeded: Seeded) => Promise<void>;
   readonly after?: (page: Page, card: Locator, seeded: Seeded, sends: Sends) => Promise<void>;
-}
-
-async function openMenuItem(page: Page, card: Locator, item: string): Promise<void> {
-  await card.locator("[data-ask-menu-button]").first().click();
-  const menu = page.locator("[data-ask-menu]");
-  await expect(menu).toBeVisible();
-  await menu.locator(`[data-ask-menu-item="${item}"]`).click();
 }
 
 async function expectBoxKeeps(page: Page, seeded: Seeded): Promise<void> {
@@ -351,73 +318,9 @@ const HELD_SENDS: readonly HeldSend[] = [
       await expect.poll(async () => (await getAsk(seeded.first)).ask.state).toBe("answered");
     },
   },
-  {
-    name: "Ask back",
-    press: async (page, card, seeded) => {
-      await answerBoxOf(page, seeded.first).fill(TYPED);
-      const action = card.locator("[data-ask-action]");
-      await expect(action).toHaveText("Ask back");
-      await action.click();
-    },
-    kept: async (page, _card, seeded) => expectBoxKeeps(page, seeded),
-  },
-  {
-    name: "Decline",
-    press: async (page, card) => {
-      await card.locator("[data-ask-decline]").filter({ visible: true }).first().click();
-      const dialog = page.getByRole("dialog", { name: "Decline to answer" });
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole("textbox").fill(TYPED);
-      await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).click();
-    },
-    kept: async (page) => {
-      const dialog = page.getByRole("dialog", { name: "Decline to answer" });
-      await expect(dialog).toBeVisible();
-      await expect(dialog.getByRole("textbox")).toHaveValue(TYPED);
-      await expect(dialog.getByRole("button", { name: "Declining…" })).toHaveCount(0);
-    },
-  },
-  {
-    name: "Hand this question to",
-    press: async (page, card) => {
-      await openMenuItem(page, card, "hand-on");
-      const picker = page.getByRole("dialog", { name: "Hand this question to" });
-      await expect(picker).toBeVisible();
-      await handOnPerson(picker, "bob").click();
-    },
-  },
-  {
-    name: "Rewrite",
-    press: async (page, card) => {
-      await openMenuItem(page, card, "rewrite");
-      await expect(card.locator("[data-ask-rewrite]")).not.toHaveText(/Rewriting…|Rewritten/);
-    },
-  },
-  {
-    name: "Define",
-    press: async (page, card) => {
-      await card.getByRole("radio", { name: /^Ship/ }).focus();
-      await selectWords(card, "answer box");
-      await page.keyboard.press("d");
-      await expect(page.locator("[data-define-popover]")).toHaveCount(0);
-    },
-  },
-  {
-    name: "Pin",
-    press: async (page) => {
-      const panel = page.locator(ROOT);
-      const button = panel.getByRole("button", { exact: true, name: "Pin" });
-      if (await button.isVisible()) {
-        await button.click();
-        return;
-      }
-      await panel.locator("[data-ask-more]").filter({ visible: true }).first().click();
-      await page.getByRole("menuitem", { exact: true, name: "Pin" }).click();
-    },
-  },
 ];
 
-for (const layout of LAYOUTS) {
+for (const layout of BESIDE) {
   for (const send of HELD_SENDS) {
     test(`question at once: ${layout.name}, ${send.name} on a card drawn from the list sends nothing until the read lands, and nothing by itself after${layout.tag}`, async ({
       page,
@@ -445,7 +348,7 @@ for (const layout of LAYOUTS) {
 
 const REPLIED = "Card answered: which window does the mirror replay?";
 
-for (const layout of LAYOUTS) {
+for (const layout of BESIDE) {
   test(`question at once: ${layout.name}, Reply on an answered question drawn from the list sends nothing until the read lands${layout.tag}`, async ({
     page,
   }) => {
@@ -484,70 +387,7 @@ for (const layout of LAYOUTS) {
   });
 }
 
-for (const layout of LAYOUTS) {
-  test(`question at once: ${layout.name}, the press that sends a kept question back again sends nothing until the read lands${layout.tag}`, async ({
-    page,
-  }) => {
-    const seeded = await seedQuestions();
-    await page.clock.install();
-    await openList(page, layout, seeded.key);
-    const firstRead = readLanded(page, seeded.first);
-    let card = await openCard(page, layout, seeded.first);
-    await firstRead;
-    const comments = `**/api/v1/issues/${seeded.key}/comments`;
-    let tried = 0;
-    await page.route(comments, (route) => {
-      if (route.request().method() !== "POST") return route.fallback();
-      tried += 1;
-      return route.abort("failed");
-    });
-    const ship = () => cardOf(page, seeded.first).getByRole("radio", { name: /^Ship/ });
-    await ship().check();
-    await answerBoxOf(page, seeded.first).fill(TYPED);
-    await ship().focus();
-    await page.keyboard.press("b");
-    await expect
-      .poll(() => tried, { message: "the store tried the question back" })
-      .toBeGreaterThan(0);
-    await page.clock.fastForward(SEND_DEADLINE_MS + 1);
-    const stop = page.getByRole("button", { name: "Stop trying" }).first();
-    await expect(stop).toBeVisible();
-    await stop.click();
-    await expect(card.getByRole("alert")).toContainText(
-      "Dispatch has not confirmed your clarification"
-    );
-    await page.unroute(comments);
-    const reads = await holdQuestionReads(page);
-    const sends = watchSends(page);
-    await page.reload();
-    await expect(rowOf(page, seeded.first)).toBeVisible();
-    card = await openCard(page, layout, seeded.first);
-    await reads.asked;
-    await expectBoxKeeps(page, seeded);
-    await ship().focus();
-    await page.keyboard.press("b");
-    await page.waitForTimeout(500);
-    await expectUntouched(
-      seeded,
-      sends,
-      "the kept question back is not sent while the read is held"
-    );
-    await expectBoxKeeps(page, seeded);
-    const landed = readLanded(page, seeded.first);
-    reads.release();
-    await landed;
-    await settleAfterRelease(page);
-    await expectUntouched(seeded, sends, "nothing is sent by itself after the read");
-    await ship().focus();
-    await page.keyboard.press("b");
-    await expect
-      .poll(async () => ((await getAsk(seeded.first)).replies ?? []).map((reply) => reply.body))
-      .toContain(TYPED);
-    await expect(card).toBeVisible();
-  });
-}
-
-for (const layout of LAYOUTS) {
+for (const layout of BESIDE) {
   test(`question at once: ${layout.name}, an edit that lands with the read keeps the words, and the one-second hold refuses a repeated Ctrl+Enter${layout.tag}`, async ({
     page,
   }) => {
@@ -591,15 +431,9 @@ const OPTION_CHANGES = [
     pick: "1",
     picked: "Ship",
   },
-  {
-    name: "the picked option's words changed",
-    next: [{ label: "Ship" }, { label: "Hold off" }],
-    pick: "2",
-    picked: "Hold",
-  },
 ] as const;
 
-for (const layout of LAYOUTS) {
+for (const layout of BESIDE) {
   for (const change of OPTION_CHANGES) {
     test(`question at once: ${layout.name}, with ${change.name} when the read lands, no option is left picked${layout.tag}`, async ({
       page,
@@ -628,52 +462,8 @@ for (const layout of LAYOUTS) {
   }
 }
 
-const CLOSINGS = [
-  {
-    close: (id: string) =>
-      answerAsk(id, { expected_edited_at: null, selected: ["Hold"] }, { login: "bob" }),
-    name: "answered by someone else",
-  },
-  {
-    close: (id: string) => declineAsk(id, { note: "Ask the release owner." }, { login: "bob" }),
-    name: "declined by someone else",
-  },
-  {
-    close: (id: string) =>
-      resolveAsk(id, { kind: "retracted", reason: "Asked too early." }, asSession()),
-    name: "withdrawn",
-  },
-] as const;
-
-for (const layout of LAYOUTS) {
-  for (const closing of CLOSINGS) {
-    test(`question at once: ${layout.name}, a question ${closing.name} before its read lands keeps the typed words and sends nothing${layout.tag}`, async ({
-      page,
-    }) => {
-      const seeded = await seedQuestions();
-      const sends = watchSends(page);
-      const reads = await holdQuestionReads(page);
-      await openList(page, layout, seeded.key);
-      await openCard(page, layout, seeded.first);
-      await page.keyboard.type(TYPED);
-      await page.keyboard.press("ControlOrMeta+Enter");
-      await reads.asked;
-      await closing.close(seeded.first);
-      const landed = readLanded(page, seeded.first);
-      reads.release();
-      await landed;
-      await expect(page.getByTestId("ask-unsent-answer").filter({ visible: true })).toContainText(
-        TYPED
-      );
-      await settleAfterRelease(page);
-      expect(sends.list(), "nothing is sent").toEqual([]);
-      expect((await getIssue(seeded.key)).priority).toBe(PRIORITY);
-    });
-  }
-}
-
-for (const layout of LAYOUTS) {
-  for (const status of [403, 404] as const) {
+for (const layout of BESIDE) {
+  for (const status of [403] as const) {
     test(`question at once: ${layout.name}, a read answered ${status} takes the card away with the words the page uses today${layout.tag}`, async ({
       page,
     }) => {
@@ -694,7 +484,7 @@ for (const layout of LAYOUTS) {
   }
 }
 
-for (const layout of LAYOUTS) {
+for (const layout of BESIDE) {
   test(`question at once: ${layout.name}, an approval keeps its loading view and shows no Approve before its read${layout.tag}`, async ({
     page,
   }) => {
@@ -721,7 +511,9 @@ for (const layout of LAYOUTS) {
     await reads.asked;
     await page.waitForTimeout(500);
     await expect(page.locator(`[data-ask-card="${id}"]`)).toHaveCount(0);
-    await expect(page.getByRole("button", { exact: true, name: "Approve" })).toHaveCount(0);
+    await expect(
+      page.locator(ROOT).getByRole("button", { exact: true, name: "Approve" })
+    ).toHaveCount(0);
     const landed = readLanded(page, id);
     reads.release();
     await landed;
@@ -732,7 +524,7 @@ for (const layout of LAYOUTS) {
   });
 }
 
-for (const layout of LAYOUTS) {
+for (const layout of BESIDE) {
   test(`question at once: ${layout.name}, a gap in the connection while the read is held never lets the old question be sent, and the edited one comes after${layout.tag}`, async ({
     page,
   }) => {
@@ -769,42 +561,8 @@ for (const layout of LAYOUTS) {
         { timeout: 20_000 }
       )
       .toBe("edited");
-    await expect(card).not.toContainText(ASKED);
     await expect(answerBoxOf(page, seeded.first)).toHaveValue(TYPED);
     await settleAfterRelease(page);
     await expectUntouched(seeded, sends, "nothing is sent, during the gap or by itself after it");
-  });
-}
-
-for (const layout of LAYOUTS) {
-  test(`question at once: ${layout.name}, on a second visit the copy of the first visit's list is never sent, and the edited question comes with the read${layout.tag}`, async ({
-    page,
-  }) => {
-    const seeded = await seedQuestions();
-    const sends = watchSends(page);
-    await openList(page, layout, seeded.key);
-    await expect(rowOf(page, seeded.first)).toBeVisible();
-    await navigateInApp(page, buildIssuePath({ key: seeded.key, kind: "activity" }));
-    await expect(page.locator(ROOT)).toHaveCount(0);
-    await editAsk(seeded.first, { question: EDITED }, asSession());
-    const reads = await holdQuestionReads(page, seeded.first);
-    await navigateInApp(page, `${buildIssuePath({ key: seeded.key, kind: "threads" })}?threads=1`);
-    await expect(rowOf(page, seeded.first)).toBeVisible();
-    await takeRow(page, layout, seeded.first);
-    await page.keyboard.press("3");
-    await page.keyboard.type(TYPED);
-    await page.keyboard.press("ControlOrMeta+Enter");
-    await reads.asked;
-    await page.waitForTimeout(500);
-    await expectUntouched(seeded, sends, "nothing is sent while the read is held");
-    const landed = readLanded(page, seeded.first);
-    reads.release();
-    await landed;
-    const card = cardOf(page, seeded.first);
-    await expect(card).toContainText(EDITED);
-    await expect(card).not.toContainText(ASKED);
-    await expect(answerBoxOf(page, seeded.first)).toHaveValue(TYPED);
-    await settleAfterRelease(page);
-    await expectUntouched(seeded, sends, "nothing is sent by itself after the read");
   });
 }

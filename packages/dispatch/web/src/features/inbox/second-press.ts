@@ -7,6 +7,7 @@ import {
   useSubmitGuard,
 } from "../../hooks/useSubmitGuard";
 import { MODIFIER_KEYS } from "../shell/keymap";
+import { askReadPending, useAskReadLanding } from "./ask-read-copy";
 
 export const SECOND_PRESS_MS = 1_000;
 export const SAME_SPOT_PX = 24;
@@ -305,10 +306,11 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
       },
     };
   }, [item, queryClient]);
+  const landing = useAskReadLanding(queryClient, item);
   useLayoutEffect(() => {
     press.came();
     return press.leave;
-  }, [press]);
+  }, [press, landing]);
   useLayoutEffect(() => {
     if (!heldBefore.current && held) press.held();
     if (heldBefore.current && !held) press.freed();
@@ -356,11 +358,14 @@ export function useAskSubmitGuard(
   version?: string | null,
   documents?: string
 ): AskSubmitGuard {
+  const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const press = useItemPresses(askId, held, version, documents);
   return useMemo(() => {
     const guard = (action: PressAction, fn: () => void) =>
-      !press.isSecond(action) && submitGuard.guard(() => press.send(action, fn));
+      !askReadPending(queryClient, askId) &&
+      !press.isSecond(action) &&
+      submitGuard.guard(() => press.send(action, fn));
     return {
       guard,
       held: submitGuard.held,
@@ -368,9 +373,11 @@ export function useAskSubmitGuard(
         submitGuard.release();
         press.restart();
       },
-      press: press.press,
+      press: (action: PressAction, fn: () => void) => {
+        if (!askReadPending(queryClient, askId)) press.press(action, fn);
+      },
       cancelled: press.cancelled,
       retryLast: (action, { retry, variables }) => variables !== undefined && guard(action, retry),
     };
-  }, [press, submitGuard]);
+  }, [askId, press, queryClient, submitGuard]);
 }
