@@ -129,7 +129,7 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true}
 	var probed []string
 	refusals := map[string]string{}
-	for _, route := range core.RoutesAndEntries(table) {
+	for _, route := range table {
 		name := route.Method + " " + route.Pattern
 		if request, ours := reasoning[name]; ours {
 			delete(reasoning, name)

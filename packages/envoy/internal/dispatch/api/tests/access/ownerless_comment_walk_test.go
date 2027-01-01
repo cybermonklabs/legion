@@ -672,7 +672,7 @@ func (walk *ownerlessWalk) sendOtherRoutes(t *testing.T) {
 	tour, other := walk.tour, walk.tour.Issue(t).Key
 	tour.ServeBeside(testserver.OnlyACaseOf(t, tour.Served, http.MethodGet, "/asks/{id}"))
 	answers := map[string]string{}
-	for _, route := range core.RoutesAndEntries(tour.Table()) {
+	for _, route := range tour.Table() {
 		name := route.Method + " " + route.Pattern
 		if _, kinded := walk.kinded[name]; kinded || !strings.Contains(route.Pattern, "{id}") {
 			continue

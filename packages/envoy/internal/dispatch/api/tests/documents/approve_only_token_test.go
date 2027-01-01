@@ -189,7 +189,7 @@ func TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute(t *testing.T) {
 	const keys = "approve-only-state-"
 	sent, left := 0, 0
 	sentToCases, leftByCases := 0, 0
-	for _, route := range core.RoutesAndEntries(table) {
+	for _, route := range append([]core.ApiRouteForTest{}, table...) {
 		if route.ApproveStates == nil {
 			continue
 		}
