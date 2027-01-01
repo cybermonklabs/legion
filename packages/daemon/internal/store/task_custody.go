@@ -475,17 +475,28 @@ func readLatestTaskLaunch(ctx context.Context, tx pgx.Tx, issue, task, attempt s
 		order by l.launch desc limit 1`, issue, task, attempt))
 }
 
-// TaskLaunchExecutionEnded locks the sent launch until the outbox settles its notice.
-func TaskLaunchExecutionEnded(ctx context.Context, tx pgx.Tx, sent SavedTaskLaunch) (bool, error) {
-	var ended bool
-	err := tx.QueryRow(ctx, `select execution_ended_at is not null from task_agent_launches
-		where issue = $1 and task_key = $2 and attempt = $3::uuid and launch = $4
-		  and binding_id = $5::uuid and session = $6 for update`,
-		sent.Issue, sent.Task, sent.Attempt, sent.Launch, sent.BindingID, sent.Session).Scan(&ended)
+// TaskLaunchCanReleaseNotice locks the addressed launch until the outbox settles its notice.
+// The notice can move when the process ended or the launch retired and another launch took its process.
+func TaskLaunchCanReleaseNotice(ctx context.Context, tx pgx.Tx, sent SavedTaskLaunch) (bool, error) {
+	var released bool
+	err := tx.QueryRow(ctx, `select sent.execution_ended_at is not null or
+		(sent.ended_at is not null and sent.process_generation > 0 and exists (
+			select 1 from task_agent_launches successor
+			where successor.claim_token = sent.claim_token
+			  and successor.process_generation = sent.process_generation
+			  and successor.process_locator = sent.process_locator
+			  and successor.session <> sent.session
+			  and (successor.ended_at is null or
+				(successor.issue = sent.issue and successor.attempt = sent.attempt and successor.launch > sent.launch))
+		))
+		from task_agent_launches sent
+		where sent.issue = $1 and sent.task_key = $2 and sent.attempt = $3::uuid and sent.launch = $4
+		  and sent.binding_id = $5::uuid and sent.session = $6 for update of sent`,
+		sent.Issue, sent.Task, sent.Attempt, sent.Launch, sent.BindingID, sent.Session).Scan(&released)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	return ended, err
+	return released, err
 }
 
 func (s *Store) TaskLaunches(ctx context.Context, issue, task string) ([]SavedTaskLaunch, error) {

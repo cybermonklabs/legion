@@ -1555,9 +1555,9 @@ func TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost(t *testing.T) {
 
 func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 	for _, tc := range []struct {
-		name, brief, mismatch, whileUnread string
-		unread, unavailable                bool
-		wantNotices                        int
+		name, brief, mismatch, whileUnread, replay string
+		unread, unavailable                        bool
+		wantNotices                                int
 	}{
 		{name: "omitted before the check failed", wantNotices: 1},
 		{name: "the worker read the matching brief", brief: "build"},
@@ -1571,6 +1571,9 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 		{name: "another binding", brief: "build", mismatch: "binding", wantNotices: 1},
 		{name: "older Dispatch omits stored text", brief: "legacy", wantNotices: 1},
 		{name: "Dispatch cannot read the brief", brief: "build", unavailable: true},
+		{name: "a retired session gives way to a successor in the same process", replay: "session", wantNotices: 1},
+		{name: "a retired session gives way to a read brief in the same process", replay: "session", brief: "build"},
+		{name: "a legacy role replay checks the successor brief", replay: "role", brief: "build"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -1620,6 +1623,11 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 				snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Open: true, PullRequests: []dispatch.WorkflowPull{pull},
 					Tasks:    []dispatch.WorkflowTaskSlot{{Key: task, Attempt: custodyTestAttempt}},
 					Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, Current: true}}}}
+			if tc.replay != "" {
+				board.text.Text = "Build the change."
+				board.snapshot.Plan = &dispatch.WorkflowPlan{}
+				board.snapshot.Tasks[0].Role = string(claim.RoleImplementer)
+			}
 			switch tc.mismatch {
 			case "launch":
 				board.launch.Launch++
@@ -1633,10 +1641,15 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 			board.snapshot.Checks = []dispatch.WorkflowCheckSet{{Repository: liveRepo, Head: pull.Head,
 				Checks: []dispatch.WorkflowCheck{{ID: "build", State: "no", Reason: "fail", CI: "failure"}}}}
 			var sent []notify.Message
+			oldSession := c.Session
+			uncertain := errors.New("the notice was sent but its reply was lost")
 			listener := newListenerStandIn(t, http.StatusOK, fmt.Sprintf(`{"holder":%q}`, c.Session))
 			runner := &outbox{pool: st.Pool(), records: record.NewStore(), dispatch: board, project: r.project,
 				dispatchProject: "LEGION", supervisor: r.sup, notices: listener.publisher,
 				log: quietLogger(), now: func() time.Time { return at }, reportSender: func(ctx context.Context, m notify.Message) error {
+					if tc.replay == "session" && m.Target == oldSession {
+						return uncertain
+					}
 					if tc.whileUnread == "successor" {
 						var pinned string
 						var waiting bool
@@ -1668,11 +1681,54 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 				t.Fatal("no first CI notice was queued")
 			}
 			var id int64
-			if err := st.Pool().QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'role_message'`, custodyTestIssue).Scan(&id); err != nil {
+			if tc.replay == "role" {
+				if err := st.Pool().QueryRow(ctx, `update outbox set payload = payload - 'checkFailure'
+					where issue = $1 and kind = 'role_message' returning id`, custodyTestIssue).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := st.Pool().QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'role_message'`, custodyTestIssue).Scan(&id); err != nil {
 				t.Fatal(err)
 			}
 			row := claimedRow(t, runner, id)
-			answer := runner.execute(ctx, row)
+			var answer error
+			if tc.replay == "role" {
+				body := workflow.CheckFailureMessage(custodyTestIssue, liveRepo, pull.Number, "build", pull.Head)
+				if _, _, err := runner.firstPublish(ctx, row, record.FirstPublish{
+					Message: body, DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt),
+				}, body, nil); err != nil {
+					t.Fatal(err)
+				}
+				answer = uncertain
+			} else {
+				answer = runner.execute(ctx, row)
+			}
+			if tc.replay != "" {
+				if !errors.Is(answer, uncertain) {
+					t.Fatalf("first send did not leave an uncertain publication: %v", answer)
+				}
+				runner.settle(ctx, row, answer)
+				c.Abandoned = supervise.AbandonedSession{Session: oldSession, At: at}
+				c.Session = "ses-ci-command-replacement"
+				if _, err := st.PutClaim(ctx, c); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.EndLostTaskSession(ctx, launch, at); err != nil {
+					t.Fatal(err)
+				}
+				next := launch.TaskLaunch
+				next.Launch++
+				replacement, err := st.ReserveRunningTaskLaunch(ctx, next, take.TeamRun, token, c.Generation)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RecordTaskSession(ctx, replacement, c.Session); err != nil {
+					t.Fatal(err)
+				}
+				board.launch, board.proof, board.session, board.text = next, replacement.TaskLaunchProof, c.Session, text
+				at = at.Add(time.Hour)
+				row = claimedRow(t, runner, id)
+				answer = runner.execute(ctx, row)
+			}
 			if tc.unavailable || tc.unread && tc.brief == "build" {
 				if len(sent) != 0 || tc.unavailable && !errors.Is(answer, down) || tc.unread && !wait.OnlyRoutine(answer) {
 					t.Fatalf("before the worker read or Dispatch recovered, sent %d notices and got %v", len(sent), answer)
@@ -1787,6 +1843,9 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 			}
 			if len(sent) != 0 && (sent[0].Target != c.Session || sent[0].IdempotencyKey == "") {
 				t.Fatalf("sent without the addressed session or delivery key: %+v", sent[0])
+			}
+			if tc.replay != "" {
+				t.Logf("successor heard the check in %d notices with a %q check in its brief", len(sent), tc.brief)
 			}
 			if tc.whileUnread != "" || tc.unread && tc.brief == "build" {
 				t.Logf("CI notices after settlement = %d", len(sent))
@@ -1954,7 +2013,8 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 			Key     string `json:"idempotency_key"`
 			Target  string `json:"target_session"`
 		}
-		if json.Unmarshal(raw, &send) != nil || !strings.HasPrefix(send.Message, "The CI job for check") {
+		if json.Unmarshal(raw, &send) != nil || !strings.HasPrefix(send.Message, "The CI job for check") ||
+			tc.nextHead != "" && strings.HasPrefix(send.Message, ciFailureSummary(tc.nextHead)) {
 			forward.ServeHTTP(w, req)
 			return
 		}

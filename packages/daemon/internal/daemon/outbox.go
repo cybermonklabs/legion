@@ -2712,15 +2712,15 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	}
 	if first := row.FirstPublish; first != nil && first.TaskNoticeTarget.Session != "" {
 		target := first.TaskNoticeTarget
-		var ended bool
+		var targetReleased bool
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			ended, err = releaseEndedTaskNoticeTarget(ctx, tx, row, target)
+			targetReleased, err = releaseTaskNoticeTarget(ctx, tx, row, target)
 			return err
 		}); err != nil {
 			return err
 		}
-		if !ended {
+		if !targetReleased {
 			if check == nil {
 				return errors.New("the saved CI notice target has no failed check")
 			}
@@ -2786,7 +2786,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			TaskLaunch: launch.TaskLaunch, BindingID: launch.BindingID,
 			Session: launch.Session, Role: payload.Role, ReplayRolePublish: replayRolePublish,
 		}
-		if check != nil && !replayRolePublish {
+		if check != nil {
 			told, err := r.taskCheckInLaunchBrief(ctx, launch, *check)
 			if err != nil {
 				return err
@@ -2907,15 +2907,15 @@ func briefNamesTaskCheck(issue, text string, check record.TaskCheckFailure) bool
 
 func finishTaskNotice(row record.OutboxRow, target record.TaskNoticeTarget) *finishedWith {
 	return &finishedWith{keepTaskNotice: func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		return releaseEndedTaskNoticeTarget(ctx, tx, row, target)
+		return releaseTaskNoticeTarget(ctx, tx, row, target)
 	}}
 }
 
-func releaseEndedTaskNoticeTarget(ctx context.Context, tx pgx.Tx, row record.OutboxRow, target record.TaskNoticeTarget) (bool, error) {
-	ended, err := store.TaskLaunchExecutionEnded(ctx, tx, store.SavedTaskLaunch{
+func releaseTaskNoticeTarget(ctx context.Context, tx pgx.Tx, row record.OutboxRow, target record.TaskNoticeTarget) (bool, error) {
+	released, err := store.TaskLaunchCanReleaseNotice(ctx, tx, store.SavedTaskLaunch{
 		TaskLaunch: target.TaskLaunch, TaskLaunchProof: claim.TaskLaunchProof{BindingID: target.BindingID}, Session: target.Session,
 	})
-	if err != nil || !ended {
+	if err != nil || !released {
 		return false, err
 	}
 	return true, record.ClearTaskNoticeTarget(ctx, tx, row)
