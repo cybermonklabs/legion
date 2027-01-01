@@ -708,6 +708,15 @@ func TestAMessageNamesMoreOfItsSenderThanItsSessionOnlyOnTheWordOfItsListener(t 
 		"publish.of-another": {SessionID: "ses_b"},
 		"publish.itself":     {SessionID: "ses_b"},
 	}, senders)
+
+	confirmed := page.Copies[0]
+	require.Contains(t, confirmed.Body, "publish.through")
+	receipt := native.RoleReceiptRequest{HeldRole: held, Copy: confirmed.Copy, Seq: confirmed.Seq}
+	done := callFor(t, holder, native.RoleCallVerbReceipt, receipt, native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer)
+	require.Equal(t, native.RoleEndResultDone, done.Result)
+	before := s.written(t)
+	require.Equal(t, first, through.sends(t, "publish.through", role, stamp("ses_b", "a third title")), "a repeat with another stamp after the receipt")
+	require.Equal(t, before, s.written(t), "a store was written")
 }
 
 func TestAnUnnamedSendIsStoredOnceAndReadByTheHolder(t *testing.T) {
