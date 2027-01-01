@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -44,17 +45,49 @@ func TestMetricsGiveALockWaitAndHoldByName(t *testing.T) {
 		created <- answer
 	}
 	go create("First create")
-	waitingOn(t, database.Pool, "the first create to wait at the project's owner lock, holding the rank lock", `%public.owner_lock(%`)
+	waitingOn(t, database.Pool, "the first create to wait at the project's owner lock, holding the rank lock", store.OwnerLockStatement)
 	go create("Second create")
 	waitingOn(t, database.Pool, "the second create to wait at the rank lock", `%hashtext('issue-rank:'%`)
 	testwait.Span(t, 1200*time.Millisecond, "the waits and the hold this test reads are spans the server's lock timers measure on the wall clock; the holder's commit ends both waits, so it keeps the project's owner lock past one second before letting go")
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the owner lock: %v", err)
 	}
+	var first struct{ Key string }
 	for range 2 {
-		if answer := <-created; answer.status != http.StatusCreated {
+		answer := <-created
+		if answer.status != http.StatusCreated {
 			t.Fatalf("a create answered %s, want %d", answer, http.StatusCreated)
 		}
+		if first.Key == "" {
+			if err := json.Unmarshal(answer.body, &first); err != nil || first.Key == "" {
+				t.Fatalf("read the created issue's key from %s: %v", answer, err)
+			}
+		}
+	}
+
+	issueHolder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = issueHolder.Rollback(ctx) }()
+	if _, err := advisorystore.OwnerLocks(advisorystore.Exclusive, []string{store.IssueOwner(first.Key).LockKey()}).Exec(ctx, issueHolder); err != nil {
+		t.Fatalf("hold %s's owner lock: %v", first.Key, err)
+	}
+	patched := make(chan httpAnswer, 1)
+	go func() {
+		answer, err := process.trySend(http.MethodPatch, "/api/v1/issues/"+first.Key, `{"title":"Patched in its turn"}`, asUser(dispatchTestLogin))
+		if err != nil {
+			answer = httpAnswer{body: []byte(err.Error())}
+		}
+		patched <- answer
+	}()
+	waitingOn(t, database.Pool, "the PATCH to wait in its turn at the issue's owner lock", store.OwnerLockStatement)
+	testwait.Span(t, 1200*time.Millisecond, "the PATCH's wait in its turn is a span the server's lock timers measure on the wall clock, which the holder's commit ends")
+	if err := issueHolder.Commit(ctx); err != nil {
+		t.Fatalf("release the issue's owner lock: %v", err)
+	}
+	if answer := <-patched; answer.status != http.StatusOK {
+		t.Fatalf("the PATCH answered %s, want %d", answer, http.StatusOK)
 	}
 
 	answer := process.send(t, http.MethodGet, "/metrics", "", nil)
@@ -66,6 +99,7 @@ func TestMetricsGiveALockWaitAndHoldByName(t *testing.T) {
 		metric, lock string
 	}{
 		{"envoy_dispatch_advisory_lock_wait_seconds", "owner-lock/project"},
+		{"envoy_dispatch_advisory_lock_wait_seconds", "owner-lock/issue"},
 		{"envoy_dispatch_advisory_lock_wait_seconds", "issue-rank"},
 		{"envoy_dispatch_advisory_lock_hold_seconds", "issue-rank"},
 	} {

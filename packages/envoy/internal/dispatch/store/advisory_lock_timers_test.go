@@ -62,3 +62,48 @@ func TestTheSharedPoolAndADirectConnectionTimeAnAdvisoryLock(t *testing.T) {
 		})
 	}
 }
+
+// An owner's wait outside a turn, LockOwners and QueueLockOwners in a write phase alike, is the lock
+// registry's wait over owner keys, so the registry's timers observe one wait and one hold of the
+// owner's row for each.
+//
+//nolint:paralleltest // it installs the process's lock timers (advisorystore.Instrument), which every registry take of the test binary reaches.
+func TestAnOwnersWaitOutsideATurnIsTimedByItsRow(t *testing.T) {
+	ctx := testwait.Context(t)
+	database := openEmptyTestStore(t)
+	owner := IssueOwner("TIMED-1")
+	for _, wait := range []struct {
+		name string
+		lock func(context.Context, pgx.Tx) error
+	}{
+		{"LockOwners", func(ctx context.Context, tx pgx.Tx) error { return LockOwners(ctx, tx, owner) }},
+		{"QueueLockOwners", func(ctx context.Context, tx pgx.Tx) error {
+			return RunWrite(ctx, tx, func(b *WriteBatch) error {
+				QueueLockOwners(b, "", owner)
+				return nil
+			})
+		}},
+	} {
+		t.Run(wait.name, func(t *testing.T) {
+			registry := metrics.New()
+			advisorystore.Instrument(registry)
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(context.Background())
+			if err := wait.lock(ctx, tx); err != nil {
+				t.Fatalf("take %s's owner lock: %v", owner.Key, err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit: %v", err)
+			}
+			for _, metric := range []string{"envoy_dispatch_advisory_lock_wait_seconds", "envoy_dispatch_advisory_lock_hold_seconds"} {
+				want := metric + `_count{lock="owner-lock/issue"} 1`
+				if text := string(registry.Text(metric)); !strings.Contains(text, want+"\n") {
+					t.Errorf("%s has no line %q after one wait; it reads:\n%s", metric, want, text)
+				}
+			}
+		})
+	}
+}

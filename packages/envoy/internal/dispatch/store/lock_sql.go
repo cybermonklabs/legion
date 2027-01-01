@@ -60,9 +60,9 @@ func (t *lockSQLTokens) scan(sql string) bool {
 	return reader.FailAt() < 0
 }
 
-var reviewedLockTemplates = func() [4]lockSQLTokens {
-	var templates [4]lockSQLTokens
-	for i, sql := range [...]string{ownersLock, ownersLockShared, ownersTryLock, ownerKeysWait} {
+var reviewedLockTemplates = func() [2]lockSQLTokens {
+	var templates [2]lockSQLTokens
+	for i, sql := range [...]string{ownerKeysWait, ownersTryLock} {
 		if !templates[i].scan(sql) {
 			panic("reviewed lock SQL exceeds the recognition bound")
 		}

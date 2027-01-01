@@ -33,8 +33,8 @@ func OwnerLockWaiters(t testing.TB, database *store.Store) (waiting, holdingXid 
 		select count(*), count(*) filter (where backend_xid is not null)
 		from pg_stat_activity
 		where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
-		  and query like '%owner_lock%' and pid <> pg_backend_pid()
-	`).Scan(&waiting, &holdingXid); err != nil {
+		  and (query = $1 or query like '%owner_lock%') and pid <> pg_backend_pid()
+	`, store.OwnerLockStatement).Scan(&waiting, &holdingXid); err != nil {
 		t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 	}
 	return waiting, holdingXid

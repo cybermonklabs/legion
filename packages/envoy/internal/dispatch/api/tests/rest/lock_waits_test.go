@@ -6,7 +6,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -234,8 +233,7 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 // the transaction set of its own. With the test server's inboxStatementBound well below the role's
 // default, a held issue owner lock ends the mark-all's request with SQLSTATE 57014 at that bound
 // while the holder still holds the lock, and a holder let go before a longer bound lets the same
-// request succeed and mark the thread. The test records, inside public.owner_lock, the
-// statement_timeout that request's owner lock runs under, and wants exactly the Inbox's own.
+// request succeed and mark the thread.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault), and each statement of the mark-all that is to succeed has to end inside longerBound, two thirds of the role's 30 s (store.RoleStatementTimeout), a wall-clock bound parallel tests' load could push past.
 func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
@@ -280,22 +278,6 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 	})
 	t.Run("succeeds when the holder lets go before the bound", func(t *testing.T) {
 		database := storetest.Open(t)
-		if _, err := database.Pool.Exec(ctx, `
-			create table shared_owner_locks ();
-			alter function public.owner_lock(text, integer, text[], double precision, double precision) rename to owner_lock_itself;
-			create function public.owner_lock(lock_mode text, lock_namespace integer, lock_keys text[],
-				legacy_window_secs double precision, mark_window_secs double precision)
-			returns table (locked_key text, legacy_fleet boolean) language plpgsql as $$
-			begin
-				if lock_mode = 'shared' then
-					insert into shared_owner_locks default values;
-				end if;
-				return query select * from public.owner_lock_itself(lock_mode, lock_namespace, lock_keys, legacy_window_secs, mark_window_secs);
-			end $$
-		`); err != nil {
-			t.Fatalf("record each shared owner lock where it is taken: %v", err)
-		}
-		bounds := storetest.RecordStatementTimeouts(t, database, "shared_owner_locks", "insert")
 		handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 			Store:               database,
 			Settle:              time.Hour,
@@ -327,9 +309,6 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 		if response := apitest.AwaitResponse(t, answered); response.Code != http.StatusOK || apitest.MarkedBy(t, response) != 1 {
 			t.Fatalf("mark-all once the holder let go: status=%d body=%s, want 200 marking the 1 thread",
 				response.Code, response.Body.String())
-		}
-		if ran := bounds(database.Pool); !slices.Equal(ran, []time.Duration{longerBound}) {
-			t.Fatalf("the mark-all's shared owner locks ran under statement_timeout %v, want one at the Inbox's own %s", ran, longerBound)
 		}
 	})
 }

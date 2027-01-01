@@ -2,11 +2,14 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type WriteBatch struct {
@@ -17,10 +20,35 @@ type WriteBatch struct {
 	locks  queuedLocks
 	owners []Owner
 	rows   []*pgx.QueuedQuery
+	keys   advisorystore.Batch
+	waits  []namedKeyWait
 
 	ownerRules []OwnerRule
 	switches   []ownerSwitches
 	asOwner    bool
+}
+
+type namedKeyWait struct {
+	answer *advisorystore.KeyAnswer
+	what   string
+}
+
+func (b *WriteBatch) queueOwnerWait(what string, owners []Owner) {
+	keys := ownerKeys(owners)
+	restore := queueAround(func(sql string) { b.Queue("lift a lock wait's default statement_timeout", sql) }, LiftDefaultStatementTimeout)
+	answer := b.keys.QueueKeys(&b.batch, advisorystore.WaitKeys(keys, turnExclusive.each(len(keys))))
+	b.builds = append(b.builds, nil)
+	b.waits = append(b.waits, namedKeyWait{answer: answer, what: what})
+	restore()
+}
+
+func nameFailedWait(waits []namedKeyWait, err error) error {
+	for _, wait := range waits {
+		if answered := wait.answer.Err(); answered != nil && errors.Is(err, answered) {
+			return fmt.Errorf("%s: %w", wait.what, err)
+		}
+	}
+	return err
 }
 
 type lastStatement struct {
@@ -193,8 +221,8 @@ func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx) error {
 			b.Queue(what, sql, args...)
 		}
 	}
-	queued, builds, rules, switches := b.batch.QueuedQueries, b.builds, b.ownerRules, b.switches
-	b.batch, b.builds, b.ownerRules, b.switches = pgx.Batch{}, nil, nil, nil
+	queued, builds, rules, switches, keys, waits := b.batch.QueuedQueries, b.builds, b.ownerRules, b.switches, b.keys, b.waits
+	b.batch, b.builds, b.ownerRules, b.switches, b.keys, b.waits = pgx.Batch{}, nil, nil, nil, advisorystore.Batch{}, nil
 	for _, rule := range rules {
 		if err := checkOwnerRule(ctx, rule); err != nil {
 			return err
@@ -229,11 +257,11 @@ func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx) error {
 		end, nextLifted, buildErr := partEnd(queued, start, sendBound, size, lifted)
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
-			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+			if err := keys.Send(ctx, tx, &batch).Close(); err != nil {
 				if len(switches) > 0 {
 					RollbackDetached(ctx, tx)
 				}
-				return err
+				return nameFailedWait(waits, err)
 			}
 			for index := start; index < end; index++ {
 				queued[index].Arguments, queued[index] = nil, nil
