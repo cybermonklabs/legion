@@ -311,7 +311,7 @@ export function DefinePopover({
   }, [range, rect]);
 
   const tooltips = useTooltips();
-  const prose = `text-[13px] leading-5 ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
+  const prose = `text-sm leading-prose ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
   const failure =
     definition === undefined
       ? answer?.failure
