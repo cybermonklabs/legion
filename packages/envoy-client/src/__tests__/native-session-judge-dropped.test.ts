@@ -1,6 +1,19 @@
 import { expect, test } from "bun:test";
-import { Bench, copy, ID, page, read, receipt } from "../../test/native/session-judge/cases";
+import {
+  Bench,
+  copy,
+  ID,
+  page,
+  read,
+  receipt,
+} from "../../test/native/session-judge/cases";
 import { SESSION } from "../../test/native/session-judge/context";
+import { OMITTED } from "../../test/native/session-judge/demands";
+import type { Facts } from "../../test/native/session-judge/facts";
+import { EMPTY_HOST } from "../../test/native/session-judge/host";
+import { NOTHING } from "../../test/native/session-judge/nothing";
+import { readSent } from "../../test/native/session-judge/read-sent";
+import { UNTOUCHED } from "../../test/native/session-judge/dropped";
 import type { SessionItem, SessionRequest } from "../../test/native/session-judge/types";
 
 const passes = "receipts: a place passes a message that only a dropped copy has shown";
@@ -302,4 +315,23 @@ test("a message that the host has refused owes no read, since the host has had i
   b.host = { ...b.host, refused: new Set([ID(1)]) };
   b.judge.rests(b.seen);
   expect(b.judge.faults).not.toContain(unread);
+});
+
+test("a new reading need not name the second number of a message whose refusal is out, and has to name that of another one", () => {
+  const store = "mailbox-1";
+  const request = { mailbox_id: store, after: new Map() };
+  const refusing = new Map([["refuse", { store, seq: 1n, id: ID(1) }]]);
+  for (const id of [1, 9]) {
+    const late = { copy: { ...copy(3), message_id: ID(id) }, store, call: undefined };
+    const facts: Facts = {
+      ...NOTHING,
+      store,
+      refusing,
+      copies: [{ ...UNTOUCHED, ...late, link: 0, signIn: 0 }],
+      had: { ...NOTHING.had, store, seq: 1n },
+      pageThrough: { seq: 3n, log_id: "log-1", log_seq: 4n },
+    };
+    const { faults } = readSent(facts, 1, request, "text", EMPTY_HOST, 0);
+    expect(faults.includes(OMITTED)).toBe(id === 9);
+  }
 });

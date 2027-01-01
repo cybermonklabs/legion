@@ -9,6 +9,7 @@ import { type Asked, type Facts, UNANSWERED_MS, UNREAD } from "./facts";
 import { isForFull } from "./full-page";
 import { gapName } from "./host";
 import type { Seen } from "./judge";
+import { burstFaults, burstWith } from "./list-burst";
 import { listFaults, replacesOlder } from "./lists";
 import { momentOf } from "./nothing";
 import { pauseFaults, sentRow } from "./overtaken";
@@ -60,6 +61,7 @@ export function sentFacts(
           one.id === UNREAD &&
           (verb === "list" ||
             id <= facts.movedAt ||
+            one.mayGoAgain === true ||
             (verb === "receipt" && isLastTry(facts, key, now)) ||
             (verb === "mail" && id <= Math.max(facts.invalidatedThrough, ...facts.doubts.values())))
         )
@@ -213,7 +215,10 @@ export function sentFacts(
     !((verb === "receipt" || verb === "refuse") && isLastTry(facts, key, now))
   )
     faults.push(`6: the same ${verb} goes again without a pause, a step forward or a cause`);
-  const burst = { at: now, calls: facts.burst.at === now ? facts.burst.calls + 1 : 1 };
+  const change =
+    request.verb === "list" && !("end" in request.request) ? request.request : undefined;
+  const burst = burstWith(facts, change, now);
+  faults.push(...burstFaults(burst));
   if (burst.calls > MOST_AT_ONCE) faults.push("6: calls go round without a pause");
   const isOlder = ([id, one]: readonly [number, Asked]): readonly [number, Asked] => {
     const isSame =
@@ -226,6 +231,7 @@ export function sentFacts(
     id: call.toString(16).padStart(32, "0"),
     at: now,
     link: facts.link,
+    rights: facts.rights,
     store: facts.store,
     target,
     moment: momentOf(facts),

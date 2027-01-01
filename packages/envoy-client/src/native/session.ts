@@ -16,6 +16,7 @@ import {
 } from "./follows";
 import type { MailStatus } from "./host";
 import { wholeList } from "./list-answer";
+import { NO_LIST_ROW, rowTried } from "./list-row";
 import { askEndFailed, endAsk, saveNews } from "./list-save";
 import { bring, cut, hearReach, newMailbox, saveGap } from "./mailbox";
 import { EMPTY_ROW, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
@@ -110,7 +111,7 @@ export function newSession(inputs: {
     changedTries: 0,
     wholeTries: 0,
     lost: { tries: 0 },
-    confirming: { tries: 0, newest: 0 },
+    listRow: NO_LIST_ROW,
     ready: false,
   };
 }
@@ -144,6 +145,10 @@ export function hasEnded(state: Session, now: number): boolean {
     state.end !== undefined && (now >= state.end.last || (state.end.presence && state.end.answered))
   );
 }
+
+/** @internal An end passes on the ids that another program has handled before, so it waits for those that are still on their way. */
+export const owesHandled = ({ awaitsHandled, end }: Session): boolean =>
+  awaitsHandled === true && end?.forever === true;
 
 export function status(state: Session): MailStatus {
   return {
@@ -206,6 +211,7 @@ function reset(turn: Turn, rights: boolean): void {
     version: state.version + 1,
     mailbox: cut(state.mailbox),
     follows: rights ? signIn(state.follows, "rights") : reconnectFollows(state.follows),
+    ...(rights ? { listRow: { ...NO_LIST_ROW, parts: state.listRow.parts } } : {}),
     row: forgetMail(state.row),
     attempts: [],
     past: new Map(),
@@ -331,9 +337,14 @@ function take(turn: Turn, event: SessionEvent): void {
     case "changes":
       update(turn, { follows: change(turn.state.follows, event.changes) });
       return;
-    case "whole":
-      update(turn, { follows: wholeList(turn.state.follows, event.words), whole: undefined });
+    case "whole": {
+      const follows = wholeList(turn.state.follows, event.words);
+      const given =
+        follows.lostList === undefined || event.words === "not-known" ? [] : event.words;
+      const listRow = rowTried(turn.state.listRow, given);
+      update(turn, { follows, listRow, whole: undefined });
       return;
+    }
     case "whole-failed":
       update(turn, { whole: { until: turn.now + PUT_OFF_MS } });
       return;
@@ -375,7 +386,7 @@ function take(turn: Turn, event: SessionEvent): void {
                 sent: false,
                 answered: false,
                 presence: false,
-                ...(event.awaitsRoles ? { awaitsRoles: true } : {}),
+                awaitsRoles: true,
               }
             : {
                 ...end,
@@ -462,12 +473,12 @@ function watch(turn: Turn): void {
           what: "sign-in",
           since: Math.max(follows.under.signingIn?.since ?? Infinity, mailHeldSince),
         },
+        { what: "host-list", since: isListWithHost(follows) ? mailHeldSince : Infinity },
         ...standing([notBefore(lanes.list, mailHeldSince), lanes.mail], watched.mail, [
           "answer",
           "pause",
         ]),
         { what: "handled-before", since: turn.state.awaitsHandled ? mailHeldSince : Infinity },
-        { what: "host-list", since: isListWithHost(follows) ? mailHeldSince : Infinity },
         { what: "unknown", since: turn.state.unknownSince ?? Infinity },
         { what: "connection", since: turn.state.offSince ?? Infinity },
         { what: "host", since: hostSince(turn.state.row) ?? Infinity },
