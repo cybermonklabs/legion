@@ -295,19 +295,24 @@ test("a lost role that the session claims again names no holder until Envoy has 
 
 test("a role asked for just before a kill, which another session has now, is told in one line", async () => {
   const killed = await startWithRoles()
+  globalThis.console.error("MARK started", performance.now())
   const { envoy, machine, service, reach } = killed
   service.isSilentTo = (text) => text.startsWith("claim ")
   tool(killed, "envoy_role_set", { role: ROLE }).catch(() => undefined)
   await reach("the claim to go out", () => service.asked.some(({ verb }) => verb === "claim"))
+  globalThis.console.error("MARK claim out", performance.now())
   await killed.process.kill()
+  globalThis.console.error("MARK killed", performance.now())
   service.give("reviewer", THIRD, OTHER_PROCESS)
   service.isSilentTo = () => false
 
   const libraries = envoy.libraries.length
   await startSession({ envoy, machine, client: recordingClient([]) })
+  globalThis.console.error("MARK second started", performance.now())
   const told = async (): Promise<readonly string[]> =>
     (await machine.texts()).filter((text) => text.includes("reviewer"))
   await reach("the agent to read of the role", async () => (await told()).length > 0)
+  globalThis.console.error("MARK told", performance.now())
   expect(envoy.libraries).toHaveLength(libraries + 1)
   for (const name of ["later-a", "later-b"]) {
     expect(await envoy.library.give(name, agentMail(name))).toBe("handled")

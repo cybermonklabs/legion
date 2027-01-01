@@ -1074,7 +1074,9 @@ export async function claudeProcess(
       if (!running.delete(live)) return
       for (const opening of openings) opening.refuses = "everything"
       claude.end(part)
+      globalThis.console.error("MARK kill stop", performance.now())
       await service.stop(true)
+      globalThis.console.error("MARK kill stopped", performance.now())
       jest.useFakeTimers()
       try {
         let hasEnded = false
@@ -1084,6 +1086,7 @@ export async function claudeProcess(
         await turnsUntil("the killed process to end", () => hasEnded, {
           each: store.passTime(100),
         })
+      globalThis.console.error("MARK kill over", performance.now())
         await ending
       } finally {
         jest.useRealTimers()
