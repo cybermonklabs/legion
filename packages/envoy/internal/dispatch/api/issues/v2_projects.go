@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -132,7 +133,10 @@ func (s *Server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	withIssues := slices.Contains(query.Include, "fault_issues")
 	summary := query.Limit == 0 && !withIssues
 	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV2, accesslog.PrioritiesForm(summary))
-	body, live, err := s.ReadPriorities(r.Context(), projects, summary)
+	if !summary {
+		httpanswer.DeclareReadBound(w, priorityReadBound)
+	}
+	body, live, err := s.ReadPriorities(r.Context(), w, projects, summary)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
