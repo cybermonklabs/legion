@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import type { IssueAdvance, Priorities } from "@legion/contracts";
+import type { IssueAdvance } from "@legion/contracts";
+import type { PrioritiesV2 } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
@@ -34,8 +35,10 @@ const noneStanding = {
   done: 0,
 };
 
-const recorded: Priorities = {
-  priorities: [
+type Served = Omit<PrioritiesV2, "limit" | "offset" | "total">;
+
+const recorded: Served = {
+  items: [
     {
       id: "ship-the-daemon",
       title: "Ship the daemon",
@@ -127,7 +130,7 @@ const recorded: Priorities = {
 const NONE_WRITTEN =
   "No priority is live now, so the list is empty. Write one, then say which work advances it.";
 
-let priorities: Priorities = recorded;
+let priorities: Served = recorded;
 
 let ownAdvances = ["ship-the-daemon"];
 const inherited: IssueAdvance = { id: "legion-first", inherited: true };
@@ -180,11 +183,19 @@ const server = Bun.serve({
     const text = await request.text();
     const body = text === "" ? undefined : JSON.parse(text);
     requests.push({ method: request.method, path: pathname, search, body });
-    if (pathname === "/api/v1/priorities" && request.method === "GET") {
-      searchParams.getAll("project");
-      return Response.json(priorities);
+    if (pathname === "/api/v2/priorities" && request.method === "GET") {
+      const limit = Number(searchParams.get("limit") ?? 50);
+      const offset = Number(searchParams.get("offset") ?? 0);
+      const items = priorities.items ?? [];
+      return Response.json({
+        ...priorities,
+        items: items.slice(offset, offset + limit),
+        limit,
+        offset,
+        total: items.length,
+      } satisfies PrioritiesV2);
     }
-    if (pathname === "/api/v1/issues" && request.method === "POST") {
+    if (pathname === "/api/v2/issues" && request.method === "POST") {
       const advances = (body.advances ?? []) as string[];
       return Response.json(
         {
@@ -196,10 +207,16 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/issues/DSP-1/messages" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/messages" && request.method === "POST") {
       return Response.json({ id: "message-1", issue_key: "DSP-1" });
     }
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "PATCH") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "PATCH") {
+      if (body.dry_run === true) {
+        if (body.status !== "done") {
+          throw new Error(`expected a dry-run close, got ${JSON.stringify(body)}`);
+        }
+        return Response.json({ issue: { ...issueBody(), status: "done" }, changed: [] });
+      }
       if (patchRefusal !== undefined) return Response.json(patchRefusal, { status: 409 });
       if (body.advances !== undefined) ownAdvances = body.advances as string[];
       return Response.json(issueBody());
@@ -278,7 +295,7 @@ describe("the priorities an issue advances", () => {
 
     expect(code).toBe(0);
     expect(stdout).toContain("Created DSP-12");
-    expect(sent("POST", "/api/v1/issues").body).toMatchObject({
+    expect(sent("POST", "/api/v2/issues").body).toMatchObject({
       advances: ["ship-the-daemon", "cut-the-latency"],
     });
   });
@@ -295,7 +312,7 @@ describe("the priorities an issue advances", () => {
     ]);
 
     expect(code).toBe(0);
-    const patch = sent("PATCH", "/api/v1/issues/DSP-1").body as Record<string, unknown>;
+    const patch = sent("PATCH", "/api/v2/issues/DSP-1").body as Record<string, unknown>;
     expect(Object.keys(patch).sort()).toEqual(["actor", "advances"]);
     expect(patch).toMatchObject({ advances: ["ship-the-daemon", "cut-the-latency"] });
     expect(stdout).toContain("DSP-1: advances ship-the-daemon, cut-the-latency");
@@ -343,6 +360,14 @@ describe("the priorities an issue advances", () => {
     expect(stdout).toContain(
       `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as message message-1 `
     );
+    expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /api/v1/issues/DSP-1",
+      "PATCH /api/v2/issues/DSP-1",
+      "POST /api/v2/issues/DSP-1/messages",
+      "PATCH /api/v2/issues/DSP-1",
+    ]);
+    expect(requests[1]?.body).toMatchObject({ status: "done", dry_run: true });
+    expect(requests[3]?.body).not.toHaveProperty("dry_run");
   });
 
   test("another refusal of the update reads as Dispatch wrote it", async () => {
@@ -379,7 +404,7 @@ describe("the priorities an issue advances", () => {
     ]);
 
     expect(code).toBe(0);
-    const patch = sent("PATCH", "/api/v1/issues/DSP-1").body as Record<string, unknown>;
+    const patch = sent("PATCH", "/api/v2/issues/DSP-1").body as Record<string, unknown>;
     expect(Object.keys(patch).sort()).toEqual(["actor", "advances", "advances_revision"]);
     expect(patch).toMatchObject({
       advances: ["ship-the-daemon", "cut-the-latency"],
@@ -392,7 +417,7 @@ describe("the priorities an issue advances", () => {
     const { code, stdout } = await run(["issue-update", "--issue", "DSP-1", "--clear-advances"]);
 
     expect(code).toBe(0);
-    const patch = sent("PATCH", "/api/v1/issues/DSP-1").body as Record<string, unknown>;
+    const patch = sent("PATCH", "/api/v2/issues/DSP-1").body as Record<string, unknown>;
     expect(Object.keys(patch).sort()).toEqual(["actor", "advances"]);
     expect(patch).toMatchObject({ advances: [] });
     expect(stdout).toContain("DSP-1: advances cleared");
@@ -430,7 +455,9 @@ describe("dispatch priorities", () => {
     const { code, stdout } = await run(["priorities"]);
 
     expect(code).toBe(0);
-    expect(sent("GET", "/api/v1/priorities").search).toBe("");
+    expect(sent("GET", "/api/v2/priorities").search).toBe(
+      "?include=fault_issues&limit=200&offset=0"
+    );
     expect(stdout).toContain(
       [
         "2 priorities.",
@@ -454,12 +481,30 @@ describe("dispatch priorities", () => {
     const { code } = await run(["priorities", "--project", "DSP", "--project", "CORE"]);
 
     expect(code).toBe(0);
-    expect(sent("GET", "/api/v1/priorities").search).toBe("?project=DSP&project=CORE");
+    expect(sent("GET", "/api/v2/priorities").search).toBe(
+      "?project=DSP&project=CORE&include=fault_issues&limit=200&offset=0"
+    );
+  });
+
+  test("a deployment with more priorities than one page holds prints all of them, and each fault once", async () => {
+    const [first] = recorded.items ?? [];
+    if (first === undefined) throw new Error("the recorded answer holds no priority");
+    const items = Array.from({ length: 401 }, (_, index) => ({ ...first, id: `p${index}` }));
+    priorities = { ...recorded, items };
+
+    const { code, stdout } = await run(["priorities"]);
+
+    expect(code).toBe(0);
+    expect(stdout).toStartWith("401 priorities.\n");
+    expect([...stdout.matchAll(/^(p\d+) · /gm)].map(([, id]) => id)).toEqual(
+      items.map(({ id }) => id)
+    );
+    expect(stdout.split("\n").filter((line) => line.startsWith("- CORE-7 "))).toHaveLength(1);
   });
 
   test("a deployment that has written no priority prints the server's sentence, exit 0", async () => {
     priorities = {
-      priorities: [],
+      items: [],
       work_under_no_priority: { count: 0, by_project: {}, issues: [] },
       priority_work_parked: { count: 0, by_priority: {}, issues: [] },
       empty: NONE_WRITTEN,

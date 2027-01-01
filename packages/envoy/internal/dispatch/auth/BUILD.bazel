@@ -17,6 +17,8 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/credentialform",
+        "//packages/envoy/internal/dispatch/text/logform",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
@@ -38,6 +40,7 @@ go_test(
     embed = [":auth"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/credentialform/credentialformtest",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/logtest",
     ],

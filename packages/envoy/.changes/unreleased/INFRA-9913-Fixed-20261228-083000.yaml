@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A kept role message with a keep time of its own that NATS lists and cannot read no longer holds up
+  the role's other messages. The listener's drain ends that lane's walk, lets the role's lock go and
+  reads the lane again later, on a widening pause for ten minutes, so an event that Dispatch hands over
+  through the role service is answered `200` or `202` meanwhile and not `503`.
+time: 2026-12-28T08:30:00Z
+custom:
+  Issue: INFRA-9913

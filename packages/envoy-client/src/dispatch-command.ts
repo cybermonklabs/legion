@@ -1,5 +1,5 @@
 import { type DispatchToolSpec, dispatchToolSchema, dispatchToolSpecs } from "@legion/contracts";
-import { goBlankPattern } from "@legion/contracts/go-blank";
+import { goBlankPattern, goTrimSpace } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import {
   type CommandFlagRow,
@@ -22,12 +22,18 @@ import {
 import { NotUtf8Error } from "./dispatch-file-text";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
+import {
+  type RetiredCommand,
+  retiredCommand,
+  retiredCommandCall,
+} from "./dispatch-retired-commands";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 import { shellQuote } from "./shell-quote";
 import { realZodSchemaApi } from "./zod-schema-api";
 
 export type { CommandFlagRow } from "./dispatch-command-help";
+export { retiredCommand } from "./dispatch-retired-commands";
 
 export interface CommandOutsideTheSpecs {
   readonly name: string;
@@ -93,6 +99,7 @@ export type ParsedCommand =
       readonly dryRun: boolean;
     }
   | { readonly kind: "help"; readonly tool?: string }
+  | { readonly kind: "retired"; readonly command: RetiredCommand }
   | {
       readonly kind: "refused";
       readonly tool?: string;
@@ -148,6 +155,22 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
     introduction:
       "list prints each setting and scope; without --project, project values are omitted.",
   },
+};
+
+const USAGES: Readonly<Record<string, readonly string[]>> = {
+  dispatch_doc_read: [
+    "Usage: dispatch doc-read <reference> [flags]",
+    "       dispatch doc-read --ref <reference> [flags]",
+  ],
+  dispatch_read: [
+    "Usage: dispatch read <issue key or reference> [flags]",
+    "       dispatch read --issue <key> [flags]",
+    "       dispatch read --ref <reference> [flags]",
+  ],
+  dispatch_search: [
+    "Usage: dispatch search <words> [flags]",
+    "       dispatch search --query <text> [flags]",
+  ],
 };
 
 let toolsByCommand: ReadonlyMap<string, string> | undefined;
@@ -209,15 +232,24 @@ function surfaceFor(tool: string): CommandSurface {
   if (spec === undefined) throw new Error(`Unknown Dispatch tool: ${tool}`);
   const fields = fieldKinds(spec);
   const positional = POSITIONAL_SURFACES[tool];
+  const usage = USAGES[tool];
   const surface: CommandSurface = {
     spec,
     command: commandName(spec.name),
     fields,
     flags: flagTable(spec, fields, positional),
     ...(positional === undefined ? {} : { positional }),
+    ...(usage === undefined ? {} : { usage }),
   };
   surfaces.set(tool, surface);
   return surface;
+}
+
+function fileTwin(flags: ReadonlyMap<string, FlagEntry>, field: string): string | undefined {
+  for (const [flag, entry] of flags) {
+    if (entry.field === field && entry.action === "file") return flag;
+  }
+  return undefined;
 }
 
 function fieldKinds(spec: DispatchToolSpec): ReadonlyMap<string, FieldInfo> {
@@ -483,12 +515,28 @@ const RETIRED_FLAGS: readonly {
   },
 ];
 
+const DASH_OR_SHORT_FLAG = /^-[a-z]?$/i;
+
+function leadingSearchWords(tool: string, given: readonly string[]): readonly string[] {
+  if (tool !== "dispatch_search") return [];
+  const { flags } = surfaceFor(tool);
+  const end = given.findIndex(
+    (token) =>
+      token.startsWith("--") ||
+      DASH_OR_SHORT_FLAG.test(token) ||
+      flags.has(`-${token.split("=", 1)[0]}`)
+  );
+  return end === -1 ? given : given.slice(0, end);
+}
+
 export function parseCommand(
   argv: readonly string[],
   io: { readText(path: string): string }
 ): ParsedCommand {
   const [command] = argv;
   if (command === undefined || command === "--help") return { kind: "help" };
+  const retired = retiredCommand(command);
+  if (retired !== undefined) return { kind: "retired", command: retired };
   const named = commandAt(argv);
   if (named === undefined) {
     const commands = [
@@ -501,7 +549,10 @@ export function parseCommand(
     };
   }
   const { tool } = named;
-  const given = argv.slice(named.words);
+  const typed = argv.slice(named.words);
+  const words = leadingSearchWords(tool, typed);
+  const given =
+    words.length === 0 ? typed : [`--query=${words.join(" ")}`, ...typed.slice(words.length)];
   const surface = surfaceFor(tool);
   let positionalIndex = 0;
   let sawFlag = false;
@@ -514,7 +565,7 @@ export function parseCommand(
     if (!positionalRefused) problems.push(reason);
     positionalRefused = true;
   };
-  const bareDashes = new Set<string>();
+  const stdinLiterals = new Set<string>();
   let help = false;
   let dryRun = false;
   let stdinReader: string | undefined;
@@ -554,8 +605,10 @@ export function parseCommand(
       setBy.set(field, flag);
       return true;
     }
+    const first =
+      words.length > 0 && earlier === "--query" ? "the words before the first flag" : earlier;
     problems.push(
-      earlier === flag ? `${flag} is given twice` : `${earlier} and ${flag} both set ${field}`
+      first === flag ? `${flag} is given twice` : `${first} and ${flag} both set ${field}`
     );
     return false;
   };
@@ -586,7 +639,7 @@ export function parseCommand(
         if (sawFlag || field === undefined) {
           refusePositional(surface.positional.refusal);
         } else if (token === "-") {
-          bareDashes.add(`<${field}>`);
+          stdinLiterals.add(`<${field}>`);
           problems.push(literalDashRefusal(`<${field}>`));
         } else {
           args[field] = token;
@@ -595,23 +648,32 @@ export function parseCommand(
         }
         continue;
       }
-      if (ISSUE_KEY.test(token) && surface.flags.has("--issue")) {
+      const bare = BARE_FIRST_ARGUMENTS.find(
+        ({ field, shape, tools }) =>
+          shape.test(token) && surface.flags.has(`--${field}`) && (tools?.includes(tool) ?? true)
+      );
+      if (bare !== undefined) {
+        const { field, noun } = bare;
+        const flag = `--${field}`;
         if (index === 0) {
-          // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
-          if (claim("issue", `the issue key ${token}`, false)) args["issue"] = token;
+          if (claim(field, `the ${noun} ${shellQuote(token)}`, false)) args[field] = token;
         } else {
-          const earlier = setBy.get("issue");
-          // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
-          const current = shellQuote(String(args["issue"]));
-          let reason = `a bare issue key is the --issue only as the first argument; otherwise write --issue ${shellQuote(token)}`;
-          if (earlier === "--issue") reason = `--issue is already ${current}`;
+          const earlier = setBy.get(field);
+          const current = shellQuote(String(args[field]));
+          let reason = `a bare ${noun} is the ${flag} only as the first argument; otherwise write ${flag} ${shellQuote(token)}`;
+          if (earlier === flag) reason = `${flag} is already ${current}`;
           else if (earlier?.startsWith("--"))
-            reason = `${earlier} already set --issue to ${current}`;
+            reason = `${earlier} already set ${flag} to ${current}`;
           problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
         }
         continue;
       }
-      problems.push(`unexpected argument ${shellQuote(token)}: every value follows its flag`);
+      const flagged = `-${token.split("=", 1)[0]}`;
+      const reason =
+        words.length > 0 && index === 1 && surface.flags.has(flagged)
+          ? `write ${flagged} for the flag, or --query ${shellQuote([...words, token].join(" "))} to exclude the word`
+          : "every value follows its flag";
+      problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
       continue;
     }
     if (surface.positional !== undefined && positionalIndex === 0 && token !== "--help")
@@ -664,13 +726,21 @@ export function parseCommand(
         const parsed = info.kind === "number" ? number(flag, value) : value;
         if (claimed && parsed !== undefined) args[field] = parsed;
         if (claimed && isLocalFile) uploadReadsStdin(`${flag} ${value}`, value);
-        if (info.kind === "string" && value === STDIN && !isLocalFile && !bareDashes.has(flag)) {
-          bareDashes.add(flag);
+        if (info.kind === "string" && value === STDIN && !isLocalFile && !stdinLiterals.has(flag)) {
+          stdinLiterals.add(flag);
           problems.push(
             surface.positional?.literalFlags.includes(field)
               ? literalDashRefusal(flag)
               : `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
           );
+        } else if (STDIN_PATHS.has(value) && !isLocalFile && !stdinLiterals.has(flag)) {
+          const twin = fileTwin(surface.flags, field);
+          if (twin !== undefined) {
+            stdinLiterals.add(flag);
+            problems.push(
+              `${flag} ${value} sends the text "${value}", not what stdin holds. ${twin} - reads ${flag} from stdin.`
+            );
+          }
         }
         break;
       }
@@ -737,7 +807,7 @@ export function parseCommand(
   }
   if (help) return { kind: "help", tool };
   if (problems.length > 0) {
-    return problems.length === bareDashes.size
+    return problems.length === stdinLiterals.size
       ? { kind: "refused", tool, problems, aboutAFlag: false }
       : { kind: "refused", tool, problems };
   }
@@ -768,7 +838,20 @@ function appendedItem(
   return parsed === undefined ? undefined : { value: parsed };
 }
 
-const ISSUE_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
+const BARE_FIRST_ARGUMENTS: readonly {
+  readonly field: string;
+  readonly noun: string;
+  readonly shape: RegExp;
+  readonly tools?: readonly string[];
+}[] = [
+  { field: "issue", noun: "issue key", shape: /^[A-Z][A-Z0-9]*-\d+$/ },
+  {
+    field: "ref",
+    noun: "reference",
+    shape: /^(?:dispatch|https?):\/\//i,
+    tools: ["dispatch_read", "dispatch_doc_read"],
+  },
+];
 
 const IDENTIFIER_FIELDS: readonly {
   readonly field: string;
@@ -854,6 +937,34 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
     }
   }
   return words.join(" ");
+}
+
+type RetiredCommandCaller =
+  | { readonly sessionId: string | undefined }
+  | { readonly problem: string };
+
+function namedSession(caller: RetiredCommandCaller): string | undefined {
+  if ("problem" in caller || caller.sessionId === undefined) return undefined;
+  return goTrimSpace(caller.sessionId) === "" ? undefined : caller.sessionId;
+}
+
+function sessionFirst(command: RetiredCommand, caller: RetiredCommandCaller): string {
+  const again = `run \`dispatch ${command.name}\` again`;
+  if ("problem" in caller) {
+    const sentence = caller.problem.replace(/^dispatch: /, "").replace(/\.?$/, ".");
+    return `\`dispatch api\` is refused here too: ${sentence} Set that right first, and ${again}. `;
+  }
+  if (namedSession(caller) !== undefined || command.method === undefined) return "";
+  return `If you call with a token and not with your own sign-in, first set DISPATCH_SESSION_ID to the id of your session and ${again}: the call then names that session. `;
+}
+
+export function retiredCommandRefusal(
+  command: RetiredCommand,
+  caller: RetiredCommandCaller
+): string {
+  const call = commandLine("dispatch_api", retiredCommandCall(command, namedSession(caller)));
+  const rule = command.rule === undefined ? "" : `${command.rule} `;
+  return `dispatch ${command.name} was not called: this command is gone. ${rule}${sessionFirst(command, caller)}With your own values in it, this call does the job: ${call}`;
 }
 
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {

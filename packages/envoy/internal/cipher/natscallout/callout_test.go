@@ -312,6 +312,17 @@ func TestTheHubAdmitsASessionThroughTheService(t *testing.T) {
 	if served, err := other.NextMsg(500 * time.Millisecond); err == nil {
 		t.Fatalf("ses_a received %q on session ses_b's channel", served.Data)
 	}
+
+	const wake = "private.PRIV.notifications.legion.wake"
+	for _, subject := range []string{wake, "private.*.notifications.legion.wake", "private.>"} {
+		_, err := nc.SubscribeSync(subject)
+		require.NoError(t, err)
+		awaitViolation(t, errs, "Subscription", subject)
+	}
+	for _, subject := range []string{wake, "$JS.API.CONSUMER.CREATE." + bus.Stream + ".ses_a." + wake} {
+		require.NoError(t, nc.Publish(subject, []byte("{}")))
+		awaitViolation(t, errs, "Publish", subject)
+	}
 }
 
 func TestTheHubRefusesASessionWhosePersonDispatchHolds(t *testing.T) {
@@ -565,7 +576,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	short := newSession(t, "ses_short", 7*time.Minute)
 	deadline := newSession(t, "ses_deadline", time.Hour)
 	deadline.answer.NotHeldUntil = time.Now().Add(5 * time.Minute).Unix()
-	edge, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount, boot.Settings{})
+	more, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount+" role-service/-/*="+roleServiceAccount+" role-storage/-/*="+roleServiceAccount, boot.Settings{})
 	require.NoError(t, err)
 
 	capped := func(time.Time) time.Duration { return limit }
@@ -588,6 +599,10 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"webhook-listener", natscred.ServiceUser, long(webhookListenerAccount), capped},
 		{"edge-listener", natscred.ServiceUser, long(edgeAccount), capped},
 		{"daemon", natscred.ServiceUser, long(daemonAccount), capped},
+		{"catchup-store", natscred.CatchupStoreUser, long(catchupAccount), tenMinutes},
+		{"catchup-answer", natscred.CatchupAnswerUser, long(catchupAccount), tenMinutes},
+		{"fanout", natscred.FanoutUser, long(fanoutAccount), tenMinutes},
+		{"fanout-answer", natscred.FanoutAnswerUser, long(fanoutAccount), tenMinutes},
 		{"broker-wake", natscred.ServiceUser, long("system:serviceaccount:example-ns:broker-wake"), capped},
 		{"measure", natscred.ServiceUser, platformToken{account: measureAccount, google: true, issued: issued, expiry: issued.Add(longest)}, capped},
 		{"jsread", natscred.ServiceUser, long(jsreadAccount), capped},
@@ -596,6 +611,10 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"ossv-find-consumers", natscred.ServiceUser, long(ossvFindConsumersAccount), capped},
 		{"probe", natscred.ServiceUser, long(probeAccount), capped},
 		{"operator", natscred.ServiceUser, long(operatorAccount), tenMinutes},
+		{"role-service", natscred.RoleServiceUser, long(roleServiceAccount), tenMinutes},
+		{"role-storage", natscred.RoleStorageUser, long(roleServiceAccount), tenMinutes},
+		{"a role service whose token expires in 7 minutes", natscred.RoleServiceUser,
+			platformToken{account: roleServiceAccount, issued: issued, expiry: issued.Add(7 * time.Minute)}, at(issued.Add(7 * time.Minute))},
 		{"a daemon whose token expires in 12 minutes", natscred.ServiceUser,
 			platformToken{account: daemonAccount, issued: issued, expiry: issued.Add(12 * time.Minute)}, at(issued.Add(12 * time.Minute))},
 	}
@@ -606,12 +625,13 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 
 	clock := clocktest.New(issued)
 	settings := serviceSettings(t, url, keys)
-	settings.Services = append(slices.Clone(holdServices), edge...)
+	settings.Services = append(slices.Clone(holdServices), more...)
 	broker, err := config.ParseNATSServices("broker-wake/-/*=system:serviceaccount:example-ns:broker-wake", boot.Settings{})
 	require.NoError(t, err)
 	settings.Services = append(settings.Services, broker...)
 	introspect := introspector(hour, job, short, deadline)
-	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+	settings.Services = slices.Concat(settings.Services, catchupLogins(t), fanoutLogins(t))
+	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now, LoginDraw: longestLoginDraw}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		clock.Advance(early)
 		decision, err := Decide(ctx, deps, services, req)
 		clock.Advance(late)

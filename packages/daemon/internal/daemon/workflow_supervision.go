@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -49,20 +50,26 @@ func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Cla
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
 	if w.agentRuns != nil && (supervise.ClaimOver(&c) || !c.ProcessEndedAt().IsZero() ||
 		c.Locator == nil && c.State == supervise.StateQueued) {
-		w.agentRuns.Forgot(c.Token)
+		w.agentRuns.Forgot(c.Token, !supervise.ClaimOver(&c) && c.Locator != nil && !supervise.IsGone(state))
 	}
-	if w.agentRuns != nil {
-		w.agentRuns.registered(c)
+	if stopsChildArchitect(c) {
+		w.terminal(c, architectStopped)
 	}
 	if w.taskClaimObservation(c, state) {
 		return
 	}
-	if state == supervise.StateWorking || state == supervise.StateFailed {
+	if state == supervise.StateWorking || supervise.IsGone(state) {
 		w.releaseStopped.settled(c.Token)
 	}
-	if state == supervise.StateReady || state == supervise.StateFailed {
+	if state == supervise.StateReady || supervise.IsGone(state) {
 		w.terminal(c, state)
 	}
+}
+
+const architectStopped supervise.ClaimState = "stopped"
+
+func stopsChildArchitect(c supervise.Claim) bool {
+	return c.Role == claim.RoleArchitect && c.State == supervise.StateQueued && c.StopHolds() && !claim.IsTreeRoot(c.Issue, c.Tree)
 }
 
 func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, state supervise.ClaimState) error {
@@ -77,8 +84,10 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 			ready.Relaunch = supervise.RelaunchSentence(c.EndedWork)
 		}
 		fact = ready
-	case supervise.StateFailed:
+	case supervise.StateFailed, supervise.StateExhausted:
 		fact = intake.ClaimFailedOf(c, w.limits)
+	case architectStopped:
+		fact = intake.ChildArchitectStopped{Issue: c.Issue, Claim: intake.NamedClaim(c), Generation: c.Generation}
 	default:
 		return fmt.Errorf("claim %s has non-terminal workflow state %s", c.Token, state)
 	}
@@ -91,7 +100,12 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 
 const terminalSource = "supervise"
 
+// An exhausted claim's fact is keyed as the failed claim it is stored as, so that a daemon of the previous
+// release, which reads the claim as failed, finds the fact applied at its boot and applies none again.
 func terminalEventID(c supervise.Claim, state supervise.ClaimState) string {
+	if state == supervise.StateExhausted {
+		state = supervise.StateFailed
+	}
 	return fmt.Sprintf("supervise:%s:%d:%s", c.Token, c.Generation, state)
 }
 
@@ -226,6 +240,45 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 			w.log.Warn("queue the provider-errors notice of a run of provider errors", "claim", c.Token, "error", err)
 		}
 	}()
+}
+
+func (w *workflowRuntime) queueArchitectFailure(ctx context.Context, tx pgx.Tx, c supervise.Claim, deaths bool) error {
+	notice := architectFailingNotice(c, w.limits)
+	if deaths {
+		notice = architectDyingNotice(c, w.limits)
+	}
+	row, err := record.NewOutboxRow(c.Issue, notice, w.clockNow())
+	if err != nil {
+		return err
+	}
+	return w.records.Enqueue(ctx, tx, row)
+}
+
+func architectFailingNotice(c supervise.Claim, limits supervise.Limits) record.Notice {
+	cause := cmp.Or(string(c.PendingCause), string(supervise.CauseLaunchRefused))
+	if c.LastStartFailure != "" && !c.LastStartFailureAt.Before(c.LastDeathAt) {
+		cause = string(supervise.CauseLaunchRefused)
+	}
+	return record.Notice{Kind: "worker-died", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("The last %d launches of the architect of %s failed. The daemon keeps launching it at a capped interval until it starts or a stop ends it.",
+			c.Budgets.LaunchFailures, c.Issue),
+		Failure: &record.NoticeFailure{
+			Cause: cause, Detail: record.ArchitectLaunchesFailing,
+			StartFailure: c.LastStartFailure, Death: c.LastDeathCause,
+			LaunchFailures: record.FailureBudget{Count: c.Budgets.LaunchFailures, Limit: limits.LaunchFailures},
+		},
+	}
+}
+
+func architectDyingNotice(c supervise.Claim, limits supervise.Limits) record.Notice {
+	return record.Notice{Kind: "worker-died", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("The architect of %s died with work outstanding %d times with no turn ended between. The daemon keeps launching it until a turn ends or a stop ends it.",
+			c.Issue, c.Budgets.Deaths),
+		Failure: &record.NoticeFailure{
+			Cause: string(supervise.CauseDied), Detail: record.ArchitectDiesWithWork, Death: c.LastDeathCause,
+			Deaths: record.FailureBudget{Count: c.Budgets.Deaths, Limit: limits.LaunchFailures},
+		},
+	}
 }
 
 const stallBackstopNotice = "worker-stalled"

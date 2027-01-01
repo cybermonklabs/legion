@@ -4,7 +4,7 @@ package conversations_test
 
 import (
 	"net/http"
-	"net/url"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -16,8 +16,18 @@ func TestEveryReadThatGivesADeletedPostsWordsAsPartOfAnotherGivesNoneOfThem(t *t
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Posts other reads quote", "before")
 	cited := testserver.CreateProjectDocument(t, handler, "TEST", "Cited notes", "# Cited notes\n\nAlpha bravo.\n")
-	related := func(match string) string {
-		return "/api/v1/projects/TEST/related?" + url.Values{"title": {match + " calibration"}, "keywords_only": {"true"}}.Encode()
+	get := func(path string) func(*testing.T) *httptest.ResponseRecorder {
+		return func(t *testing.T) *httptest.ResponseRecorder {
+			t.Helper()
+			return apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		}
+	}
+	related := func(match string) func(*testing.T) *httptest.ResponseRecorder {
+		return func(t *testing.T) *httptest.ResponseRecorder {
+			t.Helper()
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/TEST/related-searches",
+				map[string]any{"title": match + " calibration", "keywords_only": true}, "alice")
+		}
 	}
 	comment := func(t *testing.T, body string) (postCopies, func()) {
 		created := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": body}, "alice")
@@ -30,42 +40,42 @@ func TestEveryReadThatGivesADeletedPostsWordsAsPartOfAnotherGivesNoneOfThem(t *t
 
 	rows := []struct {
 		read  string
-		write func(t *testing.T, letter, phrase string) (post postCopies, path string, withdraw func())
+		write func(t *testing.T, letter, phrase string) (post postCopies, read func(*testing.T) *httptest.ResponseRecorder, withdraw func())
 	}{
-		{"1.6 GET /api/v1/comments/{id}/blocks", func(t *testing.T, _, phrase string) (postCopies, string, func()) {
+		{"1.6 GET /api/v2/comments/{id}?include=blocks", func(t *testing.T, _, phrase string) (postCopies, func(*testing.T) *httptest.ResponseRecorder, func()) {
 			post, withdraw := comment(t, phrase+" as written.\n\nThe second paragraph.")
-			post.posts = 1
-			return post, "/api/v1/comments/" + post.id + "/blocks", withdraw
+			post.posts = 2
+			return post, get("/api/v2/comments/" + post.id + "?include=blocks"), withdraw
 		}},
-		{"1.22 GET /api/v1/projects/{key}/related, a comment it finds", func(t *testing.T, letter, phrase string) (postCopies, string, func()) {
+		{"1.22 POST /api/v2/projects/{key}/related-searches, a comment it finds", func(t *testing.T, letter, phrase string) (postCopies, func(*testing.T) *httptest.ResponseRecorder, func()) {
 			match := "quokkafound" + letter
 			post, withdraw := comment(t, match+" calibration drifted, "+phrase+".")
 			post.absent = true
 			return post, related(match), withdraw
 		}},
-		{"1.22 GET /api/v1/projects/{key}/related, a message it finds", func(t *testing.T, letter, phrase string) (postCopies, string, func()) {
+		{"1.22 POST /api/v2/projects/{key}/related-searches, a message it finds", func(t *testing.T, letter, phrase string) (postCopies, func(*testing.T) *httptest.ResponseRecorder, func()) {
 			match := "quokkafound" + letter
 			post, withdraw := message(t, match+" calibration drifted, "+phrase+".")
 			post.absent = true
 			return post, related(match), withdraw
 		}},
-		{"1.24 GET /api/v1/artifacts/{id}/references, a comment that cites it", func(t *testing.T, _, phrase string) (postCopies, string, func()) {
+		{"1.24 GET /api/v1/artifacts/{id}/references, a comment that cites it", func(t *testing.T, _, phrase string) (postCopies, func(*testing.T) *httptest.ResponseRecorder, func()) {
 			post, withdraw := comment(t, phrase+" is in dispatch://TEST/artifact/"+cited.Slug)
 			post.absent = true
-			return post, "/api/v1/artifacts/" + cited.ID + "/references", withdraw
+			return post, get("/api/v1/artifacts/" + cited.ID + "/references"), withdraw
 		}},
-		{"1.24 GET /api/v1/artifacts/{id}/references, a message that cites it", func(t *testing.T, _, phrase string) (postCopies, string, func()) {
+		{"1.24 GET /api/v1/artifacts/{id}/references, a message that cites it", func(t *testing.T, _, phrase string) (postCopies, func(*testing.T) *httptest.ResponseRecorder, func()) {
 			post, withdraw := message(t, phrase+" is in dispatch://TEST/artifact/"+cited.Slug)
 			post.absent = true
-			return post, "/api/v1/artifacts/" + cited.ID + "/references", withdraw
+			return post, get("/api/v1/artifacts/" + cited.ID + "/references"), withdraw
 		}},
 	}
 	for index, row := range rows {
 		t.Run(row.read, func(t *testing.T) {
 			letter := string(rune('a' + index))
 			phrase := "zarquonquoted" + letter
-			post, path, withdraw := row.write(t, letter, phrase)
-			before := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+			post, read, withdraw := row.write(t, letter, phrase)
+			before := read(t)
 			if before.Code != http.StatusOK {
 				t.Fatalf("%s before the delete: status=%d body=%s", row.read, before.Code, before.Body.String())
 			}
@@ -73,7 +83,7 @@ func TestEveryReadThatGivesADeletedPostsWordsAsPartOfAnotherGivesNoneOfThem(t *t
 
 			withdraw()
 
-			after := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+			after := read(t)
 			if after.Code != http.StatusOK {
 				t.Fatalf("%s after the delete: status=%d body=%s", row.read, after.Code, after.Body.String())
 			}

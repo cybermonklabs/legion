@@ -1,0 +1,14 @@
+# nats-fanout-lane-second-writer: the reviewed row of fan-out's lane names a second writer, which its deny refuses.
+# package: ./natslayout/reviewed/
+# must fail: TestBothTablesNameTheSameWriters
+--- a/packages/envoy/natslayout/reviewed/families.json
++++ b/packages/envoy/natslayout/reviewed/families.json
+@@ -49,7 +49,7 @@
+   },
+   {
+     "pattern": "notifications.envoy.fanout.>",
+-    "writers": ["fanout"],
++    "writers": ["fanout", "catchup-store"],
+     "except": [],
+     "class": "never-joins",
+     "writer_accounts": { "first-hold": ["FANOUT"], "containment": ["FANOUT"] },

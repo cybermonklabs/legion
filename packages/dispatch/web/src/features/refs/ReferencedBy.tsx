@@ -5,7 +5,7 @@ import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
-import { armHeldClick, heldPress } from "../../components/held-press";
+import { armHeldClick, useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
 import { pageRowAct } from "../../theme/classes";
@@ -21,11 +21,13 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { blockFragment } from "./block-reference";
+import { edgeCase } from "./edge-names";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
-import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
+import { referencesQuery } from "./reference-queries";
+import { standsFailed, useNewIssuePageFreshness } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
 import {
   blockItem,
@@ -88,7 +90,8 @@ const CLAMP_LINES = 3;
 const CLAMP_CHARACTERS = 240;
 
 function edgeLabel(edge: GraphEdge): string {
-  return STRUCTURAL_LABELS[edge.kind] ?? NODE_LABELS[blockItem(edge.node)?.kind ?? edge.node.kind];
+  const label = STRUCTURAL_LABELS[edgeCase(edge.kind, edge.node.kind)];
+  return label ?? NODE_LABELS[blockItem(edge.node)?.kind ?? edge.node.kind];
 }
 
 function sourceLabel(edge: GraphEdge): string {
@@ -322,7 +325,7 @@ type ListFooter =
       readonly kind: "app";
       readonly fetching: boolean;
       readonly hasMore: boolean;
-      readonly onFetch: () => void;
+      readonly onFetch: () => Promise<unknown>;
     }
   | {
       readonly kind: "retry";
@@ -418,10 +421,11 @@ export function ListDrawing({
   };
   const pressRetry = () => {
     if (retried !== undefined) retried.current = true;
-    void retry().then((answered) => {
+    return retry().then((answered) => {
       if (retried !== undefined && !answered) retried.current = false;
     });
   };
+  const retryPress = useReadPress(unavailable?.retrying === true, pressRetry);
 
   return (
     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
@@ -433,14 +437,16 @@ export function ListDrawing({
       {loading ? <p className={`text-sm ${tokens.line}`}>Loading references…</p> : null}
       {unavailable === undefined ? null : (
         <Unavailable page={page}>
-          <button
-            className={`font-medium underline ${tokens.link}`}
-            {...heldPress(unavailable.retrying, pressRetry)}
+          <Button
+            {...retryPress}
+            pending={unavailable.retrying}
+            presentation="retry"
             ref={retryRef}
-            type="button"
+            surface={page ? "page" : "app"}
+            variant="inline"
           >
             {unavailable.retrying ? "Retrying…" : "Retry"}
-          </button>
+          </Button>
         </Unavailable>
       )}
       {empty ? <p className={`text-sm ${tokens.line}`}>Nothing references this yet.</p> : null}

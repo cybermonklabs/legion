@@ -29,7 +29,7 @@ func openOldCatalog(t *testing.T) oldCatalog {
 	changeRow(t, catalog.database, `update request_key_steps set entry = '{"key":"KEYCASE-1"}'`)
 	changeRow(t, catalog.database, `update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by id limit 1)`)
 	changeRow(t, catalog.database, `update word_questions set person = 'carol'`)
-	if err := catalog.database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	for _, fill := range rowSecurityKeyFills() {
@@ -126,9 +126,9 @@ func fillAlone(ctx context.Context, tx pgx.Tx, name string) error {
 	return tx.QueryRow(ctx, statement, "(0,0)", "(4294967295,0)").Scan(&changed)
 }
 
-func (c oldCatalog) rolledBack(t *testing.T, step func(tx pgx.Tx) error) error {
+func rolledBack(t *testing.T, on txBeginner, step func(tx pgx.Tx) error) error {
 	t.Helper()
-	tx, err := c.database.Pool.Begin(t.Context())
+	tx, err := on.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,33 +148,36 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 			unkeyed = append(unkeyed, statement)
 		}
 	}
-	for _, name := range catalog.tables {
-		for way, step := range map[string]func(tx pgx.Tx) error{
-			"the fill": func(tx pgx.Tx) error {
-				if err := inReplicaRole(t.Context(), tx, unkeyed...); err != nil {
-					return err
+	if err := rolledBack(t, catalog.database.Pool, func(old pgx.Tx) error {
+		if err := inReplicaRole(t.Context(), old, unkeyed...); err != nil {
+			return err
+		}
+		for _, name := range catalog.tables {
+			for way, step := range map[string]func(tx pgx.Tx) error{
+				"the fill": func(tx pgx.Tx) error { return fillAlone(t.Context(), tx, name) },
+				"a save": func(tx pgx.Tx) error {
+					if err := inReplicaRole(t.Context(), tx, takeAway(name)...); err != nil {
+						return err
+					}
+					return saveKept(t.Context(), tx, name)
+				},
+			} {
+				if err := rolledBack(t, old, func(tx pgx.Tx) error {
+					if err := step(tx); err != nil {
+						return err
+					}
+					if rows := catalog.read(t, tx, name); rows.closed {
+						t.Errorf("%s of %s closes a row whose source is there without a key: %s", way, name, rows.keys)
+					}
+					return nil
+				}); err != nil {
+					t.Errorf("%s of %s before its sources have a key: %v", way, name, err)
 				}
-				return fillAlone(t.Context(), tx, name)
-			},
-			"a save": func(tx pgx.Tx) error {
-				if err := inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, takeAway(name))...); err != nil {
-					return err
-				}
-				return saveKept(t.Context(), tx, name)
-			},
-		} {
-			if err := catalog.rolledBack(t, func(tx pgx.Tx) error {
-				if err := step(tx); err != nil {
-					return err
-				}
-				if rows := catalog.read(t, tx, name); rows.closed {
-					t.Errorf("%s of %s closes a row whose source is there without a key: %s", way, name, rows.keys)
-				}
-				return nil
-			}); err != nil {
-				t.Errorf("%s of %s before its sources have a key: %v", way, name, err)
 			}
 		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
@@ -182,7 +185,7 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := catalog.database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	requireRowSecurityExpectedKeys(t, catalog.database, catalog.tables)
@@ -240,7 +243,7 @@ func TestTheKeyFillEndsBesideAnAnswerWhoseAgentIsNotNamed(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if err := database.FillKeys(testwait.Context(t), discardLog); err != nil {
+			if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 				t.Fatalf("fill the keys beside an answer that waits: %v", err)
 			}
 			if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
@@ -294,7 +297,7 @@ func TestATableWhoseSourceIsFilledLaterIsCountedAfterIt(t *testing.T) {
 }
 
 func unlessForeignKeyHolds(err error) error {
-	if refusal := ReadSQLState(err).PgError(); refusal != nil && refusal.Code == pgerrcode.ForeignKeyViolation && refusal.ConstraintName != "" {
+	if refusal := ReadSQLState(err); refusal.Is(pgerrcode.ForeignKeyViolation) && refusal.PgError().ConstraintName != "" {
 		return nil
 	}
 	return err
@@ -378,7 +381,7 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 			}
 		}
 
-		if err := catalog.rolledBack(t, func(tx pgx.Tx) error {
+		if err := rolledBack(t, catalog.database.Pool, func(tx pgx.Tx) error {
 			if err := inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, lost)...); err != nil {
 				return err
 			}
@@ -396,7 +399,7 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 		}
 
 		held := false
-		if err := catalog.rolledBack(t, func(tx pgx.Tx) error {
+		if err := rolledBack(t, catalog.database.Pool, func(tx pgx.Tx) error {
 			if err := inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, lost, takeAway(name))...); err != nil {
 				return err
 			}
@@ -456,7 +459,7 @@ func TestTheKeyFillEndsBesideAVectorOfAKindThatNobodyWrites(t *testing.T) {
 	for kind, id := range map[string]string{"document": document, "comment": comment} {
 		plant(t, database, "embeddings", map[string]any{"kind": kind, "id": id, "text_snapshot": "words", "content_hash": "hash"})
 	}
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	contentWant(t, database, `select string_agg(kind || ' ' || coalesce(subject_project, '-') || ' ' || target_project_keys::text, ', ' order by kind) from embeddings where kind in ('document', 'comment')`,
@@ -532,4 +535,13 @@ func TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark(t *te
 	if err := database.Pool.QueryRow(t.Context(), `select $2 = any(target_project_keys) from message_deliveries where message_id = $1`, reviewed, NobodyTarget).Scan(&took); err != nil || !took {
 		t.Errorf("the delivery took the mark of its message: %t (%v), want true, or the count of 0 says nothing", took, err)
 	}
+}
+
+// UnsourcedRows names each table in which the ended key fill counted rows whose source is not there, with their number.
+func (s *Store) UnsourcedRows(ctx context.Context) (counted []string, err error) {
+	if err := s.Pool.QueryRow(ctx, `select array(select unsourced || ' rows of ' || table_name from public.key_fills
+		where unsourced > 0 and done_at is not null order by table_name)`).Scan(&counted); err != nil {
+		return nil, fmt.Errorf("read which rows the key fill left without their source: %w", err)
+	}
+	return counted, nil
 }

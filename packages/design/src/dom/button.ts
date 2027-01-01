@@ -1,5 +1,5 @@
-import { buttonLook, type StandardButtonVariant } from "../ui/button-look";
-import { DOT_STROKE, ICONS, type IconName, SOLID_ICONS } from "../ui/icons";
+import { buttonControlLook, type StandardButtonVariant } from "../ui/button-look";
+import { ICONS, type IconName, OWN_STROKE, SOLID_ICONS } from "../ui/icons";
 
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -58,7 +58,7 @@ function createIcon(doc: Document, name: IconName): SVGSVGElement {
   svg.setAttribute("stroke", solid ? "none" : "currentColor");
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("stroke-width", String(DOT_STROKE[name] ?? 1.5));
+  svg.setAttribute("stroke-width", String(OWN_STROKE[name] ?? 1.5));
   svg.setAttribute("viewBox", "0 0 16 16");
   for (const d of ICONS[name]) {
     const path = doc.createElementNS(SVG, "path");
@@ -76,7 +76,7 @@ export function createButton(doc: Document, options: DomButtonOptions): HTMLButt
   if (look === "selection-bar" || look === "outline-handle") {
     button.className = OWN_LOOK[look];
   } else {
-    button.className = buttonLook(look, label === undefined);
+    button.className = buttonControlLook(look, label === undefined);
     button.setAttribute("data-design-focus", "");
   }
   button.type = type;

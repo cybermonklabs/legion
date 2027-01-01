@@ -22,15 +22,6 @@ func (p *dispatchPair) startSettling(t *testing.T, env map[string]string, settle
 	p.b.waitHealthy(t)
 }
 
-func (p *dispatchPair) startProcessSettling(t *testing.T, env map[string]string, settle time.Duration) *dispatchProcess {
-	t.Helper()
-	proxy := testnats.StartProxy(t, p.nats)
-	process := startDispatchProcessWith(t, p.databaseURL(t),
-		dispatchOptions{NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env, SettleDelay: settle, Binary: p.binary})
-	p.proxies[process] = proxy
-	return process
-}
-
 func (p *dispatchPair) proxy(one *dispatchProcess) *testnats.Proxy {
 	return p.proxies[one]
 }

@@ -1,0 +1,106 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+_ORDER_PARTS = [
+    "part_1",
+    "part_2",
+    "part_3",
+    "part_4",
+]
+
+go_library(
+    name = "roleservice",
+    srcs = [
+        "act.go",
+        "claim.go",
+        "end.go",
+        "engine.go",
+        "holders.go",
+        "links.go",
+        "mail.go",
+        "message.go",
+        "nudge.go",
+        "pass.go",
+        "principal.go",
+        "read.go",
+        "receipt.go",
+        "records.go",
+        "send.go",
+        "signals.go",
+        "stores.go",
+        "suspend.go",
+        "tidy.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/roleservice",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/rolemailbox",
+        "//packages/envoy/internal/rolenotice",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "roleservice_test",
+    size = "small",
+    srcs = [
+        "act_test.go",
+        "claim_test.go",
+        "end_test.go",
+        "faults_test.go",
+        "holders_test.go",
+        "links_test.go",
+        "message_test.go",
+        "nudge_test.go",
+        "orders_test.go",
+        "pass_test.go",
+        "read_test.go",
+        "receipt_test.go",
+        "scene_test.go",
+        "send_test.go",
+        "signals_test.go",
+        "suspend_test.go",
+        "tidy_test.go",
+    ],
+    args = [
+        "-test.skip",
+        "^TestTwoEnginesInEveryOrder$$/^(part_1|part_2|part_3|part_4)$$",
+    ],  # keep
+    data = glob(["testdata/**"]),
+    embed = [":roleservice"],
+    shared_inner = True,  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/rolemailbox",
+        "//packages/envoy/internal/roleservice/storetest",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = "roleservice_orders_%s_test" % part,
+        size = "small",
+        of = "roleservice_test",
+        args = [
+            "-test.run",
+            "^TestTwoEnginesInEveryOrder$$/^%s$$" % part,
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for part in _ORDER_PARTS
+]

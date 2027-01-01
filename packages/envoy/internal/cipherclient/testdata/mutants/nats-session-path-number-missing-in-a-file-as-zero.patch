@@ -5,7 +5,7 @@
 --- a/packages/envoy/internal/cipherclient/tokenfile.go
 +++ b/packages/envoy/internal/cipherclient/tokenfile.go
 @@ -76,6 +76,9 @@
- 	if err := json.Unmarshal(data, &file); err != nil || !validFileAccessToken(file.AccessToken) || file.TokenType != "DPoP" || file.Expiry.IsZero() {
+ 	if err := json.Unmarshal(data, &file); err != nil || !validFileAccessToken(file.AccessToken) || file.TokenType != "DPoP" || file.Expiry.IsZero() || !isPathPlace(file.PathPlace) {
  		return nil, fmt.Errorf("token file %s does not hold a DPoP access token with an RFC 3339 expiry", f.name)
  	}
 +	if file.PathPlace == nil {

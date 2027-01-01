@@ -225,8 +225,9 @@ func (h *Routes) source(ctx context.Context, caller Caller, named string) (askin
 	return source, err
 }
 
-// GetV2 reads an ask on /api/v2.
-func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Query) {
+// GetV2 reads an ask on /api/v2. The answer names the document the ask is on only where namesDocument
+// is set.
+func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Query, namesDocument bool) {
 	caller, ok := h.caller(w, r)
 	if !ok {
 		return
@@ -252,6 +253,9 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
+	}
+	if !namesDocument {
+		found.Asks[0].Document = nil
 	}
 	rows, err := finishedV2(r.Context(), found, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
 	if err == nil {
@@ -298,13 +302,15 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(rows, listed.Total, query.PageQuery))
 }
 
-// RowsV2 reads the asks of a list as /api/v2 shows them, without their threads.
-func (h *Routes) RowsV2(ctx context.Context, who model.Actor, list asks.Case, trees bool) ([]displaymodel.AskV2, error) {
+// RowsV2 reads the asks of a list as /api/v2 shows them, without their threads, and names those that
+// the list leaves out since a stored value of each cannot be read.
+func (h *Routes) RowsV2(ctx context.Context, who model.Actor, list asks.Case, trees bool) ([]displaymodel.AskV2, []*asks.UndecodableError, error) {
 	listed, err := h.Asks.Show(ctx, nil, asks.Reader{Who: who}, list, asking.Showing{})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return finishedV2(ctx, listed, including{}, h.Kit.Trees(ctx, trees))
+	rows, err := finishedV2(ctx, listed, including{}, h.Kit.Trees(ctx, trees))
+	return rows, listed.Undecoded, err
 }
 
 func finishedV2(ctx context.Context, shown asking.Shown, include including, reader *texttrees.Reader) ([]displaymodel.AskV2, error) {

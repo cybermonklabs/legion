@@ -108,8 +108,8 @@ var suggestMembers = map[string]Member{
 
 var retractMembers = func() map[string]Member {
 	members := map[string]Member{"issue": pathNamed, "project": pathNamed}
-	for _, argument := range []string{"carried_from", "check", "commit", "excluded", "failed", "negative_control", "observed", "role", "run",
-		"screenshots", "skipped", "surface", "verdict"} {
+	for _, argument := range []string{"carried_from", "check", "commit", "excluded", "failed", "negative_control", "observed", "ran", "request_id",
+		"role", "run", "screenshots", "skipped", "surface", "verdict"} {
 		members[argument] = Member{Unsent: "a retract records no check: only the record row takes it"}
 	}
 	return members
@@ -121,11 +121,9 @@ type Tool struct {
 	Spec   toolspec.DispatchTool
 	Routes []Route
 	Class  WriteClass
-	Undo   UndoKind
-	Event  string
 }
 
-// Lookup returns a bound tool. A write awaiting a v2 route has a nil route slice.
+// Lookup returns a bound tool.
 func Lookup(name string) (Tool, bool) {
 	index, found := specIndex[name]
 	if !found {
@@ -158,13 +156,12 @@ func WritesV2() map[string][]Route { return writeRoutesV2 }
 func legacyWritesV2(table map[string][]Route) map[string][]Route {
 	for name, write := range fieldWrites {
 		if !slices.ContainsFunc(write.routes, func(row Route) bool { return len(row.BodyArguments) != 0 }) {
-			table[name] = write.routes
+			table[name] = slices.Concat(write.routes, write.unplanned)
 		}
 	}
 	return table
 }
 
-// A nil entry means the operation has no v2 successor yet.
 var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_ask": {
 		{
@@ -323,13 +320,4 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/handoffs",
 		Path: map[string]string{"key": "issue"},
 	}},
-	"dispatch_lens": {{
-		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/lenses",
-		Path:      map[string]string{"key": "issue"},
-		Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
-	}},
-	"dispatch_finding":    nil,
-	"dispatch_risk":       nil,
-	"dispatch_constraint": nil,
-	"dispatch_pointer":    nil,
 })

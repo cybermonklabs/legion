@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -27,7 +28,7 @@ type reportIssue struct {
 	events    []json.RawMessage
 	failPage  bool
 	closeWait map[int]string
-	changes   map[int]dispatch.ArtifactChanges
+	changes   map[int]documents.ArtifactChanges
 }
 
 type reportDispatch struct {
@@ -50,17 +51,17 @@ func newReportDispatch(t *testing.T, scheme, token string, issues map[string]*re
 		}
 		return issue
 	}
-	mux.HandleFunc("GET /api/v1/issues/{key}/artifacts", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v2/issues/{key}/artifacts", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")
 		if issueOf(w, key) == nil {
 			return
 		}
-		writeReportJSON(w, []map[string]any{
-			{"id": "cw-" + key, "slug": record.CloseWaitDocumentSlug, "kind": "doc", "role": "", "versions": []map[string]int{{"number": 1}}},
-			{"id": "vr-" + key, "slug": dispatch.VerificationSlug, "kind": "doc", "role": dispatch.ArtifactRoleVerification, "versions": []map[string]int{{"number": 1}}},
-		})
+		writeReportPage(w, []map[string]any{
+			{"id": "cw-" + key, "slug": record.CloseWaitDocumentSlug, "kind": "doc", "role": "", "latest_version": 1, "version_count": 1},
+			{"id": "vr-" + key, "slug": dispatch.VerificationSlug, "kind": "doc", "role": dispatch.ArtifactRoleVerification, "latest_version": 1, "version_count": 1},
+		}, 2, 200)
 	})
-	mux.HandleFunc("GET /api/v1/issues/{key}/events", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v2/issues/{key}/events", func(w http.ResponseWriter, r *http.Request) {
 		issue := issueOf(w, r.PathValue("key"))
 		if issue == nil {
 			return
@@ -71,19 +72,23 @@ func newReportDispatch(t *testing.T, scheme, token string, issues map[string]*re
 			http.Error(w, `{"code":"INTERNAL","error":"the page could not be read"}`, http.StatusInternalServerError)
 			return
 		}
-		page := []json.RawMessage{}
+		page, total := []json.RawMessage{}, 0
 		for _, raw := range issue.events {
 			var event struct {
 				Seq int64 `json:"seq"`
 			}
 			_ = json.Unmarshal(raw, &event)
-			if event.Seq > after && len(page) < limit {
+			if event.Seq <= after {
+				continue
+			}
+			total++
+			if len(page) < limit {
 				page = append(page, raw)
 			}
 		}
-		writeReportJSON(w, page)
+		writeReportPage(w, page, total, limit)
 	})
-	mux.HandleFunc("GET /api/v1/artifacts/{id}/versions/{number}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v2/artifacts/{id}/versions/{number}", func(w http.ResponseWriter, r *http.Request) {
 		key, ok := strings.CutPrefix(r.PathValue("id"), "cw-")
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		var markdown string
@@ -98,11 +103,11 @@ func newReportDispatch(t *testing.T, scheme, token string, issues map[string]*re
 		}
 		writeReportJSON(w, map[string]any{"number": number, "markdown": markdown})
 	})
-	mux.HandleFunc("GET /api/v1/artifacts/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v2/artifacts/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
 		key, ok := strings.CutPrefix(r.PathValue("id"), "vr-")
-		from, _ := strconv.Atoi(r.URL.Query().Get("from"))
-		to, _ := strconv.Atoi(r.URL.Query().Get("to"))
-		var changes dispatch.ArtifactChanges
+		from, _ := strconv.Atoi(r.URL.Query().Get("version_from"))
+		to, _ := strconv.Atoi(r.URL.Query().Get("version_to"))
+		var changes documents.ArtifactChanges
 		if issue := d.issues[key]; ok && issue != nil && from == to-1 {
 			changes, ok = issue.changes[to]
 		} else {
@@ -141,6 +146,10 @@ func writeReportJSON(w http.ResponseWriter, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+func writeReportPage(w http.ResponseWriter, items any, total, limit int) {
+	writeReportJSON(w, map[string]any{"items": items, "total": total, "limit": limit, "offset": 0})
+}
+
 type reportLog struct {
 	t     *testing.T
 	key   string
@@ -149,7 +158,7 @@ type reportLog struct {
 }
 
 func newReportLog(t *testing.T, key string) *reportLog {
-	return &reportLog{t: t, key: key, issue: &reportIssue{closeWait: map[int]string{}, changes: map[int]dispatch.ArtifactChanges{}}}
+	return &reportLog{t: t, key: key, issue: &reportIssue{closeWait: map[int]string{}, changes: map[int]documents.ArtifactChanges{}}}
 }
 
 func (l *reportLog) event(typ string, actor dispatch.Actor, at time.Time, payload map[string]any) {
@@ -206,7 +215,7 @@ func reopenedLog(t *testing.T, key string) *reportLog {
 }
 
 func (l *reportLog) ownerEdit(at time.Time) {
-	l.issue.changes[4] = dispatch.ArtifactChanges{Blocks: []dispatch.BlockChange{{ID: "c-export", Type: "check", Change: dispatch.ChangeAdded}}}
+	l.issue.changes[4] = documents.ArtifactChanges{Blocks: []documents.ArtifactBlockChange{{ID: "c-export", Type: "check", Change: documents.ChangeAdded}}}
 	l.event("artifact.version", dispatch.Actor{Kind: "session", ID: "ses-owner"}, at, map[string]any{"artifact_id": "vr-" + l.key, "version": map[string]int{"number": 4}})
 }
 

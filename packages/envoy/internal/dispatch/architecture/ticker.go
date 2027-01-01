@@ -18,11 +18,8 @@ const syncCover = time.Hour
 
 const architectureImportLease = "architecture-import"
 
-func Run(ctx context.Context, importer *Importer, leases duty.Leases, atStart bool, interval time.Duration) {
+func Run(ctx context.Context, importer *Importer, leases duty.Leases, interval time.Duration) {
 	interval = cmp.Or(interval, SyncInterval)
-	if atStart && importer.HasApp() {
-		syncAllLeased(ctx, importer, leases, time.Now(), interval)
-	}
 	duty.RunJittered(ctx, interval, func() bool {
 		if importer.HasApp() {
 			return false
@@ -72,7 +69,7 @@ func syncAll(ctx context.Context, importer *Importer) {
 			case errors.Is(err, context.Canceled):
 				return
 			default:
-				slog.Warn("dispatch architecture: sync failed", "project", enabled.Project, "repo", enabled.Repo, "error", err)
+				slog.Warn("dispatch architecture: sync failed", "project", enabled.Project, "repo", enabled.Repo, "error", loggedFailure(err))
 			}
 		}
 		log.Info("dispatch architecture: scheduled source", "pass_at", passAt, "project", enabled.Project, "repo", enabled.Repo,

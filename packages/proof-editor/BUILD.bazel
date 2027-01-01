@@ -110,7 +110,8 @@ bun_test_parts(
         "//packages/envoy/going:reads_proof_editor",
     ],
     parts = [
-        [path for path in _MAIN_TESTS if path.startswith("tests/") and path[6] < "e"],
+        [path for path in _MAIN_TESTS if path.startswith("tests/") and path[6] < "c"],
+        [path for path in _MAIN_TESTS if path.startswith("tests/") and "c" <= path[6] and path[6] < "e"],
         [path for path in _MAIN_TESTS if path.startswith("tests/") and "e" <= path[6] and path[6] < "m"],
         [path for path in _MAIN_TESTS if path.startswith("tests/") and "m" <= path[6] and path[6] < "t"],
         [path for path in _MAIN_TESTS if path.startswith("tests/task-")],
@@ -269,6 +270,7 @@ test_suite(
         ":bun_test_main_3",
         ":bun_test_main_4",
         ":bun_test_main_5",
+        ":bun_test_main_6",
         ":bun_test_markdown",
         ":bun_test_markdown_parsers",
         ":bun_test_markdown_paste",
@@ -297,7 +299,10 @@ bun_script_test(
 filegroup(
     name = "design_lint_sources",
     srcs = glob(["src/**"]),
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 filegroup(
@@ -307,6 +312,7 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         "package.json",
+        "tests/failing-store.ts",
         "tests/pending-fixture.ts",
         "tests/pending-raw.ts",
         "tsconfig.json",
@@ -321,22 +327,18 @@ with_tools_test(
     size = "small",
     args = [
         "bazel/bun/proof-sdk-offline.sh",
-        "check",
         "$(rlocationpath @proof_sdk_offline_fetch//:fetch)",
     ],
     data = [
         "//:bazel_pins",
         "//:bun_install_inputs",
         "//bazel/bun:ci-fault-proxy.py",
+        "//bazel/bun:npm-archives.ts",
         "//bazel/bun:proof-sdk-offline.sh",
         "@proof_sdk_offline_fetch//:fetch",
     ],
     test = "//bazel/sh:harness.sh",
-    tools = [
-        "bun",
-        "tar",
-        "zstd",
-    ],
+    tools = ["bun"],
 )
 
 filegroup(

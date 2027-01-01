@@ -3,10 +3,10 @@ package core
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -20,52 +20,42 @@ type TreeLockSeries struct {
 	Trees                     *metrics.FixedHistogram
 }
 
-type dependencyWriteMark struct{}
+type DependencyWriteMark struct{}
 
-// MarkDependencyWrites answers a context that remembers whether a write under it is a dependency
-// write, so that RefuseWriteConflict knows the deadlocks of those writes from the others.
-func MarkDependencyWrites(ctx context.Context) context.Context {
-	return context.WithValue(ctx, dependencyWriteMark{}, new(atomic.Bool))
+type DependencyWrite struct {
+	Locks atomic.Bool `json:"-" dispatch:"private"`
+
+	mu     sync.Mutex
+	series *metrics.FixedHistogram
+	trees  int
 }
 
-// MarkDependencyWrite notes in ctx a dependency write. A write calls it before it waits for its first
-// lock, whatever that lock is: PostgreSQL can end it as a deadlock there, long before it asks for a
-// tree. So a write whose request can change the graph is noted, also where its issue then shows that
-// it changes nothing, and so is a plan write that changes no need: it takes issue owners in two steps,
-// beside writes that take the same owners in one.
-func MarkDependencyWrite(ctx context.Context) {
-	if mark, ok := ctx.Value(dependencyWriteMark{}).(*atomic.Bool); ok {
-		mark.Store(true)
+func (w *DependencyWrite) Count(series *metrics.FixedHistogram, trees int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.series, w.trees = series, max(w.trees, trees)
+}
+
+func (w *DependencyWrite) end() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.series != nil {
+		w.series.Observe(float64(w.trees))
 	}
+}
+
+// MarkDependencyWrites answers a context that remembers whether a write under it is a dependency
+// write, so that RefuseWriteConflict knows the deadlocks of those writes from the others. It is of one
+// write, however often that write runs again. The caller runs ended when the write is over: the series
+// of trees then gets one count for it, the largest of its attempts.
+func MarkDependencyWrites(ctx context.Context) (marked context.Context, ended func()) {
+	write := new(DependencyWrite)
+	return context.WithValue(ctx, DependencyWriteMark{}, write), write.end
 }
 
 func isDependencyWrite(ctx context.Context) bool {
-	mark, ok := ctx.Value(dependencyWriteMark{}).(*atomic.Bool)
-	return ok && mark.Load()
-}
-
-// LockDependencyWrite is treelocks.Lock with refusals: tooMany is the code of a write that would
-// lock more trees than one write may. It notes the write as MarkDependencyWrite does, so that a write
-// without a note of its own is known at least from its trees on.
-func (s *Server) LockDependencyWrite(ctx context.Context, tx pgx.Tx, write treelocks.Write, tooMany apicode.Code) (*treelocks.Trees, error) {
-	MarkDependencyWrite(ctx)
-	trees, err := treelocks.Lock(ctx, tx, write)
-	if many, ok := errors.AsType[*treelocks.TooManyError](err); ok {
-		s.TreeLocks.RoundsRepeated.Add(int64(many.Rounds - 1))
-		s.TreeLocks.Trees.Observe(float64(many.Trees))
-		return nil, Errorf(tooMany, "the dependency graph reads more than 1,024 issue trees")
-	}
-	if conflict, ok := errors.AsType[*treelocks.ConflictError](err); ok {
-		s.TreeLocks.RoundsRepeated.Add(int64(conflict.Rounds - 1))
-		s.TreeLocks.Trees.Observe(float64(conflict.Needed))
-		return nil, s.writeConflict(ctx, "its issue trees changed in each round", "trees", conflict.Trees, "rounds", conflict.Rounds)
-	}
-	if err != nil {
-		return nil, err
-	}
-	s.TreeLocks.RoundsRepeated.Add(int64(trees.Rounds - 1))
-	s.TreeLocks.Trees.Observe(float64(trees.Count()))
-	return trees, nil
+	write, ok := ctx.Value(DependencyWriteMark{}).(*DependencyWrite)
+	return ok && write.Locks.Load()
 }
 
 // RefuseWriteConflict maps the error of a write's transaction. A check that meets an issue created
@@ -74,10 +64,10 @@ func (s *Server) LockDependencyWrite(ctx context.Context, tx pgx.Tx, write treel
 // where PostgreSQL ends one of them as a deadlock. Every other error stays as it is.
 func (s *Server) RefuseWriteConflict(ctx context.Context, err error) error {
 	if conflict, ok := errors.AsType[*treelocks.ConflictError](err); ok {
-		return s.writeConflict(ctx, "it reads an issue created after it took its locks", "trees", conflict.Trees, "rounds", conflict.Rounds)
+		return s.WriteConflict(ctx, "it reads an issue created after it took its locks", "trees", conflict.Trees, "rounds", conflict.Rounds)
 	}
 	if _, refused := errors.AsType[*apicode.Refused](err); !refused && isDependencyWrite(ctx) && store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
-		refusal := s.writeConflict(ctx, "PostgreSQL ended it as a deadlock", "err", err)
+		refusal := s.WriteConflict(ctx, "PostgreSQL ended it as a deadlock", "err", err)
 		refusal.Message = "this write and another one waited for each other; nothing was applied"
 		refusal.Cause = err
 		return refusal
@@ -85,8 +75,9 @@ func (s *Server) RefuseWriteConflict(ctx context.Context, err error) error {
 	return err
 }
 
-func (s *Server) writeConflict(ctx context.Context, cause string, attributes ...any) *apicode.Refused {
-	s.TreeLocks.Conflicts.Inc()
+// WriteConflict refuses a write that lost to another one, counts it, and logs its route and its cause.
+func (s *Server) WriteConflict(ctx context.Context, cause string, attributes ...any) *apicode.Refused {
+	s.Deps.TreeLocks.Conflicts.Inc()
 	s.Log().WarnContext(ctx, "dispatch: a dependency write was refused with WRITE_CONFLICT",
 		append([]any{"route", RouteName(ctx), "cause", cause}, attributes...)...)
 	return WriteConflictRefusal()

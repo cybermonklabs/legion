@@ -1,0 +1,10 @@
+# nats-mailrules-topic-grant-tail-is-exact: a greater-than grant contains only another greater-than token.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTopicGrantContainmentMatchesBusSubjects
+--- a/packages/envoy/internal/catchup/mailrules/topics.go
++++ b/packages/envoy/internal/catchup/mailrules/topics.go
+@@ -136,3 +136,3 @@
+ 		if b[i] == ">" {
+-			return true
++			return part == ">"
+ 		}

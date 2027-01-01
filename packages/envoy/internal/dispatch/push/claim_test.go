@@ -190,16 +190,16 @@ func TestASenderThatWaitedOnAClaimLeavesItStanding(t *testing.T) {
 	first := f.config()
 	checking, checked := make(chan int32, 1), make(chan struct{})
 	check := sync.OnceFunc(func() { close(checked) })
-	first.AskWaitsOn = func(ctx context.Context, q store.Queryer, askID, login string, now time.Time) (bool, error) {
+	first.atWaitsRead(0, func(ctx context.Context, q store.Queryer, read func() ([]WaitingPair, error)) ([]WaitingPair, error) {
 		var backend int32
 		err := q.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend)
 		checking <- backend
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		<-checked
-		return api.AskWaitsOn(ctx, q, askID, login, now)
-	}
+		return read()
+	})
 	sending, release := blockedSends(&first)
 	firstDone, firstErr := f.sendDueIn(first, f.waiting, func() { check(); release() })
 	holder := testwait.Receive(t, "the first sender holds the delivery's locks", checking)
@@ -329,7 +329,7 @@ func TestASendWhoseDeliveryIsFoundAgainLeavesTheNewDeliveryToBeSent(t *testing.T
 				response, err := base.RoundTrip(req)
 				f.answer(ask)
 				f.reconcile()
-				f.exec(`update asks set state = 'open', answer = null where id = $1`, ask)
+				f.exec(`select by_hand.settle($1, 'open')`, ask)
 				f.clock.Advance(time.Microsecond)
 				f.reconcile()
 				due = f.clock.Now()

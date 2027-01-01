@@ -1,16 +1,16 @@
-import type { ToolbarGlyphValue } from "@legion/design/ui";
+import type { IconName, ToolbarGlyphValue } from "@legion/design/ui";
 
 export interface BarLook {
   readonly filled?: boolean;
   readonly icon?: ToolbarGlyphValue;
   readonly joined?: boolean;
   readonly lead?: ToolbarGlyphValue;
+  readonly tinted?: boolean;
+  readonly trailing?: IconName;
 }
 
 export function textGlyph(text: string): ToolbarGlyphValue {
   return { text };
 }
-
-export const FUNNEL_PATH = "M1.5 2h13l-5 6.2V13l-3 1.5V8.2z";
 
 export const PLUS_GLYPH = textGlyph("+");

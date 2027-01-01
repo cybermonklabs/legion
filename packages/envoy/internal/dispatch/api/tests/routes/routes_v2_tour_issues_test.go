@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -55,7 +56,7 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 				t.Fatalf("the project's list answered %s, and the list filtered by project %s", ofProject, byFilter)
 			}
 			listed := map[string]bool{}
-			for _, issue := range apitest.DecodeAnswer[core.IssueListPageV2ForTest](t, ofProject).Items {
+			for _, issue := range apitest.DecodeAnswer[issues.IssueListPageV2ForTest](t, ofProject).Items {
 				if issue.LastEventID == nil {
 					t.Errorf("the project's list item %s has null last_event_id, want its newest event id", issue.Key)
 				}

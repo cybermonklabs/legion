@@ -78,7 +78,7 @@ cleanup() {
   fi
   for issue in "$key" "$message_key"; do
     [[ -n "$issue" ]] || continue
-    send PATCH "/api/v1/issues/$issue" \
+    send PATCH "/api/v2/issues/$issue" \
       "$(jq -cn --arg s "$session" '{status: "done", actor: {kind: "session", id: $s}}')"
     [[ "$status" == 200 ]] ||
       printf 'graph-store.sh: could not close %s: HTTP %s\n' "$issue" "$status" >&2
@@ -245,7 +245,7 @@ jq -e '.send_status == 404 and .live == true' "$work/answering.json" >/dev/null 
   fail setup "refuse every send to $answering_session" "$(head -c 300 "$work/answering.json")"
 pass setup "the listener holds $loose_session and $mentioned_session (no role), $stopped_session (no role, stopped), $answering_session (no role, every send refused), and $holder_session and $second_holder_session (role $role)"
 
-send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
+send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "Person and agent graph check", spec: "What the store holds of people and agents.", actor: {kind: "session", id: $s}}')"
 want_status 201 setup "create the issue"
 key="$(jq -er '.key' "$work/body")" || fail setup "create the issue" "no key: $(body)"
@@ -254,16 +254,15 @@ pass setup "created $key in $project"
 comment G1 "$person writes a comment" "person:$person" "A note $person wrote in $key."
 readonly person_comment="$comment"
 readonly person_comment_at="$comment_at"
-request "person:$person" GET "/api/v1/people/$(q "$person")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$person")"
 want_status 200 G1 "read $person's page"
 expect G1 "the page holds the comment $person wrote" \
   "[{\"id\":\"$person_comment\",\"kind\":\"comment\",\"relations\":[\"authored_by\"]}]" \
-  --arg id "$person_comment" '[.rows[] | select(.id == $id) | {id, kind, relations}]'
-expect G1 "the page is $person's own" "\"$person\"" '.person'
+  --arg id "$person_comment" '[.items[] | select(.id == $id) | {id, kind, relations}]'
 expect G1 "the row carries the time the record holds" "\"$person_comment_at\"" \
-  --arg id "$person_comment" '.rows[] | select(.id == $id) | .created_at'
+  --arg id "$person_comment" '.items[] | select(.id == $id) | .created_at'
 expect G1 "the row opens the comment in its thread" "\"/issues/$key/comments/$person_comment\"" \
-  --arg id "$person_comment" '.rows[] | select(.id == $id) | .href'
+  --arg id "$person_comment" '.items[] | select(.id == $id) | .href'
 
 want_value G1 "the authored_by tuple carries the record's time, actor and causing write" "true|true|true" \
   "select (t.at = c.created_at)::text || '|' || (t.who = c.author)::text || '|'
@@ -281,50 +280,55 @@ readonly session_comment="$comment"
 want_value G2 "the session's comment is authored by its session node" "session|$session" \
   "select to_kind || '|' || to_id from graph_tuples
    where from_kind = 'comment' and from_id = '$session_comment' and kind = 'authored_by'"
-request "person:$person" GET "/api/v1/people/$(q "$person")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$person")"
 want_status 200 G2 "read $person's page again"
 expect G2 "the session's comment is on no person's page" "0" \
-  --arg id "$session_comment" '[.rows[] | select(.id == $id)] | length'
+  --arg id "$session_comment" '[.items[] | select(.id == $id)] | length'
 
 comment G3 "$twin writes a comment" "person:$twin" "A note $twin wrote in $key."
 readonly twin_comment_own="$comment"
 for row in "${identities[@]}"; do
   spelling="${row%%|*}"
   expected="${row##*|}"
-  request "person:$person" GET "/api/v1/people/$(q "$spelling")/nodes"
+  request "person:$person" GET "/api/v2/nodes?person=$(q "$spelling")"
   want_status 200 G3 "read the page of '$spelling'"
-  expect G3 "'$spelling' resolves to $expected" "\"$expected\"" '.person'
+  expected_comment="$person_comment"
+  [[ "$expected" == "$person" ]] || expected_comment="$twin_comment_own"
+  expect G3 "'$spelling' resolves to $expected" "[\"$expected_comment\"]" \
+    --arg a "$person_comment" --arg b "$twin_comment_own" '[.items[].id | select(. == $a or . == $b)]'
 done
 want_value G3 "one person node answers every spelling of $person" 1 \
   "select count(*) from graph_nodes where kind = 'person' and id = '$person'"
 want_value G3 "two logins differing by one character are two person nodes" 2 \
   "select count(*) from graph_nodes where kind = 'person' and id in ('$person', '$twin')"
-request "person:$person" GET "/api/v1/people/$(q "$twin")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$twin")"
 want_status 200 G3 "read $twin's page"
 expect G3 "what $person wrote is on no page of $twin's" "0" \
-  --arg id "$person_comment" '[.rows[] | select(.id == $id)] | length'
+  --arg id "$person_comment" '[.items[] | select(.id == $id)] | length'
 expect G3 "$twin's page holds what $twin wrote" "1" \
-  --arg id "$twin_comment_own" '[.rows[] | select(.id == $id)] | length'
-request "person:$person" GET "/api/v1/people/$(q "$person")/nodes"
+  --arg id "$twin_comment_own" '[.items[] | select(.id == $id)] | length'
+request "person:$person" GET "/api/v2/nodes?person=$(q "$person")"
 want_status 200 G3 "read $person's page beside it"
 expect G3 "what $twin wrote is on no page of $person's" "0" \
-  --arg id "$twin_comment_own" '[.rows[] | select(.id == $id)] | length'
-request "person:$person" GET "/api/v1/people/$(q "nobody-$stamp")/nodes"
-want_status 404 G3 "a login the store holds no person node for"
-pass G3 "a login the store holds no person node for answers 404"
+  --arg id "$twin_comment_own" '[.items[] | select(.id == $id)] | length'
+request "person:$person" GET "/api/v2/nodes?person=$(q "nobody-$stamp")"
+want_status 200 G3 "read the page of a login the store holds no person node for"
+expect G3 "a login the store holds no person node for answers an empty page" '{"items":[],"total":0}' \
+  '{items, total}'
 
 query G4 "read the actor id the record stored" \
   "select author->>'id' from comments where id = '$person_comment'"
 readonly raw_actor="$answer"
 [[ -n "$raw_actor" ]] || fail G4 "read the actor id the record stored" "the record names no actor"
-request "person:$person" GET "/api/v1/people/$(q "$raw_actor")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$raw_actor")"
 want_status 200 G4 "read the page of the raw actor id '$raw_actor'"
-expect G4 "the raw actor id '$raw_actor' resolves to $person" "\"$person\"" '.person'
+expect G4 "the raw actor id '$raw_actor' resolves to $person" "[\"$person_comment\"]" \
+  --arg a "$person_comment" --arg b "$twin_comment_own" '[.items[].id | select(. == $a or . == $b)]'
 
 comment G5 "a comment that reaches nobody" agent "A note nobody is told about."
 readonly quiet_comment="$comment"
 
-request "person:$person" PATCH "/api/v1/issues/$key" \
+request "person:$person" PATCH "/api/v2/issues/$key" \
   "$(jq -cn --arg r "session:$loose_session" '{route: $r}')"
 want_status 200 G5 "route the issue to the session that claims no role"
 comment G5 "a comment on the routed issue" "person:$person" \
@@ -381,10 +385,10 @@ settles G5 "the comment states one delivered_to tuple into the stopped session" 
      and kind = 'delivered_to' and to_kind = 'session' and to_id = '$stopped_session' and asserted"
 want_value G5 "the stopped session is a node" 1 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$stopped_session' and state = 'live'"
-request "person:$person" GET "/api/v1/people/$(q "$person")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$person")"
 want_status 200 G5 "read $person's page after the queued delivery"
 expect G5 "a delivery to a session no credential proved is on no person's page as received" \
-  '["authored_by"]' --arg id "$queued_comment" '.rows[] | select(.id == $id) | .relations'
+  '["authored_by"]' --arg id "$queued_comment" '.items[] | select(.id == $id) | .relations'
 
 query G5 "count this run's sent and queued attempts" \
   "select count(*) filter (where d.state = 'sent') || '|' || count(*) filter (where d.state = 'queued')
@@ -407,7 +411,7 @@ want_value G5 "every session a sent or queued attempt reached is a node ($taken_
 want_value G5 "a session no projected row names is no node of this writer's" 0 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$loose_session'"
 
-request "person:$person" POST "/api/v1/me/agent-tokens" \
+request "person:$person" POST "/api/v2/me/agent-tokens" \
   "$(jq -cn --arg n "graph-store $stamp" '{name: $n}')"
 want_status 201 G6 "mint a personal token for $person"
 person_token="$(jq -er '.token' "$work/body")" || fail G6 "mint a personal token" "no token: $(body)"
@@ -422,12 +426,12 @@ want_value G6 "the claimed session is the author" "session|$claimed_session" \
 want_value G6 "a session an actor merely claims is nobody's" 0 \
   "select count(*) from graph_tuples where from_kind = 'session' and from_id = '$claimed_session'
      and kind = 'alias_of'"
-request "person:$person" GET "/api/v1/people/$(q "$person")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$person")"
 want_status 200 G6 "read $person's page after the token's write"
 expect G6 "what that token wrote is on no person's page" "0" \
-  --arg id "$claimed_comment" '[.rows[] | select(.id == $id)] | length'
+  --arg id "$claimed_comment" '[.items[] | select(.id == $id)] | length'
 
-request "person:$twin" POST "/api/v1/me/agent-tokens" \
+request "person:$twin" POST "/api/v2/me/agent-tokens" \
   "$(jq -cn --arg n "graph-store twin $stamp" '{name: $n}')"
 want_status 201 G7 "mint a personal token for $twin"
 twin_token="$(jq -er '.token' "$work/body")" || fail G7 "mint a personal token" "no token: $(body)"
@@ -443,10 +447,10 @@ want_value G7 "the two tokens' writes are two sessions, not one" 2 \
 want_value G7 "the owner of each token is on neither write's authored_by tuple" 0 \
   "select count(*) from graph_tuples where kind = 'authored_by' and to_kind = 'person'
      and from_id in ('$claimed_comment', '$twin_comment')"
-request "person:$twin" GET "/api/v1/people/$(q "$twin")/nodes"
+request "person:$twin" GET "/api/v2/nodes?person=$(q "$twin")"
 want_status 200 G7 "read $twin's page"
 expect G7 "what $person's token wrote reaches no page of $twin's" "0" \
-  --arg id "$claimed_comment" '[.rows[] | select(.id == $id)] | length'
+  --arg id "$claimed_comment" '[.items[] | select(.id == $id)] | length'
 for row in "$person_token|$person|$claimed_comment" "$twin_token|$twin|$twin_comment"; do
   held_token="${row%%|*}"
   written="${row##*|}"
@@ -488,7 +492,7 @@ want_value G8 "a failed attempt earns no node" 0 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$dead_session'"
 
 claim_role G9 "$holder_session" ""
-request "person:$person" PATCH "/api/v1/issues/$key" \
+request "person:$person" PATCH "/api/v2/issues/$key" \
   "$(jq -cn --arg r "role:$role" '{route: $r}')"
 want_status 200 G9 "route the issue to the role"
 query G9 "read the event that routed $key to the role" \
@@ -524,10 +528,10 @@ want_value G9 "the role's page hangs under the role" 1 \
 want_value G9 "the role and its page are nodes" 2 \
   "select count(*) from graph_nodes
    where (kind = 'role' and id = '$role') or (kind = 'page' and id = 'role/$role')"
-request "person:$person" GET "/api/v1/people/$(q "$person")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$person")"
 want_status 200 G9 "read $person's page after the role delivery"
 expect G9 "a delivery to a role is on no person's page as received" '["authored_by"]' \
-  --arg id "$role_comment" '.rows[] | select(.id == $id) | .relations'
+  --arg id "$role_comment" '.items[] | select(.id == $id) | .relations'
 
 curl -sS -o "$work/first-holder.json" -X PATCH -H 'Content-Type: application/json' \
   --data-binary '{"live": false}' "$envoy/__fixture/sessions/$holder_session" 2>"$work/curl" ||
@@ -564,11 +568,11 @@ want_value G9 "the first holder's part_of stands after its claim ended" "true|$r
    where from_kind = 'session' and from_id = '$holder_session' and kind = 'part_of'
      and to_kind = 'role' and to_id = '$role'"
 
-send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
+send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "A message on a role-routed issue", spec: "What a message earns in the store.", actor: {kind: "session", id: $s}}')"
 want_status 201 G10 "create the issue the message is posted on"
 message_key="$(jq -er '.key' "$work/body")" || fail G10 "create the issue the message is posted on" "no key: $(body)"
-send PATCH "/api/v1/issues/$message_key" \
+send PATCH "/api/v2/issues/$message_key" \
   "$(jq -cn --arg r "role:$message_role" --arg s "$session" '{route: $r, actor: {kind: "session", id: $s}}')"
 want_status 200 G10 "route $message_key to a role only the message reaches"
 query G10 "read the event that routed $message_key" \
@@ -592,7 +596,7 @@ role_reached() {
 settles G10 "the outbox delivered the message to the role" "true" \
   "select coalesce((select (published_at is not null
                             and $(role_reached published_destinations "'$message_role'"))::text
-                     from events where id = $message_event), 'none')"
+                     from event_delivery where id = $message_event), 'none')"
 want_value G10 "the role and its page are nodes, made by the write that routed the issue" 2 \
   "select count(*) from graph_nodes
    where ((kind = 'role' and id = '$message_role') or (kind = 'page' and id = 'role/$message_role'))
@@ -718,10 +722,10 @@ want_value G13 "'$proved_spelling' is an alias of $proved_person" "person|$prove
    where from_kind = 'session' and from_id = '$proved_spelling' and kind = 'alias_of' and asserted"
 want_value G13 "one person node answers the person the alias names" 1 \
   "select count(*) from graph_nodes where kind = 'person' and id = '$proved_person'"
-request "person:$person" GET "/api/v1/people/$(q "$person")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$person")"
 want_status 200 G13 "read $person's page after the proved session's write"
 expect G13 "what the proved session wrote stays that session's and is on no person's page" "0" \
-  --arg id "$proved_comment" '[.rows[] | select(.id == $id)] | length'
+  --arg id "$proved_comment" '[.items[] | select(.id == $id)] | length'
 
 readonly outbox_writer='{"kind": "system", "id": "dispatch-outbox"}'
 run_sessions=("$session" "$loose_session" "$holder_session" "$second_holder_session"
@@ -743,7 +747,7 @@ readonly run_nodes="((t.from_kind = 'comment'
    or (t.from_kind = 'page' and t.from_id in ($pages_sql)))"
 
 first_naming() {
-  printf '%s' "(select min(n.id) from events n
+  printf '%s' "(select min(n.id) from event_delivery n
      where $(role_reached n.published_destinations "$1")
         or (n.type in ('issue.created', 'issue.updated', 'issue.closed')
             and n.payload->>'route' = 'role:' || $1)
@@ -753,7 +757,7 @@ first_naming() {
 }
 first_routed() {
   printf '%s' "($(role_reached "$1.published_destinations" "$2")
-     and not exists (select 1 from events n
+     and not exists (select 1 from event_delivery n
                      where n.id < $1.id and n.published_at = $1.published_at
                        and $(role_reached n.published_destinations "$2")))"
 }
@@ -786,7 +790,7 @@ tuples_carry G14 "every delivered_to tuple of this run carries the outbox's writ
           'no earlier than ' || greatest(c.created_at, e.created_at)::text as when_want
    from graph_tuples t
    join comments c on c.id::text = t.from_id
-   left join events e on e.id = t.source_event
+   left join event_delivery e on e.id = t.source_event
    cross join lateral (select
      (e.type like 'comment.%' and e.payload->>'id' = t.from_id
       and case t.to_kind when 'session' then 'notifications.agent.' || t.to_id = any(e.published_destinations)
@@ -822,7 +826,7 @@ tuples_carry G14 "every part_of tuple of this run's sessions and pages carries t
           t.at >= e.created_at as timely,
           'no earlier than ' || coalesce(e.created_at::text, 'its event') as when_want
    from graph_tuples t
-   left join events e on e.id = t.source_event
+   left join event_delivery e on e.id = t.source_event
    where t.kind = 'part_of' and $run_nodes"
 tuples_carry G14 "every held_by tuple of this run's roles, asserted or retracted, carries the outbox's writer and the event that resolved it" \
   "select format('role:%s held_by %s:%s%s', t.from_id, t.to_kind, t.to_id,
@@ -833,7 +837,7 @@ tuples_carry G14 "every held_by tuple of this run's roles, asserted or retracted
           t.at >= e.created_at as timely,
           'no earlier than ' || coalesce(e.created_at::text, 'its event') as when_want
    from graph_tuples t
-   left join events e on e.id = t.source_event
+   left join event_delivery e on e.id = t.source_event
    where t.kind = 'held_by' and $run_nodes"
 tuples_carry G14 "every alias_of tuple of this run's sessions carries the actor and the event of the write that proved it" \
   "select format('session:%s alias_of %s:%s', t.from_id, t.to_kind, t.to_id) as tuple,
@@ -874,7 +878,7 @@ for attribute in visibility state project; do
               when 'settle' then attempt.created_at::text || ', the time of the attempt'
               else 'no earlier than ' || coalesce(e.created_at::text, 'its event') end as when_want
      from graph_tuples t
-     left join events e on e.id = t.source_event
+     left join event_delivery e on e.id = t.source_event
      left join comments own on t.from_kind = 'comment' and own.id::text = t.from_id
      left join comments stored on e.type in ('comment.created', 'comment.answered')
        and stored.id::text = e.payload->>'id'
