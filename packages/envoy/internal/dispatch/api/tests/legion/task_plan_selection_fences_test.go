@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -1073,6 +1074,298 @@ func TestAnEditCannotDropTheLastCheckOfATaskRecordedAsAnImplementation(t *testin
 				t.Fatalf("gen's report was not kept: %+v", got)
 			}
 			requireRefusedEdit("after gen reports", 3)
+		})
+	}
+}
+
+func TestPlanSelectionRefusesOnlyDefiniteDuplicatePullBindings(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		resultOffset int
+		hasResult    bool
+		merges       bool
+		explicit     bool
+		legacy       bool
+		refuse       bool
+	}{
+		{name: "two explicit bindings", explicit: true, refuse: true},
+		{name: "explicit binding and saved result", hasResult: true, merges: true, refuse: true},
+		{name: "explicit binding and saved launch identity", hasResult: true, merges: true, legacy: true, refuse: true},
+		{name: "explicit binding and different saved launch identity", hasResult: true, merges: true, legacy: true, resultOffset: 1},
+		{name: "check reads the same pull only", hasResult: true},
+		{name: "check reports a distinct pull", resultOffset: 1, hasResult: true, merges: true},
+		{name: "check has not reported", merges: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			workTask := map[string]any{"id": "work", "role": "implementer", "merges": true}
+			checkTask := map[string]any{"id": "check", "role": "reviewer", "attests": []string{"work"}, "merges": false}
+			f := testserver.NewTaskSettlementFixture(t, workTask, checkTask)
+			p := nextChangeWork{head: apitest.TaskWorkflowHead, pull: apitest.SettlementPull}
+			q := nextChangeWork{head: p.head, pull: p.pull + 1}
+			openNextChangePulls(t, f, p, q)
+			work, binding, writer := p.launch(t, f, "work", "session-binding-implementer")
+			f.ReportFor(t, work, binding, writer, p.published("Published the work"))
+			check, checkBinding, reviewer := p.launch(t, f, "check", "session-binding-reviewer")
+			if tc.hasResult {
+				receipt := f.ReportFor(t, check, checkBinding, reviewer, report.Facts{Summary: "Independent pass", Verdict: "pass", Commit: p.head, Body: "{}",
+					PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: p.pull + tc.resultOffset}})
+				if tc.legacy {
+					repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, p.pull)
+					apitest.SeedExec(t, f.Database, "retain the reporting launch's immutable pull reference", `update workflow_run_launches
+						set placement = placement || jsonb_build_object('repository', $3::text, 'pull_request', $4::integer,
+							'repository_id', $5::bigint, 'pull_id', $6::bigint)
+						where issue_key = $1 and run_id = $2 and launch = 1`,
+						f.Issue.Key, check, apitest.SettlementRepo, p.pull, repositoryID, pullID)
+					apitest.SeedExec(t, f.Database, "restore a receipt from before identity checks", `update workflow_run_reports
+						set pull_identity_checked = false, pull_repository_id = null, pull_request_id = null,
+							result_pull_request = result_pull_request - 'repository_id' - 'pull_id'
+						where issue_key = $1 and id = $2`, f.Issue.Key, receipt.ID)
+				}
+			}
+			readSelected := func() *workflowstore.Plan {
+				t.Helper()
+				plan, err := workflowstore.NewestPlan(t.Context(), f.Database.Pool, f.Issue.Key)
+				if err != nil || plan == nil {
+					t.Fatalf("read the selected plan: %+v, %v", plan, err)
+				}
+				return plan
+			}
+			prior := readSelected()
+			before := f.Workflow(t)
+			checkTask["merges"] = tc.merges
+			workTask["repository"], workTask["pull_request"] = apitest.SettlementRepo, p.pull
+			if tc.explicit {
+				checkTask["repository"], checkTask["pull_request"] = apitest.SettlementRepo, p.pull
+			}
+			plan := uuid.NewString()
+			response := f.Call(t, http.MethodPut, "/plans/"+plan, f.Daemon, map[string]any{"source": "default", "generation": 1, "tasks": []map[string]any{workTask, checkTask}})
+			if !tc.refuse {
+				apitest.WantStatus(t, "select the plan while only the implementer binds its pull request", response, http.StatusOK)
+				if now := readSelected(); now.ID != plan {
+					t.Fatalf("the accepted plan did not become selected: %+v", now)
+				}
+				if !tc.hasResult {
+					f.ReportFor(t, check, checkBinding, reviewer, report.Facts{Summary: "Independent pass", Verdict: "pass", Commit: p.head, Body: "{}",
+						PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: p.pull}})
+					gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+					state, err := gate.ResultsAt(t.Context(), f.Issue.Key, p.head, apitest.SettlementRepo, "", p.pull)
+					if err != nil || !state.Read || state.AcceptancePassed || len(state.MissingEvidence) != 1 ||
+						!slices.Equal(state.Failing, []string{workflowstore.MissingPullRequestBinding}) {
+						t.Fatalf("the later report did not produce the existing binding refusal: %+v, %v", state, err)
+					}
+					for _, want := range []string{"work", "check", "bind", "separate merge task", "depends on the work or the merge task"} {
+						if !strings.Contains(state.MissingEvidence[0].Detail, want) {
+							t.Errorf("the later binding refusal does not explain %q: %+v", want, state.MissingEvidence)
+						}
+					}
+					repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, p.pull)
+					apitest.SeedExec(t, f.Database, "retain a result for an older pull with the same name", `update workflow_run_reports
+						set pull_repository_id = $3, pull_request_id = $4 where issue_key = $1 and run_id = $2`,
+						f.Issue.Key, work, repositoryID+1, pullID+1)
+					state, err = gate.ResultsAt(t.Context(), f.Issue.Key, p.head, apitest.SettlementRepo, "", p.pull)
+					if err != nil || !state.Read || len(state.MissingEvidence) != 1 ||
+						!slices.Equal(state.Failing, []string{workflowstore.MissingPullRequestBinding}) ||
+						state.MissingEvidence[0].Detail != "" {
+						t.Fatalf("the reused name should keep the generic binding refusal: %+v, %v", state, err)
+					}
+				}
+				return
+			}
+			apitest.RequireRefused(t, response, http.StatusBadRequest, "PLAN_INPUT")
+			reasons := []string{"task check", fmt.Sprintf("%s#%d", apitest.SettlementRepo, p.pull)}
+			if !tc.explicit {
+				reasons = append(reasons, "by task work", "separate merge task", "depends on the work or the merge task")
+			}
+			for _, want := range reasons {
+				if !strings.Contains(response.Body.String(), want) {
+					t.Errorf("the plan refusal does not explain %q: %s", want, response.Body.String())
+				}
+			}
+			if now := readSelected(); !workflowstore.SameSelectedTaskPlan(prior, now) {
+				t.Fatalf("the refusal changed the selected plan: before=%+v after=%+v", prior, now)
+			}
+			after := f.Workflow(t)
+			if before.Revision != after.Revision || !reflect.DeepEqual(before.Tasks, after.Tasks) || !reflect.DeepEqual(before.Attempts, after.Attempts) {
+				t.Fatal("the refused plan changed task slots or attempts")
+			}
+		})
+	}
+}
+
+func TestAnUpgradeKeepsAlreadySelectedPullBindings(t *testing.T) {
+	t.Parallel()
+	const migration = 20261231232218
+	database := storetest.OpenWithout(t, migration)
+	planID, team := uuid.NewString(), uuid.NewString()
+	p := nextChangeWork{head: apitest.TaskWorkflowHead, pull: apitest.SettlementPull}
+	tasks := []map[string]any{
+		{"id": "implementer", "role": "implementer", "merges": true, "repository": apitest.SettlementRepo, "pull_request": p.pull},
+		{"id": "check", "role": "reviewer", "attests": []string{"implementer"}, "merges": true},
+		{"id": "next", "role": "reviewer", "needs": []string{"check"}},
+	}
+	body := map[string]any{"source": "default", "generation": 1, "plan_group": "default", "tasks": tasks}
+	var issue apitest.TourIssue
+	var before workflowstore.TaskWorkflow
+	var work, check, workReceipt, checkReceipt string
+	connect := func(t *testing.T, tour *testserver.RouteTour) testserver.TaskSettlementFixture {
+		t.Helper()
+		daemon := testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As
+		return testserver.TaskSettlementFixture{TaskWorkflowRig: testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: daemon}, Team: team}
+	}
+	t.Run("populate the earlier schema", func(t *testing.T) {
+		tour := testserver.NewRouteTourOnStore(t, database)
+		issue = tour.Issue(t)
+		f := connect(t, tour)
+		f.HoldSettlementRepository(t)
+		openNextChangePulls(t, f, p)
+		apitest.WantStatus(t, "select the plan before it has the two results", f.Call(t, http.MethodPut, "/plans/"+planID, f.Daemon, body), http.StatusOK)
+		var binding string
+		var writer testserver.TourCaller
+		work, binding, writer = p.launch(t, f, "implementer", "session-kept-work")
+		workReceipt = f.ReportFor(t, work, binding, writer, p.published("Published the work")).ID
+		check, binding, writer = p.launch(t, f, "check", "session-kept-check")
+		checkReceipt = f.ReportFor(t, check, binding, writer, report.Facts{Summary: "Independent pass", Verdict: "pass", Commit: p.head, Body: "{}",
+			PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: p.pull}}).ID
+		before = f.Workflow(t)
+		if workReceipt == "" || checkReceipt == "" || !apitest.TaskSlotIn(t, before, "next").Ready {
+			t.Fatalf("the earlier schema did not hold the two saved results and ready successor: %+v", before)
+		}
+	})
+	if t.Failed() {
+		return
+	}
+	applied, err := storetest.MigrateVersions(t.Context(), database, []int{migration})
+	if err != nil || !slices.Equal(applied, []int{migration}) {
+		t.Fatalf("upgrade the populated store: applied %v, err=%v", applied, err)
+	}
+	t.Run("keep the selected plan and refuse a fresh selection", func(t *testing.T) {
+		f := connect(t, testserver.NewRouteTourOnStore(t, database))
+		f.ServeTaskPullIdentity(apitest.SettlementRepo, p.pull)
+		apitest.WantStatus(t, "replay the earlier selection", f.Call(t, http.MethodPut, "/plans/"+planID, f.Daemon, body), http.StatusOK)
+		refused := f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, body)
+		apitest.RequireRefused(t, refused, http.StatusBadRequest, "PLAN_INPUT")
+		if !strings.Contains(refused.Body.String(), "duplicates the binding") || !strings.Contains(refused.Body.String(), "by task implementer") {
+			t.Fatalf("fresh selection was refused for a different reason: %s", refused.Body.String())
+		}
+		selected, err := workflowstore.NewestPlan(t.Context(), database.Pool, issue.Key)
+		if err != nil || selected == nil || selected.ID != planID {
+			t.Fatalf("the upgrade or fresh refusal replaced the selected plan: %+v, %v", selected, err)
+		}
+		after := f.Workflow(t)
+		if before.Revision != after.Revision || !reflect.DeepEqual(before.Tasks, after.Tasks) || !reflect.DeepEqual(before.Attempts, after.Attempts) ||
+			apitest.TaskAttemptIn(t, after, work).Report.ID != workReceipt || apitest.TaskAttemptIn(t, after, check).Report.ID != checkReceipt {
+			t.Fatal("the saved plan lost its tasks, attempts, or accepted reports after upgrade")
+		}
+		const text = "Refine the retained implementation."
+		doc := testserver.CreateIssueDocument(t, f.Handler, issue.Key, "work.md",
+			":::plan_task{#implementer role=\"implementer\"}\n"+text+"\n:::\n\n"+
+				":::plan_task{#check role=\"reviewer\"}\n:::\n\n:::plan_task{#next role=\"reviewer\"}\n:::\n")
+		apitest.WantStatus(t, "attach the first document and refine the work text",
+			f.Call(t, http.MethodPut, "/plans/"+planID, f.Daemon, apitest.WithFields(body,
+				map[string]any{"source": "owner", "artifact_id": doc.ID, "version": 1})), http.StatusOK)
+		edited, err := workflowstore.NewestPlan(t.Context(), database.Pool, issue.Key)
+		if err != nil || edited == nil || edited.Document == nil || edited.Tasks[0].Text != text ||
+			!slices.EqualFunc(edited.Tasks, selected.Tasks, func(a, b workflowstore.PlanTask) bool { return a.TaskKey() == b.TaskKey() }) {
+			t.Fatalf("the first document did not keep the selected task identities: %+v, %v", edited, err)
+		}
+		after = f.Workflow(t)
+		if apitest.TaskAttemptIn(t, after, work).Report.ID != workReceipt || apitest.TaskAttemptIn(t, after, check).Report.ID != checkReceipt {
+			t.Fatal("the text edit lost an accepted report")
+		}
+		testserver.TakeDispositionTask(t, f.TaskWorkflowRig, apitest.TaskSlotIn(t, after, "next"), f.Team)
+	})
+}
+
+func TestMergeEvidenceUsesTheSavedAuthorAfterHolderReplacement(t *testing.T) {
+	t.Parallel()
+	for _, missingAuthor := range []bool{false, true} {
+		name := "saved author and independent replacement"
+		if missingAuthor {
+			name = "reporting launch lacks the writer identity"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskSettlementFixture(t,
+				map[string]any{"id": "work", "role": "implementer", "merges": true},
+				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}},
+				map[string]any{"id": "independent", "role": "reviewer", "attests": []string{"work"}})
+			p := nextChangeWork{head: apitest.TaskWorkflowHead, pull: apitest.SettlementPull}
+			openNextChangePulls(t, f, p)
+			prefix := "legion-" + strings.ToLower(core.LegionProjectOfForTest(f.Issue.Key)) + "-" + strings.ToLower(f.Issue.Key) + "-"
+			const author = "original-author"
+			setHolder := func(session, claim string) {
+				t.Helper()
+				apitest.WantStatus(t, "publish the current holder", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+					map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "implementer", Session: session, Claim: claim}}}), http.StatusOK)
+			}
+			launch := func(task, session, agent string) (string, string, testserver.TourCaller) {
+				t.Helper()
+				attempt, binding := f.Take(t, task, f.Team), uuid.NewString()
+				worker := f.Worker(t, session)
+				apitest.WantStatus(t, "bind the reporting launch", f.Call(t, http.MethodPut,
+					"/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, report.Binding{
+						TeamRun: f.Team, BindingID: binding, Session: session, AgentKey: agent,
+						Repository: apitest.SettlementRepo, PullRequest: p.pull, Revision: p.head, ReadinessRevision: f.LaunchRevision(t, attempt),
+					}), http.StatusOK)
+				return attempt, binding, worker
+			}
+			original := prefix + author
+			if missingAuthor {
+				original = ""
+			}
+			setHolder("session-original-holder", original)
+			work, binding, writer := launch("work", "session-original-holder", original)
+			published := f.ReportFor(t, work, binding, writer, p.published("Published the work"))
+			saved := apitest.TaskAttemptIn(t, f.Workflow(t), work)
+			if reporting := saved.LatestLaunch(); reporting == nil || reporting.Agent != original {
+				t.Fatalf("the writer's reporting launch did not retain the old identity %q: %+v", original, reporting)
+			}
+
+			setHolder("session-replacement-holder", prefix+author)
+			actual := apitest.WantStatus(t, "read the replaced holder", f.Call(t, http.MethodGet, "/role-holder-session-set", f.Daemon, nil), http.StatusOK)
+			if !strings.Contains(actual.Body.String(), "session-replacement-holder") || strings.Contains(actual.Body.String(), "session-original-holder") {
+				t.Fatalf("the original holder was not replaced: %s", actual.Body.String())
+			}
+			review, binding, reviewer := launch("review", "session-replacement-holder", author)
+			pass := report.Facts{Summary: "The revision passes", Commit: p.head, Verdict: "pass", Body: "{}"}
+			f.ReportFor(t, review, binding, reviewer, pass)
+			if received := apitest.TaskAttemptIn(t, f.Workflow(t), review); !received.PassStands || len(received.Independent) != 0 {
+				t.Fatalf("the holder's report should stand without proving independence from the old writer: %+v", received)
+			}
+			gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+			readGate := func() []workflowstore.MissingEvidence {
+				t.Helper()
+				state, err := gate.ResultsAt(t.Context(), f.Issue.Key, p.head, apitest.SettlementRepo, "", p.pull)
+				if err != nil || !state.Read || !state.AcceptancePassed {
+					t.Fatalf("read merge evidence: %+v, err=%v", state, err)
+				}
+				return apitest.EvidenceOfKind(state.MissingEvidence, workflowstore.MissingIndependentPass)
+			}
+			if missing := readGate(); len(missing) != 1 || missing[0].Input != saved.TaskKey {
+				t.Fatalf("the replacement holder did not leave the writer's independent pass missing: %+v", missing)
+			}
+			setHolder("session-independent-holder", prefix+"independent-agent")
+			independent, binding, reviewer := launch("independent", "session-independent-holder", "independent-agent")
+			f.ReportFor(t, independent, binding, reviewer, pass)
+			setHolder("session-later-holder", prefix+"later-agent")
+			workflow := f.Workflow(t)
+			if got := apitest.TaskAttemptIn(t, workflow, work); got.Report == nil || got.Report.ID != published.ID || got.LatestLaunch().Agent != original {
+				t.Fatalf("holder replacement changed the earlier work's stored evidence: %+v", got)
+			}
+			check := apitest.TaskAttemptIn(t, workflow, independent)
+			if !check.PassStands || slices.Contains(check.Independent, saved.TaskKey) == missingAuthor {
+				t.Fatalf("independence after holder replacement = %+v (missing writer identity %t)", check, missingAuthor)
+			}
+			missing := readGate()
+			if missingAuthor {
+				if len(missing) != 1 || missing[0].Input != saved.TaskKey || !strings.Contains(missing[0].Detail, "agent identity") || !strings.Contains(missing[0].Detail, work) {
+					t.Errorf("the gate does not name the missing writer identity of attempt %s: %+v", work, missing)
+				}
+			} else if len(missing) != 0 {
+				t.Errorf("the independent replacement did not clear the writer's gate: %+v", missing)
+			}
 		})
 	}
 }

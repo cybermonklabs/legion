@@ -290,6 +290,69 @@ func validateTaskPlan(tasks []PlanTask) error {
 	return validateTaskMergeWaits(tasks, byID)
 }
 
+const singleTaskMergeRemedy = "Name a separate merge task for the work and make sure the next task depends on the work or the merge task."
+
+func duplicateTaskPullBindingReason(task, other, repository string, number int) string {
+	return fmt.Sprintf("task %s duplicates the binding of pull request %s#%d by task %s. %s", task, repository, number, other, singleTaskMergeRemedy)
+}
+
+// ValidateSavedTaskPullBindings checks whether a selection introduces two bindings to one pull request.
+func ValidateSavedTaskPullBindings(ctx context.Context, q store.Queryer, previous, selected *Plan) error {
+	if len(selected.Tasks) < 2 {
+		return nil
+	}
+	declared := make(map[ReportPullIdentity]PlanTask)
+	for _, task := range selected.Tasks {
+		if task.PullRequest == 0 {
+			continue
+		}
+		identity, err := TaskBoundPullIdentity(ctx, q, selected.Issue, task.TaskKey(), task.Repository, task.PullRequest)
+		if err != nil {
+			return err
+		}
+		if identity.Known() {
+			if other, duplicate := declared[identity]; duplicate {
+				return refusal(ErrPlanInput, "%s", duplicateTaskPullBindingReason(task.ID, other.ID, task.Repository, task.PullRequest))
+			}
+			declared[identity] = task
+		}
+	}
+	if len(declared) == 0 {
+		return nil
+	}
+	workflow, err := readTaskWorkflowFacts(ctx, q, selected.Issue)
+	if err != nil {
+		return err
+	}
+	prior := *workflow
+	prior.Plan = previous
+	continuesSelected := previous.TaskForm() && previous.ID == selected.ID && previous.Generation == selected.Generation
+	for _, task := range selected.Tasks {
+		attempt := workflow.TaskResultAttempt(workflow.Slot(task.TaskKey()))
+		if attempt == nil || attempt.Report == nil {
+			continue
+		}
+		pull := ResultPullRequest(attempt)
+		if pull == nil || !workflow.resultBindsPull(attempt, pull.Repository, pull.Number) {
+			continue
+		}
+		identity := workflow.savedResultPullIdentity(attempt)
+		other, bound := declared[identity]
+		if !bound || other.TaskKey() == task.TaskKey() {
+			continue
+		}
+		if continuesSelected {
+			held := previous.TaskByKey(other.TaskKey())
+			if held != nil && held.PullRequest == other.PullRequest && strings.EqualFold(held.Repository, other.Repository) &&
+				prior.resultBindsPull(attempt, pull.Repository, pull.Number) {
+				continue
+			}
+		}
+		return refusal(ErrPlanInput, "%s", duplicateTaskPullBindingReason(task.ID, other.ID, other.Repository, other.PullRequest))
+	}
+	return nil
+}
+
 // ValidateArchitectPlanAttestations checks new selections made under a held plan attempt.
 // prior is read before the candidate is written so a new graph cannot make undelivered work look finished.
 func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWorkflow, cancellations map[string]string) error {

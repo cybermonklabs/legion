@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -24,6 +25,7 @@ const (
 )
 
 // MissingEvidence is one item of evidence that the merge of a task's pull request does not have (R24).
+// Detail explains a known cause in the merge refusal. It leaves the Failing word unchanged.
 // Task is the stable key of the task that the item names. Input is the key of the task whose work
 // an independent_pass or joined_input item is about. Slug is the plan id that the Failing word
 // names. Expected is the revision that the evidence must be for. Found is the revision of the
@@ -55,6 +57,7 @@ type MissingEvidence struct {
 	Expected string
 	Found    string
 	Invalid  string
+	Detail   string
 }
 
 // NewMissingBinding is the task_pull_request_binding item. task is the bound task, or "" when no
@@ -435,7 +438,7 @@ func (w *TaskWorkflow) MergeProducer(repo string, number int) *TaskAttempt {
 	var producer *TaskAttempt
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		if w.TaskResultAttempt(w.Slot(a.TaskKey)) != a || !w.resultBindsPull(a, repo, number) {
+		if !w.currentResultBindsPull(a, repo, number) {
 			continue
 		}
 		if producer != nil {
@@ -447,6 +450,55 @@ func (w *TaskWorkflow) MergeProducer(repo string, number int) *TaskAttempt {
 		return nil
 	}
 	return producer
+}
+
+func (w *TaskWorkflow) currentResultBindsPull(attempt *TaskAttempt, repository string, number int) bool {
+	return w.TaskResultAttempt(w.Slot(attempt.TaskKey)) == attempt && w.resultBindsPull(attempt, repository, number)
+}
+
+func (w *TaskWorkflow) competingPullBindingDetail(repository string, number int, head string) string {
+	pull := w.Pull(repository, number)
+	if pull == nil || pull.Head != head {
+		return ""
+	}
+	target := ReportPullIdentity{RepositoryID: pull.RepositoryID, PullID: pull.PullID}
+	if !target.Known() {
+		return ""
+	}
+	var names []string
+	for i := range w.Attempts {
+		attempt := &w.Attempts[i]
+		if w.currentResultBindsPull(attempt, repository, number) &&
+			w.savedResultPullIdentity(attempt) == target {
+			names = append(names, attempt.Task)
+		}
+	}
+	if len(names) < 2 {
+		return ""
+	}
+	slices.Sort(names)
+	return fmt.Sprintf("Tasks %s bind the same pull request %s#%d. %s", strings.Join(names, ", "), repository, number, singleTaskMergeRemedy)
+}
+
+func (w *TaskWorkflow) savedResultPullIdentity(attempt *TaskAttempt) ReportPullIdentity {
+	state := w.byAttempt[attempt.ID]
+	identity := ReportPullIdentity{RepositoryID: state.pullRepositoryID, PullID: state.pullRequestID}
+	if identity.Known() {
+		return identity
+	}
+	reported := ResultPullRequest(attempt)
+	if reported == nil {
+		return ReportPullIdentity{}
+	}
+	launch := reportingTaskLaunch(attempt)
+	if launch != nil && launch.Placement != nil {
+		placement := launch.Placement
+		if strings.EqualFold(placement.Repository, reported.Repository) && placement.PullRequest == reported.Number &&
+			reported.MatchesIdentity(placement.RepositoryID, placement.PullID) {
+			return ReportPullIdentity{RepositoryID: placement.RepositoryID, PullID: placement.PullID}
+		}
+	}
+	return ReportPullIdentity{}
 }
 
 func (w *TaskWorkflow) resultBindsPull(a *TaskAttempt, repo string, number int) bool {
@@ -502,6 +554,9 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 			task = producer.TaskKey
 		}
 		decided.Missing = []MissingEvidence{NewMissingBinding(task)}
+		if producer == nil {
+			decided.Missing[0].Detail = w.competingPullBindingDetail(repo, number, head)
+		}
 		return decided, nil
 	}
 	contributors := w.MergeContributors(producer)
@@ -574,6 +629,7 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	}
 	passed := make(map[string]bool, len(contributors))
 	unproved := make(map[string]string)
+	unidentified := make(map[string]*TaskAttempt)
 	var missing []MissingEvidence
 	plannedChecks := w.MergePlanChecks(PlanTask(producer.Definition))
 	for _, task := range w.Plan.Tasks {
@@ -629,6 +685,15 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 				unproved[key] = checkedCommit(a)
 			}
 		}
+		for _, edge := range a.Inputs {
+			input := w.Attempt(edge.Attempt)
+			if !edge.Attests || input == nil || contributors[input.TaskKey] == nil || slices.Contains(a.Independent, input.TaskKey) {
+				continue
+			}
+			if _, missing := w.independentOf(a, input); missing != nil {
+				unidentified[input.TaskKey] = missing
+			}
+		}
 	}
 	for _, task := range w.Plan.Tasks {
 		key := task.TaskKey()
@@ -641,7 +706,15 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 						expected = input.Report.Commit
 					}
 				}
-				missing = append(missing, NewMissingIndependentPass(producer.TaskKey, key, task.ID, expected, unproved[key]))
+				item := NewMissingIndependentPass(producer.TaskKey, key, task.ID, expected, unproved[key])
+				if unknown := unidentified[key]; unknown != nil {
+					missingFact := "the reporting launch has no saved agent key"
+					if reportingTaskLaunch(unknown) == nil {
+						missingFact = "the report's launch is missing"
+					}
+					item.Detail = fmt.Sprintf("Dispatch cannot establish the agent identity of task %s (attempt %s) because %s.", unknown.Task, unknown.ID, missingFact)
+				}
+				missing = append(missing, item)
 			} else if input != producer && !componentPass[key] {
 				var expected string
 				if input.Report != nil {

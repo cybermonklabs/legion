@@ -2022,7 +2022,8 @@ func (w *TaskWorkflow) deriveAttempts() {
 }
 
 func legacyProtectedProducer(attempt *TaskAttempt, pull *TaskPull) bool {
-	if pull == nil || !pull.Protected || pull.State != "merged" || pull.Merge == "" || attempt.Report.PullRequest == nil {
+	if attempt.Report == nil || attempt.Report.PullRequest == nil ||
+		pull == nil || !pull.Protected || pull.State != "merged" || pull.Merge == "" {
 		return false
 	}
 	launch := reportingTaskLaunch(attempt)
@@ -2345,12 +2346,17 @@ func (w *TaskWorkflow) heldForNextChange(slot *TaskSlot) bool {
 }
 
 func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
+	independent, _ := w.independentOf(check, contribution)
+	return independent
+}
+
+func (w *TaskWorkflow) independentOf(check, contribution *TaskAttempt) (bool, *TaskAttempt) {
 	if contribution == nil {
-		return false
+		return false, nil
 	}
 	launch := reportingTaskLaunch(check)
 	if launch == nil || launch.Agent == "" {
-		return false
+		return false, check
 	}
 	contributors := w.MergeContributors(contribution)
 	for i := range w.Attempts {
@@ -2360,17 +2366,22 @@ func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
 		}
 		task, ambiguous := w.classifyAttempt(a)
 		source := reportingTaskLaunch(a)
-		if contributors[a.TaskKey] != nil && task.ProducesWork() && (source == nil || source.Agent == "" || w.sameTaskAuthor(a, source, check, launch)) {
-			return false
+		if contributors[a.TaskKey] != nil && task.ProducesWork() {
+			if source == nil || source.Agent == "" {
+				return false, a
+			}
+			if w.sameTaskAuthor(a, source, check, launch) {
+				return false, nil
+			}
 		}
 		if ambiguous && a.ID != check.ID && source != nil && w.sameTaskAuthor(a, source, check, launch) &&
 			contribution.Report != nil && a.Report.Commit == contribution.Report.Commit {
 			if pull := w.ReportedPull(a); pull != nil && pull == w.ReportedPull(contribution) {
-				return false
+				return false, nil
 			}
 		}
 	}
-	return true
+	return true, nil
 }
 
 func reportingTaskLaunch(attempt *TaskAttempt) *AttemptLaunch {

@@ -6,6 +6,8 @@ body: |-
   During rollout, Dispatch creates missing default merge duties when an older daemon's producer report identifies a pull request. A planner waits for an older join's protected delivery when its pull request is known.
   Dispatch keeps an older repository implementation's delivery when its saved launch assignment predates attestation. If the saved facts leave authorship uncertain, the check still releases dependent tasks. The possible author cannot pass or carry a pass over that work from another session of the same agent.
   A protected merge reported by an older producer whose launch recorded no type still delivers the work the plan assigned to that merge.
+  Dispatch refuses a new plan when its declared pull request is already bound by another selected task's saved result. When a later report proves the conflict, the merge refusal identifies both tasks and explains how to assign one merge.
+  If the saved reporting launch or agent key is missing, the merge refusal identifies the missing evidence for an independent pass.
 time: 2027-01-01T09:27:00Z
 custom:
   Issue: INFRA-3570

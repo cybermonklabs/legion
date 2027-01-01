@@ -152,7 +152,7 @@ func issueReadinessWithWait(claimed bool, results IssueResults, allowWaiting boo
 		return notRead(LeftOutFactIssueResults)
 	}
 	if claimed && (!results.AcceptanceRequired || !results.AcceptancePassed) {
-		return Readiness{Reason: LeftOutIssueAcceptanceNotPassed}
+		return Readiness{Reason: LeftOutIssueAcceptanceNotPassed, Fact: missingEvidenceDetail(results, workflowstore.MissingPullRequestBinding)}
 	}
 	if failing := slices.DeleteFunc(slices.Clone(results.Failing), func(check string) bool {
 		return slices.Contains(results.NoBranchNoResult, check) || allowWaiting && slices.Contains(results.NotCompleted, check)
@@ -160,9 +160,18 @@ func issueReadinessWithWait(claimed bool, results IssueResults, allowWaiting boo
 		if !slices.ContainsFunc(failing, func(check string) bool { return !slices.Contains(results.RecordUndecided, check) }) {
 			return notRead(LeftOutFactChecks)
 		}
-		return Readiness{Reason: LeftOutIssueResultsNotPassed}
+		return Readiness{Reason: LeftOutIssueResultsNotPassed, Fact: missingEvidenceDetail(results, "")}
 	}
 	return Readiness{Ready: true}
+}
+
+func missingEvidenceDetail(results IssueResults, kind string) string {
+	for _, missing := range results.MissingEvidence {
+		if missing.Detail != "" && (kind == "" || missing.Kind == kind) {
+			return missing.Detail
+		}
+	}
+	return ""
 }
 
 func requiredChecksWhileRunning(pr mergewindow.PullRequest, s mergewindow.Snapshot, base string) ([]mergewindow.RunningCheck, bool) {

@@ -603,6 +603,9 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := workflowstore.ValidateSavedTaskPullBindings(ctx, tx, write.previous, selected); err != nil {
+		return nil, nil, err
+	}
 	if err := workflowstore.SyncTaskPlan(ctx, tx, write.issue, write.previous, selected, write.reasons); err != nil {
 		return nil, nil, err
 	}
