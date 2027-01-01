@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -307,7 +310,64 @@ func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
 func TestOutsideTaskLaunchRefusalReachesOnlyTheTakingTeamsArchitect(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	s := newLateEchoScratch(t)
+	const missingRole, missingModelRole = "auditor", "custom-checker"
+	const listedModel, missingModel = "test-provider/listed", "test-provider/unlisted"
+	const repository = "acme/widgets"
+	state := t.TempDir()
+	composer, err := prompts.New(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchSpecs := specs{stateDir: state, project: "legion", runtimeName: "tmux", prompts: composer, models: []string{listedModel}}
+	repoMetadata := map[string]any{"full_name": repository, "default_branch": "main", "id": 81}
+	permissions := map[string]string{"contents": "read", "metadata": "read"}
+	installation := map[string]any{"id": 1, "account": map[string]string{"login": "acme"}, "permissions": permissions}
+	var roleLists, missingRoleFiles, missingModelFiles, repositoryVersion atomic.Int32
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/app":
+			writeOutsideTaskTestJSON(t, w, map[string]any{"id": 1, "slug": "scratch-refusal"})
+		case "/app/hook/deliveries":
+			writeOutsideTaskTestJSON(t, w, []any{})
+		case "/app/installations":
+			writeOutsideTaskTestJSON(t, w, []any{installation})
+		case "/app/installations/1", "/repos/" + repository + "/installation":
+			writeOutsideTaskTestJSON(t, w, installation)
+		case "/installation/repositories":
+			writeOutsideTaskTestJSON(t, w, map[string]any{"total_count": 1, "repositories": []any{repoMetadata}})
+		case "/app/installations/1/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			mintedToken(w, "scratch-refusal-github-token", permissions)
+		case "/repos/" + repository:
+			writeOutsideTaskTestJSON(t, w, repoMetadata)
+		case "/repos/" + repository + "/git/ref/heads/main":
+			head := strings.Repeat(string(rune('a'+repositoryVersion.Load())), 40)
+			writeOutsideTaskTestJSON(t, w, map[string]any{"object": map[string]string{"sha": head}})
+		case "/repos/" + repository + "/contents/.legion/roles":
+			roleLists.Add(1)
+			roles := []map[string]any{{"name": missingModelRole + ".md", "type": "file", "size": 90}}
+			if req.URL.Query().Get("ref") != strings.Repeat("b", 40) {
+				roles = append(roles, map[string]any{"name": missingRole + ".md", "type": "file", "size": 90})
+			}
+			writeOutsideTaskTestJSON(t, w, roles)
+		case "/repos/" + repository + "/contents/.legion/roles/" + missingModelRole + ".md",
+			"/repos/" + repository + "/contents/.legion/roles/" + missingRole + ".md":
+			if strings.HasSuffix(req.URL.Path, "/"+missingRole+".md") {
+				missingRoleFiles.Add(1)
+			} else {
+				missingModelFiles.Add(1)
+			}
+			model := listedModel
+			if req.URL.Query().Get("ref") == strings.Repeat("c", 40) {
+				model = missingModel
+			}
+			_, _ = w.Write([]byte("---\ntype: testing\nmodel: " + model + "\n---\nCheck the change.\n"))
+		default:
+			t.Errorf("unexpected GitHub role lookup: %s %s", req.Method, req.URL)
+			http.NotFound(w, req)
+		}
+	}})
+	s := newLateEchoScratchOn(t, scratchDispatchOptions{github: github})
 	takingIssue := s.issue
 	planIssue := createBlockersIssue(t, s.board.base, "LEGION", "Plan held by another team", "", nil)
 	putOutboxIssue(t, s.pool, s.records, record.Issue{
@@ -320,45 +380,18 @@ func TestOutsideTaskLaunchRefusalReachesOnlyTheTakingTeamsArchitect(t *testing.T
 	if err != nil || takingRun == "" {
 		t.Fatalf("read the locally admitted taking team: %q, %v", takingRun, err)
 	}
-	planRun := uuid.NewString()
+	holdSlot(t, s.pool, planIssue)
+	openTree(t, s.pool, "LEGION", planIssue)
+	planRun, err := local.EnsureAdmittedTaskTeamRun(ctx, "LEGION", planIssue)
+	if err != nil || planRun == "" || planRun == takingRun {
+		t.Fatalf("read a distinct locally admitted plan team: %q, %v", planRun, err)
+	}
 
 	rig := newIssueRig(t)
 	rig.sup.store, rig.sup.deps.Store = local, local
 	rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = local.HasTaskClaim, local.TaskProcessHeld
 	rig.sup.deps.Limits.LaunchFailures = 1
-	const missingRole, missingModelRole = "auditor", "custom-checker"
-	const listedModel, missingModel = "test-provider/listed", "test-provider/unlisted"
-	const repository = "acme/widgets"
-	launchSpecs := specs{stateDir: t.TempDir(), project: "legion", models: []string{listedModel}}
 	rig.sup.deps.Specs = launchSpecs
-	var roleReads, repositoryVersion atomic.Int32
-	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-		switch req.URL.Path {
-		case "/repos/" + repository:
-			writeOutsideTaskTestJSON(t, w, map[string]any{"full_name": repository, "default_branch": "main", "id": 81})
-		case "/repos/" + repository + "/git/ref/heads/main":
-			head := strings.Repeat(string(rune('a'+repositoryVersion.Load())), 40)
-			writeOutsideTaskTestJSON(t, w, map[string]any{"object": map[string]string{"sha": head}})
-		case "/repos/" + repository + "/contents/.legion/roles":
-			roleReads.Add(1)
-			roles := []map[string]any{{"name": missingModelRole + ".md", "type": "file", "size": 90}}
-			if req.URL.Query().Get("ref") != strings.Repeat("b", 40) {
-				roles = append(roles, map[string]any{"name": missingRole + ".md", "type": "file", "size": 90})
-			}
-			writeOutsideTaskTestJSON(t, w, roles)
-		case "/repos/" + repository + "/contents/.legion/roles/" + missingModelRole + ".md",
-			"/repos/" + repository + "/contents/.legion/roles/" + missingRole + ".md":
-			roleReads.Add(1)
-			model := listedModel
-			if req.URL.Query().Get("ref") == strings.Repeat("c", 40) {
-				model = missingModel
-			}
-			_, _ = w.Write([]byte("---\ntype: testing\nmodel: " + model + "\n---\nCheck the change.\n"))
-		default:
-			t.Errorf("unexpected GitHub role lookup: %s %s", req.Method, req.URL)
-			http.NotFound(w, req)
-		}
-	}})
 	w := &workflowRuntime{
 		bootStore: local, pool: s.pool, records: s.records, dispatch: s.client, dispatchProject: "LEGION", projectID: "legion",
 		outbox: &outbox{supervisor: rig.sup}, limits: rig.sup.deps.Limits, log: quietLogger(),
@@ -410,14 +443,24 @@ func TestOutsideTaskLaunchRefusalReachesOnlyTheTakingTeamsArchitect(t *testing.T
 		}
 	}
 	s.runner.supervisor, s.runner.notices = architects, publisher
-	_, err = s.client.PutTaskPlan(ctx, planIssue, workflow.PlanID(planIssue, 1), dispatch.TaskPlanWrite{
+	planID := workflow.PlanID(planIssue, 1)
+	_, err = s.client.PutTaskPlan(ctx, planIssue, planID, dispatch.TaskPlanWrite{
 		Generation: 1, Source: "default", Group: "owner", PlanAttempt: planAttempt, ArchitectSession: planSession,
 		Tasks: []dispatch.WorkflowTask{
+			{ID: "prior", Role: "tester"},
+			{ID: "unrelated-role", Role: "reviewer"}, {ID: "unrelated-model", Role: "reviewer"},
 			{ID: "missing-role", Role: missingRole}, {ID: "missing-model", Role: missingModelRole},
 		},
 	})
 	if err != nil {
 		t.Fatalf("the plan holder could not select the plan in Dispatch: %v", err)
+	}
+	selected := readTypedPlan(t, s.client, planIssue)
+	if selected.Plan == nil || selected.Plan.ID != planID || selected.Plan.Generation != 1 ||
+		selected.PlanTask == nil || selected.PlanTask.Attempt != planAttempt ||
+		roleLists.Load() != 0 || missingRoleFiles.Load() != 0 || missingModelFiles.Load() != 0 {
+		t.Fatalf("selection must keep the plan holder's attempt without a repository role read: plan=%+v holder=%+v lists=%d role files=%d model files=%d",
+			selected.Plan, selected.PlanTask, roleLists.Load(), missingRoleFiles.Load(), missingModelFiles.Load())
 	}
 
 	queue, err := newTaskIssueQueue(w, s.client, nil)
@@ -434,56 +477,149 @@ func TestOutsideTaskLaunchRefusalReachesOnlyTheTakingTeamsArchitect(t *testing.T
 			taskLaunchSpec{Definition: task, Outside: true, RepositoryRole: definition}, repo, branch)
 		return err
 	}
+	take := func(t *testing.T, task string) dispatch.TaskGrant {
+		t.Helper()
+		source := readTypedPlan(t, s.client, planIssue)
+		grant, err := queue.takeOutsideTask(ctx, takingIssue, takingRun, takingSession, source, "default/"+task, checkRole, func() error { return nil })
+		if err != nil || grant.Attempt == "" {
+			t.Fatalf("the outside team could not take %s: %+v (%v)", task, grant, err)
+		}
+		return grant
+	}
+	readHeld := func(t *testing.T, task, id string) (dispatch.WorkflowSnapshot, dispatch.WorkflowTaskSlot, dispatch.WorkflowAttempt) {
+		t.Helper()
+		source := readTypedPlan(t, s.client, planIssue)
+		slot, _, found := outsideTaskSlot(source, "default/"+task)
+		attempt, held := taskAttemptOf(source, id)
+		if !found || !held || !attempt.Current || slot.Attempt != id || slot.TeamRun != takingRun ||
+			attempt.TeamIssue != takingIssue || attempt.TeamRun != takingRun {
+			t.Fatalf("Dispatch did not keep %s with the taking team: slot %+v, attempt %+v", task, slot, attempt)
+		}
+		return source, slot, attempt
+	}
+	readBinding := func(t *testing.T, key, attempt string) store.SavedTaskLaunch {
+		t.Helper()
+		binding, found, err := local.LatestTaskLaunch(ctx, planIssue, key, attempt)
+		if err != nil || !found || binding.TeamRun != takingRun || binding.BindingID == "" || binding.Launch == 0 {
+			t.Fatalf("read the original task's launch binding: %+v, found %t, error %v", binding, found, err)
+		}
+		return binding
+	}
+	start := func(t *testing.T, task, id string, role claim.Role, model string) store.SavedTaskLaunch {
+		t.Helper()
+		source, slot, attempt := readHeld(t, task, id)
+		n := len(rig.rt.CallsOf("Spawn"))
+		if err := w.applyOutsideTask(ctx, source, slot, attempt, s.client, nil); err != nil {
+			t.Fatalf("start %s: %v", task, err)
+		}
+		binding := readBinding(t, slot.Key, id)
+		starts := rig.rt.CallsOf("Spawn")
+		if len(starts) != n+1 || starts[n].Spec.Claim != binding.Claim || starts[n].Spec.Role != role ||
+			starts[n].Spec.Model != model || binding.ProcessLocator == nil || binding.ProcessGeneration == 0 {
+			t.Fatalf("%s did not start the bound process in the selected role %s on %q: binding %+v, starts %+v", task, role, model, binding, starts[n:])
+		}
+		return binding
+	}
+	prior := take(t, "prior")
+	startedPrior := start(t, "prior", prior.Attempt, claim.RoleTester, "")
+	_, _, priorAttempt := readHeld(t, "prior", prior.Attempt)
+	if len(priorAttempt.Launches) != 1 || priorAttempt.Launches[0].BindingID != startedPrior.BindingID || priorAttempt.Launches[0].Placement == nil {
+		t.Fatalf("Dispatch has no prior launch bound to its running process: %+v", priorAttempt.Launches)
+	}
 	var takingAfter, planAfter uint64
 	for _, tc := range []struct {
-		task, role, reason string
-		version            int32
+		task, role, cause, model, unrelated string
+		version                             int32
 	}{
-		{"missing-role", missingRole, `task role "auditor" is undefined`, 1},
-		{"missing-model", missingModelRole, `task role "custom-checker" uses unavailable model "` + missingModel + `"`, 2},
+		{"missing-role", missingRole, "undefined", "", "unrelated-role", 1},
+		{"missing-model", missingModelRole, "unavailable", missingModel, "unrelated-model", 2},
 	} {
 		t.Run(tc.task, func(t *testing.T) {
-			repositoryVersion.Store(0)
-			source := readTypedPlan(t, s.client, planIssue)
-			key := "default/" + tc.task
-			slot, _, found := outsideTaskSlot(source, key)
-			if !found || !slot.Ready {
-				t.Fatalf("Dispatch has no ready task %s in the selected plan: %+v", key, source.Tasks)
-			}
-			grant, err := queue.takeOutsideTask(ctx, takingIssue, takingRun, takingSession, source, key, checkRole, func() error { return nil })
-			if err != nil {
-				t.Fatalf("the outside team could not take %s while its role and model were available: %v", key, err)
-			}
+			grant := take(t, tc.task)
 			repositoryVersion.Store(tc.version)
-			before := roleReads.Load()
-			source = readTypedPlan(t, s.client, planIssue)
-			slot, _, found = outsideTaskSlot(source, key)
-			attempt, held := taskAttemptOf(source, grant.Attempt)
-			if !found || !held || !slot.LaunchReady || attempt.TeamIssue != takingIssue || attempt.TeamRun != takingRun {
-				t.Fatalf("Dispatch did not give %s to the outside team: slot %+v, attempt %+v", key, slot, attempt)
+			t.Cleanup(func() { repositoryVersion.Store(0) })
+			beforeLists, beforeRoleFiles, beforeModelFiles := roleLists.Load(), missingRoleFiles.Load(), missingModelFiles.Load()
+			spawns, resumes := len(rig.rt.CallsOf("Spawn")), len(rig.rt.CallsOf("Resume"))
+			source, slot, attempt := readHeld(t, tc.task, grant.Attempt)
+			if !slot.LaunchReady {
+				t.Fatalf("Dispatch did not ready %s for the taking team's launch: %+v", tc.task, slot)
 			}
-			if err := w.runSelectedTask(ctx, s.client, source, slot, attempt); err != nil && !errors.Is(err, supervise.ErrLaunchesRanOut) {
-				t.Fatalf("attempt to launch %s: %v", key, err)
+			if err := w.applyOutsideTask(ctx, source, slot, attempt, s.client, nil); err != nil && !errors.Is(err, supervise.ErrLaunchesRanOut) {
+				t.Fatalf("attempt to launch %s: %v", slot.Key, err)
 			}
-			if roleReads.Load() <= before || len(rig.rt.CallsOf("Spawn")) != 0 || len(rig.rt.CallsOf("Resume")) != 0 {
-				t.Fatalf("the attempt did not reach role lookup and fail before runtime start: role reads %d to %d, runtime calls %+v", before, roleReads.Load(), rig.rt.Calls())
+			if roleLists.Load() <= beforeLists || missingRoleFiles.Load() != beforeRoleFiles ||
+				(missingModelFiles.Load() > beforeModelFiles) != (tc.model != "") ||
+				len(rig.rt.CallsOf("Spawn")) != spawns || len(rig.rt.CallsOf("Resume")) != resumes {
+				t.Fatalf("%s: lists %d→%d, role files %d→%d, model files %d→%d, spawns %d→%d, resumes %d→%d: want a refused start after the distinct repository lookup",
+					slot.Key, beforeLists, roleLists.Load(), beforeRoleFiles, missingRoleFiles.Load(), beforeModelFiles, missingModelFiles.Load(),
+					spawns, len(rig.rt.CallsOf("Spawn")), resumes, len(rig.rt.CallsOf("Resume")))
+			}
+			failed := readBinding(t, slot.Key, grant.Attempt)
+			if failed.ProcessLocator != nil || failed.Session != "" {
+				t.Fatalf("refusal left a process or session on %s: %+v", slot.Key, failed)
+			}
+			after, _, afterAttempt := readHeld(t, tc.task, grant.Attempt)
+			_, _, afterPrior := readHeld(t, "prior", prior.Attempt)
+			priorBinding := readBinding(t, startedPrior.Task, prior.Attempt)
+			if after.Plan == nil || after.Plan.ID != selected.Plan.ID || after.Plan.Generation != selected.Plan.Generation ||
+				!reflect.DeepEqual(after.Plan.Tasks, selected.Plan.Tasks) || after.PlanTask == nil ||
+				after.PlanTask.TeamRun != planRun || after.PlanTask.Attempt != planAttempt ||
+				!reflect.DeepEqual(afterAttempt.Definition, attempt.Definition) ||
+				!reflect.DeepEqual(afterPrior.Launches, priorAttempt.Launches) ||
+				priorBinding.BindingID != startedPrior.BindingID || priorBinding.ProcessGeneration != startedPrior.ProcessGeneration ||
+				!reflect.DeepEqual(priorBinding.ProcessLocator, startedPrior.ProcessLocator) || priorBinding.EndedAt != nil {
+				t.Fatalf("the refusal changed plan custody, the task, or the earlier running binding: plan=%+v holder=%+v task=%+v prior=%+v", after.Plan, after.PlanTask, afterAttempt, priorBinding)
 			}
 			if err := s.runner.RunOnce(ctx); err != nil {
 				t.Fatal(err)
 			}
+			stored := live.storedIn(t, native.RoleMailboxStream, grant.Attempt)
 			takingNotices := readRefusalMailbox(t, live, publisher, takingToken, takingSession, takingEpoch, &takingAfter, tc.task)
 			planNotices := readRefusalMailbox(t, live, publisher, planToken, planSession, planEpoch, &planAfter, tc.task)
-			if len(takingNotices) != 1 || len(planNotices) != 0 {
-				t.Fatalf("taking architect received %+v, plan architect received %+v; want one notice to the taking architect alone",
-					takingNotices, planNotices)
+			if len(takingNotices) != 1 || len(planNotices) != 0 || stored != 1 {
+				t.Fatalf("taking architect received %+v, plan architect received %+v; want one notice to the taking architect alone (stored copies: %d)",
+					takingNotices, planNotices, stored)
 			}
 			notice := takingNotices[0]
+			identity := strings.FieldsFunc(notice.Reason, func(r rune) bool { return r == ' ' || r == ',' || r == '.' })
 			if notice.Kind != "worker-died" || notice.Role != claim.Role(tc.role) ||
-				notice.Reason != "Task "+key+", attempt "+grant.Attempt+", launch 1." ||
-				notice.Failure == nil || notice.Failure.Cause != string(supervise.CauseLaunchRefused) ||
-				!strings.Contains(notice.Failure.StartFailure, tc.reason) || !strings.Contains(notice.Failure.Detail, tc.reason) {
-				t.Fatalf("the taking architect's notice for %s was %+v with failure %+v, want %q", key, notice, notice.Failure, tc.reason)
+				!slices.Contains(identity, slot.Key) || !slices.Contains(identity, grant.Attempt) ||
+				!slices.Contains(identity, fmt.Sprint(failed.Launch)) {
+				t.Fatalf("notice did not identify refused task %s, attempt %s, launch %d, role %s: %+v",
+					slot.Key, grant.Attempt, failed.Launch, tc.role, notice)
 			}
+			if notice.Failure == nil || notice.Failure.Cause != string(supervise.CauseLaunchRefused) {
+				t.Fatalf("notice did not mark %s as a launch refusal: %+v", slot.Key, notice.Failure)
+			}
+			for _, reason := range []string{notice.Failure.StartFailure, notice.Failure.Detail} {
+				if !strings.Contains(reason, tc.role) || !strings.Contains(reason, tc.cause) ||
+					(tc.model != "" && !strings.Contains(reason, tc.model)) {
+					t.Fatalf("notice did not explain the launch refusal for %s (role %s, cause %s, model %q): %q",
+						slot.Key, tc.role, tc.cause, tc.model, reason)
+				}
+			}
+			t.Logf("%s: plan=%s generation=%d prior-binding=%s launch=%s/%d reason=%q; stored=%d, recipient=%s copies=%d, plan-holder=%s copies=%d",
+				slot.Key, planID, after.Plan.Generation, priorBinding.BindingID, grant.Attempt, failed.Launch, notice.Failure.StartFailure, stored, takingSession, len(takingNotices), planSession, len(planNotices))
+
+			unrelated := take(t, tc.unrelated)
+			unrelatedStart := start(t, tc.unrelated, unrelated.Attempt, claim.RoleReviewer, "")
+			t.Logf("unrelated task %s started while %s was still refused", unrelatedStart.Attempt, grant.Attempt)
+			repositoryVersion.Store(0)
+			m, unpin, found, err := rig.sup.MachineOf(ctx, failed.Claim)
+			if err != nil || !found {
+				t.Fatalf("read the refused worker %s: found %t, error %v", failed.Claim, found, err)
+			}
+			defer unpin()
+			c := m.View().Claim
+			retry := supervise.TaskRetry{Generation: c.Generation, By: supervise.AskedByOperator}
+			if c.Pending != nil {
+				retry.Launch, retry.Binding = c.Pending.TaskLaunch, c.Pending.ID
+			}
+			if err := m.PrepareTaskRetry(ctx, retry); err != nil {
+				t.Fatalf("retry the original task after restoring its role and model: %v", err)
+			}
+			corrected := start(t, tc.task, grant.Attempt, claim.Role(tc.role), listedModel)
+			t.Logf("corrected task %s started as attempt %s launch %d binding %s", slot.Key, corrected.Attempt, corrected.Launch, corrected.BindingID)
 		})
 	}
 }

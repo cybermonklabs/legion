@@ -87,7 +87,12 @@ type lateEchoScratch struct {
 
 func newLateEchoScratch(t *testing.T) *lateEchoScratch {
 	t.Helper()
-	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	return newLateEchoScratchOn(t, scratchDispatchOptions{})
+}
+
+func newLateEchoScratchOn(t *testing.T, options scratchDispatchOptions) *lateEchoScratch {
+	t.Helper()
+	board := startScratchDispatchOn(t, options)
 	key := createScratchDispatchIssue(t, board.base, "legion")
 	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/LEGION", map[string]any{"default_repository": "acme/widgets"}, nil)
 	pool := isolatedOutboxPool(t)
