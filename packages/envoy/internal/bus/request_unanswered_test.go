@@ -70,7 +70,6 @@ func TestACallAfterTheEndOfTheTimeKnowsItBehindTheMark(t *testing.T) {
 	}
 }
 
-// endsAfterLooks is a context whose time is over once its error has been read a number of times after the loss.
 type endsAfterLooks struct {
 	context.Context
 	lost  *atomic.Bool
