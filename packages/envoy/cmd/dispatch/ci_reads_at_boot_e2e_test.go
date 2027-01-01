@@ -50,6 +50,7 @@ var (
 	bootReadsWindowPassLine   = logLine("dispatch: merge window reconcile pass")
 	bootReadsDeliverySkipLine = logLine("dispatch duty: leased pass skipped", "lease", deliveryReconcileLeaseName)
 	bootReadsDeliveryPassLine = logLineStarting("dispatch delivery: delivery is not configured")
+	bootReadsCutPassLine      = logLine("dispatch ci loss recovery: pass failed").holding("error", context.DeadlineExceeded.Error())
 )
 
 const bootReadsVerification = ":::check{#k1 negative_control=\"A head whose unit run failed.\" ci_check=\"unit\"}\n" +
@@ -151,6 +152,7 @@ type bootReadsServer struct {
 	binary                               string
 	env                                  map[string]string
 	process                              *dispatchProcess
+	booted                               []*dispatchProcess
 	base                                 time.Time
 	activatedAt                          time.Time
 	short, partial, unplaced             bootReadsRerun
@@ -258,7 +260,7 @@ func (s *bootReadsServer) start(label string) *dispatchProcess {
 	}
 	logOutputOnFailureEvent(s.t, "envoy-dispatch, "+label, process)
 	process.waitHealthy(s.t)
-	s.process = process
+	s.process, s.booted = process, append(s.booted, process)
 	return process
 }
 
@@ -840,8 +842,8 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			{bootReadsGappedAtH1, ciRepairUserAgent}:   3,
 			{bootReadsRequiredAtH3, ciRepairUserAgent}: bootReadsGapReads - 3,
 		}
-		if !maps.Equal(queries, wanted) {
-			t.Errorf("the fake took the GraphQL status-context reads %v, want %v", queries, wanted)
+		if cut := s.cutPasses(); !bootReadsAsOwed(queries, wanted, cut) {
+			t.Errorf("the fake took the GraphQL status-context reads %v, want %v and at most %d more, one for each pass that was cut off", queries, wanted, cut)
 		}
 		want := 0
 		for _, r := range requests[s.secondBootFrom:] {
@@ -1072,12 +1074,37 @@ func (s *bootReadsServer) requireRepairReads(t *testing.T, want map[string]int) 
 	for _, read := range s.repairReads() {
 		got[read]++
 	}
-	if listing := "GET " + s.short.listingPath(); got[listing] == 1 && want[bootReadsRunTarget(s.short.withheld)] == 1 {
-		delete(got, listing)
+	if listing := "GET " + s.short.listingPath(); got[listing] > 0 && want[bootReadsRunTarget(s.short.withheld)] == 1 {
+		want[listing] = 1
 	}
-	if !maps.Equal(got, want) {
-		t.Fatalf("the repair's reads by path are %v, want %v", got, want)
+	if cut := s.cutPasses(); !bootReadsAsOwed(got, want, cut) {
+		t.Fatalf("the repair's reads by path are %v, want %v and at most %d more, one for each pass that was cut off", got, want, cut)
 	}
+}
+
+// A repair pass ends after one delivery interval. On a busy machine that can fall between GitHub's answer
+// and its storing. The object is then still owed, so the next pass has to read it again.
+func bootReadsAsOwed[K comparable](got, want map[K]int, cutPasses int) bool {
+	for read, times := range got {
+		if want[read] == 0 {
+			return false
+		}
+		cutPasses -= max(0, times-want[read])
+	}
+	for read, times := range want {
+		if got[read] < times {
+			return false
+		}
+	}
+	return cutPasses >= 0
+}
+
+func (s *bootReadsServer) cutPasses() int {
+	cut := 0
+	for _, process := range s.booted {
+		cut += len(process.linesMatching(bootReadsCutPassLine))
+	}
+	return cut
 }
 
 func (s *bootReadsServer) repairReads() []string {
