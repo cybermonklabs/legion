@@ -110,6 +110,9 @@ func TestABasePushEnablesReadsOnlyForSubscribedPullRequestsOnThatBase(t *testing
 	if err := l.Observe(context.Background(), "push", push); err != nil {
 		t.Fatal(err)
 	}
+	if err := l.WorkPushes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	for p, want := range map[PullRequest]bool{onMain: true, onRelease: false, closed: false, gone: false} {
 		r, _ := readRecord(t, b, p)
 		if due := r.Due(l.now()); due != want {

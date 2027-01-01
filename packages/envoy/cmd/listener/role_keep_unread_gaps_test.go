@@ -596,3 +596,36 @@ func TestAMessageThatIsDoneWakesNoRole(t *testing.T) {
 		})
 	}
 }
+
+func TestAMessageOfAGapThatOnlyEndsWakesNoRole(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, deadLetter string
+		want             bool
+	}{
+		{name: "it is claimed for a dead letter", deadLetter: string(rolenotice.DeliveryMode)},
+		{name: "it is claimed for its expiry notice", deadLetter: string(rolenotice.Expired)},
+		{name: "it is claimed for a forward", want: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const role = "blocked-claimed-wake"
+			ctx, b := testwait.Context(t), newBlockedLanes(t, takesAll)
+			claimed := keepUnended(t, b.direct, role)
+			finishKeptWalk(t, b.cfg)
+			gap := bus.KeptGap{From: claimed, Through: claimed, Unconfirmed: claimed, DeadLetter: row.deadLetter}
+			wait := keptLaneWait{
+				lane: keptLane{role: role}, from: claimed,
+				cursor: bus.KeptRoleCursor{Kept: claimed, Gaps: []bus.KeptGap{gap}},
+				walked: b.cfg.roleKeepDrains.walks.view(keptLane{role: role}, 0).parts[0].copies,
+			}
+
+			if wakes, err := keptLaneWakesItsRole(ctx, b.cfg, wait, time.Now(), roleKeepScanMax); err != nil || wakes != row.want {
+				t.Errorf("the scan of the lane wakes the role: %t (%v), want %t", wakes, err, row.want)
+			}
+			if wakes, err := walkedCopyWakesItsRole(ctx, b.cfg, wait, time.Now(), nil); err != nil || wakes != row.want {
+				t.Errorf("the walk's own list wakes the role: %t (%v), want %t", wakes, err, row.want)
+			}
+		})
+	}
+}

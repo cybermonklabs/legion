@@ -82,6 +82,8 @@ type listenerDeps struct {
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
+	probeRequest                 coreRequest
+	lookupLaneWarnings           *lookupLaneWarnings
 }
 
 func (d *listenerDeps) registrationBudgetOr() time.Duration {
@@ -154,21 +156,15 @@ func sessionMayBeLive(clk clock.Timeouts, sessions *session.SessionRegistry, ses
 func sessionLastHeartbeat(sessions *session.SessionRegistry) func(string) int64 {
 	return func(id string) int64 {
 		entry, _ := sessions.Get(id)
-		return lastSeenOf(sessions, id, entry)
+		return lastSeenOf(sessions, nil, id, entry)
 	}
 }
 
 func knownTouchSessions(sessions *session.SessionRegistry, machineID string) session.KnownSessionTouches {
 	return session.KnownSessionTouches{
-		Sessions: func() []session.ListedSession {
+		Sessions: func() []session.ListEntry {
 			entries, _ := sessions.List(session.IncludeUnresponsive())
-			var listed []session.ListedSession
-			for _, entry := range entries {
-				if entry.MachineID == machineID {
-					listed = append(listed, session.ListedSession{SessionID: entry.SessionID, UpdatedAt: entry.UpdatedAt})
-				}
-			}
-			return listed
+			return slices.DeleteFunc(entries, func(entry session.ListEntry) bool { return entry.MachineID != machineID })
 		},
 		Ready: sessions.WaitForCompleteRead,
 	}
@@ -1250,6 +1246,7 @@ func main() {
 	handOver := context.AfterFunc(stopping, leaveOnSignal)
 	start.exit = reports.leave
 	passesCtx, stopPasses := context.WithCancel(context.Background())
+	pushesCtx, stopPushes := context.WithCancel(context.Background())
 	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
@@ -1418,6 +1415,7 @@ func main() {
 		caches:      caches,
 		known:       known,
 		stopPasses:  stopPasses,
+		stopPushes:  stopPushes,
 		reports:     reports,
 		records:     records,
 		rewrites:    rewrites,
@@ -1483,6 +1481,7 @@ func main() {
 		privateProjects:      private,
 		presence:             &presenceWriter{client: client, clock: clock.Real(), logger: logger, writes: presenceWrites},
 		repositoryWarnings:   &repositoryWarningCache{},
+		lookupLaneWarnings:   &lookupLaneWarnings{},
 		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
@@ -1505,7 +1504,9 @@ func main() {
 		ciDebounce:                   ciDebounce,
 		ciLegacyHeld:                 ciLegacyHeld,
 	}
-	kvLoopsDone := []<-chan struct{}{startKeptRoleWalks(passesCtx, deliveryConfig, roleWakeInterval,
+	walksDelivery := deliveryConfig
+	walksDelivery.clock = keptWalksClock()
+	kvLoopsDone := []<-chan struct{}{startKeptRoleWalks(passesCtx, walksDelivery, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval))}
 	if ciStore != nil {
 		kvLoopsDone = append(kvLoopsDone, startCIRepairs(passesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
@@ -1520,11 +1521,8 @@ func main() {
 			mergeStateReady.open(passesCtx, mergeState, func(ctx context.Context) error {
 				return mergestate.Open(ctx, client, cfg.NATSReplicas)
 			}, logger.Slog())
-			if mergeStateReady.listener.Load() != nil {
-				mergeState.WatchPushes(passesCtx, client)
-			}
 		}()
-		kvLoopsDone = append(kvLoopsDone, done)
+		kvLoopsDone = append(kvLoopsDone, done, mergeStateReady.startPushes(pushesCtx, client))
 		loops.mergeState = mergeStateReady
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
@@ -1677,6 +1675,7 @@ type listenerParts struct {
 	caches       []listenerCache
 	known        *session.KnownSessions
 	stopPasses   func()
+	stopPushes   func()
 	reports      *reportKeeper
 	records      *censusRecords
 	rewrites     *sessionRewrites
@@ -1752,6 +1751,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	shutdownErr := parts.server.Shutdown(shutdownCtx)
 	if shutdownErr != nil {
 		logger.Warn("http shutdown error", slog.String("error", shutdownErr.Error()))
+	}
+	if parts.stopPushes != nil {
+		parts.stopPushes()
 	}
 	parts.endpoints.stop(shutdownCtx)
 	if !parts.rolePass.await(shutdownCtx) {

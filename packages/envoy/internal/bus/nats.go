@@ -431,6 +431,7 @@ type Client struct {
 
 	heard                      heardErrors
 	deniedPublishes            map[string][]publishViolation
+	readDenials                []publishViolation
 	bucketGrantMu              sync.Mutex
 	bucketRefusalLogged        map[bucketRequestKey]struct{}
 	hasBucketRefusalLog        atomic.Bool
@@ -2709,6 +2710,8 @@ func expectLastSubjectSequence(expected uint64) nats.Header {
 	return nats.Header{nats.ExpectedLastSubjSeqHdr: []string{strconv.FormatUint(expected, 10)}}
 }
 
+// PublishRetained stores data on subject under the logical id msgID, which takes the same storage id
+// as an envelope's: of a hand-off and a session's copy published under one id, the stream stores the first.
 func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
@@ -2719,7 +2722,7 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("retained", msgID)))
+	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID(messageStorageKind, msgID)))
 }
 
 func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {

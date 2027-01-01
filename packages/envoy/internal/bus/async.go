@@ -626,7 +626,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		flushed := make(chan error, 1)
 		go func() {
 			w.client.beforeRequestFlushForTest()
-			flushed <- confirmFlushed(context.Background(), w.client.windowClock, w.conn, subject, before, deadline)
+			flushed <- w.client.confirmFlushed(context.Background(), w.client.windowClock, w.conn, subject, before, deadline)
 		}()
 		denied := func() error { return w.client.deniedPublish(subject, sentAt) }
 		var unconfirmed error
