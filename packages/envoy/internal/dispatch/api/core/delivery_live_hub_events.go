@@ -270,7 +270,7 @@ func issueEventP0(eventType string, stored json.RawMessage) (key string, p0, dec
 	case issue.Status == "done":
 		return issue.Key, false, true
 	case !issue.NoResolvedPriority:
-		return issue.Key, isPriorityZero(issue.ResolvedPriority), true
+		return issue.Key, IsPriorityZero(issue.ResolvedPriority), true
 	case issue.Priority != nil:
 		return issue.Key, *issue.Priority == 0, true
 	default:

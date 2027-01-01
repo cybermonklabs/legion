@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -68,7 +69,7 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	}
 
 	start := rig.Mark()
-	titled := testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated",
+	titled := testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(issuekit.ProjectOwnerForTest("HUB"), "user_state.updated",
 		model.Actor{Kind: "session", ID: named, Origin: &model.ActorOrigin{SessionTitle: "Release sender"}}, model.UserStateEventPayload{}))
 	rig.WaitForEvent(t, start, "the titled write on the hub's feed", testserver.EventIs(titled.ID))
 	rig.PassQuiet(t)
@@ -113,7 +114,7 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 func writeWithoutATitle(t *testing.T, rig *testserver.HubRig, session string) {
 	t.Helper()
 	start := rig.Mark()
-	written := testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated",
+	written := testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(issuekit.ProjectOwnerForTest("HUB"), "user_state.updated",
 		model.Actor{Kind: "session", ID: session}, model.UserStateEventPayload{}))
 	rig.WaitForEvent(t, start, "the write carrying no origin on the hub's feed", testserver.EventIs(written.ID))
 	recordSessionTitles(t, rig.Database, time.Now().UTC(), map[string]string{session: ""})

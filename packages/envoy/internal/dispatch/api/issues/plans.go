@@ -19,7 +19,11 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -50,7 +54,7 @@ func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request,
 }
 
 func lockedEligibilityNotices(ctx context.Context, tx pgx.Tx, blockers, locked []string) ([]model.Event, error) {
-	notices, err := events.IssueEligibilityNotices(ctx, tx, blockers, core.IssueEligibilityActor)
+	notices, err := events.IssueEligibilityNotices(ctx, tx, blockers, issuekit.IssueEligibilityActor)
 	return slices.DeleteFunc(notices, func(notice model.Event) bool {
 		return !slices.Contains(locked, *notice.IssueKey)
 	}), err
@@ -94,7 +98,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	key, planID := r.PathValue("key"), r.PathValue("id")
 	var actor model.Actor
 	ctx := r.Context()
-	core.MarkDependencyWrite(ctx)
+	issuekit.MarkDependencyWrite(ctx)
 	var project string
 	var writer core.IssueWriter
 	var holder core.TaskPlanHolder
@@ -213,11 +217,11 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer tx.Rollback(ctx)
-	var dependencies core.PlanDependencies
+	var dependencies issuekit.PlanDependencies
 	var eligibility []model.Event
 	if taskForm || textEdit {
 		if graphWrite {
-			dependencies, err = s.LockPlanDependencies(ctx, tx, core.PlanLock{
+			dependencies, err = issuekit.Of(s.Server).LockPlanDependencies(ctx, tx, issuekit.PlanLock{
 				Caller: writer.CallerProject,
 				Plan:   workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks},
 				Carry: func(held *workflowstore.Plan, tasks []workflowstore.PlanTask) {
@@ -246,7 +250,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		}
 		var waitingOn []string
 		if taskForm {
-			waitingOn, err = core.IssuesWaitingOn(ctx, tx, []string{key})
+			waitingOn, err = issuekit.IssuesWaitingOn(ctx, tx, []string{key})
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
@@ -275,7 +279,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		if textEdit {
-			s.putImportedPlanText(w, r.WithContext(core.TaskDependencyContext(ctx, writer.CallerProject)), tx, key, project, planID, input, actor)
+			s.putImportedPlanText(w, r.WithContext(legionkit.TaskDependencyContext(ctx, writer.CallerProject)), tx, key, project, planID, input, actor)
 			return
 		}
 		if dispositionWrite != nil && s.answerPlanDispositionReplay(w, r, tx, dispositionWrite, func() { _ = tx.Rollback(ctx) }) {
@@ -351,7 +355,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		candidate := &workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks}
-		if err := core.PreparePlanDependencies(ctx, tx, writer.CallerProject, previous, candidate); err != nil {
+		if err := issuekit.PreparePlanDependencies(ctx, tx, writer.CallerProject, previous, candidate); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -384,7 +388,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		CancelAll:           len(tasks) == 0 && len(reasons) != 0,
 		PassesOverOwner:     passesOver,
 	}, actor, time.Now())
-	var cancelledWorkers, obsoletePulls []core.TaskNoticeMessage
+	var cancelledWorkers, obsoletePulls []legionkit.TaskNoticeMessage
 	if err == nil && len(reasons) != 0 && len(set) != 0 {
 		cancelledWorkers, obsoletePulls, err = readPlanCancellationNotices(ctx, tx, key, previous, reasons)
 	}
@@ -467,7 +471,7 @@ func (s *Server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, tx pgx.Tx, sent *planDispositionWrite,
-	actor model.Actor, set []string, record model.PlanRecord, selected *workflowstore.Plan, waiting core.RemovedTaskWaits, cancelledWorkers, obsoletePulls []core.TaskNoticeMessage,
+	actor model.Actor, set []string, record model.PlanRecord, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, cancelledWorkers, obsoletePulls []legionkit.TaskNoticeMessage,
 	eligibility []model.Event,
 ) {
 	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
@@ -478,12 +482,12 @@ func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	workerEvents, err := core.AppendTaskNoticeMessages(ctx, tx, s.Deps.Events, nil, event.ID, cancelledWorkers)
+	workerEvents, err := legionkit.AppendTaskNoticeMessages(ctx, tx, s.Deps.Events, nil, event.ID, cancelledWorkers)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	architectEvents, err := core.AppendTaskNoticeMessages(ctx, tx, s.Deps.Events, &sent.issue, event.ID, obsoletePulls)
+	architectEvents, err := legionkit.AppendTaskNoticeMessages(ctx, tx, s.Deps.Events, &sent.issue, event.ID, obsoletePulls)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -519,7 +523,7 @@ func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 // issue's plan task holds custody or the issue selects a task plan, no positional plan is written,
 // selected or not.
 func (s *Server) refuseLegacyPlanWrite(r *http.Request, tx pgx.Tx, issue, project string, actor *model.Actor) error {
-	managed, err := core.RunsTaskWorkflow(r.Context(), tx, issue)
+	managed, err := legionkit.RunsTaskWorkflow(r.Context(), tx, issue)
 	if err != nil || !managed {
 		return err
 	}
@@ -557,7 +561,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 	}
 	if write.taskForm && write.trees != nil {
-		if err := apiMoveCore.AssertPlanDependencyGraph(ctx, tx, write.trees, write.written); err != nil {
+		if err := issuekit.AssertPlanDependencyGraph(ctx, tx, write.trees, write.written); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -597,7 +601,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 }
 
 func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor,
-	written workflowstore.Plan, set []string, selected *workflowstore.Plan, waiting core.RemovedTaskWaits, eligibility []model.Event,
+	written workflowstore.Plan, set []string, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, eligibility []model.Event,
 ) {
 	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
@@ -639,7 +643,7 @@ func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []w
 		}
 		if task.Needs != nil {
 			for _, need := range *task.Needs {
-				if _, held := apiMoveCore.HeldNeed(&prior, need); !held && workflowstore.IsQualifiedNeed(need) {
+				if _, held := issuekit.HeldNeed(&prior, need); !held && workflowstore.IsQualifiedNeed(need) {
 					return true
 				}
 			}
@@ -729,7 +733,7 @@ func (s *Server) readPlanTaskBlocks(ctx context.Context, q core.Queryer, issue s
 	if err != nil {
 		return "", "", nil, err
 	}
-	_, stored, err := s.LoadVersion(ctx, q, id.String(), document.Version)
+	_, stored, err := documentkit.Of(s.Server).LoadVersion(ctx, q, id.String(), document.Version)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && stored == nil {
 		return "", "", nil, core.Errorf(apicode.PlanInput, "the task plan has no document version %d", document.Version)
 	}
@@ -832,7 +836,7 @@ func (s *Server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 
 func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstore.Plan) (model.PlanRecord, error) {
 	selected.Tasks = slices.Clone(selected.Tasks)
-	if err := core.RedactVisiblePlanVersions(ctx, tx, []workflowstore.MadePlan{{Plan: selected}}); err != nil {
+	if err := RedactVisiblePlanVersions(ctx, tx, []workflowstore.MadePlan{{Plan: selected}}); err != nil {
 		return model.PlanRecord{}, err
 	}
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, selected.Issue)
@@ -918,7 +922,7 @@ func (s *Server) readCheckDefectChecks(ctx context.Context, issue string, tasks 
 		where check_issue_key = $1 and verdict = 'fail' and id = any($2::uuid[]))`, issue, named).Scan(&failed); err != nil || !failed {
 		return nil, err
 	}
-	return s.CheckDefectChecks(ctx, issue)
+	return issuekit.Of(s.Server).CheckDefectChecks(ctx, issue)
 }
 
 func refusePlanDefectsAndCancellations(
@@ -950,7 +954,7 @@ func refusePlanDefectsAndCancellations(
 			if err != nil {
 				return nil, err
 			}
-			open, err := core.OpenCheckDefects(ctx, tx, issue, defectChecks, unbound, true)
+			open, err := checkkit.OpenCheckDefects(ctx, tx, issue, defectChecks, unbound, true)
 			if err != nil {
 				return nil, err
 			}
@@ -1000,4 +1004,17 @@ func refusePlanDefectsAndCancellations(
 		}
 	}
 	return reasons, nil
+}
+
+// RedactVisiblePlanVersions takes out of each version, in place, the references to an issue that the
+// request's viewer cannot see.
+func RedactVisiblePlanVersions(ctx context.Context, q store.Queryer, versions []workflowstore.MadePlan) error {
+	var tasks []*workflowstore.PlanTask
+	for i := range versions {
+		for j := range versions[i].Plan.Tasks {
+			tasks = append(tasks, &versions[i].Plan.Tasks[j])
+		}
+	}
+	_, err := core.RedactVisiblePlanReferences(ctx, q, tasks)
+	return err
 }

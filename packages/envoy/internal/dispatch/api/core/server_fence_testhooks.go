@@ -22,7 +22,7 @@ func (h *fenceTestHooks) RunAfterFenceCheck() {
 	}
 }
 
-func (h *fenceTestHooks) afterCloseSettlement(ctx context.Context, key string) {
+func (h *fenceTestHooks) AfterCloseSettlementForAPI(ctx context.Context, key string) {
 	if h.AfterCloseSettlement != nil {
 		h.AfterCloseSettlement(ctx, key)
 	}
