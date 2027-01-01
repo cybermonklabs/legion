@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ApiError, isRefusal } from "../../../api/client";
 import type { GoingBlockData } from "../../../api/types";
 import { useWrites } from "../../writes/write-store";
-import { type EndWords, endWords, failureWords, reasonCode } from "../run-states";
+import { type EndWords, endWords, failureWords, reasonCode, signInEnded } from "../run-states";
 import type { ValueEdits } from "./call-values";
 import type { RunBusy, RunPhase } from "./PlanCard";
 import {
@@ -20,6 +20,7 @@ import {
   type Ticks,
 } from "./plan-review";
 import type { RowEdits } from "./plan-rows";
+import { resultWords } from "./result-words";
 import {
   type ChangePlan,
   type ChangeRun,
@@ -232,7 +233,7 @@ export function phaseOf(run: ChangeRun | undefined): Phase {
             BOUND_CODES[code] === true ? "stopped_bound" : "stopped_person",
             reason,
             run.level,
-            ""
+            plan !== undefined && signInEnded(reason) ? resultWords(plan) : ""
           );
   const failure =
     own && !made && ending !== undefined

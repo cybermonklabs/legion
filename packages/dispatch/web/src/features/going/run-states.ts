@@ -53,10 +53,19 @@ export function cutsReply(reason: string): boolean {
 
 const GRANT_WORDS: Readonly<Record<string, string>> = {
   MEMBERSHIP_ENDED: "you may no longer use Dispatch",
-  SESSION_ENDED: "you signed out",
-  SIGN_IN_EXPIRED: "your sign-in expired",
   TOKEN_REVOKED: "the agent token it acted with was revoked",
 };
+
+const SIGN_IN_ENDED: Readonly<Record<string, true>> = {
+  SESSION_ENDED: true,
+  SIGN_IN_EXPIRED: true,
+};
+
+const SIGN_IN_ENDED_WORDS = "Stopped because your sign-in ended";
+
+export function signInEnded(reason: string): boolean {
+  return SIGN_IN_ENDED[reasonCode(reason)] === true;
+}
 
 const CONTENT_FILTER = "MODEL_CONTENT_FILTER";
 
@@ -188,6 +197,14 @@ export function endWords(
           continueInDeep: false,
           noModel: false,
           text: `${providerRefusedWords(reason)}. Ask in other words.`,
+        };
+      }
+      if (SIGN_IN_ENDED[code] === true) {
+        return {
+          action: "continue",
+          continueInDeep: false,
+          noModel: false,
+          text: didSoFar === "" ? SIGN_IN_ENDED_WORDS : `${SIGN_IN_ENDED_WORDS}. ${didSoFar}.`,
         };
       }
       const grant = GRANT_WORDS[code];
