@@ -5,6 +5,8 @@ _PARTS = {
     "rolestore_contract_test": "TestStoreContract",
     "rolestore_groups_test": "TestTheGroupsWithTwoStores",
     "rolestore_leaderless_test": "TestAStreamWithoutALeader",
+    "rolestore_reader_cut_test": "TestAReaderOfTheGroupsWhoseReadIsCutOff",
+    "rolestore_reader_silent_test": "TestAReaderOfTheGroupsWhileAStoreDoesNotAnswer",
     "rolestore_reader_test": "TestAReaderOfTheGroupsFollowsWhatTheServiceFollows",
     "rolestore_records_test": "TestRecordsOfOthers",
     "rolestore_reread_test": "TestTheCopyOfTheLeasesIsReadAgain",
