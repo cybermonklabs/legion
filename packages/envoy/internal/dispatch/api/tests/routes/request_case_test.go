@@ -43,8 +43,8 @@ func madeUpList(by core.CaseChoice) core.ApiRouteForTest {
 				Query: struct {
 					IDs []string `query:"ids,comma"`
 				}{}}},
-			"issue": {Path: map[string]string{"key": "issue"},
-				Entry: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/_test/issues/{key}/made-up-lists", Versions: core.OnlyV2ForAPI}},
+			"issue": {Path: map[string]string{"key": "issue", "part": "part"},
+				Entry: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/_test/issues/{key}/made-up-lists/{part}", Versions: core.OnlyV2ForAPI}},
 		},
 	})[0]
 }
@@ -70,10 +70,12 @@ func TestAWalksRequestReachesTheCaseThatTheWalkNames(t *testing.T) {
 		}
 		return pick(r, sent, viewer)
 	}}
-	finds := core.CaseChoice{Fields: []string{"ids"}, Names: owners, Finds: []string{"issue"}, Pick: func(*http.Request, *core.CaseFields, func() (model.Viewer, error)) (string, error) {
-		t.Error("the walk made a look-up that the row states in Finds")
-		return "", nil
-	}}
+	finds := func(fields ...string) core.CaseChoice {
+		return core.CaseChoice{Fields: fields, Names: owners, Finds: []string{"issue"}, Pick: func(*http.Request, *core.CaseFields, func() (model.Viewer, error)) (string, error) {
+			t.Error("the walk made a look-up that the row states in Finds")
+			return "", nil
+		}}
+	}
 	for _, row := range []struct {
 		name   string
 		by     core.CaseChoice
@@ -88,8 +90,14 @@ func TestAWalksRequestReachesTheCaseThatTheWalkNames(t *testing.T) {
 		{name: "a parameter that chooses another", by: core.CaseChoice{Sent: owners}, query: "?ids=7",
 			opens: "GET " + address + "?ids=7 is for the case \"ids\" of " + address, closes: ", and the walk asks for issue"},
 		{name: "a look-up by what the caller sees", by: lookUp},
-		{name: "a look-up by a field that is sent", by: finds, query: "?ids=7"},
-		{name: "a look-up by nothing", by: finds, opens: "GET " + address + " sends none of ids, by which " + address + " finds the issue of its case issue",
+		{name: "a look-up by a field that is sent", by: finds("ids", "part"), query: "?ids=7"},
+		{name: "a look-up by nothing", by: finds("ids"), opens: "GET " + address + " sends none of ids, by which " + address + " finds the issue of its case issue",
+			closes: ": state one in a row of testserver.AddressValues"},
+		{name: "a look-up with no more than the Path gives", by: finds("ids", "part"), query: "?part=1",
+			opens:  "GET " + address + "?part=1 sends none of ids, by which " + address + " finds the issue of its case issue",
+			closes: ": state one in a row of testserver.AddressValues"},
+		{name: "a look-up by what the Path gives", by: finds("part"), query: "?part=1"},
+		{name: "a look-up by what the Path gives, not sent", by: finds("part"), opens: "GET " + address + " sends none of part, by which " + address + " finds the issue of its case issue",
 			closes: ": state one in a row of testserver.AddressValues"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

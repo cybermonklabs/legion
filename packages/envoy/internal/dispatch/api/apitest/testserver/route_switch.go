@@ -282,8 +282,9 @@ func withMembers(t testing.TB, name string, body any, members map[string]any) an
 // RequireCase fails the test where the words of asked choose another case of served than entry, or
 // none. It judges no choice that reads the store: one that asks for its viewer, and one whose row
 // states Finds, which it looks up. Of such a row it asks that the request sends a field to look up by,
-// since a hidden target and a missing one are asked alike without it. A choice that reads the store in
-// neither of these ways is judged by what it answers here.
+// since a hidden target and a missing one are asked alike without it. A field that the Path of the case
+// gives is sent in any case, so it counts only where the choice reads no other. A choice that reads the
+// store in neither of these ways is judged by what it answers here.
 func RequireCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) {
 	t.Helper()
 	if fault := caseFault(served, entry, asked); fault != "" {
@@ -348,10 +349,15 @@ func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) s
 	looked := false
 	sent := core.NewCaseFields(len(values) > 0, values, texts)
 	if len(served.By.Finds) > 0 {
-		for _, field := range entry.Path {
-			if slices.Contains(served.By.Finds, field) && !slices.ContainsFunc(served.By.Fields, sent.Has) {
+		given := slices.Collect(maps.Values(entry.Path))
+		by := slices.DeleteFunc(slices.Clone(served.By.Fields), func(field string) bool { return slices.Contains(given, field) })
+		if len(by) == 0 {
+			by = served.By.Fields
+		}
+		for _, field := range given {
+			if slices.Contains(served.By.Finds, field) && !slices.ContainsFunc(by, sent.Has) {
 				return fmt.Sprintf("%s %s sends none of %s, by which %s finds the %s of its case %s: state one in a row of testserver.AddressValues",
-					asked.Method, asked.Target, strings.Join(served.By.Fields, ", "), served.Pattern, field, entry.Name)
+					asked.Method, asked.Target, strings.Join(by, ", "), served.Pattern, field, entry.Name)
 			}
 		}
 		return ""
