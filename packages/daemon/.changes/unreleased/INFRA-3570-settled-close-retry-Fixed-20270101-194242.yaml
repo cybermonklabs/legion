@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The daemon rereads its open task issues on the regular controller tick.
+  A finished issue can now close after a check refusal clears, even when Dispatch records no issue event.
+time: 2027-01-01T19:42:42Z
+custom:
+    Issue: INFRA-3570

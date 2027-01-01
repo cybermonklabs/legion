@@ -130,7 +130,7 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", at, err)
 	}
-	output, err := g.logOf(bounded, job)
+	output, seen, err := g.logOf(bounded, job, seen)
 	if err != nil {
 		return "", fmt.Errorf("the output of %s, which ended as %s: %w%s", at, ended.Type, err, seen.text)
 	}
@@ -164,27 +164,30 @@ func hasOutput(pod corev1.Pod) bool {
 	})
 }
 
-func (g gate) logOf(ctx context.Context, job *batchv1.Job) (string, error) {
+func (g gate) logOf(ctx context.Context, job *batchv1.Job, seen trouble) (string, trouble, error) {
 	pods, err := kubeclient.PodsOf(ctx, g.client, job)
 	if err != nil {
-		return "", kubeclient.WithoutAddress(err)
+		return "", seen, kubeclient.WithoutAddress(err)
+	}
+	if len(pods) > 0 {
+		seen = troubleOf(pods[0], seen)
 	}
 	if !slices.ContainsFunc(pods, hasOutput) {
-		return "", nil
+		return "", seen, nil
 	}
 	if len(pods) > 1 {
-		return "", errors.New("the Job has more than one pod")
+		return "", seen, errors.New("the Job has more than one pod")
 	}
 	log, err := g.client.CoreV1().Pods(job.Namespace).GetLogs(pods[0].Name, &corev1.PodLogOptions{Container: container}).Stream(ctx)
 	if err != nil {
-		return "", kubeclient.WithoutAddress(err)
+		return "", seen, kubeclient.WithoutAddress(err)
 	}
 	defer func() { _ = log.Close() }()
 	text, err := io.ReadAll(io.LimitReader(log, logBound+1))
 	if err == nil && len(text) > logBound {
 		err = fmt.Errorf("it is longer than %d bytes", logBound)
 	}
-	return string(text), kubeclient.WithoutAddress(err)
+	return string(text), seen, kubeclient.WithoutAddress(err)
 }
 
 func (g gate) until(ctx context.Context, done func() (bool, error)) error {
