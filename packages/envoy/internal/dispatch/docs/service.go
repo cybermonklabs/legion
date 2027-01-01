@@ -47,11 +47,17 @@ import (
 var (
 	ErrIssueClosed        = errors.New("issue is closed")
 	ErrServiceUnavailable = errors.New("document service unavailable")
-	// ErrEarlierPageRefused refuses a write of text from an earlier page (webcaps.EarlierPage) to a
-	// document whose count of deletes is above 0: the page's code cannot see a delete, so its text
-	// can predate one. Nothing is written, and the page keeps what it sent. The page reads
-	// EarlierPageRefusedMessage.
+	// ErrEarlierPageRefused refuses a write of text from an earlier page (webcaps.EarlierPage) made
+	// at a count of deletes below the document's: the document has been deleted since, and the
+	// page's code cannot see a delete, so its text can predate one. Nothing is written, and the page
+	// keeps what it sent. The page reads EarlierPageRefusedMessage. A count above the document's is
+	// ErrEarlierPageCountNotRead.
 	ErrEarlierPageRefused = errors.New("an earlier page's text was refused: the document has been deleted since")
+	// ErrEarlierPageCountNotRead refuses a write of text from an earlier page that names a count of
+	// deletes above the document's. No read of the document printed that count, so the refusal does
+	// not say the document was deleted. Nothing is written, and the page keeps what it sent. The page
+	// reads EarlierPageCountNotReadMessage.
+	ErrEarlierPageCountNotRead = errors.New("an earlier page's text was refused: it names a count of deletes above the document's")
 	// ErrDocumentDeletedSinceRead refuses a write of caller content made at a count of deletes
 	// below the document's, from any caller but an earlier page (ErrEarlierPageRefused): the
 	// document has been deleted since the caller read the text it wrote against, and maybe
@@ -63,9 +69,13 @@ var (
 )
 
 // EarlierPageRefusedMessage is what an earlier page reads, beside EARLIER_PAGE_REFUSED, when its
-// write of text, or its document socket, is refused for a document deleted since
-// (ErrEarlierPageRefused).
+// write of text is made at a count of deletes below the document's (ErrEarlierPageRefused), or when
+// its document socket is refused for a document deleted at least once.
 const EarlierPageRefusedMessage = "This page was built before a document could be deleted and restored, and this document has been deleted since: nothing was written. Reload the page; what you typed stays in this browser."
+
+// EarlierPageCountNotReadMessage is what an earlier page reads, beside EARLIER_PAGE_REFUSED, when
+// its write of text names a count of deletes above the document's (ErrEarlierPageCountNotRead).
+const EarlierPageCountNotReadMessage = "This page was built before a document could be deleted and restored, and this change names a count of deletes above the document's own, which no read of the document printed: nothing was written. Reload the page; what you typed stays in this browser."
 
 // DocumentDeletedSinceReadMessage is what a caller reads, beside DOCUMENT_DELETED_SINCE_READ, when
 // its write is refused for a document deleted since it read the text (ErrDocumentDeletedSinceRead).

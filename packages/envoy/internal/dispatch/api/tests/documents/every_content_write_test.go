@@ -64,7 +64,10 @@ func namesBothCounts(words string, sent, document int64) bool {
 }
 
 func (caller staleContentCaller) refusal(sent, document int64) (status int, code string, says func(string) bool) {
-	if sent > document && caller.build != apitest.EarlierPageBuild {
+	switch {
+	case sent > document && caller.build == apitest.EarlierPageBuild:
+		return http.StatusConflict, caller.code, func(words string) bool { return words == docs.EarlierPageCountNotReadMessage }
+	case sent > document:
 		return http.StatusBadRequest, "DELETE_COUNT_NOT_READ", func(words string) bool { return namesBothCounts(words, sent, document) }
 	}
 	return http.StatusConflict, caller.code, func(words string) bool { return words == caller.words }
@@ -304,15 +307,16 @@ func (f *contentWriteFixture) restore(documents ...string) {
 // build without the capability. A write that names no count is made at 0: stored at count 0,
 // refused at count 1. Stale - made at 0, sent once a delete and a restore (the safe delete's hook)
 // raised the count to 1 - is refused 409 DOCUMENT_DELETED_SINCE_READ to the first two and 409
-// EARLIER_PAGE_REFUSED to the earlier page. Above - naming a count one above the document's, at
-// count 0 and at count 1, which no read printed - is refused 400 DELETE_COUNT_NOT_READ, with words
-// that name both counts, to the first two and 409 EARLIER_PAGE_REFUSED to the earlier page. A
-// refused write leaves the document's updates, its versions, its newest version and the text of a
-// room loaded from Postgres as they stood; each /api/v2 operation lists the three codes. Current -
-// made at 1 - is stored. Race: a write paused once its request is read, while a delete and a
-// restore commit, is refused when it goes on and stores nothing, since its transaction reads the
-// count under the lock the delete takes. An accepted suggestion applies text the server already
-// holds, so a suggestion made at 0 is accepted at 1 by each caller and stored.
+// EARLIER_PAGE_REFUSED to the earlier page, whose words say the document was deleted since. Above -
+// naming a count one above the document's, at count 0 and at count 1, which no read printed - is
+// refused 400 DELETE_COUNT_NOT_READ, with words that name both counts, to the first two and 409
+// EARLIER_PAGE_REFUSED to the earlier page, whose words say no read printed that count and not that
+// the document was deleted. A refused write leaves the document's updates, its versions, its newest
+// version and the text of a room loaded from Postgres as they stood; each /api/v2 operation lists
+// the three codes. Current - made at 1 - is stored. Race: a write paused once its request is read,
+// while a delete and a restore commit, is refused when it goes on and stores nothing, since its
+// transaction reads the count under the lock the delete takes. An accepted suggestion applies text
+// the server already holds, so a suggestion made at 0 is accepted at 1 by each caller and stored.
 func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 	t.Parallel()
 	f := newContentWriteFixture(t)

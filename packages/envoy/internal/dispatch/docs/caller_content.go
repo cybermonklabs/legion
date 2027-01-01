@@ -32,10 +32,13 @@ func refuseStaleContentAt(ctx context.Context, deletes int64) error {
 	if !sent || content.deletes == deletes || !content.switches.GenerationCheckOn() {
 		return nil
 	}
-	if webcaps.EarlierPage(ctx) {
+	earlier, above := webcaps.EarlierPage(ctx), content.deletes > deletes
+	switch {
+	case earlier && above:
+		return ErrEarlierPageCountNotRead
+	case earlier:
 		return ErrEarlierPageRefused
-	}
-	if content.deletes > deletes {
+	case above:
 		return DeleteCountNotReadError{Sent: content.deletes, Document: deletes}
 	}
 	return ErrDocumentDeletedSinceRead

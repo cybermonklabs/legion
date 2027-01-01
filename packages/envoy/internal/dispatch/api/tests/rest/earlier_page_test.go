@@ -93,6 +93,24 @@ func TestAWriteRefusedForADeleteSinceItsReadIsAnswered409(t *testing.T) {
 	}
 }
 
+// A page of an earlier build whose write names a count of deletes above the document's is refused
+// by the document service (docs.ErrEarlierPageCountNotRead), and every route answers it 409
+// EARLIER_PAGE_REFUSED, however the route wrapped it, with words that say no read printed that
+// count: the document need not have been deleted, so the words are not those of a delete since.
+func TestAnEarlierPageNamingACountAboveTheDocumentsIsAnswered409(t *testing.T) {
+	t.Parallel()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuild", nil)
+	response := httptest.NewRecorder()
+	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, request, fmt.Errorf("rebuild the document: %w", docs.ErrEarlierPageCountNotRead))
+	code, text := testserver.RefusalOf(t, response)
+	if response.Code != http.StatusConflict || code != "EARLIER_PAGE_REFUSED" || text != docs.EarlierPageCountNotReadMessage {
+		t.Errorf("%v answered %d %s, want 409 EARLIER_PAGE_REFUSED with the words %q", docs.ErrEarlierPageCountNotRead, response.Code, response.Body.String(), docs.EarlierPageCountNotReadMessage)
+	}
+	if strings.Contains(text, "deleted since") {
+		t.Errorf("the refusal reads %q, want no claim that the document was deleted since", text)
+	}
+}
+
 // A write that names a count of deletes above the document's is refused by the document service
 // (docs.DeleteCountNotReadError), and every route answers it 400 DELETE_COUNT_NOT_READ, however
 // the route wrapped it, with words that name both counts: no read printed that count, so the
