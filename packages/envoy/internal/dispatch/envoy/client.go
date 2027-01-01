@@ -93,7 +93,7 @@ func unavailableStatus(code int, err error) error {
 // A session or role resolution lookup that times out sends no message.
 var ErrReceiptTimeout = errors.New("envoy listener did not answer the send in time")
 
-// ErrSendLimit reports a send whose deadline passed before its next HTTP request started.
+// ErrSendLimit reports a send whose limit passed before its next HTTP request started.
 var ErrSendLimit = errors.New("envoy listener send limit passed before the request started")
 
 // ErrNotFound reports that the listener has no record of the requested session.
