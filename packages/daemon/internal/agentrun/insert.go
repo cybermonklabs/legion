@@ -38,7 +38,7 @@ func quietItem(job journal.Held) *item {
 	if job.State == journal.HeldWorkspace {
 		text = job.Name
 	}
-	return &item{id: job.ID, jobs: []journal.Held{job}, blocks: []acp.ContentBlock{acp.TextBlock(text)}, quiet: true}
+	return &item{id: job.ID, jobs: []journal.Held{job}, blocks: []acp.ContentBlock{acp.TextBlock(text)}, quiet: job.State != journal.HeldWorkspace}
 }
 
 func (r *runner) newWorkspace() error {
