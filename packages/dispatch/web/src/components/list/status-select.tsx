@@ -10,7 +10,7 @@ import { type ReactNode, useState } from "react";
 
 import { issueStatuses, statusLabel, statusText } from "../../features/project/board-model";
 import { dsPageGhostTrigger } from "../design-controls";
-import { StatusGlyph } from "./status";
+import { StatusMark } from "./status";
 
 export const STATUS_TRIGGER_SELECTOR = '[role="combobox"][data-list-part="status"]';
 
@@ -52,7 +52,7 @@ export function StatusSelect({
           }
           tabIndex={isClosed ? -1 : undefined}
         >
-          <StatusGlyph decorative status={status} />
+          <StatusMark status={status} />
           {isClosed ? null : <Icon name="chevron-down" />}
         </SelectTrigger>
         <SelectPopup align="start" aria-label={label}>
