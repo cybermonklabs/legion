@@ -414,7 +414,9 @@ func (r *runner) went(it *item) {
 	r.forget(it)
 	var ids []string
 	for _, job := range it.jobs {
-		ids = append(ids, job.ID)
+		if job.State != journal.HeldWorkspace {
+			ids = append(ids, job.ID)
+		}
 	}
 	if err := r.failure(r.journal.Release(ids...)); err != nil {
 		r.log.Error("the journal still holds the job, so a restart says that its result may be lost", "job", it.id, "error", err)
