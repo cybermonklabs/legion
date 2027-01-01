@@ -84,6 +84,17 @@ type keeperOrderStep struct {
 	take func(r *keeperOrderRig, s *keeperOrderState) string
 }
 
+type keeperOrderPhase struct {
+	steps                                             int
+	restore, action, read                             time.Duration
+	restoreDB, restoreFiles, readDB, readFiles, check time.Duration
+
+	actions [5]struct {
+		steps int
+		time  time.Duration
+	}
+}
+
 type keeperOrderRig struct {
 	t       *testing.T
 	row     keeperOrderRow
@@ -94,6 +105,7 @@ type keeperOrderRig struct {
 	claim   string
 	paths   [keeperOrderFiles]string
 	k       *claudeKeeper
+	phase   keeperOrderPhase
 }
 
 func newKeeperOrderRig(t *testing.T, row keeperOrderRow, dsn, dsnFile string, worker int) *keeperOrderRig {
@@ -169,7 +181,10 @@ func (r *keeperOrderRig) put(s *keeperOrderState) {
 		owner := strings.NewReplacer("DIR", r.dir, "CLAIM", r.claim).Replace(s.owner)
 		batch.Queue(insert, r.ownerRow(), owner, 0, len(owner))
 	}
+	phaseBegan := time.Now()
 	r.must(r.db.SendBatch(ctx, batch).Close())
+	r.phase.restoreDB += time.Since(phaseBegan)
+	phaseBegan = time.Now()
 	for i, f := range s.files {
 		if err := os.Remove(r.paths[i]); err != nil && !errors.Is(err, os.ErrNotExist) {
 			panic(err)
@@ -179,6 +194,7 @@ func (r *keeperOrderRig) put(s *keeperOrderState) {
 			r.must(os.Chtimes(r.paths[i], f.written, f.written))
 		}
 	}
+	r.phase.restoreFiles += time.Since(phaseBegan)
 	r.k = nil
 	if !s.runs {
 		return
@@ -205,6 +221,7 @@ func (r *keeperOrderRig) own(generation uint8) {
 
 func (r *keeperOrderRig) get(s *keeperOrderState) {
 	ctx := context.Background()
+	phaseBegan := time.Now()
 	for i, path := range r.paths {
 		s.files[i] = keeperOrderFile{}
 		if body, err := os.ReadFile(path); err == nil {
@@ -219,6 +236,8 @@ func (r *keeperOrderRig) get(s *keeperOrderState) {
 		}
 	}
 	s.saved, s.owner = [keeperOrderFiles]keeperOrderSaved{}, ""
+	r.phase.readFiles += time.Since(phaseBegan)
+	phaseBegan = time.Now()
 	rows, err := r.db.Query(ctx, "SELECT f.path, f.content || COALESCE((SELECT string_agg(p.content, '' ORDER BY p.start_offset) "+
 		"FROM public.omp_session_files_parts p WHERE p.path = f.path), ''), f.byte_len, f.mtime_ms "+
 		"FROM public.omp_session_files f WHERE f.path = ANY($1)", append(r.paths[:], r.ownerRow()))
@@ -235,6 +254,7 @@ func (r *keeperOrderRig) get(s *keeperOrderState) {
 		s.owner = strings.NewReplacer(r.dir, "DIR", r.claim, "CLAIM").Replace(row.content)
 	}
 	r.must(rows.Err())
+	r.phase.readDB += time.Since(phaseBegan)
 	if s.runs = r.k != nil; !s.runs {
 		return
 	}
@@ -623,14 +643,44 @@ func (r *keeperOrderRig) olderSaves(s *keeperOrderState) string {
 }
 
 func (r *keeperOrderRig) after(s keeperOrderState, step keeperOrderStep) (next keeperOrderState, fault string) {
+	var kind int
+	switch name := step.name; {
+	case name == "the generation is killed, and the next one starts on the same volume",
+		name == "the next generation starts on a new volume",
+		strings.HasPrefix(name, "the node goes, its disk comes back with "):
+		kind = 0
+	case name == "the periodic save runs":
+		kind = 1
+	case name == "a save is asked for, and answered":
+		kind = 2
+	case name == "a whole source-list save commits but its answer is lost":
+		kind = 3
+	default:
+		kind = 4
+	}
+	action := &r.phase.actions[kind]
+	action.steps++
+	actionBefore := r.phase.action
 	next = s
+	r.phase.steps++
+	began := time.Now()
 	r.put(&next)
+	r.phase.restore += time.Since(began)
+	began = time.Now()
 	if fault = step.take(r, &next); fault != "" {
+		r.phase.action += time.Since(began)
+		action.time += r.phase.action - actionBefore
 		return next, fault
 	}
+	r.phase.action += time.Since(began)
+	action.time += r.phase.action - actionBefore
+	began = time.Now()
 	r.get(&next)
+	r.phase.read += time.Since(began)
+	began = time.Now()
 	for i, row := range s.saved {
 		if row.there && next.saved[i].mtime < row.mtime {
+			r.phase.check += time.Since(began)
 			return next, "the time of a saved row goes back"
 		}
 	}
@@ -644,6 +694,7 @@ func (r *keeperOrderRig) after(s keeperOrderState, step keeperOrderStep) (next k
 	if file := next.files[r.main()]; file.there && (len(next.disk) == 0 || next.disk[len(next.disk)-1] != file) {
 		next.disk = append(slices.Clone(next.disk), file)
 	}
+	r.phase.check += time.Since(began)
 	return next, fault
 }
 
@@ -730,6 +781,13 @@ func (row keeperOrderRow) begin(r *keeperOrderRig) keeperOrderState {
 
 func walkKeeperOrders(t *testing.T, row keeperOrderRow, most int) *keeperOrderWalk {
 	t.Helper()
+	setupBegan := time.Now()
+	var cleanupBegan time.Time
+	t.Cleanup(func() {
+		if !cleanupBegan.IsZero() {
+			t.Logf("keeper cleanup %s wall=%s", t.Name(), time.Since(cleanupBegan))
+		}
+	})
 	dsn, dsnFile := testdb.DSNFile(t, "legion_keeper_orders")
 	rigs := make([]*keeperOrderRig, keeperOrderWorkers)
 	for i := range rigs {
@@ -737,11 +795,28 @@ func walkKeeperOrders(t *testing.T, row keeperOrderRow, most int) *keeperOrderWa
 	}
 	w := &keeperOrderWalk{nodes: []keeperOrderNode{{state: row.begin(rigs[0]), parent: -1}}}
 	seen := map[string]struct{}{w.nodes[0].state.key(rigs[0].main()): {}}
+	setup := time.Since(setupBegan)
+	for _, r := range rigs {
+		r.phase = keeperOrderPhase{}
+	}
+	var dispatch, reduce time.Duration
+	defer t.Cleanup(func() { cleanupBegan = time.Now() })
+	defer func() {
+		t.Logf("keeper phase %s setup=%s dispatch=%s reduce=%s states=%d steps=%d", t.Name(), setup, dispatch, reduce, len(w.nodes), w.tried)
+		for i, r := range rigs {
+			t.Logf("keeper worker %s id=%d steps=%d restore=%s action=%s read=%s", t.Name(), i, r.phase.steps, r.phase.restore, r.phase.action, r.phase.read)
+			t.Logf("keeper worker detail %s id=%d restore_db=%s restore_files=%s read_db=%s read_files=%s check=%s", t.Name(), i, r.phase.restoreDB, r.phase.restoreFiles, r.phase.readDB, r.phase.readFiles, r.phase.check)
+			for kind, action := range r.phase.actions {
+				t.Logf("keeper worker action %s id=%d kind=%d steps=%d action=%s", t.Name(), i, kind, action.steps, action.time)
+			}
+		}
+	}()
 	type outcome struct {
 		state       keeperOrderState
 		step, fault string
 	}
 	for from := 0; from < len(w.nodes); {
+		levelBegan := time.Now()
 		level := w.nodes[from:]
 		outcomes := make([][]outcome, len(level))
 		work := make(chan int)
@@ -761,6 +836,8 @@ func walkKeeperOrders(t *testing.T, row keeperOrderRow, most int) *keeperOrderWa
 		}
 		close(work)
 		workers.Wait()
+		dispatch += time.Since(levelBegan)
+		reduceBegan := time.Now()
 		for i, found := range outcomes {
 			for _, o := range found {
 				w.tried++
@@ -776,6 +853,7 @@ func walkKeeperOrders(t *testing.T, row keeperOrderRow, most int) *keeperOrderWa
 			}
 		}
 		from += len(level)
+		reduce += time.Since(reduceBegan)
 		if len(w.nodes) > most {
 			w.fails(0, "", "the walk is cut, so it proves nothing")
 			return w
