@@ -412,6 +412,30 @@ describe("the life of a session on the native path", () => {
   );
 
   test(
+    "a new conversation ends the old session also where a heartbeat came during the switch",
+    inRow(async () => {
+      const { host, envoy } = await start("beat-in-switch");
+      await host.announceSwitch("new");
+      await host.beat();
+      await until(
+        "the session to open its mail again",
+        rowProbe(() => envoy.libraries.length === 2)
+      );
+      await settle();
+      const old = envoy.library;
+      await host.finishSwitch(new ConfirmedJournal([], NEXT_SESSION), "new");
+      await until(
+        "the next session to open its mail",
+        rowProbe(() => envoy.libraries.length === 3)
+      );
+      await settleUntil(() => old.hasEnded);
+      expect(old.hasEnded).toBe(true);
+      expect(envoy.requests.at(-1)?.replaces).toEqual([RECORDED_SESSION]);
+      expect(envoy.library.options.session).toBe(NEXT_SESSION);
+    })
+  );
+
+  test(
     "a new conversation names the old session and ends it",
     inRow(async () => {
       const { host, envoy } = await start("new");

@@ -164,7 +164,7 @@ document_edit_notices delivery | the notice, still to be sent, that a person cha
 document_indexed_versions duty | every version of a document whose blocks the block index has recorded
 document_scope_questions duty | the questions of a document that its comments and asks were last linked against | nearest document_block_versions: a save locks that row first, so it would wait for the worker
 document_search view | the words of a document's newest version, in the form of the first word search | from artifact_versions
-document_version_totals view | how many elements, nodes and table cells the newest text of a document makes that was read back as the document | from artifact_versions, doc_updates | nearest artifact_versions: a version's row never changes, and this one moves along where a comment's mark changes the document and leaves its text
+document_version_totals view | how many elements, nodes and table cells the newest text of a document makes that was read back as the document | from artifact_versions, doc_updates | nearest artifact_versions: the update that a version's row names never changes, and the one that this row names moves along where a comment's mark changes the document and leaves its text
 dpop_proofs event | the signed proofs that were used once and may not be used again
 duty_holds duty | which process does a piece of work that only one may do, and until when
 duty_lease_generations duty | a number for each piece of work that only one process may do, which rises with each new holder, so that an old holder's write is refused
@@ -325,6 +325,9 @@ outbox_role_copy_expiries delivery | each copy of an event that Envoy kept for a
 outbox_role_undelivered_notes delivery | each event of an issue that an older build could not bring to a role, and the message on the issue that told of it | until production holds no row of it, then INFRA-10507 deletes it
 people actor | the people who have signed in: address, name, last sign-in and membership
 person_answers view | each answer and each reply that a person gave to a question, with the time, for the list of a person's answers | from events, asks, comments, artifacts, issues
+person_node_hours view | how many comments a person wrote or received in each hour, by project, for the total and the place of a page of that person's list | from person_nodes | nearest person_nodes: each page would have to count the person's whole list again
+person_node_notes duty | what one save has still to bring up to date in person_nodes before it commits, empty once it has | nearest backlink_pending: a worker does that work after the commit, and this work is done before it
+person_nodes view | each thing that a person wrote or received, for the list of both | from graph_tuples, comments, artifacts, issues | nearest person_answers: each of its rows needs a question, and most comments of this list answer none
 podview_metric_cache observation | the last spend and the last turn of each session, as BigQuery answered them for the pod view
 podview_metric_refreshes duty | when BigQuery was last asked for each kind of number, the spend and the turns, and until when not to ask again
 post_body_history text | the earlier texts of an edited comment or message | until text_editions holds its rows, then INFRA-10504 deletes it
@@ -387,12 +390,13 @@ request_invocations event | each run of a command that named itself, so that its
 request_key_steps duty | the status changes that one request with a repeat key has already made, so that a later try goes on from them
 request_keys event | each request that carried a repeat key, and the answer that a repeat gets
 route_roster observation | the listener's last answer about which sessions are live
-route_roster_session_projects view | the projects of the sessions in the listener's last answer | from route_roster
+route_roster_session_projects view | the projects of the sessions in an earlier answer of the listener; nothing reads or writes it | from route_roster | until no running release reads it, then INFRA-10021 deletes it
 row_security_switch setting | since when the rules on each row judge what a request may see | nearest key_fill_control: it steers the filling of the keys, and this says whether the rules ask for them
 schema_migrations event | the migrations that ran on this database
 search_coverage_counts view | how many items of each kind there are, with and without meaning numbers, by the first count | from embeddings, search_coverage_issues, artifact_versions, check_results, handoffs, components | until every reader uses search_upkeep_counts, then INFRA-7301 deletes it | into search_upkeep_counts
 search_coverage_deltas duty | the changes that the first count of items with meaning numbers has not added yet | until every reader uses search_upkeep_counts, then INFRA-7301 deletes it | into search_upkeep_marks
 search_coverage_issues view | whether an issue's texts have meaning numbers, by the first count | from issues, artifacts, artifact_versions, embeddings, embedding_issue_sources | until every reader uses search_upkeep_issues, then INFRA-7301 deletes it | into search_upkeep_issues
+search_item_lengths view | how many items of each kind the word search has and how many words their texts have together, counted about once a minute, for ranking by length | from search_items, search_items_bm25_terms | nearest search_word_projects: it counts items by project with each write and holds no lengths
 search_items view | the text by which each item is found by its words | from issues, comments, asks, messages, artifacts, artifact_versions, file_text, document_search
 search_items_bm25_terms view | how often each word stands in a long item, and how long that text is, for ranking | from search_items
 search_items_bm25_terms_fill duty | how far the first filling of the words for ranking is | until that filling is done in every database, then INFRA-10507 deletes it

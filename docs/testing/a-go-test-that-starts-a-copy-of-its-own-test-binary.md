@@ -8,4 +8,5 @@ So before every start of such a copy, a test asks one function of its package th
 A test that must set a copy's marker in its own process, because a copy started by code under test inherits it from there, starts every copy of its own before it sets it.
 
 A copy started with `-test.run=^Name$`, whose named test reads its marker, is not of this kind: without `TestMain` it still runs that one test.
+When the marker is absent, `TestMain` excludes the named child from the ordinary run and the child fails if it runs.
 It clears `TEST_TOTAL_SHARDS` in the copy's environment: a sharded Bazel target passes its shard on, and the copy runs no test where the named one falls to another shard.

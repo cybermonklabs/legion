@@ -133,6 +133,8 @@ func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request
 			t.Fatal(err)
 		}
 		body, contentType = upload, uploadType
+	case io.Reader:
+		body = sent
 	default:
 		encoded, err := json.Marshal(sent)
 		if err != nil {
@@ -244,21 +246,17 @@ func NewTourContract(t *testing.T) *TourContract {
 
 func NewTourContractOf(t *testing.T, version core.ApiVersionForTest) *TourContract {
 	t.Helper()
-	load := loadTourContract
-	if version != core.ApiV2ForTest {
-		load = func() (*TourContract, error) { return loadTourContractAt(api.OpenAPIDocumentPathOfForTest(version)) }
-	}
-	contract, err := load()
+	contract, err := loadTourContract(api.OpenAPIDocumentPathOfForTest(version))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return contract
 }
 
-func loadTourContract() (*TourContract, error) {
-	contract, err := loadTourContractAt(api.OpenAPIV2DocumentPath)
-	if err != nil {
-		return nil, err
+func loadTourContract(path string) (*TourContract, error) {
+	contract, err := loadTourContractAt(path)
+	if err != nil || path != api.OpenAPIV2DocumentPath {
+		return contract, err
 	}
 	contract.internal, err = loadTourContractAt(api.OpenAPIInternalDocumentPath)
 	return contract, err
@@ -279,16 +277,16 @@ func loadTourContractAt(path string) (*TourContract, error) {
 func TourContractOf(location string, encoded []byte) (*TourContract, error) {
 	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(encoded))
 	if err != nil {
-		return nil, fmt.Errorf("read the document %s: %w", location, err)
+		return nil, fmt.Errorf("read the document at %s: %w", location, err)
 	}
 	document, isObject := read.(map[string]any)
 	if !isObject {
-		return nil, fmt.Errorf("the document %s is no JSON object", location)
+		return nil, fmt.Errorf("the document at %s is no JSON object", location)
 	}
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	if err := compiler.AddResource(location, document); err != nil {
-		return nil, fmt.Errorf("load the document %s: %w", location, err)
+		return nil, fmt.Errorf("load the document at %s: %w", location, err)
 	}
 	return &TourContract{Location: location, Document: document, Compiler: compiler, Compiled: map[string]*jsonschema.Schema{}}, nil
 }

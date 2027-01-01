@@ -96,18 +96,19 @@ func reduceWindowChecks(held *windowSettlement, in cistore.Summary) windowSettle
 	return view
 }
 
-// statusesBothGive keeps a run's status only where each read of one generation gives it one: the held
-// settlement's runs, those it keeps with no App among them, and the incoming read's.
 func statusesBothGive(held windowSettlement, in cistore.Summary) (windowSettlement, cistore.Summary) {
 	type run struct {
 		name string
 		id   uint64
 	}
+	lists := []*[]cistore.CheckRunRef{&held.CheckRuns, &held.CheckRunsByApp, &held.RunsWithoutApp, &in.CheckRuns, &in.CheckRunsByApp}
 	without := map[run]bool{}
-	for _, ref := range slices.Concat(held.CheckRuns, held.CheckRunsByApp, held.RunsWithoutApp, in.CheckRuns, in.CheckRunsByApp) {
-		without[run{ref.Name, ref.ID}] = without[run{ref.Name, ref.ID}] || ref.Status == ""
+	for _, refs := range lists {
+		for _, ref := range *refs {
+			without[run{ref.Name, ref.ID}] = without[run{ref.Name, ref.ID}] || ref.Status == ""
+		}
 	}
-	for _, refs := range []*[]cistore.CheckRunRef{&held.CheckRuns, &held.CheckRunsByApp, &held.RunsWithoutApp, &in.CheckRuns, &in.CheckRunsByApp} {
+	for _, refs := range lists {
 		*refs = slices.Clone(*refs)
 		for i, ref := range *refs {
 			if without[run{ref.Name, ref.ID}] {

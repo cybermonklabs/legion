@@ -1,7 +1,6 @@
+import type { IssueDetails } from "@legion/contracts";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import type { IssueDetails } from "../../api/types";
 import { PriorityEditor } from "../../components/list/priority";
 import { StatusSelect } from "../../components/list/status-select";
 import { dsOrangeText, pageWaitingBg } from "../../theme/classes";

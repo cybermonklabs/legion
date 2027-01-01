@@ -137,9 +137,9 @@ func (w *sightWalk) answers(writer sightCaller) {
 				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 				ask("the question's rewrite put", put, v+"/asks/{id}/rewrite", at+"/rewrite", nil)
 				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+				ask("the question reworded as told", post, v+"/asks/{id}/instructed-rewrites", at+"/instructed-rewrites", map[string]any{"instructions": "Make it shorter."})
+				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 			}
-			ask("the question reworded as told", post, v+"/asks/{id}/instructed-rewrites", at+"/instructed-rewrites", map[string]any{"instructions": "Make it shorter."})
-			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 			later := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 			if first {
 				ask("the question passed on", put, v+"/asks/{id}/asked-of", at+"/asked-of", map[string]any{"asked_of": apitest.SightControl})
@@ -199,7 +199,7 @@ func (w *sightWalk) answers(writer sightCaller) {
 		}
 
 		priority := "p-" + writer.who + "-" + v[len("/api/"):]
-		ask("a priority that cites a hidden issue", post, v+"/priorities", v+"/priorities", map[string]any{"id": priority, "title": "A priority by " + writer.who, "description": "See dispatch://" + cited + "."})
+		ask("a priority that cites a hidden issue, for "+v+"'s writes", post, "/api/v2/priorities", "/api/v2/priorities", map[string]any{"id": priority, "title": "A priority by " + writer.who, "description": "See dispatch://" + cited + "."})
 		ask("that priority reworded", patch, v+"/priorities/{id}", v+"/priorities/"+priority, map[string]any{"description": "Look at dispatch://" + cited + "."})
 		if !first {
 			ask("that priority removed", remove, v+"/priorities/{id}", v+"/priorities/"+priority, nil)

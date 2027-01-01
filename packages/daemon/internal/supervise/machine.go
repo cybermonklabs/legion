@@ -60,7 +60,6 @@ type SessionLoss string
 const (
 	SessionLossGone                   SessionLoss = "gone"
 	SessionLossNotResumedByID         SessionLoss = "not-resumed-by-id"
-	SessionLossClaudeNoFile           SessionLoss = "claude-no-file"
 	SessionLossProfileChanged         SessionLoss = "profile-changed"
 	SessionLossTaskModelChanged       SessionLoss = "task-model-changed"
 	SessionLossResumeDirectoryUnknown SessionLoss = "resume-directory-unknown"
@@ -1383,9 +1382,13 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 		m.recordCutStartWithoutProcess(starting, err)
 		return err
 	}
+	if errors.Is(err, runtime.ErrPodFailed) {
+		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+	}
 	// A start that waits for its pod's update round failed at nothing: it is held, as a start the pod holds
-	// is, and charges no launch, or an issue with several new task agents runs out of launches.
-	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
+	// is, and charges no launch, or an issue with several new task agents runs out of launches. A failure of
+	// the pod is counted for the pod.
+	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, runtime.ErrPodFailed) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
 		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait) {
 		m.claim.State = StateQueued
 		if freshPodWait {
@@ -3044,6 +3047,8 @@ func (e *AssignedHeadMoved) Error() string { return e.Refusal }
 
 const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging nothing"
 
+const podFailedLine = "supervise: the pod of the issue failed this launch; the failure counts for the pod and is charged to no agent, and the launch is tried again after retryAfter"
+
 type podGrant struct {
 	token string
 	hold  *podHold
@@ -3192,6 +3197,15 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		var tooLarge *runtime.PromptTooLarge
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
+		}
+		if errors.Is(err, runtime.ErrPodFailed) {
+			m.recordStartFailure(starting, err)
+			m.stopLetGo(starting, "the next try of its issue's pod")
+			m.endCauseFailedStart(m.claim.LastStartFailure)
+			m.credentialSince = time.Time{}
+			m.logFarSideError(ctx, slog.LevelWarn, podFailedLine, err, "generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
+			m.relaunchAtProbe(l)
+			return m.persist(starting)
 		}
 		if !errors.Is(err, wait.ErrWaiting) {
 			m.recordStartFailure(starting, err)
@@ -3648,19 +3662,15 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 			"sessionBackend", recorded.Backend, "launchBackend", next.Backend,
 			"sessionRole", recorded.Role, "launchRole", next.Role)
 	}
-	switch {
-	case backend == runtime.BackendCodex && m.claim.SessionFile == "":
+	if backend == runtime.BackendCodex && m.claim.SessionFile == "" {
 		return runtime.Locator{}, wayFile, spec.Repository, errors.New("the recorded Codex thread needs its native transcript to resume")
-	case m.claim.SessionFile == "" && spec.AgentProgram != "":
-		return m.resumeByID(ctx, token, spec)
-	case m.claim.SessionFile == "" && claude:
-		return m.startFresh(ctx, token, SessionLossClaudeNoFile, nil)
-	case m.claim.SessionFile == "":
-		return m.resumeByID(ctx, token, spec)
 	}
 	if profile := spec.RoleProfile(); claude && profile != launched {
 		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
 			"generation", m.claim.Generation, "sessionProfile", launched, "launchProfile", profile)
+	}
+	if m.claim.SessionFile == "" {
+		return m.resumeByID(ctx, token, spec)
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.resumeProcess(ctx, spec)
@@ -3848,8 +3858,6 @@ func forgetLine(cause SessionLoss) string {
 	switch cause {
 	case SessionLossNotResumedByID:
 		return "supervise: the pod's launcher cannot look the recorded session up by its id, and Oh My Pi did not resume it by that id, so the claim forgets it and starts a fresh agent, charged nothing"
-	case SessionLossClaudeNoFile:
-		return "supervise: a Claude Code claim records a session and no transcript file, so the claim forgets it and starts a fresh agent, charged nothing"
 	case SessionLossProfileChanged:
 		return "supervise: this Claude Code claim's recorded session ran another role profile than this launch, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the claim forgets the session and starts a fresh agent, charged nothing"
 	case SessionLossResumeDirectoryUnknown:
@@ -3865,9 +3873,6 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 	case SessionLossNotResumedByID:
 		return fmt.Sprintf("the pod's launcher, which is older than this release, could not look the session %s up by its id, and Oh My Pi did not resume it by that id", session),
 			fmt.Sprintf("the pod's launcher, which is older than this release, could not look the session %s this claim recorded up by its id, and Oh My Pi did not resume it by that id, so it runs a fresh agent that has read none of its own earlier work", session)
-	case SessionLossClaudeNoFile:
-		return fmt.Sprintf("a Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it", session),
-			fmt.Sprintf("this Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it, and it runs a fresh agent that has read none of its own earlier work", session)
 	case SessionLossProfileChanged:
 		return "Legion's role instructions changed since this recorded session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch starts a new session on the role's current instructions",
 			fmt.Sprintf("Legion's role instructions changed since this Claude Code session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch left the session %s behind, and it runs a fresh agent that has read none of its own earlier work", session)
@@ -4027,7 +4032,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation, end
 			"nothing is charged, and the machine launches the claim", "incarnation", m.claim.ProcessEnded.Incarnation)
 		return m.relaunchFailed(ctx, false, nil, ended)
 	}
-	o := m.endOutcome(runtime.OutcomeProcessDied, "died")
+	o := m.deathOutcome(observation.Cause.Kind)
 	if m.claim.DeathCharged {
 		return m.relaunchDeath(func() error { return m.relaunchAfterFailure(ctx, o, ended, nil) })
 	}
@@ -4065,7 +4070,7 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	}
 	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
-		o := m.endOutcome(runtime.OutcomeProcessDied, "died")
+		o := m.deathOutcome(cause)
 		if Charges(o) && slices.Contains(unready, m.claim.State) {
 			// Its start failed, so it counts, and the next one waits, as after each other failed start.
 			m.claim.PendingCause = ""
@@ -4121,8 +4126,15 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 		return m.launchAfter(ctx, false, false, false, recorded.Place, endFromOutside)
 	}
 	return m.relaunchDeath(func() error {
-		return m.relaunchAfterFailure(ctx, m.endOutcome(runtime.OutcomeProcessDied, "died"), noEnd, recorded.Place)
+		return m.relaunchAfterFailure(ctx, m.deathOutcome(m.claim.EndedWork.Death), noEnd, recorded.Place)
 	})
+}
+
+func (m *Machine) deathOutcome(cause runtime.DeathCauseKind) runtime.Outcome {
+	if cause == runtime.DeathPodFroze {
+		return runtime.OutcomePodFailed
+	}
+	return m.endOutcome(runtime.OutcomeProcessDied, "died")
 }
 
 func (m *Machine) endOutcome(named runtime.Outcome, ended string) runtime.Outcome {
@@ -4248,6 +4260,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.TurnOutcomes = nil
 	c.ProviderErrorRun = 0
 	c.SessionRun = SessionRun{
+		TurnFinishedAt:       c.SessionRun.TurnFinishedAt,
 		CodexFreshGeneration: c.SessionRun.CodexFreshGeneration,
 		CodexHomeGeneration:  c.SessionRun.CodexHomeGeneration,
 	}

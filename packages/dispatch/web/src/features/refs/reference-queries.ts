@@ -1,3 +1,15 @@
+import type {
+  Artifact,
+  ArtifactText,
+  ArtifactVersionContent,
+  ArtifactWithTrees,
+  DocumentReferenceSummary,
+  GraphReferences,
+  IssueReferenceSummary,
+  IssueReferenceSummaryDocument,
+  MessageRead,
+  ReferenceQuestions,
+} from "@legion/contracts";
 import {
   type FetchStatus,
   type QueryClient,
@@ -13,23 +25,10 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useContext } from "react";
-
 import { ApiError, api, isNoRoute, isNotOfferedYet } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { routeUrl } from "../../api/paths";
 import { owesRefresh } from "../../api/query-refresh";
-import type {
-  Artifact,
-  ArtifactText,
-  ArtifactVersionContent,
-  ArtifactWithTrees,
-  DocumentReferenceSummary,
-  GraphReferences,
-  IssueReferenceSummary,
-  IssueReferenceSummaryDocument,
-  MessageRead,
-  ReferenceQuestions,
-} from "../../api/types";
 import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
@@ -257,6 +256,15 @@ export const referencesQuery = (reference: string | undefined) =>
     queryKey: ["references", "to", reference] as const,
     queryFn: () => api.getReferences(reference ?? ""),
     ...singleRead("/api/v1/references", {}, { to: reference }),
+  });
+
+export const referencesOfKindQuery = (
+  reference: string | undefined,
+  kind: "blocked_by" | "part_of"
+) =>
+  queryOptions({
+    queryKey: ["references", "to", reference, kind] as const,
+    queryFn: () => api.getReferences(reference ?? "", { kind }),
   });
 
 export const referenceNodeQuery = (reference: string | undefined) =>

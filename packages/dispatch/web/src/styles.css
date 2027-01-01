@@ -32,6 +32,12 @@
   }
 }
 
+@custom-variant row-tight {
+  @container inbox-row (width < 14rem) {
+    @slot;
+  }
+}
+
 /* Container queries inline the breakpoint, but browser tests also read its computed value. */
 @theme static {
   --container-ask-block-line: 36rem;
@@ -409,7 +415,7 @@ html[data-issue-page-drawn] {
 }
 
 :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-  --bar-control-height: 28px;
+  --bar-control-height: 1.75rem;
   --bar-control-target: var(--bar-control-height);
   height: var(--bar-control-height);
   min-height: 0;
@@ -453,7 +459,7 @@ html[data-issue-page-drawn] {
 
 @media (pointer: coarse) {
   :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-    --bar-control-height: 36px;
+    --bar-control-height: 2.25rem;
   }
 }
 
@@ -1074,6 +1080,10 @@ html[data-issue-page-drawn]
 }
 
 @media (width < 80rem) {
+  html .dispatch-action-bar[data-touch="true"] {
+    bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--margin-sheet-height, 0px)) + 12px);
+  }
+
   html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;

@@ -1,8 +1,7 @@
+import type { HandoffBodies, HandoffBody } from "@legion/contracts";
 import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts/dispatch-api-limits";
 import { type QueryClient, queryOptions, skipToken } from "@tanstack/react-query";
-
 import { api } from "../../api/client";
-import type { HandoffBodies, HandoffBody } from "../../api/types";
 
 const LEFT_WAIT_MS = 2_000;
 

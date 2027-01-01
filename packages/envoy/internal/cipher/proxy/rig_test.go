@@ -616,6 +616,13 @@ type rig struct {
 	// socket was opened for beside the request it carried.
 	dialledForMu sync.Mutex
 	dialledFor   map[string]string
+	// standing is how many timers stood at the moment at, the end of the bound of the readings that
+	// the last tick woke (watchTick), before it woke them. Ten minutes on, a call's own timer for lost
+	// contact stands there, which is no reading that still runs (awaitWatchesArmed).
+	standing struct {
+		at     time.Time
+		timers int
+	}
 
 	service *proxyrulestest.Service
 
@@ -664,7 +671,9 @@ func newRuledRig(t *testing.T, rules proxyrules.Rules, o Options, wrap ...func(n
 
 // newServedRig is newRuledRig with the stand-in service answering as each host of also, beside
 // the bound host: each resolves to a public address of its own, wired to that one service, so a
-// row whose rules bind a real service's name (api.anthropic.com) reaches the same stand-in.
+// row whose rules bind a real service's name (api.anthropic.com) reaches the same stand-in. A row
+// whose Options.Watch is longer than lostContact keeps the watch from reading, so its calls may stand
+// for two such intervals with no reading.
 func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options, wrap ...func(net.Conn) net.Conn) *rig {
 	t.Helper()
 	r := &rig{t: t, grants: newFakeGrants(), logs: newLogCapture(), trust: x509.NewCertPool(), protocol: suiteProtocol}
@@ -714,6 +723,9 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 	o.Resolve = r.resolve
 	o.UpstreamRoots = r.service.Authority().Pool()
 	r.proxy = New(o)
+	if o.Watch > lostContact {
+		r.proxy.lostContact = 2 * o.Watch
+	}
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -901,17 +913,18 @@ func (r *rig) fake(t *testing.T) *clocktest.Fake {
 
 // watchTick moves the rig's fake clock one watch interval on once the watch of a grant that a
 // carried call depends on has its timer armed on it, and so wakes each grant's watch armed then
-// once, for one more read of its grant (watchGrant). A grant's watch arms its timer again only
-// after a read has returned and its calls are checked, at the first moment of its grid after that
-// read's start (publishCarried), so an arm one interval from now says the last read has returned; a
-// row that counts the reads of the tick it made still waits on the count, since the move returns
-// before the read it wakes. The wait is for a timer due one interval from now, which is a watch's,
-// rather than for any timer: the value cache arms one of its own on the same clock once it holds a
-// grant's values (valueCache), at that grant's end or an hour on.
+// once, for one more read of its grant (watchGrant). A grant's watch arms its timer again as it
+// starts a reading, at the first moment of its grid after that start, so an arm one interval from
+// now says that the last reading has started; a row that reads what the tick it made did waits for
+// the reading to end (awaitWatchesArmed). The wait is for a timer due one interval from now, which
+// is a watch's, rather than for any timer: the value cache arms one of its own on the same clock
+// once it holds a grant's values (valueCache), at that grant's end or an hour on.
 func (r *rig) watchTick(t *testing.T) {
 	t.Helper()
 	fake := r.fake(t)
 	fake.AwaitArmedAt(t, "the watch of a grant a carried call depends on", fake.Now().Add(watchInterval))
+	r.standing.at = fake.Now().Add(watchInterval + watchReadBound)
+	r.standing.timers = armedAt(fake, r.standing.at)
 	fake.Advance(watchInterval)
 }
 

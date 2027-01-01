@@ -37,7 +37,6 @@ REQUEST_ROLE_TESTS = [
     "TestInheritedValuesReadTheSameInAParallelWorker",
     "TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone",
     "TestTheReadRoleReadsEveryIssueAndEveryViewBesideThePolicy",
-    "TestTheRequestRolesApplyAsALoginThatMakesNoRole",
     "TestTheRolesHoldWhatTheMigrationGives",
     "TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold",
     "TestTheViewerFunctionsReadTheViewerAndFailClosed",

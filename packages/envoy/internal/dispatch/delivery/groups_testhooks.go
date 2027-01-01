@@ -93,7 +93,7 @@ func getSessionGroup(ctx context.Context, q store.Queryer, id string) (SessionGr
 }
 
 func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
-	if _, err := advisorystore.LockDeliverySessionGroups().Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.TakeOf(&advisorystore.DeliverySessionGroups, advisorystore.Exclusive, advisorystore.Transaction).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock session groups: %w", err)
 	}
 	return nil
