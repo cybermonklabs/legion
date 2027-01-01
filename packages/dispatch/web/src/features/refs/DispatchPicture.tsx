@@ -1,7 +1,8 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { isPlainClick } from "../../lib/plain-click";
 import { borderDefault } from "../../theme/shell-classes";
-import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
+import { openPictureLightbox, type PictureLightbox } from "./PictureViewer";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
 import { usePicturePath, useReferenceHref, useReferenceTarget } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
@@ -84,7 +85,7 @@ function BlockPicture({
     if (element === null || linked) return;
     const host = framed ? element.parentElement : null;
     const pressed = host ?? element;
-    let lightbox: HTMLDialogElement | undefined;
+    let lightbox: PictureLightbox | undefined;
     const show = () => {
       lightbox = openPictureLightbox(element.ownerDocument, src, caption) ?? lightbox;
     };
