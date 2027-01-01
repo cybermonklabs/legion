@@ -128,20 +128,22 @@ arm_signal_traps() {
   trap 'cleanup; exit 143' TERM
 }
 
-dispatch_curl_config='' daemon_curl_config=''
+curl_configs=''
 cleanup() {
-  rm -f -- ${dispatch_curl_config:+"$dispatch_curl_config"} ${daemon_curl_config:+"$daemon_curl_config"}
+  rm -rf -- ${curl_configs:+"$curl_configs"}
 }
 trap cleanup EXIT
 arm_signal_traps
 
-dispatch_curl_config=$(mktemp)
-chmod 600 "$dispatch_curl_config"
-printf 'header = "Authorization: Bearer %s"\n' "$dispatch_token" >"$dispatch_curl_config"
-
-daemon_curl_config=$(mktemp)
-chmod 600 "$daemon_curl_config"
-printf 'header = "Authorization: Bearer %s"\n' "$daemon_token" >"$daemon_curl_config"
+curl_configs=$(mktemp -d -p /dev/shm multi-repo-acceptance.XXXXXXXX) ||
+  fail "could not make a private directory in /dev/shm for the bearer tokens"
+dispatch_curl_config=$curl_configs/dispatch
+daemon_curl_config=$curl_configs/daemon
+(
+  umask 077
+  printf 'header = "Authorization: Bearer %s"\n' "$dispatch_token" >"$dispatch_curl_config"
+  printf 'header = "Authorization: Bearer %s"\n' "$daemon_token" >"$daemon_curl_config"
+)
 
 raw_fetch() {
   local file=$1 label=$2

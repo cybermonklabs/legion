@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -146,7 +146,7 @@ func TestOrdinaryReviewerStillRequiresItsCommitWithACustomType(t *testing.T) {
 		Definition: report.AttemptPlanTask{Role: "reviewer", Type: "production"},
 	}
 	placement := &report.Placement{Revision: apitest.TaskWorkflowHead}
-	_, err := core.TaskReportDecisionForTest(&workflowstore.TaskWorkflow{}, attempt, placement, report.Facts{Verdict: "pass"}, true, true)
+	_, err := legionkit.TaskReportDecisionForTest(&workflowstore.TaskWorkflow{}, attempt, placement, report.Facts{Verdict: "pass"}, true, true)
 	if err == nil || !strings.Contains(err.Error(), "a review task requires the commit it reviewed") {
 		t.Fatalf("ordinary reviewer report without its commit: %v", err)
 	}

@@ -170,6 +170,7 @@ func TestARefOfAHiddenIssueReadsAsARefOfNothing(t *testing.T) {
 
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses_refs_live", live)
+	apitest.SeedSession(t, database, "ses_refs_live", corpus.PublicProject)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: database, Identity: apitest.HeaderIdentity(database), EnvoyURL: testserver.RosterListenerURL(t, roster), Clock: clocktest.Held(),
 	})

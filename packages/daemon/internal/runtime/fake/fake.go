@@ -78,6 +78,7 @@ type Runtime struct {
 	processes             map[claim.Token]map[uint64]runtime.Locator
 	issuePods             map[string]string
 	keptVolumes           map[string]time.Time
+	endingDisks           map[string]bool
 	sessions              map[claim.Token]string
 	work                  map[string]runtime.WorkspaceWork
 	holdReplace           func()
@@ -120,6 +121,7 @@ func NewRuntime() *Runtime {
 		probesOf:      map[claim.Token][]ProbeResult{},
 		issuePods:     map[string]string{},
 		keptVolumes:   map[string]time.Time{},
+		endingDisks:   map[string]bool{},
 		sessions:      map[claim.Token]string{},
 		work:          map[string]runtime.WorkspaceWork{},
 		replaced:      map[string]string{},
@@ -234,6 +236,16 @@ func (r *Runtime) ScriptKeptVolume(issue string, created time.Time) {
 		return
 	}
 	r.keptVolumes[issue] = created
+}
+
+func (r *Runtime) ScriptDiskEndsWithPod(issue string, ends bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !ends {
+		delete(r.endingDisks, issue)
+		return
+	}
+	r.endingDisks[issue] = true
 }
 
 func (r *Runtime) ScriptLaunchSession(token claim.Token, session string) {

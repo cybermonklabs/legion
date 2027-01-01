@@ -45,6 +45,11 @@ export interface Paging {
   readonly press: () => void;
 }
 
+export interface RowHeights<Row> {
+  get(row: Row): number | undefined;
+  set(row: Row, height: number): unknown;
+}
+
 export interface RowWindowOptions {
   readonly keys: readonly string[];
   readonly estimate: (index: number) => number;
@@ -55,7 +60,7 @@ export interface RowWindowOptions {
   readonly kept?: readonly string[];
   readonly mounts?: boolean;
   readonly reads?: boolean;
-  readonly sharedScroll?: boolean;
+  readonly sharedScroll?: RowHeights<number>;
 }
 
 export interface MountedRow {
@@ -114,7 +119,7 @@ export function useRowWindow({
   overscan = WINDOW_OVERSCAN,
   reads = true,
   scroller,
-  sharedScroll = false,
+  sharedScroll,
 }: RowWindowOptions): RowWindowModel {
   const [margin, setMargin] = useState(0);
   const placed = useRef<{ keys: readonly string[]; virtualizer: AnyVirtualizer | null }>({
@@ -128,17 +133,31 @@ export function useRowWindow({
       : null;
   const getItemKey = useCallback((index: number) => keys[index] ?? index, [keys]);
   const keptRows = kept.map((key) => keys.indexOf(key)).filter((index) => index !== -1);
+  const isUnmeasured = (index: number) =>
+    sharedScroll !== undefined && sharedScroll.get(index) === undefined;
+  const heightOf = (
+    row: Element,
+    entry: ResizeObserverEntry | undefined,
+    virtualizer: AnyVirtualizer
+  ): number => {
+    if (sharedScroll === undefined) return drawnOrKnownHeight(row, entry, virtualizer);
+    const height =
+      row.getBoundingClientRect().height || drawnOrKnownHeight(row, entry, virtualizer);
+    sharedScroll.set(virtualizer.indexFromElement(row), height);
+    return height;
+  };
   const shared = {
     count: keys.length,
-    estimateSize: estimate,
+    estimateSize: (index: number) => sharedScroll?.get(index) ?? estimate(index),
     gap,
     getItemKey,
-    measureElement: drawnOrKnownHeight,
+    measureElement: heightOf,
     overscan,
-    rangeExtractor: (range: Range) =>
-      [...new Set([...(mounts ? defaultRangeExtractor(range) : []), ...keptRows])].sort(
-        (left, right) => left - right
-      ),
+    rangeExtractor: (range: Range) => {
+      const drawn = [...(mounts ? defaultRangeExtractor(range) : []), ...keptRows];
+      const unmeasuredAbove = [...keys.keys()].slice(0, Math.max(0, ...drawn)).filter(isUnmeasured);
+      return [...new Set([...unmeasuredAbove, ...drawn])].sort((left, right) => left - right);
+    },
     scrollMargin: margin,
   };
   const page = useWindowVirtualizer({
@@ -153,7 +172,8 @@ export function useRowWindow({
     getScrollElement: () => scroller?.current ?? null,
   });
   const virtualizer = scroller === undefined ? page : box;
-  if (sharedScroll) virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+  if (sharedScroll !== undefined)
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
   const list = useRef<HTMLElement | null>(null);
 
   useLayoutEffect(() => {
@@ -172,7 +192,7 @@ export function useRowWindow({
   useLayoutEffect(() => {
     const before = placed.current.keys;
     placed.current = { keys, virtualizer };
-    if (sharedScroll || before === keys || readersRow === null) return;
+    if (sharedScroll !== undefined || before === keys || readersRow === null) return;
     const from = before.indexOf(readersRow.key);
     const kept = before.slice(Math.max(from, 0)).find((key) => keys.includes(key));
     if (kept === undefined) return;
@@ -189,11 +209,30 @@ export function useRowWindow({
 
   const items = virtualizer.getVirtualItems();
   const visibleEnd = virtualizer.range?.endIndex;
+  const offset = virtualizer.scrollOffset ?? 0;
+  const onScreen =
+    offset < margin + virtualizer.getTotalSize() &&
+    offset + (virtualizer.scrollRect?.height ?? 0) > margin;
   const readAhead =
-    mounts && reads && visibleEnd !== undefined && visibleEnd + overscan >= keys.length - 1;
+    mounts &&
+    reads &&
+    (sharedScroll === undefined || onScreen) &&
+    visibleEnd !== undefined &&
+    visibleEnd + overscan >= keys.length - 1;
   const paging = useRef(pagingStart(after?.cursor, after?.live.read().of));
   const loadedPages = useRef(0);
   const [, rerender] = useReducer((count: number) => count + 1, 0);
+  const unmeasured = items.filter(({ index }) => isUnmeasured(index));
+  useLayoutEffect(() => {
+    let measured = false;
+    for (const { index, key } of unmeasured) {
+      const row = virtualizer.elementsCache.get(key);
+      if (row === undefined) continue;
+      virtualizer.resizeItem(index, heightOf(row, undefined, virtualizer));
+      measured = true;
+    }
+    if (measured) rerender();
+  });
   const latest = useRef(after);
   latest.current = after;
   const committed = useRef<{ drawn: boolean; cursor: string | undefined; of: string | undefined }>({
@@ -275,7 +314,7 @@ export function useRowWindow({
   const last = items.at(-1);
   const above = first === undefined ? virtualizer.getTotalSize() : first.start - margin;
   const below = last === undefined ? 0 : virtualizer.getTotalSize() - (last.end - margin);
-  const spaceInRows = sharedScroll && first !== undefined;
+  const spaceInRows = sharedScroll !== undefined && first !== undefined;
   return {
     listRef: (node) => {
       list.current = node;
@@ -421,11 +460,13 @@ export function useWindowRow(): {
   };
 }
 
-export interface RowWindowProps<Row> extends Omit<RowWindowOptions, "estimate" | "keys"> {
+export interface RowWindowProps<Row>
+  extends Omit<RowWindowOptions, "estimate" | "keys" | "sharedScroll"> {
   readonly rows: readonly Row[];
   readonly rowKey: (row: Row) => string;
   readonly children: (row: Row) => ReactNode;
   readonly estimate: (row: Row) => number;
+  readonly sharedScroll?: RowHeights<Row>;
   readonly total?: number;
   readonly label: string;
   readonly as?: "ol" | "ul";
@@ -525,6 +566,7 @@ export function RowWindow<Row>({
   pageControlRef,
   rowKey,
   rows,
+  sharedScroll,
   total,
   words,
   ...windowOptions
@@ -544,6 +586,16 @@ export function RowWindow<Row>({
     },
     gap,
     keys,
+    sharedScroll: sharedScroll && {
+      get: (index) => {
+        const row = rows[index];
+        return row === undefined ? undefined : sharedScroll.get(row);
+      },
+      set: (index, height) => {
+        const row = rows[index];
+        if (row !== undefined) sharedScroll.set(row, height);
+      },
+    },
   });
   const listRef = useRef<HTMLElement | null>(null);
   const focus = useWindowFocus(listRef, keys);

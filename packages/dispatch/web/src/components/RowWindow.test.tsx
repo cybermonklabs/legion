@@ -754,9 +754,132 @@ test("RowWindow that may not read mounts its rows and requests no page until it 
   }
 });
 
+const LIST_TOP_PX = 200;
+const SCREEN_PX = 600;
+
+const scrollPageTo = (top: number) => {
+  Object.defineProperty(window, "scrollY", { configurable: true, value: top, writable: true });
+  act(() => {
+    window.dispatchEvent(new Event("scroll"));
+  });
+};
+
+function layOutPage(heightOf: (row: string) => number): void {
+  const { innerHeight } = window;
+  window.innerHeight = SCREEN_PX;
+  const px = (length: string) => Number.parseFloat(length) || 0;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const list = this.closest<HTMLElement>("ul");
+    if (list === null) return new DOMRect();
+    let top = LIST_TOP_PX - window.scrollY;
+    if (this === list) return new DOMRect(0, top, 100, SCREEN_PX);
+    top += px(list.style.paddingTop);
+    for (const row of list.querySelectorAll<HTMLElement>(":scope > li")) {
+      const height = heightOf(row.textContent);
+      top += px(row.style.marginTop);
+      if (row === this) return new DOMRect(0, top, 100, height);
+      top += height + px(row.style.marginBottom) + px(list.style.rowGap);
+    }
+    return new DOMRect();
+  });
+  const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.getBoundingClientRect().height;
+    },
+  });
+  restores.push(() => {
+    rect.mockRestore();
+    window.innerHeight = innerHeight;
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 0, writable: true });
+    if (offsetHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+    else Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeight);
+  });
+}
+
+const rowsOnScreen = () =>
+  new Map(
+    [...document.querySelectorAll("ul > li")].flatMap((row) => {
+      const { bottom, top } = row.getBoundingClientRect();
+      return bottom > 0 && top < SCREEN_PX ? [[row.textContent, top] as const] : [];
+    })
+  );
+
+const mixedHeight = (row: string) => {
+  const [list, index] = row.split(" ");
+  return list === "tall" ? 31 + (Number(index) % 5) * 23 : 9 + (Number(index) % 3);
+};
+
+const named = (list: string) => Array.from({ length: 200 }, (_, index) => `${list} ${index}`);
+
+for (const nearLate of [false, true]) {
+  const arrival = nearLate ? "comes near only after the page scrolled" : "the reader jumped down";
+  test(`RowWindows that share a scroll move their rows on the screen with the page alone, scrolling up where one ${arrival}`, async () => {
+    layOutPage(mixedHeight);
+    const heights = new Map<string, number>();
+    const lists = (near: boolean) => (
+      <>
+        <List gap={4} mounts={near} rows={named("tall")} sharedScroll={heights} />
+        <List gap={4} rows={named("short")} sharedScroll={heights} />
+      </>
+    );
+    const view = render(lists(!nearLate));
+    try {
+      await afterFrameAndTasks();
+      const from = 1_500;
+      scrollPageTo(from);
+      view.rerender(lists(true));
+      await afterFrameAndTasks();
+      let before = rowsOnScreen();
+      const columns = new Set([...before.keys()].map((row) => row.split(" ")[0]));
+      expect([...columns]).toEqual(["tall", "short"]);
+      expect(document.querySelectorAll("ul > li").length).toBeLessThan(150);
+      for (let top = from - 60; top >= 0; top -= 60) {
+        scrollPageTo(top);
+        const after = rowsOnScreen();
+        for (const [row, was] of before) {
+          const is = after.get(row);
+          if (is !== undefined) expect(`${row} at ${is}`).toBe(`${row} at ${was + 60}`);
+        }
+        before = after;
+      }
+      expect(before.get("tall 0")).toBe(LIST_TOP_PX);
+      expect(before.get("short 0")).toBe(LIST_TOP_PX);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("a RowWindow that shares a scroll reads no page from a jump that leaves it above the screen", async () => {
+  layOutPage(() => ROW_PX);
+  const load: string[] = [];
+  const view = render(
+    <List
+      after={fixed("c1", "idle", (asked) => load.push(asked))}
+      rows={rowsOf(0, 200)}
+      sharedScroll={new Map()}
+    />
+  );
+  try {
+    await afterFrameAndTasks();
+    scrollPageTo(20_000);
+    await afterFrameAndTasks();
+    expect(load, "a jump past the list read its next page").toEqual([]);
+    scrollPageTo(LIST_TOP_PX + 195 * ROW_PX - SCREEN_PX);
+    await afterFrameAndTasks();
+    expect(load).toEqual(["c1"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("RowWindow in a scroll it shares holds the space of its unmounted rows in its rows, not in its own box", async () => {
   layOutRows(ROW_PX);
-  const view = render(<List rows={rowsOf(0, 200)} sharedScroll />);
+  const view = render(<List rows={rowsOf(0, 200)} sharedScroll={new Map()} />);
   try {
     await afterFrameAndTasks();
     const { names, padding, space } = drawnList();

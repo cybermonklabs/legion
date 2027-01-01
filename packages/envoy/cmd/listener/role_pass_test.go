@@ -1010,6 +1010,7 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		handed := rig.stored(t, contracts.LegacyAgentSubject(passHolder))
 		awaitAcked(t, rig.consumers, passHolder, handed[len(handed)-1].Sequence)
 		rig.logsRead = rig.harness.logs.Len()
+		rig.holdDrains(t)
 		rig.released(t, passHolder, passRole)
 		const next = "ses_pass_next"
 		rig.claimed(t, next, passRole, "INFRA")

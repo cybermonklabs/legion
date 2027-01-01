@@ -52,6 +52,9 @@ TestStaleTaskReleaseLeavesTheReplacementProcessAlive	bazel	//packages/daemon/int
 TestStepModelsLive	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestStepRecordsReadLive	bazel	//packages/daemon/internal/daemon:step_records_read_live_test
 TestStepRecordsWriterLive	bazel	//packages/daemon/internal/daemon:step_records_writer_live_test
+TestTaskWorkflowImportContinuesAReleasedWriterLive	bazel	//scripts:composed_workflows_test
+TestTaskWorkflowImportContinuesAnIdleImplementerLive	bazel	//scripts:composed_workflows_test
+TestTaskWorkflowImportContinuesAnOpenTurnLive	bazel	//scripts:composed_workflows_test
 TestTheDaemonWritesAsItselfOnlyInItsProject	bazel	//scripts:dispatch_broker_daemon_test
 TestTheListenerReceiptsOneDaemonNoticeAfterItsPublishReplyIsLostLive	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test

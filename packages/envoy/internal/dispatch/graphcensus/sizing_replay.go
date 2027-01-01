@@ -121,7 +121,7 @@ func installStoreBlockSchema(ctx context.Context, tx pgx.Tx) error {
 
 type censusSnapshot struct{ tx pgx.Tx }
 
-func (s censusSnapshot) BeginTx(ctx context.Context, _ pgx.TxOptions) (pgx.Tx, error) {
+func (s censusSnapshot) Snapshot(ctx context.Context) (pgx.Tx, error) {
 	return s.tx.Begin(ctx)
 }
 

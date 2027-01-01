@@ -119,12 +119,8 @@ later phases fill in their own lines:
 - **Look at first** and **Not proven / risk**: written by Legion's reviewer, or by its implementer
   on a task whose plan has no reviewer step, naming where a wrong decision would hurt and, where
   one stands, a risk.
-- Each check that runs after the merge, in that same read, recorded by the role your project's
-  `production_check` names — the tester, unless the setting is `off`, where no production check
-  opens — once your deploy carries the change. The read shows it with no result until then. On the
-  production check's last look, a requirement still unobserved is `pending`, which closes the
-  production check as not run, and one observed as not met is a `fail`.
-  Legion keeps a separate production check for each eligible merge of the issue, including a linked pull request's merge.
+- Each check that runs after the merge, in that same read. The read shows it with no result until
+  a result is recorded for it. A requirement observed as not met is a `fail`.
 - Any line your repository's own instructions derive from the paths the change touches, such as a
   checklist named for each kind of path: after the task's last step, the retro recomputes it for
   the whole change, the way those instructions say.
@@ -145,25 +141,16 @@ your behalf and changes nobody's right to merge.
 
 Dispatch records each planned merge's delivery.
 The issue closes after its required work is delivered, each applicable check passes, Dispatch shows each issue beneath it `done` at every depth (a child or grandchild in `icebox`, `triage` or `backlog` still holds the close, and a cancel is `done` with a reason), and no defect or request remains open.
-A production check, when configured, applies to each actual merge.
 Dispatch records a check failure after delivery as a defect for the next change of the same issue.
 A change with no own pull request and only an external record corrected can use [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 Only a new version of the Verification document that you approve removes or rewords a check.
 Where the plan names architect acceptance, that task judges its assigned revisions against the goal, requirements and checks.
-After the merge the role your project's `production_check` names — the tester, unless the setting is `off` — checks the change in production and records what it saw as results of the issue's checks that run after the merge; `dispatch results --issue <KEY>`, which the pull request's `Checks` line names, shows them.
-Each look that finds the deploy missing says when it wants to look again.
-The named time, the check's bound and the retry of an unreported look start looks.
-The checking session stays reachable between looks, including after the issue closes or its tree starts lingering.
-Role-topic messages, direct Envoy messages and human comments or answers routed by Dispatch reach that session.
-Its pod stays while it waits.
-Such a message changes no look, next-look time, bound or verdict.
-On its last look a requirement still unobserved is `pending`, which closes the check as not run and leaves the issue open; after that, each result recorded for a check without a pass brings it back once more.
+After the merge the issue waits for the results of its checks that run after the merge; `dispatch results --issue <KEY>`, which the pull request's `Checks` line names, shows them.
+Legion opens no production check and starts no look of one.
 After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
 resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
 a re-admission makes them afresh.
 An issue whose retro after the close is open keeps its pod past the close, until the retro ends.
-An open production check keeps its checker's session live and the issue's pod with it.
-When its last check closes, the issue's ordinary close removes any remaining pod.
 
 ## Stop, park or rerun
 

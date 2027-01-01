@@ -41,14 +41,6 @@ func withLogger(logger *slog.Logger) Option {
 	return func(c *Client) { c.logger = logger }
 }
 
-func identityTokenFile(t *testing.T) (path, token string) {
-	t.Helper()
-	path = filepath.Join(t.TempDir(), "listener-account-token")
-	token = accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour))
-	writeAccountToken(t, path, token)
-	return path, token
-}
-
 func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 	held, reached := make(chan struct{}), make(chan struct{}, 1)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

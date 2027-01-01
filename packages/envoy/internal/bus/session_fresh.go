@@ -253,7 +253,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 			startSeq = bound.firstStart()
 		}
 		config := s.freshConfig(name, sessionID, startSeq, filters)
-		info, err := s.createUnlessFaulted(ctx, name, config)
+		info, err := s.sendCreate(ctx, name, config)
 		if errors.Is(err, ErrConsumerLimitReached) {
 			return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)
 		}
@@ -541,6 +541,9 @@ func (s *SessionConsumers) freshDelete(ctx context.Context, sessionID string, li
 	answer := SessionConsumerDelete{Floor: deleted.Floor, Deleted: deleted.Deleted}
 	if deleted.Deleted {
 		s.forgetEnd(endOf{sessionID: sessionID})
+	}
+	if deleted.Info != nil {
+		answer.CreatedAt = deleted.Info.Created
 	}
 	if deleted.Deleted && deleted.Info != nil {
 		answer.Owed = deleted.Info.NumPending + uint64(deleted.Info.NumAckPending)

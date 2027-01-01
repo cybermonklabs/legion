@@ -125,6 +125,7 @@ const tables = [
   "priority_members",
   "search_items",
   "search_items_queue",
+  "search_items_unwritten",
   "file_text_search_owed",
   "search_term_queue",
   "search_coverage_issues",
@@ -165,6 +166,7 @@ const tables = [
   "session_reached_projects",
   "route_roster",
   "access_groups",
+  "access_losses",
   "machine_login_revocations",
   "dpop_proofs",
   "going_requests",
@@ -529,7 +531,7 @@ const kept: Readonly<Record<string, Kept>> = {
   meaning_vectors_residency: {
     class: "server",
     reason:
-      "which meaning graphs a prewarm pass read into shared buffers, one row for each graph, and the epoch of the server start it read them in (migrations 20261221080933 and 20261223070100): a reset leaves shared buffers as they are, and an emptied record would make every search leave out each large document or comment slice, marked meaning_partial, and walk each large issue, ask or message slice cold, until the next pass reads every graph again (internal/dispatch/api/core/meaning_vectors_residency.go)",
+      "which meaning graphs a prewarm pass read into shared buffers, one row for each graph, and the epoch of the server start it read them in (migrations 20261221080933 and 20261223070100): a reset leaves shared buffers as they are, and an emptied record would make every search leave out each large document or comment slice, marked meaning_partial, and walk each large issue, ask or message slice cold, until the next pass reads every graph again (internal/dispatch/api/search/searchkit/meaning_vectors_residency.go)",
   },
   meaning_vectors_stale_sweep: {
     class: "server",
@@ -577,12 +579,12 @@ const kept: Readonly<Record<string, Kept>> = {
   comment_watermarks: {
     class: "fires",
     reason:
-      "its deferred triggers on comments write a list's row again at the reset's commit, so a delete here would not hold; the comment list's validator hashes the issue's created_at for that reason (internal/dispatch/api/core/comment_queries.go)",
+      "its deferred triggers on comments write a list's row again at the reset's commit, so a delete here would not hold; the comment list's validator hashes the issue's created_at for that reason (internal/dispatch/api/core/conversationkit/comment_queries.go)",
   },
   comment_list_marks: {
     class: "fires",
     reason:
-      "its deferred triggers on comments write a comment's mark again at the reset's commit, as they write comment_watermarks, so a delete here would not hold; a list a server kept is built whole again for an issue under a key taken again, since its created_at differs (internal/dispatch/api/core/comment_list_rows.go)",
+      "its deferred triggers on comments write a comment's mark again at the reset's commit, as they write comment_watermarks, so a delete here would not hold; a list a server kept is built whole again for an issue under a key taken again, since its created_at differs (internal/dispatch/api/core/conversationkit/comment_list_rows.go)",
   },
   backlink_counts: { class: "server", reason: keptAskCounts },
   backlink_marks: { class: "fires", reason: keptAskCounts },

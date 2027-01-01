@@ -37,7 +37,12 @@ import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { boardPageQuery, boardProjectKey } from "../../api/board-reads";
+import {
+  type BoardCellAddress,
+  type BoardPages,
+  boardPageQuery,
+  boardProjectKey,
+} from "../../api/board-reads";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { boardMoveMutationKey } from "../../api/queries";
@@ -1018,6 +1023,31 @@ test("Shift+J uses the next page to move the last loaded card down one position"
   }
 });
 
+test("Shift+K cancels the Shift+J that waits for the next page", async () => {
+  const user = userEvent.setup();
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...patched, key: "CORE-50" });
+  const column = pagedTodoColumn();
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    const card = await within(todo).findByRole("article", { name: "CORE-50 Row 50" });
+    act(() => card.focus());
+    await user.keyboard("{Shift>}J{/Shift}");
+    await waitFor(() => expect(column.nextReads()).toBe(1));
+    await user.keyboard("{Shift>}K{/Shift}");
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    await act(async () => column.nextPage.resolve());
+    await within(todo).findByRole("article", { name: "CORE-52 Row 52" });
+    await afterFrameAndTasks();
+    expect(patchIssue.mock.calls).toEqual([
+      ["CORE-50", { rank: { after: "CORE-48", before: "CORE-49" } }, keyedAttempt],
+    ]);
+  } finally {
+    column.end();
+    patchIssue.mockRestore();
+  }
+});
+
 function pagedTodoColumn(container?: HTMLElement) {
   const rows = Array.from({ length: 52 }, (_, index) =>
     issue({
@@ -1382,7 +1412,9 @@ test("a keyboard move refused under the rule keeps its focus through the questio
     act(() => within(retro).getByRole("article", { name: "CORE-2 Bravo" }).focus());
     await user.keyboard("{Shift>}L{/Shift}");
     await waitFor(() =>
-      expect(within(retro).getByRole("article", { name: "CORE-2 Bravo" })).toBeTruthy()
+      expect(
+        within(retro).getByRole("article", { hidden: true, name: "CORE-2 Bravo" })
+      ).toBeTruthy()
     );
     const question = await screen.findByRole("dialog", { name: "Move CORE-2 to Done?" });
     expect(
@@ -3809,6 +3841,7 @@ describe("each Board column mounts one window of its cards", () => {
     )
   );
   let todoLeft = 304;
+  let opened = 0;
   const restores: (() => void)[] = [];
 
   const setScrollY = (value: number) =>
@@ -3821,24 +3854,37 @@ describe("each Board column mounts one window of its cards", () => {
     });
   };
 
-  const openWindowedBoard = async () => {
+  const openWindowedBoard = async (cardPx = (_row: Element) => 0) => {
     window.innerHeight = SCREEN_PX;
     const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Element
     ) {
-      if (this.closest("[data-board-column] li") !== null) return new DOMRect();
+      if (this.closest("[data-board-column] li") !== null) {
+        return new DOMRect(0, 0, 0, cardPx(this));
+      }
       const left = this.closest('[data-board-column="todo"]') === null ? 0 : todoLeft;
       const width = this.closest("[data-board-column]") === null ? 1_000 : 288;
       return new DOMRect(left, -window.scrollY, width, 6_600);
     });
-    const board = renderBoard({}, undefined, rows);
+    const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.matches("[data-board-column] li") ? cardPx(this) : 0;
+      },
+    });
+    opened += 1;
+    const unmeasured = rows.map((row) => ({ ...row, title: `${row.title} on board ${opened}` }));
+    const board = renderBoard({}, undefined, unmeasured);
     restores.push(() => {
       board.cleanup();
       rect.mockRestore();
+      if (offsetHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+      else Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeight);
       setScrollY(0);
     });
     await waitFor(() => expect(cardOf("CORE-1")).not.toBeNull());
-    return screen.findByRole("list", { name: "Todo cards" });
+    return { board, todo: await screen.findByRole("list", { name: "Todo cards" }) };
   };
 
   beforeEach(() => {
@@ -3864,9 +3910,48 @@ describe("each Board column mounts one window of its cards", () => {
     expect(cardsOf("triage").length).toBeLessThan(26);
   });
 
+  test("a Board left and drawn again at the same scroll mounts the cards that it showed", async () => {
+    const { board } = await openWindowedBoard(() => 300);
+    scrollPageTo(4_000);
+    const shown = cardsOf("triage");
+    expect(shown).not.toContain("CORE-1");
+    board.leave();
+    expect(cardsOf("triage")).toEqual([]);
+    board.setShowEdges(false);
+    await waitFor(() => expect(cardsOf("triage")).toEqual(shown));
+  });
+
+  test("a card that changes its height while it is outside the window is measured again before the reader comes back to it", async () => {
+    const { board } = await openWindowedBoard((row) =>
+      row.textContent.includes("Longer") ? 500 : 300
+    );
+    scrollPageTo(4_000);
+    const spaceAbove = () =>
+      document.querySelector<HTMLElement>('[data-board-column="triage"] li')?.style.marginTop;
+    const before = Number.parseFloat(spaceAbove() ?? "");
+    await act(async () => {
+      board.queryClient.setQueryData<BoardPages>(
+        boardPageQuery("CORE", {}, { status: "triage" }).queryKey,
+        (pages) =>
+          pages && {
+            ...pages,
+            pages: pages.pages.map((page) => ({
+              ...page,
+              items: (page.items ?? []).map((card) =>
+                card.key === "CORE-1" ? { ...card, title: "Longer" } : { ...card }
+              ),
+            })),
+          }
+      );
+      await afterFrameAndTasks();
+    });
+    expect(cardOf("CORE-1")).toBeNull();
+    expect(spaceAbove()).toBe(`${before + 200}px`);
+  });
+
   test("a column far off the screen mounts no card and keeps its height, and mounts its window once it comes near", async () => {
     todoLeft = 5_000;
-    const list = await openWindowedBoard();
+    const { todo: list } = await openWindowedBoard();
     expect(cardsOf("todo")).toEqual([]);
     expect(Number.parseFloat(list.style.paddingTop)).toBeGreaterThan(50 * 100);
     todoLeft = 1_200;
@@ -3918,6 +4003,77 @@ describe("each Board column mounts one window of its cards", () => {
     }
   });
 });
+
+for (const apart of ["columns", "lanes"] as const) {
+  test(`two cards that move one after the other are drawn in both ${apart} while the read of the one they left is out`, async () => {
+    const lanes = apart === "lanes";
+    const from: BoardCellAddress = lanes ? { lane: 0, status: "triage" } : { status: "triage" };
+    const to: BoardCellAddress = lanes ? { lane: 3, status: "triage" } : { status: "todo" };
+    const left = [
+      issue({ key: "CORE-1", priority: 0, rank: "a", title: "First to move" }),
+      issue({ key: "CORE-2", priority: 0, rank: "b", title: "Second to move" }),
+    ];
+    const moved = left.map(
+      (card): IssueSummary =>
+        lanes ? { ...card, priority: 3, resolved_priority: 3 } : { ...card, status: "todo" }
+    );
+    const { cleanup, listIssues, queryClient } = renderBoard(
+      {},
+      undefined,
+      left,
+      "/projects/CORE",
+      lanes
+    );
+    const late = Promise.withResolvers<void>();
+    const reads: Promise<void>[] = [];
+    const read = (cell: BoardCellAddress) =>
+      queryClient.refetchQueries({ queryKey: boardPageQuery("CORE", {}, cell).queryKey });
+    const cardsOf = ({ lane, status }: BoardCellAddress) =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          `[data-board-column="${status}"]${lane === undefined ? "" : `[data-board-lane="${lane}"]`} [data-board-card]`
+        ),
+      ].map((card) => card.dataset.boardCard);
+    try {
+      await waitFor(() => expect(cardsOf(from)).toEqual(["CORE-1", "CORE-2"]));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      answerRequests(
+        http.get("/api/v2/projects/:key/issues", async ({ request }) => {
+          const params = new URL(request.url).searchParams;
+          if (
+            params.get("status") === from.status &&
+            (from.lane === undefined || params.get("priority") === String(from.lane))
+          ) {
+            await late.promise;
+          }
+        })
+      );
+      act(() => {
+        reads.push(read(from));
+      });
+
+      listIssues.mockImplementation(async () => [...moved.slice(0, 1), ...left.slice(1)]);
+      await act(() => read(to));
+      expect([cardsOf(from), cardsOf(to)]).toEqual([["CORE-1", "CORE-2"], ["CORE-1"]]);
+
+      listIssues.mockImplementation(async () => moved);
+      await act(() => read(to));
+      expect([cardsOf(from), cardsOf(to)]).toEqual([
+        ["CORE-1", "CORE-2"],
+        ["CORE-1", "CORE-2"],
+      ]);
+
+      await act(async () => {
+        late.resolve();
+        await Promise.all(reads);
+      });
+      expect([cardsOf(from), cardsOf(to)]).toEqual([[], ["CORE-1", "CORE-2"]]);
+    } finally {
+      late.resolve();
+      cleanup();
+    }
+  });
+}
 
 test("a column off the screen reads no page, though its last card is mounted", async () => {
   const column = pagedTodoColumn();
