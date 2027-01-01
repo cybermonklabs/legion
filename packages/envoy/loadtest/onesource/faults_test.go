@@ -58,6 +58,8 @@ func TestTheNextBuildWaitsForWhatAnOlderOneLeavesToItsWorker(t *testing.T) {
 		{"it declares an index that stands", `create table public.index_build_declarations (schema text, table_name text, index_name text); create index going_runs_own on public.going_runs (id); insert into public.index_build_declarations values ('public', 'going_runs', 'going_runs_own')`, []string{"the copying of the old messages"}},
 		{"it owes one more", `insert into public.index_build_declarations values ('public', 'going_runs', 'going_runs_owed')`, []string{"the copying of the old messages", "the building of indexes"}},
 		{"it copies nothing, and owes the index", `drop table public.moved_posts_copy`, []string{"the building of indexes"}},
+		{"it owes the old events too", `create table public.event_delivery_rollout (one boolean, seeded boolean); insert into public.event_delivery_rollout values (true, false)`, []string{"the copying of the delivery of the old events", "the building of indexes"}},
+		{"it has copied them", `update public.event_delivery_rollout set seeded = true`, []string{"the building of indexes"}},
 	} {
 		mustExec(t, conn, c.sql)
 		if got, err := onesource.Owed(context.Background(), conn); err != nil || !slices.Equal(got, c.want) {

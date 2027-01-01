@@ -102,6 +102,7 @@ type Rig interface {
 	Roll(ctx context.Context, from, to Build) (Waits, error)
 	Changed(ctx context.Context, before Before) ([]ItemOf, error)
 	Settle(ctx context.Context) error
+	Unfilled() map[Build][]string
 	Analyze(ctx context.Context, vacuum bool) error
 	Keep(ctx context.Context, sets bool) error
 	Drift(ctx context.Context) (Drift, error)
@@ -167,24 +168,25 @@ type Half struct {
 	Loading  string `json:"loading,omitempty"`
 	Repeated bool   `json:"repeated,omitempty"`
 
-	Picks   *Picks              `json:"picks,omitempty"`
-	Steps   map[string]float64  `json:"step_hours,omitempty"`
-	Items   map[string][]Item   `json:"items,omitempty"`
-	Loads   map[string]Hour     `json:"loads,omitempty"`
-	Indexes map[string][]string `json:"indexes,omitempty"`
-	Waits   map[Build]Waits     `json:"waits,omitempty"`
-	Drift   map[string]Drift    `json:"beside_the_kept_statistics,omitempty"`
-	Broke   []string            `json:"broke,omitempty"`
-	Tried   []Tried             `json:"hours_that_do_not_count,omitempty"`
-	Late    []string            `json:"loads_not_ready,omitempty"`
-	Going   *int64              `json:"short_answers_of_the_copy,omitempty"`
-	Repairs []Repaired          `json:"repairs,omitempty"`
-	Faults  map[string]int64    `json:"faults,omitempty"`
-	Beside  map[Build][]string  `json:"beside,omitempty"`
-	Since   string              `json:"since,omitempty"`
-	Jobs    map[string][]Due    `json:"jobs,omitempty"`
-	Answers map[Build][]int64   `json:"answers_of_sessions,omitempty"`
-	Result  *Result             `json:"result,omitempty"`
+	Picks    *Picks              `json:"picks,omitempty"`
+	Steps    map[string]float64  `json:"step_hours,omitempty"`
+	Items    map[string][]Item   `json:"items,omitempty"`
+	Loads    map[string]Hour     `json:"loads,omitempty"`
+	Indexes  map[string][]string `json:"indexes,omitempty"`
+	Waits    map[Build]Waits     `json:"waits,omitempty"`
+	Unfilled map[Build][]string  `json:"steps_of_the_key_fill_that_nobody_filled,omitempty"`
+	Drift    map[string]Drift    `json:"beside_the_kept_statistics,omitempty"`
+	Broke    []string            `json:"broke,omitempty"`
+	Tried    []Tried             `json:"hours_that_do_not_count,omitempty"`
+	Late     []string            `json:"loads_not_ready,omitempty"`
+	Going    *int64              `json:"short_answers_of_the_copy,omitempty"`
+	Repairs  []Repaired          `json:"repairs,omitempty"`
+	Faults   map[string]int64    `json:"faults,omitempty"`
+	Beside   map[Build][]string  `json:"beside,omitempty"`
+	Since    string              `json:"since,omitempty"`
+	Jobs     map[string][]Due    `json:"jobs,omitempty"`
+	Answers  map[Build][]int64   `json:"answers_of_sessions,omitempty"`
+	Result   *Result             `json:"result,omitempty"`
 }
 
 // Tried is an hour of the load that does not count, with the word for it. Broke says that the load or
@@ -263,8 +265,6 @@ type Options struct {
 	Pause func(ctx context.Context, long time.Duration) error
 	Beat  time.Duration
 
-	NotFilled []string
-
 	Head         Build
 	JudgeByPages bool
 	GiveUp       bool
@@ -279,9 +279,6 @@ func (o Options) wanted(n int) []string {
 		if one.is {
 			all = append(all, one.name)
 		}
-	}
-	for _, step := range o.NotFilled {
-		all = append(all, "no stored keys for "+step)
 	}
 	return all
 }
@@ -831,6 +828,9 @@ func (r *run) step(ctx context.Context, n int, h *Half, letter Word, name string
 	}
 	h.Steps[name] = r.now().Sub(began).Hours()
 	r.log.Say("a step ends", Name("step", letter), Name("does", Word(name)), Count("hours", h.Steps[name]))
+	for build, steps := range r.rig.Unfilled() {
+		h.Unfilled = endedBy(h.Unfilled, build, steps)
+	}
 	return r.save(ctx)
 }
 

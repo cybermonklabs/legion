@@ -80,6 +80,7 @@ type world struct {
 	light, unsent                               []string
 	beyond                                      map[onesource.Build]map[string]onesource.Sends
 	rounds                                      map[onesource.Build][]onesource.Round
+	unfilled                                    map[onesource.Build][]string
 }
 
 func newWorld() *world {
@@ -347,6 +348,8 @@ func (w *world) Changed(_ context.Context, before onesource.Before) ([]onesource
 	return w.changed[onesource.Build(build)], w.quiet("changed after " + last)
 }
 
+func (w *world) Unfilled() map[onesource.Build][]string { return w.unfilled }
+
 func (w *world) Settle(context.Context) error { return w.act("settle", time.Hour/4) }
 
 func (w *world) Analyze(_ context.Context, vacuum bool) error {
@@ -515,6 +518,29 @@ func TestTheWholeCourseRunsEachBuildThreeTimesAfterAnHourThatWarmsTheMemory(t *t
 	}
 	if got := w.kept[1].Waits[onesource.Graph]; got.Kind != "fill" || got.Unknown {
 		t.Errorf("the writes beside the rollout to graph saw %+v; want those of the build fill", got)
+	}
+}
+
+func TestTheResultNamesTheStepsOfTheStoredKeysThatNobodyFilled(t *testing.T) {
+	t.Parallel()
+	w := newWorld()
+	w.unfilled = map[onesource.Build][]string{onesource.Graph: {"direct_posts", "going_runs"}}
+	w.dies = "alone deletes"
+	if _, _, lost := w.run(t, usual()); !lost {
+		t.Fatal("the pod goes on")
+	}
+	w.unfilled = map[onesource.Build][]string{onesource.Graph: {"comments"}, onesource.Deletes: {"graph_tuples"}}
+	out := w.passes(t, usual())
+	for _, want := range []string{
+		`"what":"nobody filled these steps of the stored keys, which this build opened","build":"deletes","steps":"graph_tuples"`,
+		`"what":"nobody filled these steps of the stored keys, which this build opened","build":"graph","steps":"comments direct_posts going_runs"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log lacks %s", want)
+		}
+	}
+	if result := w.result(); len(result.Unfilled) != 2 {
+		t.Errorf("the result names %v", result.Unfilled)
 	}
 }
 

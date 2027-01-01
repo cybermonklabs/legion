@@ -82,11 +82,11 @@ type There struct {
 	Dir          string
 	Expected     Expected
 	Unknown      []int64
-	NotFilled    []string
 	Restored     *Restored
 	Settled      time.Duration
 	Indexed      time.Duration
 	CloseRepair  bool
+	Range        int64
 	Warm, Hourly time.Duration
 	LoadWithin   time.Duration
 	Runs         int
@@ -108,6 +108,7 @@ type There struct {
 	started bool
 	serving bool
 	build   Build
+	ended   map[Build][]string
 	carried map[Build]bool
 	learnt  map[Build]bool
 	dropped []string
@@ -297,7 +298,7 @@ func (t *There) Clone(ctx context.Context, half int, seen string) (Cloned, error
 	if err != nil {
 		return Cloned{}, err
 	}
-	t.config, t.picks, t.started, t.serving, t.build, t.carried, t.learnt, t.distant, t.dropped = config, nil, false, false, "", map[Build]bool{}, nil, nil, nil
+	t.config, t.picks, t.started, t.serving, t.build, t.carried, t.learnt, t.distant, t.dropped, t.ended = config, nil, false, false, "", map[Build]bool{}, nil, nil, nil, nil
 	return Cloned{Name: t.clone.name, Copy: t.clone.id, Machine: t.clone.machine, Ready: t.clone.ready}, nil
 }
 
@@ -531,17 +532,23 @@ func (t *There) pods(ctx context.Context, which string) ([]string, error) {
 func (t *There) searched(ctx context.Context, since time.Time) error {
 	looked := time.Now().Add(t.Looks)
 	if err := t.on(ctx, func(db *pgx.Conn) error {
-		if err := quietAfterTheFill(ctx, t.Log, db, t.NotFilled, t.rerun, func() error {
-			if err := Searched(ctx, t.Log, db, searchedStill, searchedEvery); err != nil {
-				return err
-			}
-			if err := Indexed(ctx, t.Log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: t.Indexed, Every: searchedEvery, Close: t.CloseRepair}); err != nil {
-				return err
-			}
-			return Built(ctx, t.Log, db, builtStill, searchedEvery, func(ctx context.Context) ([]string, error) { return t.owing(ctx, since, looked) }, t.dropped...)
-		}); err != nil {
+		if err := Deliver(ctx, t.Log, t.config, t.Range); err != nil {
 			return err
 		}
+		if err := Searched(ctx, t.Log, db, searchedStill, searchedEvery); err != nil {
+			return err
+		}
+		if err := Indexed(ctx, t.Log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: t.Indexed, Every: searchedEvery, Close: t.CloseRepair}); err != nil {
+			return err
+		}
+		if err := Built(ctx, t.Log, db, builtStill, searchedEvery, func(ctx context.Context) ([]string, error) { return t.owing(ctx, since, looked) }, t.dropped...); err != nil {
+			return err
+		}
+		ended, err := KeysEnded(ctx, t.Log, db)
+		if err != nil {
+			return err
+		}
+		t.ended = endedBy(t.ended, t.build, ended)
 		return t.Log.searches(ctx, db)
 	}); err != nil {
 		return err
@@ -558,10 +565,6 @@ func (t *There) searched(ctx context.Context, since time.Time) error {
 		t.Log.built(linesWith(bytes.NewReader(said), indexBuilt))
 	}
 	return nil
-}
-
-func (t *There) rerun(ctx context.Context) error {
-	return t.call(ctx, "again-"+Word(t.build), t.filled(t.Cluster.Roll, t.build))
 }
 
 func (t *There) owing(ctx context.Context, since, looked time.Time) ([]string, error) {
@@ -1006,6 +1009,9 @@ func (t *There) Held(ctx context.Context) (Before, error) {
 	}
 	return *answer.Held, nil
 }
+
+// Unfilled names the steps of the key fill that the program counted as ended after a start of each build.
+func (t *There) Unfilled() map[Build][]string { return t.ended }
 
 // Changed asks the build that serves now.
 func (t *There) Changed(ctx context.Context, before Before) ([]ItemOf, error) {

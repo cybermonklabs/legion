@@ -1059,13 +1059,18 @@ Before anybody measures or reads, each build gives each old question, comment an
 The program waits for that, and stops once the rows that wait have not fallen for ten minutes, or after four hours.
 A build can also write the windows of the meanings again, once for its release.
 `one-source-lists` waits for the end of that too, at most `-index-within`, since it would work beside each measurement.
+`values-kept` does not wait for the windows: it compares none, and says so.
+
+`one-source-lists` also gives each older event its row of `event_delivery_state`, where the database has that table and lacks such rows: a later migration refuses a database without them, and the worker takes hours for the events of a large copy.
+Each range of `-event-range` ids has a transaction of its own, and eight run at once.
+The default of 500,000 is for a copy at ten times, so give a small database a small number.
+`values-kept` lets the worker do it and waits, so its log says how long a worker takes.
+
 A migration or a newer server can also open steps of the fill of the stored keys again, mostly with a pause, and `-check-complete` then refuses the copy.
-So after each start with a worker the program ends that pause, at full pace, and waits until every step has ended.
-It waits first until the servers are of one build, since the fill stops itself beside an older one.
-It ends the run where the fill has stopped itself, or where no step moves for 15 minutes.
+So after each start with a worker the program counts every open step as ended and lets none of them run, since almost every row has its keys from the copy.
+The result names these steps for each build.
 A copy whose rows have no keys keeps its pause.
-`-step-not-filled` names a step that the program counts as ended, for a table that is too large to fill in the hours of a clone, and the result names it.
-`values-kept` does not wait: it compares no window, and says so.
+
 `migrate` only notes an index of a large table, and the worker builds it after its start.
 `one-source-lists` waits until each index that *index_build_declarations* names stands and is valid, before any `vacuum` and before it measures.
 Every five minutes its log says how many are missing and which one is being built, and at the end how long the worker took for each.

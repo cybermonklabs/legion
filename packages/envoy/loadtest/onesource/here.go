@@ -19,13 +19,14 @@ type Here struct {
 	Pacing   Pacing
 	Writing  time.Duration
 	Settled  time.Duration
+	Range    int64
 	Indexed  time.Duration
 
 	CloseRepair bool
-	NotFilled   []string
 
 	serving *Serving
 	build   Build
+	ended   map[Build][]string
 	dropped []string
 }
 
@@ -45,7 +46,7 @@ func (h *Here) on(ctx context.Context, do func(*pgx.Conn) error) error {
 // Clone takes the database of the half, which nobody has to make first.
 func (h *Here) Clone(_ context.Context, half int, _ string) (Cloned, error) {
 	clone := h.Clones[half-1]
-	h.Database, h.build, h.dropped = clone.Config, "", nil
+	h.Database, h.build, h.dropped, h.ended = clone.Config, "", nil, nil
 	if load, is := h.Load.(*Commands); is {
 		load.Clone, load.Copy = clone.Name, clone.Copy
 	}
@@ -142,17 +143,23 @@ func (h *Here) index(ctx context.Context, log *Log, db *pgx.Conn) error {
 	owing := func(context.Context) ([]string, error) {
 		return SearchesOwed([][][]byte{h.serving.said(searchIndexes)}, looked, time.Now()), nil
 	}
-	if err := quietAfterTheFill(ctx, log, db, h.NotFilled, func(ctx context.Context) error { return h.Migrate(ctx, h.build) }, func() error {
-		if err := Searched(ctx, log, db, searchedStill, searchedEvery); err != nil {
-			return err
-		}
-		if err := Indexed(ctx, log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: h.Indexed, Every: searchedEvery, Close: h.CloseRepair}); err != nil {
-			return err
-		}
-		return Built(ctx, log, db, builtStill, searchedEvery, owing)
-	}); err != nil {
+	if err := Deliver(ctx, log, h.Database, h.Range); err != nil {
 		return err
 	}
+	if err := Searched(ctx, log, db, searchedStill, searchedEvery); err != nil {
+		return err
+	}
+	if err := Indexed(ctx, log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: h.Indexed, Every: searchedEvery, Close: h.CloseRepair}); err != nil {
+		return err
+	}
+	if err := Built(ctx, log, db, builtStill, searchedEvery, owing); err != nil {
+		return err
+	}
+	ended, err := KeysEnded(ctx, log, db)
+	if err != nil {
+		return err
+	}
+	h.ended = endedBy(h.ended, h.build, ended)
 	return log.searches(ctx, db)
 }
 
@@ -215,6 +222,9 @@ func (h *Here) Roll(ctx context.Context, from, to Build) (Waits, error) {
 	}
 	return waits, h.start(ctx, to)
 }
+
+// Unfilled names the steps of the key fill that the program counted as ended after a start of each build.
+func (h *Here) Unfilled() map[Build][]string { return h.ended }
 
 // Changed asks the build that serves now.
 func (h *Here) Changed(ctx context.Context, before Before) ([]ItemOf, error) {

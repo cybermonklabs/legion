@@ -18,8 +18,8 @@ type Result struct {
 	Tried         []Tried          `json:"hours_that_do_not_count,omitempty"`
 	Light         []string         `json:"less_than_the_load_of_r1,omitempty"`
 
-	Unsent    map[string]string `json:"routes_that_the_load_leaves_out,omitempty"`
-	NotFilled []string          `json:"steps_of_the_key_fill_that_the_program_ended,omitempty"`
+	Unsent   map[string]string  `json:"routes_that_the_load_leaves_out,omitempty"`
+	Unfilled map[Build][]string `json:"steps_of_the_key_fill_that_nobody_filled,omitempty"`
 
 	Trial    bool     `json:"a_trial,omitempty"`
 	OfATrial []string `json:"options_of_a_trial,omitempty"`
@@ -297,7 +297,7 @@ func (r *run) judgeTwo(h *Half) {
 	}
 	judged := JudgeRuns(limited(r.log, original, r.options.NoLimits), limited(r.log, ours, r.options.NoLimits), answers.Confirmed)
 	result := &Result{
-		PartTwo: append(judged, JudgeErrors(original, ours)...), PartThree: "it did not run", Control: "it did not run", Unsent: map[string]string{}, NotFilled: r.options.NotFilled,
+		PartTwo: append(judged, JudgeErrors(original, ours)...), PartThree: "it did not run", Control: "it did not run", Unsent: map[string]string{},
 		Warm:    map[Build][]Over{Original: overIn(first.Loads[loadOf(Original, 0)]), head: overIn(h.Loads[loadOf(head, 0)])},
 		Middles: map[Build]map[string]float64{}, Shares: map[Build]map[string]float64{}, Unshared: map[Build][]string{}, Worked: map[Build]Used{},
 	}
@@ -799,6 +799,7 @@ func (r *run) originalHalf() Word {
 
 func (r *run) sayEnd(h *Half) {
 	result := h.Result
+	result.Unfilled = h.Unfilled
 	for _, build := range slices.Sorted(maps.Keys(result.Answers)) {
 		one := result.Answers[build]
 		r.log.Say("the answers that sessions get from a build", Name("build", Word(build)), Count("sessions", one.Sessions), Count("rows", one.Rows), Count("sessions_with_fewer", one.Fewer))
@@ -818,8 +819,8 @@ func (r *run) sayEnd(h *Half) {
 			r.log.Say("nobody knows how long a write waited beside this rollout, since it broke off", Name("build", Word(build)))
 		}
 	}
-	for _, step := range result.NotFilled {
-		r.log.Say("nobody filled the stored keys of this step, since the program was told to end it", Name("step", nameOf(step)))
+	for _, build := range slices.Sorted(maps.Keys(result.Unfilled)) {
+		r.log.Say("nobody filled these steps of the stored keys, which this build opened", Name("build", Word(build)), Name("steps", Word(strings.Join(result.Unfilled[build], " "))))
 	}
 	r.log.Say("the second half is measured", Yes("part_two_passed", result.PartTwoPassed), Name("part_three", Word(result.PartThree)),
 		Yes("part_three_passed", result.PartThreePassed), Name("control", Word(result.Control)), Yes("control_passed", result.ControlPassed), Count("hours", result.Hours),

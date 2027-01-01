@@ -161,8 +161,6 @@ func OfAnother(was, id string, values ...[]byte) (names bool, others [][]byte) {
 // Restarts is how often a server starts anew before a list counts as answered from its memory.
 const Restarts = restarts
 
-var QuietAfterTheFill = quietAfterTheFill
-
 // TakenTogether gives the pages and the time of one request.
 func TakenTogether(taken Taken) (pages, work float64) { return taken.pages(), taken.work() }
 

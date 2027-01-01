@@ -22,8 +22,8 @@ var jobs = []job{
 	{"request_keys", `request_keys k`, `k.created_at < now() - interval '24 hours' and not exists (select from issues i where i.key = k.recovery ->> 'admission_issue' and i.status = 'in_progress' and i.closed_at is null)`, false},
 	{"request_invocations", `request_invocations`, `created_at < now() - interval '24 hours'`, false},
 	{"dpop_proofs", `dpop_proofs`, `expires_at <= now()`, true},
-	{"event_recipients", `event_recipients r join events e on e.id = r.event_id`, `(r.addressee_kind = 'role' or not r.person_words) and e.published_at is not null and e.created_at < now() - interval '25 hours'`, false},
-	{"event_recipients_written", `event_recipients_written r join events e on e.id = r.event_id`, `e.published_at is not null and e.created_at < now() - interval '25 hours'`, false},
+	{"event_recipients", `event_recipients r join {events} e on e.id = r.event_id`, `(r.addressee_kind = 'role' or not r.person_words) and e.published_at is not null and e.created_at < now() - interval '25 hours'`, false},
+	{"event_recipients_written", `event_recipients_written r join {events} e on e.id = r.event_id`, `e.published_at is not null and e.created_at < now() - interval '25 hours'`, false},
 	{"conversations of the command bar", `(select max(created_at) as newest from going_runs group by coalesce(conversation_id, id)) c`, `newest < now() - interval '7 days'`, false},
 	{"short answers", `going_requests r join graph_nodes n on n.kind = 'interaction' and n.id = r.id::text`, `n.made_at < now() - interval '1 hour' and age(r.xmin) >= age($1::text::xid)`, false},
 	{"search_records", `search_records`, `searched_at < now() - interval '90 days'`, false},
@@ -57,13 +57,19 @@ type Due struct {
 // DueWork counts the rows of each job whose table and columns this database has. since is the
 // transaction before our first server, as Now gives it.
 func DueWork(ctx context.Context, log *Log, db *pgx.Conn, since string) (all []Due, err error) {
+	events := "events"
+	if view, err := column(ctx, db, `select 'yes' where to_regclass('public.event_delivery') is not null`); err != nil {
+		return nil, Fail("the work that is due because time has passed", err)
+	} else if len(view) > 0 {
+		events = "event_delivery"
+	}
 	for _, one := range jobs {
 		due := Due{Job: string(one.name), Fed: one.fed}
 		var with []any
 		if strings.Contains(one.due, "$1") {
 			with = append(with, since)
 		}
-		err := db.QueryRow(ctx, `select count(*) filter (where `+one.due+`), count(*) from `+one.from, with...).Scan(&due.Due, &due.Rows)
+		err := db.QueryRow(ctx, `select count(*) filter (where `+one.due+`), count(*) from `+strings.ReplaceAll(one.from, "{events}", events), with...).Scan(&due.Due, &due.Rows)
 		var refused *pgconn.PgError
 		switch {
 		case errors.As(err, &refused) && (refused.Code == pgerrcode.UndefinedTable || refused.Code == pgerrcode.UndefinedColumn):

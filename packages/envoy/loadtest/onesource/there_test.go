@@ -243,6 +243,8 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 	}
 	defer func() { _ = db.Close(ctx) }()
 	mustExec(t, db, `insert into index_build_declarations (version, schema, table_name, index_name, owed_since) values (1, 'public', 'graph_tuples', $1, now()) on conflict do nothing`, onesource.ControlIndexes[0])
+	oldEvents(t, db, 9, []int64{5}, []int64{12})
+	c.Range = 4
 	if err := c.Drop(ctx, onesource.ControlIndexes); err != nil {
 		t.Fatal(err)
 	}
@@ -272,6 +274,9 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 
 	if said := c.out.String(); strings.Count(said, `"what":"the indexes that the worker has to build","missing":0`) != 4 || !strings.Contains(said, `"what":"an index that the worker built","index":"an_index","table":"graph_tuples","took":2000`) {
 		t.Errorf("after one of its four starts the program does not say that each index stands, or how long the worker took: %s", said)
+	}
+	if said := c.out.String(); strings.Count(said, `"what":"the copying of the delivery of the old events","done":true,"events":1,"still_without":0`) != 1 {
+		t.Errorf("the program does not say that it copied the one old event once: %s", said)
 	}
 	if longest != 90*time.Minute {
 		t.Errorf("the list of public projects has to hold for %v at the longest; want the whole load", longest)

@@ -1,0 +1,150 @@
+package onesource
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	deliveriesAtOnce = 8
+	deliveryStep     = "the copying of the delivery of the old events"
+	deliveriesOf     = `
+		insert into public.event_delivery_state (id, published_at, attempt_count, next_attempt_at, published_destinations, publish_error, refused_destinations, owed_keys, owed_seq)
+		select id, published_at, attempt_count, next_attempt_at, published_destinations, publish_error, refused_destinations, owed_keys, owed_seq from `
+	lackingDelivery = `select count(*) from public.events e, public.event_delivery_rollout r
+		where r.one and e.id <= r.through_id and not exists (select from public.event_delivery_state s where s.id = e.id)`
+)
+
+// Deliver gives each older event its row of event_delivery_state, where the database has that table: a later migration
+// refuses a database that lacks one, and the worker takes hours for the events of a large copy. Each range of so many
+// ids has a transaction of its own, and eight run at once. The worker may copy beside it. A published event changes no
+// more, so only an open one is locked.
+func Deliver(ctx context.Context, log *Log, config *pgx.ConnConfig, ids int64) error {
+	return onDatabase(ctx, config, func(db *pgx.Conn) error {
+		owes, err := seeding(ctx, db)
+		if err != nil || !owes {
+			return err
+		}
+		var through, lacking, copied int64
+		if err := db.QueryRow(ctx, `select through_id, (`+lackingDelivery+`) from public.event_delivery_rollout where one`).Scan(&through, &lacking); err != nil {
+			return Fail(deliveryStep, err)
+		}
+		if lacking == 0 {
+			return nil
+		}
+		began := time.Now()
+		if copied, err = deliver(ctx, config, through, ids); err != nil {
+			return Fail(deliveryStep, err)
+		}
+		if err := db.QueryRow(ctx, lackingDelivery).Scan(&lacking); err != nil {
+			return Fail(deliveryStep, err)
+		}
+		log.Say(deliveryStep, Yes("done", lacking == 0), Count("events", copied), Count("still_without", lacking), Millis("took", time.Since(began)))
+		if lacking > 0 {
+			return Refuse("some old events still have no row in event_delivery_state")
+		}
+		return nil
+	})
+}
+
+func deliver(ctx context.Context, config *pgx.ConnConfig, through, ids int64) (int64, error) {
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	var next, copied atomic.Int64
+	var copying sync.WaitGroup
+	for range deliveriesAtOnce {
+		copying.Go(func() {
+			if err := onDatabase(ctx, config, func(db *pgx.Conn) error {
+				for {
+					past := next.Add(ids)
+					if past-ids >= through {
+						return nil
+					}
+					rows, err := deliverRange(ctx, db, past-ids, min(past, through))
+					if err != nil {
+						return err
+					}
+					copied.Add(rows)
+				}
+			}); err != nil {
+				stop(err)
+			}
+		})
+	}
+	copying.Wait()
+	return copied.Load(), context.Cause(ctx)
+}
+
+func deliverRange(ctx context.Context, db *pgx.Conn, after, last int64) (rows int64, err error) {
+	err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
+			return err
+		}
+		for _, statement := range []string{
+			deliveriesOf + `public.events where id > $1 and id <= $2 and published_at is not null order by id on conflict (id) do nothing`,
+			`with still_open as materialized (select * from public.events where id > $1 and id <= $2 and published_at is null order by id for no key update)` +
+				deliveriesOf + `still_open order by id on conflict (id) do nothing`,
+		} {
+			done, err := tx.Exec(ctx, statement, after, last)
+			if err != nil {
+				return err
+			}
+			rows += done.RowsAffected()
+		}
+		return nil
+	})
+	return rows, err
+}
+
+// Delivered waits until the worker has given each older event its row of event_delivery_state, where the database has that
+// table: a later migration refuses a database that lacks one. It gives up once the worker has copied none for still.
+func Delivered(ctx context.Context, log *Log, db *pgx.Conn, still, every time.Duration) error {
+	owes, err := seeding(ctx, db)
+	if err != nil || !owes {
+		return err
+	}
+	began, said := time.Now(), time.Time{}
+	last, moved := int64(-1), began
+	for {
+		var at, through int64
+		var done bool
+		if err := db.QueryRow(ctx, `select cursor_id, through_id, seeded from public.event_delivery_rollout where one`).Scan(&at, &through, &done); err != nil {
+			return Fail(deliveryStep, err)
+		}
+		if at != last {
+			last, moved = at, time.Now()
+		}
+		if done {
+			waited := time.Since(began)
+			var events int64
+			if err := db.QueryRow(ctx, `select count(*) from public.events where id <= $1`, through).Scan(&events); err != nil {
+				return Fail(deliveryStep, err)
+			}
+			log.Say(deliveryStep, Yes("done", true), Count("events", events), Millis("waited", waited))
+			return nil
+		}
+		if time.Since(said) >= saidOnce {
+			said = time.Now()
+			log.Say(deliveryStep, Yes("done", false), Count("at", at), Count("through", through), Millis("waited", time.Since(began)))
+		}
+		if time.Since(moved) >= still {
+			return Refuse("the worker copies the delivery of no further event, and some still lack it")
+		}
+		if err := pause(ctx, every); err != nil {
+			return err
+		}
+	}
+}
+
+func seeding(ctx context.Context, db *pgx.Conn) (bool, error) {
+	there, err := column(ctx, db, `select 'yes' where to_regclass('public.event_delivery_rollout') is not null`)
+	if err != nil || len(there) == 0 {
+		return false, err
+	}
+	lacking, err := column(ctx, db, `select 'yes' from public.event_delivery_rollout where one and not seeded`)
+	return len(lacking) > 0, err
+}

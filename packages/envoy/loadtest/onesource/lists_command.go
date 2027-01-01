@@ -46,6 +46,7 @@ type serversInputs struct {
 	environment, token, dir string
 	rights, rightsSum       string
 	deferred, settle        time.Duration
+	ranged                  int64
 }
 
 func (in *serversInputs) flags(fs *flag.FlagSet, servers string) {
@@ -57,6 +58,7 @@ func (in *serversInputs) flags(fs *flag.FlagSet, servers string) {
 	fs.StringVar(&in.rights, "rights-file", "", "a file with one revoke or grant on a function in each line, for a database that came from a restore without rights: the run carries out each line before the first server, passes over a function that is not there, and stops where everybody may still run one that the file closes")
 	fs.StringVar(&in.rightsSum, "rights-sha256", "", "the SHA-256 of -rights-file")
 	fs.DurationVar(&in.deferred, "deferred-within", 20*time.Second, "how long after its first answer a server may take to say that it leaves the old versions of documents alone")
+	fs.Int64Var(&in.ranged, "event-range", 500_000, "for how many ids of old events one transaction writes the rows of event_delivery_state that a later migration asks for; eight transactions run at once, so a small database needs a small number")
 	fs.DurationVar(&in.settle, "settle-within", 4*time.Hour, "how long the last release before pull request 3 may take to copy the old messages")
 }
 
@@ -79,7 +81,7 @@ type listsInputs struct {
 	expected                             Expected
 	line                                 string
 	logs, minutes                        places
-	stored, notFilled                    places
+	stored                               places
 	answers                              string
 }
 
@@ -113,7 +115,6 @@ func (in *listsInputs) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&in.skip, "skip-deletion", false, "leave part 3 out, where the build that deletes is not there")
 	fs.BoolVar(&in.pages, "judge-control-by-pages", false, "on a database so small that every time keeps its limit, judge the control by its pages")
 	fs.BoolVar(&in.close, "close-window-repair", false, "close the repair of the windows of the meanings on a clone of a copy on which it would begin anew, instead of waiting for its end")
-	fs.Var(&in.notFilled, "step-not-filled", "a step of the fill of the stored keys that the program itself counts as ended, once for each, since its table is too large to fill in the hours of a clone; the result names them, and the workers fill every other step that a migration opens")
 	fs.DurationVar(&in.indexed, "index-within", 2*time.Hour, "how long a build may take to write each window of the meanings again, before anybody measures")
 	fs.DurationVar(&in.warm, "warm", 10*time.Minute, "the warm-up before each hour of the load")
 	fs.DurationVar(&in.hour, "hour", time.Hour, "the length of an hour of the load, shorter in a trial")
@@ -150,9 +151,6 @@ func moment(of Word, value string) (at time.Time, err error) {
 }
 
 func (in *listsInputs) checked() error {
-	if slices.ContainsFunc(in.notFilled, func(step string) bool { return !catalogName.MatchString(step) }) {
-		return Refuse("-step-not-filled is the name of a step in key_fills")
-	}
 	for _, one := range []struct {
 		of    Word
 		value string
@@ -172,6 +170,9 @@ func (in *listsInputs) checked() error {
 	}
 	if in.half < 0 || in.half > 2 {
 		return Refuse("-half is 0, 1 or 2")
+	}
+	if in.ranged < 1 {
+		return Refuse("-event-range is at least 1")
 	}
 	if in.first && in.half != 2 {
 		return Refuse("-first-counts needs -half 2")
@@ -357,7 +358,7 @@ func (in *listsInputs) here(log *Log) (*Here, error) {
 	if err != nil {
 		return nil, err
 	}
-	here := &Here{Station: station, Load: Nobody{Now: time.Now}, Expected: in.expected, Writing: in.writing, NotFilled: in.notFilled, Settled: in.settle, Indexed: in.indexed, CloseRepair: in.close, Pacing: in.pacing()}
+	here := &Here{Station: station, Load: Nobody{Now: time.Now}, Expected: in.expected, Writing: in.writing, Settled: in.settle, Range: in.ranged, Indexed: in.indexed, CloseRepair: in.close, Pacing: in.pacing()}
 	if in.load != "" {
 		raw, err := contentOf("-load-file", in.load)
 		if err != nil {
@@ -408,7 +409,7 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 		return nil, err
 	}
 	there := &There{
-		Log: log, Out: out, Dir: in.dir, Expected: in.expected, Settled: in.settle, Indexed: in.indexed, CloseRepair: in.close, NotFilled: in.notFilled, Warm: in.warm, Hourly: in.hour,
+		Log: log, Out: out, Dir: in.dir, Expected: in.expected, Settled: in.settle, Range: in.ranged, Indexed: in.indexed, CloseRepair: in.close, Warm: in.warm, Hourly: in.hour,
 		LoadWithin: in.ready, Runs: in.runs, Deferred: in.deferred, Looks: workerLooks, StillPublic: also.StillPublic, Family: also.Family, Issue: os.Getenv("LEGION_ISSUE"), UID: os.Getenv("POD_UID"),
 		Awaited: [2]Awaited{{From: in.plan.firstAt}, {From: in.plan.secondBy, By: in.plan.until}},
 	}
@@ -575,7 +576,7 @@ func (in *listsInputs) options(expected map[Word]float64) Options {
 		Runs: [2]Word{Word(in.line + "1"), Word(in.line + "2")}, Half: in.half, LoadHours: (in.warm + in.hour).Hours(),
 		SkipDeletion: in.skip, Head: Build(in.head), JudgeByPages: in.pages, NoLimits: in.noLimits, Expected: expected,
 		FirstCounts: in.first, SecondBy: in.plan.secondBy, FaultsGoOn: in.goOn, GiveUp: in.giveUp, Beat: beatEvery,
-		Trial: in.trial, WholeLoad: in.masked && !in.trial, OfATrial: in.ofATrial(), NotFilled: in.notFilled,
+		Trial: in.trial, WholeLoad: in.masked && !in.trial, OfATrial: in.ofATrial(),
 	}
 }
 

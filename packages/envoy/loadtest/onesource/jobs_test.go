@@ -70,6 +70,33 @@ func TestTheRowsThatAreOldEnoughForAJobAreCounted(t *testing.T) {
 	}
 }
 
+func TestTheJobsReadTheDeliveryOfAnEventWhereItsBuildWritesIt(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	mustExec(t, conn, `set session_replication_role = replica; drop view if exists event_delivery, event_delivery_outstanding, event_delivery_published;
+		insert into projects (key, name, default_assignee) values ('ONE', 'one', 'alice');
+		insert into events (id, project_key, seq, type, actor, payload, notify, created_at, published_at) overriding system value
+			select n, 'ONE', n, 'project.updated', '{"kind": "user", "id": "alice"}', '{}', false, now() - interval '30 hours', case when n = 1 then now() end from generate_series(1, 3) n;
+		insert into event_recipients_written (event_id) select n from generate_series(1, 3) n`)
+	since, err := onesource.Now(t.Context(), conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, sql string
+		due       int64
+	}{
+		{"a build from before the view", `select`, 1},
+		{"a build that writes the old column no more", `create view event_delivery as select id, created_at, case when id > 1 then now() end as published_at from events`, 2},
+	} {
+		mustExec(t, conn, c.sql)
+		all, err := onesource.DueWork(t.Context(), onesource.NewLog(&bytes.Buffer{}, time.Now), conn, since)
+		if want := (onesource.Due{Job: "event_recipients_written", Due: c.due, Rows: 3}); err != nil || !slices.Contains(all, want) {
+			t.Errorf("%s: no job is %+v in %+v, %v", c.name, want, all, err)
+		}
+	}
+}
+
 func TestOldWorkOfTheServersInACountedHourIsNamed(t *testing.T) {
 	t.Parallel()
 	looks := func(job string, fed bool, dues ...int64) (all [][]onesource.Due) {

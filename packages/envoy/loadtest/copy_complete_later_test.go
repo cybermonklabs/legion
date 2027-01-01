@@ -99,11 +99,15 @@ func TestAMultipliedCopyStaysCompleteThroughEachLaterMigration(t *testing.T) {
 			t.Fatalf("%s: %v", path.Base(name), err)
 		}
 		var steps []string
-		if err := database.Pool.QueryRow(ctx, `with ended as (update key_fills set done_at = now() where done_at is null returning table_name) select coalesce(array_agg(table_name order by 1), '{}') from ended`).Scan(&steps); err != nil {
+		if err := database.Pool.QueryRow(ctx, `with ended as (
+				update key_fills set started_at = coalesce(started_at, now()), done_at = now() where done_at is null returning table_name
+			), goes as (
+				update key_fill_control set paused = false, stopped_because = null where paused
+			) select coalesce(array_agg(table_name order by 1), '{}') from ended`).Scan(&steps); err != nil {
 			t.Fatal(err)
 		}
 		if len(steps) > 0 {
-			t.Logf("%s leaves steps of the key fill to the worker, which ends them here: %s", path.Base(name), strings.Join(steps, ", "))
+			t.Logf("%s leaves steps of the key fill to the worker, which count as ended here: %s", path.Base(name), strings.Join(steps, ", "))
 		}
 		check(path.Base(name))
 		if t.Failed() {

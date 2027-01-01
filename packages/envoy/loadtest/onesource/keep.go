@@ -210,7 +210,10 @@ func (k *Keep) settle(ctx context.Context, build Build) error {
 			return err
 		}
 		began := time.Now()
-		if slices.Contains(owes, owesCopies) {
+		if slices.Contains(owes, owesEvents) {
+			err = Delivered(ctx, k.Log, db, builtStill, searchedEvery)
+		}
+		if err == nil && slices.Contains(owes, owesCopies) {
 			err = Settle(ctx, k.Log, db, k.Settled, settledEvery)
 		}
 		if err == nil && slices.Contains(owes, owesIndexes) {
@@ -222,6 +225,7 @@ func (k *Keep) settle(ctx context.Context, build Build) error {
 }
 
 const (
+	owesEvents  = deliveryStep
 	owesCopies  = "the copying of the old messages"
 	owesIndexes = "the building of indexes"
 )
@@ -232,6 +236,13 @@ func owed(ctx context.Context, db *pgx.Conn) ([]string, error) {
 		return nil, Fail("what a build leaves to its worker", err)
 	}
 	var owes []string
+	events, err := seeding(ctx, db)
+	if err != nil {
+		return nil, Fail(owesEvents, err)
+	}
+	if events {
+		owes = append(owes, owesEvents)
+	}
 	if slices.Contains(there, "moved_posts_copy") {
 		owes = append(owes, owesCopies)
 	}
