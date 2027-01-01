@@ -413,10 +413,16 @@ func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 	var planted time.Time
 	if c.answer != "" {
 		r.wait(time.Minute, func() bool { return !github.servedAt(c.member).IsZero() })
-		if planted = github.servedAt(c.member); planted.IsZero() {
+		switch planted = github.servedAt(c.member); {
+		case planted.IsZero() && conflict:
+			// Main moved to a real git conflict with the member, so the bot need not ask GitHub about
+			// it; the case's assertions show what it did instead.
+			t.Logf("no GraphQL answer named #%d within a minute after #1 merged and main moved to a conflict with it", c.member)
+		case planted.IsZero():
 			t.Fatalf("no GraphQL answer named #%d within a minute after #1 merged: the planted %s reached no read", c.member, c.answer)
+		default:
+			t.Logf("GitHub first answered %s for #%d at %s", c.answer, c.member, planted.Format(time.RFC3339Nano))
 		}
-		t.Logf("GitHub first answered %s for #%d at %s", c.answer, c.member, planted.Format(time.RFC3339Nano))
 	}
 	refusal := []string{`not mergeable`, `\b405\b`}
 	switch c.name {
@@ -534,20 +540,26 @@ func (r *specRun) expectFastWaits(check string, measured map[string]time.Duratio
 }
 
 // expectReason checks that number's reason for leaving, a text that one of patterns matches, is on
-// its pull request (a check run on head or a comment), in Dispatch's log on a line naming it, and on
-// its linked issue.
+// its pull request (a check run on head or a comment), in the merge bot's log on a line naming it,
+// and on its linked issue. The merge window's check run and log lines are not the bot's reason.
 func (r *specRun) expectReason(check string, number int, head string, patterns, controls []string) {
 	h := r.h
 	onPull := r.postedOnPull(number, []string{head}, patterns...)
 	h.expect("reason-on-the-pull-request", check, controls, len(onPull) > 0,
 		map[string]any{"patterns": patterns, "matching": onPull, "bot_posts_on_head": r.checkRunBodies(head)})
-	var logged []string
+	var logged, others []string
 	for _, line := range r.logLines() {
-		if line.names(number) && len(specMentioning([]string{line.Raw}, patterns...)) > 0 {
+		if !line.names(number) || len(specMentioning([]string{line.Raw}, patterns...)) == 0 {
+			continue
+		}
+		if strings.HasPrefix(line.Message, "dispatch: merge bot") {
 			logged = append(logged, line.Raw)
+		} else {
+			others = append(others, line.Message)
 		}
 	}
-	h.expect("reason-in-the-log", check, controls, len(logged) > 0, map[string]any{"patterns": patterns, "matching": logged})
+	h.expect("reason-in-the-log", check, controls, len(logged) > 0,
+		map[string]any{"patterns": patterns, "matching": logged, "matching_lines_of_others_not_counted": others})
 	issue := fmt.Sprintf("ACME-%d", number)
 	h.expect("reason-on-the-linked-issue", check, controls, len(specMentioning(r.issueComments(issue), patterns...)) > 0,
 		map[string]any{"patterns": patterns, "comments": r.issueComments(issue)})
@@ -556,6 +568,10 @@ func (r *specRun) expectReason(check string, number int, head string, patterns, 
 // specConflictWithMain matches a reason that names a git conflict with main. It does not match the
 // merge window's "conflicts with #2", which names a ready pull request of higher rank.
 var specConflictWithMain = []string{"conflict\\w*\\s+with\\s+(the\\s+)?(current\\s+)?`?main\\b", `\bmerge conflict\b`}
+
+// specWindowCheck is the merge window's check run, which Dispatch posts beside the merge bot's; its
+// title can name a conflict with main that the merge window reads from GitHub.
+const specWindowCheck = "merge-window"
 
 // expectNotStagedAgain checks that nothing was staged again after first: no staging started after
 // it, and each of numbers merged by a merge call that names first's run (Train-Run), so from
@@ -1581,9 +1597,10 @@ func (r *specRun) issueComments(key string) []string {
 }
 
 // postedOnPull is each check run Dispatch created or changed on one of heads, and each comment it
-// wrote on pull request number, whose text one of patterns matches.
+// wrote on pull request number, whose text one of patterns matches. The merge window's own check
+// run (specWindowCheck) tells nothing for the merge bot and does not count.
 func (r *specRun) postedOnPull(number int, heads []string, patterns ...string) []string {
-	headOf := map[int64]string{}
+	headOf, nameOf := map[int64]string{}, map[int64]string{}
 	var found []string
 	comments := fmt.Sprintf("%s/issues/%d/comments", runtimeRepoPath, number)
 	for _, call := range r.h.recorder.all() {
@@ -1591,15 +1608,19 @@ func (r *specRun) postedOnPull(number int, heads []string, patterns ...string) [
 		switch {
 		case call.Method == http.MethodPost && path == runtimeRepoPath+"/check-runs":
 			var created, asked runtimeCheck
+			askedOK := json.Unmarshal([]byte(call.Body), &asked) == nil
 			if json.Unmarshal([]byte(call.Answer), &created) == nil {
-				headOf[created.ID] = created.Head
+				headOf[created.ID], nameOf[created.ID] = created.Head, created.Name
+				if created.Name == "" {
+					nameOf[created.ID] = asked.Name
+				}
 			}
-			if json.Unmarshal([]byte(call.Body), &asked) == nil && slices.Contains(heads, asked.Head) && len(specMentioning([]string{call.Body}, patterns...)) > 0 {
+			if askedOK && asked.Name != specWindowCheck && slices.Contains(heads, asked.Head) && len(specMentioning([]string{call.Body}, patterns...)) > 0 {
 				found = append(found, "check run: "+call.Body)
 			}
 		case call.Method == http.MethodPatch && strings.HasPrefix(path, runtimeRepoPath+"/check-runs/"):
 			id, err := strconv.ParseInt(strings.TrimPrefix(path, runtimeRepoPath+"/check-runs/"), 10, 64)
-			if err == nil && slices.Contains(heads, headOf[id]) && len(specMentioning([]string{call.Body}, patterns...)) > 0 {
+			if err == nil && nameOf[id] != specWindowCheck && slices.Contains(heads, headOf[id]) && len(specMentioning([]string{call.Body}, patterns...)) > 0 {
 				found = append(found, "check run change: "+call.Body)
 			}
 		case call.Method == http.MethodPost && path == comments:
