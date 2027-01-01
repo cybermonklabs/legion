@@ -410,8 +410,9 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	get = apitest.DispatchRequest(t, mux, http.MethodGet, path+"/plan", nil, "bob")
 	var renamed struct {
 		Rows []struct {
-			Fields                   []string
-			Arguments, Before, After struct {
+			Fields        []string
+			Arguments     struct{ Body map[string][]string }
+			Before, After struct {
 				Needs     []string
 				BlockedBy []string `json:"blocked_by"`
 			}
@@ -420,9 +421,9 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	if get.Code != http.StatusOK || json.Unmarshal(get.Body.Bytes(), &renamed) != nil || len(renamed.Rows) != 1 {
 		t.Fatalf("opening a plan kept with needs: %d %s", get.Code, get.Body)
 	}
-	if row := renamed.Rows[0]; !slices.Equal(row.Fields, []string{"needs"}) || !slices.Equal(row.Arguments.Needs, []string{added}) ||
+	if row := renamed.Rows[0]; !slices.Equal(row.Fields, []string{"needs"}) || len(row.Arguments.Body) != 1 || !slices.Equal(row.Arguments.Body["needs_add"], []string{added}) ||
 		!slices.Equal(row.Before.Needs, []string{kept}) || !slices.Equal(row.After.Needs, []string{kept, added}) ||
-		row.Arguments.BlockedBy != nil || row.Before.BlockedBy != nil || row.After.BlockedBy != nil {
+		row.Before.BlockedBy != nil || row.After.BlockedBy != nil {
 		t.Errorf("a plan kept with needs must be answered under that name: %s", get.Body)
 	}
 	var before, after, arguments []byte
@@ -1010,8 +1011,7 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 		t.Run(name, func(t *testing.T) {
 			ctx := testwait.Context(t)
 			base := storetest.Open(t)
-			// Waiting for the wall clock can time out the blocked insert before it reaches the lease recheck.
-			apitest.SeedExec(t, base, "install the plan lease clock", `
+			apitest.SeedExec(t, base, "install the plan lease clock, since waiting for the wall clock can time out the blocked insert before the lease recheck", `
 				create schema e4_plan_clock;
 				create table e4_plan_clock.moment (stamp timestamptz not null);
 				insert into e4_plan_clock.moment values (pg_catalog.clock_timestamp());

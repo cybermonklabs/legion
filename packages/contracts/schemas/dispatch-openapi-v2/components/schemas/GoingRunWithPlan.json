@@ -74,6 +74,9 @@
       ],
       "type": "string"
     },
+    "no_undo": {
+      "type": "string"
+    },
     "plan": {
       "$ref": "#/components/schemas/GoingPlan"
     },

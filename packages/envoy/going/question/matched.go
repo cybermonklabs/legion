@@ -59,7 +59,7 @@ func singular(word string) string {
 func (a *answer) searchMatches() bool {
 	asked := contentWords(a.request.Words)
 	scope := a.pageProject()
-	for _, found := range a.hits {
+	for _, found := range a.ownHits() {
 		if scope != "" && found.project() != scope {
 			continue
 		}
