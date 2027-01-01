@@ -902,7 +902,7 @@ func bearer(r *http.Request) string {
 	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
-// maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own decodeJSON does.
+// maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own core.DecodeJSON does.
 const maxJSONBodyBytes = 1 << 20
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any) error {

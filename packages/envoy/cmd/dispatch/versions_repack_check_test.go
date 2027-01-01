@@ -1,4 +1,4 @@
-//go:build versionmeasure
+//go:build repackcheck
 
 package main
 
@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -21,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
@@ -31,15 +29,11 @@ var repackSourceLine = regexp.MustCompile(`(?m)^versions-repack-check: source_st
 
 func repackPgBin(t *testing.T) string {
 	t.Helper()
-	pgConfig, err := exec.LookPath("pg_config")
-	if err != nil {
-		testdb.SkipOutsideCI(t, "no pg_config on the PATH names PostgreSQL's binaries for the repack check's cluster: %v", err)
+	bin := os.Getenv("PGBIN")
+	if bin == "" {
+		t.Fatal("PGBIN is unset: name the bin directory of a PostgreSQL 18 server that holds pgvector and pg_textsearch")
 	}
-	bindir, err := exec.Command(pgConfig, "--bindir").Output()
-	if err != nil {
-		t.Fatalf("pg_config --bindir: %v", err)
-	}
-	return strings.TrimSpace(string(bindir))
+	return bin
 }
 
 func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
@@ -97,15 +91,13 @@ func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
 	}
 	tmp := testtmp.Dir(t, "versions-repack-check-0123456789/socket/.s.PGSQL.5432")
 
-	output, err := dispatchCommand(t, binary, map[string]string{"TMPDIR": tmp},
-		"versions-repack-check", "--source-url-file", urlFile, "--pg-bin", pgBin, "--min-versions", "100").CombinedOutput()
+	cmd := dispatchCommand(t, binary, map[string]string{"TMPDIR": tmp},
+		"versions-repack-check", "--source-url-file", urlFile, "--pg-bin", pgBin, "--min-versions", "100")
+	output, err := cmd.CombinedOutput()
 	out := string(output)
 	t.Logf("versions-repack-check printed:\n%s", out)
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		t.Fatalf("versions-repack-check exited %d, want 0", exit.ExitCode())
-	} else if err != nil {
-		t.Fatalf("run versions-repack-check: %v", err)
+	if code := exitCode(t, cmd, err, out); code != 0 {
+		t.Fatalf("versions-repack-check exited %d, want 0", code)
 	}
 	if strings.Contains(strings.ToLower(out), "zanzibar") {
 		t.Errorf("versions-repack-check printed a version's text")
@@ -285,15 +277,13 @@ func TestTheRepackCheckReadsAReadOnlySourceInOneStatementForEachBatch(t *testing
 	}
 	tmp := testtmp.Dir(t, "versions-repack-check-0123456789/socket/.s.PGSQL.5432")
 
-	output, err := dispatchCommand(t, binary, map[string]string{"TMPDIR": tmp},
-		"versions-repack-check", "--source-url-file", urlFile, "--pg-bin", pgBin, "--documents", "1", "--min-versions", fmt.Sprint(versions), "--batch-bytes", "1").CombinedOutput()
+	cmd := dispatchCommand(t, binary, map[string]string{"TMPDIR": tmp},
+		"versions-repack-check", "--source-url-file", urlFile, "--pg-bin", pgBin, "--documents", "1", "--min-versions", fmt.Sprint(versions), "--batch-bytes", "1")
+	output, err := cmd.CombinedOutput()
 	out := string(output)
 	t.Logf("versions-repack-check printed:\n%s", out)
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		t.Fatalf("versions-repack-check exited %d, want 0", exit.ExitCode())
-	} else if err != nil {
-		t.Fatalf("run versions-repack-check: %v", err)
+	if code := exitCode(t, cmd, err, out); code != 0 {
+		t.Fatalf("versions-repack-check exited %d, want 0", code)
 	}
 	if strings.Contains(strings.ToLower(out), "zanzibar") {
 		t.Errorf("versions-repack-check printed a version's text")

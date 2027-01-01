@@ -69,6 +69,7 @@ type checkStatesSettler struct {
 	backlog           *checkStatesBacklog
 	buildCommit       string
 	refused           refusedIssues
+	offCI             map[string]checksVersion
 }
 
 type refusedIssues struct {
@@ -112,7 +113,7 @@ func newCheckStatesSettler(deps core.Deps, leases duty.Leases, schedule core.Che
 		events: deps.Events, docs: deps.Docs, evidence: deps.CiEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
 		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
-		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit,
+		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit, offCI: map[string]checksVersion{},
 	}
 	if deps.GitHub != nil {
 		settler.taskGate = NewGateReader(deps, deps.ConflictWorker)
@@ -259,6 +260,12 @@ func (b *checkStatesBacklog) holds(issue string) bool {
 }
 
 func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
+	if err := c.dropCIMarks(ctx); err != nil {
+		if ctx.Err() != nil {
+			return time.Time{}
+		}
+		slog.Warn("dispatch: drop the marks of CI facts that no check rests on; each issue is settled", "error", err)
+	}
 	issues, err := c.owedIssues(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -373,7 +380,7 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 		var giveWay time.Duration
 		for range c.schedule.Rounds {
 			more, err := c.settleRound(ctx, issue, giveWay)
-			if errors.Is(err, docs.ErrSchemaChangedDuringWrite) || docs.IsTransactionSchemaChanged(err) {
+			if docs.IsTransactionSchemaChanged(err) {
 				owed = true
 				return
 			}
@@ -417,6 +424,7 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 			return false, err
 		}
 	}
+	delete(c.offCI, issue)
 	c.hooks.RunAfterMarks(issue)
 	var exists bool
 	var basisOwed, parentBasisOwed *string
@@ -490,6 +498,9 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 			return false, err
 		}
 		c.refused.release(issue)
+		if computed.offCI != nil && !computed.retry && !computed.recheckJoined {
+			c.offCI[issue] = *computed.offCI
+		}
 	}
 	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "events", settled.events, "heads", heads,
 		"parts", settled.parts, "longest_transaction", settled.longest)
@@ -497,6 +508,9 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 }
 
 func (c *checkStatesSettler) dropRefused(ctx context.Context, issue string, marks []int64, refusal *checkStateRefusal) (more bool, err error) {
+	if err := docs.CheckTransactionSchema(ctx); err != nil {
+		return false, err
+	}
 	if _, err := duty.ExecFenced(ctx, c.pool, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 		return false, fmt.Errorf("delete the marks of %s, whose check states Postgres refused: %w", issue, err)
 	}
@@ -580,6 +594,7 @@ type checkStatesComputed struct {
 	expiries          []checkStateExpiry
 	wholeReads        []checkStateWholeReads
 	expiresAt         time.Time
+	offCI             *checksVersion
 }
 
 type checkStateWholeReads struct {
@@ -600,23 +615,25 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 	var checks []displaymodel.CheckBlock
 	var doc checkapply.Doc
-	var version int
+	var read checksVersion
 	if held {
 		computed.artifact = &artifact.ID
+		read.artifact = artifact.ID
 		// An edit during computation cannot make this projection current
 		// for the newly stored version.
 		if err := c.pool.QueryRow(ctx, `
-			select `+inboxsql.VerificationInputVersion+`
+			select `+verificationInput+`
 			from artifacts a join issues i on i.key = a.issue_key join projects p on p.key = i.project_key
 			left join lateral (`+inboxsql.VerificationApprovalSQL+`) approved on true
 			where a.id = $1::uuid`,
-			artifact.ID).Scan(&version); err != nil {
+			artifact.ID).Scan(&read.version, &read.approved, &read.edit); err != nil {
 			return computed, fmt.Errorf("read the Verification version of %s: %w", issue, err)
 		}
-		if checks, doc, err = c.beforeMergeChecks(ctx, artifact); err != nil {
+		if checks, doc, err = c.beforeMergeChecks(ctx, artifact, read.approved); err != nil {
 			return computed, err
 		}
 	}
+	computed.offCI = c.checksOffCI(ctx, issue, read, checks)
 	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return computed, err
@@ -749,7 +766,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			placed = placement.place(checks, &subject)
 		}
 		head := headStates{repo: subject.Repo, head: subject.Head, checks: make([]string, 0, len(reads[index].checks)),
-			pullChecks: reads[index].pullChecks, verificationVersion: version}
+			pullChecks: reads[index].pullChecks, verificationVersion: read.version}
 		for i, pr := range subject.PullRequests {
 			if i == 0 || pr.Number != subject.PullRequests[i-1].Number {
 				head.pullRequests = append(head.pullRequests, pr.Number)
@@ -825,8 +842,8 @@ func verificationOf(ctx context.Context, q core.Queryer, issue string) (model.Ar
 	return artifact, true, nil
 }
 
-func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
-	all, err := checkkit.CheckBlocksOf(ctx, c.pool, c.docs, artifact, nil)
+func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact, approved int) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
+	all, err := checkkit.CheckBlocksAt(ctx, c.pool, c.docs, artifact, approved, nil)
 	if err != nil {
 		return nil, checkapply.Doc{}, err
 	}

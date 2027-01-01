@@ -31,11 +31,16 @@ const (
 // expiry and may be advanced independently of the HTTP long poll.
 func NewSQS(t testing.TB, now func() time.Time, hook Hook) *Fixture {
 	t.Helper()
+	return newSQS(t, now, hook, true)
+}
+
+func newSQS(t testing.TB, now func() time.Time, hook Hook, longPoll bool) *Fixture {
+	t.Helper()
 	if now == nil {
 		now = time.Now
 	}
 	f := &Fixture{queues: make(map[string][2]string), hook: hook}
-	store := &sqsFixture{now: now, queues: make(map[string][]*sqsFixtureMessage), fixture: f}
+	store := &sqsFixture{now: now, queues: make(map[string][]*sqsFixtureMessage), fixture: f, longPoll: longPoll}
 	server := httptest.NewUnstartedServer(store)
 	server.Config.SetKeepAlivesEnabled(false)
 	server.Start()
@@ -66,11 +71,12 @@ func NewSQS(t testing.TB, now func() time.Time, hook Hook) *Fixture {
 }
 
 type sqsFixture struct {
-	mu      sync.Mutex
-	queues  map[string][]*sqsFixtureMessage
-	next    uint64
-	now     func() time.Time
-	fixture *Fixture
+	mu       sync.Mutex
+	queues   map[string][]*sqsFixtureMessage
+	next     uint64
+	now      func() time.Time
+	fixture  *Fixture
+	longPoll bool
 }
 
 type sqsWireAttribute struct {
@@ -209,7 +215,7 @@ func (s *sqsFixture) receive(w http.ResponseWriter, ctx context.Context, req sqs
 			return
 		}
 		messages := s.take(req)
-		if len(messages) != 0 || req.WaitTimeSeconds == 0 {
+		if len(messages) != 0 || !s.longPoll || req.WaitTimeSeconds == 0 {
 			_ = json.NewEncoder(w).Encode(struct{ Messages []sqsReceived }{messages})
 			return
 		}

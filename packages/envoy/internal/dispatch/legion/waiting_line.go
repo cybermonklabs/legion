@@ -1,7 +1,5 @@
 package legion
 
-import "slices"
-
 type LineIssue struct {
 	Phase string
 	Slot  *int
@@ -46,15 +44,6 @@ func NewWaitingLine(input WaitingLineInput) *WaitingLine {
 	line.blockers = input.Admission.Blockers()
 	line.withheld = input.Withheld
 	return line
-}
-
-func SameLine(a, b *Admission) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return slices.Equal(a.Waiting, b.Waiting) && slices.EqualFunc(a.Blocked, b.Blocked, func(x, y BlockedIssue) bool {
-		return x.Issue == y.Issue && slices.Equal(x.BlockedBy, y.BlockedBy)
-	})
 }
 
 func (l *WaitingLine) queued(key string) Queued {

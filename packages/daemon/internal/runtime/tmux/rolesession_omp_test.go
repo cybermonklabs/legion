@@ -131,7 +131,7 @@ func TestAPanesModelIsAskedForTheIntentOfEachToolCall(t *testing.T) {
 		t.Fatalf("the model request offers no bash tool: %s", provider.Requests()[before].Body)
 		return false
 	}
-	if askedForIntent("PI_CONFIG_FILES=:") {
+	if askedForIntent("PI_CONFIG_FILES=" + runtime.NoSettingsFile) {
 		t.Fatal("without the daemon's settings Oh My Pi asks for the intent too, so this test shows nothing")
 	}
 	if !askedForIntent() {
