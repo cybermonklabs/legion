@@ -39,6 +39,7 @@ type agentLive struct {
 	state    string
 	work     string
 	self     string
+	logged   string
 }
 
 func newAgentLive(t *testing.T) *agentLive {
@@ -90,7 +91,7 @@ func newNamespacedAgentLiveOf(t *testing.T, cfg Config) *agentLive {
 		conn: conn, log: f.stderr,
 		private:  filepath.Join(f.rolesDir, role, RolePrivateDir),
 		roleView: filepath.Join(f.fixed, RolePrivateDir),
-		state:    state, work: work, self: ownExecutable(t),
+		state:    state, work: work, self: ownExecutable(t), logged: role + ": ",
 	}
 }
 
@@ -228,12 +229,12 @@ func (a *agentLive) turnOf(t *testing.T, role string, generation uint64, text st
 	for _, line := range []string{"agent_start", "agent_end end_turn"} {
 		said, lines := a.log.String(), 0
 		for written := range strings.Lines(said) {
-			if written == line+"\n" || written == role+": "+line+"\n" {
+			if written == a.logged+line+"\n" {
 				lines++
 			}
 		}
 		if lines != 1 {
-			t.Errorf("the launcher's log has the line %q of the role %d times, want once:\n%s", line, lines, said)
+			t.Errorf("the launcher's log has the line %q %d times, want once:\n%s", a.logged+line, lines, said)
 		}
 	}
 	shown := (&agentruntest.Agent{ConfigDir: a.configDir()}).Shown(conversation)
