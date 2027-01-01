@@ -179,6 +179,14 @@ func (s *Server) tryIntent(
 			return model.IntentOutcome{}, err
 		}
 	}
+	if state.anyPrivate {
+		if prepared.private, err = access.ProjectIsPrivate(ctx, s.Deps.Store.Pool, prepared.project); err != nil {
+			if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
+				return model.IntentOutcome{}, undoErr
+			}
+			return model.IntentOutcome{}, err
+		}
+	}
 	beforeClock := time.Now()
 	now, err := s.relayNow(ctx)
 	if err != nil {
