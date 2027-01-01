@@ -29,7 +29,7 @@ import (
 
 type ciFailureChoiceCase struct {
 	vacant, genericOnly, lost, storeFault, olderDispatch, oldPublish bool
-	cancelTester, crash, gone                                        bool
+	cancelTester, crash, gone, runningRetro                          bool
 }
 
 func TestACIFailureChoosesTheNamedCheckerBeforeItsFirstSend(t *testing.T) {
@@ -41,6 +41,9 @@ func TestACIFailureWithoutANamedCheckerReachesTheGenericHolder(t *testing.T) {
 	t.Run("live holder", func(t *testing.T) { testCIFailureChoice(t, ciFailureChoiceCase{genericOnly: true}) })
 	t.Run("holder arrives later", func(t *testing.T) {
 		testCIFailureChoice(t, ciFailureChoiceCase{vacant: true, genericOnly: true})
+	})
+	t.Run("implementer hears the failure while the retrospective runs", func(t *testing.T) {
+		testCIFailureChoice(t, ciFailureChoiceCase{genericOnly: true, runningRetro: true})
 	})
 }
 
@@ -91,7 +94,11 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	generic, err := claim.NewToken(project, issue, claim.RoleTester)
+	workerRole := claim.RoleTester
+	if tc.runningRetro {
+		workerRole = claim.RoleImplementer
+	}
+	generic, err := claim.NewToken(project, issue, workerRole)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +156,7 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		}()
 	}
 	const task = "default/check"
-	definition := dispatch.WorkflowTask{ID: "check", Role: "tester", Agent: "named-checker", Text: "Check the pull request.", Repository: liveRepo, PullRequest: reloadFailurePull}
+	definition := dispatch.WorkflowTask{ID: "check", Role: string(workerRole), Agent: "named-checker", Text: "Check the pull request.", Repository: liveRepo, PullRequest: reloadFailurePull}
 	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
 	board := &ciFailureCommandBoard{snapshot: dispatch.WorkflowSnapshot{Issue: issue, Open: true,
 		Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{definition}}, PullRequests: []dispatch.WorkflowPull{pull},
@@ -157,6 +164,20 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		Checks: []dispatch.WorkflowCheckSet{{Repository: pull.Repository, Head: pull.Head, Current: true, Serial: 1,
 			Checks: []dispatch.WorkflowCheck{{ID: reloadFailureCheck, State: "no", Reason: "fail", CI: "failure", Cursor: 1}}}},
 	}}
+	if tc.runningRetro {
+		retro, err := claim.NewToken(project, issue, claim.RoleRetro)
+		if err != nil {
+			t.Fatal(err)
+		}
+		register(namedSession, retro)
+		const retroTask = "generated/retro/1/work"
+		definition := dispatch.WorkflowTask{ID: retroTask, Role: string(claim.RoleRetro)}
+		board.snapshot.Tasks = append(board.snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: retroTask, Key: retroTask, Role: definition.Role})
+		board.snapshot.Attempts = []dispatch.WorkflowAttempt{{
+			ID: custodyTestAttempt, TaskKey: retroTask, Current: true, Definition: definition,
+			Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: namedSession.session}},
+		}}
+	}
 	now := time.Now().UTC()
 	runner := &outbox{pool: st.Pool(), records: record.NewStore(), supervisor: r.sup, dispatch: board, project: r.project,
 		dispatchProject: "LEGION", notices: sender, reportSender: sender.Send, log: quietLogger(), now: func() time.Time { return now }}
@@ -334,7 +355,11 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		}
 		row := claimedRow(t, runner, rowID)
 		runner.settle(ctx, row, runner.execute(ctx, row))
-		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession}, []int{1})
+		if tc.runningRetro {
+			assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession, namedSession}, []int{1, 0})
+		} else {
+			assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession}, []int{1})
+		}
 		if _, pending := outboxRowOf(t, st.Pool(), rowID); pending {
 			t.Fatal("generic notice did not settle")
 		}

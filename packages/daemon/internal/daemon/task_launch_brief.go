@@ -172,7 +172,7 @@ func writeTaskBriefCurrentCheckFailures(text *strings.Builder, snapshot dispatch
 		return
 	}
 	pull := taskLaunchPull(snapshot, placement.Repository, placement.PullRequest, nil)
-	if pull == nil || pull.State != "open" || pull.Head == "" || taskMergeOrRetroRuns(snapshot, *pull) {
+	if pull == nil || pull.State != "open" || pull.Head == "" || taskMergerRuns(snapshot, *pull) {
 		return
 	}
 	seen := make(map[string]bool)

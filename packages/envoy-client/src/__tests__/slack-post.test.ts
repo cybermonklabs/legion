@@ -157,12 +157,12 @@ function brokerEnvironment(mode: string, slackURL: string, secretName: string | 
   chmodSync(client, 0o755);
   const args = path.join(dir, "args");
   const env: Record<string, string> = {
-    PATH: `${dir}${path.delimiter}${process.env.PATH ?? ""}`,
+    PATH: `${dir}${path.delimiter}${process.env["PATH"] ?? ""}`,
     FAKE_ARGS: args,
     FAKE_BROKER: mode,
     SLACK_POST_API_URL: slackURL,
   };
-  if (secretName !== null) env.SLACK_POST_SECRET_NAME = secretName;
+  if (secretName !== null) env["SLACK_POST_SECRET_NAME"] = secretName;
   return { args, env };
 }
 

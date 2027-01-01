@@ -3056,7 +3056,7 @@ func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.Outbox
 	role := oldRole
 	switch {
 	case !legacy && check.Attempt == "":
-		if row.FirstPublish != nil || snapshot.Plan == nil || taskMergeOrRetroRuns(snapshot, pull) {
+		if row.FirstPublish != nil || snapshot.Plan == nil || taskMergerRuns(snapshot, pull) {
 			return role, launch, nil
 		}
 		var fallback claim.Role
@@ -3070,7 +3070,7 @@ func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.Outbox
 			launch.Attempt = check.Attempt
 		}
 	default:
-		if snapshot.Plan == nil || taskMergeOrRetroRuns(snapshot, pull) {
+		if snapshot.Plan == nil || taskMergerRuns(snapshot, pull) {
 			return "", store.SavedTaskLaunch{}, discard
 		}
 		var selected claim.Role
