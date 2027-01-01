@@ -800,6 +800,7 @@ tool_harness_test(
     data = [
         ".github/scripts/release-bump.sh",
         ".github/scripts/release-current-source.sh",
+        ".github/scripts/release-pack-decision.sh",
         ".github/scripts/release-plan.sh",
         ".github/scripts/release-rollback-target.sh",
     ],
@@ -807,6 +808,7 @@ tool_harness_test(
         "changie",
         "git",
         "jq",
+        "tar",
     ],
 )
 
