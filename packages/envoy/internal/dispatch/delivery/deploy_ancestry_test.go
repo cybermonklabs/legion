@@ -244,7 +244,10 @@ func TestADeployAttributionLocksThePullRequestBeforeItsDelivery(t *testing.T) {
 	deploy := rig.deployed(t, "acme/widgets", "widgets", commitNumbered(7), merged.Add(time.Hour))
 	pr := unattributedPullRequest{repo: "acme/widgets", number: 7, merge: "merge-7", mergedAt: merged}
 	storetest.RequireItemLockedFirst(t, rig.pool, pr.repo, pr.number, `select 1 from delivery_pull_requests where repo = 'acme/widgets' and number = 7 for update`,
-		func(ctx context.Context) error { return attributePullRequest(ctx, rig.pool, pr, deploy) })
+		func(ctx context.Context) error {
+			_, err := attributePullRequest(ctx, rig.pool, pr, deploy)
+			return err
+		})
 }
 
 func (rig *attributionRig) deployOf(t *testing.T, repo string, number int) int64 {

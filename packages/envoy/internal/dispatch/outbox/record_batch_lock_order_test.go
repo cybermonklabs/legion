@@ -241,7 +241,7 @@ func newSessionRecord(t *testing.T, ctx context.Context) sessionRecord {
 func (r sessionRecord) record(ctx context.Context) <-chan error {
 	recorded := make(chan error, 1)
 	go func() {
-		_, err := recordBatch(ctx, r.deps, r.outcomes, r.outbox.instance, r.reached)
+		_, _, err := recordBatch(ctx, r.deps, r.outcomes, r.outbox.instance, r.reached)
 		recorded <- err
 	}()
 	return recorded

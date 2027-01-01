@@ -578,7 +578,7 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`,
 		e.repo, ref, after, before)
 	if branch, isBranch := strings.CutPrefix(ref, "refs/heads/"); err == nil && isBranch && after != "" && !commitid.Zero(after) {
-		_, err = db.Exec(ctx, recordBranchTip, e.repo, branch, after)
+		_, err = tx.Exec(ctx, recordBranchTip, e.repo, branch, after)
 	}
 	return invalidated || tag.RowsAffected() > 0, errors.Join(invalidationErr, err)
 }
