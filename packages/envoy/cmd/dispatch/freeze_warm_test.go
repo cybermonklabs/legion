@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -84,7 +87,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		items[item.kind] = id
 	}
 
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		Env: map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "1s"},
+	})
 	process.waitHealthy(t)
 
 	testwait.Until(t, "the server to index and window every fixture owner", func() (bool, bool) {
@@ -106,6 +111,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		}
 		return done, done
 	})
+	upkeepWaitFor(t, database, "the server to switch to search upkeep", `select public.search_upkeep_has_switched()`)
 	record := func(label string, value any) error {
 		t.Logf("%s: %+v", label, value)
 		return nil
@@ -124,65 +130,77 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	if err := step.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	fixturePass := func(t *testing.T, p *freezetest.Process, identity *legionfacts.ProcessIdentity, started time.Time) {
-		t.Helper()
-		var log bytes.Buffer
-		slog.New(slog.NewTextHandler(&log, nil)).Info("dispatch: Legion facts pass started", "started", started)
-		raw, ok := horizontest.Field(strings.TrimSuffix(log.String(), "\n"), "started")
-		if !ok {
-			t.Fatal("the canonical fixture pass line has no started field")
-		}
-		identity.FactsPassStartedRaw = raw
-		identity.FactsLoopStartUpperBound = started.Truncate(time.Millisecond).Add(time.Millisecond)
-		p.Logs = func() string { return log.String() }
-	}
-
-	registerHandler := func(t *testing.T, commit string) (freezetest.Process, legionfacts.ProcessIdentity, func()) {
-		t.Helper()
-		registration, err := processes.Register(ctx, database.Pool, processes.Instance{
-			Commit: commit, SigningKeys: []string{"freeze-warm-fixture-key"},
-		}, nil)
-		if err != nil {
-			t.Fatalf("register the health fixture: %v", err)
-		}
-		stop := sync.OnceFunc(func() {
-			if err := registration.Deregister(context.Background()); err != nil {
-				t.Errorf("deregister the health fixture: %v", err)
-			}
-		})
-		t.Cleanup(stop)
-		var identity legionfacts.ProcessIdentity
-		if err := database.Pool.QueryRow(ctx, `select instance::text, commit, started_at
-			from server_processes where instance = $1::uuid`, registration.ID).
-			Scan(&identity.ID, &identity.Commit, &identity.StartedAt); err != nil {
-			t.Fatalf("read the registered health fixture's actual identity: %v", err)
-		}
-		handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, step, issuers{}, nil)
-		p := freezetest.Process{URL: serviceDescServer(t, handler)}
-		fixturePass(t, &p, &identity, time.Now().UTC())
-		return p, identity, stop
-	}
-	p, unstampedIdentity, _ := registerHandler(t, "")
+	p, unstampedIdentity, _ := registerFreezeWarmHandler(t, ctx, database, step, "")
 	if _, err := h.Warm(ctx, p, "handler-baseline"); err != nil {
 		t.Fatalf("warm against the real health handler: %v", err)
 	}
 
-	readyProbes := []string{
-		"search_indexes", "boot_cursors_empty", "refs_and_search_queues_empty", "current_display_tree_done",
-		"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
-		"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
-		"comment_windows_empty", "message_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
+	if !t.Run("window_membership_repair", func(t *testing.T) {
+		observeUnrepaired := func(label string) {
+			t.Helper()
+			probeCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			var sample map[string]any
+			h.Record = func(label string, value any) error {
+				sample = value.(map[string]any)
+				t.Logf("%s: %+v", label, sample)
+				cancel()
+				return nil
+			}
+			if _, err := h.Warm(probeCtx, p, label); !errors.Is(err, context.Canceled) {
+				t.Fatalf("Warm returned %v before the membership repair completed; want cancellation after observing not-ready", err)
+			}
+			for _, key := range freezeWarmProbes {
+				want := key != "window_membership_repaired"
+				if sample[key] != want {
+					t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
+				}
+			}
+		}
+		restartWindowMembershipRepair(ctx, t, database)
+		observeUnrepaired("window-membership-unseeded")
+
+		var barrier refs.WindowMembershipBarrier
+		testwait.Eventually(t, "the membership repair to see every earlier writer end", func() bool {
+			drained, err := refs.DrainWindowMembershipWriters(ctx, database.Pool, &barrier, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatalf("drain the earlier window writers: %v", err)
+			}
+			return drained
+		})
+		for seeded := false; !seeded; {
+			batch, err := refs.SeedWindowMembershipBatch(ctx, database.Pool, 10)
+			if err != nil {
+				t.Fatalf("seed the membership debt: %v", err)
+			}
+			seeded = batch.Seeded
+		}
+		owners := []string{document, items[refs.ItemComment], items[refs.ItemMessage], items[refs.ItemAsk]}
+		var owed int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from embedding_window_membership_owed
+			where id = any($1::uuid[])`, owners).Scan(&owed); err != nil || owed != len(owners) {
+			t.Fatalf("the seeded repair owes %d of the fixture's %d owners: %v", owed, len(owners), err)
+		}
+		observeUnrepaired("window-membership-owed")
+
+		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		defer func() { _ = documents.Shutdown(context.Background()) }()
+		var repair docs.WindowMembershipRepair
+		storetest.CompleteWindowMembership(t, database, func(ctx context.Context) error {
+			_, err := documents.ReconcileWindowMembership(ctx, &repair)
+			return err
+		})
+		h.Record = record
+		if _, err := h.Warm(ctx, p, "window-membership-repaired"); err != nil {
+			t.Fatalf("Warm did not become ready after the real consumer completed the membership repair: %v", err)
+		}
+	}) {
+		return
 	}
+
 	clearMark := fmt.Sprintf(`update document_block_versions
 		set store_version = version, store_owed_at = null, store_owed_rule = %d where artifact_id = $1::uuid`, refs.BlockIndexMarkingRule)
-	for _, row := range []struct {
-		name      string
-		id        string
-		probe     string
-		owe       string
-		clear     string
-		wantReady bool
-	}{
+	for _, row := range []freezeWarmDebt{
 		{
 			name:  "document_missing_index",
 			id:    document,
@@ -293,48 +311,16 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			owe:   `update ask_block_state set windows_owed_at = now() where ask_id = $1::uuid`,
 			clear: `update ask_block_state set windows_owed_at = null where ask_id = $1::uuid`,
 		},
+		{
+			name:      "coverage_deltas_after_the_switch",
+			id:        issue,
+			probe:     "refs_and_search_queues_empty",
+			owe:       oweCoverageDelta,
+			clear:     clearCoverageDelta,
+			wantReady: true,
+		},
 	} {
-		if !t.Run(row.name, func(t *testing.T) {
-			changed, err := database.Pool.Exec(ctx, row.owe, row.id)
-			if err != nil || changed.RowsAffected() != 1 {
-				t.Fatalf("owe the fixture's work: changed %d rows: %v", changed.RowsAffected(), err)
-			}
-			probeCtx, cancel := context.WithCancel(ctx)
-			defer cancel()
-			var sample map[string]any
-			h.Record = func(label string, value any) error {
-				sample = value.(map[string]any)
-				t.Logf("%s: %+v", label, sample)
-				cancel()
-				return nil
-			}
-			_, err = h.Warm(probeCtx, p, row.name)
-			if row.wantReady {
-				if err != nil {
-					t.Fatalf("Warm blocked on debt this build does not owe: %v", err)
-				}
-			} else if !errors.Is(err, context.Canceled) {
-				t.Fatalf("Warm returned %v with persisted debt; want cancellation after observing not-ready", err)
-			}
-			for _, key := range readyProbes {
-				want := key != row.probe || row.wantReady
-				if sample[key] != want {
-					t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
-				}
-			}
-			decisions, ok := sample["decisions_step_owed"].(*int64)
-			if !ok || decisions == nil || *decisions != 0 {
-				t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
-			}
-			changed, err = database.Pool.Exec(ctx, row.clear, row.id)
-			if err != nil || changed.RowsAffected() != 1 {
-				t.Fatalf("clear only the fixture's debt: changed %d rows: %v", changed.RowsAffected(), err)
-			}
-			h.Record = record
-			if _, err := h.Warm(ctx, p, "cleared-"+row.name); err != nil {
-				t.Fatalf("Warm did not become ready after clearing the debt: %v", err)
-			}
-		}) {
+		if !t.Run(row.name, func(t *testing.T) { requireFreezeWarmDebt(t, ctx, h, p, row) }) {
 			return
 		}
 	}
@@ -356,7 +342,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		if _, err := h.Warm(probeCtx, p, "missing-search-index"); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Warm returned %v with search index %s missing; want cancellation after observing not-ready", err, index.Name)
 		}
-		for _, key := range readyProbes {
+		for _, key := range freezeWarmProbes {
 			want := key != "search_indexes"
 			if sample[key] != want {
 				t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
@@ -383,7 +369,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 			t.Fatalf("make every project's meaning-vector partition: %v", err)
 		}
-		if _, err := database.BuildMeaningVectorIndexes(ctx); err != nil {
+		if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 			t.Fatalf("build every partition's graph: %v", err)
 		}
 		var partition string
@@ -392,8 +378,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			where h.inhparent = 'public.meaning_vectors'::regclass order by c.relname limit 1`).Scan(&partition); err != nil {
 			t.Fatalf("find a project's meaning-vector partition: %v", err)
 		}
-		if _, err := database.Pool.Exec(ctx, "drop index "+partition+"_hnsw"); err != nil {
-			t.Fatalf("drop the graph of %s: %v", partition, err)
+		graph := store.MeaningGraphName(partition, "issue")
+		if _, err := database.Pool.Exec(ctx, "drop index "+graph); err != nil {
+			t.Fatalf("drop the issue graph of %s: %v", partition, err)
 		}
 		probeCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -407,15 +394,15 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		if _, err := h.Warm(probeCtx, p, "missing-meaning-vector-graph"); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Warm returned %v with %s's graph missing; want cancellation after observing not-ready", err, partition)
 		}
-		for _, key := range readyProbes {
+		for _, key := range freezeWarmProbes {
 			want := key != "meaning_vector_graphs"
 			if sample[key] != want {
 				t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
 			}
 		}
-		built, err := database.BuildMeaningVectorIndexes(ctx)
-		if err != nil || len(built) != 1 || built[0] != partition+"_hnsw" {
-			t.Fatalf("BuildMeaningVectorIndexes built %q (%v), want only %s_hnsw", built, err, partition)
+		built, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+		if err != nil || len(built) != 1 || built[0] != graph {
+			t.Fatalf("BuildMeaningVectorIndexes built %q (%v), want only %s", built, err, graph)
 		}
 		h.Record = record
 		if _, err := h.Warm(ctx, p, "rebuilt-meaning-vector-graph"); err != nil {
@@ -425,7 +412,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 
 	t.Run("legion_facts_eligible_project", func(t *testing.T) {
 		const commit = "3333333333333333333333333333333333333333"
-		stamped, identity, _ := registerHandler(t, commit)
+		stamped, identity, _ := registerFreezeWarmHandler(t, ctx, database, step, commit)
 		h.Record = record
 		if observed, err := h.Warm(ctx, stamped, "facts-stamped-baseline"); err != nil || observed != identity {
 			t.Fatalf("Warm returned identity %+v (%v), want the actual registered fixture %+v", observed, err, identity)
@@ -456,7 +443,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		if sample["legion_facts_quiet"] != false || !ok || !slices.Contains(debt, "project_whole:"+project) {
 			t.Errorf("Warm did not report the project's whole-read debt: %+v", sample)
 		}
-		for _, key := range readyProbes {
+		for _, key := range freezeWarmProbes {
 			if sample[key] != true {
 				t.Errorf("unrelated completion probe %s = %#v, want true", key, sample[key])
 			}
@@ -505,7 +492,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	})
 
 	const factsCommit = "3333333333333333333333333333333333333333"
-	stamped, identity, stopStamped := registerHandler(t, factsCommit)
+	stamped, identity, stopStamped := registerFreezeWarmHandler(t, ctx, database, step, factsCommit)
 	var project string
 	if err := database.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project); err != nil {
 		t.Fatal(err)
@@ -580,7 +567,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		if !quiet && !errors.Is(err, context.Canceled) {
 			t.Fatalf("Warm returned %v with facts debt; want cancellation after observing not-ready", err)
 		}
-		for _, key := range readyProbes {
+		for _, key := range freezeWarmProbes {
 			if sample[key] != true {
 				t.Errorf("unrelated completion probe %s = %#v, want true", key, sample[key])
 			}
@@ -688,7 +675,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		defer func() { stamped, identity = previousProcess, previousIdentity }()
 		privateStart := identity.StartedAt.Add(time.Second)
 		markAt := identity.StartedAt.Add(500 * time.Millisecond)
-		fixturePass(t, &stamped, &identity, privateStart)
+		freezeWarmPass(t, &stamped, &identity, privateStart)
 		foreignMark(t, markAt)
 		inward := identity
 		inward.FactsLoopStartUpperBound = identity.StartedAt
@@ -711,7 +698,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		truncated := time.Now().UTC().Truncate(time.Millisecond)
 		privateStart := truncated.Add(750 * time.Microsecond)
 		markAt := truncated.Add(250 * time.Microsecond)
-		fixturePass(t, &stamped, &identity, privateStart)
+		freezeWarmPass(t, &stamped, &identity, privateStart)
 		if identity.FactsPassStartedRaw != truncated.Format("2006-01-02T15:04:05.000Z07:00") {
 			t.Fatalf("the real text handler did not floor the sub-millisecond fixture: %q", identity.FactsPassStartedRaw)
 		}
@@ -785,7 +772,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			samples++
 			sample := value.(map[string]any)
 			t.Logf("%s: %+v", label, sample)
-			for _, key := range readyProbes {
+			for _, key := range freezeWarmProbes {
 				want := key != "block_grammar_owed_empty" || samples == 4
 				if sample[key] != want {
 					t.Errorf("completion probe %s = %#v, want %t on sample %d", key, sample[key], want, samples)
@@ -861,7 +848,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		}
 		previous := identity
 		stopStamped()
-		stamped, identity, stopStamped = registerHandler(t, factsCommit)
+		stamped, identity, stopStamped = registerFreezeWarmHandler(t, ctx, database, step, factsCommit)
 		if identity.ID == previous.ID || !identity.StartedAt.After(previous.StartedAt) {
 			t.Fatalf("the restarted fixture has not acquired its own later registry identity: before %+v, after %+v", previous, identity)
 		}
@@ -880,4 +867,141 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	}) {
 		return
 	}
+}
+
+func TestFreezeWarmWaitsForCoverageDeltasBeforeTheSwitch(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `with seeded as (update refs_one_source_seed_cursor set done_at = now()),
+			repaired as (update embedding_window_membership_repair set writers_drained_at = now(), seed_kind = 4, completed_at = now())
+		insert into text_tree_rebuild (version, through, done) values ($1, now(), true)`, pmdoc.DisplayTreeVersionNow()); err != nil {
+		t.Fatalf("record the passes over the empty database: %v", err)
+	}
+	step := docs.NewDecisionStep(database, "c0ffee", slog.New(slog.DiscardHandler))
+	if err := step.Boot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := step.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, _, _ := registerFreezeWarmHandler(t, ctx, database, step, "")
+	h := freezetest.Harness{DB: database, Record: func(label string, value any) error {
+		t.Logf("%s: %+v", label, value)
+		return nil
+	}}
+	if _, err := h.Warm(ctx, p, "before-switch-baseline"); err != nil {
+		t.Fatalf("warm the database from before the switch: %v", err)
+	}
+	requireFreezeWarmDebt(t, ctx, h, p, freezeWarmDebt{
+		name:  "coverage_deltas_before_the_switch",
+		id:    "waiting",
+		probe: "refs_and_search_queues_empty",
+		owe:   oweCoverageDelta,
+		clear: clearCoverageDelta,
+	})
+}
+
+const (
+	oweCoverageDelta   = `insert into search_coverage_deltas (kind, model, matched, dead, items) values ('issue', $1, false, false, 1)`
+	clearCoverageDelta = `delete from search_coverage_deltas where model = $1`
+)
+
+var freezeWarmProbes = []string{
+	"search_indexes", "boot_cursors_empty", "refs_and_search_queues_empty", "current_display_tree_done",
+	"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
+	"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
+	"comment_windows_empty", "message_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
+	"window_membership_repaired",
+}
+
+type freezeWarmDebt struct {
+	name      string
+	id        string
+	probe     string
+	owe       string
+	clear     string
+	wantReady bool
+}
+
+func requireFreezeWarmDebt(t *testing.T, ctx context.Context, h freezetest.Harness, p freezetest.Process, row freezeWarmDebt) {
+	t.Helper()
+	changed, err := h.DB.Pool.Exec(ctx, row.owe, row.id)
+	if err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("owe the fixture's work: changed %d rows: %v", changed.RowsAffected(), err)
+	}
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var sample map[string]any
+	observed := h
+	observed.Record = func(label string, value any) error {
+		sample = value.(map[string]any)
+		t.Logf("%s: %+v", label, sample)
+		cancel()
+		return nil
+	}
+	_, err = observed.Warm(probeCtx, p, row.name)
+	if row.wantReady {
+		if err != nil {
+			t.Fatalf("Warm blocked on debt this build does not owe: %v", err)
+		}
+	} else if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Warm returned %v with persisted debt; want cancellation after observing not-ready", err)
+	}
+	for _, key := range freezeWarmProbes {
+		want := key != row.probe || row.wantReady
+		if sample[key] != want {
+			t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
+		}
+	}
+	decisions, ok := sample["decisions_step_owed"].(*int64)
+	if !ok || decisions == nil || *decisions != 0 {
+		t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
+	}
+	changed, err = h.DB.Pool.Exec(ctx, row.clear, row.id)
+	if err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("clear only the fixture's debt: changed %d rows: %v", changed.RowsAffected(), err)
+	}
+	if _, err := h.Warm(ctx, p, "cleared-"+row.name); err != nil {
+		t.Fatalf("Warm did not become ready after clearing the debt: %v", err)
+	}
+}
+
+func freezeWarmPass(t *testing.T, p *freezetest.Process, identity *legionfacts.ProcessIdentity, started time.Time) {
+	t.Helper()
+	var log bytes.Buffer
+	slog.New(slog.NewTextHandler(&log, nil)).Info("dispatch: Legion facts pass started", "started", started)
+	raw, ok := horizontest.Field(strings.TrimSuffix(log.String(), "\n"), "started")
+	if !ok {
+		t.Fatal("the canonical fixture pass line has no started field")
+	}
+	identity.FactsPassStartedRaw = raw
+	identity.FactsLoopStartUpperBound = started.Truncate(time.Millisecond).Add(time.Millisecond)
+	p.Logs = func() string { return log.String() }
+}
+
+func registerFreezeWarmHandler(t *testing.T, ctx context.Context, database *store.Store, step *docs.DecisionStep, commit string) (freezetest.Process, legionfacts.ProcessIdentity, func()) {
+	t.Helper()
+	registration, err := processes.Register(ctx, database.Pool, processes.Instance{
+		Commit: commit, SigningKeys: []string{"freeze-warm-fixture-key"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("register the health fixture: %v", err)
+	}
+	stop := sync.OnceFunc(func() {
+		if err := registration.Deregister(context.Background()); err != nil {
+			t.Errorf("deregister the health fixture: %v", err)
+		}
+	})
+	t.Cleanup(stop)
+	var identity legionfacts.ProcessIdentity
+	if err := database.Pool.QueryRow(ctx, `select instance::text, commit, started_at
+		from server_processes where instance = $1::uuid`, registration.ID).
+		Scan(&identity.ID, &identity.Commit, &identity.StartedAt); err != nil {
+		t.Fatalf("read the registered health fixture's actual identity: %v", err)
+	}
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, step, issuers{}, nil)
+	p := freezetest.Process{URL: serviceDescServer(t, handler)}
+	freezeWarmPass(t, &p, &identity, time.Now().UTC())
+	return p, identity, stop
 }

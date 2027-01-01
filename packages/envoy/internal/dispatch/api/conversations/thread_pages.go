@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 )
@@ -45,31 +46,40 @@ var messageThreadPageQuery = `
 
 func (s *Server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadpage.Page, trees bool) (messageThreadPage, error) {
 	pool := s.Deps.Store.Pool
-	selected, err := threadpage.Read(ctx, pool, messageThreadPageQuery, append(page.Args(key), page.Person, core.LegionDaemonSessionOf(key))...)
+	selected, err := s.selectMessageThreads(ctx, pool, key, page)
 	if err != nil {
 		return messageThreadPage{}, err
 	}
-	result := messageThreadPage{Threads: make([]messageThreadRow, 0, len(selected.Positions))}
-	result.Before, result.Remaining = selected.Older()
-	if len(selected.Positions) == 0 {
-		return result, nil
+	rows, err := s.readSelectedMessageThreads(ctx, pool, who, selected)
+	if err != nil {
+		return messageThreadPage{}, err
 	}
-	rows, err := pool.Query(ctx, `select `+core.MessageColumns+`
+	reads := s.shapeMessageThreads(ctx, rows, trees)
+	result := messageThreadPage{Threads: make([]messageThreadRow, len(reads))}
+	result.Before, result.Remaining = selected.Older()
+	for i, read := range reads {
+		result.Threads[i] = messageThreadRow{messageRead: read, LastActivityAt: selected.Positions[i].Activity()}
+	}
+	return result, nil
+}
+
+func (s *Server) selectMessageThreads(ctx context.Context, q core.Queryer, key string, page threadpage.Page) (threadpage.Selected, error) {
+	return threadpage.Read(ctx, q, messageThreadPageQuery, append(page.Args(key), page.Person, core.LegionDaemonSessionOf(key))...)
+}
+
+func (s *Server) readSelectedMessageThreads(ctx context.Context, q core.Queryer, who model.Actor, selected threadpage.Selected) (messageThreadRows, error) {
+	if len(selected.Positions) == 0 {
+		return messageThreadRows{}, nil
+	}
+	rows, err := q.Query(ctx, `select `+conversationkit.MessageColumns+`
   from unnest($1::uuid[]) with ordinality picked(thread_id, pos)
   join messages on id = picked.thread_id order by picked.pos`, selected.IDs())
 	if err != nil {
-		return messageThreadPage{}, err
+		return messageThreadRows{}, err
 	}
-	roots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Message, error) { return core.ScanMessage(row) })
+	roots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Message, error) { return conversationkit.ScanMessage(row) })
 	if err != nil {
-		return messageThreadPage{}, err
+		return messageThreadRows{}, err
 	}
-	reads, err := s.hydrateMessageThreads(ctx, who, roots, trees)
-	if err != nil {
-		return messageThreadPage{}, err
-	}
-	for i, read := range reads {
-		result.Threads = append(result.Threads, messageThreadRow{messageRead: read, LastActivityAt: selected.Positions[i].Activity()})
-	}
-	return result, nil
+	return s.readMessageThreadRows(ctx, q, who, roots)
 }

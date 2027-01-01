@@ -31,8 +31,8 @@ func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 	rig.tick()
 	rig.tick()
 
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %+v of a round whose role the pause stopped", notices)
+	if notices := rig.stallNotices(); len(notices) != 0 {
+		t.Fatalf("the issue's architect was told %+v of a round whose role the pause stopped", notices)
 	}
 	if rows := rig.rows(record.OutboxKindNotice); len(rows) != 0 {
 		t.Fatalf("an architect was told %d notices of a round whose role the pause stopped, want none", len(rows))
@@ -49,7 +49,7 @@ func TestTheLastWordRefusesAReplacementWhenTheProjectPauses(t *testing.T) {
 		rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused}, readyWorker(claim.RoleImplementer))
 		rig.drifts(podUpdateDrift)
 		rig.tick()
-		rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+		rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
 		rig.signal(claim.RoleImplementer, "a1b2c3d")
 		rig.settleAll()
 		entered := false

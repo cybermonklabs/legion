@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,7 +55,7 @@ func UploadFormDocument(t *testing.T, handler http.Handler, issue, name, markdow
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload %s to %s: status=%d body=%s", name, issue, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, response).Artifact
+	return apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, response).Artifact
 }
 
 type approvalRequestRead struct {
@@ -166,9 +167,7 @@ func ReopenFormIssue(t *testing.T, tree SpecFormTree, issue string) int {
 	t.Helper()
 	apitest.CloseIssue(t, tree.Handler, issue)
 	seq := apitest.LastIssueSeq(t, tree.Database, issue)
-	if response := apitest.DispatchRequest(t, tree.Handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": "todo"}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("reopen %s: status=%d body=%s", issue, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, tree.Handler, issue, map[string]string{"status": "todo"}, "alice")
 	return seq
 }
 

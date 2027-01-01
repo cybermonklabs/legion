@@ -1,6 +1,7 @@
 import { drawCellLineWidths, type ProseMirrorNode } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import {
+  type ComponentType,
   type ReactNode,
   type RefObject,
   useContext,
@@ -21,6 +22,7 @@ import {
   askShellSlots,
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
+import { drawAgentTimestamps } from "./agent-timestamps";
 import { drawCodeHighlights } from "./code-highlighting";
 import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
@@ -67,6 +69,7 @@ import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./ref
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { buildDispatchReference } from "./routes";
 import type { TaskCommentScope } from "./task-comments";
+import { drawDateMentions } from "./time-link";
 import { sameDisplayTree } from "./tree-fragment";
 import { type HoldsTreeRow, useHoldsTreeRow } from "./tree-row-words";
 
@@ -125,12 +128,21 @@ export type PaintMarkdown = (
   beforeAttach?: BeforeMarkdownAttach
 ) => void;
 
+interface PortalledParts {
+  readonly asks: readonly AskBlockHost[];
+  readonly Card: ComponentType<{ host: AskBlockHost }> | undefined;
+  readonly pictures: readonly PictureAnchor[];
+  readonly pictureVariant: "block" | "framed" | "inline";
+  readonly preserving: boolean;
+  readonly references: readonly ReferenceAnchor[];
+}
+
 export interface RenderedMarkdown {
   drawnReferences: ReferenceLinking | undefined;
   isFallback: boolean;
   isPending: boolean;
   isSource: boolean;
-  portals: ReactNode;
+  portals: PortalledParts;
 }
 
 export type DecorateMarkdown = (element: HTMLElement) => void;
@@ -228,6 +240,7 @@ export type RenderedMarkdownOptions = {
   pictures?: "block" | "framed" | "inline";
   decorate?: DecorateMarkdown;
   keepsPlace?: boolean;
+  localizeAgentTimestamps?: boolean;
   transformReferences?: TransformReferenceAnchors;
   onRendered?: (current: boolean) => void;
   onPaintFailed?: () => void;
@@ -310,6 +323,16 @@ function framePictures(body: HTMLElement): void {
 
 const referenceWords = new WeakMap<Element, string>();
 
+function wordsBeside(link: Element, picture: Element | null): string | null {
+  if (picture === null) return link.textContent;
+  let words = "";
+  const texts = link.ownerDocument.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+  for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+    if (!picture.contains(text)) words += text.nodeValue ?? "";
+  }
+  return words;
+}
+
 function focusKeys(node: Element): readonly string[] {
   const picture = node.getAttribute("data-dispatch-picture");
   const reference = node.getAttribute("data-dispatch-ref");
@@ -324,21 +347,20 @@ function focusKeys(node: Element): readonly string[] {
             held.getAttribute(HELD_IMAGE_SOURCE) ?? held.getAttribute("src"),
             held.getAttribute("alt"),
           ];
-  if (picture === null && reference === null) {
-    const address = [
-      ...kind,
-      node.getAttribute("href"),
-      node.getAttribute("type"),
-      node.textContent,
-    ];
-    const link = JSON.stringify(address);
-    return [held === null ? link : JSON.stringify([...address, ...shows]), link];
-  }
-  const words =
-    picture === null
-      ? (referenceWords.get(node) ?? node.textContent)
-      : node.getAttribute("data-picture-caption");
-  return [JSON.stringify([...kind, words, ...shows]), JSON.stringify(kind)];
+  const plain = picture === null && reference === null;
+  const named = plain
+    ? [...kind, node.getAttribute("href"), node.getAttribute("type"), wordsBeside(node, held)]
+    : [
+        ...kind,
+        picture === null
+          ? (referenceWords.get(node) ?? node.textContent)
+          : node.getAttribute("data-picture-caption"),
+      ];
+  return [
+    JSON.stringify([...named, node.getAttribute("title"), ...shows]),
+    JSON.stringify([...named, ...shows]),
+    JSON.stringify(plain ? named : kind),
+  ];
 }
 
 function focusMatches(
@@ -656,6 +678,7 @@ export function useRenderedMarkdown(
     pictures = "block",
     decorate,
     keepsPlace = true,
+    localizeAgentTimestamps = false,
     onRendered,
     onPaintFailed,
     paintInSlices,
@@ -877,7 +900,11 @@ export function useRenderedMarkdown(
         return;
       }
       setIsFallback(false);
-      const beforeAttach = references === undefined ? prepareDraftMarkdown : undefined;
+      const beforeAttach = (body: ParentNode): void => {
+        if (localizeAgentTimestamps) drawAgentTimestamps(body);
+        drawDateMentions(body);
+        if (references === undefined) prepareDraftMarkdown(body);
+      };
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
       const paintHeld = heldForPaint.current;
       const paintEngine = paintHeld ? { ...engine, serializer: engine.heldSerializer } : engine;
@@ -1117,6 +1144,7 @@ export function useRenderedMarkdown(
     framed,
     holdsTreeRow,
     host,
+    localizeAgentTimestamps,
     markdown,
     paint,
     paintInSlices,
@@ -1140,9 +1168,7 @@ export function useRenderedMarkdown(
 
   useLayoutEffect(() => {
     const element = root.current;
-    if (element === null || referenceAnchors.length === 0) {
-      return;
-    }
+    if (element === null) return;
     return registerBodyReferences(element, referenceAnchors);
   }, [referenceAnchors, root]);
 
@@ -1160,15 +1186,32 @@ export function useRenderedMarkdown(
     owed.hold.release();
   }, [askHosts, pictureAnchors, referenceAnchors]);
 
-  const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
-
   return {
     drawnReferences,
     isFallback,
     isPending,
     isSource,
-    portals: [
-      ...portals.references.map(
+    portals: {
+      ...useHeldMarkdown(referenceAnchors, pictureAnchors),
+      asks: askHosts,
+      Card,
+      pictureVariant: pictures,
+      preserving,
+    },
+  };
+}
+
+export function MarkdownPortals({
+  asks,
+  Card,
+  pictures,
+  pictureVariant,
+  preserving,
+  references,
+}: PortalledParts): ReactNode {
+  return (
+    <>
+      {references.map(
         ({ address, anchor, host, holdsPicture, key, marked, reads, route, text, wordsKept }) =>
           createPortal(
             <RefLink
@@ -1184,8 +1227,8 @@ export function useRenderedMarkdown(
             host,
             preserving ? `ref-${portalKey(host)}` : key
           )
-      ),
-      ...portals.pictures.map((picture) =>
+      )}
+      {pictures.map((picture) =>
         createPortal(
           picture.route === undefined ? (
             <FramedPicture
@@ -1200,18 +1243,18 @@ export function useRenderedMarkdown(
               linked={picture.linked}
               linkRoute={picture.linkRoute}
               route={picture.route}
-              variant={pictures}
+              variant={pictureVariant}
             />
           ),
           picture.anchor,
           preserving ? `picture-${portalKey(picture.anchor)}` : picture.key
         )
-      ),
-      ...(Card === undefined
-        ? []
-        : askHosts.map((host) => (
-            <Card host={host} key={`ask-${preserving ? portalKey(host.header) : host.key}`} />
-          ))),
-    ],
-  };
+      )}
+      {Card === undefined
+        ? null
+        : asks.map((host) => (
+            <Card host={host} key={preserving ? portalKey(host.header) : host.key} />
+          ))}
+    </>
+  );
 }

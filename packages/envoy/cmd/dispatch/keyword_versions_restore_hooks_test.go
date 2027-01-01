@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
@@ -31,7 +30,7 @@ func runKeywordVersionsRestore(t *testing.T, database *store.Store) (int, string
 
 func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 	t.Parallel()
-	database := storetest.OpenFilled(t, restoreTemplate)
+	database := openTemplate(t, restoreTemplate)
 	parent := t
 	var (
 		whole, sweptVectors map[string]string

@@ -34,14 +34,16 @@ const MainAt4975VisibilityHead = `coalesce((select visible_node.visibility <> 'a
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)`
 
+const IssueSearchVector = "issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))"
+
 const MainAt4975SearchKeywordLegs = `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
-         false as own, ts_rank_cd(i.search, q.tsq, 32) as r
+         false as own, ts_rank_cd(` + IssueSearchVector + `, q.tsq, 32) as r
     from issues i, q
-   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and ($2 = '' or i.project_key = $2)
+   where ` + IssueSearchVector + ` @@ q.tsq and not (i.key = any(q.own_keys)) and ($2 = '' or i.project_key = $2)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or i.updated_at >= q.updated_since)
@@ -49,7 +51,7 @@ const MainAt4975SearchKeywordLegs = `
   select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         true, ts_rank_cd(i.search, q.tsq, 32)
+         true, ts_rank_cd(` + IssueSearchVector + `, q.tsq, 32)
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ($2 = '' or i.project_key = $2)
      and (q.status_filter = '' or i.status = q.status_filter)
@@ -640,9 +642,9 @@ const mainAt4975RelatedKeywordLegs = `
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
-         false as own, ((select sum(w.idf) from term_weights w where i.search @@ w.tq) + 0.001 * ts_rank_cd(i.search, q.tsq, 32)) as r
+         false as own, ((select sum(w.idf) from term_weights w where ` + IssueSearchVector + ` @@ w.tq) + 0.001 * ts_rank_cd(` + IssueSearchVector + `, q.tsq, 32)) as r
     from issues i, q
-   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and ($2 = '' or i.project_key = $2)
+   where ` + IssueSearchVector + ` @@ q.tsq and not (i.key = any(q.own_keys)) and ($2 = '' or i.project_key = $2)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or i.updated_at >= q.updated_since)
@@ -650,7 +652,7 @@ const mainAt4975RelatedKeywordLegs = `
   select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         true, ((select sum(w.idf) from term_weights w where i.search @@ w.tq) + 0.001 * ts_rank_cd(i.search, q.tsq, 32))
+         true, ((select sum(w.idf) from term_weights w where ` + IssueSearchVector + ` @@ w.tq) + 0.001 * ts_rank_cd(` + IssueSearchVector + `, q.tsq, 32))
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ($2 = '' or i.project_key = $2)
      and (q.status_filter = '' or i.status = q.status_filter)
@@ -979,3 +981,14 @@ func (a StatementAnswer) Page(offset, limit int) StatementAnswer {
 	return StatementAnswer{Total: a.Total, Reachable: a.Reachable,
 		Items: a.Items[min(offset, len(a.Items)):min(offset+limit, len(a.Items))]}
 }
+
+const SearchWithoutApproximateIndexes = `do $$
+	declare approximate record;
+	begin
+		for approximate in
+			select c.oid::regclass as index from pg_class c join pg_am a on a.oid = c.relam
+			where c.relkind = 'i' and a.amname in ('hnsw', 'ivfflat')
+		loop
+			execute 'drop index ' || approximate.index;
+		end loop;
+	end $$`

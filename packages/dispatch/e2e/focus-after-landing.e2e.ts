@@ -195,7 +195,7 @@ test("Edit token Save returns focus to its Edit opener once saving lands", async
   await pressAndRelease(
     edit.getByRole("button", { exact: true, name: "Save" }),
     "PATCH",
-    /\/api\/v1\/me\/agent-tokens\/[^/]+$/
+    /\/api\/v2\/me\/agent-tokens\/[^/]+$/
   );
 
   await expect(edit).toHaveCount(0);
@@ -632,6 +632,12 @@ async function dismissThreadsOf(issue: string) {
   expect(dismissed, "the dismissal takes the ask's one thread out of the Inbox").toBe(1);
 }
 
+async function retype(box: Locator) {
+  await box.selectText();
+  await box.pressSequentially(CHANGED_WORDS);
+  await expect(box).toHaveValue(CHANGED_WORDS);
+}
+
 async function openThreadChange(page: Page, at: ChangeIn): Promise<ThreadChange> {
   await seedProject();
   const next = at === "inbox" ? await seedAsk("Replay mirror", "Which mirror?") : undefined;
@@ -644,8 +650,7 @@ async function openThreadChange(page: Page, at: ChangeIn): Promise<ThreadChange>
   await expect(row(page, askId)).toHaveCount(0);
   const form = await pressThreadChange(page, at, askId);
   const box = form.getByLabel("Your answer");
-  await box.fill(CHANGED_WORDS);
-  await expect(box).toHaveValue(CHANGED_WORDS);
+  await retype(box);
   const item = isPhone(page) ? readingView(page) : inboxPane(page);
   const moveToInbox = item.getByRole("button", {
     includeHidden: isPhone(page),
@@ -974,7 +979,7 @@ test("Retry of a kept Save answer pressed from the keyboard in a Done row the co
   );
   await expect(retry, "the change form opened again offers the kept Save's Retry").toBeVisible();
   await page.unroute(answer.path, lost);
-  await change.box.fill(CHANGED_WORDS);
+  await retype(change.box);
   await keepChange(page, change);
   const pressed = await pressAndRead(retry);
   await expectMovedOn(page, await movedBackUnderThread(page, change), pressed);
@@ -1053,7 +1058,7 @@ test("at 1280 px the reader's own Priority pick that takes the open last row out
     await page.keyboard.press("ArrowDown");
     const search = listOf(picker).getByRole("combobox");
     await expect(search).toBeFocused();
-    await search.pressSequentially("P2");
+    await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await expect.poll(held.count, { message: "Enter sends one pick" }).toBe(1);
     await expect(pendingWrites(page).getByRole("status")).toHaveText("Saving 1 change…");
