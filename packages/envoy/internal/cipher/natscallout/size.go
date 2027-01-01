@@ -180,16 +180,20 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 	}
 	if deps.ClickHouseIssuer != "" {
 		clients = append(clients, admittedClient{answerSubject{kind: credentialClickHouse}, labels(clickHouseRecord), func(layout natslayout.Layout) (Decision, bool, error) {
-			return clickHouseDecision(userKey, layout), true, nil
+			decision, placed := clickHouseDecision(userKey, layout)
+			return decision, placed, nil
 		}})
 	}
 	for _, entry := range settings.Services {
 		service := labels(serviceRecords(entry.Account.Address, measuredID)...)
 		if entry.Kind != config.NATSOperator {
 			if grant, admitted := longestGrant(deps, entry); admitted {
-				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind)}, service, func(layout natslayout.Layout) (Decision, bool, error) {
-					return serviceDecision(entry, entry.User(), grant, layout), true, nil
-				}})
+				for _, user := range entry.Users() {
+					clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind)}, service, func(layout natslayout.Layout) (Decision, bool, error) {
+						decision, placed := serviceDecision(entry, user, grant, layout)
+						return decision, placed, nil
+					}})
+				}
 			}
 			continue
 		}

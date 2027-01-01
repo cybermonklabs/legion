@@ -1,0 +1,389 @@
+//go:build unix
+
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+// nativeHub is a server of the new set, on the file that the hub component renders for it. It is a process of
+// its own, so that it can be the nats-server that NATS publishes: releasedNATSServer names that one, and
+// without it the server is this module's own.
+type nativeHub struct {
+	binary, dir      string
+	address, monitor string
+	file             string
+	process          *cmdtest.Process
+}
+
+const (
+	releasedNATSServer = "CIPHERD_RELEASED_NATS_SERVER"
+	renderedNativeFile = "../../infra/core/testdata/authorization-native.golden"
+)
+
+type nativeStore struct{ stream, account, subjects string }
+
+var nativeStores = []nativeStore{
+	{"ENVOY_MAILBOXES", "MAILBOXES", "notifications.envoy.mailbox.session.>"},
+	{"ENVOY_ROLE_MAILBOXES_0", "MAILBOXES", "notifications.envoy.mailbox.role.0.*.*.*"},
+	{"ENVOY_ROLE_MAILBOXES_1", "MAILBOXES", "notifications.envoy.mailbox.role.1.*.*.*"},
+	{"ENVOY_ROLE_MAILBOXES_2", "MAILBOXES", "notifications.envoy.mailbox.role.2.*.*.*"},
+	{"ENVOY_ROLE_MAILBOXES_3", "MAILBOXES", "notifications.envoy.mailbox.role.3.*.*.*"},
+	{"KV_envoy_role_leases", "ROLELEASES", "$KV.envoy_role_leases.>"},
+	{"KV_envoy_role_succession", "ROLESUCCESSION", "$KV.envoy_role_succession.>"},
+	{"KV_envoy_fanout", "STORE", "$KV.envoy_fanout.>"},
+	{"KV_envoy_fanout_liveness", "STORE", "$KV.envoy_fanout_liveness.>"},
+	{"KV_envoy_session_records", "STORE", "$KV.envoy_session_records.>"},
+	{"KV_envoy_role_outcomes", "STORE", "$KV.envoy_role_outcomes.>"},
+}
+
+func storesOf(account string) []string {
+	var streams []string
+	for _, store := range nativeStores {
+		if store.account == account {
+			streams = append(streams, store.stream)
+		}
+	}
+	return streams
+}
+
+func newNativeHub(t *testing.T, keys testnats.CalloutKeys) *nativeHub {
+	t.Helper()
+	h := &nativeHub{dir: t.TempDir(), address: reservedAddress(t), monitor: reservedAddress(t), file: nativeFile(t, keys)}
+	if h.binary = os.Getenv(releasedNATSServer); h.binary == "" {
+		h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "nats-server", Target: "github.com/nats-io/nats-server/v2"})
+	} else if !filepath.IsAbs(h.binary) {
+		h.binary = filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(h.binary))
+	}
+	return h
+}
+
+func reservedAddress(t *testing.T) string {
+	t.Helper()
+	ip := testport.LoopbackIP()
+	reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte(ip)})
+	if err != nil {
+		t.Fatalf("reserve an address for a server of the new set: %v", err)
+	}
+	t.Cleanup(func() { _ = syscall.Close(reservation) })
+	return net.JoinHostPort(ip.String(), strconv.Itoa(port))
+}
+
+func nativeFile(t *testing.T, keys testnats.CalloutKeys) string {
+	t.Helper()
+	rendered, err := os.ReadFile(renderedNativeFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(rendered)
+	for pattern, key := range map[string]string{
+		`"nkey": "(U[A-Z2-7]{55})"`: keys.ServicePublic,
+		`issuer: "(A[A-Z2-7]{55})"`: keys.IssuerPublic,
+		`xkey: "(X[A-Z2-7]{55})"`:   keys.XKeyPublic,
+	} {
+		found := regexp.MustCompile(pattern).FindAllStringSubmatch(text, -1)
+		if len(found) != 1 {
+			t.Fatalf("%s holds %d keys of the form %s, want 1", renderedNativeFile, len(found), pattern)
+		}
+		text = strings.ReplaceAll(text, found[0][1], key)
+	}
+	return text
+}
+
+func (h *nativeHub) url() string { return "nats://" + h.address }
+
+func (h *nativeHub) start(t *testing.T) {
+	t.Helper()
+	h.startOn(t, h.file)
+}
+
+func (h *nativeHub) startOn(t *testing.T, file string) {
+	t.Helper()
+	path := filepath.Join(h.dir, "nats.conf")
+	text := fmt.Sprintf("listen: %q\nhttp: %q\njetstream { store_dir: %q }\n%s", h.address, h.monitor, filepath.Join(h.dir, "store"), file)
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.process = cmdtest.Start(t, "a server of the new set", exec.Command(h.binary, "-c", path))
+	h.process.WaitForOutput(t, "Server is ready")
+}
+
+func (h *nativeHub) stop(t *testing.T) {
+	t.Helper()
+	h.process.Terminate(t)
+	h.process.WaitExit(t, "its stop")
+}
+
+func (h *nativeHub) makeStores(t *testing.T) {
+	t.Helper()
+	accounts := map[string]string{}
+	for _, store := range nativeStores {
+		accounts[store.account] = fmt.Sprintf("  %s { jetstream: enabled, users: [ { user: %q, password: %q } ] }\n", store.account, store.account, store.account)
+	}
+	file := "accounts {\n"
+	for _, text := range accounts {
+		file += text
+	}
+	h.startOn(t, file+"}\n")
+	for _, store := range nativeStores {
+		conn, err := nats.Connect(h.url(), nats.UserInfo(store.account, store.account), nats.NoReconnect())
+		if err != nil {
+			t.Fatal(err)
+		}
+		js, err := conn.JetStream()
+		if err == nil {
+			_, err = js.AddStream(&nats.StreamConfig{Name: store.stream, Subjects: []string{store.subjects}})
+		}
+		conn.Close()
+		if err != nil {
+			t.Fatalf("make the store %s: %v", store.stream, err)
+		}
+	}
+	h.stop(t)
+}
+
+func (h *nativeHub) connections(t *testing.T) []*natsserver.ConnInfo {
+	t.Helper()
+	response, err := http.Get("http://" + h.monitor + "/connz?auth=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var list natsserver.Connz
+	if err := json.NewDecoder(response.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	return list.Conns
+}
+
+type setsStand struct {
+	*pathStand
+	native *nativeHub
+}
+
+func programAccount(kind config.NATSServiceKind) string {
+	return "system:serviceaccount:example-ns:example-" + string(kind)
+}
+
+func everyProgram() string {
+	var entries []string
+	for _, kind := range config.NATSServiceKinds() {
+		head := "-/*"
+		switch kind {
+		case config.NATSConnectionCut:
+			continue
+		case config.NATSDispatch, config.NATSDispatchListener, config.NATSListener, config.NATSWebhookListener:
+			head = "example-hub/*"
+		case config.NATSEdgeListener:
+			head = "fixture-listener/EXAMPLE"
+		case config.NATSProofFrontier:
+			head = "-/EXAMPLE"
+		}
+		entries = append(entries, string(kind)+"/"+head+"="+programAccount(kind))
+	}
+	return strings.Join(entries, " ")
+}
+
+func newSetsStand(t *testing.T) *setsStand {
+	t.Helper()
+	s := &setsStand{pathStand: newPathStandOn(t, storetest.URL(t), deployedTimesBuild())}
+	s.native = newNativeHub(t, s.keys)
+	s.env = append(s.env, "BROKER_NATS_SERVICES="+everyProgram())
+	return s
+}
+
+func (s *setsStand) onBothSets() []string {
+	return []string{"BROKER_NATIVE_NATS_URLS=" + s.native.url()}
+}
+
+// program is a login of one kind. Describes are the stores of the new set whose state it may read there, and reads
+// those whose messages it may read. Unsaid are those of which this test says neither.
+type program struct {
+	kind                     config.NATSServiceKind
+	user, account, inbox     string
+	right                    natsgrant.Permissions
+	describes, reads, unsaid []string
+}
+
+func (p program) String() string { return string(p.kind) + " as " + p.user }
+
+func (s *setsStand) signIn(t *testing.T, url string, p program) (*nats.Conn, error) {
+	t.Helper()
+	return nats.Connect(url, nats.UserInfo(p.user, s.platformToken(t, programAccount(p.kind))), nats.CustomInboxPrefix(p.inbox),
+		nats.Name(p.String()), nats.NoReconnect(), nats.Timeout(10*time.Second), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
+}
+
+func (s *setsStand) requireIn(t *testing.T, url string, p program) *nats.Conn {
+	t.Helper()
+	conn, err := s.signIn(t, url, p)
+	if err != nil {
+		t.Fatalf("%s is refused at %s: %v", p, url, err)
+	}
+	t.Cleanup(conn.Close)
+	return conn
+}
+
+func (s *setsStand) awaitIn(t *testing.T, url string, p program) *nats.Conn {
+	t.Helper()
+	var conn *nats.Conn
+	var err error
+	if !testwait.Holds(soon, 100*time.Millisecond, func() bool {
+		conn, err = s.signIn(t, url, p)
+		return err == nil
+	}) {
+		t.Fatalf("%s is refused at %s: %v", p, url, err)
+	}
+	t.Cleanup(conn.Close)
+	return conn
+}
+
+// ask sends one request and waits until the server refuses it, until nobody is there to answer it, or until its
+// answer is here.
+func ask(t *testing.T, conn *nats.Conn, subject, body string) error {
+	t.Helper()
+	answers, err := conn.SubscribeSync(conn.NewInbox())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = answers.Unsubscribe() }()
+	if err := conn.PublishRequest(subject, answers.Subject, []byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.FlushTimeout(10 * time.Second); err != nil {
+		t.Fatalf("the connection ended after a request on %s: %v", subject, err)
+	}
+	if refused := conn.LastError(); errors.Is(refused, nats.ErrPermissionViolation) && strings.Contains(refused.Error(), strconv.Quote(subject)) {
+		return refused
+	}
+	answer, err := answers.NextMsg(10 * time.Second)
+	if err == nil && len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
+		err = nats.ErrNoResponders
+	}
+	return err
+}
+
+func callsOn(right natsgrant.Permissions, store nativeStore) []string {
+	literal := strings.NewReplacer("*", "x", ">", "x")
+	var calls []string
+	for _, entry := range right.Publish {
+		if strings.HasPrefix(entry, "$JS.API.") {
+			if slices.Contains(strings.Split(entry, "."), store.stream) {
+				calls = append(calls, literal.Replace(entry))
+			}
+		} else if subject, kept := natsgrant.SubjectsMeet(entry, store.subjects); kept {
+			calls = append(calls, literal.Replace(subject))
+		}
+	}
+	return calls
+}
+
+// everyProgramAs are the sign-ins of the kinds that everyProgram lists, each as the user that its kind has on
+// today's servers.
+func everyProgramAs() []program {
+	var programs []program
+	for _, kind := range config.NATSServiceKinds() {
+		if kind != config.NATSConnectionCut {
+			programs = append(programs, program{kind: kind, user: config.NATSService{Kind: kind}.User(), inbox: "_INBOX_test"})
+		}
+	}
+	return programs
+}
+
+func (s *setsStand) begin(t *testing.T, settings ...string) *brokerProcess {
+	t.Helper()
+	broker := startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, settings)})
+	s.brokers = []*brokerProcess{broker}
+	return broker
+}
+
+func (s *setsStand) scrape(t *testing.T, metric, labels string) float64 {
+	t.Helper()
+	value, shown := scrapeMetric(t, s.brokers[0].MetricsAddr(t), metric)[labels]
+	if !shown {
+		t.Fatalf("the auth service shows no %s{%s}", metric, labels)
+	}
+	return value
+}
+
+func refusals(hub string, p program, reason string) string {
+	return fmt.Sprintf("%skind=%q,outcome=\"refused\",reason=%q", hub, string(p.kind), reason)
+}
+
+const onNewServersLabel = `hub="native"`
+
+func (s *setsStand) requireRefusedOnNewServers(t *testing.T, p program, reason string) {
+	t.Helper()
+	series := refusals(onNewServersLabel+",", p, reason)
+	before := scrapeMetric(t, s.brokers[0].MetricsAddr(t), "broker_nats_callout_decisions_total")[series]
+	conn, err := s.signIn(t, s.native.url(), p)
+	if err == nil {
+		conn.Close()
+		t.Fatalf("%s is let in on the new servers", p)
+	}
+	if !errors.Is(err, nats.ErrAuthorization) {
+		t.Fatalf("%s is refused on the new servers with %v, want %v", p, err, nats.ErrAuthorization)
+	}
+	if after := s.scrape(t, "broker_nats_callout_decisions_total", series); after != before+1 {
+		t.Errorf("the refusal of %s went from %v to %v under {%s}, want one more", p, before, after, series)
+	}
+}
+
+func (s *setsStand) requireOnlyTheAuthServiceInG(t *testing.T) {
+	t.Helper()
+	services := 0
+	for _, conn := range s.native.connections(t) {
+		switch {
+		case conn.Account != "$G":
+		case strings.HasPrefix(conn.Name, "envoy-broker-callout"):
+			services++
+		default:
+			t.Errorf("%q stands beside the auth service in $G on the new servers", conn.Name)
+		}
+	}
+	if services != 1 {
+		t.Errorf("%d auth services stand in $G on the new servers, want 1", services)
+	}
+}
+
+func (s *setsStand) levelOnNewServers(t *testing.T) (level, refused float64) {
+	t.Helper()
+	return s.scrape(t, "broker_nats_callout_login_level", onNewServersLabel), s.scrape(t, "broker_nats_callout_login_refused", onNewServersLabel)
+}
+
+func (h *nativeHub) withQueue(t *testing.T, queue string) string {
+	t.Helper()
+	return replaceOnce(t, h.file, `"$SYS.REQ.USER.AUTH"`, `"$SYS.REQ.USER.AUTH `+queue+`"`)
+}
+
+func replaceOnce(t *testing.T, text, old, replacement string) string {
+	t.Helper()
+	if found := strings.Count(text, old); found != 1 {
+		t.Fatalf("the file of the new servers holds %s %d times, want once", old, found)
+	}
+	return strings.Replace(text, old, replacement, 1)
+}

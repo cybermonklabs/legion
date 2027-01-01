@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
-	"sync/atomic"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -73,26 +71,5 @@ func holdRoutes(cfg config.Config, login *loginDatabase, services []config.NATSS
 func holdReader(pool *pgxpool.Pool, schema string) func(ctx context.Context) (natshold.Reading, bool, error) {
 	return func(ctx context.Context) (natshold.Reading, bool, error) {
 		return natshold.Read(ctx, pool, schema)
-	}
-}
-
-// hubHolds is true while a process that has yet to make its policy generation current must not: until it
-// is healthy, and while the hub refuses a process that an earlier silence of the hub had let pass.
-func hubHolds(callout *atomic.Pointer[natscallout.Service]) func() bool {
-	ready := loginReady(callout)
-	return func() bool { return ready() != nil || callout.Load().LoginState().Refused }
-}
-
-func loginReady(callout *atomic.Pointer[natscallout.Service]) func() error {
-	return func() error {
-		service := callout.Load()
-		if service == nil {
-			return natscallout.ErrLoginPending
-		}
-		err := service.LoginReady()
-		if errors.Is(err, natscallout.ErrLoginRefused) {
-			return api.ErrLoginRefused
-		}
-		return err
 	}
 }
