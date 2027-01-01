@@ -26,7 +26,7 @@ func TestDeviceLoginFilesAreUnsupportedOnThisPlatform(t *testing.T) {
 		if key, err := login.Key(); key != nil || !errors.Is(err, errDeviceLoginUnsupported) {
 			t.Error("reading the login did not return the unsupported error")
 		}
-		if err := withDeviceLoginLock(t.Context(), name, deviceLoginAttempt/2, func(func() (bool, error)) error {
+		if err := withDeviceLoginLock(t.Context(), name, deviceLoginLockStale, func(func() (bool, error)) error {
 			t.Error("the unsupported platform acquired a device-login lock")
 			return nil
 		}); !errors.Is(err, errDeviceLoginUnsupported) {

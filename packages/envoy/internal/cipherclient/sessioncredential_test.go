@@ -367,11 +367,10 @@ func TestSessionCacheAuditInactiveAnswerClassification(t *testing.T) {
 	}
 }
 
-// Not parallel: sets the process-wide trade attempt budget.
 func TestSessionCredentialKeepsTheBrokerOutageWait(t *testing.T) {
+	t.Parallel()
 	const budget = 100 * time.Millisecond
 	const retryAfter = time.Second
-	setAttemptBudget(t, budget)
 	var asked atomic.Int32
 	broker := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != TokenPath || r.ParseForm() != nil {
@@ -390,7 +389,7 @@ func TestSessionCredentialKeepsTheBrokerOutageWait(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(answer)
 	})
 	const target = "https://example.test"
-	c := credentialFixture(t, SessionCredentialConfig{Origin: target, Getenv: getenvOf(map[string]string{"AGENT_SECRETS_URL": broker})})
+	c := credentialFixture(t, SessionCredentialConfig{Origin: target, Getenv: getenvOf(map[string]string{"AGENT_SECRETS_URL": broker, tradeAttemptVar: "100"})})
 	started := time.Now()
 	status, err := credentialCall(watchdogContext(t, 10*time.Second, "the request through a broker outage"), c.Transport(acceptingService()), target+"/resource")
 	elapsed := time.Since(started)
@@ -400,8 +399,8 @@ func TestSessionCredentialKeepsTheBrokerOutageWait(t *testing.T) {
 	}
 }
 
-// Not parallel: sets the process-wide trade attempt budget.
 func TestAShortTradeBudgetDoesNotTakeOverAHeartbeatingDeviceLoginLock(t *testing.T) {
+	t.Parallel()
 	const budget = 2 * time.Second
 	broker, trades := cacheAuditBroker(t, nil)
 	login := filepath.Join(t.TempDir(), "device-login.json")
@@ -411,10 +410,9 @@ func TestAShortTradeBudgetDoesNotTakeOverAHeartbeatingDeviceLoginLock(t *testing
 		ExpiresAt: now.Add(time.Hour), AccessToken: "fixture-access", AccessExpiresAt: now.Add(time.Hour),
 	})
 	holder := startDeviceLoginLockChild(t, login, 15*time.Second)
-	setAttemptBudget(t, budget)
 	const origin = "https://example.test"
 	waiting := mustSessionCredential(t, SessionCredentialConfig{Origin: origin, Session: sessionTradeName,
-		Getenv: getenvOf(map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: login})})
+		Getenv: getenvOf(map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: login, tradeAttemptVar: "2000"})})
 	started := time.Now()
 	status, err := credentialCall(watchdogContext(t, 3*budget, "the request behind another process's device-login lock"), waiting.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
 		t.Error("the service saw a request while another process held the device-login lock")
@@ -428,18 +426,18 @@ func TestAShortTradeBudgetDoesNotTakeOverAHeartbeatingDeviceLoginLock(t *testing
 	holder.release(t, true)
 }
 
-// Not parallel: sets the process-wide trade attempt budget.
+// Not parallel: it times the request against a 100 ms budget with 400 ms of slack, which a
+// parallel run's load can stretch.
 func TestSessionCredentialEndsTheEnrollmentWaitWithinTheAttemptBudget(t *testing.T) {
 	const budget = 100 * time.Millisecond
 	const slack = 400 * time.Millisecond
-	setAttemptBudget(t, budget)
 	broker, trades := cacheAuditBroker(t, nil)
 	dir := t.TempDir()
 	writeTradeFixture(t, filepath.Join(dir, "enrollment.pending"), []byte("pending\n"))
 	const origin = "https://example.test"
 	waiting := mustSessionCredential(t, SessionCredentialConfig{Origin: origin, Session: sessionTradeName, Getenv: getenvOf(map[string]string{
 		BrokerURLVar: broker, IdentityVar: IdentityMetadata, MachineAudienceVar: "https://fixture-audience.example",
-		KeyDirVar: dir, EnrollWaitVar: "1h", SignInDirVar: t.TempDir(),
+		KeyDirVar: dir, EnrollWaitVar: "1h", SignInDirVar: t.TempDir(), tradeAttemptVar: "100",
 	})})
 	started := time.Now()
 	status, err := credentialCall(watchdogContext(t, 3*time.Second, "the request behind a pending enrollment"), waiting.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -526,13 +524,6 @@ func TestHeldTokenIsNotServedAfterARouteSettingChanges(t *testing.T) {
 			}
 		})
 	}
-}
-
-func setAttemptBudget(t *testing.T, budget time.Duration) {
-	t.Helper()
-	previous := deviceLoginAttempt
-	deviceLoginAttempt = budget
-	t.Cleanup(func() { deviceLoginAttempt = previous })
 }
 
 func watchdogContext(t *testing.T, limit time.Duration, what string) context.Context {

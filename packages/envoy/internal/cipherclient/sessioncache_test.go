@@ -571,12 +571,12 @@ func TestSessionCacheAuditRuntimeTokenFileReplaysOnce(t *testing.T) {
 	}
 }
 
-// Not parallel: sets the process-wide trade attempt budget.
+// Not parallel: it times each request against the budget with 400 ms of slack, which a parallel
+// run's load can stretch.
 func TestSessionCredentialEndsEveryLockWaitWithinOneAttemptBudget(t *testing.T) {
 	requireSessionCacheOS(t)
 	const budget = time.Second
 	const slack = 400 * time.Millisecond
-	setAttemptBudget(t, budget)
 	type held struct {
 		cache, first *SessionCredential
 		cfg          SessionCredentialConfig
@@ -624,7 +624,7 @@ func TestSessionCredentialEndsEveryLockWaitWithinOneAttemptBudget(t *testing.T) 
 				CredentialID: "fixture-login", RefreshToken: "fixture-refresh", Broker: broker,
 				ExpiresAt: now.Add(time.Hour), AccessToken: "fixture-access", AccessExpiresAt: now.Add(time.Hour),
 			})
-			cfg := cacheAuditConfig(t, map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: login})
+			cfg := cacheAuditConfig(t, map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: login, tradeAttemptVar: "1000"})
 			first := mustSessionCredential(t, cfg)
 			accept := acceptingService()
 			if status, err := credentialCall(watchdogContext(t, 10*time.Second, "the setup request"), first.Transport(accept), cfg.Origin+"/service"); err != nil || status != http.StatusOK || len(trades) != 1 {

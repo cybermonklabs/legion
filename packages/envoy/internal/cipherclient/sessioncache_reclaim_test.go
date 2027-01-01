@@ -335,12 +335,9 @@ type sessionCacheForeignInfo struct {
 
 func (f sessionCacheForeignInfo) Sys() any { return &f.stat }
 
-// Not parallel: sets the process-wide device trade attempt budget.
+// Not parallel: it times the request against a 100 ms budget, which a parallel run's load can stretch.
 func TestSessionCredentialDeviceLockAttempt(t *testing.T) {
 	const budget = 100 * time.Millisecond
-	previous := deviceLoginAttempt
-	deviceLoginAttempt = budget
-	t.Cleanup(func() { deviceLoginAttempt = previous })
 	broker, trades := cacheAuditBroker(t, nil)
 	path := filepath.Join(t.TempDir(), "device-login.json")
 	now := time.Now()
@@ -348,7 +345,7 @@ func TestSessionCredentialDeviceLockAttempt(t *testing.T) {
 		CredentialID: "fixture-login", RefreshToken: "fixture-refresh", Broker: broker,
 		ExpiresAt: now.Add(time.Hour), AccessToken: "fixture-access", AccessExpiresAt: now.Add(time.Hour),
 	})
-	cfg := cacheAuditConfig(t, map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: path})
+	cfg := cacheAuditConfig(t, map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: path, tradeAttemptVar: "100"})
 	c, err := NewSessionCredential(cfg)
 	if err != nil {
 		t.Fatal("construct session credential")

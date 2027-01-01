@@ -23,10 +23,14 @@ const (
 	deviceLoginStealStale   = 5 * time.Second
 	deviceLoginLockStale    = 15 * time.Second
 	deviceLoginAttemptLimit = 30 * time.Second
+
+	// tradeAttemptVar sets one trade attempt's budget in milliseconds. Each caller reads it
+	// through its own getenv and parses it with deviceLoginTradeAttempt.
+	tradeAttemptVar = "AGENT_SECRETS_TRADE_ATTEMPT_MS"
 )
 
-var deviceLoginAttempt = deviceLoginTradeAttempt(os.Getenv("AGENT_SECRETS_TRADE_ATTEMPT_MS"))
-
+// deviceLoginTradeAttempt parses tradeAttemptVar's value. An empty, malformed or zero value,
+// or one over deviceLoginAttemptLimit, is the limit, which is also the default.
 func deviceLoginTradeAttempt(text string) time.Duration {
 	if text == "" || text[0] < '1' || text[0] > '9' {
 		return deviceLoginAttemptLimit

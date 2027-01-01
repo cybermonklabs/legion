@@ -731,7 +731,7 @@ func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
 func (c *Client) trade(ctx context.Context) (*Token, error) {
 	if login, ok := c.subject.(*DeviceLoginIdentity); ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, deviceLoginAttempt)
+		ctx, cancel = context.WithTimeout(ctx, login.attempt)
 		defer cancel()
 		binding, err := login.loaded(ctx)
 		if err != nil {

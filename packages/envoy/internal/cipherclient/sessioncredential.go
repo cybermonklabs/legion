@@ -41,6 +41,9 @@ type SessionCredential struct {
 	read      *ReadTrade
 	newClient func(context.Context, func(string) string, string, *ReadTrade, SessionClientOptions) (*SessionClient, error)
 
+	attemptRead sync.Once
+	attempt     time.Duration
+
 	mu        ctxlock.Mutex
 	client    *SessionClient
 	clientKey sessionCacheKey
@@ -109,6 +112,13 @@ func sessionEnvironment(getenv func(string) string) func(string) string {
 	}
 }
 
+// attemptBudget is the trade attempt budget, read through cfg.Getenv at the first request: the
+// constructor reads no setting.
+func (c *SessionCredential) attemptBudget() time.Duration {
+	c.attemptRead.Do(func() { c.attempt = deviceLoginTradeAttempt(c.cfg.Getenv(tradeAttemptVar)) })
+	return c.attempt
+}
+
 func (c *SessionCredential) freshHeldToken() bool {
 	return c.held != nil && sessionTokenFresh(c.held.token, c.clientKey.Scope, c.client.Client.Now())
 }
@@ -154,7 +164,7 @@ func retryableIdentityRead(err error) bool {
 }
 
 func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) {
-	ctx = withLockWaitDeadline(ctx, time.Now().Add(deviceLoginAttempt))
+	ctx = withLockWaitDeadline(ctx, c.attemptBudget())
 	waits, stop := lockWaitContext(ctx)
 	defer stop()
 	if err := c.mu.LockContext(waits); err != nil {
@@ -240,21 +250,28 @@ func attemptWaitError(ctx context.Context, err error, holder string) error {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return fmt.Errorf("wait for %s: it ran past the %s trade attempt budget (AGENT_SECRETS_TRADE_ATTEMPT_MS): %w", holder, deviceLoginAttempt, err)
+	wait, _ := ctx.Value(lockWaitDeadline{}).(lockWait)
+	return fmt.Errorf("wait for %s: it ran past the %s trade attempt budget (%s): %w", holder, wait.budget, tradeAttemptVar, err)
 }
 
 type lockWaitDeadline struct{}
 
-func withLockWaitDeadline(ctx context.Context, deadline time.Time) context.Context {
-	if earlier, ok := ctx.Value(lockWaitDeadline{}).(time.Time); ok && earlier.Before(deadline) {
+type lockWait struct {
+	deadline time.Time
+	budget   time.Duration
+}
+
+func withLockWaitDeadline(ctx context.Context, budget time.Duration) context.Context {
+	wait := lockWait{deadline: time.Now().Add(budget), budget: budget}
+	if earlier, ok := ctx.Value(lockWaitDeadline{}).(lockWait); ok && earlier.deadline.Before(wait.deadline) {
 		return ctx
 	}
-	return context.WithValue(ctx, lockWaitDeadline{}, deadline)
+	return context.WithValue(ctx, lockWaitDeadline{}, wait)
 }
 
 func lockWaitContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if deadline, ok := ctx.Value(lockWaitDeadline{}).(time.Time); ok {
-		return context.WithDeadline(ctx, deadline)
+	if wait, ok := ctx.Value(lockWaitDeadline{}).(lockWait); ok {
+		return context.WithDeadline(ctx, wait.deadline)
 	}
 	return context.WithCancel(ctx)
 }
