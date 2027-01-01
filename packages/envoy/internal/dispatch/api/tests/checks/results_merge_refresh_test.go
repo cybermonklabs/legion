@@ -71,16 +71,24 @@ func mergedPullDetail(number int, sha, titledIssue, merge string, at time.Time) 
 func TestCIIsReadAtTheHeadThatABranchChecksMergeRefreshLeaves(t *testing.T) {
 	t.Parallel()
 	ci := apitest.CiCheckBlock("c1", apitest.CiCheckKept)
-	for _, row := range []struct{ name, checks string }{
-		{"the CI check first", ci + "\n" + apitest.ParityDefaultBranchCheck},
-		{"the default_branch check first", apitest.ParityDefaultBranchCheck + "\n" + ci},
+	for _, row := range []struct {
+		name, checks string
+		recorded     bool
+	}{
+		{"the CI check first", ci + "\n" + apitest.ParityDefaultBranchCheck, true},
+		{"the default_branch check first", apitest.ParityDefaultBranchCheck + "\n" + ci, true},
+		{"the CI check before a default_branch check without a result", ci + "\n" + apitest.ParityDefaultBranchCheck, false},
+		{"a default_branch check without a result first", apitest.ParityDefaultBranchCheck + "\n" + ci, false},
+		{"an after_merge check without a result first", parityAfterMergeCheck + "\n" + ci, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pair := mergeRefreshParityPair(t)
 			issue, other := pair.Issue(t, "RRD", row.checks), pair.Issue(t, "RRE", parityBeforeMergeCheck)
 			learned := pair.clock.Now().Add(-2 * time.Hour)
-			pair.Record(t, issue, "d1", apitest.StrayCommit)
+			if row.recorded {
+				pair.Record(t, issue, "d1", apitest.StrayCommit)
+			}
 			pair.each(func(stack *parityStack) {
 				for _, merged := range []struct {
 					number     int

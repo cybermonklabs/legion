@@ -227,11 +227,13 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 	return compared, nil
 }
 
-// PrepareAnswers asks GitHub side by side whether the default branch carries the commits that the
-// answers to checks (Answer) still ask it about, and then reads what CI says of the checks that CI
-// proves. The comparisons go first, because choosing them can learn that a merged pull request is
-// another issue's, which moves the heads that CI is read at.
+// PrepareAnswers chooses what each of checks is compared with, asks GitHub side by side whether the
+// default branch carries the commits that their answers (Answer) still ask it about, and then reads
+// what CI says of the checks that CI proves. CI goes last, because choosing a comparison can learn
+// that a merged pull request is another issue's, which moves the heads that CI is read at. That
+// holds for a check without a result too, so it is chosen for like the others.
 func (c *ComparisonReader) PrepareAnswers(ctx context.Context, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) error {
+	c.settleComparisons(ctx, checks)
 	c.prefetchBranchComparisons(ctx, checks)
 	headCI, err := Of(c.server).DeriveCIResults(ctx, c, issueKey, checks, gate)
 	if err != nil {
@@ -239,6 +241,21 @@ func (c *ComparisonReader) PrepareAnswers(ctx context.Context, issueKey string, 
 	}
 	c.HeadCI = headCI
 	return nil
+}
+
+func (c *ComparisonReader) settleComparisons(ctx context.Context, checks []displaymodel.CheckBlock) {
+	if c.at != NoCommitNamed {
+		return
+	}
+	for {
+		generation := c.Fills.Generation
+		for _, check := range checks {
+			c.comparedWith(ctx, check)
+		}
+		if generation == c.Fills.Generation {
+			return
+		}
+	}
 }
 
 func (c *ComparisonReader) prefetchBranchComparisons(ctx context.Context, checks []displaymodel.CheckBlock) {
