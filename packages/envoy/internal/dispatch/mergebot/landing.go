@@ -1342,7 +1342,7 @@ func readMergedPart(ctx context.Context, reads LandReads, repo string, a MergeAc
 	for merged < len(a.Layers) && a.Layers[merged].Commit != "" {
 		merged++
 	}
-	if merged == 0 || merged == len(a.Layers) {
+	if merged == 0 {
 		return nil
 	}
 	commits, reason, err := readChain(ctx, reads, repo, a.Main, a.Layers[:merged])
