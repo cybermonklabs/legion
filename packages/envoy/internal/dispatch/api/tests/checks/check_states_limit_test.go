@@ -89,6 +89,7 @@ func TestAPartThatHoldsItsIssueTooLongEndsAndTheNextSettleGoesOnAfterThePartsBef
 
 	rig.Database.Pool.SetTurnLimitsForTest(usual)
 	rig.Exec(t, `drop trigger store_later_parts_slowly on check_states`)
+	(*core.CheckStatesSchedulePartForTest(delivery.CheckStatesSettlerScheduleForTest(settler))) = states
 	if !settle() {
 		t.Error("the next settle did not run to its end")
 	}
