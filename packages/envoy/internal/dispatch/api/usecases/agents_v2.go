@@ -88,11 +88,12 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer, err := s.agentsPageOf(r.Context(), w, roster, query, position, pods)
+	ctx, answer, err := s.agentsPageOf(r.Context(), w, roster, query, position, pods)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	r = r.WithContext(ctx)
 	if !roster.Answered {
 		answer.Unread = append(answer.Unread, "state")
 		if len(query.Role) > 0 {
@@ -126,29 +127,36 @@ func (s *Server) admitAgentsV2(r *http.Request, query agentsV2Query) (person mod
 	return person, nil
 }
 
-func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster core.RouteRoster, query agentsV2Query, position core.SessionPosition, pods *agentPods) (answer agentsPage, err error) {
+// agentsPageOf answers the page, and the context that carries the caller's projects by which it was decided.
+func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster core.RouteRoster, query agentsV2Query, position core.SessionPosition, pods *agentPods) (_ context.Context, answer agentsPage, err error) {
 	agents, sessionID := apiaccess.Of(s.Server), func(id string) string { return id }
 	var page core.Page[string]
 	if query.named() {
 		named, err := agents.NamedSessions(ctx, roster, query.IDs, query.Role)
 		if err != nil {
-			return answer, err
+			return ctx, answer, err
 		}
 		var visibility core.RosterVisibility
 		if pods != nil {
 			visibility, err = s.RosterVisibilityAfterWait(ctx, named, pods.decided)
 		} else {
-			visibility, err = s.AgentRosterVisibility(ctx, w, named, nil)
+			var after context.Context
+			after, visibility, err = s.AgentRosterVisibility(ctx, w, named, nil)
+			if err == nil && after != ctx && len(query.Role) > 0 {
+				// A role names a session only while the caller sees the project of the role.
+				named, err = agents.NamedSessions(after, roster, query.IDs, query.Role)
+			}
+			ctx = after
 		}
 		if err != nil {
-			return answer, err
+			return ctx, answer, err
 		}
 		named = slices.DeleteFunc(named, func(id string) bool { return !visibility.Seen[id] })
 		page = core.SessionPage(named, position, sessionID)
 	} else {
-		seen, err := agents.SeenAgents(ctx, w, roster, query.Sort)
-		if err != nil {
-			return answer, err
+		var seen []string
+		if ctx, seen, err = agents.SeenAgents(ctx, w, roster, query.Sort); err != nil {
+			return ctx, answer, err
 		}
 		page = core.OrderedSessionPage(seen, position, sessionID)
 	}
@@ -157,14 +165,14 @@ func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster
 	}
 	told, err := agents.AgentRows(ctx, roster, page.Items)
 	if err != nil {
-		return answer, err
+		return ctx, answer, err
 	}
 	rows := make([]agentRow, len(told))
 	for index, agent := range told {
 		rows[index].AgentResponse = agent
 	}
 	answer.Page = core.NewPage(rows, page.Total, query.PageQuery)
-	return answer, nil
+	return ctx, answer, nil
 }
 
 // agentPods are the pods of the named sessions, and what decided who sees those sessions when they were read.
@@ -186,11 +194,12 @@ func (s *Server) readAgentPods(w http.ResponseWriter, r *http.Request, roster co
 		running = slices.DeleteFunc(slices.Clone(named), func(id string) bool { return !roster.Lists(id) })
 	}
 	pods := &agentPods{of: make(map[string]*apilegion.AgentPod, len(running))}
-	if pods.decided, err = s.AgentRosterVisibility(r.Context(), w, named, running); err != nil {
+	ctx, decided, err := s.AgentRosterVisibility(r.Context(), w, named, running)
+	if pods.decided = decided; err != nil {
 		return r, nil, err
 	}
 	if s.Deps.PodView != nil {
-		rows, err := apilegion.Of(s.Server).PodsOf(r.Context(), w, pods.decided, running)
+		rows, err := apilegion.Of(s.Server).PodsOf(ctx, w, pods.decided, running)
 		if pods.err = err; err != nil {
 			s.logUnread(w, r, "dispatch: cannot read the pods of the listed agents", err)
 		}
@@ -198,7 +207,7 @@ func (s *Server) readAgentPods(w http.ResponseWriter, r *http.Request, roster co
 			pods.of[row.SessionID] = &row.AgentPod
 		}
 	}
-	ctx, _, err := s.ViewerAfterWait(r.Context())
+	ctx, _, err = s.ViewerAfterWait(ctx)
 	return r.WithContext(ctx), pods, err
 }
 

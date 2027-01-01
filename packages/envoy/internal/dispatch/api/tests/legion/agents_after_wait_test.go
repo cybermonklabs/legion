@@ -1,0 +1,162 @@
+//go:build testhooks
+
+package legion_test
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
+)
+
+const (
+	againLeaves, againStays, againUnplaced = "session-of-SEEN-0001", "session-of-OTHER-0001", "session-of-no-project"
+	againLeavingPod, againStayingPod       = "example-pod-a", "example-pod-b"
+	againRole                              = "legion-seen-tester"
+)
+
+// newAgainRig lists a session of SEEN, one of OTHER and one that no project is recorded for, which makes each read of them
+// ask for the pod bindings. turn makes SEEN private.
+func newAgainRig(t *testing.T, reader *eventfulPodReader) (f *testserver.SightFixture, read func(target string) string, turn func()) {
+	t.Helper()
+	session := func(id, role string) string {
+		return fmt.Sprintf(`{"session_id":%q,"title":"title of %s","machine_id":"example-listener","roles":[%s],"last_seen":200,"topics":["notifications.dispatch.issue.>"]}`, id, id, role)
+	}
+	listener := agentPodTestServer(t, `[`+session(againLeaves, `"`+againRole+`"`)+`,`+session(againStays, `"`+againRole+`"`)+`,`+session(againUnplaced, ``)+`]`)
+	reader.BindingsField = map[string]podview.Binding{againLeaves: {Pod: againLeavingPod}, againStays: {Pod: againStayingPod}}
+	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+	testserver.CreateTestIssue(t, f.Rig.Handler, "OTHER", "An issue of another project")
+	for id, project := range map[string]string{againLeaves: apitest.SightSeen, againStays: "OTHER"} {
+		apitest.SeedExec(t, f.Rig.Database, "place a session in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, id, project)
+	}
+	read = func(target string) string {
+		t.Helper()
+		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, apitest.SightOutsider)
+		apitest.WantStatus(t, "GET "+target, response, http.StatusOK)
+		return response.Body.String()
+	}
+	return f, read, func() {
+		apitest.AccessWrite(t, f.Rig.Database, "make SEEN private", func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(t.Context(), tx, f.Rig.Deps.Events, apitest.SightSeen, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+			return err
+		})
+		api.ServerSocketAccessForTest(f.Rig.Served).Invalidate()
+	}
+}
+
+// Each read names againUnplaced, so it asks for the bindings also where it brings no pod.
+func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
+	t.Parallel()
+	ids := "id=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, "&id=")
+	byRole := "role=" + againRole
+	type read struct {
+		target string
+		// stays is whether the session of OTHER is still in the answer, which one that is asked for by its role is not.
+		stays bool
+	}
+	reads := []read{
+		{"/api/v1/agents", true},
+		{"/api/v2/agents", true},
+		{"/api/v2/agents?ids=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, ","), true},
+		{"/api/v2/agents?ids=" + againUnplaced + "&" + byRole, false},
+		{"/api/v1/issues/{key}/subscribers", true},
+		{"/api/v2/issues/{key}/subscribers", true},
+		{"/api/v1/agents/known?" + ids, true},
+		{"/api/v2/known-sessions?" + ids, true},
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		reads = append(reads, read{version + "/agents/states?" + ids, true}, read{version + "/agents/states?id=" + againUnplaced + "&" + byRole, false},
+			read{version + "/agents/pods?" + ids, true})
+	}
+	check := func(t *testing.T, asked read, during func(reader *eventfulPodReader, event func())) {
+		t.Parallel()
+		reader := &eventfulPodReader{}
+		f, get, turn := newAgainRig(t, reader)
+		target := strings.ReplaceAll(asked.target, "{key}", f.Seen.Issue)
+		if before := get(target); !strings.Contains(before, `"`+againLeaves+`"`) || !strings.Contains(before, `"`+againStays+`"`) {
+			t.Fatalf("UNKNOWN: before the change GET %s answers %s, want both placed sessions in it", target, before)
+		}
+		happened := false
+		during(reader, func() { turn(); happened = true })
+		after := get(target)
+		if !happened {
+			t.Fatalf("UNKNOWN: GET %s did not make the wait that the change happens in", target)
+		}
+		for _, left := range []string{againLeaves, againLeavingPod, againRole} {
+			if strings.Contains(after, `"`+left+`"`) {
+				t.Errorf("GET %s still holds %q after the wait: %s", target, left, after)
+			}
+		}
+		if stays := strings.Contains(after, `"`+againStays+`"`); stays != asked.stays {
+			t.Errorf("GET %s holds %s after the wait: %t, want %t: %s", target, againStays, stays, asked.stays, after)
+		}
+	}
+	for _, asked := range reads {
+		t.Run("the bindings, "+asked.target, func(t *testing.T) {
+			check(t, asked, func(reader *eventfulPodReader, event func()) { reader.atBindings = event })
+		})
+		if strings.Contains(asked.target, "/agents/pods") {
+			t.Run("the series, "+asked.target, func(t *testing.T) {
+				check(t, asked, func(reader *eventfulPodReader, event func()) { reader.atSeries = event })
+			})
+		}
+	}
+}
+
+func TestTheBindingsAreReadOnlyWhereAPodCanAddASession(t *testing.T) {
+	t.Parallel()
+	const own, ofAnother, used, ended, never = "session-in-own-pod", "session-of-another", "session-that-used-HIDDEN", "session-of-HIDDEN-ended", "session-never"
+	listed := []string{apitest.SightHiddenSession, own, ofAnother, used}
+	rows := make([]string, len(listed))
+	bindings := map[string]podview.Binding{}
+	for index, id := range listed {
+		rows[index] = fmt.Sprintf(`{"session_id":%q,"title":"title of %s","machine_id":"example-listener","roles":[],"last_seen":200}`, id, id)
+		bindings[id] = podview.Binding{Pod: "pod-of-" + id, Owner: apitest.SightOutsider}
+	}
+	listener := agentPodTestServer(t, `[`+strings.Join(rows, ",")+`]`)
+	reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{BindingsField: bindings}}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+	apitest.SeedExec(t, f.Rig.Database, "the stored owner of a session", `insert into session_owners (session_id, login) values ($1, $2)`, ofAnother, apitest.SightControl)
+	apitest.SeedExec(t, f.Rig.Database, "a project that a session used", `insert into agent_sessions (id, target_project_keys) values ($1, '{HIDDEN}')`, used)
+	apitest.SeedExec(t, f.Rig.Database, "the project of the ended session", `insert into session_projects (session_id, project_key) values ($1, $2)`, ended, apitest.SightHidden)
+	apitest.SeedExec(t, f.Rig.Database, "a file of the ended session", `insert into artifacts (session_id, slug, name, kind, created_by)
+		values ($1, 'photo-png', 'photo.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))`, ended)
+	for _, read := range []string{
+		"/api/v1/agents/states?id=", "/api/v2/agents/states?id=", "/api/v2/agents?ids=", "/api/v2/agents?include=pod&ids=",
+		"/api/v1/agents/pods?id=", "/api/v2/agents/pods?id=", "/api/v1/agents/known?id=", "/api/v2/known-sessions?id=",
+	} {
+		answer := func(id string) (body string, asked int) {
+			t.Helper()
+			before := reader.bindingReads
+			response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, read+id, nil, apitest.SightOutsider)
+			apitest.WantStatus(t, "GET "+read+id, response, http.StatusOK)
+			return response.Body.String(), reader.bindingReads - before
+		}
+		unknown, asked := answer(never)
+		if asked != 0 {
+			t.Errorf("GET %s%s asks %d times which session runs in which pod, want 0", read, never, asked)
+		}
+		for _, id := range slices.Concat(listed, []string{ended}) {
+			body, asked := answer(id)
+			if id == own {
+				if asked != 1 || !strings.Contains(body, `"`+own+`"`) {
+					t.Errorf("GET %s%s asks %d times and answers %s, want 1 and the session", read, own, asked, body)
+				}
+				continue
+			}
+			if asked != 0 || body != unknown {
+				t.Errorf("GET %s%s asks %d times which session runs in which pod and answers %s, want 0 and %s", read, id, asked, body, unknown)
+			}
+		}
+	}
+}

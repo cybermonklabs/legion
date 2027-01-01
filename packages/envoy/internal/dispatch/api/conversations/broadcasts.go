@@ -119,13 +119,13 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), w, requested, nil)
+	ctx, visibility, err := s.AgentRosterVisibility(r.Context(), w, requested, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	visible := slices.DeleteFunc(slices.Clone(requested), func(sessionID string) bool { return !visibility.Seen[sessionID] })
-	sessions, err := conversationkit.Of(s.Server).ResolveBroadcastSessions(r.Context(), visible)
+	sessions, err := conversationkit.Of(s.Server).ResolveBroadcastSessions(ctx, visible)
 	if err != nil {
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
 			if !accesslog.ClosedByClient(w, err) {
@@ -138,9 +138,9 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx, _, err := s.ViewerAfterWait(r.Context())
+	ctx, _, err = s.ViewerAfterWait(ctx)
 	if err == nil {
-		visibility, err = s.AgentRosterVisibility(ctx, w, visible, nil)
+		ctx, visibility, err = s.AgentRosterVisibility(ctx, w, visible, nil)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -165,7 +165,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 
-	created, events, err := s.WriteBroadcast(r.Context(), actor, body, delivery, recipients, excluded)
+	created, events, err := s.WriteBroadcast(ctx, actor, body, delivery, recipients, excluded)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -111,10 +111,11 @@ func TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent(t *testing.T) {
 	hideVault := func(t *testing.T, rig *privacyRig) {
 		rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.hideVault(t) })
 	}
+	hideVaultUnheard := func(t *testing.T, rig *privacyRig) { rig.hideVault(t) }
 	for _, tc := range []struct {
-		name, login, agent string
-		public, keeps      bool
-		change             func(*testing.T, *privacyRig)
+		name, login, agent     string
+		public, keeps, unheard bool
+		change                 func(*testing.T, *privacyRig)
 	}{
 		{name: "the caller is taken off the project", login: bob, agent: vaultAgent,
 			change: func(t *testing.T, rig *privacyRig) { rig.unlist(t, access.PrincipalPerson, bob) }},
@@ -122,10 +123,12 @@ func TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent(t *testing.T) {
 		{name: "the agent begins to work on a project of the caller", login: bob, agent: openAgent, keeps: true, change: hideAgent},
 		{name: "the agent's project becomes the first private one", login: carol, agent: vaultAgent, public: true, change: hideVault},
 		{name: "the agent's project becomes the first private one and lists the caller", login: bob, agent: vaultAgent, public: true, keeps: true, change: hideVault},
+		{name: "the same, before the server hears of it", login: carol, agent: vaultAgent, public: true, unheard: true, change: hideVaultUnheard},
+		{name: "the same with the caller listed, before the server hears of it", login: bob, agent: vaultAgent, public: true, keeps: true, unheard: true, change: hideVaultUnheard},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newPublicRigAt(t, nil, false, clocktest.New(time.Now()))
+			rig := newPublicRigAt(t, nil, tc.unheard, clocktest.New(time.Now()))
 			rig.list(t, access.PrincipalPerson, bob)
 			if !tc.public {
 				rig.hideVault(t)
@@ -153,7 +156,7 @@ func TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent(t *testing.T) {
 	}
 }
 
-func TestAnAgentsAnswerWaitsForTheCallersAccessOnlyWhileAProjectIsPrivate(t *testing.T) {
+func TestAnAgentsAnswerIsAnErrorWhereTheCallersAccessCannotBeRead(t *testing.T) {
 	t.Parallel()
 	for name, private := range map[string]bool{"every project is public": false, "a project is private": true} {
 		t.Run(name, func(t *testing.T) {
@@ -169,9 +172,9 @@ func TestAnAgentsAnswerWaitsForTheCallersAccessOnlyWhileAProjectIsPrivate(t *tes
 			database.broken.Store(false)
 			for index, asked := range requests {
 				answer := answers[index]
-				if shows := strings.Contains(answer.Body.String(), vaultWords); shows == private || (answer.Code >= http.StatusInternalServerError) != private {
-					t.Errorf("%s answered %d %s while the caller's access could not be read, want an error without the agent's words: %t",
-						asked.what, answer.Code, answer.Body, private)
+				if strings.Contains(answer.Body.String(), vaultWords) || answer.Code < http.StatusInternalServerError {
+					t.Errorf("%s answered %d %s while the caller's access could not be read, want an error without the agent's words",
+						asked.what, answer.Code, answer.Body)
 				}
 			}
 		})
