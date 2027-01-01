@@ -678,31 +678,37 @@ func requireRemovalModel(t *testing.T, run *upkeepRemovalBuilds, identity, windo
 	requireRemovalSettled(t, run, serving...)
 }
 
-func TestTheUpkeepRemovalStoresTheSameTextUnderEachBuildsModel(t *testing.T) {
-	t.Parallel()
+func removeOlderUpkeepBeforeAModelChange(t *testing.T) (run *upkeepRemovalBuilds, window string, covers []string) {
+	t.Helper()
 	dispatchSlots.reserve(t, 2)
-	run := newUpkeepRemovalBuilds(t, switchWindowTitle)
+	run = newUpkeepRemovalBuilds(t, switchWindowTitle)
 	comment := createSwitchComment(t, run.earlier, run.issue.Key, switchWindowA).ID
 	waitForSwitchCommentWindows(t, run, comment)
 	blocks := readSwitchBlocks(t, run.earlier, comment)
 	if len(blocks.Blocks) != 2 {
 		t.Fatalf("the comment has %d blocks, want two: %+v", len(blocks.Blocks), blocks.Blocks)
 	}
-	window, covers := removalCommentWindow(comment, blocks), []string{blocks.Blocks[0].ID, blocks.Blocks[1].ID}
 	storeQueuedRemovalVectors(t, run)
 	removeOlderUpkeepBesideEarlier(t, run)
 	recordUpkeepSwitchModelWrites(t, run.database)
-
 	stop(t, run.head)
+	return run, removalCommentWindow(comment, blocks), []string{blocks.Blocks[0].ID, blocks.Blocks[1].ID}
+}
+
+func TestTheUpkeepRemovalStoresTheSameTextUnderThisBuildsModel(t *testing.T) {
+	t.Parallel()
+	run, window, covers := removeOlderUpkeepBeforeAModelChange(t)
 	fake := startAzureEmbeddingsFake(t)
 	const deployment = "upkeep-removal-head"
 	settings := fake.settings(deployment)
 	settings[blockIndexWakeSetting] = "1"
 	run.startHead(t, settings)
 	requireRemovalModel(t, run, fake.identity(t, deployment), window, covers, run.earlier, run.head)
+}
 
-	upkeepExec(t, run.database, `truncate test_upkeep_switch_model_writes`)
-	stop(t, run.head)
+func TestTheUpkeepRemovalStoresTheSameTextUnderTheEarlierBuildsModel(t *testing.T) {
+	t.Parallel()
+	run, window, covers := removeOlderUpkeepBeforeAModelChange(t)
 	identity := changeEarlierSwitchModel(t, run)
 	run.seen = append(run.seen, removalProcess{run.previousName(), run.earlier})
 	requireRemovalModel(t, run, identity, window, covers, run.earlier)
