@@ -937,8 +937,18 @@ deployment's instructions say. An `eval` cell of the controller that answered
 `Kernel died during execution` or `kernel died mid-cell` at that moment is that kill.
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
-never took a turn on, a provider error that cannot clear) the supervisor stops relaunching it on its
-own and fails its claim. A phase worker's failed claim holds nothing: the workflow owes the step's
+never took a turn on), or a provider error that cannot clear ends its turn, the supervisor stops
+relaunching it on its own and fails its claim. The relaunch after each death the daemon charges
+counts as one failed launch, for every role, and the agent's ready keeps that count: a process
+that dies within an hour of each ready, idle or not, ends its claim with `launch failures ran out`
+once the count reaches `launch_failure_limit`, and a death that ends a run that stayed up for an
+hour starts the count over. Two claims are exempt. A root's architect whose issue still has a
+`refresh-held` notice queued does not end at the limit, and while that notice waits each of its
+relaunches waits out the hour (the hold below). The project's controller never ends on a failure
+budget: where one runs out, its process goes and its next launch is held, until the oldest of its
+failed launches within the hour is an hour old where they fill the limit and otherwise for an
+hour, and then it is launched again (the line `supervise: the controller's failure budget ran
+out`, below). A phase worker's failed claim holds nothing: the workflow owes the step's
 entry again, so the claim is started again with that entry, and its architect is told one
 `worker-died` for each attempt that failed. The workflow counts those failures itself, for each run
 of a step, with no time window: once `launch_failure_limit` of them have fallen at that run,
@@ -1071,19 +1081,42 @@ limit, the architect receives `worker-restarts-stopped` and can ask a person in 
 When a root's architect fails (`architect.state` is `failed to start` on the root), the daemon logs
 the failure and addresses the `worker-died` notice to that architect.
 A child's own architect
-that failed holds nothing and wakes no controller: the architect above it is told with a
-`worker-died` and takes the child's notices, and the child's next phase start starts it again.
-What brings a root's architect back depends on where its tree stands:
+that failed holds nothing and wakes no controller: the architect above it takes the child's
+notices, and is told with a `worker-died` while the child is in the workflow and its tree does
+not linger, unless the child's task was stopped at its acceptance. The child's next phase start
+starts its architect again;
+where the child waits in its acceptance for that architect,
+[An acceptance waits and its architect says nothing](#an-acceptance-waits-and-its-architect-says-nothing)
+says what starts it.
+What brings a root's architect back depends on why its claim failed and where its tree stands:
 
-- **Its tree runs, does not linger, and its root waits in `accepting` for that architect:** the
-  daemon starts it again. If the starts keep failing, read the claim's `failure` and the daemon log.
-- **Its tree runs, does not linger, and its root stands anywhere else:** nothing starts it again.
+- **Its tree runs and does not linger, and the claim failed for a cause that no budget counts:**
+  the daemon starts it again at once, whatever phase the root stands in, held or not (a stopped
+  task aside, below), and the `worker-died`'s reason says that the daemon starts it again now, or
+  that a start of it is queued already.
+  Such a claim's `failure` starts with none of `launch failures ran out`, `deaths with work
+  outstanding ran out` and `prompt retirements ran out`. The causes include a system prompt too
+  large to launch, a GitHub token not minted within the hour, a provider error that cannot clear,
+  and `session name not its own`, after which the start takes a fresh session.
+  Each such start counts as one failed launch toward `launch_failure_limit`, and the architect's
+  ready keeps that count; only a failure that ends a run that stayed up for an hour after its
+  ready starts the count over.
+  So a cause that fails every start, before ready or soon after it, ends the claim with
+  `launch failures ran out: <cause>` once the starts spend that budget, and the next case applies.
+  If the starts keep failing, read the claim's `failure` and the daemon log.
+- **Its tree runs and does not linger, and a budget ran out:** nothing starts it again, wherever
+  the root stands, `accepting` too.
+  Where the root waits in `accepting` for that architect, a person is asked through Dispatch
+  whether to retry it or to park the root.
   Its claim stays `failed to start`.
   Once the cause is fixed, retry it (`legion claims retry --claim <token>`, with the token
   `legion claims list` shows), as
   [A tree does not move after a restart](#a-tree-does-not-move-after-a-restart) shows.
   The daemon relaunches it with fresh budgets on the session it kept, or on a new one if that
   session is gone, and the tree carries on at the generation and phase it stands at.
+- **Its root is held because its task was stopped** (`holdReason` is `task-stopped`): nothing
+  starts it again, whatever ended its claim. Retry it once the cause is fixed, as the case above
+  says.
 - **Its root is parked or lingers, or a person restarted the tree** (`backlog`, then the person's
   own `todo` once the root's claims have stopped):
   leave the claim as it is. The tree's re-admission retries
@@ -1104,7 +1137,7 @@ What brings a root's architect back depends on where its tree stands:
 It also retries a failed phase worker, or a queued one whose session ended, at its current step entry, if that worker still owns the entry.
 It keeps the recorded session unless you use `--fresh-session` or the session is already gone.
 Retrying an existing step run does not reset its restart count.
-The daemon's own controller is its keeper's to retry.
+The daemon's own controller is its keeper's to retry once its claim failed, which comes only from a cause that no budget counts; a controller whose launch is held, for its failed launches or for a failure budget, takes `legion claims retry --claim <token>`, which launches it at once.
 `legion claims retry --failed` asks the same of every failed claim the daemon holds, in turn,
 prints each one it retried, and exits 1 naming each it refused: run it once the cause of a run of
 failed launches is gone (a host moved onto tmux, a broken key replaced). It passes over a stopped
@@ -1386,14 +1419,6 @@ So read the two together: a `claimsToRefresh` that does not fall while every cla
 idle, and, in the log, either the boot's one line per claim for the degraded daemon above or
 `supervise: an event failed` naming the claim whose relaunch keeps being refused.
 
-
-
-
-
-
-
-
-
 A restart re-adopts every process still running.
 A phase start brings back a worker, and admission starts the tree's architect.
 A child's phase start also brings back its own architect when that role is absent.
@@ -1406,10 +1431,11 @@ Read each claim's `state` with `legion claims list --json`.
 The claim words are `queued`, `starting`, `running` and `failed to start`.
 A claim of an issue has the token `legion-<project>-<issue, lowercased>-<role>`.
 
-- **A failed root architect:** the daemon starts it again only when its root waits in `accepting`
-  for that architect.
-  Otherwise, while its tree runs and does not linger, nothing starts it, and the tree stops at the
-  first decision that needs its architect.
+- **A failed root architect:** while its tree runs and does not linger, the daemon starts it again
+  at once after a failure that no budget counts, wherever the root stands, and each such start
+  counts toward its launch budget. After a budget ran out, or while the root's task is stopped,
+  nothing starts it, in `accepting` too ([An agent keeps failing](#an-agent-keeps-failing) lists
+  the cases), and the tree stops at the first decision that needs its architect.
   Once the cause is fixed, retry it.
   The daemon relaunches it with fresh budgets on the session it kept, or on a new one if that
   session is gone.
@@ -1501,7 +1527,7 @@ It tells the step again itself, with one more `owner-step`, while the run of the
 
 - after each catch-up the architect gets, where the last `owner-step` of the run did not reach the session the architect runs in: the catch-up after a launch, the launch after the operator's retry and the daemon's own restart of a failed architect among them, and the catch-up of a hand-over of a person's decision kept for the tree;
 
-- once per project, at the first boot that applies the repair, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed.
+- once per project, at the first boot that applies the repair, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed, unless that owner's failure ran out a budget, which the repair does not start again.
   The daemon records the repair under one event per project, `owners-acceptance-repair:<project>`, so a later boot applies nothing.
   A repair that fails is tried again until it lands; if the daemon stops first, the next boot tries it.
 
@@ -1509,9 +1535,11 @@ The architect's plugin asks again at `reminderMs` (5 minutes) when it finds no t
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
 An architect whose plugin was built before the daemon API contract entry that adds `POST /legion/v1/claims/task` does not ask: check its `pluginContract` as for a phase worker ([A worker that stopped taking turns](#a-worker-that-stopped-taking-turns)); the daemon relaunches it onto its own plugin with the step it owes.
 
-An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
+An architect of a child that fails at the child's acceptance is started again at once, and the architect above is told with a `worker-died`, while the child is in the workflow, its tree does not linger and its task was not stopped; otherwise nothing starts it and no one is told.
+Each such start counts as one failed launch toward `launch_failure_limit`, and the architect's ready keeps that count unless the run then stays up for an hour, so a cause that stays ends the claim with `launch failures ran out: <cause>` once the starts spend that budget.
 Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
-When a root's architect fails at its acceptance, the daemon starts it again and addresses the failure notice to that architect.
+After a budget ran out, the daemon does not start it again, and the architect above is told to ask a person whether to retry it or to park the child.
+When a root's architect fails at its acceptance, the daemon starts it again only after a failure that no budget counts, as anywhere else, and addresses the failure notice to that architect; after a budget ran out, nothing starts it, and a person is asked through Dispatch whether to retry it or to park the root ([An agent keeps failing](#an-agent-keeps-failing)).
 If the starts keep failing, read the claim's `failure` and the daemon log.
 
 ## Which role made a commit
@@ -1761,9 +1789,26 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   again, and `cause`, the latest failure in the daemon's words. The claim waits to launch with
   no process and takes no turn of the wake pacing. `legion state --json` names the held launch on
   the claim's `wake` as `launch-held`, due at `until`, and not under `wakesWaiting`. The
-  workflow's own retries start the launch budget over but do not clear the hour; the agent's
-  ready, a retry by a person or the controller, or a person's re-admission of the issue (a move
+  workflow's own retries start the launch budget over, except the start of a failed root
+  architect, or of a failed child architect at the child's acceptance, after a failure that no
+  budget counts, which adds one failed launch to it, and none clears the
+  hour; the agent's ready, a retry by a person or the controller, or a person's re-admission of
+  the issue (a move of it or its root back to `todo`) does, once. Fix the `cause`, then
   `legion claims retry --claim <token>` launches the claim at once.
+- **`supervise: the controller's failure budget ran out; the controller never ends on a failure
+  budget, so its launch is held and it is launched again at until`** (WARN) means one of the
+  project controller's failure budgets ran out where it would end any other claim. The line
+  carries `claim`, `reason`, the failure that budget would have ended the claim with, `until`, the
+  moment the daemon launches the controller again, `cause`, `window`, and the counts
+  `launchFailures`, `deaths` and `promptRetires` with `limit` and `promptRetireLimit`. The launch
+  is held until the oldest of the controller's failed launches within the hour is an hour old
+  where they fill `launch_failure_limit`, and otherwise for an hour. The controller's process is
+  gone, nothing is told, and `legion state --json` names the held launch on the claim's `wake` as
+  `launch-held`, due at `until`. The claim keeps its counts, so a failure after the next launch
+  while a count is still spent is held again. Under `controller: daemon` the keeper leaves the
+  held controller to the hold. `legion claims retry --claim <token>` launches it at once, with
+  fresh budgets. A daemon restart during a hold that the failed launches do not fill launches the
+  controller at boot, since that hold is kept in memory alone.
 - **`supervise: the lifecycle check of the retired process's relaunch failed; trying it again at
   the probe interval`** means the daemon's Postgres did not answer the relaunch's lifecycle check
   after a retirement stopped the process. The claim waits `launching` with no process and keeps
