@@ -7,6 +7,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 unset "${!GIT_@}"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export HOME=$work XDG_CONFIG_HOME=$work/.config
 export LEGION_TEST_PG_DSN=postgres://replay.invalid/unused
 export CHECKER_CALLS=$work/checker-calls
 mkdir -p "$work/bin"
