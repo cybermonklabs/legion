@@ -744,8 +744,8 @@ A meaning graph build waits up to 24 hours for each lock (`meaningGraphLockTimeo
 Every other concurrent build gives up after 5 minutes (`pgmigrate.IndexBuildLockTimeout`), and a step normally ends before that, because its join has at most 4 minutes (`store.SearchIndexStepTimeout`).
 But no limit holds for the whole step: the 4 minutes hold for each of its statements alone, 40 seconds for each wait for a lock, and 15 seconds for each gap between two statements.
 So in a rare case a step lasts longer than 5 minutes, and a build that has that limit and waits for the step gives up.
-Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
-Without it the `REINDEX` can wait for a step for minutes, and every search and every write of `search_items` waits behind it.
+Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take both leases in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction')), pg_advisory_lock(1280266064, hashtext('search-index-write-out'))`.
+Without them the `REINDEX` can wait for a step for minutes, or for a write-out, and every search and every write of `search_items` waits behind it.
 
 **The notes of rows that an index still holds in its memory.**
 pg_textsearch 1.5.1 scores a row in an index's memory by its exact length, and a written row by its rounded length.
@@ -763,20 +763,41 @@ Where a key fill moves rows, the trigger moves the sequence `search_items_moved`
 Until then, about five seconds, the one keyword list can score such a row up to one ninth too low.
 A write-out writes the rows of an open transaction too, so the pass need not wait for the fill's commit (`TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass`).
 
-The job `search index compaction` writes every bm25 index of `search_items` out and then clears the notes (`store.WriteOutSearchIndexes`).
-In a worker with `DISPATCH_SEARCH_KEYWORD_LIST=one` it does so once 200 notes can be cleared, or ten minutes after it first saw one, or at once where `search_items_moved` has moved on, also between two steps of its joins.
+The job `search index write-out` (`api.RunSearchIndexWriteOut`), in the processes whose roles include `worker`, writes every bm25 index of `search_items` out and then clears the notes (`store.WriteOutSearchIndexes`).
+In a worker with `DISPATCH_SEARCH_KEYWORD_LIST=one` it does so once 200 notes can be cleared, or ten minutes after it first saw one, or at once where `search_items_moved` has moved on.
+For the first write-out of a process one note is enough.
+A database that ran the migration in the form of release 79.2.0 needs that: that form wrote the indexes out itself and left the sequence where it starts, so without it a few notes would stay for ten minutes after the start of the worker.
 With `kinds` no search reads the notes, and a write-out that waits for a long search makes each new search of that index wait behind it.
 So the job then writes out only at 5,000 notes, whatever the sequence says, which keeps the table small (`store.SearchItemsUnwrittenKept`).
-To turn `one` on, set it for the `worker` role first, and for the other roles once the first pass of that worker has ended, which writes out what has gathered: `search_items_unwritten` then holds the rows of the last moments alone.
+To turn `one` on, set it for the `worker` role first, and for the other roles once the first pass of that worker has written the indexes out: `search_items_unwritten` then holds the rows of the last moments alone.
+A pass can end without a write-out, where another worker holds the lease or an index is busy, and a later pass then does it.
 To turn it off, set `kinds` for the `worker` role last.
-While another role has `one` and the worker has `kinds`, a search can score a row without a note too low and miss it, such as one that a key fill moved or that was saved before the migration, and it scores up to 5,000 noted rows by their text.
+While another role has `one` and the worker has `kinds`, a search can score a row without a note too low and miss it, such as one that a key fill moved or that was saved before the migration, and it scores about 5,000 noted rows by their text, or many more while one transaction stays open, because that keeps the notes of all later saves.
+It clears 5,000 notes at most in one transaction, because a write of a search item waits for the transaction that clears its note, and after an hour without a worker there are thousands.
+It runs beside the steps of the joins and does not wait for them: a step takes up to 4 minutes, and the notes of all saves would gather meanwhile.
+A step holds back no note while it joins, because it takes its transaction ID only as it publishes the join; the notes of saves made after that stay until the step has committed.
+Each index is written out in a transaction of its own, which holds the lease `search-index-write-out` and has the `application_name` `dispatch-search-index-write-out`.
+That transaction first sets the index's option `compaction` to `manual`, because a write-out that joins segments can take minutes, and it always ends with a rollback.
+pg_textsearch writes the segment by pages, which stand after a rollback, while the option goes back.
+So no index ever keeps the option, no other session has to read an index's definition again, and a server of a release before `legion-envoy-v74.1.0`, whose index builder takes an index with that option for a changed one, finds each index as it was.
+Do not commit that transaction, and add nothing to it that writes a row.
+The change of the option needs a lock that another change of the index's options or a `REINDEX CONCURRENTLY` of it holds, and while one of them is open, that index is not written out and the notes stay.
+It gives that lock up after 250 ms (`searchIndexOptionLockTimeout`), because a `REINDEX CONCURRENTLY` waits for the snapshot of each session that waits for it: after a second PostgreSQL would end one of the two with "deadlock detected", and the rebuild would leave an invalid index.
+A write-out also waits for the searches that read the index, and pg_textsearch holds its lock on the index's memory meanwhile.
+So a write of a search item into that index, and a search of it that begins then, can wait as long as the longest of those searches; `lock_timeout` ends neither wait.
+A VACUUM of `search_items` writes the index's row of `pg_class` at its end, which the change keeps locked until the rollback, so it waits for an open write-out.
+While pg_repack rebuilds `search_items`, the job writes nothing out and the notes stay: the rows saved since the copy stand in the memory of the new indexes, whose files take the old ones' place at the end.
+The job sees a rebuild by its trigger (`repack%`) on the table together with a session that holds SHARE UPDATE EXCLUSIVE or a stronger lock on it, which pg_repack does from version 1.5.3 on.
+So a trigger that a stopped rebuild left behind holds nothing back.
 A note can be cleared once every transaction as old as its save has ended, so one transaction that stays open keeps the notes of all later saves, and searches score more rows by their text.
 A write-out that fails on one index goes on with the others.
 Where an index of the texts fails, every note stays, and the job logs `dispatch: writing the search indexes out failed; a later poll tries again`.
-Where only an index of the names fails, the notes are cleared all the same, since none stands for a name, and each write-out logs `dispatch: writing a search index of the names out failed; the next write-out tries again` with the index.
+Where only an index of the names is not written out, the notes are cleared all the same, since none stands for a name, and the process writes that index out again, alone, every minute until it is written.
+Each write-out that fails there logs `dispatch: writing a search index of the names out failed; the next write-out tries again` with the index; one that another session's lock kept back logs nothing.
 The index builder writes a new bm25 index out before it goes on, because a concurrent build puts rows into its memory whose notes can be gone.
+pg_repack with `--index` or `--only-indexes` and a `CREATE INDEX CONCURRENTLY` by hand build in the same way and write nothing out, so after one of them run `select bm25_spill_index('<index>')`.
 Where that write-out fails, or where a build outlives the process that began it, nobody writes the new index out, and until the next write-out the one keyword list can score rows of that index too low: in a worker with `DISPATCH_SEARCH_KEYWORD_LIST=one` the write-out comes within ten minutes of the next save.
-On a database without the table, as the down file leaves it, the job writes nothing out and goes on with its joins.
+On a database without the table, as the down file leaves it, the job writes nothing out, and the joins go on.
 
 While no worker runs, nobody clears a note, and each search of the one keyword list scores every noted row by its text.
 It misses no row for that and gives no wrong score, but it gets slower with each save.
@@ -1225,6 +1246,7 @@ Before it:
   Let `api.RunSearchIndexBuild` finish its build; drop only a leftover that `store.SearchIndexes` does not list.
 
 - The client is the extension's version: pg_repack refuses a client and a library that differ.
+  Both are 1.5.3 or newer: an older one holds a weaker lock on the table, by which the job `search index write-out` does not see the rebuild, and then searches can pass over rows saved during it.
   Drop and create again an extension that is older than the server's library.
 
 The command, from a host that reaches the instance, after `create extension if not exists pg_repack` as that login:
