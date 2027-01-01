@@ -105,23 +105,25 @@ export function useTableRecovery(project: string, report: (text: string) => void
     },
     settle: async (record: TableAction, press: WritePress) => {
       const steps = stepsByWriteKey(record.writes);
-      const row = writes.rows().find(({ key }) => steps.has(key));
-      if (row === undefined) return;
-      const { promise: landed, resolve, reject } = Promise.withResolvers<void>();
-      const unsubscribe = writes.onOutcome((event) => {
-        if (event.write.id !== row.id) return;
-        unsubscribe();
-        if (event.kind === "landed") resolve();
-        else
-          reject(
-            event.kind === "refused" ? event.refusal : new Error(`${row.label} was discarded.`)
-          );
-      });
-      if (row.status === "refused") {
-        actionWriteBegins(press);
-        writes.retry(row.id);
+      for (const { id } of writes.rows().filter((row) => steps.has(row.key))) {
+        const row = writes.rows().find((current) => current.id === id);
+        if (row === undefined) continue;
+        const { promise: landed, resolve, reject } = Promise.withResolvers<void>();
+        const unsubscribe = writes.onOutcome((event) => {
+          if (event.write.id !== id) return;
+          unsubscribe();
+          if (event.kind === "landed") resolve();
+          else
+            reject(
+              event.kind === "refused" ? event.refusal : new Error(`${row.label} was discarded.`)
+            );
+        });
+        if (row.status === "refused") {
+          actionWriteBegins(press);
+          writes.retry(id);
+        }
+        await landed;
       }
-      await landed;
     },
     dismiss: () => remember(undefined),
   };

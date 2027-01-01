@@ -26,6 +26,10 @@ interface Patch {
   input: UpdateIssueInput;
   write: string;
 }
+interface Question {
+  count: number;
+  run: () => void;
+}
 interface Notice {
   kind: "success" | "error";
   text: string;
@@ -58,7 +62,7 @@ export function useIssueTableActions({
       kept.delete(key);
       return kept;
     });
-  const [confirming, setConfirming] = useState<readonly string[]>();
+  const [confirming, setConfirming] = useState<Question>();
   const actionPress = useRef<WritePress>(null);
   const recovery = useTableRecovery(listingName(listing), (text) =>
     setNotice({ kind: text.startsWith("Changes not saved") ? "error" : "success", text })
@@ -205,7 +209,7 @@ export function useIssueTableActions({
     }
     const queued = queuedInOrder(items, keys);
     if (confirmFirst && queued.length) {
-      setConfirming(queued);
+      setConfirming({ count: queued.length, run: () => runQueued(queued) });
       return;
     }
     runQueued(queued);
@@ -253,7 +257,7 @@ export function useIssueTableActions({
     cancelConfirming: () => setConfirming(undefined),
     confirmed: () => {
       setConfirming(undefined);
-      if (confirming !== undefined) runQueued(confirming);
+      confirming?.run();
     },
     finish,
     dismiss: recovery.dismiss,

@@ -2895,6 +2895,54 @@ test("Finish of a start next whose rank write was refused sends it again, with n
   expect(refusedWrites(client)).toEqual([]);
 });
 
+test("Finish sends each refused write of its action again", async () => {
+  const user = userEvent.setup();
+  const rows = ["CORE-3", "CORE-1", "CORE-2"].map((key, at) =>
+    issue(key, { labels: ["legion"], rank: `a${at}` })
+  );
+  let refuse = true;
+  const patches = answerIssuePatches().mockImplementation(async (key) => {
+    if (refuse) throw new ApiError(400, { code: "REFUSED_ONCE", error: "refused once" });
+    rewrite(rows, key, { rank: `0-${key}` });
+    return savedIssue(key);
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const writes: Record<string, string> = {};
+  for (const [key, before] of [
+    ["CORE-2", "CORE-3"],
+    ["CORE-1", "CORE-2"],
+  ] as const) {
+    const write = newSendKey();
+    writes[key] = write;
+    const sent = writesOf(client).run({
+      detail: null,
+      key: write,
+      kind: plainWrite,
+      label: `Update ${key} from the issues table`,
+      presentation: "indicator",
+      request: issuePatchRequest(key, { rank: { before } }),
+      target: `issue:${key}`,
+    });
+    await expect(sent).rejects.toThrow("refused once");
+  }
+  expect(refusedWrites(client)).toHaveLength(2);
+  interruptedBy({
+    id: "both",
+    keys: ["CORE-1", "CORE-2"],
+    kind: "startNext",
+    project: "CORE",
+    startedAt: Date.now(),
+    writes,
+  });
+  table(rows, "", { client });
+  refuse = false;
+  patches.mockClear();
+  await pressFinish(user);
+  await noticeOnceDone("Finished the interrupted action.");
+  expect(patches.mock.calls.map(([key]) => key)).toEqual(["CORE-2", "CORE-1"]);
+  expect(refusedWrites(client)).toEqual([]);
+});
+
 test("a Finish whose table leaves the page while it reads the list writes nothing over a newer interrupted action", async () => {
   const user = userEvent.setup();
   const interrupted = (id: string, key: string) => ({

@@ -810,7 +810,7 @@ export function IssuesTable({
               onConfirm={confirmQuestion}
               title="Start these next?"
             >
-              {`${confirming.length} issues move to the head of Legion's queue, one write each.`}
+              {`${confirming.count} issues move to the head of Legion's queue, one write each.`}
             </ConfirmDialog>
           )}
         </AllInContext.Provider>
