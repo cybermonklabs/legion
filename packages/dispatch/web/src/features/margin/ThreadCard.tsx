@@ -191,7 +191,7 @@ function CommentBody({
   }
   return (
     <>
-      {anchor === null ? null : (
+      {anchor === null || suggestion !== null ? null : (
         <blockquote className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}>
           {}
           {anchor.quote}
