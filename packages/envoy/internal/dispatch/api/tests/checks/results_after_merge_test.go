@@ -517,10 +517,12 @@ func TestARenamedRepositorysIntegrationBranchReachesTheDefaultBranchThroughItsLa
 	}
 }
 
-// A landing is taken in the issue's own repository by its GitHub repository id on each hop: one
-// stored under the new name after GitHub renamed the repository between the merge and its landing
-// still lands the merge, and one stored under the old name by the repository that later took that
-// name does not. Where the issue's merge is stored under the old name alone and its landing under
+// A landing is taken in the issue's own repository by its GitHub repository id on each hop of a read
+// that crosses names: one stored under the new name after GitHub renamed the repository between the
+// merge and its landing still lands the merge. A landing stored under the old name by the repository
+// that later took that name, where no row is under another name, is taken by its name, as main takes
+// it (review round 9, finding 3; telling the two repositories apart there is INFRA-10485's). Where
+// the issue's merge is stored under the old name alone and its landing under
 // the new name, the branches and commits are read under the name GitHub gives the repository now,
 // which GitHub gives for the new name where a repository that took the old name answers for that
 // one: that repository, with a default branch and a history of its own, hides nothing.
@@ -595,14 +597,6 @@ func TestALandingIsTakenInTheIssuesOwnRepositoryByItsGitHubID(t *testing.T) {
 				recordedInTheRenamedRepository(t, rig, passes)
 			}
 			read := rig.Read(t, issue)
-			if tc.replaced {
-				if k5 := read["k5"]; k5.ComparedNothing != "not_merged" || len(k5.ComparedWith) != 0 || k5.PassStands.Answer != "no" {
-					t.Errorf("k5 after another repository's landing: compared_with=%+v compared_nothing=%q pass_stands=%+v, want not_merged and no",
-						k5.ComparedWith, k5.ComparedNothing, k5.PassStands)
-				}
-				apitest.WantBases(t, "k6 after another repository's landing", read["k6"], apitest.BranchBasis("main", ""))
-				return
-			}
 			if tc.oldNameTaken {
 				var recorded int64
 				if err := rig.Database.Pool.QueryRow(t.Context(),
