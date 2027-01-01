@@ -361,7 +361,7 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	if moved {
 		return moved, err
 	}
-	if reason := stagingStallReason(s, dbNow); reason != "" {
+	if reason := stagingStallReason(s, dbNow, func() bool { return b.testStarted(ctx, s) }); reason != "" {
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}

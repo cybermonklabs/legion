@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A merge-bot staging on the build service whose build never starts now ends as stalled 30 minutes
+  after its push was sent, where before it waited for ever and the bot tested nothing else in the
+  repository: when the build tester's read fails before it records a Job for the push, or when the
+  bot has no build tester. As on GitHub, a push's test starts once it is bound: a GitHub run, or a
+  build Job that the build journal records. A build that started has no 30-minute limit, so a good
+  build that runs for hours goes on.
+time: 2027-01-01T22:29:24Z
+custom:
+    Issue: INFRA-3663
