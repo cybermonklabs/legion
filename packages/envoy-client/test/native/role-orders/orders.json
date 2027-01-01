@@ -3231,8 +3231,126 @@
       ]
     },
     {
-      "name": "rule 2: a claim is on its way, the next one is refused without a name, and the host hears lost with the look after its 5 seconds",
+      "name": "rule 2: a claim is on its way, the next one is refused without a name while the look after its 5 seconds is out, that look finds no lease, and one soft claim goes",
       "events": ["hidden session holds", "want", "connection", "ask", "time"]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused in another session's name while the look after its 5 seconds is out, its lease is gone by then, and one soft claim goes",
+      "events": [
+        "other takes",
+        "want",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "leases are lost",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused without a name before the look goes, that look finds no lease, and one soft claim goes",
+      "events": [
+        "hidden session holds",
+        "want",
+        "connection",
+        "claim served",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: after such a look the next claim is cut off too, and every round waits for the 5 seconds of its look",
+      "events": [
+        "hidden session holds",
+        "want",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: the host hears lost with another session for its old hold and asks again, its next claim is refused without a name while the look is out, that look finds no lease, and one soft claim goes",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "want",
+        "connection",
+        "claim served",
+        "hidden session holds",
+        "want",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: the soft claim after such a look goes again, a later look finds no lease, and the refusal of the repeat ends the wish",
+      "events": [
+        "hidden session holds",
+        "want",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served",
+        "time",
+        "ask",
+        "time",
+        "read served",
+        "claim served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "rule 2: a look has shown the hold of a claim without an answer, another session takes the role, and a refusal less than 5 seconds after that claim ends no wish",
+      "events": [
+        "want",
+        "claim arrives",
+        "ask",
+        "connection",
+        "read served",
+        "other takes",
+        "claim newest served",
+        "want",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K4: a claim by force finds no lease, the look for the host's question goes first and names another session, and the wish is over",
+      "events": [
+        "take blind",
+        "ask",
+        "read served",
+        "other takes",
+        "read served"
+      ]
+    },
+    {
+      "name": "K4: a claim by force finds no lease, the look for the host's question goes first and has no answer, and the wish begins again with a look",
+      "events": [
+        "take blind",
+        "hidden session holds",
+        "ask",
+        "read served",
+        "time",
+        "read served",
+        "claim served"
+      ]
     }
   ],
   "endings": [
