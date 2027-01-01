@@ -1586,7 +1586,9 @@ The four share one module, which pins their dependency versions, and one image; 
 - The settlement and the insert of an issue or a link take an advisory lock on each key or address that they share (`store/row_security_value_locks.go`), so the later of the two sees the other's row.
   All keys share 1,024 of these locks, and all addresses another 1,024, because one pull request can name any number of them and the locks of every session of the server stand in one table of a fixed size.
   So a new issue whose key an open head write names waits for that write, and now and then one waits for a write that does not concern it.
-  Each statement of a save waits for at most 2 seconds (`store.SaveLockWait`), then the save writes nothing, takes no number and answers `503 TRANSACTION_TIMEOUT`.
+  Each save of an issue or a link asks for a limit in its own transaction (`store.LimitSaveLocks`): a statement of it waits for at most 2 seconds, then the save writes nothing, takes no number and answers `503 TRANSACTION_TIMEOUT`.
+  The triggers set no limit themselves, because a server of the release before answers an error of a limit with a 500: its saves wait as they do for every other lock.
+  So each writer that holds these locks has an end: a background step keeps them for 5 seconds at most, and in every other transaction a statement ends after 30 seconds and a pause between two after 15.
   Every writer takes the locks on issue keys before those on addresses, each kind in the order of `store.ValueLockKey`, and a pass that settles several pull requests in one transaction takes those of all of them first (`lock_unfound_item_sources`).
   A task-plan save is one exception: it stores what GitHub answered about each of its pull requests one after the other, so the words of the next one are not in the database yet when it settles the one before.
   The first write of a head whose pull request has no item yet is the other: a delivery row beside it can cite an address, and the body of the head is stored last.

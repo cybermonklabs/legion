@@ -7,11 +7,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const newPullRequest = 3401
@@ -236,6 +238,78 @@ func TestTheWordsThatCiteAnAddressAndTheLinkToItAgree(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// A server of the release before asks for no limit, and it has no answer for a save that one ended.
+func TestOnlyASaveThatAsksForALimitStopsAtALockedValue(t *testing.T) {
+	t.Parallel()
+	const address = "https://github.com/acme/gadgets/issues/31"
+	for _, save := range []struct{ parent, named, value, statement string }{
+		{"issues", "$2::text", "HIDE-8", `insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ($1, 'HIDE', 8, 'Later work', 'todo', '{"kind":"system","id":"test"}', '8')`},
+		{"issue_external_links", store.GitHubItemNamed("$2::text"), address, `insert into issue_external_links (issue_key, url, kind) values ('HIDE-7', $1, 'github_issue')`},
+	} {
+		for _, limit := range []struct {
+			name, asks  string
+			held, stops bool
+		}{
+			{name: "without a limit", asks: `set local lock_timeout = '40s'`, held: true},
+			{name: "with a lock_timeout of its own", asks: `set local lock_timeout = '200ms'`, held: true, stops: true},
+			{name: "with the limit", asks: `set local lock_timeout = '40s'; select set_config('dispatch.value_lock_limit', '200', true)`, held: true, stops: true},
+			{name: "with the limit at a free lock", asks: `set local lock_timeout = '40s'; select set_config('dispatch.value_lock_limit', '200', true)`},
+		} {
+			t.Run(save.parent+" "+limit.name, func(t *testing.T) {
+				t.Parallel()
+				database := storetest.Open(t)
+				ctx := testwait.Context(t)
+				if err := creatingIssue.run(ctx, database.Pool); err != nil {
+					t.Fatal(err)
+				}
+				holder, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = holder.Rollback(context.Background()) }()
+				if limit.held {
+					claimMarkExec(t, holder, `select pg_advisory_xact_lock_shared($1, `+store.ValueLockKey(save.parent, save.named)+`)`, store.ValueLockNamespace, save.value)
+				}
+				var after string
+				saved := make(chan error, 1)
+				go func() {
+					saved <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+						if _, err := tx.Exec(ctx, limit.asks, pgx.QueryExecModeSimpleProtocol); err != nil {
+							return err
+						}
+						if _, err := tx.Exec(ctx, save.statement, save.value); err != nil {
+							return err
+						}
+						return tx.QueryRow(ctx, `select current_setting('lock_timeout')`).Scan(&after)
+					})
+				}()
+				if limit.held && !limit.stops {
+					testwait.UntilBeforeAnswer(t, "the save to wait for longer than the limit of a save that asks for one", "the save", saved, func() (bool, bool) {
+						var waits bool
+						if err := database.Pool.QueryRow(ctx, `select coalesce(bool_or(clock_timestamp() - waitstart > make_interval(secs => $1)), false) from pg_locks
+							where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database())`,
+							store.SaveLockWait.Seconds()).Scan(&waits); err != nil {
+							t.Fatal(err)
+						}
+						return waits, waits
+					})
+					if err := holder.Rollback(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				err = testwait.Receive(t, "the save to end", saved)
+				if stopped := store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable); stopped != limit.stops || err != nil && !stopped {
+					t.Fatalf("the save ends with %v, want it stopped at the lock: %t", err, limit.stops)
+				}
+				if !limit.stops && after != "40s" {
+					t.Errorf("the save leaves its transaction a lock_timeout of %s, want its own 40s", after)
+				}
+			})
 		}
 	}
 }

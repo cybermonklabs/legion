@@ -298,11 +298,19 @@ const rowsAheadOfDeliveries = `, heads as materialized (
 	)`
 
 func lockPullRequestRows(ctx context.Context, tx pgx.Tx, pulls ...PullRequestKey) error {
+	batch := &store.LockBatch{}
+	queuePullRequestRowLocks(batch, pulls...)
+	if err := store.SendBatch(ctx, tx, batch); err != nil {
+		return fmt.Errorf("lock the rows of the stored pull requests: %w", err)
+	}
+	return nil
+}
+
+func queuePullRequestRowLocks(batch *store.LockBatch, pulls ...PullRequestKey) {
 	repos, numbers := make([]string, len(pulls)), make([]int, len(pulls))
 	for i, pull := range pulls {
 		repos[i], numbers[i] = pull.Repo, pull.Number
 	}
-	batch := &store.LockBatch{}
 	store.QueueLockWait(batch, "lock the head, item and run rows", `
 	with moved as materialized (
 		select d.repo, d.number from unnest($1::text[], $2::int[]) given(repo, number)
@@ -313,10 +321,6 @@ func lockPullRequestRows(ctx context.Context, tx pgx.Tx, pulls ...PullRequestKey
 	select 1 from delivery_pull_requests d
 	join unnest($1::text[], $2::int[]) given(repo, number) on lower(d.repo) = lower(given.repo) and d.number = given.number
 	order by d.repo collate "C", d.number for no key update of d`, repos, numbers)
-	if err := store.SendBatch(ctx, tx, batch); err != nil {
-		return fmt.Errorf("lock the rows of the stored pull requests: %w", err)
-	}
-	return nil
 }
 
 func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {

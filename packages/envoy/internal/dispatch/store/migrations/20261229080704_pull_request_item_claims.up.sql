@@ -1094,21 +1094,37 @@ end $$;
 
 
 create or replace function public.issues_value_lock() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set lock_timeout = '2000ms' as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_limit constant integer := nullif(current_setting('dispatch.value_lock_limit', true), '');
+    v_before constant text := current_setting('lock_timeout');
 begin
     if not exists (select from public.issues held where held.key = new.key) then
-        perform set_config('lock_timeout', greatest(1, 2000 - 1000 * extract(epoch from clock_timestamp() - statement_timestamp()))::integer::text, true);
+        if v_limit is not null then
+            perform set_config('lock_timeout', greatest(1, v_limit - 1000 * extract(epoch from clock_timestamp() - statement_timestamp()))::integer::text, true);
+        end if;
         perform pg_advisory_xact_lock(1397052244, ((hashtext('issues') & -1024) | (hashtext(nullif(new.key, '')) & 1023)));
+        if v_limit is not null then
+            perform set_config('lock_timeout', v_before, true);
+        end if;
     end if;
     return new;
 end $$;
 revoke all on function public.issues_value_lock() from public, dispatch_app, dispatch_row_limited;
 create or replace function public.issue_external_links_value_lock() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set lock_timeout = '2000ms' as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_limit constant integer := nullif(current_setting('dispatch.value_lock_limit', true), '');
+    v_before constant text := current_setting('lock_timeout');
 begin
     if not exists (select from public.issue_external_links held where held.url = new.url) then
-        perform set_config('lock_timeout', greatest(1, 2000 - 1000 * extract(epoch from clock_timestamp() - statement_timestamp()))::integer::text, true);
+        if v_limit is not null then
+            perform set_config('lock_timeout', greatest(1, v_limit - 1000 * extract(epoch from clock_timestamp() - statement_timestamp()))::integer::text, true);
+        end if;
         perform pg_advisory_xact_lock(1397052244, ((hashtext('issue_external_links') & -1024) | (hashtext(nullif(regexp_replace(substring(lower(new.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1'), '')) & 1023)));
+        if v_limit is not null then
+            perform set_config('lock_timeout', v_before, true);
+        end if;
     end if;
     return new;
 end $$;

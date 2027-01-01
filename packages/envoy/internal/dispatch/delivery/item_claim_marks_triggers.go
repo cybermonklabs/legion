@@ -414,8 +414,8 @@ func itemClaimMarksTriggerDDL() string {
 			b.WriteString("\n    for each statement execute function public." + trigger.function + "();\n")
 		}
 	}
-	b.WriteString(store.ValueLockTriggerSQL("issues", "new.key", store.SaveLockWait, "key"))
-	b.WriteString(store.ValueLockTriggerSQL("issue_external_links", store.GitHubItemNamed("new.url"), store.SaveLockWait, "url"))
+	b.WriteString(store.ValueLockTriggerSQL("issues", "new.key", "key"))
+	b.WriteString(store.ValueLockTriggerSQL("issue_external_links", store.GitHubItemNamed("new.url"), "url"))
 	b.WriteString("create trigger pull_request_items_first_unread_at\n" +
 		"    before insert or update of item_claims_unread, item_words_unread, own_words_owed_head on public.pull_request_items\n" +
 		"    for each row execute function public.pull_request_items_first_unread_at();\n")

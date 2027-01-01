@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -77,4 +79,56 @@ func TestANewIssueThatAHeadAlreadyNamesKeepsItsNumber(t *testing.T) {
 		}
 		return claimed, claimed
 	})
+}
+
+// Each statement of the server that stores a link stops at its own limit, as the one that stores an issue does.
+func TestALinkThatAPullRequestIsReadingIsRefusedUntilItEnds(t *testing.T) {
+	t.Parallel()
+	const address = "https://github.com/acme/widgets/issues/500"
+	for _, save := range []struct {
+		name, method string
+		body         map[string]any
+		saved        int
+	}{
+		{"with a new issue", http.MethodPost, map[string]any{"project": "LINKED", "external": "acme/widgets#500"}, http.StatusCreated},
+		{"on a stored issue", http.MethodPatch, map[string]any{"external_links": []model.ExternalLink{{URL: address, Kind: "url"}}}, http.StatusOK},
+	} {
+		t.Run(save.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+			ctx := testwait.Context(t)
+			route := "/api/v1/issues"
+			if key := testserver.CreateTestIssue(t, handler, "LINKED", "Linked work"); save.method == http.MethodPatch {
+				route += "/" + key
+			}
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.Background()) }()
+			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock_shared($1, `+store.ValueLockKey("issue_external_links", store.GitHubItemNamed("$2::text"))+`)`,
+				store.ValueLockNamespace, address); err != nil {
+				t.Fatal(err)
+			}
+			const stored = `select (select count(*) from issues) + (select count(*) from issue_external_links) + (select count(*) from events)`
+			before, began := apitest.CountRows(t, database, stored), time.Now()
+			refused := apitest.DispatchRequest(t, handler, save.method, route, save.body, "alice")
+			took := time.Since(began)
+			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
+				t.Fatalf("the save beside the open write answers %d %s, want 503 TRANSACTION_TIMEOUT", refused.Code, refused.Body.String())
+			}
+			if took < store.SaveLockWait || took > store.SaveLockWait+2*time.Second {
+				t.Errorf("the save waited %s, want %s and the request's own work", took, store.SaveLockWait)
+			}
+			if after := apitest.CountRows(t, database, stored); after != before {
+				t.Errorf("the refused save left %d rows, want %d as before it", after, before)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if again := apitest.DispatchRequest(t, handler, save.method, route, save.body, "alice"); again.Code != save.saved {
+				t.Errorf("the save sent again answers %d %s, want %d", again.Code, again.Body.String(), save.saved)
+			}
+		})
+	}
 }

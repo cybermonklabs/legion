@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -203,5 +205,50 @@ func TestItemClaimMarkedWriterConsumesVisibleMarksInItsTransaction(t *testing.T)
 		(select count(*) from pull_request_item_claim_marks where repo=$1 and number=907),
 		exists(select from pull_request_item_heads where repo=$1 and number=907 and head_sha='earlier-head')`, gadgetsRepo).Scan(&marks, &retained); err != nil || marks != 0 || !retained {
 		t.Fatalf("same-transaction visible marks=%d retained earlier head=%t error=%v", marks, retained, err)
+	}
+}
+
+// A settlement does its work in the one statement that waits for the locks, so the role's limit ends it beside a save that
+// stays open. Another save could wait for the locks that it holds.
+func TestASettlementThatWaitsForASaveEndsAndKeepsItsMarks(t *testing.T) {
+	t.Parallel()
+	const repo, number, limit = "acme/waiting", 936, 2 * time.Second
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	storetest.SetRoleDefault(t, database, limit)
+	limited := storetest.Reopened(t, database, func(*pgxpool.Config) {})
+	claimMarkExec(t, database.Pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, attribution_source)
+		values ($1, $2, 'first', 'work', 'main', 'open', $3, 'none')`, repo, number, hiddenIssueKey+": work")
+	marks := func() (left int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select count(*) from pull_request_item_claim_marks where repo = $1 and number = $2`, repo, number).Scan(&left); err != nil {
+			t.Fatal(err)
+		}
+		return left
+	}
+	before := marks()
+	if before == 0 {
+		t.Fatal("the head left no mark, or this test reads nothing")
+	}
+	save, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = save.Rollback(context.Background()) }()
+	claimMarkExec(t, save, `select pg_advisory_xact_lock($1, `+store.ValueLockKey("issues", "$2::text")+`)`, store.ValueLockNamespace, hiddenIssueKey)
+	if err := limited.SettleItemClaimMarks(ctx, ""); !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("the settlement beside the open save ends with %v, want it ended by the limit of %s", err, limit)
+	}
+	if after := marks(); after != before {
+		t.Errorf("the settlement that ended left %d marks, want %d as before it", after, before)
+	}
+	if err := save.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := limited.SettleItemClaimMarks(ctx, ""); err != nil {
+		t.Fatalf("the next settlement: %v", err)
+	}
+	if after := marks(); after != 0 {
+		t.Errorf("the next settlement left %d marks, want none", after)
 	}
 }

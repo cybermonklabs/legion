@@ -497,6 +497,7 @@ func (s *Server) createIssueOnce(w http.ResponseWriter, r *http.Request, input C
 	}, nil)
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
+		b.Queue("", store.LimitSaveLocks)
 		b.Queue("", `
 			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)

@@ -1806,18 +1806,20 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links 
 	if len(urls) == 0 {
 		return nil
 	}
-	rows, err := tx.Query(ctx, `
+	var written []string
+	batch := &pgx.Batch{}
+	batch.Queue(store.LimitSaveLocks)
+	batch.Queue(`
 		insert into issue_external_links (issue_key, url, kind)
 		select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
 		order by `+externalLinkLock+`, lower(link.url)
 		on conflict (url) do nothing
 		returning url
-	`, key, urls, kinds)
-	if err != nil {
-		return valueLockRefusal(err)
-	}
-	written, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	`, key, urls, kinds).Query(func(rows pgx.Rows) (err error) {
+		written, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return valueLockRefusal(err)
 	}
 	for _, url := range slices.Sorted(slices.Values(urls)) {
