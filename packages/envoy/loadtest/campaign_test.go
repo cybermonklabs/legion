@@ -291,11 +291,13 @@ func TestCampaignMakesNothingOnADumpPastItsCopiesTwentyFourHours(t *testing.T) {
 		name  string
 		after time.Duration
 		void  bool
-	}{{"a restore within them", 24*time.Hour - time.Minute, false}, {"a restore past them", 24*time.Hour + time.Minute, true}} {
+		args  []string
+	}{{"a restore within them", 24*time.Hour - time.Minute, false, nil}, {"a restore past them", 24*time.Hour + time.Minute, true, nil},
+		{"a restore past them of a dump taken with -accept-dump-reason", 6 * 24 * time.Hour, false, []string{"-accept-dump-reason", testOldDumpReason}}} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newTestCampaign(t, nil)
 			c.clock.at = testCampaignSnapshot.Add(tc.after)
-			err := c.run(c.start...)
+			err := c.run(append(slices.Clone(c.start), tc.args...)...)
 			st := c.stateNow()
 			var exit exitStatusError
 			switch made := slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRolePrepare }); {
@@ -305,6 +307,33 @@ func TestCampaignMakesNothingOnADumpPastItsCopiesTwentyFourHours(t *testing.T) {
 				t.Errorf("the campaign past its copies' 24 hours ended with %v, dump 1 done %q and the stops %+v, want its runs owed to the next dump and no stop", err, st.Dumps[0].Done, st.Stops)
 			}
 		})
+	}
+}
+
+const testOldDumpReason = "the month's one dump"
+
+func TestCampaignTakesAReasonForItsRunningDumpAndNoOtherDumpOfThatSnapshot(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	tc.cluster.crashWhen = func(st *campaignState) bool {
+		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRolePrepare })
+	}
+	if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("the campaign ended with %v, want the pod replaced during its prepared copy's build", err)
+	}
+	snapshot := []string{"-state", tc.state, "-resume", "-dump-prefix", argAfter(tc.start, "-dump-prefix"), "-dump-snapshot", argAfter(tc.start, "-dump-snapshot"), "-accept-dump-reason", testOldDumpReason}
+	other := append(slices.Clone(snapshot), "-dump-claim", "one-dump", "-dump-manifest-sha256", strings.Repeat("ab", 32))
+	if err := tc.run(other...); err == nil || !strings.Contains(err.Error(), "is another dump of dump 1's snapshot") {
+		t.Errorf("a claim's dump of the running dump's snapshot ended with %v, want a refusal", err)
+	}
+	if got := tc.stateNow().Dumps[0]; got.Claim != "" || got.AcceptReason != "" {
+		t.Errorf("the refused dump left the claim %q and the reason %q in the state", got.Claim, got.AcceptReason)
+	}
+	if err := tc.run(append(snapshot, "-dump-bucket", argAfter(tc.start, "-dump-bucket"))...); err != nil {
+		t.Fatalf("the campaign taken up with a reason for its dump ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	if st := tc.stateNow(); len(st.Dumps) != 1 || st.Dumps[0].AcceptReason != testOldDumpReason {
+		t.Errorf("the campaign records %d dumps and the reason %q, want its one dump with the reason %q", len(st.Dumps), st.Dumps[0].AcceptReason, testOldDumpReason)
 	}
 }
 

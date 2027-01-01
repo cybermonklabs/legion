@@ -13653,7 +13653,10 @@ grep -qF 'loadgen graph-walkable refused its wait (exit 4)' "$tmp/out" && grep -
   fail "the run stopped by an unbound kind did not run down and delete its clone: $(scratch_verbs)"
 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]/#$reuse/$reuse_nosnap}" --drop-neighbours
 { ((RC != 0)) && grep -qF 'names no source.snapshot_time' "$tmp/out"; } || fail "shape took a --reuse-copy that names no snapshot: $(cat "$tmp/out")"
-pass "graph-walkable's refusal of a kind no --graph-bound gives (exit 4) stops the run, naming it, before any replay, and the run runs down and deletes the clone; a --reuse-copy that names no snapshot is refused"
+jq '.source.accepted_dump = {snapshot_time: .source.snapshot_time, age_hours: 240, reason: "the one dump of the month"}' "$reuse" >"$tmp/reuse-accepted.json"
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]/#$reuse/$tmp/reuse-accepted.json}" --drop-neighbours
+{ ((RC != 0)) && grep -qF 'so give --start-by' "$tmp/out"; } || fail "shape took a copy of an accepted old dump with no --start-by, which its graph wait would call late at once: $(cat "$tmp/out")"
+pass "graph-walkable's refusal of a kind no --graph-bound gives (exit 4) stops the run, naming it, before any replay, and the run runs down and deletes the clone; a --reuse-copy that names no snapshot is refused, and one of a dump accepted past its 24 hours without --start-by"
 }
 
 part_shape_replay_stopped() {
