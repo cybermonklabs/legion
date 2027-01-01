@@ -522,6 +522,9 @@ func spanEndTestAPI() *api {
 	return &api{base: "http://dispatch.example", token: "token", client: &http.Client{
 		Timeout: apiRequestTimeout,
 		Transport: apiTestTransport(func(r *http.Request) (*http.Response, error) {
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{})
+			}
 			status := http.StatusOK
 			if r.Method != http.MethodGet {
 				status = http.StatusCreated

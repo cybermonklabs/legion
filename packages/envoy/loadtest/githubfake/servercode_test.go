@@ -89,6 +89,10 @@ var theServerCode = sync.OnceValue(func() serverReading {
 
 const proxyPackage = "internal/dispatch/githubapi"
 
+// unreadPart stands in the proxy's pattern for a part this reading cannot compute. No path holds
+// it, so an example shows it unless the part lies in a group whose text proxyReads names itself.
+const unreadPart = "\uE000"
+
 func proxyReads(code *serverCode) ([]string, error) {
 	const patternVar = "readable"
 	pkg := code.pkgs[code.module+"/"+proxyPackage]
@@ -100,13 +104,17 @@ func proxyReads(code *serverCode) ([]string, error) {
 	if !ok || !isCall || len(call.Args) != 1 {
 		return nil, fmt.Errorf("%s declares no %s = regexp.MustCompile(<pattern>)", proxyPackage, patternVar)
 	}
-	literal, isLiteral := call.Args[0].(*ast.BasicLit)
-	if !isLiteral {
-		return nil, fmt.Errorf("%s's %s compiles no literal pattern", proxyPackage, patternVar)
+	alts := (&reader{code: code, file: decl.file}).eval(call.Args[0], map[ast.Node]bool{})
+	if len(alts) != 1 {
+		return nil, fmt.Errorf("%s's %s compiles one of %d patterns, and this reading takes one", proxyPackage, patternVar, len(alts))
 	}
-	pattern, err := strconv.Unquote(literal.Value)
-	if err != nil {
-		return nil, fmt.Errorf("unquote %s's %s: %w", proxyPackage, patternVar, err)
+	pattern := ""
+	for _, p := range alts[0] {
+		if p.hole {
+			pattern += unreadPart
+		} else {
+			pattern += p.text
+		}
 	}
 	parsed, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
@@ -114,6 +122,9 @@ func proxyReads(code *serverCode) ([]string, error) {
 	}
 	var reads []string
 	for _, path := range patternExamples(parsed, map[string]string{"1": "acme", "2": "widgets", "checks": headSHA}) {
+		if strings.Contains(path, unreadPart) {
+			return nil, fmt.Errorf("%s's %s %q takes a path with a part this reading cannot compute: %q", proxyPackage, patternVar, pattern, path)
+		}
 		reads = append(reads, "/"+path)
 	}
 	return reads, nil

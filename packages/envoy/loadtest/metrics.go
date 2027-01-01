@@ -449,12 +449,10 @@ type processScrape struct {
 }
 
 // endedBy is the one rule for the edges of a window: a scrape that began before an edge and ended
-// after it lies past the edge. A record that keeps no end counts from its start.
+// after it lies past the edge. A record that keeps no end may have ended after any edge, so it is
+// known to have ended by none.
 func (s processScrape) endedBy(at time.Time) bool {
-	if s.CompletedAt.IsZero() {
-		return !s.At.After(at)
-	}
-	return !s.CompletedAt.Before(s.At) && !s.CompletedAt.After(at)
+	return !s.CompletedAt.IsZero() && !s.CompletedAt.Before(s.At) && !s.CompletedAt.After(at)
 }
 
 type finalMetrics struct {

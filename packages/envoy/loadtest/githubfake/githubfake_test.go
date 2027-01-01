@@ -468,6 +468,18 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 					t.Errorf("the contents answered %+v; want a base64 file", file)
 				}
 			}},
+		{name: "a branch's classic protection", class: "GET /repos/{owner}/{repo}/branches/{branch}", method: "GET", path: "/repos/acme/widgets/branches/release%2Fv1", token: "installation", status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				branch := decode[struct {
+					Name       string `json:"name"`
+					Protection struct {
+						Enabled *bool `json:"enabled"`
+					} `json:"protection"`
+				}](t, body)
+				if branch.Name != "release/v1" || branch.Protection.Enabled == nil || *branch.Protection.Enabled {
+					t.Errorf("the branch answered %s; want release/v1 without classic protection, as each branch's rules are none", body)
+				}
+			}},
 		{name: "a branch's rules", class: "GET /repos/{owner}/{repo}/rules/branches/{branch}", method: "GET", path: "/repos/acme/widgets/rules/branches/main?per_page=100&page=1", token: "installation", status: 200, check: emptyList},
 		{name: "a ruleset", class: "GET /repos/{owner}/{repo}/rulesets/{id}", method: "GET", path: "/repos/acme/widgets/rulesets/7", token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {

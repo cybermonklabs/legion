@@ -191,7 +191,7 @@ func TestTheReportPostsBothListenersCPUWithoutVoidingTheRun(t *testing.T) {
 		}
 	}
 	md := renderReportMarkdown(report{Measures: measures})
-	for _, want := range []string{"| listener.listener.limit_share | pass | 0.2 ratio |", "| listener.dispatch-listener.limit_share | pass | 1 ratio |"} {
+	for _, want := range []string{"| listener.listener.limit_share | pass (reported) | 0.2 ratio |", "| listener.dispatch-listener.limit_share | pass (reported) | 1 ratio |"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("REPORT.md lacks %q", want)
 		}

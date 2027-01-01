@@ -122,10 +122,11 @@ func TestTheNodesDiskWritesAreReportedForEachDeviceAndNeverDecideTheExit(t *test
 		writeJudgeStepJSON(t, dir, podCPUFileName, podCPUFile{cloudsqlCPUFile: cpu, Disk: disk})
 		return dir
 	}
+	otherLines := []string{"db.disk.read_ops", "db.disk.write_ops", measureDiskCopyBytes, measureDiskProjectionBytes, measureDiskTenfoldGiB}
 	diskLines := func(ms []measure) map[string]measure {
 		out := map[string]measure{}
 		for _, m := range ms {
-			if strings.HasPrefix(m.ID, "db.disk.") && m.ID != "db.disk.read_ops" && m.ID != "db.disk.write_ops" {
+			if strings.HasPrefix(m.ID, "db.disk.") && !slices.Contains(otherLines, m.ID) {
 				out[m.ID] = m
 			}
 		}

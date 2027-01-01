@@ -154,7 +154,7 @@ func TestEveryStepFileIsListedOrKeptBack(t *testing.T) {
 		want  []string
 	}{
 		{inGo, []string{"meta.json", "effects.json", "merges.json", "final-metrics-*.log", "prewarm-*.json"}},
-		{inScripts, []string{"pods-watch.events", "roster-sessions.json", "graphs-warm-*.json", "phase-rooms/open-docs.log", "after-hour.json"}},
+		{inScripts, []string{"pods-watch.events", "roster-sessions.json", "graphs-warm-*.json", "phase-rooms/*.txt", "after-hour.json"}},
 	} {
 		for _, name := range seen.want {
 			if seen.named[name] == "" {

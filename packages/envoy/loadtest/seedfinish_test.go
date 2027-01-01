@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/bootwork"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -463,6 +464,54 @@ func TestSeedFinishWaitsWhileAFillPassesRowsAndRefusesOneThatStands(t *testing.T
 				t.Errorf("the wait ended with %v after %d polls, want %q", err, polls, c.want)
 			}
 		})
+	}
+}
+
+func TestSeedFinishWaitsWhileAQueueLongerThanItsCountsCapFalls(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	exec := func(t *testing.T, sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	const queued, perPoll = 1500, 10
+	work, _ := bootWorkNamed("refs_one_source_seed_owed")
+	for _, c := range []struct {
+		name  string
+		falls bool
+		want  string
+	}{
+		{"a queue that falls for longer than the timeout", true, ""},
+		{"a queue that stands still", false, "Dispatch still owes refs_one_source_seed_owed (1000 or more), " + work.What + " after 10 s"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			exec(t, "truncate refs_one_source_seed_owed")
+			exec(t, "insert into refs_one_source_seed_owed (kind, id) select 'comment', gen_random_uuid() from generate_series(1, $1)", queued)
+			f, clock := fakeFinisher(10*time.Second, &logtest.Buffer{})
+			f.sleep = func(_ context.Context, d time.Duration) bool {
+				*clock = clock.Add(d)
+				if c.falls {
+					exec(t, "delete from refs_one_source_seed_owed where (kind, id) in (select kind, id from refs_one_source_seed_owed limit $1)", perPoll)
+				}
+				return true
+			}
+			err := f.waitWork(t.Context(), database.Pool, work)
+			if got := fmt.Sprint(err); c.want == "" && err != nil || c.want != "" && got != c.want {
+				t.Errorf("the wait ended with %v, want %q", err, c.want)
+			}
+		})
+	}
+	for _, work := range bootwork.Works {
+		query, queued := seedFinishRows(work)
+		if !queued {
+			continue
+		}
+		var rows int64
+		if err := scanOn(t.Context(), database.Pool, query, &rows); err != nil {
+			t.Errorf("%s: %v", work.Name, err)
+		}
 	}
 }
 

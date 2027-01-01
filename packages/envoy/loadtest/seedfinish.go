@@ -449,6 +449,11 @@ func (f seedFinisher) waitWork(ctx context.Context, db pgSession, work bootwork.
 	}
 	return f.waitMoving(ctx, func(ctx context.Context) (int64, error) {
 		n, err := work.Owed(ctx, db)
+		if query, queued := seedFinishRows(work); queued && err == nil && n > past {
+			var rows int64
+			err = scanOn(ctx, db, query, &rows)
+			n = max(n, rows)
+		}
 		return max(0, n-past), err
 	}, func(ctx context.Context) (at string, err error) {
 		if query, walks := seedFinishCursors[work.Name]; walks {
@@ -468,6 +473,32 @@ var seedFinishCursors = map[string]string{
 	"anchor_artifact_spelling_fill": "select coalesce(max(concat_ws(' ', comments, asks)), '') from public.anchor_artifact_spelling_fill",
 	seedFinishKeyFill:               "select coalesce(string_agg(concat_ws(' ', table_name, next_block), ',' order by table_name), '') from public.key_fills",
 	"search_text_versions_fill":     "select coalesce(max(event_id)::text, '') from public.search_text_versions_fill",
+}
+
+// seedFinishRows reads every row a queue still owes: bootwork's own count of it ends at a cap, below
+// which a long queue falls only once most of it is settled.
+func seedFinishRows(work bootwork.Work) (query string, queued bool) {
+	const documents = "select count(*) from public.document_block_versions b where %s and not exists " +
+		"(select from public.artifact_retirements r where r.artifact_id = b.artifact_id)"
+	if _, walks := seedFinishCursors[work.Name]; walks || len(work.Tables) != 1 {
+		return "", false
+	}
+	table := work.Tables[0]
+	switch {
+	case work.Name == seedFinishDocuments:
+		return fmt.Sprintf(documents, "(b.version is null or b.store_owed_at is not null)"), true
+	case work.Name == "document_windows":
+		return fmt.Sprintf(documents, "b.windows_owed_at is not null"), true
+	case work.Name == "search_word_projects":
+		return "select count(*) from public.search_word_projects where listed", true
+	case strings.HasSuffix(work.Name, "_block_index"):
+		return "select count(*) from public." + table + " where owed_at is not null", true
+	case strings.HasSuffix(work.Name, "_windows"):
+		return "select count(*) from public." + table + " where windows_owed_at is not null", true
+	case work.Name == table:
+		return "select count(*) from public." + table, true
+	}
+	return "", false
 }
 
 const seedFinishVectors = "vectors"

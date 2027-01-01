@@ -205,7 +205,7 @@ func TestTheReportNamesARouteOfSmallAnswersBesideItsLimits(t *testing.T) {
 func TestAStepWithNoAnswerSizeSaysSo(t *testing.T) {
 	t.Parallel()
 	_, rep, markdown := stepOfAnswerSizes(t, nil)
-	if rep.AnswerSizes != nil || !strings.Contains(markdown, "The run recorded no answer's size") || strings.Contains(markdown, "none of the") {
+	if rep.AnswerSizes != nil || !strings.Contains(markdown, "The run recorded no answer's size") || strings.Contains(markdown, "The median answer of none of the") {
 		t.Errorf("the report's answer sizes are %#v, want none and a line that says the run recorded none:\n%s", rep.AnswerSizes, markdown)
 	}
 }

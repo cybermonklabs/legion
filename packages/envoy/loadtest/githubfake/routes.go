@@ -173,6 +173,14 @@ var routes = compile([]route{
 			"size": 0, "encoding": "base64", "content": "",
 		})
 	}},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/branches/{branch...}", answer: func(c *call) answer {
+		return jsonAnswer(http.StatusOK, map[string]any{
+			"name": c.params["branch"], "commit": commitPayload(c.fake.branchSHA(c.repository(), c.params["branch"])), "protected": false,
+			"protection": map[string]any{
+				"enabled": false, "required_status_checks": map[string]any{"enforcement_level": "off", "contexts": []any{}, "checks": []any{}},
+			},
+		})
+	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/rules/branches/{branch...}", answer: emptyListAnswer},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/rulesets/{id}", answer: func(c *call) answer {
 		id, err := strconv.ParseInt(c.params["id"], 10, 64)

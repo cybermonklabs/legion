@@ -119,8 +119,9 @@ func TestAWindowWithACutEdgeIsUnmeasured(t *testing.T) {
 		return series
 	}
 	window := func(first, last map[string]float64) windowSeries {
+		next := winStart.Add(judgeScrapeInterval)
 		return sampleWindow(winStart, winEnd, []dispatchProcess{{Address: "10.0.0.1:8080", Scrapes: []processScrape{
-			{At: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), Series: last}}}}, judgeScrapeInterval)
+			{At: winStart, CompletedAt: winStart, Series: first}, {At: next, CompletedAt: next, Series: last}}}}, judgeScrapeInterval)
 	}
 	if w := window(whole(10), whole(30)); w.Unmeasured {
 		t.Errorf("two whole scrapes leave the window unmeasured: %s", w.Reason)
