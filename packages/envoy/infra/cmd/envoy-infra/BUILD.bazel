@@ -20,7 +20,6 @@ go_library(
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
-        "//packages/envoy/infra/waitingmetrics",
         "//packages/envoy/infra/writerhold",
         "//packages/envoy/infra/writerhold/heldcmd",
         "//packages/envoy/internal/intake/backlog",
