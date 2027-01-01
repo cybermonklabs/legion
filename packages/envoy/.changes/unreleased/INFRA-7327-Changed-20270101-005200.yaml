@@ -1,10 +1,10 @@
 kind: Changed
 body: |-
   `DELETE /api/v2/tokens/{id}` revokes a personal agent token: the caller's own, or anybody's for an
-  administrator (`DISPATCH_ADMINS`). It asks for `person` and `approve`, and answers one
-  `404 AGENT_TOKEN_NOT_FOUND` for an id that is no token and for one that the caller may not revoke.
-  The Settings page calls it. `DELETE /api/v2/me/agent-tokens/{id}` still answers, for pages opened
-  before the update.
+  administrator (`DISPATCH_ADMINS`) whom the entry under Added admits. It asks for `person` and
+  `approve`, and answers one `404 AGENT_TOKEN_NOT_FOUND` for an id that is no token and for one that
+  the caller may not revoke. The Settings page calls it. `DELETE /api/v2/me/agent-tokens/{id}` still
+  answers, for pages opened before the update.
 time: 2027-01-01T00:52:00Z
 custom:
   Issue: INFRA-7327
