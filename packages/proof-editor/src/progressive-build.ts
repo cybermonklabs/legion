@@ -66,31 +66,9 @@ function idsOf(blocks: readonly Block[]): string[] {
   return ids;
 }
 
-interface Placed {
-  readonly blocks: number;
-  readonly ms: number;
-}
-
-/**
- * Part of what a batch costs is the plugins' work over the whole document, which a smaller batch
- * pays again and does not shorten. So a batch's own blocks may take as long as that part, where it
- * leaves them less of the budget.
- */
-function nextBatch(last: Placed, ofAnotherSize: Placed | undefined): number {
-  if (last.blocks === 0) return FIRST_BATCH_BLOCKS;
-  const mean = last.ms / last.blocks;
-  const perBlock =
-    ofAnotherSize === undefined
-      ? mean
-      : Math.max(
-          0,
-          Math.min(mean, (last.ms - ofAnotherSize.ms) / (last.blocks - ofAnotherSize.blocks))
-        );
-  const standing = last.ms - perBlock * last.blocks;
-  const most = Math.min(last.blocks * MAX_BATCH_GROWTH, MAX_BATCH_BLOCKS);
-  if (perBlock === 0) return most;
-  const own = Math.max(BATCH_BUDGET_MS - standing, standing);
-  return Math.max(1, Math.min(Math.round(own / perBlock), most));
+function nextBatch(blocks: number, costMs: number): number {
+  const scaled = costMs <= 0 ? blocks * MAX_BATCH_GROWTH : (blocks * BATCH_BUDGET_MS) / costMs;
+  return Math.max(1, Math.min(Math.round(scaled), blocks * MAX_BATCH_GROWTH, MAX_BATCH_BLOCKS));
 }
 
 export function endOfTask(): Promise<void> {
@@ -452,8 +430,6 @@ export async function buildTheDocumentInBatches({
   fragment.observeDeep(applyTheirChange);
   try {
     let take = FIRST_BATCH_BLOCKS;
-    let last: Placed | undefined;
-    let ofAnotherSize: Placed | undefined;
     let open = false;
     let batchesDone = 0;
     const batchOfBlocks = (): void => {
@@ -471,10 +447,7 @@ export async function buildTheDocumentInBatches({
         live();
       }
       landed?.();
-      const placed: Placed = { blocks: batch.length, ms: performance.now() - began };
-      if (last !== undefined && last.blocks !== placed.blocks) ofAnotherSize = last;
-      last = placed;
-      take = nextBatch(placed, ofAnotherSize);
+      take = nextBatch(batch.length, performance.now() - began);
     };
     do {
       if (view.composing && !view.isDestroyed) await afterTheComposition(view);
