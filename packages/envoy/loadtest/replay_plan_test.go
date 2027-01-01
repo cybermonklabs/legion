@@ -759,6 +759,120 @@ func TestReplayWithdrawsTheAnswerAtItsReplayedRevision(t *testing.T) {
 	}
 }
 
+func TestReplayOrdersAskRevisionReadsAfterPreviousWrites(t *testing.T) {
+	for _, document := range []bool{false, true} {
+		t.Run(fmt.Sprintf("document=%t", document), func(t *testing.T) {
+			answer := map[string]any{"id": "A1", "answer": map[string]any{"user": rpUser.ID, "selected": []string{"Yes"}}}
+			if document {
+				answer["block_id"], answer["block_artifact"] = "ask-block", map[string]string{"id": "D1"}
+			}
+			p := rpPlan(t, rpOptions(), []string{
+				rpEvent(1, "ask.answered", "ACME-1", rpUser, time.Second, answer),
+				rpEvent(2, "ask.opened", "ACME-1", rpUser, 2*time.Second, map[string]any{
+					"id": "A1", "withdrawn_answer": map[string]any{"user": rpUser.ID, "selected": []string{"Yes"}},
+				}),
+			}, nil)
+			if len(p.Actions) != 2 {
+				t.Fatalf("the answer and withdrawal planned %d actions, want two", len(p.Actions))
+			}
+			turns := replayTurns(p.Actions)
+			if turns[p.Actions[0]] == nil || turns[p.Actions[1]] == nil {
+				t.Errorf("the answer and withdrawal have %d ordered actions, want both", len(turns))
+			}
+			for _, action := range p.Actions {
+				if !takesTurn(action.Stages[0]) {
+					t.Errorf("%s can read its revision before its turn", action.Kind)
+				}
+			}
+		})
+	}
+}
+
+func TestReplayReplacesAndWithdrawsOnlyTheRecordedAnswer(t *testing.T) {
+	oldRecorded, replacedRecorded := rpAt.Add(-time.Second), rpAt.Add(time.Second)
+	oldLocal, replacedLocal := rpAt.Add(time.Minute), rpAt.Add(2*time.Minute)
+	old := map[string]any{"user": rpUser.ID, "at": oldRecorded, "selected": []string{"Yes"}}
+	replaced := map[string]any{"user": rpUser.ID, "at": replacedRecorded, "selected": []string{"No"}}
+	for _, refuseReplacement := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replacement_refused=%t", refuseReplacement), func(t *testing.T) {
+			p := rpPlan(t, rpOptions(), []string{
+				rpEvent(1, "ask.answered", "ACME-1", rpUser, time.Second, map[string]any{
+					"id": "A1", "answer": replaced, "previous_answer": old,
+				}),
+				rpEvent(2, "ask.opened", "ACME-1", rpUser, 2*time.Second, map[string]any{
+					"id": "A1", "withdrawn_answer": replaced,
+				}),
+			}, nil)
+			var mu sync.Mutex
+			var replacementAt, withdrawalAt time.Time
+			current := oldLocal
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				writeAnswer := func() {
+					_ = json.NewEncoder(w).Encode(map[string]any{"answer": map[string]any{"at": current}})
+				}
+				if r.Method == "GET" {
+					writeAnswer()
+					return
+				}
+				var body struct {
+					State string    `json:"state"`
+					At    time.Time `json:"expected_answer_at"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode the replay write: %v", err)
+				}
+				switch body.State {
+				case "answered":
+					replacementAt = body.At
+					if refuseReplacement || !body.At.Equal(current) {
+						w.WriteHeader(http.StatusConflict)
+						return
+					}
+					current = replacedLocal
+					writeAnswer()
+				case "open":
+					withdrawalAt = body.At
+					w.WriteHeader(http.StatusOK)
+				default:
+					t.Errorf("unexpected replay state %q", body.State)
+				}
+			}))
+			defer srv.Close()
+			rr := &replayRun{
+				setup:  &replaySetup{plan: p, opt: rpOptions()},
+				ids:    map[[2]string]string{{idIssue, "ACME-1"}: "ACME-1", {idAsk, "A1"}: "local-ask"},
+				writes: map[string]*replayWriteCount{}, skipped: map[string]int{}, wrote: map[string]bool{},
+				futures: map[replayRef]*replayFuture{}, turns: replayTurns(p.Actions),
+			}
+			for _, action := range p.Actions {
+				rr.writes[action.Kind] = &replayWriteCount{}
+				for _, stage := range action.Stages {
+					for _, req := range stage {
+						for _, produced := range req.Produces {
+							rr.futures[produced.Ref] = &replayFuture{done: make(chan struct{})}
+						}
+					}
+				}
+			}
+			for _, action := range p.Actions {
+				rr.do(t.Context(), srv.URL, "tok", action, time.Now(), newCollector[reqRec](2))
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !replacementAt.Equal(oldLocal) {
+				t.Errorf("replacement precondition = %v, want live old revision %v", replacementAt, oldLocal)
+			}
+			if refuseReplacement && !withdrawalAt.IsZero() {
+				t.Errorf("withdrawal sent at %v after its recorded answer failed to replay", withdrawalAt)
+			} else if !refuseReplacement && !withdrawalAt.Equal(replacedLocal) {
+				t.Errorf("withdrawal precondition = %v, want new replayed revision %v", withdrawalAt, replacedLocal)
+			}
+		})
+	}
+}
+
 func TestReplayDerivedNotSent(t *testing.T) {
 	p := rpPlan(t, rpOptions(), []string{
 		rpEvent(1, "child.status", "ACME-1", rpSession, time.Second, map[string]any{}),

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -54,6 +55,36 @@ func TestSearchShowsAnAskOpenAfterItsAnswerIsWithdrawn(t *testing.T) {
 	}, "alice"), http.StatusOK)
 	if after := read(); apitest.RawString(t, after["state"]) != "open" || after["answer"] != nil {
 		t.Fatalf("search hit after withdrawal = %v, want open with no answer", after)
+	}
+}
+
+func TestSearchOmitsAWithdrawnAnswerWhenTheAskCloses(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Orrery bearing", "Gear notes.")
+	id := apitest.CreateSearchAsk(t, handler, issue.Key, "Which orrery bearing?", "Brass", "Copper")
+	first := apitest.AnswerSearchAsk(t, handler, id, map[string]any{"selected": []string{"Brass"}})
+	target := "/api/v2/asks/" + id + "/state"
+	write := func(body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodPut, target, body, "alice")
+		apitest.RequireTaken(t, body["state"].(string), response, http.StatusOK)
+		return response
+	}
+	replaced := apitest.DecodeBody[displaymodel.AskWriteV2](t, write(map[string]any{
+		"state": "answered", "selected": []string{"Copper"}, "expected_edited_at": nil,
+		"expected_answer_at": apiform.Timestamp(first.At),
+	}))
+	if replaced.Answer == nil {
+		t.Fatal("replacement wrote no answer")
+	}
+	write(map[string]any{"state": "open", "expected_answer_at": apiform.Timestamp(replaced.Answer.At)})
+	write(map[string]any{"state": "resolved", "reason": "The bearing was replaced."})
+	results := apitest.RawSearchResults(t, apitest.SearchRequest(t, handler, "q=orrery&limit=50"))
+	hit := apitest.RawHitAsk(t, apitest.RawSearchHit(t, results, "ask", id))
+	if apitest.RawString(t, hit["state"]) != "resolved" || hit["answer"] != nil {
+		t.Errorf("a resolved ask whose latest answer was withdrawn has state %s and answer %s, want resolved with no answer",
+			hit["state"], hit["answer"])
 	}
 }
 
