@@ -28,11 +28,12 @@ import (
 // fenced. The merge window's lease, which a landing takes inside the step, keeps this fence beside
 // its own (duty.WithFence). Where the lease's connection dies, PostgreSQL frees the lease, and another
 // process can take it and step repo while the first step still runs. Each fenced write of the
-// first step is then refused once the other process holds the lease, and its keep-alive finds the
-// lease held by no session, or its generation moved, and ends the step's context within about an
-// eighth of the claim interval. The step checks its fence just before it pushes a staging ref
-// (StagingStore.LeaseStands), and appends a Job's fenced intent just before it creates the Job; a
-// push or Job create already sent is not undone.
+// first step is then refused once the other process advances the lease's generation, and the
+// step's next keep that the database answers finds the lease held by no session, or its generation
+// moved, and ends the step's context. The keeps run one at a time, one at each eighth of the claim
+// interval, so a slow keep delays the next one. The step checks its fence just before it pushes a
+// staging ref (StagingStore.LeaseStands), and appends a Job's fenced intent just before it creates
+// the Job; a push or Job create already sent is not undone.
 //
 // A bot without StagingLeases steps repo under the claim alone, as a process from before the
 // staging lease does, and logs that once. Dispatch's start refuses such a bot where a repository is
