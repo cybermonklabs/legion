@@ -30,7 +30,10 @@ func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervis
 		return true
 	}
 	endedTaskProcess := state == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
-	if supervise.IsGone(state) || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess {
+	// An over claim (supervise.ClaimOver) runs no process either: a worker's stop or its own exit leaves it so on a
+	// done issue, and reports it (supervise's endReports).
+	over := state == supervise.StateQueued && c.Over
+	if supervise.IsGone(state) || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess || over {
 		if exact {
 			go w.wakeTaskClaimSlot(ctx, c)
 		} else if w.taskIssues != nil {

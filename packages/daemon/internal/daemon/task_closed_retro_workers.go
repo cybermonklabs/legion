@@ -50,10 +50,11 @@ func (w *workflowRuntime) wakeTaskSlotSoon(c supervise.Claim) {
 // the agent of each open retro (keptRetroAgents). The claims are those the linger and the grant route keep
 // (record.LingerRetroAgents). Only a launch of the slot's current attempt counts: an ended launch of an earlier
 // attempt names no process that a release of the slot would end. Nor does the claim of a launch that failed or
-// ran out of tries (supervise.IsGone), or one that is over (supervise.ClaimOver), as a stop of the agent leaves
-// it: it runs no process for the retro to use, and a claim that holds a task launch applies no ClaimFailed fact
-// (taskClaimObservation), so its retro may never end. The claim's task observation wakes this reconcile, which
-// then releases the task. A stop of the issue keeps none. The keep is
+// ran out of tries (supervise.IsGone), or one that is over (supervise.ClaimOver: queued on the done issue, as a stop
+// of the agent, its own exit or the end of its process leaves it): it runs no process for the retro to use, and a
+// claim that holds a task launch applies no ClaimFailed fact (taskClaimObservation), so its retro may never end.
+// Each of these ends reports the claim's durable state, and the claim's task observation of that state wakes this
+// reconcile, which then releases the task. A stop of the issue keeps none. The keep is
 // narrower than workflow's: stopMembers spares the retro's agent and the grant route still keeps it under a stop,
 // but a person's stop ends the issue's work, so the reconcile releases the task and ends the session that retro
 // uses. Nor does a done root without its legion label keep one: the label's removal is a stop (R36) that no stop
