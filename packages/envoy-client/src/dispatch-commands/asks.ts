@@ -29,7 +29,7 @@ import {
 } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
 import type { UploadedPicture } from "../dispatch-picture-tools";
-import { type LocalPicture, pictureLine } from "../dispatch-pictures";
+import { type LocalPicture, pictureAddresses, pictureLine } from "../dispatch-pictures";
 import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
 import { askStateLines } from "../search-answer";
@@ -342,13 +342,7 @@ function legacyQuestion(
   );
 }
 
-// The reference footer and the paragraph of pictures that end an ask's stored question. A
-// question-only edit carries both whole, also when the new wording shows the same address: an older
-// server keeps only the question it stores, so the paragraph is its one record of the pictures, and
-// a later edit, or a current server after an upgrade, finds the pictures only there. During that
-// window a picture the new wording shows shows twice. A current server reads the authored wording
-// and its own attachment record instead.
-function legacyQuestionAttachments(stored: string) {
+function legacyQuestionAttachments(stored: string, replacement: string) {
   const boundary = stored.lastIndexOf("\n\n");
   const final = (boundary < 0 ? stored : stored.slice(boundary + 2)).split("\n");
   const pinned = final.map(
@@ -360,7 +354,11 @@ function legacyQuestionAttachments(stored: string) {
   const beforePictures = hasPictures ? (boundary < 0 ? "" : stored.slice(0, boundary)) : stored;
   const footer = /\n\nRef: (dispatch:\/\/\S+)$/.exec(beforePictures)?.[1];
   const ref = footer && parseDispatchRef(footer) ? footer : undefined;
-  return { ref, pictures: hasPictures ? final : [] };
+  const mentionedPictures = new Set(pictureAddresses(replacement));
+  const pictures = hasPictures
+    ? final.filter((_, index) => !mentionedPictures.has(pinned[index] ?? ""))
+    : [];
+  return { ref, pictures };
 }
 
 // GET /api/v2 lists the routes a server serves, each with the query keys it takes in `query`. A
@@ -719,7 +717,7 @@ async function prepareEdit(
   const carried =
     question === undefined || blockBacked || current === undefined
       ? undefined
-      : legacyQuestionAttachments(current.question ?? "");
+      : legacyQuestionAttachments(current.question ?? "", question);
   const reference = ref ?? carried?.ref;
   const owner =
     pictureChange === "replace"
