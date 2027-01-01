@@ -66,6 +66,57 @@ test("Retry under an answer asks the same words again as the conversation's next
   }
 });
 
+async function answeredRun(bar: Bar, run: string, text: string): Promise<void> {
+  await give(bar, run, "reply", { text });
+  bar.runs.set(run, { ...runOf(bar, run), reply: text, state: "done" });
+  await give(bar, run, "end", { offers: [], state: "done" });
+}
+
+function retries(): { readonly earlier: number; readonly now: number } {
+  const buttons = [
+    ...runView().querySelectorAll<HTMLElement>("[data-run-foot-actions] button"),
+  ].filter((button) => button.textContent === "Retry");
+  const earlier = buttons.filter((button) => button.closest("[data-plan-earlier]") !== null).length;
+  return { earlier, now: buttons.length - earlier };
+}
+
+test("Retry shows only under the newest answer, never under an earlier one", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await answeredRun(bar, "run-1", "Two are open.");
+    expect(retries()).toEqual({ earlier: 0, now: 1 });
+    const actions = runView().querySelector<HTMLElement>("[data-run-foot-actions]");
+    if (actions === null) throw new Error("the answer has no actions");
+    await press(within(actions).getByRole("button", { name: "Retry" }));
+    await answeredRun(bar, "run-2", "Three are open.");
+    expect(runView().querySelector("[data-plan-earlier]")?.textContent).toContain("Two are open.");
+    expect(retries()).toEqual({ earlier: 0, now: 1 });
+  } finally {
+    bar.restore();
+  }
+});
+
+test("two fast presses of Retry start one run", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await answeredRun(bar, "run-1", "Two are open.");
+    const actions = runView().querySelector<HTMLElement>("[data-run-foot-actions]");
+    if (actions === null) throw new Error("the answer has no actions");
+    const retry = within(actions).getByRole("button", { name: "Retry" });
+    await act(async () => {
+      retry.click();
+      retry.click();
+    });
+    await flush();
+    await tick(300, 50);
+    expect(started(bar)).toHaveLength(2);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a run stopped at its level's bound ends quiet, and Continue in Deep continues it at Deep", async () => {
   const bar = openBar();
   try {
