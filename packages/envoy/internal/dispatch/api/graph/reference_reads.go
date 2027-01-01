@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -123,8 +124,8 @@ func (s *Server) ListReferenceReads(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "read is required, once per single read"))
 		return
 	}
-	if len(query.Read) > core.ReferenceTargetsMax {
-		s.WriteHandlerError(w, r, apiform.CountExceeded(apicode.CapExceeded, "read", len(query.Read), core.ReferenceTargetsMax))
+	if len(query.Read) > graphkit.ReferenceTargetsMax {
+		s.WriteHandlerError(w, r, apiform.CountExceeded(apicode.CapExceeded, "read", len(query.Read), graphkit.ReferenceTargetsMax))
 		return
 	}
 	if s.ReferenceReads == nil {
@@ -162,6 +163,7 @@ func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 	started := s.Clock().Now()
 	answer := &readAnswer{header: http.Header{}, request: w}
 	sub, route, refusal := referenceReadRequest(ctx, r, read, s.ReferenceReads)
+	accesslog.NoteMemberRoute(ctx, route)
 	if refusal != nil {
 		s.WriteHandlerError(answer, r, refusal)
 	} else {

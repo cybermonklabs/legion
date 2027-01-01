@@ -7,7 +7,7 @@
 # must fail: TestNoEndOfALoginLosesWhatItsTokenWasIssuedFor/a_login_that_replaces_it
 --- a/packages/envoy/internal/cipher/oauthstore/store.go
 +++ b/packages/envoy/internal/cipher/oauthstore/store.go
-@@ -1040,7 +1040,7 @@
+@@ -1062,7 +1062,7 @@
  	if _, err := tx.Exec(ctx, `delete from oauth_refresh_tokens where credential_id = $1`, credentialID); err != nil {
  		return fmt.Errorf("delete the credential's refresh tokens: %w", err)
  	}
@@ -15,4 +15,4 @@
 +	if _, err := tx.Exec(ctx, `delete from oauth_access_tokens where credential_id = $1`, credentialID); err != nil {
  		return fmt.Errorf("end the credential's access tokens: %w", err)
  	}
- 	return nil
+ 	return writeEndedCredential(ctx, tx, credentialID, "credential_retired")

@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  While a project is private, Dispatch asks again whether the caller may see an agent once the agent has answered a stop or a request for a page of its history.
+  A caller whose access ended in between gets the answer of an agent that does not respond.
+  Messages that the stop took back are still recorded as withdrawn.
+time: 2026-12-31T23:30:00Z
+custom:
+  Issue: INFRA-10021

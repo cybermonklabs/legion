@@ -620,7 +620,10 @@ exports_files(
     [
         "e2e/daemon-dispatch-skew-docker.sh",
         "e2e/daemon-dispatch-skew-event.jq",
+        "e2e/daemon-dispatch-skew-go-failures.sh",
+        "e2e/daemon-dispatch-skew-live-go.sh",
         "e2e/daemon-dispatch-skew-live.sh",
+        "e2e/daemon-dispatch-skew-pack-module-files.sh",
         "e2e/daemon-dispatch-skew.sh",
         "e2e/import-daemon-dispatch-skew-pack.sh",
     ],
@@ -633,12 +636,19 @@ tool_harness_test(
     src = "daemon-dispatch-skew-packs.test.sh",
     data = [
         "e2e/daemon-dispatch-skew-event.jq",
+        "e2e/daemon-dispatch-skew-go-failures.sh",
         "e2e/daemon-dispatch-skew-live.sh",
+        "e2e/daemon-dispatch-skew-live-go.sh",
+        "e2e/daemon-dispatch-skew-pack-module-files.sh",
         "e2e/import-daemon-dispatch-skew-pack.sh",
         "e2e/make-daemon-dispatch-skew-pack.sh",
+        "//bazel/go:module-proxy.sh",
+        "//bazel/tools:go-module-pinned.sh",
     ],
+    tags = ["block-network"],
     tools = [
         "git",
+        "go_sdk",
         "jq",
     ],
 )
@@ -784,6 +794,20 @@ bun_test(
     data = [
         "same-code.ts",
         "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_single_node_github_route",
+    size = "small",
+    srcs = ["e2e/single-node-github-route.test.ts"],
+    bun_args = ["scripts/e2e/single-node-github-route.test.ts"],
+    data = [
+        "e2e/single-node-acceptance.sh",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
     ],
     directory = "",
     script = None,

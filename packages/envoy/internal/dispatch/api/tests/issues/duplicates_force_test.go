@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -166,7 +167,7 @@ func TestCreateIssueNudgeIsAbsentWhenTheGateDoesNotAnswer(t *testing.T) {
 			Suggestions displaymodel.Suggestions `json:"suggestions"`
 		} `json:"advice"`
 	}](t, response).Advice.Suggestions
-	if want := core.NearCopyCheckNotMadeForTest(spentGateBound); suggestions.NearCopyCheck != want {
+	if want := graphkit.NearCopyCheckNotMadeForTest(spentGateBound); suggestions.NearCopyCheck != want {
 		t.Fatalf("create %s says %q about the check that did not answer, want %q: a gate whose bound "+
 			"ended is not a gate that failed", created.Key, suggestions.NearCopyCheck, want)
 	}
@@ -182,7 +183,7 @@ func TestCreateIssueNudgeIsAbsentWhenTheGateDoesNotAnswer(t *testing.T) {
 func TestCreateIssueNudgesTheClosestOpenIssueBelowTheRefusal(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewDuplicateTestHandler(t)
-	fixture := apitest.NewDuplicateVocabulary(t, handler, "NUDGE", (core.DuplicateNudgeScoreForTest+core.DuplicateRefuseScoreForTest)/2)
+	fixture := apitest.NewDuplicateVocabulary(t, handler, "NUDGE", (graphkit.DuplicateNudgeScoreForTest+graphkit.DuplicateRefuseScoreForTest)/2)
 
 	response := apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": fixture.Project, "title": fixture.Title, "spec": fixture.Spec,
@@ -212,7 +213,7 @@ func TestCreateIssueNudgesTheClosestOpenIssueBelowTheRefusal(t *testing.T) {
 func TestCreateIssueNudgesNobodyBelowTheNudgeBar(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewDuplicateTestHandler(t)
-	fixture := apitest.NewDuplicateVocabulary(t, handler, "NUDGE", core.DuplicateNudgeScoreForTest/2)
+	fixture := apitest.NewDuplicateVocabulary(t, handler, "NUDGE", graphkit.DuplicateNudgeScoreForTest/2)
 
 	response := apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": fixture.Project, "title": fixture.Title, "spec": fixture.Spec,

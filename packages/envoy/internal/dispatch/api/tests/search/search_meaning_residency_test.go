@@ -9,7 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,16 +35,16 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 	issue := apitest.CreateInteractionIssue(t, handler, "BIG", "A thread of one long message", "Body text.")
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "A long message."}, "alice")
 	apitest.ProcessAllPending(t, database, embedder)
-	graph := core.MeaningGraphKindForTest("message")
+	graph := searchkit.MeaningGraphKindForTest("message")
 	apitest.SeedExec(t, database, "drop the graph of embeddings that no arm over meaning_vectors reads", `drop index public.embeddings_cosine_message_block`)
-	setEmbeddingsTriggers(t, t.Context(), database, "disable", "meaning_vectors_insert")
+	setTableTriggers(t, t.Context(), database, "embeddings", "disable", "meaning_vectors_insert")
 	apitest.SeedExec(t, database, "the long message's windows", `insert into embeddings
 		  (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 		select 'message_block', 'message/' || $1 || '#w' || n, 'A long message, window ' || n,
 		       md5('w' || n), md5('w' || n), $2, $3::vector, now(),
 		       (select covers from embeddings where kind = 'message_block' and id like 'message/' || $1 || '#%' limit 1)
 		  from generate_series(1, $4) n`, message.ID, embedder.Identity(), embed.Literal(apitest.AngledVector(0.9, 3)), graph.ExactBound+100)
-	setEmbeddingsTriggers(t, t.Context(), database, "enable", "meaning_vectors_insert")
+	setTableTriggers(t, t.Context(), database, "embeddings", "enable", "meaning_vectors_insert")
 	apitest.SeedExec(t, database, "the copies of the long message's windows", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 		select 'BIG', kind, id, $1, 'user', model, embedding::halfvec(1536) from embeddings where kind = 'message_block' and id like 'message/' || $1 || '#w%'`, message.ID)
 	if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
@@ -66,7 +67,7 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 		if response.Degraded != "" {
 			t.Errorf("GET /api/v1/search?%s: Degraded = %q, want empty: a project read exactly is no degraded answer", search, response.Degraded)
 		}
-		if shape := searchShapeOf(t, served, database, response.SearchID); !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
+		if shape := searchShapeOf(t, served, database, response.SearchID); !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 			t.Errorf("GET /api/v1/search?%s ran as %q, so no arm over meaning_vectors answered it", search, shape)
 		}
 		if !slices.ContainsFunc(response.Results, func(result displaymodel.SearchResult) bool {

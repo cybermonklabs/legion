@@ -15,7 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -106,7 +107,7 @@ func TestAnAgentsEditKeepsAPagesWriteBetweenItsLoadAndItsLock(t *testing.T) {
 			if !strings.Contains(text, "after") || strings.Contains(text, "before") || !strings.Contains(text, "page line") {
 				t.Fatalf("the document reads %q, want the agent's edit and the page's line", text)
 			}
-			if answer := apitest.DecodeBody[core.EditArtifactResponse](t, response); answer.Token != token {
+			if answer := apitest.DecodeBody[apidocuments.EditArtifactResponse](t, response); answer.Token != token {
 				t.Fatalf("the agent's edit answered the token %s, want the stored document's %s: it edited the document it loaded before the page's write", answer.Token, token)
 			}
 		})
@@ -147,7 +148,7 @@ func TestAnEmptyUnconditionalEditSkipsThePreloadAndKeepsItsToken(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("the empty edit conditional=%t answered %d %s", conditional, response.Code, response.Body.String())
 		}
-		if got := apitest.DecodeBody[core.EditArtifactResponse](t, response).Token; got != token {
+		if got := apitest.DecodeBody[apidocuments.EditArtifactResponse](t, response).Token; got != token {
 			t.Fatalf("the empty edit conditional=%t answered token %s, want %s", conditional, got, token)
 		}
 		want := int64(0)
