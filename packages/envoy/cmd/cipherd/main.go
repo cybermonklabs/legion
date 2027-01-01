@@ -651,6 +651,7 @@ func main() {
 			slog.Info("NATS connection cut", "state", "off",
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
 		}
+		deps.LetsIn = cfg.NATS.PathsLetIn
 		service, err := natscallout.Start(ctx, calloutSettings(cfg.NATS), deps)
 		fatal(err)
 		callout.today.Store(service)

@@ -318,8 +318,7 @@ func callerRowsBesideTheTable(room string) map[string]callerRow {
 			noCaller: "it takes a browser's policy reports from every caller, reading no credential",
 			probes:   []callerProbe{{method: http.MethodPost, path: cspReportsRoute, body: "{}"}},
 		},
-		"POST /api/v2/rum/forward":       {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: rumForwardPath, body: "{}"}}},
-		"POST /api/internal/rum/forward": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: "/api/internal/rum/forward", body: "{}"}}},
+		"POST /api/v2/rum/forward": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: rumForwardPath, body: "{}"}}},
 		"POST " + sessionAssignmentsPath.Pattern(): {
 			noCaller: "it answers FEATURE_OFF while DISPATCH_WORKLOAD_ISSUERS names no issuer, as in this rig, and otherwise takes a session owner's own service-account token, which it verifies itself and no caller of Dispatch's resolves",
 			probes:   []callerProbe{{method: http.MethodPost, path: sessionAssignmentsPath.Pattern(), body: "{}"}},
