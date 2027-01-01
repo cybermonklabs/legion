@@ -20,7 +20,6 @@ export interface IssueAddress {
     | { readonly kind: "mark"; readonly id: string }
     | undefined;
   readonly filter: string;
-  readonly nodeMenu: boolean;
   readonly preset: Preset;
   readonly record: string | undefined;
   readonly target: AddressTarget | undefined;
@@ -29,6 +28,7 @@ export interface IssueAddress {
 }
 
 const ROUTE_PRESETS: Readonly<Record<string, Preset>> = {
+  artifacts: "artifacts",
   conversation: "conversation",
   dashboard: "dashboard",
   decisions: "decisions",
@@ -69,12 +69,24 @@ function routeTarget(route: IssueRoute, specSlug: string | undefined): AddressTa
 function documentItemOf(
   addressed: string | undefined,
   item: DispatchHrefItem | null | undefined,
-  version: number | undefined,
   marked: string
 ): IssueAddress["documentItem"] {
   if (addressed === undefined) return undefined;
-  if (item !== null && item !== undefined && version !== undefined) return item;
+  if (item !== null && item !== undefined) return item;
   return marked === "" ? undefined : { id: marked, kind: "mark" };
+}
+
+function routePreset(
+  route: IssueRoute,
+  specSlug: string | undefined,
+  target: AddressTarget | undefined,
+  filter: string
+): Preset {
+  if (route.kind === "artifact") return route.slug === specSlug ? "spec" : "artifacts";
+  return (
+    ROUTE_PRESETS[route.kind] ??
+    (route.kind === "issue" && target === undefined && filter === "" ? "dashboard" : "conversation")
+  );
 }
 
 export function issueAddress(
@@ -94,7 +106,7 @@ export function issueAddress(
   const version = pinnedVersion(search) ?? (route.kind === "artifact" ? route.version : undefined);
   const addressed = routeDocument(route, specSlug);
   const marked = query.get("mark") ?? "";
-  const documentItem = documentItemOf(addressed, item, version, marked);
+  const documentItem = documentItemOf(addressed, item, marked);
   const outlineItem = documentItem === undefined && item !== null && item !== undefined;
   const namesSpecBlock = route.kind === "spec" && named?.kind === "block";
   const filter = query.get("q") ?? "";
@@ -105,21 +117,14 @@ export function issueAddress(
         ? { id: item.id, kind: "item" }
         : named
       : { id: documentItem.id, kind: "item" };
-  const preset =
-    ROUTE_PRESETS[route.kind] ??
-    (route.kind === "issue" && target === undefined && filter === ""
-      ? "dashboard"
-      : "conversation");
   return {
-    document: outlineItem
-      ? undefined
-      : documentItem !== undefined || route.kind === "artifact" || namesSpecBlock
+    document:
+      documentItem !== undefined || route.kind === "artifact" || namesSpecBlock
         ? addressed
         : undefined,
     documentItem,
     filter,
-    nodeMenu: route.kind === "artifacts",
-    preset,
+    preset: routePreset(route, specSlug, target, filter),
     record: route.kind === "threads" ? route.record : undefined,
     target: task === undefined ? target : undefined,
     ...(task === undefined ? {} : { task }),

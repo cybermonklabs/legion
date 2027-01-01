@@ -60,6 +60,7 @@ The view row is one line at every width.
 `;
 
 const SEEDED_COUNTS: Readonly<Record<Exclude<Preset, "dashboard" | "threads">, number>> = {
+  artifacts: 2,
   conversation: 0,
   decisions: 0,
   plan: 0,

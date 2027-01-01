@@ -33,6 +33,7 @@ import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../tree-focus";
 import { BodySlot } from "./body";
 import { FailedLineLeaves, useRetryFocus } from "./failed-read-line";
 import { useFollowing } from "./following";
+import { ViewArtifactsSlot } from "./view-artifacts";
 import { ViewConversationSlot } from "./view-conversation";
 import { ViewDashboardSlot } from "./view-dashboard";
 import { ViewDecisionsSlot } from "./view-decisions";
@@ -72,9 +73,7 @@ export function StageSlot({
   const acts = useFollowingReaderActs();
   const swapped = undrawn === following;
   const [retryActs, retry] = useRetryFocus(following);
-  const outline =
-    (beside && (!filled[preset] || swapped)) ||
-    (preset === "conversation" && address.document !== undefined);
+  const outline = beside && (!filled[preset] || swapped);
   const View = outline ? undefined : views[preset];
   const follow = useFollowPress(following, press, acts);
   const { mounting, mounts, waitsToMount } = useViewMount(preset, View === undefined, follow);
@@ -233,6 +232,7 @@ export interface ViewSlotProps extends SlotProps {
 export type ViewSlots = Readonly<Record<Preset, ((props: ViewSlotProps) => ReactNode) | undefined>>;
 
 export const VIEW_SLOTS: ViewSlots = {
+  artifacts: ViewArtifactsSlot,
   conversation: ViewConversationSlot,
   dashboard: ViewDashboardSlot,
   decisions: ViewDecisionsSlot,
@@ -245,6 +245,7 @@ export const VIEW_SLOTS: ViewSlots = {
 export type SlotsFilled = Readonly<Record<Preset, boolean>>;
 
 export const SLOT_FILLED: SlotsFilled = {
+  artifacts: true,
   conversation: false,
   dashboard: true,
   decisions: true,

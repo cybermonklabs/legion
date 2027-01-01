@@ -122,14 +122,16 @@ export const PRESET_ORDER = freeze([
   "conversation",
   "spec",
   "verification",
-  "plan",
   "decisions",
+  "plan",
   "threads",
+  "artifacts",
 ] as const);
 
 export type Preset = (typeof PRESET_ORDER)[number];
 
 export const PRESET_NAMES = joinWords("PRESET_NAMES", {
+  artifacts: "Artifacts",
   conversation: "Conversation",
   dashboard: "Dashboard",
   decisions: "Decisions",

@@ -73,7 +73,7 @@ test("the address says which filter it opens, which document, and which node it 
     expect(issueAddress({ key: "CORE-1", kind }, "", "", "spec").preset).toBe(kind);
   }
   const spec = issueAddress({ key: "CORE-1", kind: "artifact", slug: "spec" }, "?v=2", "", "spec");
-  expect(spec.preset).toBe("conversation");
+  expect(spec.preset).toBe("spec");
   expect(spec.document).toBe("spec");
   expect(spec.version).toBe(2);
   expect(issueAddress({ key: "CORE-1", kind: "spec" }, "", "", "spec").document).toBeUndefined();
@@ -205,47 +205,78 @@ test("Conversation's address is /conversation from each place that writes it", a
   }
 });
 
-test("an address naming an ask or a comment opens the outline, unless it pins a version", () => {
+test("an address that names a document opens it at the item or the block, with or without a version; only an issue address goes by the item alone", () => {
   const spec = { key: "CORE-1", kind: "spec" } as const;
-  for (const [route, search] of [
-    [spec, "?comment=comment-7"],
-    [spec, "?ask=comment-7"],
-    [{ key: "CORE-1", kind: "artifact", slug: "spec" }, "?comment=comment-7"],
-    [{ key: "CORE-1", kind: "artifact", slug: "notes-md" }, "?ask=comment-7"],
-  ] as const) {
-    const named = issueAddress(route, search, "#b-p1", "spec");
-    expect(named.document, `${route.kind} ${search} opens a document`).toBeUndefined();
-    expect(named.documentItem, `${route.kind} ${search} lands in a document`).toBeUndefined();
-    expect(named.target).toEqual({ id: "comment-7", kind: "item" });
-  }
-  for (const [route, search, document, item] of [
-    [spec, "?v=1&comment=comment-7", "spec", { id: "comment-7", kind: "comment" }],
+  for (const [route, search, hash, document, item, preset] of [
+    [spec, "?comment=comment-7", "", "spec", { id: "comment-7", kind: "comment" }, "spec"],
+    [spec, "?ask=ask-7", "#b-p1", "spec", { id: "ask-7", kind: "ask" }, "spec"],
+    [
+      { key: "CORE-1", kind: "artifact", slug: "spec" },
+      "?comment=comment-7",
+      "#b-p1",
+      "spec",
+      { id: "comment-7", kind: "comment" },
+      "spec",
+    ],
+    [
+      { key: "CORE-1", kind: "artifact", slug: "notes-md" },
+      "?ask=ask-7",
+      "",
+      "notes-md",
+      { id: "ask-7", kind: "ask" },
+      "artifacts",
+    ],
+    [spec, "?v=1&comment=comment-7", "", "spec", { id: "comment-7", kind: "comment" }, "spec"],
     [
       { key: "CORE-1", kind: "artifact", slug: "notes-md" },
       "?v=2&ask=ask-7",
+      "",
       "notes-md",
       { id: "ask-7", kind: "ask" },
+      "artifacts",
     ],
     [
       { key: "CORE-1", kind: "artifact", slug: "spec" },
       "?mark=comment-7",
+      "",
       "spec",
       { id: "comment-7", kind: "mark" },
+      "spec",
     ],
-    [spec, "?mark=ask-7", "spec", { id: "ask-7", kind: "mark" }],
+    [spec, "?mark=ask-7", "", "spec", { id: "ask-7", kind: "mark" }, "spec"],
   ] as const) {
-    const opened = issueAddress(route, search, "", "spec");
-    expect(opened.document, `${route.kind} ${search} opens no document`).toBe(document);
-    expect(opened.documentItem).toEqual(item);
+    const opened = issueAddress(route, search, hash, "spec");
+    const named = `${route.kind} ${search}${hash}`;
+    expect(opened.document, `${named} opens another document`).toBe(document);
+    expect(opened.documentItem, `${named} lands on another item of the document`).toEqual(item);
+    expect(opened.target, `${named} names another target`).toEqual({ id: item.id, kind: "item" });
+    expect(opened.preset, `${named} opens another view`).toBe(preset);
   }
-  const own = issueAddress({ key: "CORE-1", kind: "issue" }, "?v=1&comment=comment-7", "", "spec");
-  expect(own.document).toBeUndefined();
-  expect(own.target).toEqual({ id: "comment-7", kind: "item" });
-  expect(issueAddress(spec, "?comment=comment-7", "", "spec").preset).toBe("spec");
+  for (const search of ["?comment=comment-7", "?v=1&comment=comment-7"]) {
+    for (const route of [
+      { key: "CORE-1", kind: "issue" },
+      { key: "CORE-1", kind: "conversation" },
+    ] as const) {
+      const own = issueAddress(route, search, "", "spec");
+      expect(own.document, `${route.kind} ${search} opens a document`).toBeUndefined();
+      expect(own.documentItem, `${route.kind} ${search} lands in a document`).toBeUndefined();
+      expect(own.target).toEqual({ id: "comment-7", kind: "item" });
+      expect(own.preset).toBe("conversation");
+    }
+  }
   const block = issueAddress(spec, "?v=3", "#b-p1", "spec");
   expect(block.document).toBe("spec");
   expect(block.version).toBe(3);
   expect(block.target).toEqual({ document: "spec", id: "p1", kind: "block" });
+  const otherBlock = issueAddress(
+    { key: "CORE-1", kind: "artifact", slug: "notes-md" },
+    "",
+    "#b-p1",
+    "spec"
+  );
+  expect(otherBlock.document).toBe("notes-md");
+  expect(otherBlock.preset).toBe("artifacts");
+  expect(otherBlock.target).toEqual({ document: "notes-md", id: "p1", kind: "block" });
   expect(issueAddress(spec, "", "", "spec").document).toBeUndefined();
   expect(issueAddress(spec, "?q=routes", "", "spec").document).toBeUndefined();
   expect(issueAddress(spec, "?v=3", "#b-p1", undefined).document).toBeUndefined();
@@ -447,11 +478,10 @@ test("a block a spec address names is found in the spec, not in another document
   }
 });
 
-test("the children's address names the first row of their group, and the documents' address opens the node menu", () => {
+test("the children's address names the first row of their group, and the documents' address opens Artifacts", () => {
   const children = issueAddress({ key: "CORE-1", kind: "children" }, "", "", "spec");
   expect(children.target).toEqual({ id: "CORE-1", kind: "children" });
   expect(children.preset).toBe("conversation");
-  expect(children.nodeMenu).toBe(false);
   const withChildren = node("CORE-1", "issue", {
     children: [askNode, node("CORE-2", "child_issue"), node("CORE-3", "child_issue")],
   });
@@ -461,6 +491,19 @@ test("the children's address names the first row of their group, and the documen
   ]);
 
   const documents = issueAddress({ key: "CORE-1", kind: "artifacts" }, "", "", "spec");
-  expect(documents.nodeMenu).toBe(true);
+  expect(documents.preset).toBe("artifacts");
   expect(documents.target).toBeUndefined();
+  expect(documents.document).toBeUndefined();
+  const document = issueAddress(
+    { key: "CORE-1", kind: "artifact", slug: "notes-md", version: 2 },
+    "",
+    "",
+    "spec"
+  );
+  expect(document.preset).toBe("artifacts");
+  expect(document.document).toBe("notes-md");
+  expect(document.version).toBe(2);
+  expect(
+    issueAddress({ key: "CORE-1", kind: "artifact", slug: "spec" }, "", "", "spec").preset
+  ).toBe("spec");
 });
