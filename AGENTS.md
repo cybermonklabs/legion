@@ -90,6 +90,8 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 
 - A pull request that adds, moves, deletes or edits a Go file runs `bazel run //:gazelle` from the repository root and commits the `BUILD.bazel` files it writes: `//:gazelle_test` refuses any `BUILD.bazel` that is not the one Gazelle writes.
 
+- A pull request that removes a Go module from the last `go.mod` that requires it also moves the native clock pin when the pinned tree still imports that module: `//tools/moves/cmd/legion-carry:native_clock_absent_test` names the module, the pin and the command (`tools/moves/sealed-bazel.md`, "Native clock proof").
+
 - Version control is jj (Jujutsu).
 
 ## Documentation
