@@ -239,6 +239,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 		t.Fatal(err)
 	}
 	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args[:searchkit.SearchWordsParamForTest-1]}
+	full := byEveryFullVector(t, live)
 	raw := cutWalkRawCounts(t, database, cut, live)
 	for _, every := range []int{2, 3} {
 		cutReadsChangeEvery(t, database, every, "")
@@ -246,8 +247,8 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	label, kinds := "changed=2/3 reader=all", searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
 	cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
 	sampler := cutReadsSampler{database: database}
-	headReads, _ := cutReadsHold(t, sampler, live, main, label)
-	cutControlReadsDoubledCheck(t, sampler, live, headReads, label)
+	headReads, _ := cutReadsHold(t, sampler, full, main, label)
+	cutControlReadsDoubledCheck(t, sampler, full, headReads, label)
 }
 
 // Each text that holds neither word has one rank, so the last change of its issue decides whether it
@@ -525,13 +526,14 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 			cutKeepsEventlessIssuePosts(t, arms, eventless, label)
 			cutControlEventlessIssue(t, database, scoped, arms, cut, label)
 		}
-		headReads, mainReads := cutReadsHold(t, sampler, scoped.live, scoped.main, label)
+		full := byEveryFullVector(t, scoped.live)
+		headReads, mainReads := cutReadsHold(t, sampler, full, scoped.main, label)
 		if controls {
 			cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
 			cutControlReadsMainAsHead(t, sampler, scoped.main, mainReads, label)
-			cutControlReadsExtraScan(t, sampler, scoped.live, mainReads, label, crossing)
+			cutControlReadsExtraScan(t, sampler, full, mainReads, label, crossing)
 		}
-		cutControlReadsDoubledCheck(t, sampler, scoped.live, headReads, label)
+		cutControlReadsDoubledCheck(t, sampler, full, headReads, label)
 	}
 	if crossing {
 		holdScoped(t)
@@ -551,9 +553,9 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 				cutControlPostFilters(t, database, other, arms, cut, caseLabel)
 			}
 			if controls && statusFiltered {
-				cutControlReadsVersion(t, sampler, other.live, cut, caseLabel)
+				cutControlReadsVersion(t, sampler, byEveryFullVector(t, other.live), cut, caseLabel)
 			}
-			headReads, _ := cutReadsHold(t, sampler, other.live, other.main, caseLabel)
+			headReads, _ := cutReadsHold(t, sampler, byEveryFullVector(t, other.live), other.main, caseLabel)
 			if statusFiltered {
 				cutReadsVersionHolds(t, headReads, "issue", caseLabel)
 			}
@@ -2042,6 +2044,16 @@ func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 	return cutReadsSampler{database: database, inputsHeld: true}
 }
 
+// byEveryFullVector is the statement of a search while no kind counts as copied. Rule 6 holds the blocks of that
+// comparison to main's. The copies save blocks only where a kind has many more texts than a search compares again.
+func byEveryFullVector(t *testing.T, statement explaintest.Statement) explaintest.Statement {
+	t.Helper()
+	for _, kind := range copiedKinds {
+		statement.SQL = replacedOnce(t, statement.SQL, "public.meaning_vectors_kind_filled('"+kind+"')", "false")
+	}
+	return statement
+}
+
 func cutReadsHold(t *testing.T, sampler cutReadsSampler, live, main explaintest.Statement, label string) (headReads, mainReads map[string]cutReadsArm) {
 	t.Helper()
 	mainReads = sampler.armBlocks(t, main)
@@ -2124,17 +2136,15 @@ func cutControlReadsExtraScan(t *testing.T, sampler cutReadsSampler, head explai
 	planted := head
 	for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
 		window := "'" + searchMeaningArmKinds[kind] + "'"
+		walk := apitest.SearchTextsNearest + "(" + window
+		if count := strings.Count(planted.SQL, walk); count != 1 {
+			t.Fatalf("%s: the head's statement holds %d of the %s arm's comparison %q, want 1: the control has nothing to plant on", label, count, kind, walk)
+		}
 		probe := "(" + cutReadsPlantedScan + ") >= 0"
 		if n := scans(kind); n > 1 {
 			probe = "(select sum(extra.count) from (" + strings.Repeat(cutReadsPlantedScan+" union all ", n-1) + cutReadsPlantedScan + ") extra) >= 0"
 		}
-		for _, function := range []string{apitest.SearchTextsNearest, apitest.SearchTextsCopied} {
-			walk := function + "(" + window
-			if count := strings.Count(planted.SQL, walk); count != 1 {
-				t.Fatalf("%s: the head's statement holds %d of the %s arm's comparison %q, want 1: the control has nothing to plant on", label, count, kind, walk)
-			}
-			planted.SQL = strings.Replace(planted.SQL, walk, function+"(case when "+probe+" then "+window+" end", 1)
-		}
+		planted.SQL = strings.Replace(planted.SQL, walk, apitest.SearchTextsNearest+"(case when "+probe+" then "+window+" end", 1)
 	}
 	reads := sampler.armBlocks(t, planted)
 	problems := cutReadsCostProblems(t, reads, mainReads, label)

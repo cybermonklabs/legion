@@ -348,19 +348,19 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
                  case when ` + visible + ` then (select ` + kept + check + `
                    limit 1) end as kept
             from (
-              (select exact.id, exact.covers, exact.distance
+              (select e.id, e.covers, e.distance
                  from (select f.id, f.covers,
                               (select (x.embedding <=> $9::vector) + 0 from public.embeddings x where x.kind = '` + kind + `' and x.id = f.id) as distance
                          from first f
                         where f.distance <= (select reach.half from reach)
-                       offset 0) exact
-                where exact.distance <= (select reach.half - ` + searchCopiedMargin + ` from reach)
-                order by exact.distance, exact.id)
+                       offset 0) e
+                where e.distance <= (select reach.half - ` + searchCopiedMargin + ` from reach)
+                order by e.distance, e.id)
               union all
-              (select n.id, n.covers, n.distance
-                 from public.search_texts_nearest` + texts + `) n
+              (select e.id, e.covers, e.distance
+                 from public.search_texts_nearest` + texts + `) e
                 where (select reach.half < 'infinity' from reach)
-                  and n.distance > (select reach.half - ` + searchCopiedMargin + ` from reach))
+                  and e.distance > (select reach.half - ` + searchCopiedMargin + ` from reach))
             ) e` + filter + `
           offset 0
         ) tested

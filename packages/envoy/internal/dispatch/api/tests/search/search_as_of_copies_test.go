@@ -79,10 +79,9 @@ var faultsOfCopies = []struct{ name, plant, rule, without string }{
 		`else (x.embedding <=> p_query) + 0 end`, `else 'NaN' end`,
 	},
 	{
-		"second copies with other vectors stand in a project that the texts left",
-		`insert into public.meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
-			select 'OLDPRJ', c.kind, c.id, c.owner_id, c.author_kind, c.model, (select embedding from far)
-			  from public.meaning_vectors c join near on c.kind = near.kind and c.id = near.id where near.place between 21 and 24`,
+		"copies with other vectors stand in a project that the texts left",
+		`update public.meaning_vectors c set embedding = (select embedding from far), project_key = 'OLDPRJ' from near
+			 where near.place between 21 and 24 and c.kind = near.kind and c.id = near.id and c.project_key = near.project_key`,
 		` and v.project_key = x.project_key`, ``,
 	},
 	{
@@ -165,8 +164,9 @@ func TestASearchAtACutTellsTheOrderThatTheCopiesCannot(t *testing.T) {
 }
 
 // TestASearchAtACutReadsTheCopiesOfTheKindsThatTheFillLeft: a kind is read by its copies from the batch that
-// leaves it, whether the fill is done or not. Any other kind is read as before, and its function for the
-// copies is never begun. A query of an unusual length is compared by the full vectors alone.
+// leaves it, whether the fill is done or not, and the nearest of them suffice: the comparison of every full
+// vector is never begun. Any other kind is read as before, and its function for the copies is never begun.
+// A query of an unusual length is compared by the full vectors alone.
 func TestASearchAtACutReadsTheCopiesOfTheKindsThatTheFillLeft(t *testing.T) {
 	t.Parallel()
 	s := newCopiedSearch(t)
@@ -214,18 +214,20 @@ func TestASearchAtACutReadsTheCopiesOfTheKindsThatTheFillLeft(t *testing.T) {
 			t.Errorf("where %s, the search reads the copies of %v, want %v", test.name, got, test.copied)
 		}
 		for _, kind := range copiedKinds {
-			if !slices.Contains(test.copied, kind) && !slices.Contains(begun[apitest.SearchTextsNearest], kind) {
-				t.Errorf("where %s, the search reads the full vectors of %v, want %s among them", test.name, begun[apitest.SearchTextsNearest], kind)
+			if full := slices.Contains(begun[apitest.SearchTextsNearest], kind); full == slices.Contains(test.copied, kind) {
+				t.Errorf("where %s, the search compares every full vector of %v, want of each kind that it does not read by its copies, and %s is wrong", test.name, begun[apitest.SearchTextsNearest], kind)
 			}
 		}
 	}
 }
 
-// TestTheComparisonByTheCopiesHoldsNoVectorInItsHash: the hash of the copies holds a distance for each and no
-// vector. The control joins the bare distance, which PostgreSQL works out above the join.
-func TestTheComparisonByTheCopiesHoldsNoVectorInItsHash(t *testing.T) {
+// TestTheComparisonByTheCopiesCarriesNoVectorIntoItsJoin: the join takes a distance for each copy and no
+// vector, which a hash of the copies would hold for each of them. The control joins the bare distance, which
+// PostgreSQL works out above the join.
+func TestTheComparisonByTheCopiesCarriesNoVectorIntoItsJoin(t *testing.T) {
 	t.Parallel()
 	s := newCopiedSearch(t)
+	apitest.SeedExec(t, s.database, "how wide each column is", `analyze public.meaning_vectors`)
 	_, query, begun := strings.Cut(s.function(t), "return query")
 	query, _, ended := strings.Cut(query, ";")
 	if !begun || !ended {
@@ -237,35 +239,35 @@ func TestTheComparisonByTheCopiesHoldsNoVectorInItsHash(t *testing.T) {
 		widest := func(query string) int {
 			t.Helper()
 			plan := searchPlanAtTheCut(t, s.database, explaintest.Statement{SQL: query, Args: []any{kind, (&apitest.FakeEmbedder{}).Identity(), s.cut.Time(), nil, embed.Literal(s.vector)}},
-				[]string{"set local enable_indexscan = off", "set local enable_mergejoin = off", "set local enable_nestloop = off"}, "costs")
-			width := widestHash(t, plan)
+				[]string{"set local enable_indexscan = off"}, "costs")
+			width := widestRowOfTheCopies(t, plan)
 			if width == 0 {
-				t.Fatalf("the comparison of %s joins by no hash:\n%s", kind, explaintest.Outline(t, plan))
+				t.Fatalf("the comparison of %s reads no copy:\n%s", kind, explaintest.Outline(t, plan))
 			}
 			return width
 		}
 		if width := widest(query); width > 200 {
-			t.Errorf("the hash of the copies of %s holds rows of %d bytes, want no vector in them", kind, width)
+			t.Errorf("the join takes rows of %d bytes from the copies of %s, want no vector in them", width, kind)
 		}
 		if width := widest(replacedOnce(t, query, "coalesce(c.item_vector <=> $5::vector::halfvec(1536), 'NaN')", "c.item_vector <=> $5::vector::halfvec(1536)")); width < 1000 {
-			t.Errorf("the control's hash of the copies of %s holds rows of %d bytes, want the vectors in them", kind, width)
+			t.Errorf("the control's join takes rows of %d bytes from the copies of %s, want the vectors in them", width, kind)
 		}
 	}
 }
 
-func widestHash(t *testing.T, plan json.RawMessage) int {
+func widestRowOfTheCopies(t *testing.T, plan json.RawMessage) int {
 	t.Helper()
 	widest := 0
 	for queue := []json.RawMessage{plan}; len(queue) > 0; queue = queue[1:] {
 		var node struct {
-			Type  string `json:"Node Type"`
-			Width int    `json:"Plan Width"`
-			Plans []json.RawMessage
+			Relation string `json:"Relation Name"`
+			Width    int    `json:"Plan Width"`
+			Plans    []json.RawMessage
 		}
 		if err := json.Unmarshal(queue[0], &node); err != nil {
 			t.Fatalf("read a node of the plan: %v", err)
 		}
-		if node.Type == "Hash" {
+		if strings.HasPrefix(node.Relation, "meaning_vectors") {
 			widest = max(widest, node.Width)
 		}
 		queue = append(queue, node.Plans...)
