@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -211,7 +212,7 @@ func TestTheOrdersOfMailThatTheLibraryKnows(t *testing.T) {
 		first := o.signsIn(others)
 		require.Equal(t, []native.SessionTopicGap{{Topic: others, What: []string{"no_project"}}}, first.LeavesOut)
 		o.private("BETA")
-		o.r.clock.Advance(readingCounts)
+		o.r.knowsList(t, visible.ListWhole, "BETA")
 		require.Equal(t, map[string][]string{native.SessionTopicReasonPrivateProject: {others}}, o.comesToStand(o.r).TakenOff)
 		last := o.ask(native.SessionListStatusChanged, startOn(nil)).List
 		require.Empty(t, last.Topics)

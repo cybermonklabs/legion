@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
@@ -47,6 +49,9 @@ type rig struct {
 	js      nats.JetStreamContext
 	clock   *clocktest.Fake
 	*replica
+
+	listClock *clocktest.Fake
+	replicas  []*replica
 
 	moving sync.Mutex
 	ahead  time.Duration
@@ -77,7 +82,7 @@ func startRig(t *testing.T) *rig {
 	t.Cleanup(admin.Close)
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	r := &rig{t: t, cluster: cluster, admin: admin, js: js, clock: clocktest.New(testwait.Now())}
+	r := &rig{t: t, cluster: cluster, admin: admin, js: js, clock: clocktest.New(testwait.Now()), listClock: clocktest.New(testwait.Now())}
 	r.createStream(recordsConfig(recordsID))
 	r.createStream(streamOf(bus.Stream, "notifications.>", "log-a"))
 	r.createStream(streamOf(native.MailboxStream, "mailbox.>", "mail-a"))
@@ -135,7 +140,11 @@ func (r *rig) startReplica(url string) *replica {
 		p.found = append(p.found, c)
 	}
 	keeper := lists.NewKeeper(lists.Settings{Clock: r.clock, Found: note, Done: func(lists.Did) {}})
-	p.calls = New(Settings{Clock: r.clock, Places: places, Keeper: keeper, Private: topics.NewPrivate(r.clock, slog.New(slog.DiscardHandler)), MayFollow: []string{topics.EveryTopic}, Found: note})
+	private := topics.NewPrivate(slog.New(slog.DiscardHandler))
+	r.t.Cleanup(private.Follow(p.conn, r.listClock))
+	private.List(testnats.Context(r.t), p.conn)
+	r.replicas = append(r.replicas, p)
+	p.calls = New(Settings{Clock: r.clock, Places: places, Keeper: keeper, Private: private, MayFollow: []string{topics.EveryTopic}, Found: note})
 	return p
 }
 
@@ -423,13 +432,34 @@ func (r *rig) listsPrivate(projects ...string) {
 	synced := "$KV." + bus.PrivateProjectsBucket + "." + bus.PrivateProjectsSyncedKey
 	_, err := kvpublish.Update(testnats.Context(r.t), r.admin, synced, []byte("2026-12-30T00:00:00Z"), testnats.LastSequence(r.t, r.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey))
 	require.NoError(r.t, err)
-	r.advance(topics.PrivateFor + time.Second)
+	r.awaitPrivate("the list to be whole", func(list visible.PrivateList) bool {
+		return list.State == visible.ListWhole && !slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(list.Projects, project) })
+	})
 }
 
 func (r *rig) unfinishesList() {
 	r.t.Helper()
 	synced := "$KV." + bus.PrivateProjectsBucket + "." + bus.PrivateProjectsSyncedKey
 	require.NoError(r.t, kvpublish.Delete(testnats.Context(r.t), r.admin, synced, testnats.LastSequence(r.t, r.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)))
+	r.awaitPrivate("the list without synced", func(list visible.PrivateList) bool { return list.State == visible.ListPartial })
+}
+
+func (r *rig) awaitPrivate(what string, shows func(visible.PrivateList) bool) {
+	r.t.Helper()
+	ctx := testnats.Context(r.t)
+	for _, p := range r.replicas {
+		tries := 0
+		testwait.Until(r.t, what, func() (visible.PrivateList, bool) {
+			list := p.calls.settings.Private.List(ctx, p.conn)
+			if shows(list) {
+				return list, true
+			}
+			if tries++; tries <= 3 || tries%100 == 0 {
+				r.listClock.Advance(time.Second)
+			}
+			return list, false
+		})
+	}
 }
 
 func (r *rig) advance(d time.Duration) {

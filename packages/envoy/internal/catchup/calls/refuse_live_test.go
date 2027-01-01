@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -201,6 +202,36 @@ func TestARefusalReadsNothingItNeedNotRead(t *testing.T) {
 	var refused *Refused
 	require.ErrorAs(t, err, &refused)
 	require.Equal(t, Refused{Code: native.SessionCallRefusalOtherMailbox, MailboxID: mailIdentity}, *refused)
+}
+
+func TestARefusalGoesByTheListOfItsAnswer(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.listsPrivate()
+	s.signIn(session, ownTopic)
+	open, waits := s.holdsEvent(session, "ALPHA").Seq, s.holdsEvent(session, "ALPHA").Seq
+	status, err := s.refusalOf(s.replica, session, fullScope, session, open)
+	require.NoError(t, err)
+	require.Equal(t, native.SessionRefuseStatusRefused, status, "an event of the session's own project")
+	told, refused := s.letters(), s.refused(session)
+
+	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], valueRead+native.MailboxStream)
+	slow := s.equips(s.startReplica(relay.URL()))
+	release, ctx := make(chan struct{}), s.context()
+	relay.HoldNext(release)
+	answers := make(chan error, 1)
+	go func() {
+		_, err := s.refusalWithin(ctx, slow, session, fullScope, session, waits)
+		answers <- err
+	}()
+	testwait.Until(t, "the get of the copy", func() (int, bool) { return relay.Sent(), relay.Sent() != 0 })
+	s.unfinishesList()
+	close(release)
+	var again *lists.TryAgain
+	require.ErrorAs(t, testwait.Receive(t, "the refusal", answers), &again)
+	require.Equal(t, told, s.letters(), "nobody is told")
+	require.Equal(t, refused, s.refused(session))
 }
 
 func TestTheSenderOfAnUnreadableCopyHearsOfIt(t *testing.T) {
