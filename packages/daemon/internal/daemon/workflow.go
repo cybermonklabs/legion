@@ -130,6 +130,7 @@ type workflowRuntime struct {
 	idleTick                                                time.Duration
 	releaseMark                                             *projectRelease
 	releaseStopped                                          *releaseStoppedClaims
+	closedTaskReleases                                      closedTaskReleases
 	now                                                     func() time.Time
 	lingerWake                                              *lingerWake
 	rankWake                                                chan struct{}
