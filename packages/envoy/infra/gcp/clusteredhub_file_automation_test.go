@@ -539,7 +539,8 @@ func configMapsNamedIn(value any) []string {
 // A deploy to B that is killed or cancelled after it has written the StatefulSet leaves a record of Pulumi
 // that says A. The way back to A then writes no StatefulSet, and the servers finish the roll to B. So Gate
 // fails that deploy, with the names that the hub gives it. After a refresh of the StatefulSet, a deploy gives
-// the StatefulSet A, and Gate passes. B has other accounts, or another user's right alone.
+// the StatefulSet A, and Gate passes. B has other accounts, or another user's right, another nats.conf or
+// another image alone.
 func TestAccountGateCompareAfterADeployThatWasCutOff(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
 	plugins := pulumiPlugins(t)
@@ -552,8 +553,9 @@ func TestAccountGateCompareAfterADeployThatWasCutOff(t *testing.T) {
 		args.AccountLayout = string(natslayout.StepContainment)
 		return args
 	}
-	syncAlways := accountsHub("example.a")
+	syncAlways, otherImage := accountsHub("example.a"), accountsHub("example.a")
 	syncAlways.SyncAlways = true
+	otherImage.NatsImage = otherImage.NatsImage[:len(otherImage.NatsImage)-4] + "abcd"
 	for name, row := range map[string]struct {
 		back, ended  *gcp.ClusteredNatsHubArgs
 		sameAccounts bool
@@ -562,6 +564,7 @@ func TestAccountGateCompareAfterADeployThatWasCutOff(t *testing.T) {
 		"other accounts":                 {accountsHub("example.a"), containment(), false, syscall.SIGKILL},
 		"another right of a user":        {accountsHub("example.a"), accountsHub("example.b"), true, syscall.SIGKILL},
 		"another nats.conf alone":        {accountsHub("example.a"), syncAlways, true, syscall.SIGKILL},
+		"another image alone":            {accountsHub("example.a"), otherImage, true, syscall.SIGKILL},
 		"other accounts, after a cancel": {accountsHub("example.a"), containment(), false, syscall.SIGINT},
 	} {
 		t.Run(name, func(t *testing.T) {

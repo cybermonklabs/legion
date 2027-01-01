@@ -3032,15 +3032,26 @@ A transform of your stack that returns options of its own for the StatefulSet or
 On `<name>-config` that is worse: the deploy then takes `auth.conf` out of it before the StatefulSet's hook can refuse.
 
 **A hub with accounts whose `<name>-config` still holds `auth.conf`** counts as one without accounts there, so the component refuses each deploy of it with `accountLayout`.
-Without `accountLayout`, the StatefulSet's own hook refuses.
 Such a hub got its accounts while it ran, or had them under a release from before 22.2.0.
-Take the text out with release 24.21.0 of the plugin, the last one that has the input `dropSharedAuthConf`:
 
-1. Where no release from 22.2.0 on has deployed the hub yet, deploy it with release 24.21.0 and without that input.
+Do not unset `accountLayout` there.
+On a hub that a release from 22.2.0 on has deployed, the StatefulSet's own hook refuses that deploy.
+On any other one the component finds no sign of the accounts, and the deploy takes them away.
 
-2. Deploy it with release 24.21.0 and `dropSharedAuthConf: true`, which that release takes once a comparison has passed.
+Take the text out with release 24.25.0 of the plugin, the last one that has the input `dropSharedAuthConf`:
 
-3. Take the input out of your program, and deploy with this release.
+1. Where no release from 22.2.0 on has deployed the hub yet, deploy it with release 24.25.0 and without that input.
+   Its servers restart one after another.
+
+2. Once every server has the StatefulSet's pod template of now, have the servers' accounts compared with the file.
+   A deploy with release 24.25.0 waits for the servers and compares where the stack has [`AccountGate`](#the-comparison-in-a-deploy).
+   Without it, run a program that calls `natsproof.Prove` ([The file that each server runs](#the-file-that-each-server-runs)).
+   Both write the key `layout` into `envoy-deny-proofs` when the comparison passes.
+
+3. Deploy the hub with release 24.25.0 and `dropSharedAuthConf: true`.
+   That release refuses the input while the key is missing or the roll has not ended.
+
+4. Take the input out of your program, and deploy with this release.
 
 The first start counts from the moment that Pulumi has recorded `<name>-config`, also where the first deploy was cut off after that and no server ran.
 Finish such a deploy in the same form, or destroy the hub and begin again in the other one.

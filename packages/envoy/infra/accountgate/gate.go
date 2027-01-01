@@ -68,6 +68,7 @@ func (p Passed) sees(hub *appsv1.StatefulSet) bool {
 var (
 	accountsForm = regexp.MustCompile(`^(?:[0-9a-f]{64}|` + NoAccounts + `)$`)
 	imageForm    = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-f]{64}$`)
+	valuesForm   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // AccountsOf is Request.Accounts for a hub whose file is authConf. A file with a login level alone declares
@@ -95,7 +96,7 @@ func (r Request) Refusals() (refusals []Refusal) {
 	}{
 		{!accountsForm.MatchString(r.Accounts), Refusal{"accounts", "", "it is the digest that declaredGraphDigest gives of the hub's file, or " + NoAccounts + " for a hub without accounts"}},
 		{r.FileConfigMap == "", Refusal{"fileConfigMapName", "", "it is the output fileConfigMapName of the hub, and is not empty"}},
-		{r.ChartValues == "" && accountsForm.MatchString(r.Accounts) && r.Accounts != NoAccounts, Refusal{"chartValuesHash", "", "it is the output chartValuesHash of the hub, and is not empty for a hub with accounts"}},
+		{!valuesForm.MatchString(r.ChartValues) && (r.ChartValues != "" || accountsForm.MatchString(r.Accounts) && r.Accounts != NoAccounts), Refusal{"chartValuesHash", "", "it is the output chartValuesHash of the hub, 64 lowercase hex digits, and is empty only for a hub without accounts"}},
 		{r.RollPartition < 0, Refusal{"rollPartition", "", "it is 0 or more"}},
 		{!imageForm.MatchString(r.Job.Image), Refusal{"compareJob", "image", "its image is pinned by digest, as <name>@sha256:<64 lowercase hex digits>"}},
 		{r.Stores != nil && r.Stores.Hash == "", Refusal{"storesJob", "hash", "its hash is empty, and it changes with all that the Job is told to make"}},

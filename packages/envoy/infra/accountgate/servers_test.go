@@ -642,7 +642,7 @@ func TestAccountGateCompareCommandAsksForTheServersInEachReading(t *testing.T) {
 // A deploy that did not end after it had written the StatefulSet can leave a Pulumi record that does not
 // know the file of now. The way back then writes nothing. So the deploy fails where the StatefulSet names
 // another file than its own, also where both files declare the same accounts and where nothing is due. It fails
-// too where that deploy changed the servers' image alone. No proof stands after it.
+// too where that deploy gave the chart other values alone. No proof stands after it.
 func TestAccountGateCompareRefusesAHubThatHasAnotherFile(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -665,25 +665,21 @@ func TestAccountGateCompareRefusesAHubThatHasAnotherFile(t *testing.T) {
 		require.ErrorContains(t, s.gate(back, 0), "is not as this deploy gave it", name)
 		s.SetProofs(accountgatetest.Namespace, map[string]string{"other": "kept"})
 	}
-	for _, row := range []struct{ name, back, other, image string }{
-		{"other accounts", accounts, s.File(moreAccounts), ""},
-		{"the same accounts and another right", accounts, right, ""},
-		{"the same file and another image", accounts, accounts, "example.invalid/nats:later"},
+	for _, row := range []struct{ name, back, other string }{
+		{"other accounts", accounts, s.File(moreAccounts)},
+		{"the same accounts and another right", accounts, right},
 	} {
-		s.ServerImage = row.image
 		s.Roll(row.other, 0)
 		require.NoError(t, s.gate(row.other, 0), row.name)
 		s.Jobs()
-		named := s.FileConfigMap(row.other)
-		if row.other == row.back {
-			named = s.ChartValues(row.other)
-		}
-		s.ServerImage = ""
-		requireRefusedBack(row.name, row.back, named)
+		requireRefusedBack(row.name, row.back, s.FileConfigMap(row.other))
 		s.Roll(row.back, 0)
 		require.NoError(t, s.gate(row.back, 0), row.name)
 		s.Jobs()
 	}
+	other := strings.Repeat("0", 64)
+	s.ChangeSet(func(set *appsv1.StatefulSet) { set.Annotations[accountgate.ChartValuesAnnotation] = other })
+	requireRefusedBack("the same file and other values of the chart", accounts, other)
 }
 
 // A server without a pod lacks the template. A StatefulSet whose controller has not seen its last change
@@ -992,23 +988,28 @@ func TestAccountGateCompareRefusesAnInputOfAnotherForm(t *testing.T) {
 	t.Parallel()
 	right := accountgate.Request{FileConfigMap: "example", Accounts: accountgate.NoAccounts, Job: accountgate.Job{Image: accountgatetest.Image}}
 	require.Empty(t, right.Refusals())
-	for input, change := range map[string]func(*accountgate.Request){
-		"accounts":          func(r *accountgate.Request) { r.Accounts = strings.Repeat("A", 64) },
-		"fileConfigMapName": func(r *accountgate.Request) { r.FileConfigMap = "" },
-		"chartValuesHash":   func(r *accountgate.Request) { r.Accounts = strings.Repeat("a", 64) },
-		"rollPartition":     func(r *accountgate.Request) { r.RollPartition = -1 },
-		"compareJob":        func(r *accountgate.Request) { r.Job.Image = "example.invalid/envoy:example" },
-		"storesJob": func(r *accountgate.Request) {
+	for _, row := range []struct {
+		input  string
+		change func(*accountgate.Request)
+	}{
+		{"accounts", func(r *accountgate.Request) { r.Accounts = strings.Repeat("A", 64) }},
+		{"fileConfigMapName", func(r *accountgate.Request) { r.FileConfigMap = "" }},
+		{"chartValuesHash", func(r *accountgate.Request) { r.Accounts = strings.Repeat("a", 64) }},
+		{"chartValuesHash", func(r *accountgate.Request) { r.ChartValues = "example-secret" }},
+		{"rollPartition", func(r *accountgate.Request) { r.RollPartition = -1 }},
+		{"compareJob", func(r *accountgate.Request) { r.Job.Image = "example.invalid/envoy:example" }},
+		{"storesJob", func(r *accountgate.Request) {
 			r.Stores = &accountgate.StoresJob{Namespace: "example", Name: "example", Image: accountgatetest.StoresImage}
-		},
+		}},
 	} {
 		r := right
-		change(&r)
+		row.change(&r)
 		refusals := r.Refusals()
 		require.Len(t, refusals, 1)
-		require.Equal(t, input, refusals[0].Input)
+		require.Equal(t, row.input, refusals[0].Input)
 		_, err := accountgate.Gate(t.Context(), "no kubeconfig", r, accountgate.Passed{}, clock.Real(), nil)
-		require.ErrorContains(t, err, input+": "+refusals[0].Problem)
+		require.ErrorContains(t, err, row.input+": "+refusals[0].Problem)
+		require.NotContains(t, err.Error(), "example-secret")
 	}
 	require.Len(t, accountgate.Request{Accounts: "None", RollPartition: -1}.Refusals(), 4)
 }

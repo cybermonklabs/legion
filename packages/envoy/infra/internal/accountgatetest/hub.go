@@ -91,14 +91,13 @@ const Accounts = `  EXAMPLE_A {
 // CONNECT with no lock while it reloads, and another server can reload just then. BeforeJob runs as the
 // comparison's Job, before its command, and can print what the Job prints. Where Readings is not 0, the command
 // ends as at its limit when it begins one reading of the servers more: so a test of what never comes right
-// waits for no clock. ServerImage is the image that the next deploy gives the servers. StoresList is what the
-// image of the Job that makes the stores lists, and where it is empty, that image's envoy-infra fails.
+// waits for no clock. StoresList is what the image of the Job that makes the stores lists, and where it is
+// empty, that image's envoy-infra fails.
 type Hub struct {
 	*Kube
-	BeforeJob   func(job *batchv1.Job, output io.Writer)
-	Readings    int
-	ServerImage string
-	StoresList  string
+	BeforeJob  func(job *batchv1.Job, output io.Writer)
+	Readings   int
+	StoresList string
 
 	t       testing.TB
 	run     func(m *member, text string)
@@ -454,7 +453,8 @@ func (h *Hub) ChartValues(text string) string {
 	if h.FileConfigMap(text) == hubfile.SharedConfigMapName(StatefulSet) {
 		return ""
 	}
-	return revisionOf(text + h.ServerImage)
+	hash := sha256.Sum256([]byte("the chart's values of " + text))
+	return hex.EncodeToString(hash[:])
 }
 
 // Write gives the StatefulSet the pod template that mounts text. No pod has it yet.

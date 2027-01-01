@@ -215,7 +215,8 @@ func TestAccountGateCompareRegistersHooksThatEndADeploy(t *testing.T) {
 // The hub says itself which accounts its file declares: none where the file names none, with a login level
 // or without one, and else the digest that AccountGate asks each server for. It says too which ConfigMap
 // holds that file: one of its own where the file declares accounts, and else the one of the chart. Where the
-// file declares accounts, it gives the hash that its StatefulSet shows of what the chart is given.
+// file declares accounts, it gives the hash that its StatefulSet shows of what the chart is given, outside the
+// pod template.
 func TestAccountGateCompareIsToldTheAccountsByTheHub(t *testing.T) {
 	t.Parallel()
 	for name, level := range loginLevelNames() {
@@ -240,8 +241,12 @@ func TestAccountGateCompareIsToldTheAccountsByTheHub(t *testing.T) {
 					hash, _ = awaitAny(t, h.ChartValuesHash).(*string)
 				})
 				require.NoError(t, err)
-				set := chartValues(t, m)["statefulSet"].(map[string]any)["merge"].(map[string]any)["metadata"].(map[string]any)
-				shown, shows := set["annotations"].(map[string]any)[accountgate.ChartValuesAnnotation]
+				annotationsOf := func(object string) map[string]any {
+					merge := chartValues(t, m)[object].(map[string]any)["merge"].(map[string]any)
+					return merge["metadata"].(map[string]any)["annotations"].(map[string]any)
+				}
+				require.NotContains(t, annotationsOf("podTemplate"), accountgate.ChartValuesAnnotation, "a new hash restarts no server")
+				shown, shows := annotationsOf("statefulSet")[accountgate.ChartValuesAnnotation]
 				require.Equal(t, step != natslayout.StepNone, shows)
 				if !shows {
 					require.Nil(t, hash)
