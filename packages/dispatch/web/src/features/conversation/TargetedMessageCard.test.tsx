@@ -447,9 +447,7 @@ test("an attempt the session answered with an error points at a mode change inst
   const view = render(card({ attempts: [answered] }));
   try {
     expect(
-      screen.getByText(
-        `The session answered: side turn failed. ${answeredWithErrorGuidance("card")}`
-      )
+      screen.getByText(`Failed: side turn failed. ${answeredWithErrorGuidance("card")}`)
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use Send instead" })).toBeTruthy();

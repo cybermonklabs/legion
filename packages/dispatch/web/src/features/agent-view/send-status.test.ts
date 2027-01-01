@@ -359,7 +359,7 @@ test("an attempt in a mode this page does not know still says that it is queued 
   const unknown = { delivery: "later" };
   expect(line([attempt({ ...unknown, state: "queued" })], ended)).toEqual({ sendStatus: QUEUED });
   const error = "no receipt";
-  const failed = attempt({ ...unknown, envelope_id: null, error, state: "failed" });
+  const failed = attempt({ ...unknown, error, state: "failed" });
   expect(line([failed])).toEqual({ sendStatus: "Failed: no receipt" });
   expect(line([attempt(unknown)], WAITED)).toEqual({});
   expect(line([attempt({ ...accepted, ...unknown })])).toEqual({});

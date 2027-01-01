@@ -46,8 +46,9 @@ export function failedText(
   >
 ): string {
   if (attempt.error === DELETED_POST_DELIVERY_ERROR) return endedByDeleteText;
+  const taken = attempt.acceptedAs === "user_turn" ? takenFailureText(attempt) : undefined;
   return (
-    takenFailureText(attempt) ??
+    taken ??
     `Failed: ${failedSendWords(attempt.error ?? "delivery failed", {
       first_tried_at: attempt.firstTriedAt,
       stopped_at: attempt.stoppedAt,

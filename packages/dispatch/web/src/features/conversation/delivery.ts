@@ -316,9 +316,10 @@ export function safeRetryGuidance(surface: "card" | "mention", cause?: string | 
 }
 
 export function answeredWithErrorGuidance(surface: "card" | "mention"): string {
+  const answered = "The session answered with an error";
   return surface === "card"
-    ? "Send it in another mode instead."
-    : "The session answered with an error; mention it in a new comment to send it again.";
+    ? `${answered}; send it in another mode instead.`
+    : `${answered}; mention it in a new comment to send it again.`;
 }
 
 export function failureGuidance(
