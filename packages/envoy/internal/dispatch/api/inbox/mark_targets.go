@@ -91,44 +91,54 @@ func (s *Server) namedAnswers(r *http.Request, ids []string) (map[int64]asks.Nam
 	return asks.NamedAnswers(r.Context(), s.Database(), viewer, events)
 }
 
-func (s *Server) marksOfTargets(r *http.Request, actor model.Actor, kind string, named []string, orDefault bool) ([]MarkV2, error) {
+type namedMarkTargets struct {
+	ids     []string
+	place   map[string]int
+	answers map[string]asks.NamedAnswer
+}
+
+func (s *Server) markTargetsNamed(r *http.Request, kind string, named []string) (namedMarkTargets, error) {
+	targets := namedMarkTargets{ids: []string{}, place: map[string]int{}, answers: map[string]asks.NamedAnswer{}}
 	var answers map[int64]asks.NamedAnswer
 	if kind == "answer" {
 		var err error
 		if answers, err = s.namedAnswers(r, named); err != nil {
-			return nil, err
+			return targets, err
 		}
 	}
-	ids, place, recorded := []string{}, map[string]int{}, map[string]asks.NamedAnswer{}
 	for _, id := range named {
 		target := markTargetID(kind, id)
 		if event, isEvent := answerEventID(id); isEvent {
 			if answer, found := answers[event]; found {
 				target = strconv.FormatInt(answer.Event, 10)
-				recorded[target] = answer
+				targets.answers[target] = answer
 			}
 		}
-		if _, again := place[target]; !again {
-			place[target] = len(ids)
-			ids = append(ids, target)
+		if _, again := targets.place[target]; !again {
+			targets.place[target] = len(targets.ids)
+			targets.ids = append(targets.ids, target)
 		}
 	}
-	marks, err := s.MarksOf(r.Context(), actor, kind, ids)
+	return targets, nil
+}
+
+func (s *Server) marksOfTargets(ctx context.Context, actor model.Actor, kind string, targets namedMarkTargets, has []string) ([]MarkV2, error) {
+	marks, _, err := s.MarksPage(ctx, actor, kind, targets.ids, has, len(targets.ids), 0)
 	if err != nil {
 		return nil, err
 	}
-	if orDefault {
-		unmarked := maps.Clone(place)
+	if len(has) == 0 {
+		unmarked := maps.Clone(targets.place)
 		for _, mark := range marks {
 			delete(unmarked, mark.ID)
 		}
-		defaults, err := s.defaultMarks(r.Context(), kind, slices.Collect(maps.Keys(unmarked)), recorded)
+		defaults, err := s.defaultMarks(ctx, kind, slices.Collect(maps.Keys(unmarked)), targets.answers)
 		if err != nil {
 			return nil, err
 		}
 		marks = append(marks, defaults...)
 	}
-	slices.SortFunc(marks, func(a, b MarkV2) int { return cmp.Compare(place[a.ID], place[b.ID]) })
+	slices.SortFunc(marks, func(a, b MarkV2) int { return cmp.Compare(targets.place[a.ID], targets.place[b.ID]) })
 	return marks, nil
 }
 

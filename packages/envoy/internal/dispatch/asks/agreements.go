@@ -200,44 +200,58 @@ type AgreedAnswer struct {
 	Token        *model.MyAgreementToken
 }
 
-// AgreedAnswers are the marks that Agreements lists, in its order: all of them, or where events is not
-// nil the ones on the answers that Agree marks under those events.
-func (r *Reads) AgreedAnswers(ctx context.Context, login string, viewer model.Viewer, events []int64) ([]AgreedAnswer, error) {
-	statement, args := agreedAnswersOf(""), []any{login, events}
+// AgreedAnswers are the marks that Agreements lists, in its order, on any answer or, where events is not nil, on the
+// answers that Agree marks under those events, with how many there are beside the page.
+func (r *Reads) AgreedAnswers(ctx context.Context, login string, viewer model.Viewer, events []int64, page Page) (marks []AgreedAnswer, total int, err error) {
+	args, match := []any{login, page.Limit, page.Offset}, ""
+	if events != nil {
+		args, match = append(args, events), ` and g.answer_event_id = any($4)`
+	}
 	if !access.SeesEveryRow(viewer) {
-		statement = agreedAnswersOf(agreementSeen("$3"))
 		args = append(args, access.VisibilityArgument(viewer))
+		match += agreementSeen(fmt.Sprintf("$%d", len(args)))
 	}
-	found, err := r.db.Query(ctx, statement, args...)
+	found, err := r.db.Query(ctx, agreedAnswersOf(match), args...)
 	if err != nil {
-		return nil, fmt.Errorf("list the agreed answers: %w", err)
+		return nil, 0, fmt.Errorf("list the agreed answers: %w", err)
 	}
+	defer found.Close()
 	made := map[int]string{}
 	var tokens []*model.MyAgreementToken
-	marks, err := pgx.CollectRows(found, func(row pgx.CollectableRow) (AgreedAnswer, error) {
+	for found.Next() {
+		if found.RawValues()[1] == nil {
+			if err := found.Scan(&total, nil, nil, nil, nil, nil, nil); err != nil {
+				return nil, 0, fmt.Errorf("count the agreed answers: %w", err)
+			}
+			continue
+		}
 		var mark AgreedAnswer
 		var agreed Agreed
-		if err := row.Scan(&mark.AskID, &mark.Event, &mark.AnswerAt, &mark.At, &agreed.TokenID, &agreed.Session); err != nil {
-			return AgreedAnswer{}, err
+		if err := found.Scan(&total, &mark.AskID, &mark.Event, &mark.AnswerAt, &mark.At, &agreed.TokenID, &agreed.Session); err != nil {
+			return nil, 0, fmt.Errorf("scan an agreed answer: %w", err)
 		}
 		mark.Token = agreed.Token()
 		if agreed.TokenID != nil {
 			made[len(tokens)] = *agreed.TokenID
 		}
-		tokens = append(tokens, mark.Token)
-		return mark, nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list the agreed answers: %w", err)
+		marks, tokens = append(marks, mark), append(tokens, mark.Token)
 	}
-	return marks, r.nameTokens(ctx, login, tokens, made)
+	if err := found.Err(); err != nil {
+		return nil, 0, fmt.Errorf("list the agreed answers: %w", err)
+	}
+	return marks, total, r.nameTokens(ctx, login, tokens, made)
 }
 
-func agreedAnswersOf(seen string) string {
+func agreedAnswersOf(match string) string {
 	return `
-	select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session
-	from answer_agreements g
-	where g.login = $1 and ($2::bigint[] is null or g.answer_event_id = any($2))` + seen + agreementOrder
+	with agreed as (
+		select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session
+		from answer_agreements g
+		where g.login = $1` + match + `
+	)
+	select counted.total, g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session
+	from (select count(*)::int as total from agreed) counted
+	left join (select * from agreed g` + agreementOrder + ` limit $2 offset $3) g on true` + agreementOrder
 }
 
 const agreementOrder = `
