@@ -40,6 +40,7 @@ import {
   type RecordedTestHost,
   settlement,
   WORDS,
+  typedRows,
 } from "../test/recorded-rows";
 import { StandInEnvoy } from "../test/stand-in-envoy";
 import { completionsIn, followsIn, nativeNewsIn } from "../test/stored-records";
@@ -1200,6 +1201,71 @@ describe("a move from the relay to the native path", () => {
         await settle();
         expect(readFileSync(join(cwd, "runs"), "utf8")).toBe("run\n");
         expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
+      })()
+  );
+
+  const queuedAtTheMove = async (
+    label: string,
+    next: "native" | "relay",
+    isBusyAtCopy: boolean
+  ): Promise<RecordedTestHost> => {
+    const envoy = new StandInEnvoy(next === "native" ? "legacy" : "native");
+    const { host } = await start(label, envoy);
+    const raw = personMail({ body: WORDS });
+    host.dispatch.stores(raw);
+    await host.startTurn();
+    if (next === "native") host.relay(1, raw);
+    else envoy.library.give("m-1", raw).catch(() => undefined);
+    await until(
+      "Oh My Pi to queue the message",
+      rowProbe(() => host.queued(RECORDED_MESSAGE))
+    );
+    await (next === "native" ? envoy.moveToNative() : envoy.moveToRelay());
+    await until(
+      "the other path to open",
+      rowProbe(() =>
+        next === "native" ? envoy.libraries.length > 0 : host.registrations.length > 0
+      )
+    );
+    await settle();
+    if (!isBusyAtCopy) {
+      await host.endTurn();
+      await settle();
+    }
+    const copy =
+      next === "native" ? envoy.library.give("m-1", raw) : Promise.resolve(host.relay(1, raw));
+    await settle();
+    await settle();
+    await settle();
+    if (isBusyAtCopy) await host.endTurn();
+    const word = await copy;
+    if (next === "native") expect(["handled", "handled-before"]).toContain(word);
+    else await settlement(host, word);
+    await settle();
+    return host;
+  };
+
+  test.each([
+    { next: "native", isBusyAtCopy: true },
+    { next: "native", isBusyAtCopy: false },
+    { next: "relay", isBusyAtCopy: true },
+    { next: "relay", isBusyAtCopy: false },
+  ] as const)(
+    "zz review: a message that Oh My Pi queued before the path moved to $next reaches the agent once, copy in the busy turn: $isBusyAtCopy",
+    async ({ next, isBusyAtCopy }) =>
+      await inRow(async () => {
+        const host = await queuedAtTheMove(`zz-${next}-${isBusyAtCopy}`, next, isBusyAtCopy);
+        expect({
+          typed: host.typed,
+          turnsInConversation: typedRows(host.journal()).length,
+          cards: host.shown(WORDS).length,
+          replies: host.dispatch.replies,
+        }).toEqual({
+          typed: [{ text: WORDS, tag: RECORDED_MESSAGE }],
+          turnsInConversation: 1,
+          cards: 0,
+          replies: [],
+        });
       })()
   );
 
