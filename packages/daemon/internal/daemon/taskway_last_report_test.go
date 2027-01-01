@@ -211,7 +211,7 @@ func (d *roleDaemon) StartTask(context.Context) (agentrun.StartAnswer, error) {
 
 func (d *roleDaemon) TurnEnded(context.Context, journal.End) error { return nil }
 
-func (d *roleDaemon) SendReport(ctx context.Context, file json.RawMessage) (int, string, error) {
+func (d *roleDaemon) SendReport(ctx context.Context, _ string, file json.RawMessage) (int, string, error) {
 	return d.runs.SendReport(ctx, d.role, file)
 }
 
