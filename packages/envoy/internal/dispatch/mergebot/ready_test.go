@@ -360,3 +360,9 @@ func TestMergeBotReadyReadsAMissingCIRecordAsNotRead(t *testing.T) {
 		})
 	}
 }
+
+func observeAfterPush(p *mergewindow.PullRequest) {
+	p.Head = botHead(70)
+	p.GitHubReadiness.Head = p.Head
+	p.GitHubReadiness.HeadChecks.Commit = p.Head
+}
