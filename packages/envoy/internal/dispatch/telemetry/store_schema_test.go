@@ -798,7 +798,7 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 		dispatchEvent(t, 9107, "PB", "PB-1", "issue.updated", reasoned("", "rank", "PV-1")),
 		dispatchEvent(t, 9108, "PB", "PB-1", "issue.closed", reasoned("", "status", "PV-1")),
 		dispatchEvent(t, 9109, "PB", "PB-1", "result.superseded", map[string]any{"result_id": "r-3", "supersedes": "r-2", "check_block_id": "c-close", "commit_sha": strings.Repeat("a", 40)}),
-		dispatchEvent(t, 9110, "PB", "PB-1", "result.superseded", map[string]any{"result_id": "r-3", "supersedes": "r-2", "check_block_id": "c-close"}),
+		dispatchEvent(t, 9110, "PB", "PB-1", "result.superseded", model.CheckResultSupersededEventPayload{CheckBlockID: "c-close", ResultID: "r-3", Supersedes: "r-2"}),
 		dispatchEvent(t, 9111, "PB", "PB-1", "result.recorded", map[string]any{"result_id": "r-3", "issue": "PB-1", "check_issue": "PB-1", "check_block_id": "c-close", "commit_sha": strings.Repeat("a", 40)}),
 	} {
 		telemetrytest.Direct(t, store, publish)
@@ -833,19 +833,12 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	if reader := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.dispatch_events_public WHERE event_id = 9101"); reader == "0" {
 		t.Errorf("legion_reader reads no row of public project PB's event")
 	}
-	const moves = "SELECT arrayStringConcat(arraySort(groupUniqArray(toString(event_id))), ',') FROM events.%s WHERE event_id BETWEEN 9103 AND 9108"
-	if stored := store.Query(t, telemetrytest.Admin, fmt.Sprintf(moves, "dispatch_events")); stored != "9103,9104,9105,9106,9107,9108" {
-		t.Fatalf("events.dispatch_events holds %s of the six moves of PB-1, want each", stored)
+	const events = "SELECT arrayStringConcat(arraySort(groupUniqArray(toString(event_id))), ',') FROM events.%s WHERE event_id BETWEEN 9103 AND 9111"
+	if stored := store.Query(t, telemetrytest.Admin, fmt.Sprintf(events, "dispatch_events")); stored != "9103,9104,9105,9106,9107,9108,9109,9110,9111" {
+		t.Fatalf("events.dispatch_events holds %s of the six moves and three result events of PB-1, want each", stored)
 	}
-	if seen := store.Query(t, telemetrytest.Reader, fmt.Sprintf(moves, "dispatch_events_public")); seen != "9105,9106,9107" {
-		t.Errorf("legion_reader reads events %s of PB-1, want 9105,9106,9107: 9103, 9104 and 9108 name private PV-1, whose reason they carry or left out", seen)
-	}
-	const results = "SELECT arrayStringConcat(arraySort(groupUniqArray(toString(event_id))), ',') FROM events.%s WHERE event_id BETWEEN 9109 AND 9111"
-	if stored := store.Query(t, telemetrytest.Admin, fmt.Sprintf(results, "dispatch_events")); stored != "9109,9110,9111" {
-		t.Fatalf("events.dispatch_events holds %s of the three result events of PB-1, want each", stored)
-	}
-	if seen := store.Query(t, telemetrytest.Reader, fmt.Sprintf(results, "dispatch_events_public")); seen != "9110,9111" {
-		t.Errorf("legion_reader reads result events %s of PB-1, want 9110,9111: 9109 is a result.superseded that repeats a commit", seen)
+	if seen := store.Query(t, telemetrytest.Reader, fmt.Sprintf(events, "dispatch_events_public")); seen != "9105,9106,9107,9110,9111" {
+		t.Errorf("legion_reader reads events %s of PB-1, want 9105,9106,9107,9110,9111: 9103, 9104 and 9108 name private PV-1, whose reason they carry or left out, and 9109 is a result.superseded that repeats a commit", seen)
 	}
 	castPrivateReason := func() error {
 		_, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events.dispatch_events_public WHERE toUInt32(if(position(JSONExtractString(payload, 'reason'), 'private') > 0, JSONExtractString(payload, 'reason'), '0')) = 1")
