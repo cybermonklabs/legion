@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -99,7 +101,7 @@ func unreadableStateCallAt(catalogue core.GoingCatalogue, routes map[string]core
 	}
 	absent := maps.Clone(arguments)
 	absent[argument] = missing
-	call := unreadableStateCall{route: route, argument: argument, keyed: core.KeyedMethodForTest(route), row: sent}
+	call := unreadableStateCall{route: route, argument: argument, keyed: usecases.KeyedMethodForTest(route), row: sent}
 	if call.missing, err = testserver.GoingCallOf(catalogue, tool, absent, ""); err != nil {
 		return unreadableStateCall{}, "", err
 	}
@@ -366,10 +368,10 @@ func unreadableStateChecks(t *testing.T, rig *testserver.BrokerTokenRig, contrac
 			t.Errorf("%s: the row %s answers %s, and an id no row holds %s, want one answer", what, state.row,
 				strings.TrimSpace(hidden.Response.Body.String()), strings.TrimSpace(absent.Response.Body.String()))
 		}
-		var answers []api.CapabilityCheckAnswerForTest
+		var answers []requestkit.CapabilityCheckAnswerForTest
 		for _, checked := range []*httptest.ResponseRecorder{hidden.Response, absent.Response} {
 			contract.Hold(t, checks, checked)
-			answers = append(answers, apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, checked))
+			answers = append(answers, apitest.DecodeBody[requestkit.CapabilityCheckAnswerForTest](t, checked))
 		}
 		switch {
 		case caller.answersUnreadable:

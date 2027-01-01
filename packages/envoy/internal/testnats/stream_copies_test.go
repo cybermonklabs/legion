@@ -207,7 +207,7 @@ func TestACopiesWaitThatGivesUpNamesTheLastCopiesItRead(t *testing.T) {
 		}}
 		wait := &waitThatFails{TB: t, deadline: time.Now().Add(time.Minute)}
 		_, failure := awaitCopies(t, wait, js)
-		for _, want := range []string{"n2", context.DeadlineExceeded.Error()} {
+		for _, want := range []string{"3 copies configured", "n2", context.DeadlineExceeded.Error()} {
 			if !strings.Contains(failure, want) {
 				t.Errorf("the wait failed with %q, want it to hold %q", failure, want)
 			}

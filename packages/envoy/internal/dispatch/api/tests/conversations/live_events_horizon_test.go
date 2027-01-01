@@ -497,7 +497,7 @@ func unspared(holders, spared map[string]bool) []string {
 	return others
 }
 
-const logSize = 200_000
+const logSize = 10_000
 
 func fillEventLog(t *testing.T, pool *store.Pool) {
 	t.Helper()

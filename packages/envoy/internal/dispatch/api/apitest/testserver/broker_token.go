@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"crypto/ecdsa"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -33,12 +35,20 @@ func LiveDaemonTokenOf(jkt, key string) ciphertoken.Introspection {
 type BrokerCaller struct {
 	Caller *ciphertokentest.Caller
 	Jkt    string
+	key    *ecdsa.PrivateKey
 }
 
 func NewBrokerCaller(t *testing.T) *BrokerCaller {
 	t.Helper()
-	caller := ciphertokentest.NewCaller(t)
-	return &BrokerCaller{Caller: caller, Jkt: caller.JKT()}
+	key, err := ciphertest.NewKey()
+	if err != nil {
+		t.Fatalf("mint the caller's key: %v", err)
+	}
+	caller := ciphertokentest.NewCallerWith(t, key)
+	if *apitest.SideBySideRecord != "" {
+		apitest.KeepSideBySideKey(key)
+	}
+	return &BrokerCaller{Caller: caller, Jkt: caller.JKT(), key: key}
 }
 
 func (c *BrokerCaller) Presenting(t *testing.T, method, path, token string, body any) *http.Request {

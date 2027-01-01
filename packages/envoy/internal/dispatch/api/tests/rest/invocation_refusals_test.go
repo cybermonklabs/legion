@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -298,7 +299,7 @@ func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testi
 		where s.login = k.login and s.physical_key = k.idempotency_key and s.login = 'alice' and s.step_key = 'plain-refusal'
 	`, `{"code":"NOT_AUTHOR","error":`+string(apitest.DecodeBody[map[string]json.RawMessage](t, baseline)["error"])+
 		`,"steps":[{"key":"z-note","state":"answered","status":201}]}`,
-		[]string{api.StoredProblemRepresentationForTest, api.StoredOwnRefusalForTest})
+		[]string{requestkit.StoredProblemRepresentationForTest, core.StoredOwnRefusalForTest})
 	if err != nil || kept.RowsAffected() != 1 {
 		t.Fatalf("keep the refusal as an earlier build kept it: %d rows, %v", kept.RowsAffected(), err)
 	}
@@ -342,29 +343,29 @@ func TestOnlyAJSONRefusalIsHeldToItsEndOrAFlush(t *testing.T) {
 	for _, status := range []int{http.StatusCreated, http.StatusTemporaryRedirect, http.StatusInternalServerError} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			response := httptest.NewRecorder()
-			answer := &api.InvocationRefusalWriterForTest{ResponseWriter: response}
+			answer := &requestkit.InvocationRefusalWriterForTest{ResponseWriter: response}
 			answer.Header().Set("Content-Type", "text/plain")
 			answer.WriteHeader(status)
 			if response.Code != status {
 				t.Fatalf("status %d was held, want immediate delivery", status)
 			}
-			if _, err := answer.Write([]byte("streamed")); err != nil || response.Body.String() != "streamed" || len(api.InvocationRefusalWriterBodyForTest(answer)) != 0 {
-				t.Fatalf("streaming answer: body=%q held=%d error=%v", response.Body, len(api.InvocationRefusalWriterBodyForTest(answer)), err)
+			if _, err := answer.Write([]byte("streamed")); err != nil || response.Body.String() != "streamed" || len(requestkit.InvocationRefusalWriterBodyForTest(answer)) != 0 {
+				t.Fatalf("streaming answer: body=%q held=%d error=%v", response.Body, len(requestkit.InvocationRefusalWriterBodyForTest(answer)), err)
 			}
 		})
 	}
 	t.Run("successful JSON is never held", func(t *testing.T) {
 		response := httptest.NewRecorder()
-		answer := &api.InvocationRefusalWriterForTest{ResponseWriter: response}
+		answer := &requestkit.InvocationRefusalWriterForTest{ResponseWriter: response}
 		answer.Header().Set("Content-Type", "application/json")
 		answer.WriteHeader(http.StatusCreated)
-		if _, err := answer.Write([]byte(`{"progress":`)); err != nil || response.Code != http.StatusCreated || response.Body.String() != `{"progress":` || api.InvocationRefusalWriterHoldingForTest(answer) {
-			t.Fatalf("successful JSON was held: %d %q holding=%t (%v)", response.Code, response.Body, api.InvocationRefusalWriterHoldingForTest(answer), err)
+		if _, err := answer.Write([]byte(`{"progress":`)); err != nil || response.Code != http.StatusCreated || response.Body.String() != `{"progress":` || requestkit.InvocationRefusalWriterHoldingForTest(answer) {
+			t.Fatalf("successful JSON was held: %d %q holding=%t (%v)", response.Code, response.Body, requestkit.InvocationRefusalWriterHoldingForTest(answer), err)
 		}
 	})
 	t.Run("flush releases an incomplete refusal unchanged", func(t *testing.T) {
 		response := httptest.NewRecorder()
-		answer := &api.InvocationRefusalWriterForTest{ResponseWriter: response}
+		answer := &requestkit.InvocationRefusalWriterForTest{ResponseWriter: response}
 		answer.Header().Set("Content-Type", "application/json")
 		answer.WriteHeader(http.StatusForbidden)
 		_, _ = answer.Write([]byte(`{"error":`))
@@ -374,8 +375,8 @@ func TestOnlyAJSONRefusalIsHeldToItsEndOrAFlush(t *testing.T) {
 		if err := http.NewResponseController(answer).Flush(); err != nil {
 			t.Fatal(err)
 		}
-		if !response.Flushed || response.Code != http.StatusForbidden || response.Body.String() != `{"error":` || api.InvocationRefusalWriterHoldingForTest(answer) {
-			t.Fatalf("flush did not release the original refusal: %d %q flushed=%t holding=%t", response.Code, response.Body, response.Flushed, api.InvocationRefusalWriterHoldingForTest(answer))
+		if !response.Flushed || response.Code != http.StatusForbidden || response.Body.String() != `{"error":` || requestkit.InvocationRefusalWriterHoldingForTest(answer) {
+			t.Fatalf("flush did not release the original refusal: %d %q flushed=%t holding=%t", response.Code, response.Body, response.Flushed, requestkit.InvocationRefusalWriterHoldingForTest(answer))
 		}
 		_, _ = answer.Write([]byte(`"refused"}`))
 		if response.Body.String() != `{"error":"refused"}` {
@@ -384,7 +385,7 @@ func TestOnlyAJSONRefusalIsHeldToItsEndOrAFlush(t *testing.T) {
 	})
 	t.Run("a refusal of any size is held to its end", func(t *testing.T) {
 		response := httptest.NewRecorder()
-		answer := &api.InvocationRefusalWriterForTest{ResponseWriter: response}
+		answer := &requestkit.InvocationRefusalWriterForTest{ResponseWriter: response}
 		answer.Header().Set("Content-Type", "application/json")
 		answer.WriteHeader(http.StatusInternalServerError)
 		prefix := `{"error":"`
@@ -394,19 +395,19 @@ func TestOnlyAJSONRefusalIsHeldToItsEndOrAFlush(t *testing.T) {
 			t.Fatalf("a write of %d bytes = %d, %v", len(chunk), written, err)
 		}
 		_, _ = answer.Write([]byte(`"}`))
-		if !api.InvocationRefusalWriterHoldingForTest(answer) || string(api.InvocationRefusalWriterBodyForTest(answer)) != prefix+chunk+`"}` || response.Body.Len() != 0 {
-			t.Fatalf("a large refusal was let go or corrupted before its end: holding=%t held=%d delivered=%d", api.InvocationRefusalWriterHoldingForTest(answer), len(api.InvocationRefusalWriterBodyForTest(answer)), response.Body.Len())
+		if !requestkit.InvocationRefusalWriterHoldingForTest(answer) || string(requestkit.InvocationRefusalWriterBodyForTest(answer)) != prefix+chunk+`"}` || response.Body.Len() != 0 {
+			t.Fatalf("a large refusal was let go or corrupted before its end: holding=%t held=%d delivered=%d", requestkit.InvocationRefusalWriterHoldingForTest(answer), len(requestkit.InvocationRefusalWriterBodyForTest(answer)), response.Body.Len())
 		}
 	})
 	t.Run("informational headers do not decide the final answer", func(t *testing.T) {
 		response := &invocationRefusalProbe{header: http.Header{}}
-		answer := &api.InvocationRefusalWriterForTest{ResponseWriter: response}
+		answer := &requestkit.InvocationRefusalWriterForTest{ResponseWriter: response}
 		answer.WriteHeader(http.StatusEarlyHints)
 		answer.Header().Set("Content-Type", "application/json")
 		answer.WriteHeader(http.StatusForbidden)
 		_, _ = answer.Write([]byte(`{"error":"refused"}`))
-		if !reflect.DeepEqual(response.statuses, []int{http.StatusEarlyHints}) || !api.InvocationRefusalWriterHoldingForTest(answer) {
-			t.Fatalf("informational response decided the refusal: statuses=%v holding=%t", response.statuses, api.InvocationRefusalWriterHoldingForTest(answer))
+		if !reflect.DeepEqual(response.statuses, []int{http.StatusEarlyHints}) || !requestkit.InvocationRefusalWriterHoldingForTest(answer) {
+			t.Fatalf("informational response decided the refusal: statuses=%v holding=%t", response.statuses, requestkit.InvocationRefusalWriterHoldingForTest(answer))
 		}
 		answer.Flush()
 		if !reflect.DeepEqual(response.statuses, []int{http.StatusEarlyHints, http.StatusForbidden}) || response.body.String() != `{"error":"refused"}` || !response.flushed {
@@ -640,7 +641,7 @@ func TestARefusalWhoseStepsPassTheSizeAKeyKeepsIsRepeatedWithEveryStep(t *testin
 		}
 		keys := make([]string, 0, len(refusal.Steps))
 		for _, step := range refusal.Steps {
-			if step.State != api.InvocationStateAnsweredForTest || step.Status != http.StatusCreated {
+			if step.State != requestkit.InvocationStateAnsweredForTest || step.Status != http.StatusCreated {
 				t.Fatalf("step %q = %s %d, want answered 201", step.Key, step.State, step.Status)
 			}
 			keys = append(keys, step.Key)

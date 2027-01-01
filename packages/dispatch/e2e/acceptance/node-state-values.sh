@@ -34,7 +34,6 @@ readonly misspelled=propsed
 readonly finding_words="The cache answers a read past its minute." risk_words="A stale read reaches a writer"
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 cleanup() {
@@ -158,7 +157,7 @@ The spec whose requirement and pre-mortem this run writes the state of.
 A node's state is one of the five values it takes.
 :::
 SPEC
-send POST /api/v1/issues "$(jq -cn --arg p "$project" --rawfile s "$work/spec.md" --arg sn "$session" \
+send POST /api/v2/issues "$(jq -cn --arg p "$project" --rawfile s "$work/spec.md" --arg sn "$session" \
   '{project: $p, title: "Node state values check", spec: $s, force: true, actor: {kind: "session", id: $sn}}')"
 want_status 201 setup "create the issue"
 key="$(jq -er '.key' "$work/body")" || fail setup "create the issue" "no key: $(body)"

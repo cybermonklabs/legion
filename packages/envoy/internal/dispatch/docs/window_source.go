@@ -20,7 +20,6 @@ type windowSource struct {
 	windowless bool
 	replaced   bool
 
-	read       DocumentStamp
 	live       string
 	liveBlocks []pmdoc.BlockOffset
 	unnamed    bool
@@ -116,7 +115,7 @@ func (source windowSource) windowText() (string, []pmdoc.BlockOffset, error) {
 	return markdown, blocks, nil
 }
 
-func (s *Service) lockWindowSource(ctx context.Context, artifactID string, options pgx.TxOptions) (source windowSource, err error) {
+func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings string) (source windowSource, err error) {
 	schema := pmdoc.ServedSchema()
 	retired, err := documentRetired(ctx, s.store.Pool, artifactID)
 	gone := errors.Is(err, pgx.ErrNoRows)
@@ -124,7 +123,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 		return windowSource{}, err
 	}
 	if gone || retired {
-		source, err := s.lockWindowOwner(ctx, artifactID, options)
+		source, err := s.lockWindowOwner(ctx, artifactID, settings)
 		source.schema = schema
 		if err != nil || source.windowless {
 			return source, err
@@ -140,7 +139,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 	if readErr != nil && !errors.Is(readErr, ErrDocumentUnloadable) && !errors.Is(readErr, ErrDocOutsideSchema) {
 		return windowSource{}, readErr
 	}
-	source, err = s.lockWindowOwner(ctx, artifactID, options)
+	source, err = s.lockWindowOwner(ctx, artifactID, settings)
 	source.schema = schema
 	if err != nil || source.windowless {
 		return source, err
@@ -150,7 +149,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 			_ = source.tx.Rollback(ctx)
 		}
 	}()
-	source.read, source.live, source.liveBlocks, source.unnamed = read, rendered.markdown, rendered.offsets, rendered.unnamed
+	source.live, source.liveBlocks, source.unnamed = rendered.markdown, rendered.offsets, rendered.unnamed
 	source.readable, source.readErr = readErr == nil && hasState, readErr
 	err = source.tx.QueryRow(ctx, latestDocumentText, artifactID).Scan(&source.stored, &source.declared, &source.number,
 		&source.renderer, &source.known, &source.indexed, &source.settling)
@@ -164,8 +163,11 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 	source.settling = source.settling && !source.owner.Removed
 	if source.readable {
 		source.judged = judgeLive(source.live, source.stored, source.renderer, source.declared, source.settling)
-	} else if source.replaced, err = documentReplaced(ctx, source.tx, artifactID, read); err != nil || source.replaced {
-		return source, err
+	}
+	if source.judged != liveIsAhead {
+		if source.replaced, err = documentReplaced(ctx, source.tx, artifactID, read); err != nil || source.replaced {
+			return source, err
+		}
 	}
 	if !source.known || !source.readable || source.judged != liveIsLatest {
 		source.rows, err = indexedBlocks(ctx, source.tx, artifactID)
@@ -173,8 +175,8 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 	return source, err
 }
 
-func (s *Service) lockWindowOwner(ctx context.Context, artifactID string, options pgx.TxOptions) (source windowSource, err error) {
-	source.tx, err = s.store.Pool.BeginTx(ctx, options)
+func (s *Service) lockWindowOwner(ctx context.Context, artifactID, settings string) (source windowSource, err error) {
+	source.tx, err = s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, settings)
 	if err != nil {
 		return windowSource{}, err
 	}

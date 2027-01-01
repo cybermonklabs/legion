@@ -2088,21 +2088,67 @@ describe("the live view's stop", () => {
     }
   );
 
-  test("agent_end keeps the id and held reply through a continuation, then answers on settlement", async () => {
+  test("agent_end keeps the id of a turn that nobody stopped through a continuation, then settles it", async () => {
     const { emit } = await bootStop("continue", { abort: () => undefined });
     await watch();
     await emit("agent_start");
     const id = running();
-    await interrupt(id, "continuing");
     await emit("agent_end", { willContinue: true });
     await emit("agent_start");
-    expect(answers("continuing")).toEqual([]);
     expect(running()).toBe(id);
     expect(frames()).toHaveLength(2);
     await emit("agent_end");
-    expect(answers("continuing")).toEqual([stopped]);
     expect(frames().at(-1)?.running).toBe(false);
   });
+
+  test("a turn whose abort failed keeps its id through a continuation", async () => {
+    const { emit } = await bootStop("failed-continue", {
+      abort: () => {
+        throw new Error("the host refused");
+      },
+    });
+    await watch();
+    await emit("agent_start");
+    const id = running();
+    await interrupt(id, "failed");
+    await emit("agent_end", { willContinue: true });
+    await emit("agent_start");
+    expect(running()).toBe(id);
+    expect(frames()).toHaveLength(2);
+    expect(answers("failed").map(({ outcome }) => outcome)).toEqual(["cannot_stop"]);
+  });
+
+  test.each([
+    { order: "before", names: ["agent_end", "agent_start"] },
+    { order: "after", names: ["agent_start", "agent_end"] },
+  ])(
+    "a run that starts after a Stop is a new turn and answers that Stop, where the host reports the stopped run's end $order its start",
+    async ({ order, names }) => {
+      const abort = mock(() => undefined);
+      const { emit } = await bootStop(`next-run-${order}`, { abort });
+      await watch();
+      await emit("agent_start");
+      const first = running();
+      await interrupt(first, "first-stop");
+      const end = {
+        messages: [{ role: "assistant", stopReason: "aborted" }],
+        willContinue: true,
+      };
+      for (const name of names) await emit(name, name === "agent_end" ? end : {});
+      expect(answers("first-stop")).toEqual([stopped]);
+      const second = running();
+      expect(second).not.toBe(first);
+      expect(frames().map((frame) => frame.running)).toEqual([false, true, false, true]);
+
+      await interrupt(second, "second-stop");
+      expect(abort).toHaveBeenCalledTimes(2);
+      expect(answers("second-stop")).toEqual([]);
+      await emit("agent_end");
+      expect(answers("second-stop")).toEqual([stopped]);
+      expect(answers("first-stop")).toEqual([stopped]);
+      expect(frames().at(-1)?.running).toBe(false);
+    }
+  );
 
   test("agent_end awaiting async work settles even with willContinue, and a repeated end sends nothing", async () => {
     const { emit } = await bootStop("async-settled", { abort: () => undefined });
@@ -2717,6 +2763,9 @@ async function bootSessionPod(
     shutdown: () => fixture.handlers.get("session_shutdown")?.({}, context),
   };
 }
+
+const refusedForProjects = (root: string) =>
+  [root, `${root}.>`].map((topic) => ({ topic, reason: "repository_not_in_project" }));
 
 const UNASKED_WAIT_NUDGE =
   "You just said you are waiting on a human for something no open ask in Dispatch covers. Open it now: an ask block in the document it concerns (dispatch doc-edit), or dispatch ask for a to-do only a human can do, naming exactly what you need and from whom.";
@@ -7306,7 +7355,7 @@ describe("envoy OMP extension", () => {
         expect(await followedTopics(first.tools, resumed)).toEqual([inbox]);
         expect([...held]).toEqual(refusing ? raw : keptRow);
         if (refusing) {
-          expect(removed.details.registrationError).toContain("removal failed");
+          expect(removed.details.registration_error).toContain("removal failed");
           if (!saved) {
             expect(followsIn(entries)?.unfollowed).toBeUndefined();
             expect(followsIn(entries)).toHaveProperty("unreleasedShortKeys", [short, `${short}.>`]);
@@ -9481,7 +9530,9 @@ describe("envoy OMP extension", () => {
     const result = await unsubscribeTool.execute("", {
       topics: ["notifications.role.legion-reviewer"],
     });
-    expect(result.content[0]?.text).toBe("Unsubscribed: (none)");
+    expect(result.content[0]?.text).toBe(
+      "Unsubscribed: (none)\nKept (they last while this session holds role legion-reviewer): notifications.role.legion-reviewer"
+    );
     expect(unregistrations).toEqual([["notifications.role.legion-controller"]]);
   });
 
@@ -9544,7 +9595,7 @@ describe("envoy OMP extension", () => {
     expect(await followedTopics(fixture.tools, context)).toContain(`${notice}.>`);
 
     const none = await tool("envoy_unsubscribe").execute("", { topics: [] });
-    expect(none.details).toEqual({ removed: [] });
+    expect(none.details).toEqual({ removed: [], kept: [] });
     expect(await followedTopics(fixture.tools, context)).toContain(ordinary);
     expect(unregistered).toEqual([]);
 
@@ -9556,7 +9607,9 @@ describe("envoy OMP extension", () => {
 
     const all = await tool("envoy_unsubscribe").execute("", {});
     expect(all.isError).toBeFalsy();
-    expect(all.details).toMatchObject({ kept: [notice] });
+    expect(all.details).toMatchObject({
+      kept: ["notifications.agent.ses_role_bound", `notifications.role.${role}`, notice],
+    });
     expect(all.details.removed).toEqual(expect.arrayContaining([ordinary, `${notice}.>`]));
     const left = await followedTopics(fixture.tools, context);
     expect(left).not.toContain(`${notice}.>`);
@@ -15236,7 +15289,7 @@ describe("envoy OMP extension", () => {
 
     expect(wildcard.isError).toBeFalsy();
     expect(wildcard.details).toMatchObject({ added: ["notifications.y.z", "notifications.y.z.>"] });
-    expect(wildcard.details).not.toHaveProperty("warnings");
+    expect(wildcard.details).toMatchObject({ warnings: [] });
     expect(wildcard.content[0]?.text).not.toContain("Warnings:");
     expect(registrations.at(-1)).toEqual(
       expect.arrayContaining(["notifications.team", "notifications.y.z", "notifications.y.z.>"])
@@ -15311,8 +15364,15 @@ describe("envoy OMP extension", () => {
     const again = await subscribeTool.execute("", { topics: [topic] });
 
     expect(again.isError).toBeFalsy();
-    expect(again.details).toEqual({ added: [], already: [topic], warnings: [warning] });
-    expect(again.content[0]?.text).toBe(`Subscribed: (none new)\nWarnings: ${warning}`);
+    expect(again.details).toEqual({
+      added: [],
+      already: [topic],
+      refused: [],
+      warnings: [warning],
+    });
+    expect(again.content[0]?.text).toBe(
+      `Subscribed: (none new)\nAlready subscribed: ${topic}\nWarnings: ${warning}`
+    );
     expect(registrations).toHaveLength(registered + 1);
     expect(registrations.at(-1)).toContain(topic);
   });
@@ -15350,10 +15410,10 @@ describe("envoy OMP extension", () => {
     expect(subscribed.isError).toBeFalsy();
     expect(subscribed.details).toMatchObject({
       added: ["notifications.dispatch.issue.PRIV-1", "notifications.dispatch.issue.PRIV-1.>"],
-      refused: [refusedRoot, `${refusedRoot}.>`],
+      refused: refusedForProjects(refusedRoot),
     });
     expect(subscribed.content[0]?.text).toContain(
-      `Refused by the listener for this session's projects: ${refusedRoot}, ${refusedRoot}.>`
+      `Refused by the listener for this session's projects: ${refusedRoot} (repository_not_in_project), ${refusedRoot}.> (repository_not_in_project)`
     );
     expect(await followedTopics(fixture.tools, context)).not.toContain(`${refusedRoot}.>`);
     const refusedAt = registrations.findIndex((topics) =>
@@ -15425,7 +15485,7 @@ describe("envoy OMP extension", () => {
       const subscribed = await subscribeTool.execute("", {
         topics: [`${refusedRoot}.>`, "notifications.dispatch.issue.PRIV-1.>"],
       });
-      expect(subscribed.details).not.toHaveProperty("refused");
+      expect(subscribed.details).toMatchObject({ refused: [] });
       expect(told()).toEqual([]);
 
       refusing = true;
@@ -15515,7 +15575,7 @@ describe("envoy OMP extension", () => {
       expect(told()).toHaveLength(1);
       expect(subscribed.details).toMatchObject({
         added: ["notifications.dispatch.issue.PRIV-1", "notifications.dispatch.issue.PRIV-1.>"],
-        refused: [refusedRoot, `${refusedRoot}.>`],
+        refused: refusedForProjects(refusedRoot),
       });
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
@@ -15568,7 +15628,7 @@ describe("envoy OMP extension", () => {
       release?.();
       await first;
       const subscribed = await subscribing;
-      expect(subscribed.details).toMatchObject({ refused: [refusedRoot, `${refusedRoot}.>`] });
+      expect(subscribed.details).toMatchObject({ refused: refusedForProjects(refusedRoot) });
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
@@ -15615,7 +15675,7 @@ describe("envoy OMP extension", () => {
       const subscribed = await subscribing;
 
       expect(subscribed.details).toMatchObject({ added: [kept, `${kept}.>`] });
-      expect(subscribed.details).not.toHaveProperty("refused");
+      expect(subscribed.details).toMatchObject({ refused: [] });
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
@@ -15681,7 +15741,7 @@ describe("envoy OMP extension", () => {
     expect(await followedTopics(fixture.tools, context)).toContain(roleTopic);
 
     const explicit = await unsubscribeTool.execute("", { topics: [roleTopic] });
-    expect(explicit.content[0]?.text).toBe(`Unsubscribed: ${roleTopic}`);
+    expect(explicit.details).toEqual({ removed: [], kept: [roleTopic] });
     expect(await followedTopics(fixture.tools, context)).not.toContain(roleTopic);
     expect(unsubscriptions).toEqual([]);
     expect((await listTool.execute("", {})).details.interests).toEqual([
@@ -15695,7 +15755,7 @@ describe("envoy OMP extension", () => {
     await subscribeTool.execute("", { topics: [roleTopic] });
     expect(await followedTopics(fixture.tools, context)).toContain(roleTopic);
     const all = await unsubscribeTool.execute("", {});
-    expect(all.content[0]?.text).toBe(`Unsubscribed: ${roleTopic}`);
+    expect(all.details).toEqual({ removed: [], kept: [agentTopic, roleTopic] });
     expect(await followedTopics(fixture.tools, context)).not.toContain(roleTopic);
     expect(unsubscriptions).toEqual([]);
     expect((await listTool.execute("", {})).details.interests).toEqual([
@@ -21956,6 +22016,67 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
+    test("a turn's messages stream from the session's branch view without a copy of the branch, and a branch after a reset still replaces the conversation", async () => {
+      const at = (ms: number) => new Date(ms).toISOString();
+      const reply = (id: string, parentId: string | null, ms: number) => ({
+        id,
+        message: {
+          content: [{ text: `Reply ${id}.`, type: "text" }],
+          role: "assistant",
+          timestamp: ms,
+        },
+        parentId,
+        timestamp: at(ms),
+        type: "message",
+      });
+      const branch: unknown[] = [reply("r0", null, 10)];
+      const { context, fixture } = await bootDirectSession("turn-without-branch-copies", {
+        branch,
+        entries: branch,
+      });
+      let copies = 0;
+      Object.assign(context.sessionManager, {
+        getBranch: () => {
+          copies += 1;
+          return [...branch];
+        },
+        getBranchView: () => branch,
+        getLeafId: () => transcriptEntryId(branch.at(-1)) ?? null,
+      });
+      const liveFrames = () =>
+        natsState.published
+          .filter((item) => item.subject === framesSubject)
+          .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
+      const streamed = (from: number) =>
+        liveFrames()
+          .slice(from)
+          .flatMap((frame) =>
+            frame.kind === "message" || frame.kind === "conversation-cleared"
+              ? [frame.kind === "message" ? frame.message.id : frame.kind]
+              : []
+          );
+      await attachViewer();
+      const beforeTurn = liveFrames().length;
+      const copiesBeforeTurn = copies;
+      for (let index = 1; index <= 5; index += 1) {
+        const entry = reply(`r${index}`, `r${index - 1}`, 10 + index);
+        branch.push(entry);
+        await fixture.handlers.get("message_end")?.({ message: entry.message }, context);
+      }
+      expect(streamed(beforeTurn)).toEqual(["a11", "a12", "a13", "a14", "a15"]);
+      expect(copies - copiesBeforeTurn).toBe(0);
+
+      const beforeReset = liveFrames().length;
+      const after = reply("after", "reset", 30);
+      branch.push(
+        { id: "reset", parentId: "r5", timestamp: at(20), type: "reset_boundary" },
+        after
+      );
+      await fixture.handlers.get("message_end")?.({ message: after.message }, context);
+      expect(streamed(beforeReset)).toEqual(["conversation-cleared", "a30"]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
     test("each path that walks a long session reads an entry's name at most once per process, and bodies only for the rows it sends", async () => {
       const session = "ses_delivery";
       const reads: Reads = new Map();
@@ -22084,7 +22205,9 @@ describe("envoy OMP extension", () => {
           const now = performance.now();
           longest = Math.max(longest, now - last);
           last = now;
-          if (handling) setImmediate(tick);
+          if (!handling) return;
+          jest.advanceTimersByTime(1);
+          setImmediate(tick);
         };
         reading = true;
         setImmediate(tick);
@@ -22097,6 +22220,43 @@ describe("envoy OMP extension", () => {
       } finally {
         jest.useRealTimers();
       }
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("the first tool call of a watched session after its first model request reads no stored call's start", async () => {
+      let reads = 0;
+      const branch = Array.from({ length: 50 }, (_, index) => ({
+        type: "custom",
+        customType: "tool_execution_start",
+        id: `start-${index}`,
+        parentId: index === 0 ? null : `start-${index - 1}`,
+        timestamp: "2026-12-29T05:00:00.000Z",
+        get data() {
+          reads += 1;
+          return { toolCallId: `call-${index}`, toolName: "bash", args: { command: "ls" } };
+        },
+      }));
+      const { context, fixture } = await bootDirectSession("first-call-after-read-ahead", {
+        branch,
+        entries: [...branch],
+      });
+      natsState.controls
+        .get("agentstream.ses_delivery.control")
+        ?.push(JSON.stringify({ type: "watch", v: 1 }));
+      await settle();
+      const ask = { role: "user", content: [{ type: "text", text: "Go on." }], timestamp: 2 };
+      await fixture.handlers.get("context")?.({ messages: [ask] }, context);
+      reads = 0;
+      const message = {
+        content: [{ arguments: { command: "ls" }, id: "call-new", name: "bash", type: "toolCall" }],
+        role: "assistant",
+        timestamp: 10,
+      };
+      await fixture.handlers.get("message_start")?.({ message }, context);
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      const published = natsState.published.map(({ data }) => new TextDecoder().decode(data));
+      expect(published.some((frame) => frame.includes("call-new"))).toBe(true);
+      expect(reads).toBe(0);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
@@ -24793,6 +24953,44 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a topic the child asked for by its own name stays when the child removes its wildcard", async () => {
+    const fixture = transcriptFixture();
+    const topic = "notifications.team.child";
+    const wildcard = `${topic}.>`;
+    const removals: (readonly string[])[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      if (new URL(input.toString()).pathname === "/v1/interests/unsubscribe") {
+        removals.push(JSON.parse(init?.body?.toString() ?? "{}").topics);
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess("subagent-asked", "ses_parent", fixture.transcript);
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const call = async (operation: string, topics: string[]) => {
+        const tool = child.tools.find(({ name }) => name === `envoy_${operation}`);
+        if (tool === undefined) throw new Error(`missing ${operation} tool`);
+        const result = await tool.execute("", { topics }, undefined, undefined, child.context);
+        expect(result.isError).toBeFalsy();
+        return result.details.removed;
+      };
+      await call("subscribe", [topic]);
+      await call("subscribe", [wildcard]);
+      expect(await call("unsubscribe", [wildcard])).toEqual([wildcard]);
+      expect(await call("unsubscribe", [topic])).toEqual([topic]);
+      await call("subscribe", [wildcard]);
+      expect(await call("unsubscribe", [wildcard])).toEqual([topic, wildcard]);
+      expect(removals).toEqual([[wildcard], [topic], [topic, wildcard]]);
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
   test("a restarted parent does not adopt the child's spelling of its own topic", async () => {
     const fixture = transcriptFixture();
     const legacy = "notifications.dispatch.issue.INFRA-12.comment.created";
@@ -24881,7 +25079,7 @@ describe("envoy OMP extension", () => {
         const action = target.tools.find((entry) => entry.name === `envoy_${name}`);
         if (action === undefined) throw new Error(`tool not registered: ${name}`);
         const result = await action.execute("", { topics }, undefined, undefined, target.context);
-        expect(result.details.registrationError).toBeUndefined();
+        expect(result.details.registration_error).toBeUndefined();
         expect(result.isError).toBeFalsy();
       };
       const publish = async (
@@ -25074,7 +25272,7 @@ describe("envoy OMP extension", () => {
         const action = target.tools.find((entry) => entry.name === "envoy_subscribe");
         if (action === undefined) throw new Error("tool not registered: subscribe");
         const result = await action.execute("", { topics }, undefined, undefined, target.context);
-        expect(result.details.registrationError).toBeUndefined();
+        expect(result.details.registration_error).toBeUndefined();
         expect(result.isError).toBeFalsy();
       };
       const publish = async (subject: string, label: string, seq: number) => {

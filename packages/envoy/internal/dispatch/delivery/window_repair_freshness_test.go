@@ -458,7 +458,7 @@ func TestCompleteReadRetiresMergeabilityDebtAfterReadinessInvalidation(t *testin
 	}
 }
 
-func TestCompleteReadKeepsRepairsWrittenByAnOlderIntake(t *testing.T) {
+func TestCompleteReadEndsRepairsWrittenByAnOlderIntake(t *testing.T) {
 	t.Parallel()
 	r, fake, _ := windowRepairTestRig(t)
 	ctx := t.Context()
@@ -486,18 +486,15 @@ func TestCompleteReadKeepsRepairsWrittenByAnOlderIntake(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("complete read: %v", err)
 	}
-	if got := windowRepairNumbers(t, r); !slices.Equal(got, []int{100, 101, 102}) {
-		t.Errorf("complete read left repairs %v, want the three debts an older intake wrote", got)
+	if got := windowRepairNumbers(t, r); len(got) != 0 {
+		t.Errorf("complete read left repairs %v, want none: it reads whole each unapproved pull request an older intake's debt names", got)
 	}
 	before := windowGitHubReadsOf(fake)
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("bounded read: %v", err)
 	}
-	if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: before.lists, queues: before.queues + 1, direct: before.direct + 1}); got != want {
+	if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: before.lists, queues: before.queues + 1, direct: before.direct}); got != want {
 		t.Errorf("bounded read reached GitHub %+v in all, want %+v", got, want)
-	}
-	if got := windowRepairNumbers(t, r); len(got) != 0 {
-		t.Errorf("bounded read left repairs %v, want none after direct answers", got)
 	}
 }
 
@@ -565,7 +562,7 @@ func TestCompleteReadKeepsUnprovenMergeabilityRepairs(t *testing.T) {
 		pull := seedWindowRepairFreshnessPull(t, r, n, n == unknown || n == fenced)
 		pull["mergeable"] = "MERGEABLE"
 		switch n {
-		case unknown:
+		case unknown, opaque:
 			pull["mergeable"] = "UNKNOWN"
 		case wrongHead:
 			pull["headRefOid"] = "old-head"
@@ -848,11 +845,11 @@ func TestACompleteReadEndsTheRepairsItRead(t *testing.T) {
 }
 
 // A complete read leaves owed each repair it cannot show it read: #100's, owed again while the
-// read lists the open pull requests, as an event the list may predate owes it; #101's, a pull
-// request with no approval that the list passes over, in a repository not WithEveryPullRequest's,
-// its facts an earlier pass's; and those owed for a mergeable answer, which GitHub gives as
-// UNKNOWN: #102's, owed for a marker after; #103's, owed for a marker before; and #104's, which
-// conflicts at its head on the base it had before.
+// read lists the open pull requests, as an event the list may predate owes it; and those owed for a
+// mergeable answer, which GitHub gives as UNKNOWN: #101's, a pull request with no approval in a
+// repository not WithEveryPullRequest's, which the read reads whole and asks again; #102's, owed
+// for a marker after; #103's, owed for a marker before; and #104's, which conflicts at its head on
+// the base it had before.
 //
 // Control: holds where no complete read ends a repair. Fails where a complete read ends a repair
 // owed again during it, one of a pull request it did not read (no mergeable_read_at bound), or a
@@ -861,6 +858,7 @@ func TestACompleteReadEndsTheRepairsItRead(t *testing.T) {
 func TestACompleteReadLeavesOwedTheRepairsItCannotShowRead(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r.clock = &passedSleeps{Clock: r.clock}
 	ctx := t.Context()
 	r.WithEventFeed(caughtUpFeed())
 	if err := r.Repair(ctx); err != nil {
@@ -899,7 +897,7 @@ func TestACompleteReadLeavesOwedTheRepairsItCannotShowRead(t *testing.T) {
 
 	oweListedWindowRepairs(t, r, fake, windowRepairMarker, 100, 103)
 	oweListedWindowRepairs(t, r, fake, windowRepairMergeable, 102, 104)
-	for n, reason := range map[int]string{101: windowRepairMarker, 102: windowRepairMarker, 103: windowRepairMergeable} {
+	for n, reason := range map[int]string{101: windowRepairMergeable, 102: windowRepairMarker, 103: windowRepairMergeable} {
 		if err := oweWindowRepair(ctx, r.pool, "acme/widgets", n, reason); err != nil {
 			t.Fatal(err)
 		}
@@ -925,6 +923,292 @@ func TestACompleteReadLeavesOwedTheRepairsItCannotShowRead(t *testing.T) {
 	if owed, want := windowOwed(t, ctx, r.pool), []int{100, 101, 102, 103, 104}; !slices.Equal(owed, want) {
 		t.Errorf("after the complete read the repairs of %v are owed, want those of %v", owed, want)
 	}
+}
+
+// A complete read ends the repair of a pull request with no approval, in a repository not
+// WithEveryPullRequest's, that the list's mergeable answer alone cannot end: it reads that pull
+// request whole, as a repair pass reads it. #100 and #101 are owed their mergeable answers and then
+// a marker, so neither holds the mark of a mergeability-only debt (mergeability_owed_at), and the
+// list answers #100 as a draft in stack 3 on main, with bob's request for changes. The complete
+// read stores those facts of #100 and ends its repair, and keeps #101's, owed again while the read
+// lists the open pull requests. Once #100 is approved, the next complete read, or the refresh its
+// review event wakes, stores GitHub's new mergeable answer, the approval, the draft flag and the
+// stack at #100's head, with nothing unread.
+//
+// Fails where a complete read passes over each unapproved pull request whose repair has no such
+// mark: #100's repair stays owed. Fails where it ends that repair on the list's mergeable answer
+// alone: #100's draft flag, stack and reviews stay the ones its opened event gave.
+func TestACompleteReadEndsTheRepairOfAnUnapprovedPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		approve func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, approved map[string]any) error
+	}{
+		{"a complete read", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, approved map[string]any) error {
+			fake.mu.Lock()
+			fake.pulls[slices.IndexFunc(fake.pulls, func(p map[string]any) bool { return p["number"] == 100 })] = approved
+			fake.mu.Unlock()
+			return r.Pass(t.Context())
+		}},
+		{"a review event", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, approved map[string]any) error {
+			recordWindowApproval(t, r, "alice", 100, 100)
+			fake.mu.Lock()
+			fake.direct[100] = approved
+			fake.mu.Unlock()
+			return r.Refresh(t.Context())
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake, _ := windowRepairTestRig(t)
+			ctx := t.Context()
+			for _, n := range []int{100, 101} {
+				pull := seedWindowRepairFreshnessPull(t, r, n, false)
+				pull["mergeable"], pull["isDraft"] = "MERGEABLE", n == 100
+				if n == 100 {
+					pull["stack"] = map[string]any{"number": 3, "baseRefName": "main"}
+					pull["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{map[string]any{"databaseId": 1001, "state": "CHANGES_REQUESTED",
+						"submittedAt": "2026-01-01T00:00:00Z", "author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-100"}}}
+				}
+				if err := oweWindowRepair(ctx, r.pool, "acme/widgets", n, windowRepairMarker); err != nil {
+					t.Fatal(err)
+				}
+				fake.mu.Lock()
+				fake.pulls = append(fake.pulls, pull)
+				fake.mu.Unlock()
+			}
+			var unmarked []int
+			if err := r.pool.QueryRow(ctx, `
+				select coalesce(array_agg(number order by number), '{}') from merge_window_repairs
+				where repo = 'acme/widgets' and reason = $1 and mergeability_owed_at is null`, windowRepairMergeable).Scan(&unmarked); err != nil || !slices.Equal(unmarked, []int{100, 101}) {
+				t.Fatalf("control: the mergeable repairs with no mark are of %v (%v), want #100's and #101's", unmarked, err)
+			}
+			fake.mu.Lock()
+			fake.beforeList = sync.OnceFunc(func() {
+				if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 101, windowRepairMarker); err != nil {
+					t.Errorf("owe #101 again during the complete read: %v", err)
+				}
+			})
+			fake.mu.Unlock()
+			if err := r.Pass(ctx); err != nil {
+				t.Fatalf("complete read: %v", err)
+			}
+			owed := windowRepairNumbers(t, r)
+			if !slices.Equal(owed, []int{101}) {
+				t.Errorf("after the complete read the repairs of %v are owed, want only #101's, owed again during the read", owed)
+			}
+			if got, want := windowFactsLine(t, r, 100), "head=head-100 draft=true stack=3@main reviews=[bob CHANGES_REQUESTED]"; !slices.Contains(owed, 100) && got != want {
+				t.Errorf("the complete read ended #100's repair with its facts at %s, want the list's answer %s", got, want)
+			}
+
+			approved := windowTestPull(100, "main")
+			approved["mergeable"] = "CONFLICTING"
+			if err := row.approve(t, r, fake, approved); err != nil {
+				t.Fatalf("the read after #100's approval: %v", err)
+			}
+			var facts string
+			if err := r.pool.QueryRow(ctx, `
+				select 'head=' || head_sha || ' draft=' || coalesce(draft::text, 'unread')
+					|| ' conflicting=' || coalesce(conflicting_head, '-') || '@' || coalesce(conflicting_base_ref, '-')
+					|| ' stack=' || coalesce(stack_head, '-') || ' unread=[' || coalesce(array_to_string(unread, ' '), '') || ']'
+				from pull_request_window_facts where repo = 'acme/widgets' and number = 100`).Scan(&facts); err != nil {
+				t.Fatalf("read #100's facts: %v", err)
+			}
+			if want := "head=head-100 draft=false conflicting=head-100@main stack=head-100 unread=[]"; facts != want {
+				t.Errorf("#100's facts after its approval = %s, want %s", facts, want)
+			}
+			if got := windowReviewLines(t, r); !slices.Contains(got, "#100 alice APPROVED") {
+				t.Errorf("ReadWindow's reviews after #100's approval = %q, want alice's approval of #100", got)
+			}
+		})
+	}
+}
+
+// A complete read passes over a pull request with no approval whose repair is owed for more than
+// its mergeable answer where Dispatch holds a review of it, from a review event applied before the
+// read, that the list's answer predates, and the same pass reads that pull request directly: alice's
+// approval of #100, or bob's request for changes, which no writers-only read has confirmed. The
+// direct read keeps the review, confirms it, and ends the repair. Where GitHub refuses that direct
+// read, the review stays unconfirmed and the repair stays owed. Once a direct read has confirmed
+// bob's request for changes, the next complete read no longer reads #100 directly, as it still does
+// for alice's approval.
+//
+// Fails where the complete read writes the list's older answer over the review: the review is gone,
+// no direct read is made, and the repair ends. Fails where the pass reads a pull request with an
+// unconfirmed request for changes neither from the list nor directly: no direct read is made, the
+// review stays unconfirmed and the repair stays owed.
+func TestACompleteReadPassesOverAReviewTheListPredates(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		reviewer string
+		state    string
+		refused  bool
+		owed     []int
+		again    int
+	}{
+		{"an approval read directly", "alice", "APPROVED", false, []int{}, 1},
+		{"an approval whose direct read fails", "alice", "APPROVED", true, []int{100}, 0},
+		{"a request for changes read directly", "bob", "CHANGES_REQUESTED", false, []int{}, 0},
+		{"a request for changes whose direct read fails", "bob", "CHANGES_REQUESTED", true, []int{100}, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake, _ := windowRepairTestRig(t)
+			ctx := t.Context()
+			older := seedWindowRepairFreshnessPull(t, r, 100, false)
+			older["mergeable"] = "MERGEABLE"
+			if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 100, windowRepairMarker); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"}, fmt.Sprintf(
+				`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"100","head_sha":"head-100","author":%q,"review_id":"1001","state":%q,"commit_id":"head-100","submitted_at":"2026-01-01T00:41:00Z"}`,
+				row.reviewer, strings.ToLower(row.state))); err != nil {
+				t.Fatal(err)
+			}
+			current := windowTestPull(100, "main")
+			current["mergeable"] = "MERGEABLE"
+			current["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{map[string]any{"databaseId": 1001, "state": row.state,
+				"submittedAt": "2026-01-01T00:41:00Z", "author": map[string]any{"login": row.reviewer}, "commit": map[string]any{"oid": "head-100"}}}
+			fake.mu.Lock()
+			fake.pulls = append(fake.pulls, older)
+			fake.direct[100], fake.directRefused = current, row.refused
+			fake.mu.Unlock()
+			directReads := func() int {
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				return fake.initialReads[100]
+			}
+			before := directReads()
+			if err := r.Pass(ctx); row.refused != (err != nil) {
+				t.Errorf("complete read with the direct read refused=%t returned %v", row.refused, err)
+			}
+			facts := fmt.Sprintf("head=head-100 draft=false stack=-@- reviews=[%s %s]", row.reviewer, row.state)
+			if got := windowFactsLine(t, r, 100); got != facts {
+				t.Errorf("after the complete read #100's facts are at %s, want %s", got, facts)
+			}
+			if direct := directReads() - before; direct != 1 {
+				t.Errorf("the complete read read #100 directly %d times, want once", direct)
+			}
+			var confirmed bool
+			if err := r.pool.QueryRow(ctx, `select coalesce(bool_and(write_access), false) from pull_request_reviews where repo = 'acme/widgets' and number = 100`).
+				Scan(&confirmed); err != nil {
+				t.Fatal(err)
+			}
+			if confirmed == row.refused {
+				t.Errorf("after the complete read %s's review of #100 is confirmed by a writers-only read: %t, want %t", row.reviewer, confirmed, !row.refused)
+			}
+			if owed := windowRepairNumbers(t, r); !slices.Equal(owed, row.owed) {
+				t.Errorf("after the complete read the repairs of %v are owed, want %v", owed, row.owed)
+			}
+			if row.refused {
+				return
+			}
+
+			before = directReads()
+			if err := r.Pass(ctx); err != nil {
+				t.Fatalf("the next complete read: %v", err)
+			}
+			if direct := directReads() - before; direct != row.again {
+				t.Errorf("the next complete read read #100 directly %d times, want %d", direct, row.again)
+			}
+			if got := windowFactsLine(t, r, 100); got != facts {
+				t.Errorf("after the next complete read #100's facts are at %s, want %s", got, facts)
+			}
+		})
+	}
+}
+
+// A complete read passes over a pull request with no approval whose repair is owed for more than
+// its mergeable answer where the list's answer is older than the last event Dispatch applied to
+// it (event_at): #100 is converted to a draft at 12:00, and the list still answers it as it was
+// at 11:00, ready for review. The read keeps the event's draft flag and the repair. Once the list
+// answers #100 as it was at 12:00, the next complete read stores that answer and ends the repair.
+//
+// Fails where the complete read writes the list's older answer over the event: #100's draft flag
+// is the list's and its repair ends. Fails where a complete read passes over each unapproved pull
+// request: #100's repair stays owed after the list catches up.
+func TestACompleteReadPassesOverAListAnswerOlderThanAnEvent(t *testing.T) {
+	t.Parallel()
+	r, fake, _ := windowRepairTestRig(t)
+	ctx := t.Context()
+	pull := seedWindowRepairFreshnessPull(t, r, 100, false)
+	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 100, windowRepairMarker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"},
+		`{"kind":"pr","action":"converted_to_draft","repo":"acme/widgets","number":"100","head_sha":"head-100","draft":"true","base_ref":"main","state":"open","stack_read":"true","updated_at":"2026-12-31T12:00:00Z"}`); err != nil {
+		t.Fatal(err)
+	}
+	pull["mergeable"], pull["updatedAt"] = "MERGEABLE", "2026-12-31T11:00:00Z"
+	fake.mu.Lock()
+	fake.pulls = append(fake.pulls, pull)
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("complete read: %v", err)
+	}
+	if got := windowHeadAndDraft(t, ctx, r.pool, 100); got != "head=head-100 draft=true" {
+		t.Errorf("after the complete read of an older answer #100's facts are at %s, want the event's head=head-100 draft=true", got)
+	}
+	if owed := windowRepairNumbers(t, r); !slices.Equal(owed, []int{100}) {
+		t.Errorf("after the complete read of an older answer the repairs of %v are owed, want #100's", owed)
+	}
+
+	fake.mu.Lock()
+	pull["isDraft"], pull["updatedAt"] = true, "2026-12-31T12:00:00Z"
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("complete read after the list caught up: %v", err)
+	}
+	if owed := windowRepairNumbers(t, r); len(owed) != 0 {
+		t.Errorf("after the list caught up the complete read left the repairs of %v owed, want none", owed)
+	}
+}
+
+// A definite mergeable answer alone does not end a repair owed for more than it: #100, with no
+// approval, is owed its mergeable answer and then a marker, and the list answers it MERGEABLE
+// while GitHub refuses its stack. The complete read stores the answer, marks the stack unread and
+// keeps the repair.
+//
+// Fails where a complete read ends such a repair on its mergeable answer: #100's repair ends.
+func TestACompleteReadKeepsTheRepairOfAStackItLeavesUnread(t *testing.T) {
+	t.Parallel()
+	r, fake, _ := windowRepairTestRig(t)
+	ctx := t.Context()
+	pull := seedWindowRepairFreshnessPull(t, r, 100, false)
+	pull["mergeable"] = "MERGEABLE"
+	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 100, windowRepairMarker); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.pulls, fake.stackRefused = append([]map[string]any{pull}, fake.pulls...), true
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("complete read with #100's stack refused: %v", err)
+	}
+	var stackUnread bool
+	if err := r.pool.QueryRow(ctx, `select $1 = any(unread) from pull_request_window_facts where repo = 'acme/widgets' and number = 100`,
+		mergewindow.UnreadStack).Scan(&stackUnread); err != nil || !stackUnread || windowMergeableOf(t, r, 100) != "head-100" {
+		t.Fatalf("control: after the complete read #100's stack unread = %t (%v) and its mergeable answer is at %s, want the stack unread and the answer at head-100",
+			stackUnread, err, windowMergeableOf(t, r, 100))
+	}
+	if owed := windowRepairNumbers(t, r); !slices.Equal(owed, []int{100}) {
+		t.Errorf("the complete read left the repairs of %v owed, want #100's: its stack is unread", owed)
+	}
+}
+
+func windowFactsLine(t *testing.T, r *WindowReconcile, number int) string {
+	t.Helper()
+	var line string
+	if err := r.pool.QueryRow(t.Context(), `
+		select 'head=' || f.head_sha || ' draft=' || coalesce(f.draft::text, 'unread')
+			|| ' stack=' || coalesce(f.stack_number::text, '-') || '@' || coalesce(f.stack_base_ref, '-')
+			|| ' reviews=[' || coalesce((select string_agg(v.reviewer || ' ' || v.state, ' ' order by v.reviewer)
+				from pull_request_reviews v where v.repo = f.repo and v.number = f.number), '') || ']'
+		from pull_request_window_facts f where f.repo = 'acme/widgets' and f.number = $1`, number).Scan(&line); err != nil {
+		t.Fatalf("read the window facts of #%d: %v", number, err)
+	}
+	return line
 }
 
 // A partial read that leaves read_at for what a complete read makes up brings the slow

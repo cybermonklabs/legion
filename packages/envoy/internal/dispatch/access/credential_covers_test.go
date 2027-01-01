@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -21,7 +22,12 @@ func TestCredentialCoversDecidesOnlyPrivateProjects(t *testing.T) {
 		{"bob's token that lists PRIV", Credential{Listed: []string{"PRIV"}, Restricted: true}, []string{"PRIV"}},
 		{"the shared token", Credential{}, []string{"", "PUB"}},
 		{"bob's token that lists none", Credential{Restricted: true}, []string{"", "PUB"}},
+		{"bob's token that lost its whole list", Credential{Restricted: true, Lost: true}, nil},
+		{"carol's token that lost its whole list", Credential{Lost: true}, []string{"", "PUB"}},
+		{"a token of no person that lost its whole list", Credential{Lost: true}, []string{"", "PUB"}},
 		{"a token of no person that lists PRIV", Credential{Listed: []string{"PRIV"}}, []string{"", "PRIV", "PUB"}},
+		{"the token that lists PRIV of a person who does not see it", Credential{Listed: []string{"PRIV"}, Unseen: true}, []string{"", "PUB"}},
+		{"the token that lists PUB of a restricted member who is not on its list", Credential{Listed: []string{"PUB"}, Restricted: true, Unseen: true}, []string{"PUB"}},
 	} {
 		for project, isPrivate := range private {
 			if got, want := CredentialCovers(test.cred, project, isPrivate), slices.Contains(test.covers, project); got != want {
@@ -29,6 +35,19 @@ func TestCredentialCoversDecidesOnlyPrivateProjects(t *testing.T) {
 			}
 		}
 	}
+}
+
+func resolvedByArgument(t *testing.T, database *store.Store, actor model.Actor) []string {
+	t.Helper()
+	credential, err := CredentialArgument(actor)
+	if err != nil {
+		t.Fatalf("CredentialArgument: %v", err)
+	}
+	var sees []string
+	if err := database.Pool.QueryRow(t.Context(), `select viewer->'sees' from `+ResolveArgumentSQL("$1")+` as argued(viewer)`, credential).Scan(&sees); err != nil {
+		t.Fatalf("ResolveArgumentSQL: %v", err)
+	}
+	return sees
 }
 
 type callerCredential struct {
@@ -82,18 +101,28 @@ func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 		person     string
 		restricted bool
 		listed     []string
+		lost       bool
+	}
+	withLost := func(actor model.Actor) model.Actor {
+		credential := *actor.Credential
+		credential.LostProjects = true
+		actor.Credential = &credential
+		return actor
 	}
 	var callers []caller
 	for _, person := range []string{full, restricted} {
-		callers = append(callers, caller{person + "'s browser", cookie(person), person, person == restricted, nil})
+		callers = append(callers, caller{person + "'s browser", cookie(person), person, person == restricted, nil, false})
+		callers = append(callers, caller{person + "'s token that lost its whole list", withLost(personalToken(person)), person, person == restricted, nil, true})
 		for _, list := range lists {
-			callers = append(callers, caller{fmt.Sprintf("%s's token listing %v", person, list), personalToken(person, list...), person, person == restricted, list})
+			callers = append(callers, caller{fmt.Sprintf("%s's token listing %v", person, list), personalToken(person, list...), person, person == restricted, list, false})
 		}
 	}
 	for _, list := range lists {
 		callers = append(callers, caller{fmt.Sprintf("a token of no person listing %v", list),
-			model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: list}}, "", false, list})
+			model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: list}}, "", false, list, false})
 	}
+	callers = append(callers, caller{"a token of no person that lost its whole list",
+		model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{LostProjects: true}}, "", false, nil, true})
 	personSees := map[string][]string{}
 	for _, person := range []string{full, restricted} {
 		viewer, err := Resolve(ctx, database.Pool, cookie(person))
@@ -111,7 +140,7 @@ func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 			return !private[project] || listed
 		case !slices.Contains(personSees[c.person], project):
 			return false
-		case c.restricted && len(c.listed) > 0:
+		case c.restricted && (c.lost || len(c.listed) > 0):
 			return listed
 		}
 		return !private[project] || listed
@@ -125,19 +154,23 @@ func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 		if viewer.Open == c.restricted {
 			t.Errorf("%s: Resolve answers open %t, want %t: a viewer is open when it is not a restricted member's", c.name, viewer.Open, !c.restricted)
 		}
-		cred := callerCredential{Credential: Credential{Listed: c.listed, Restricted: c.restricted}, person: c.person != "", browser: c.actor.Kind == "user", personSees: personSees[c.person]}
+		cred := callerCredential{Credential: Credential{Listed: c.listed, Restricted: c.restricted, Lost: c.lost}, person: c.person != "", browser: c.actor.Kind == "user", personSees: personSees[c.person]}
+		argued := resolvedByArgument(t, database, c.actor)
 		for _, project := range projects {
 			compared++
 			goForm, sqlForm := cred.Sees(project, private[project]), slices.Contains(viewer.Sees, project)
 			if goForm != sqlForm {
 				t.Errorf("%s, %s (private %t): Credential.Sees = %t, VisibleProjectsSQL = %t", c.name, project, private[project], goForm, sqlForm)
 			}
+			if argument := slices.Contains(argued, project); argument != sqlForm {
+				t.Errorf("%s, %s (private %t): ResolveArgumentSQL = %t, VisibleProjectsSQL = %t", c.name, project, private[project], argument, sqlForm)
+			}
 			if w := want(c, project); goForm != w || sqlForm != w {
 				t.Errorf("%s, %s (private %t): Go %t, SQL %t, the rule says %t", c.name, project, private[project], goForm, sqlForm, w)
 			}
 		}
 	}
-	if wantCompared := (2*(1+len(lists)) + len(lists)) * len(projects); compared != wantCompared {
+	if wantCompared := (2*(2+len(lists)) + 1 + len(lists)) * len(projects); compared != wantCompared {
 		t.Fatalf("compared %d answers, want %d: not every combination was read", compared, wantCompared)
 	}
 
@@ -146,7 +179,7 @@ func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 	}
 	unlisted := map[string]model.Viewer{}
 	for _, c := range callers {
-		if c.actor.Kind != "user" && len(c.listed) == 0 {
+		if c.actor.Kind != "user" && len(c.listed) == 0 && !c.lost {
 			viewer, err := Resolve(ctx, database.Pool, c.actor)
 			if err != nil {
 				t.Fatalf("%s: Resolve: %v", c.name, err)

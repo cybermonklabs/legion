@@ -9,10 +9,13 @@ const LegionDaemonSessionPrefix = oauthwire.LegionDaemonSessionPrefix
 
 func Refuses(status int) bool { return oauthrefusal.Refuses(status) }
 
+func IsAccountSubject(subject string) bool { return oauthwire.AccountSubject.MatchString(subject) }
+
 type (
-	Run   = oauthwire.Run
-	CIRun = oauthwire.CIRun
-	Actor = oauthwire.Actor
+	Run               = oauthwire.Run
+	CIRun             = oauthwire.CIRun
+	PriorRegistration = oauthwire.PriorRegistration
+	Actor             = oauthwire.Actor
 )
 
 const (
