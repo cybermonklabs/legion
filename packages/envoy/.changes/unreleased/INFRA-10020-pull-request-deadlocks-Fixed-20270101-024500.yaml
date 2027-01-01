@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Writes of one merged pull request that is stored under two spellings of its repository no longer wait for each other until PostgreSQL ends one of them as a deadlock. That could happen between the delivery reconcile, a push or an edit of the pull request, and the record of its deploy. Dispatch sent the ended write again, so nothing was lost.
+time: 2027-01-01T02:45:00Z
+custom:
+  Issue: INFRA-10020
