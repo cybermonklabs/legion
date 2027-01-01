@@ -139,17 +139,13 @@ func hasRefusalPrefix(message, prefix string) bool {
 
 // LimitWait is how long GitHub asks a client to wait from now: Retry-After, relative or a date, or
 // else, with no requests remaining, until X-RateLimit-Reset, or else a minute. A wait until an end
-// GitHub names (LimitEnd: a Retry-After date, or the reset) is the later of the end from now and
-// the end from GitHub's Date header (EndByDate), so a reader whose clock is ahead of GitHub's holds
-// as long as GitHub's own clock asks, and one whose clock is behind holds as long as its own clock
-// asks: never shorter than either.
+// GitHub names (LimitEnd: a Retry-After date, or the reset) is read on the reader's clock, as main
+// read it (githubrate/limits.go:140-171 at 7b9822673f0c1614eae1e2dd56df22ebb6d3e3fa), whatever
+// GitHub's Date header says. Only the App limit the webhook redelivery sweep hands to Dispatch
+// reads GitHub's Date (StatedEnd, redeliver.AppHoldEnd).
 func LimitWait(header http.Header, now time.Time) time.Duration {
 	if end, ok := LimitEnd(header); ok {
-		wait := UntilEnd(end, now)
-		if byDate, dated := EndByDate(header); dated {
-			wait = max(wait, byDate)
-		}
-		return wait
+		return UntilEnd(end, now)
 	}
 	if wait, ok := retryAfterWait(header, now); ok {
 		return wait
@@ -194,21 +190,6 @@ func LimitEnd(header http.Header) (int64, bool) {
 		return 0, false
 	}
 	return parseLimitSeconds(header.Get("X-RateLimit-Reset"))
-}
-
-// EndByDate is the wait until the end GitHub names (LimitEnd) from GitHub's Date header, which no
-// offset of the reader's clock changes; false where LimitWait waits until no end GitHub names or
-// GitHub sent no Date it can read.
-func EndByDate(header http.Header) (time.Duration, bool) {
-	end, ok := LimitEnd(header)
-	if !ok {
-		return 0, false
-	}
-	date, err := http.ParseTime(header.Get("Date"))
-	if err != nil {
-		return 0, false
-	}
-	return UntilEnd(end, date), true
 }
 
 // StatedEnd is the end of the wait GitHub asks for, on GitHub's own clock: its Date header plus the
