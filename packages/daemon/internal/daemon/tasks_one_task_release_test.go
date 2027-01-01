@@ -104,6 +104,11 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 		{"held at testing in its parent's tree", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task,
 			steps: defaultStepsAtTesting.steps, place: defaultStepsAtTesting.place, held: true, child: true}},
 		{"failed at testing at its launch limit", failedAtTesting},
+		{"held at testing with no counted run", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task,
+			steps: defaultStepsAtTesting.steps, place: defaultStepsAtTesting.place, held: true, leftUncounted: true}},
+		{"failed at testing at its launch limit with no counted run", leftIssue{source: defaultStepsAtTesting.source,
+			task: defaultStepsAtTesting.task, steps: defaultStepsAtTesting.steps, place: defaultStepsAtTesting.place, failed: true,
+			leftUncounted: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
