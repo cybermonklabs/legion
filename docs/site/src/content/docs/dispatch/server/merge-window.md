@@ -94,7 +94,7 @@ A read that begins less than `windowBaseLag` after Dispatch applied a push to th
 A read that begins `windowBaseLag` or more after that push and still finds that tip takes it for a reset to an older commit, and records an invalidation.
 A push that Dispatch applies to the branch while the read compares the tips keeps the stored tip, even where it moves the branch away and back to the same commit, so the read records no invalidation and the next pass compares again.
 The window reads no changed-file list and no CODEOWNERS file.
-It still records each invalidation of a base branch in `merge_window_base_force_pushes`: a repair whose read came before that invalidation stays owed, and an earlier release that reads file lists heeds the record after a roll back.
+It still records each invalidation of a base branch in `merge_window_base_force_pushes`: a repair whose read came before that invalidation stays owed.
 A force push whose event Dispatch received but could not record within its delivery bound is kept as owed until a reconcile pass, repair pass or refresh records it.
 Each pass and each refresh tries that when it starts, for every repository of the window that owes one, before it reads GitHub, so a failed read, or a pass whose time ends before a repository's turn, does not keep it owed.
 A pass tries again at each repository's turn, before the queue read and, where the queue read and comparison succeed, after them.
@@ -108,33 +108,12 @@ A push of a tag moves no branch.
 A repair pass records the parked pushes of one branch that name no `forced` flag as one uncertain invalidation at the newest of their push times, and then the parked forced pushes as one confirmed rewrite at the newest of theirs.
 A parked push with no usable push time is recorded as the branch's newest move.
 The repair records a parked push at its own push time, so a later move of the same branch that the window recorded first stays the branch's newest.
-Until the repair pass records a parked move, none of the branch's saved file lists counts as current in `merge_window_current_file_lists`, which only an earlier release that reads file lists uses after a roll back.
 During a roll, a replica of an earlier release still records every parked move as uncertain.
 
 When you add draft or stack fields of a pull request, roll the listener before Dispatch, or Dispatch can judge a new head by a missing or an old value.
-Do not roll the listener back alone to a build that omits the push's `forced` flag: where the envelope carries no GitHub body, a changed branch tip without that flag invalidates its saved file lists even for an ordinary push.
-A Dispatch build that ignores those invalidations can judge by a stale file list, and no command refreshes the lists.
-So before you return to one, switch the window off:
 
-1. In each rule's required checks, remove `merge-window` and put `ci` back in place of `merge-bot`: with both off no new head gets either check, and a rule that still requires one blocks it.
-
-2. Take each merge bot from `land` to `drain`, and wait until nothing of it is in flight ([Merge bot](/legion/dispatch/merge-bot/#configuration)).
-
-3. Empty `DISPATCH_MERGE_WINDOW_CI_GATE` alone, and wait until the window has removed its `merge-window:held` label from the open pull requests: a closed one keeps it.
-
-4. Empty `DISPATCH_MERGE_WINDOW_REPOS` and unset the queue-cap and merge-bot settings, which Dispatch refuses at startup while the window serves no repository.
-
-Set them again only with a build that heeds invalidations.
-A build that reads no changed-file list, as this one, takes code owners from GitHub's `reviewDecision`, so with it require `merge-window` again at once: it writes no row of `pull_request_window_files`, and the query below would never answer 0.
-With an earlier build that reads file lists, no push was recorded meanwhile, so where the rules require a code owner's review, require `merge-window` again only once this query, with the time at which you set them again, answers 0:
-
-```sql
-select count(*)
-from pull_request_window_files f
-join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
-  and h.head_sha = f.head_sha and h.base_ref = f.base_ref
-where lower(f.repo) = lower('<owner/name>') and f.unread = '' and f.read_at < '<time>';
-```
+A Dispatch build that reads changed-file lists fails on this schema, which has no `pull_request_window_files` and no `merge_window_current_file_lists`.
+So do not roll Dispatch back past the rollback floor, the first `legion-envoy` release that holds #21194 (`3424422048b9`): no build from there on reads a file list.
 
 When crossing from a Dispatch build that cannot record or check invalidations, deploy the listener first, then stop that build's intake and file reads before the new build migrates, while keeping the listener and delivery queue running.
 The old writer could otherwise acknowledge an unrecorded invalidation or finish a stale file read after migration.

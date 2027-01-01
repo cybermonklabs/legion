@@ -283,11 +283,10 @@ func TestARepairKeepsAParkedForcePushsTimeApartFromALaterParkedMove(t *testing.T
 }
 
 // A parked push with no force flag and no usable push time is still marked beside a parked forced
-// push of the same branch that is older than a forced push the window recorded since. #8's list
-// was read after that later forced push, so only the parked move with no time leaves it stale.
+// push of the same branch that is older than a forced push the window recorded since.
 //
 // Fails where the parked forced push's time stands for both parked moves: the repair marks
-// nothing, and #8's list stays current.
+// nothing, and main's last move stays the certain forced push that the window recorded.
 func TestARepairMarksAParkedMoveWithNoTimeBesideAParkedForcePush(t *testing.T) {
 	t.Parallel()
 	r, _ := baseRewriteRig(t)
@@ -299,22 +298,16 @@ func TestARepairMarksAParkedMoveWithNoTimeBesideAParkedForcePush(t *testing.T) {
 	forced, later := now.Add(-5*time.Minute), now.Add(-2*time.Minute)
 	parkWindowMove(t, r, windowBaseMoveOwed{ref: "main", pushedAt: &forced})
 	markWindowMove(t, r, false, &later)
-	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
-		values ('acme/widgets', 8, 'head-8', 'main', '{a.go}', '', clock_timestamp())`); err != nil {
-		t.Fatal(err)
-	}
 	parkWindowMove(t, r, windowBaseMoveOwed{ref: "main", uncertain: true})
 	if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
 		t.Fatalf("the pass after the parked pushes: %v", err)
 	}
-	var current int
 	var uncertain bool
-	if err := r.pool.QueryRow(ctx, `select (select count(*) from merge_window_current_file_lists where repo = 'acme/widgets' and number = 8),
-		(select uncertain from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'main')`).Scan(&current, &uncertain); err != nil {
+	if err := r.pool.QueryRow(ctx, `select uncertain from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'main'`).Scan(&uncertain); err != nil {
 		t.Fatal(err)
 	}
-	if current != 0 || !uncertain {
-		t.Errorf("after the repair, %d lists of #8 are current and main's last move is uncertain %t; want none current and the parked move with no time marked", current, uncertain)
+	if !uncertain {
+		t.Errorf("after the repair, main's last move is uncertain %t; want the parked move with no time marked", uncertain)
 	}
 }
 

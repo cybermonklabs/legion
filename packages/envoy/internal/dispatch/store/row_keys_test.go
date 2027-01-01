@@ -58,7 +58,7 @@ func keepKeysOutOfTheDeliveryLog(t *testing.T, database *Store) {
 
 func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 	t.Parallel()
-	database, classes := openKeyedStore(t, "pull_request_heads", "pull_request_window_files", "delivery_runs", "delivery_run_jobs", "branch_commits")
+	database, classes := openKeyedStore(t, "pull_request_heads", "pull_request_window_facts", "delivery_runs", "delivery_run_jobs", "branch_commits")
 	keepKeysOutOfTheDeliveryLog(t, database)
 	ctx := context.Background()
 	for _, project := range []string{"ALPHA", "BETA"} {
@@ -67,17 +67,17 @@ func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 	plant(t, database, "issues", map[string]any{"key": "BETA-1", "project_key": "BETA"})
 	plant(t, database, "repo_projects", map[string]any{"repo": "org/owned", "project": "ALPHA"})
 	plant(t, database, "pull_request_heads", map[string]any{"repo": "Org/Owned", "number": 7, "issue_key": "BETA-1", "state": "open"})
-	plant(t, database, "pull_request_window_files", map[string]any{"repo": "org/owned", "number": 7})
+	plant(t, database, "pull_request_window_facts", map[string]any{"repo": "org/owned", "number": 7})
 	plant(t, database, "delivery_runs", map[string]any{"repo": "org/owned", "run_id": 3, "pr_number": 7, "kind": "deploy"})
 	plant(t, database, "delivery_run_jobs", map[string]any{"repo": "org/owned", "run_id": 3, "name": "build"})
 	for sha := range 300 {
 		plant(t, database, "branch_commits", map[string]any{"repo": "org/owned", "branch": "main", "sha": fmt.Sprint(sha)})
 	}
 	plant(t, database, "branch_commits", map[string]any{"repo": "org/nobodys", "branch": "main", "sha": "a"})
-	keyRows(t, database, classes, "pull_request_heads", "pull_request_window_files", "delivery_runs", "delivery_run_jobs", "branch_commits")
+	keyRows(t, database, classes, "pull_request_heads", "pull_request_window_facts", "delivery_runs", "delivery_run_jobs", "branch_commits")
 	wantBelongings(t, database, classes, map[string]string{
 		"pull_request_heads where number = 7":        "ALPHA - - BETA false {}",
-		"pull_request_window_files where number = 7": "ALPHA - - BETA false {}",
+		"pull_request_window_facts where number = 7": "ALPHA - - BETA false {}",
 		"delivery_runs where run_id = 3":             "ALPHA - - BETA false {}",
 		"delivery_run_jobs where run_id = 3":         "ALPHA - - BETA false {}",
 		"branch_commits where sha = '299'":           "ALPHA - -",
@@ -91,7 +91,7 @@ func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 	}
 	wantBelongings(t, database, classes, map[string]string{
 		"pull_request_heads where number = 7":        "BETA - - BETA false {}",
-		"pull_request_window_files where number = 7": "BETA - - BETA false {}",
+		"pull_request_window_facts where number = 7": "BETA - - BETA false {}",
 		"delivery_run_jobs where run_id = 3":         "BETA - - BETA false {}",
 		"branch_commits where repo = 'org/nobodys'":  "- deployment {}",
 	})

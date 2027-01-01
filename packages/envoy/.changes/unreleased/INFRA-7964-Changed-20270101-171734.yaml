@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch drops the table `pull_request_window_files` and its view `merge_window_current_file_lists`, which no server reads from the first `legion-envoy` release that holds #21194 (3424422048b9).
+  The rollback floor rises to that release: an earlier build fails to record a base move of the merge window on the new schema, and a build that reads file lists fails at each read.
+  Deploy this release only where every serving Dispatch process holds #21194, and do not roll back to an earlier one.
+  Saved SQL or your own database tools that name the table or the view break.
+time: 2027-01-01T17:17:34Z
+custom:
+    Issue: INFRA-7964

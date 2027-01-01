@@ -353,7 +353,6 @@ pull_request_texts observation | the title, body and commit messages of a pull r
 pull_request_window_check_first_reads observation | when Dispatch first saw each check of a pull request's commit, and when the first required one started | until pull_request_event_window_checks holds its rows, then INFRA-10510 deletes it | into pull_request_event_window_checks
 pull_request_window_checks observation | how the checks of a pull request's commit stand, as Envoy's listener reported it | until every reader uses pull_request_event_window_checks, then INFRA-10510 deletes it | into pull_request_event_window_checks
 pull_request_window_facts observation | what GitHub says of a pull request that decides whether it may merge
-pull_request_window_files observation | the files that a pull request changes
 push_deliveries delivery | each notice of a waiting question to one device
 push_subscriptions setting | the devices on which a person wants notices
 push_waits duty | the questions that wait for each person who has a device for notices, and since when, so that a person is told of each question once

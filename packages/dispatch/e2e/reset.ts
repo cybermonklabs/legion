@@ -198,7 +198,6 @@ const tables = [
   "pull_request_reviews",
   "pull_request_window_checks",
   "pull_request_window_facts",
-  "pull_request_window_files",
   "merge_window_merge_groups",
   "merge_window_base_force_pushes",
   "merge_window_base_moves_owed",

@@ -1945,7 +1945,7 @@ func TestMigrateInvalidatesPreviouslySavedWindowFileLists(t *testing.T) {
 		values ('acme/widgets', 0, 'replacement-tip', 'main_push', 'github', 'replacement-tip', clock_timestamp(), clock_timestamp())`); err != nil {
 		t.Fatalf("seed saved file lists: %v", err)
 	}
-	if err := store.Migrate(ctx); err != nil {
+	if err := store.MigrateThrough(ctx, version); err != nil {
 		t.Fatalf("migrate saved file lists: %v", err)
 	}
 	var marked, saved, current int
