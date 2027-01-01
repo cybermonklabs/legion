@@ -113,7 +113,7 @@ func (s *Server) admitAgentsV2(r *http.Request, query agentsV2Query) (person mod
 }
 
 // agentsPageOf answers the page, and the context that carries the caller's projects by which it was decided. To read the
-// pods of the page can take many seconds, so it decides the page again after that.
+// pods of the page can take many seconds, so it decides the page again where it waited for them.
 func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster core.RouteRoster, query agentsV2Query, position core.SessionPosition) (_ context.Context, answer agentsPage, err error) {
 	ctx, page, visibility, err := s.decideAgents(ctx, w, roster, query, position, nil)
 	if err != nil {
@@ -122,12 +122,14 @@ func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster
 	withPods := query.includes(agentsIncludePods) && s.Deps.PodView != nil
 	var pods map[string]*apilegion.AgentPod
 	if running := slices.DeleteFunc(slices.Clone(page.Items), func(id string) bool { return !roster.Lists(id) }); withPods && len(running) > 0 {
-		pods = s.readPods(ctx, w, &visibility, running)
-		if ctx, _, err = core.SnapshotViewerOf(ctx, s.Database()); err == nil {
-			ctx, page, _, err = s.decideAgents(ctx, w, roster, query, position, &visibility)
-		}
-		if err != nil {
-			return ctx, answer, err
+		var waited bool
+		if pods, waited = s.readPods(ctx, w, &visibility, running); waited {
+			if ctx, _, err = core.SnapshotViewerOf(ctx, s.Database()); err == nil {
+				ctx, page, _, err = s.decideAgents(ctx, w, roster, query, position, &visibility)
+			}
+			if err != nil {
+				return ctx, answer, err
+			}
 		}
 	}
 	told, err := apiaccess.Of(s.Server).AgentRows(ctx, roster, page.Items)
@@ -191,10 +193,11 @@ func (s *Server) decideAgents(ctx context.Context, w http.ResponseWriter, roster
 	return ctx, page, visibility, nil
 }
 
-// readPods answers the pod of each running session that it could ask for, nil for one that has none.
-func (s *Server) readPods(ctx context.Context, w http.ResponseWriter, visibility *core.RosterVisibility, running []string) map[string]*apilegion.AgentPod {
-	s.ReadPodBindings(ctx, w, visibility)
-	rows, err := apilegion.Of(s.Server).PodsOf(ctx, w, *visibility, running)
+// readPods answers the pod of each running session that it could ask for, nil for one that has none, and whether it waited
+// for the bindings or for the series.
+func (s *Server) readPods(ctx context.Context, w http.ResponseWriter, visibility *core.RosterVisibility, running []string) (map[string]*apilegion.AgentPod, bool) {
+	waitedForBindings := s.ReadPodBindings(ctx, w, visibility)
+	rows, waitedForSeries, err := apilegion.Of(s.Server).PodsOf(ctx, w, *visibility, running)
 	if err != nil {
 		s.logUnread(ctx, w, "dispatch: cannot read the pods of the listed agents", err)
 	}
@@ -207,7 +210,7 @@ func (s *Server) readPods(ctx context.Context, w http.ResponseWriter, visibility
 	for _, row := range rows {
 		pods[row.SessionID] = &row.AgentPod
 	}
-	return pods
+	return pods, waitedForBindings || waitedForSeries
 }
 
 // logUnread logs a part that the answer names in unread, unless the read failed because the caller left.

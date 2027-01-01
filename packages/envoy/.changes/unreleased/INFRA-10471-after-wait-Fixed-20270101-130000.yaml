@@ -5,6 +5,7 @@ body: |-
   of agents, their states, their pods, the known sessions, the subscribers, the steps of an issue, a
   page of an agent's history and the answer to a stop. The pod bindings are read only
   where a pod can add a session to the answer.
+  An answer from the server's memory is no wait, so it is decided once.
 time: 2027-01-01T13:00:00Z
 custom:
   Issue: INFRA-10471

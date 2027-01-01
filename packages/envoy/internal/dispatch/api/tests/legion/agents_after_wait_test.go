@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -40,11 +43,16 @@ const fileOfSession = `insert into artifacts (session_id, slug, name, kind, crea
 // ask for the pod bindings. turn makes SEEN private.
 func newAgainRig(t *testing.T, reader *eventfulPodReader, database *store.Store) (f *testserver.SightFixture, read func(target string) string, turn func()) {
 	t.Helper()
+	reader.BindingsField = map[string]podview.Binding{againLeaves: {Pod: againLeavingPod}, againStays: {Pod: againStayingPod}}
+	return newAgainRigOn(t, reader, database)
+}
+
+func newAgainRigOn(t *testing.T, reader core.PodReader, database *store.Store) (f *testserver.SightFixture, read func(target string) string, turn func()) {
+	t.Helper()
 	session := func(id, role string) string {
 		return fmt.Sprintf(`{"session_id":%q,"title":"title of %s","machine_id":"example-listener","roles":[%s],"last_seen":200,"topics":["notifications.dispatch.issue.>"]}`, id, id, role)
 	}
 	listener := agentPodTestServer(t, `[`+session(againLeaves, `"`+againRole+`"`)+`,`+session(againStays, `"`+againRole+`"`)+`,`+session(againUnplaced, ``)+`]`)
-	reader.BindingsField = map[string]podview.Binding{againLeaves: {Pod: againLeavingPod}, againStays: {Pod: againStayingPod}}
 	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, PodView: reader}), nil)
 	testserver.CreateTestIssue(t, f.Rig.Handler, "OTHER", "An issue of another project")
 	for id, project := range map[string]string{againLeaves: apitest.SightSeen, againStays: "OTHER"} {
@@ -83,6 +91,7 @@ func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 		{"/api/v2/agents", true},
 		{"/api/v2/agents?ids=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, ","), true},
 		{"/api/v2/agents?ids=" + againUnplaced + "&" + byRole, false},
+		{"/api/v2/agents?include=pod&ids=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, ","), true},
 		{"/api/v1/issues/{key}/subscribers", true},
 		{"/api/v2/issues/{key}/subscribers", true},
 		{"/api/v1/agents/known?" + ids, true},
@@ -115,29 +124,149 @@ func TestAReadOfAgentsDecidesAgainAfterEachWait(t *testing.T) {
 			t.Errorf("GET %s holds %s after the wait: %t, want %t: %s", target, againStays, stays, asked.stays, after)
 		}
 	}
+	t.Run("the bindings, whose read fails, "+reads[0].target, func(t *testing.T) {
+		check(t, reads[0], func(reader *eventfulPodReader, event func()) {
+			reader.BindingErr, reader.atBindings = errors.New("Monitoring failed"), event
+		})
+	})
 	for _, asked := range reads {
 		t.Run("the bindings, "+asked.target, func(t *testing.T) {
 			check(t, asked, func(reader *eventfulPodReader, event func()) { reader.atBindings = event })
 		})
-		if strings.Contains(asked.target, "/agents/pods") {
+		if strings.Contains(asked.target, "pod") {
 			t.Run("the series, "+asked.target, func(t *testing.T) {
 				check(t, asked, func(reader *eventfulPodReader, event func()) { reader.atSeries = event })
+			})
+			t.Run("the series after bindings from memory, "+asked.target, func(t *testing.T) {
+				check(t, asked, func(reader *eventfulPodReader, event func()) { reader.BindingsInMemory, reader.atSeries = true, event })
 			})
 		}
 	}
 }
 
-// failingViewerReads closes the connection of each read of what a caller sees, once it is on.
-type failingViewerReads struct{ on atomic.Bool }
+// Each target asks for the bindings, and each that brings pods for their series too.
+func TestAnAnswerFromTheServersMemoryIsDecidedOnce(t *testing.T) {
+	t.Parallel()
+	all := []string{againLeaves, againStays, againUnplaced}
+	each, comma := "id="+strings.Join(all, "&id="), strings.Join(all, ",")
+	for _, target := range []string{
+		"/api/v1/agents", "/api/v2/agents", "/api/v2/agents?ids=" + comma, "/api/v2/agents/states?" + each, "/api/v2/known-sessions?" + each,
+		"/api/v1/agents/pods?" + each, "/api/v2/agents/pods?" + each, "/api/v2/agents?include=pod&ids=" + comma,
+	} {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+			reader, reads := &eventfulPodReader{}, &viewerReads{}
+			_, get, _ := newAgainRig(t, reader, apitest.TracePublicSocketStore(t, storetest.Open(t), reads))
+			bringsPods := strings.Contains(target, "pod")
+			var stored string
+			for _, from := range []struct{ bindings, series bool }{{true, true}, {false, true}, {true, false}, {false, false}} {
+				reader.BindingsInMemory, reader.SeriesInMemory = from.bindings, from.series
+				want := int32(1)
+				if !from.bindings {
+					want++
+				}
+				if !from.series && bringsPods {
+					want++
+				}
+				before := reads.count.Load()
+				body := get(target)
+				if got := reads.count.Load() - before; got != want {
+					t.Errorf("GET %s, bindings from memory %t and series from memory %t, reads the caller's projects %d times, want %d", target, from.bindings, from.series, got, want)
+				}
+				if stored == "" {
+					stored = body
+				}
+				if body != stored || !strings.Contains(body, `"`+againLeaves+`"`) {
+					t.Errorf("GET %s answers %s, want what it answers from memory: %s", target, body, stored)
+				}
+			}
+		})
+	}
+}
 
-func (reads *failingViewerReads) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
-	if reads.on.Load() && strings.Contains(query.SQL, "VisibleProjectsSQL") {
-		_ = conn.Close(ctx)
+// askedPodReader says when a request begins to ask the real reader for the bindings, and for the series.
+type askedPodReader struct {
+	*podview.Reader
+	bindings, series chan struct{}
+}
+
+func (reader askedPodReader) StoredBindings() (map[string]podview.Binding, bool) {
+	reader.bindings <- struct{}{}
+	return reader.Reader.StoredBindings()
+}
+
+func (reader askedPodReader) StoredReadings(sessions []podview.Session) ([]podview.Reading, bool) {
+	reader.series <- struct{}{}
+	return reader.Reader.StoredReadings(sessions)
+}
+
+// The first request starts the read of the real reader, and the second one comes while it runs.
+func TestARequestThatComesDuringAReadOfThePodsDecidesAgain(t *testing.T) {
+	t.Parallel()
+	target := "/api/v2/agents/pods?id=" + strings.Join([]string{againLeaves, againStays, againUnplaced}, "&id=")
+	for _, held := range []string{"bindings", "series"} {
+		t.Run("the "+held, func(t *testing.T) {
+			t.Parallel()
+			runs, goesOn := make(chan struct{}, 100), make(chan struct{})
+			release := sync.OnceFunc(func() { close(goesOn) })
+			defer release()
+			hold := func(read string) {
+				if read == held {
+					runs <- struct{}{}
+					<-goesOn
+				}
+			}
+			reader := askedPodReader{bindings: make(chan struct{}, 10), series: make(chan struct{}, 10)}
+			reader.Reader = heldPodTestReader(t, []map[string]string{
+				apitest.AgentPodBinding(againLeaves, againLeavingPod, "somebody"), apitest.AgentPodBinding(againStays, againStayingPod, "somebody"),
+			}, nil, hold)
+			reads := &viewerReads{}
+			f, get, turn := newAgainRigOn(t, reader, apitest.TracePublicSocketStore(t, storetest.Open(t), reads))
+			asked := map[string]chan struct{}{"bindings": reader.bindings, "series": reader.series}[held]
+			answers := make(chan *httptest.ResponseRecorder, 2)
+			for request := range 2 {
+				go func() {
+					answers <- apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, apitest.SightOutsider)
+				}()
+				testwait.Receive(t, "a request that asks for the "+held, asked)
+				if request == 0 {
+					testwait.Receive(t, "the read of the "+held, runs)
+				}
+			}
+			turn()
+			release()
+			for range 2 {
+				answer := testwait.Receive(t, "an answer", answers)
+				if body := answer.Body.String(); answer.Code != http.StatusOK || strings.Contains(body, againLeaves) || !strings.Contains(body, `"`+againStays+`"`) {
+					t.Errorf("GET %s answers %d %s, want %s alone", target, answer.Code, body, againStays)
+				}
+			}
+			before := reads.count.Load()
+			get(target)
+			if got := reads.count.Load() - before; got != 1 {
+				t.Errorf("GET %s, from the memory of the real reader, reads the caller's projects %d times, want once", target, got)
+			}
+		})
+	}
+}
+
+// viewerReads counts the reads of what a caller sees, and closes the connection of each once failing is on.
+type viewerReads struct {
+	count   atomic.Int32
+	failing atomic.Bool
+}
+
+func (reads *viewerReads) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(query.SQL, "VisibleProjectsSQL") {
+		reads.count.Add(1)
+		if reads.failing.Load() {
+			_ = conn.Close(ctx)
+		}
 	}
 	return ctx
 }
 
-func (*failingViewerReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (*viewerReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // These routes read their rows after the wait, so none of them answers by what it read of its caller before.
 func TestAReadOfAgentsIsAnErrorWhereItsCallerCannotBeReadAfterTheWait(t *testing.T) {
@@ -155,20 +284,20 @@ func TestAReadOfAgentsIsAnErrorWhereItsCallerCannotBeReadAfterTheWait(t *testing
 		for _, target := range world.targets {
 			t.Run(name+", "+target, func(t *testing.T) {
 				t.Parallel()
-				reader, reads := &eventfulPodReader{}, &failingViewerReads{}
+				reader, reads := &eventfulPodReader{}, &viewerReads{}
 				f, read, _ := newAgainRig(t, reader, apitest.TracePublicSocketStore(t, storetest.Open(t), reads))
 				if world.public {
 					f.HiddenNoLonger(t)
 				}
 				read(target)
-				fail := func() { reads.on.Store(true) }
+				fail := func() { reads.failing.Store(true) }
 				if world.atSeries {
 					reader.atSeries = fail
 				} else {
 					reader.atBindings = fail
 				}
 				response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, apitest.SightOutsider)
-				if !reads.on.Load() {
+				if !reads.failing.Load() {
 					t.Fatalf("UNKNOWN: GET %s did not make the wait that the failure happens in", target)
 				}
 				if response.Code < http.StatusInternalServerError || strings.Contains(response.Body.String(), againStays) {

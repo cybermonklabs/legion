@@ -79,9 +79,9 @@ type RosterVisibility struct {
 	bindingsRead bool
 }
 
-// AgentRosterVisibility says which of ids the caller of ctx sees. It waits for the pod bindings where a pod can show
+// AgentRosterVisibility says which of ids the caller of ctx sees. It asks for the pod bindings where a pod can show
 // one more of them to be the caller's own, or the caller sees one of podsOf, the sessions whose pods the answer brings.
-// After that wait it decides again, and the context that it returns carries the caller's projects as they stand then, for
+// Where that took a wait it decides again, and the context that it returns carries the caller's projects as they stand then, for
 // all that the answer reads next.
 func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWriter, ids, podsOf []string) (context.Context, RosterVisibility, error) {
 	result, podCanAdd, err := s.decideRoster(ctx, ids, RosterVisibility{})
@@ -89,7 +89,7 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 		return ctx, result, err
 	}
 	answersWithPods := s.Deps.PodView != nil && slices.ContainsFunc(podsOf, func(id string) bool { return result.Seen[id] })
-	if !podCanAdd && !answersWithPods {
+	if len(podCanAdd) == 0 && !answersWithPods {
 		return ctx, result, nil
 	}
 	var timed *AuthTime
@@ -97,26 +97,35 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 		timed = AuthTimeOf(ctx)
 	}
 	stop := timed.Span()
-	s.ReadPodBindings(ctx, w, &result)
+	waited := s.ReadPodBindings(ctx, w, &result)
 	stop()
-	if ctx, _, err = SnapshotViewerOf(ctx, s.Database()); err == nil {
-		result, err = s.RosterVisibilityAfterWait(ctx, ids, result)
+	if waited {
+		if ctx, _, err = SnapshotViewerOf(ctx, s.Database()); err == nil {
+			result, err = s.RosterVisibilityAfterWait(ctx, ids, result)
+		}
+		return ctx, result, err
 	}
-	return ctx, result, err
+	return ctx, result, s.addOwnPodSessions(ctx, podCanAdd, result)
 }
 
-// ReadPodBindings brings the pod bindings into visibility, where it does not hold them yet.
-func (s *Server) ReadPodBindings(ctx context.Context, w http.ResponseWriter, visibility *RosterVisibility) {
+// ReadPodBindings brings the pod bindings into visibility, where it does not hold them yet, and says whether that took a
+// wait. An answer from the server's memory is none.
+func (s *Server) ReadPodBindings(ctx context.Context, w http.ResponseWriter, visibility *RosterVisibility) (waited bool) {
 	if visibility.bindingsRead {
-		return
+		return false
+	}
+	visibility.bindingsRead = true
+	if stored, ok := s.Deps.PodView.StoredBindings(); ok {
+		visibility.Bindings = stored
+		return false
 	}
 	httpanswer.DeclareReadBound(w, PodViewReadBound)
-	visibility.bindingsRead = true
 	visibility.Bindings, visibility.BindingErr = s.Deps.PodView.Bindings(ctx)
 	if err := visibility.BindingErr; err != nil && !errors.Is(err, podview.ErrNoLocations) && !accesslog.ClosedByClient(w, err) {
 		s.Log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings",
 			append([]any{"operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 	}
+	return true
 }
 
 // RosterVisibilityAfterWait says again which of ids the caller sees, by their projects as ctx carries
@@ -127,32 +136,35 @@ func (s *Server) RosterVisibilityAfterWait(ctx context.Context, ids []string, be
 }
 
 // decideRoster says which of ids the caller of ctx sees, by their projects and by the bindings of before. Without
-// bindings, podCanAdd is whether a pod could show one more of ids to be the caller's own.
-func (s *Server) decideRoster(ctx context.Context, ids []string, before RosterVisibility) (result RosterVisibility, podCanAdd bool, err error) {
+// bindings, podCanAdd holds those of ids that a pod could show to be the caller's own.
+func (s *Server) decideRoster(ctx context.Context, ids []string, before RosterVisibility) (result RosterVisibility, podCanAdd []string, err error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
-		return RosterVisibility{}, false, err
+		return RosterVisibility{}, nil, err
 	}
 	result = before
 	if result.Seen, err = s.ProjectVisibleSessions(ctx, s.Database(), ids, viewer); err != nil {
-		return RosterVisibility{}, false, err
+		return RosterVisibility{}, nil, err
 	}
 	if s.Deps.PodView == nil || viewer.Person == "" || viewer.Session != "" ||
 		!CallerAtOwnSignIn(ctx) && (!viewer.Restricted || viewer.AnyPrivate) ||
 		access.SeesEveryRow(viewer) || len(result.Seen) == len(ids) {
-		return result, false, nil
+		return result, nil, nil
 	}
-	own, err := s.ownPodSessions(ctx, viewer, ids, result)
-	if err != nil {
-		return RosterVisibility{}, false, err
+	if before.bindingsRead {
+		return result, nil, s.addOwnPodSessions(ctx, ids, result)
 	}
-	if !before.bindingsRead {
-		return result, len(own) > 0, nil
-	}
+	podCanAdd, err = s.ownPodSessions(ctx, ids, result)
+	return result, podCanAdd, err
+}
+
+// addOwnPodSessions adds to visibility those of ids that its bindings show to be the caller's own.
+func (s *Server) addOwnPodSessions(ctx context.Context, ids []string, visibility RosterVisibility) error {
+	own, err := s.ownPodSessions(ctx, ids, visibility)
 	for _, id := range own {
-		result.Seen[id] = true
+		visibility.Seen[id] = true
 	}
-	return result, false, nil
+	return err
 }
 
 // SeesAgent is whether the caller of ctx sees session, by the rule of the list of agents, and the context to go on
@@ -186,7 +198,7 @@ const ownedPodSessionsStatement = `select listed.id
 
 // ownPodSessions answers the sessions of ids that their projects do not show to the caller and their pod's owner does.
 // Without bindings it answers each that a pod's owner could show.
-func (s *Server) ownPodSessions(ctx context.Context, viewer model.Viewer, ids []string, visibility RosterVisibility) ([]string, error) {
+func (s *Server) ownPodSessions(ctx context.Context, ids []string, visibility RosterVisibility) ([]string, error) {
 	defer AuthTimeOf(ctx).Span()()
 	var candidates []string
 	var owners []*string
@@ -204,6 +216,10 @@ func (s *Server) ownPodSessions(ctx context.Context, viewer model.Viewer, ids []
 	}
 	if len(candidates) == 0 {
 		return nil, nil
+	}
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, err
 	}
 	rows, err := s.Deps.Store.Pool.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person, access.VisibilityArgument(viewer))
 	if err != nil {

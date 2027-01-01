@@ -77,9 +77,9 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, unread := s.PodsOf(ctx, w, visibility, ids)
+	rows, waited, unread := s.PodsOf(ctx, w, visibility, ids)
 	seen := func(id string) bool { return visibility.Seen[id] }
-	if slices.ContainsFunc(ids, seen) {
+	if waited {
 		if ctx, _, err = core.SnapshotViewerOf(ctx, s.Database()); err == nil {
 			visibility, err = s.RosterVisibilityAfterWait(ctx, ids, visibility)
 		}
@@ -108,11 +108,12 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 }
 
 // PodsOf answers the pod of each session of ids that the caller sees and that runs in one, ordered by
-// session_id. An error says why no pod could be read, and is for the caller to log with what it answers.
-func (s *Server) PodsOf(ctx context.Context, w http.ResponseWriter, visibility core.RosterVisibility, ids []string) ([]agentPodRow, error) {
+// session_id, and whether their series took a wait. An error says why no pod could be read, and is for the caller to log
+// with what it answers.
+func (s *Server) PodsOf(ctx context.Context, w http.ResponseWriter, visibility core.RosterVisibility, ids []string) (rows []agentPodRow, waited bool, err error) {
 	seen := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !visibility.Seen[id] })
 	if visibility.BindingErr != nil && len(seen) > 0 {
-		return nil, visibility.BindingErr
+		return nil, false, visibility.BindingErr
 	}
 	sessions := make([]podview.Session, 0, len(seen))
 	for _, id := range seen {
@@ -121,19 +122,21 @@ func (s *Server) PodsOf(ctx context.Context, w http.ResponseWriter, visibility c
 		}
 	}
 	if len(sessions) == 0 {
-		return []agentPodRow{}, nil
+		return []agentPodRow{}, false, nil
 	}
 	slices.SortFunc(sessions, func(left, right podview.Session) int { return strings.Compare(left.ID, right.ID) })
-	httpanswer.DeclareReadBound(w, core.PodViewReadBound)
-	readings, err := s.Deps.PodView.Read(ctx, sessions)
-	if err != nil {
-		return nil, err
+	readings, stored := s.Deps.PodView.StoredReadings(sessions)
+	if !stored {
+		httpanswer.DeclareReadBound(w, core.PodViewReadBound)
+		if readings, err = s.Deps.PodView.Read(ctx, sessions); err != nil {
+			return nil, true, err
+		}
 	}
-	rows := make([]agentPodRow, 0, len(readings))
+	rows = make([]agentPodRow, 0, len(readings))
 	for _, reading := range readings {
 		rows = append(rows, agentPodRowOf(reading))
 	}
-	return rows, nil
+	return rows, !stored, nil
 }
 
 const podSeriesUnavailable = "the pods' series could not be read from Cloud Monitoring"
