@@ -257,7 +257,9 @@ func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneAndElseAsksWhichAsk(t
 		{"two open asks the words do not tell apart", named, `{"items":[` + other + `,` + cert + `]}`, none, 0.85, ""},
 		{"the issue's only ask, which does not fit what the words say", named, `{"items":[` + cert + `]}`, none, 0.05, ""},
 		{"the issue's only open ask, which does not fit what the words say", named, `{"items":[` + answered + `,` + cert + `]}`, none, 0.05, ""},
-		{"the issue's only ask, which the ask question chooses but which does not fit what the words say", named, `{"items":[` + cert + `]}`, "a05", 0.05, ""},
+		{"the issue's only ask, which the ask question chooses but which the words clearly do not fit", named, `{"items":[` + cert + `]}`, "a05", 0.05, ""},
+		{"the issue's only ask, which the ask question chooses and the words do not clearly deny", named, `{"items":[` + cert + `]}`, "a05", 0.45, threaded},
+		{"the issue's only ask, which the words do not clearly fit and the ask question does not choose", named, `{"items":[` + cert + `]}`, none, 0.45, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
