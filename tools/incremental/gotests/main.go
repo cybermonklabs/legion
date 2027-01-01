@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -78,6 +79,8 @@ type plugin struct {
 	asGoTest bool
 	// makers are the tests that run first and alone, by package, and what each has to have run for its record to be whole.
 	makers map[string]maker
+	// skip matches the tests that nobody runs, as the flag of go test does.
+	skip *regexp.Regexp
 	// where are the variables that only say where a server is.
 	where []string
 	// shard and shards choose one of several parts of the groups, for machines that share the work.
@@ -153,6 +156,10 @@ func run() error {
 		test, ran, _ := strings.Cut(rest, ",")
 		p.makers[of] = maker{test, ran}
 		return nil
+	})
+	flag.Func("skip", "a regular expression for the tests that do not run, as with go test", func(text string) (err error) {
+		p.skip, err = regexp.Compile(text)
+		return err
 	})
 	flag.Func("where", "comma-separated variables that only say where a server is, so that another value starts nothing", func(text string) error {
 		p.where = append(p.where, strings.Split(text, ",")...)
@@ -325,6 +332,9 @@ func (p *plugin) list(ctx context.Context) ([]unit, error) {
 			first := "maker " + of.Name
 			add(unit{Unit: first, Needs: needs, Sees: code}, work{kind: aMaker, of: of, tests: []string{m.test}})
 			tests, needs = slices.DeleteFunc(slices.Clone(tests), func(t string) bool { return t == m.test }), []string{made, first}
+		}
+		if p.skip != nil {
+			tests = slices.DeleteFunc(slices.Clone(tests), p.skip.MatchString)
 		}
 		for _, group := range groups.Cut(tests, p.size) {
 			if p.shards > 0 && numberOf(group[0])/16%p.shards != p.shard {
