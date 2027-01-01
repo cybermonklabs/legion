@@ -49,8 +49,8 @@ func TestAnOlderDeliveryCopiedOntoTheLaneIsRefusedAsADuplicate(t *testing.T) {
 // its copy under the old id (the copy's private store key, a colon and the subject), and a listener
 // of this build, which stores it under the 22-character id. The copy stream keeps both, and Dispatch
 // applies the delivery once in either order: it refuses the second copy as a duplicate, parks
-// nothing and reads nothing from GitHub. Mutant: this listener storing the old id (the stream keeps
-// one copy; fails in both orders).
+// nothing, and its repair step owes GitHub no read for either receipt. Mutant: this listener storing
+// the old id (the stream keeps one copy; fails in both orders).
 func TestADeliveryCopiedUnderTheOldAndTheCompactIDIsAppliedOnce(t *testing.T) {
 	t.Parallel()
 	// The ids are literals, made outside this code with Python's hmac module under the heard rig's
@@ -105,6 +105,12 @@ func TestADeliveryCopiedUnderTheOldAndTheCompactIDIsAppliedOnce(t *testing.T) {
 			if !oldFirst {
 				oldListener()
 			}
+			// The suite's completion and its workflow run make the head whole, so the repair step owes
+			// GitHub a read only for a copy Dispatch did not apply.
+			r.hear(contracts.GithubCheckSuite, "suite-completed", withSuiteCreated(
+				suiteSeed{id: suite, app: actionsAppID, sha: sha, status: "completed", conclusion: "success", latest: 1, updated: at}.delivery("completed"), suite, at), http.StatusOK)
+			r.hear(contracts.GithubWorkflowRun, "workflow-run-completed",
+				attemptSeed{run: run, suite: suite, attempt: 1, sha: sha, status: "completed", conclusion: "success", started: at, updated: at}.delivery("completed"), http.StatusOK)
 			r.awaitCopiesAndReceipts()
 			var ids []string
 			for seq := uint64(1); seq <= r.lastSequence(cievidence.CopiesStream); seq++ {
@@ -112,7 +118,7 @@ func TestADeliveryCopiedUnderTheOldAndTheCompactIDIsAppliedOnce(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read copy %d: %v", seq, err)
 				}
-				if !strings.HasPrefix(msg.Subject, cievidence.CopiesFenceSubjectPrefix) {
+				if msg.Subject == subject {
 					ids = append(ids, msg.Header.Get(natsgo.MsgIdHdr))
 				}
 			}
@@ -121,18 +127,22 @@ func TestADeliveryCopiedUnderTheOldAndTheCompactIDIsAppliedOnce(t *testing.T) {
 				want = []string{oldID, compactID}
 			}
 			if !slices.Equal(ids, want) {
-				t.Errorf("the copy stream holds the delivery under the ids %q; want %q", ids, want)
+				t.Errorf("the copy stream holds the check run's delivery under the ids %q; want %q", ids, want)
 			}
 			if got := r.metricValue("envoy_dispatch_ci_intake_refused_total", `reason="duplicate"`); got != "1" {
 				t.Errorf("duplicate count = %q, want 1: the second copy refused", got)
 			}
-			requireWholeWithRun(t, r.head(sha), run)
+			// The repair step is the only reader of GitHub here: it reads for each receipt whose copy
+			// Dispatch did not apply (TestARefusedDeliveryWhoseCopyIsLostIsReadFromGitHubByItsReceipt).
+			r.runRepair()
+			r.runRepair()
+			if got := r.paths(); len(got) != 0 {
+				t.Errorf("the repair step read GitHub with %q, want no read: each receipt's delivery was applied", got)
+			}
 			if parked := r.parkedCount(""); parked != 0 {
 				t.Errorf("parked rows = %d, want none", parked)
 			}
-			if got := r.paths(); len(got) != 0 {
-				t.Errorf("the head was read from GitHub with %q, want no read: both copies were stored", got)
-			}
+			requireWholeWithRun(t, r.head(sha), run)
 		})
 	}
 }
