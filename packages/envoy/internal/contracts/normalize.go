@@ -310,6 +310,7 @@ type CIObservation struct {
 	StartedAt               string
 	CompletedAt             string
 	SuiteLatestRuns         int
+	SuiteNoRuns             bool
 	RunAttempt              int
 }
 
@@ -480,13 +481,23 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 		obs.ObservedAt = cmp.Or(obs.CompletedAt, obs.StartedAt)
 	} else {
 		obs.SuiteID = nestedNumberString(object, "id")
-		obs.SuiteLatestRuns = int(min(githubPositiveUint64(object["latest_check_runs_count"]), math.MaxInt32))
+		obs.SuiteLatestRuns, obs.SuiteNoRuns = GithubSuiteRunCount(object["latest_check_runs_count"])
 		if listed, ok := object["pull_requests"].([]any); ok {
 			obs.SuiteListsNoPullRequest = len(listed) == 0
 		}
 		obs.ObservedAt = stringValue(object["updated_at"])
 	}
 	return NormalizeCIObservation(obs, run)
+}
+
+// GithubSuiteRunCount reads the run count GitHub gives a check suite. none tells a count of zero from
+// one that is absent or cannot be read, which says nothing of the suite's runs.
+func GithubSuiteRunCount(value any) (runs int, none bool) {
+	count, err := strconv.ParseUint(GithubPRNumber(value), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return int(min(count, math.MaxInt32)), count == 0
 }
 
 // NormalizeCIObservation checks required fields and caps text from a webhook or REST read.
@@ -593,10 +604,12 @@ type SuiteEventObservation struct {
 	Owner, Repo, Number, SHA string
 	SuiteID                  string
 	Event                    string
+	Name                     string
 	Path                     string
 	RunID                    string
 	Attempt                  int
 	RunStartedAt             string
+	RunEndedAt               string
 }
 
 // GithubSuiteEventObservations maps a workflow_run webhook body to one observation for each pull
@@ -613,8 +626,10 @@ func GithubSuiteEventObservations(event string, body map[string]any) []SuiteEven
 		SuiteID:      nestedNumberString(run, "check_suite_id"),
 		Event:        truncateWithEllipsis(stringValue(run["event"]), maxEnvelopeTextRunes),
 		Path:         stringValue(run["path"]),
+		Name:         truncateWithEllipsis(cmp.Or(stringValue(mapValue(body["workflow"])["name"]), stringValue(run["name"])), maxEnvelopeTextRunes),
 		RunID:        nestedNumberString(run, "id"),
 		RunStartedAt: truncateWithEllipsis(stringValue(run["run_started_at"]), maxEnvelopeTextRunes),
+		RunEndedAt:   GithubWorkflowRunEnd(stringValue(run["status"]), stringValue(run["updated_at"])),
 	}
 	if observation.SHA == "" || observation.SuiteID == "" || observation.Event == "" {
 		return nil
@@ -1509,6 +1524,7 @@ func githubPayload(event string, body map[string]any) string {
 			"run_started_at": nestedString(body, "workflow_run", "run_started_at"),
 			"updated_at":     nestedString(body, "workflow_run", "updated_at"),
 			"url":            nestedString(body, "workflow_run", "html_url"),
+			"display_title":  nestedString(body, "workflow_run", "display_title"),
 		}
 	case "check_run":
 		runID, jobID, ok := githubActionsJob(event, body)
@@ -1980,6 +1996,8 @@ func payloadStrings(data map[string]string) map[string]string {
 			limit = maxEnvelopeBodyRunes
 		case "body_inputs":
 			limit = maxEnvelopeInputsRunes
+		case "display_title":
+			limit = maxEnvelopeDisplayTitleRunes
 		}
 		data[key] = truncateWithEllipsis(value, limit)
 	}
@@ -2075,6 +2093,8 @@ const maxEnvelopeTextRunes = 2048
 const maxEnvelopeBodyRunes = 48 << 10
 
 const maxEnvelopeInputsRunes = maxEnvelopeBodyRunes
+
+const maxEnvelopeDisplayTitleRunes = 256
 
 func capBody(s string, maxRunes int) (string, bool) {
 	runes := []rune(s)

@@ -67,6 +67,47 @@ func TestReadOnSavepointEndsAgainOnlyAfterTheStatementsOwnBound(t *testing.T) {
 	}
 }
 
+type openedTx struct{ pgx.Tx }
+
+func (tx openedTx) Begin(context.Context) (pgx.Tx, error) { return tx, nil }
+
+func (openedTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+
+func (openedTx) Rollback(context.Context) error { return nil }
+
+func TestReadWithinCutsAReadOnlyAtItsOwnBound(t *testing.T) {
+	t.Parallel()
+	stays := func(context.CancelFunc) {}
+	leaves := func(leave context.CancelFunc) { leave() }
+	for _, tt := range []struct {
+		name           string
+		before, during func(leave context.CancelFunc)
+		code           string
+		cut            bool
+	}{
+		{"statement timeout", stays, stays, pgerrcode.QueryCanceled, true},
+		{"query canceled after the caller left", leaves, stays, pgerrcode.QueryCanceled, false},
+		{"query canceled as the caller leaves during the read", stays, leaves, pgerrcode.QueryCanceled, false},
+		{"different code", stays, stays, pgerrcode.UniqueViolation, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			tt.before(leave)
+			refused := sqlstateSiteError(tt.code)
+			cut, err := core.ReadWithin(ctx, openedTx{}, time.Minute, func(pgx.Tx) error {
+				tt.during(leave)
+				return refused
+			})
+			if cut != tt.cut || (err == nil) != tt.cut || (err != nil && !errors.Is(err, refused)) {
+				t.Errorf("ReadWithin of a read that answered %s = cut %v, %v, want cut %v and the read's error only where it is not cut", tt.code, cut, err, tt.cut)
+			}
+		})
+	}
+}
+
 func TestClosureBoundHitReadsTheBound(t *testing.T) {
 	t.Parallel()
 	live := context.Background()

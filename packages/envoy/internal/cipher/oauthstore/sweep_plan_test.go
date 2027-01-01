@@ -49,6 +49,8 @@ func sweptTables() []sweptTable {
 			select gen_random_uuid(), md5('%[1]s'||i), (select id from launcher_credentials), 's', 's', 'p', '{}', '{}', repeat('a', 64), %[2]s from generate_series(1, %[3]d) i`},
 		{"losses of access", "access_losses", `insert into access_losses (id, recorded_at, expires_at)
 			select gen_random_uuid(), now(), %[2]s from generate_series(1, %[3]d) i`},
+		{"ended rights", "ended_rights", `insert into ended_rights (kind, record, cause, expires_at)
+			select 'token', '%[1]s'||i, 'token_revoked', %[2]s from generate_series(1, %[3]d) i`},
 		{refreshTokens, "oauth_refresh_tokens", `insert into oauth_refresh_tokens (signature, request_id, request, expires_at)
 			select '%[1]s'||i, '%[1]s'||i, '{}', %[2]s from generate_series(1, %[3]d) i`},
 	}

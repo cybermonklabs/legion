@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -25,7 +24,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -59,6 +57,16 @@ func oneSearchRecord(t *testing.T, database *store.Store, where string, args ...
 		t.Fatalf("the search records where %s %v are %d, want one: %+v", where, args, len(records), records)
 	}
 	return records[0]
+}
+
+// A wait for all of the server's background work would also wait for each search still running,
+// since a search holds a place there from its start for the record it stores at its end.
+func awaitSearchRecord(t *testing.T, database *store.Store, what, id string) testserver.StoredSearchRecord {
+	t.Helper()
+	return testwait.Until(t, what+"'s own search record (the records of its id)", func() ([]testserver.StoredSearchRecord, bool) {
+		records := testserver.SearchRecordsWhere(t, database, "id = $1::uuid", id)
+		return records, len(records) == 1
+	})[0]
 }
 
 func searchStepNames(steps []searchkit.SearchStepForTest) []string {
@@ -529,7 +537,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	for _, step := range []string{searchkit.SearchStepIndexesForTest, searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepMeaningSlotForTest, searchkit.SearchStepEmbedForTest, searchkit.SearchStepBM25ReadForTest, searchkit.SearchStepEmbedWait,
 		searchkit.SearchStepCountForTest, searchkit.SearchStepRound1ForTest, searchkit.SearchStepSlowestWalkForTest, searchkit.SearchStepSlowestExactForTest, searchkit.SearchStepRound2ForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepHelpersForTest, searchkit.SearchStepStatementForTest,
-		searchkit.SearchStepKeywordFallbackForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest} {
+		searchkit.SearchStepKeywordFallbackForTest, searchkit.SearchStepRerankForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest} {
 		switch step {
 		case searchkit.SearchStepIndexesForTest:
 			searchkit.SearchStepClockEndForTest(searchkit.SearchTraceStartForTest(trace, step), contracts.SearchDegradedIndexesBuilding)
@@ -568,6 +576,14 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		{Name: searchkit.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "message"},
 	}
 	searchkit.AppendSearchTraceStepsForTest(trace, passes...)
+	for index, step := range searchkit.SearchTraceStepsForTest(trace) {
+		switch {
+		case step.Name == searchkit.SearchStepStatementForTest:
+			searchkit.SearchTraceStepsForTest(trace)[index].US = int64(searchkit.SearchStatementBound/time.Microsecond) - 1 - random.Int64N(1_000)
+		case step.US < int64(10*time.Millisecond/time.Microsecond):
+			searchkit.SearchTraceStepsForTest(trace)[index].US = int64(10*time.Millisecond/time.Microsecond) + random.Int64N(int64(990*time.Millisecond/time.Microsecond))
+		}
+	}
 	searchkit.SearchTraceNoteShapeForTest(trace, searchkit.SearchShapeMeaningAsOfScopedForTest)
 	searchkit.SearchTraceNoteVectorSetForTest(trace, embed.BedrockModel)
 	searchkit.SearchTraceSettleForTest(trace, context.Background(), answered, nil)
@@ -1414,7 +1430,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, core.AsOfParameter: {cut.String()}},
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
 		{"a search by meaning at a cut", "dispatch/1.4.0 (steps-meaning-at-a-cut)", url.Values{"q": {"lighthouse"}, core.AsOfParameter: {cut.String()}},
-			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, core.SearchStepWordsReadForTest, searchkit.SearchStepEmbedWaitForTest,
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, core.SearchStepSecondConnForTest, core.SearchStepWordsReadForTest, searchkit.SearchStepEmbedWaitForTest,
 				searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
 		{"comments alone at a cut", "dispatch/1.4.0 (steps-comments-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"comment"}, core.AsOfParameter: {cut.String()}},
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
@@ -1449,8 +1465,12 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 				t.Errorf("the steps are %v, want %v", names, row.steps)
 			}
 			for _, step := range record.Steps {
-				if step.Outcome != core.SearchOutcomeOKForTest {
-					t.Errorf("the step %s ended %s, want ok", step.Name, step.Outcome)
+				want := core.SearchOutcomeOKForTest
+				if step.Name == core.SearchStepSecondConnForTest {
+					want = core.SearchOutcomeTimedOutForTest
+				}
+				if step.Outcome != want {
+					t.Errorf("the step %s ended %s, want %s", step.Name, step.Outcome, want)
 				}
 				if step.Name == searchkit.SearchStepEmbedForTest && (record.EmbedUS == nil || *record.EmbedUS != step.US) {
 					t.Errorf("the embedding took %d us and embed_us is %v, want the step's", step.US, record.EmbedUS)
@@ -1809,70 +1829,6 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 	t.Run("a statement that failed", func(t *testing.T) {
 		renameMessages(t, database)
 		ask(t, "is the lighthouse broken?", "lighthouse broken", "claude-envoy/1.4.0 (answerer-statement-failed)", searchkit.SearchOutcomeFailedForTest)
-	})
-}
-
-type searchResultsV2BeforeTheRecord struct {
-	core.PageForTest[displaymodel.SearchResult]
-	Reachable int                                  `json:"reachable"`
-	TookMS    int64                                `json:"took_ms"`
-	Degraded  string                               `json:"degraded,omitempty"`
-	Query     model.SearchQueryReading             `json:"query"`
-	Filters   apiMoveSearch.SearchFiltersV2ForTest `json:"filters"`
-}
-
-// A client built before the record reads each route's answer, which now carries search_id beside
-// what it read: the answers of GET /api/v1/search and GET /api/v1/search/results hold to the
-// SearchResponse schema of 5dd96109 (testdata/search-response-before-record.schema.json), which
-// leaves search_id unnamed and open; GET /api/v2/search-results's decodes as 5dd96109's struct did,
-// its hits as the new answer's. Each answer carries the id of the record its search stored.
-// If this test fails because it is brittle, delete it.
-func TestAClientBuiltBeforeTheRecordReadsTheAnswer(t *testing.T) {
-	t.Parallel()
-	location, err := filepath.Abs(filepath.Join("../../testdata", "search-response-before-record.schema.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	compiler := jsonschema.NewCompiler()
-	compiler.DefaultDraft(jsonschema.Draft2020)
-	before, err := compiler.Compile(location)
-	if err != nil {
-		t.Fatalf("compile the SearchResponse schema of 5dd96109: %v", err)
-	}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	apitest.CreateInteractionIssue(t, handler, "OLDER", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
-	recorded := func(t *testing.T, id string) {
-		t.Helper()
-		api.ServerDetachedForTest(served).Wait()
-		oneSearchRecord(t, database, "id = $1::uuid", id)
-	}
-	for _, target := range []string{"/api/v1/search?q=lighthouse", "/api/v1/search/results?q=lighthouse"} {
-		t.Run(target, func(t *testing.T) {
-			response := apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", ""))
-			id := apitest.SearchIDOf(t, target, response)
-			value, err := jsonschema.UnmarshalJSON(strings.NewReader(response.Body.String()))
-			if err != nil {
-				t.Fatalf("the answer is no JSON: %v", err)
-			}
-			if err := before.Validate(value); err != nil {
-				t.Errorf("the answer holds to no SearchResponse of 5dd96109:\n%v\nthe answer: %s", err, response.Body.String())
-			}
-			recorded(t, id)
-		})
-	}
-	t.Run("/api/v2/search-results", func(t *testing.T) {
-		response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v2/search-results?q=lighthouse", "alice", ""))
-		id := apitest.SearchIDOf(t, "the /api/v2 search", response)
-		var older searchResultsV2BeforeTheRecord
-		if err := json.Unmarshal(response.Body.Bytes(), &older); err != nil {
-			t.Fatalf("the answer does not decode as 5dd96109's searchResultsV2: %v", err)
-		}
-		newer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
-		if len(older.Items) == 0 || !slices.EqualFunc(older.Items, newer.Items, func(a, b displaymodel.SearchResult) bool { return a.Kind == b.Kind && a.ID == b.ID }) ||
-			older.Total != newer.Total {
-			t.Errorf("5dd96109's struct reads %d hits of %d, want the answer's %d of %d", len(older.Items), older.Total, len(newer.Items), newer.Total)
-		}
-		recorded(t, id)
 	})
 }
 

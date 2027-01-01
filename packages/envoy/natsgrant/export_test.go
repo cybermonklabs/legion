@@ -23,14 +23,14 @@ func AtNextRetentionGeneration(pc *ProtectedConsumers) *ProtectedConsumers {
 	return &next
 }
 
-// FamilyDenyCounted is FamilyDeny with the number of comparisons of two patterns that it took.
-func FamilyDenyCounted(p Permissions, grant FamilyGrant) (Permissions, int) {
+// FamilyDenyComparisons is the number of comparisons of two patterns that FamilyDeny makes.
+func FamilyDenyComparisons(p Permissions, grant FamilyGrant) int {
 	compared := 0
-	denied := familyDeny(p, grant, func(a, b string) bool {
+	familyDeny(p, grant, func(a, b string) bool {
 		compared++
 		return SubjectsOverlap(a, b)
 	})
-	return denied, compared
+	return compared
 }
 
 // FamilyDenies are the denies of the protected families, which can be wider than their captures.

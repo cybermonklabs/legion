@@ -332,7 +332,10 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     A build creates an element from the later of the store's number and the one in its own `pmdoc/schema/blocks.json` (`pmdoc.Install`), so each build holds back what it may not create yet, and a store can put a creation off but not bring it forward.
     `DISPATCH_CREATE_HELD_PLAN_FIELDS=on` opens `role`, `agent`, `model`, `fixes_defect` and `attests` of a plan task on the process that has it, from the store's number, and no other staged element (`pmdoc.CreateHeldPlanFields`).
     It is for a deployment whose open pages create the five already.
-    Give it to every process of the database at once, only when the consuming daemon reads the five and no server or open page below schema version 25 is left: beside it such a page is read-only.
+    Give it to every process of the database at once, only when no server or open page below schema version 25 is left: beside it such a page is read-only.
+    It may be on while a project's Legion daemon is older than `legion-v41.0.0` and so does not read the five.
+    Write the five only in projects whose daemon is `legion-v41.0.0` or later.
+    An older daemon passes over them without an error: it runs the project's default steps for a task with `role` and no `steps`, and nothing reports that.
     A test seeds a staged element through the test hook `PUT /api/v1/artifacts/_test/create-staged` or `DISPATCH_TEST_CREATE_STAGED=1`, which only a test build has.
     Keep `attests`, `workspace` and issue-tree needs staged until the consuming daemon reads each; defer still-staged creation in `blocks.json` past an unrelated schema raise so that raise alone cannot enable the writer.
     In particular, creating `workspace` before every consuming daemon uses it would let an older daemon put the task in a working copy it chose itself.
@@ -369,7 +372,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     Unless `DISPATCH_CREATE_HELD_PLAN_FIELDS` is on, this build creates none of the four, nor `attests`.
     So a page of a release that creates one of the five is read-only once no server of that release is left.
     It writes again once it is loaded again, or once a server of that release runs again.
-    The five open later, in one change for all processes of the database, once every consuming daemon reads them and every server and every open page reads schema version 25.
+    A later release opens the five without the setting, in one change for all processes of the database, once every consuming daemon reads them and every server and every open page reads schema version 25.
     That change sets their numbers in `blocks.json` to 26 and raises no version, since a version 27 would also create `workspace`, `pull_request`, `component` and each other element staged there.
     It takes out `DISPATCH_CREATE_HELD_PLAN_FIELDS` with `pmdoc.CreateHeldPlanFields`, their files and their tests, and names the setting in `retiredSettings`, so that `envoy-dispatch config check` still knows it where a deployment sets it.
     It also takes out what [the plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) and [a role of its own](/legion/legion/repository-guides/#a-file-that-defines-a-role-of-its-own) say of the held fields.
@@ -444,6 +447,15 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - `envoy-dispatch keyword-versions-restore` writes the narrowed versions whole again and deletes their marks.
   Every version is whole only once it exits 0 with `failed=0`: a version that it cannot write keeps its narrowed vector and its mark, and the run exits 1.
   Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
+
+- **An event's static recipients.**
+  This build's outbox sends an event with a mark to the recipients recorded for it, and the build before ignores marks: while it holds the publisher hold, it chooses the recipients of every event by its lookups as it publishes.
+  So a server writes no mark unless `DISPATCH_RECIPIENTS_AT_COMMIT` is `on`, and both builds choose an event's recipients by their lookups.
+  Leave it off until the release that turns it on: before that, a server of an earlier release can still take the publisher hold, during a roll or after a rollback.
+  [The recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what the build before published.
+  Each build refuses the other's answers cursor: this one with `409 ANSWERS_CURSOR_STALE`, the build before with `400 INVALID_QUERY`.
+  A consumer then reads the whole list and replaces its items and its cursor, so requests that alternate between the builds can read the whole list again and again.
+  An `after` read misses a delivery that the build before changed with no receipt or event, until the next read of the whole list.
 
 - **Writes of the wait graph.**
   This build's write of a parent, a blocker, a plan's needs, a create, a close, a reopen or a priority locks the issue trees that it reads and changes, and holds the deployment's dependency lock shared.
