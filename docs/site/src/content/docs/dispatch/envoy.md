@@ -245,6 +245,8 @@ The payload carries `kind`, `action`, `repository_id`, current `repo` and option
 Installation events carry `installation_id` and the comma-separated `repository_ids` that GitHub lists.
 Their actions are `deleted`, `suspend` and, for `installation_repositories`, `removed`.
 If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and Dispatch invalidates every repository.
+The listener publishes no action that grants the App authority: `installation` `created`, `new_permissions_accepted` and `unsuspend`, and `installation_repositories` `added`.
+Dispatch ends no authority on such an event.
 An authorization revocation carries the sender's numeric `github_user_id`.
 
 The listener publishes one envelope per delivery through the existing JetStream path.
@@ -574,6 +576,8 @@ It carries `id`, `issue_key` and `project` (the issue the record is about), `typ
 `changed` names each field the write stored, a field it stored as null among them: a default plan's first write names `artifact_id` and `version`, which it stores empty.
 So a reader learns each run's plan, when each run of a step started and ended, its result, and the step a failed or stopped run sent its task back to (`returned_to`).
 A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it with no event of its own, so a reader that needs it current orders those runs by `generation`, then `started_at` (a run with none first), then `id`.
+While a project is private, Dispatch's event lists and its live feed give a reader who does not see every project the run's place at the read among the runs that the reader sees.
+A listener cannot count them, so while a project is private, and at an edge listener always, a frame leaves `attempt` out.
 The records wake no session, and a session's Envoy plugin shows them only to a Legion controller; a controller that wants them subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>`.
 A session receives the records as it receives an issue's events.
 A record can reach a reader twice, since the outbox sends a failed send again, and the records of one run can arrive out of order, since each write's record is sent on its own: keep one copy per event `id`, and take a run's newest write by event `id`, which rises with the order the run's writes committed in.
@@ -1119,8 +1123,10 @@ Envoy. The comment is on the issue or the project document that the post is on. 
 the role, says when Dispatch first tried to send the post, when it stopped and why, and what to do.
 Where one of the tries may have arrived, the comment says that Dispatch does not know whether the post
 reached the role. Dispatch writes none for a post that was deleted, for a mention that an edit took
-out, and for a post whose later attempt is on its way or arrived. A role of another project is not
-named in this comment either.
+out, and for a post whose later attempt is on its way or arrived. It also writes none where somebody who
+wrote the post, or asked for one of its tries, may not see a project that the role's name gives: only the
+server's log then tells that the post ended undelivered. A role of another project is not named in this
+comment either.
 
 ### What a restored session gets
 
