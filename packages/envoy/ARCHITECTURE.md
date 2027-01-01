@@ -704,10 +704,11 @@ The four share one module, which pins their dependency versions, and one image; 
   A failed or rolled-back commit publishes no room signal.
 
 - A writer of events hands them to the broker once, all of them in one call, as soon as its transaction has committed (`Publish` or `Committed`), because the broker takes that moment as their commit time.
-  A writer with work to do between the two reads `CommitReturned` right after the commit and passes that time to `PublishAt`; a write through the documents' ledger has it as `Ledger.CommittedAt`.
+  A writer with work to do between the two, or with several calls to make, reads `CommitReturned` right after the commit and passes that one time to each `PublishAt`; a write through the documents' ledger has it as `Ledger.CommittedAt`.
   A later time makes their live deliveries look faster than they were, or leaves them untimed (`events.LiveDelivery`).
   Each process sends its events' commit times to every process on one Postgres channel until it is told to stop: a send that the database does not answer gives its connection back late, which the shutdown would read as an answer.
   It makes one last send once its requests have drained, before its pools close and by the exit deadline, since a drain still commits events.
+  A start that fails through `exitBoot` makes it too, before the process exits.
 
 - A schema-dependent document write step returns all of its decisions before it changes shared state.
   `docs.UnderWriteSchema` checks the schema after the step and runs the whole step again as often as an install overtakes it, discarding each overtaken result and its staged effects.
