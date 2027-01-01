@@ -401,7 +401,7 @@ function taskNotificationText(row: Record<string, unknown>, child: boolean): str
   if (attachment?.["type"] === "queued_command") {
     const prompt = attachment["prompt"]
     if (attachment["commandMode"] !== "task-notification") return undefined
-    return typeof prompt === "string" ? prompt : undefined
+    return typeof prompt === "string" && taskSummary(prompt) ? prompt : undefined
   }
   const message = row["type"] === "user" ? fields(row["message"]) : undefined
   const content = message?.["content"]

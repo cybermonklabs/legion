@@ -1767,6 +1767,9 @@ test("an engine task notification that Claude Code stores with no origin shows o
 test.each([
   ["a list of blocks", (text: string) => [{ text, type: "text" }]],
   ["no prompt", () => undefined],
+  ["an empty prompt", () => ""],
+  ["a prompt without its summary", (text: string) => text.replace(/<summary>.*<\/summary>/, "")],
+  ["a prompt with an empty summary", (text: string) => text.replace(/<summary>.*</, "<summary><")],
 ] as const)(
   "a queued task notification that Claude Code stores with %s keeps the summary that its mod reported",
   async (_stored, stored) => {
