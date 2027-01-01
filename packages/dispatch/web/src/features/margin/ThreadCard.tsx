@@ -1,6 +1,6 @@
 import { Button, TextButton } from "@legion/design/ui";
 import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefCallback, useRef, useState } from "react";
+import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Actor } from "../../api/types";
@@ -533,6 +533,8 @@ export function ThreadCard({
   const decidedWithNoSend =
     decided !== undefined && (heldReply === undefined || replyDeleted !== null);
   const showsReplyComposer = expanded && replyOpen && replyDeleted === null && !decidedWithNoSend;
+  const focusTaken = showsReplyComposer && reply?.focus ? reply.focusTaken : undefined;
+  useEffect(() => focusTaken?.(), [focusTaken]);
   const canOpenReply =
     (!replyOpen || (onOpenReply !== undefined && decided === undefined)) &&
     takesReply &&

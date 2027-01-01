@@ -1503,6 +1503,7 @@ async function closeFixture(
   const field = within(dialog).getByRole(site === "Thread" ? "textbox" : "button", {
     name: site === "Thread" ? "Reply" : site === "Details" ? "Close" : /^Close review panel/,
   });
+  const firstFocus = document.activeElement;
   act(() => field.focus());
   expect(
     dialog.contains(document.activeElement),
@@ -1514,6 +1515,7 @@ async function closeFixture(
     viewport,
     dialog,
     field,
+    firstFocus,
     opener,
     user,
     restore: () => {
@@ -1967,6 +1969,17 @@ test("a phone Thread over Details keeps the focus when the pressed control goes"
     fixture.restore();
   }
 });
+
+for (const inDetails of [true, false]) {
+  test(`a phone Thread over ${inDetails ? "Details" : "the Review panel"} opens with the focus in its reply box`, async () => {
+    const fixture = await closeFixture("Thread", { inDetails });
+    try {
+      expect(fixture.firstFocus).toBe(fixture.field);
+    } finally {
+      fixture.restore();
+    }
+  });
+}
 
 for (const inDetails of [true, false]) {
   test(`a phone Thread ${inDetails ? "over Details shows no" : "over the Review panel shows the"} preview of a reference under the mouse`, async () => {

@@ -1,5 +1,5 @@
 import type { MutationKey } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 
 import { postDeletion } from "../refs/post-marks";
 import { heldMarginReply, marginReplySendKey } from "./margin-context";
@@ -33,6 +33,7 @@ export interface MarginReply {
   readonly mutationKey: MutationKey | undefined;
   readonly isOpen: boolean;
   readonly focus: boolean;
+  readonly focusTaken: () => void;
   readonly mentions?: Mentions;
   close(): void;
   open(id: string, options?: OpenOptions): MutationKey | undefined;
@@ -99,14 +100,12 @@ function useReplyState(
   }
   if (current !== saved) setSaved(current);
   const open = openReplyOf(current);
-  const takesFocus = open?.focus === true;
-  useEffect(() => {
-    if (!takesFocus) return;
+  const focusTaken = useCallback(() => {
     setSaved((state) => {
       const taken = openReplyOf(state);
       return taken === undefined ? state : { ...state, choice: { ...taken, focus: false } };
     });
-  }, [takesFocus]);
+  }, []);
   const post = chosenDeleted ? fallback : (chosenPost ?? fallback);
   const openIn = (
     target: Thread | undefined,
@@ -130,7 +129,8 @@ function useReplyState(
     openIn,
     reply: {
       close: () => setSaved({ choice: "closed", scope }),
-      focus: takesFocus,
+      focus: open?.focus === true,
+      focusTaken,
       isOpen: open !== undefined,
       mentions: open?.mentions,
       mutationKey: post === undefined ? undefined : marginReplySendKey(post.id),
@@ -155,6 +155,7 @@ export function useListedReplies(
     return {
       close: () => {},
       focus: false,
+      focusTaken: () => {},
       isOpen: false,
       mutationKey: post === undefined ? undefined : marginReplySendKey(post.id),
       open: (id, options) => openIn(thread, id, options),

@@ -371,6 +371,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
               reply: {
                 close: () => {},
                 focus: true,
+                focusTaken: () => {},
                 isOpen: true,
                 mutationKey: marginReplySendKey(root.id),
                 open: () => undefined,
