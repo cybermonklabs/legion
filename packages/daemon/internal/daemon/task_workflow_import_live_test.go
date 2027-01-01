@@ -376,6 +376,24 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	}
 	releaseDispatchTxn()
 	holdImportReply.Store(true)
+	manifest := h.prepareProfile(input.Client).packages["pi-legion"].Paths["package.json"]
+	var metadata map[string]json.RawMessage
+	originalManifest, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(originalManifest, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	metadata["legion"] = json.RawMessage(`{"daemonApiVersion":-1}`)
+	faultyManifest, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest, faultyManifest, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("changed candidate pi-legion manifest after the first passing boot gate; the next candidate boot must refuse it")
 	boot()
 	testwait.ReceiveWithin(t, time.Minute, "the reply of the committed import", "Dispatch must commit before the reply is interrupted", afterCommit)
 	committed := read()
