@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/workloadsession"
 	"github.com/sjawhar/envoy/internal/workloadsession/envoystore"
@@ -66,14 +68,26 @@ func resolveListenerWorkloads(ctx context.Context, getenv func(string) string, b
 		return nil, fmt.Errorf("%s names issuers, and %s is not set: a workload session signs in with a DPoP-bound token, which this listener checks only where it takes broker tokens too",
 			EnvWorkloadIssuers, EnvBrokerURL)
 	}
-	database, err := logindb.Open(ctx, EnvLoginDatabaseURL, databaseURL, listenerLoginDatabaseDial)
+	iam, err := awssdk.RDSSignIn(EnvLoginDatabaseURL, databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	store := envoystore.New(database.Pool, database.Schema)
+	mint, err := awssdk.DatabaseSignIn(ctx, iam)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", EnvLoginDatabaseURL, err)
+	}
+	var opts []store.Option
+	if mint != nil {
+		opts = append(opts, store.WithTokenMinter(mint))
+	}
+	database, err := logindb.Open(ctx, EnvLoginDatabaseURL, databaseURL, listenerLoginDatabaseDial, opts...)
+	if err != nil {
+		return nil, err
+	}
+	record := envoystore.New(database.Pool, database.Schema)
 	return &listenerWorkloads{
-		sessions: workloadsession.New(config, store, listenerIdentityWaitArm(identityGiveUpBuild), clock.Real()),
-		routes:   &workloadsession.Routes{Config: config, Store: store, Caller: listenerWorkloadCaller},
+		sessions: workloadsession.New(config, record, listenerIdentityWaitArm(identityGiveUpBuild), clock.Real()),
+		routes:   &workloadsession.Routes{Config: config, Store: record, Caller: listenerWorkloadCaller},
 		database: database,
 	}, nil
 }

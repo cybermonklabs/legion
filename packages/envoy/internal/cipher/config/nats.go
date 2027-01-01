@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/workloadsession"
@@ -240,7 +241,7 @@ func loadNATSLoginDatabase(getenv func(string) string, settings *NATSCallout) (e
 	if err := databasePlaceholderNamed(NATSLoginDatabaseVariable, settings.LoginDatabaseURL); err != nil {
 		return err
 	}
-	settings.LoginDatabaseIAM, err = databaseIAM(NATSLoginDatabaseVariable, settings.LoginDatabaseURL)
+	settings.LoginDatabaseIAM, err = awssdk.RDSSignIn(NATSLoginDatabaseVariable, settings.LoginDatabaseURL)
 	return err
 }
 

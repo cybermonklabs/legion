@@ -2,10 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -81,5 +85,41 @@ func TestTheListenerRefusesWorkloadSettingsWithoutWhatTheyNeed(t *testing.T) {
 	}
 	if workloads, err := resolveListenerWorkloads(t.Context(), func(string) string { return "" }, listenerBrokerConfig{}); workloads != nil || err != nil {
 		t.Fatalf("resolveListenerWorkloads(nothing set) = %v, %v; want the path off", workloads, err)
+	}
+}
+
+func TestTheListenerSignsInToAnRDSLoginDatabaseByIAMToken(t *testing.T) {
+	dir := t.TempDir()
+	empty, bundle := filepath.Join(dir, "aws-config"), filepath.Join(dir, "rds.pem")
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	server.Close()
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{"AWS_REGION": "us-west-2", "AWS_PROFILE": "", "AWS_CONFIG_FILE": empty, "AWS_SHARED_CREDENTIALS_FILE": empty} {
+		t.Setenv(name, value)
+	}
+	const host = "login.cluster-abcdefghijkl.us-west-2.rds.amazonaws.com"
+	env := map[string]string{
+		EnvWorkloadIssuers:  "actors=https://actors.example=https://envoy.example=/actor.example/space=/actor.example/uid",
+		EnvWorkloadAccounts: "oidc:actors:team-a=person:ada=system:serviceaccount:watch:watch",
+		EnvLoginDatabaseURL: "postgres://login@" + host + ":5432/login?sslmode=require",
+	}
+	getenv := func(name string) string { return env[name] }
+	broker := listenerBrokerConfig{BrokerURL: "https://broker.example"}
+	if workloads, err := resolveListenerWorkloads(t.Context(), getenv, broker); workloads != nil || err == nil || !strings.Contains(err.Error(), host) {
+		t.Fatalf("resolveListenerWorkloads(an RDS login database it cannot verify) = %v, %v; want a refusal that names %s", workloads, err, host)
+	}
+	env[EnvLoginDatabaseURL] = "postgres://login@" + host + ":5432/login?sslmode=verify-full&sslrootcert=" + url.QueryEscape(bundle)
+	workloads, err := resolveListenerWorkloads(t.Context(), getenv, broker)
+	if err != nil {
+		t.Fatalf("resolveListenerWorkloads(a verified RDS login database) = %v", err)
+	}
+	t.Cleanup(workloads.database.Close)
+	if workloads.database.Pool.Config().BeforeConnect == nil {
+		t.Fatal("the listener opened its RDS login database with no RDS IAM sign-in; want each connection to sign in by token")
 	}
 }
