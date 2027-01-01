@@ -24,17 +24,19 @@ const (
 
 // Cgroup is one reading of the cgroup (version 2) that a process runs in.
 type Cgroup struct {
-	At            time.Time        `json:"at"`
-	CPUMax        string           `json:"cpu_max"`
-	MemoryMax     string           `json:"memory_max"`
-	MemorySwapMax string           `json:"memory_swap_max,omitempty"`
-	MemoryPeak    int64            `json:"memory_peak,omitempty"`
-	CPUStat       map[string]int64 `json:"cpu_stat"`
-	MemoryEvents  map[string]int64 `json:"memory_events,omitempty"`
+	At             time.Time        `json:"at"`
+	CPUMax         string           `json:"cpu_max"`
+	MemoryMax      string           `json:"memory_max"`
+	MemorySwapMax  string           `json:"memory_swap_max,omitempty"`
+	MemorySwapPeak *int64           `json:"memory_swap_peak,omitempty"`
+	MemoryPeak     int64            `json:"memory_peak,omitempty"`
+	CPUStat        map[string]int64 `json:"cpu_stat"`
+	MemoryEvents   map[string]int64 `json:"memory_events,omitempty"`
 }
 
 // ReadCgroup reads the cgroup whose interface files are in dir. cpu.max, memory.max and cpu.stat
-// are required; memory.swap.max, memory.peak and memory.events are read where the kernel has them.
+// are required; memory.swap.max, memory.swap.peak, memory.peak and memory.events are read where the kernel has
+// them.
 func ReadCgroup(dir string) (Cgroup, error) {
 	c := Cgroup{At: time.Now()}
 	read := func(name string, required bool) (string, error) {
@@ -53,6 +55,17 @@ func ReadCgroup(dir string) (Cgroup, error) {
 	}
 	if c.MemorySwapMax, err = read("memory.swap.max", false); err != nil {
 		return c, err
+	}
+	swapPeak, err := read("memory.swap.peak", false)
+	if err != nil {
+		return c, err
+	}
+	if swapPeak != "" {
+		bytes, err := strconv.ParseInt(swapPeak, 10, 64)
+		if err != nil {
+			return c, fmt.Errorf("the cgroup's memory.swap.peak %q: %w", swapPeak, err)
+		}
+		c.MemorySwapPeak = &bytes
 	}
 	peak, err := read("memory.peak", false)
 	if err != nil {
@@ -151,10 +164,21 @@ func (l Limits) CoresUsed() float64 {
 }
 
 // JudgeLimits is every reason l does not show the replica held to BoundCPUs and BoundBytes: no reading
-// before its run, a bound unlimited or above it in either reading, swap the host can give past
+// before its run, a bound unlimited or above it in either reading, swap that it used or can have used past
 // memory.max, or no cores or GOMAXPROCS read for one of processes. A replica that did not end by itself
 // leaves no reading after its run.
 func JudgeLimits(l Limits, processes []string) []string {
+	return append(l.judgeBounds(processes), l.judgeSwap(l.After)...)
+}
+
+// JudgeStart is every reason not to start the replica under l, which holds no reading after its run yet. Docker
+// sets no swap limit where dockerd's own cgroup has none, so swap that the host can give is a reason only
+// where the kernel does not count what the replica uses of it.
+func JudgeStart(l Limits, processes []string) []string {
+	return append(l.judgeBounds(processes), l.judgeSwap(l.Before)...)
+}
+
+func (l Limits) judgeBounds(processes []string) []string {
 	var failures []string
 	for _, reading := range []struct {
 		name string
@@ -180,16 +204,6 @@ func JudgeLimits(l Limits, processes []string) []string {
 			failures = append(failures, fmt.Sprintf("cpu.stat %s the run holds no usage_usec", reading.name))
 		}
 	}
-	if l.Before != nil {
-		if open := swapOpen(l.Before, cmp.Or(l.After, l.Before)); open != "" {
-			switch {
-			case l.SwapTotal == nil:
-				failures = append(failures, fmt.Sprintf("memory.swap.max is %q and the host's SwapTotal was not read, so the replica may have paged past memory.max", open))
-			case *l.SwapTotal > 0:
-				failures = append(failures, fmt.Sprintf("memory.swap.max is %q on a host with %d bytes of swap, so the replica may have paged past memory.max", open, *l.SwapTotal))
-			}
-		}
-	}
 	for _, process := range processes {
 		if l.Cores[process] == "" {
 			failures = append(failures, fmt.Sprintf("no cores were read for %s", process))
@@ -199,6 +213,24 @@ func JudgeLimits(l Limits, processes []string) []string {
 		}
 	}
 	return failures
+}
+
+func (l Limits) judgeSwap(last *Cgroup) []string {
+	if l.Before == nil {
+		return nil
+	}
+	open := swapOpen(l.Before, cmp.Or(last, l.Before))
+	switch {
+	case open == "" || l.SwapTotal != nil && *l.SwapTotal == 0:
+		return nil
+	case l.SwapTotal == nil:
+		return []string{fmt.Sprintf("memory.swap.max is %q and the host's SwapTotal was not read, so the replica may have paged past memory.max", open)}
+	case last == nil || last.MemorySwapPeak == nil:
+		return []string{fmt.Sprintf("memory.swap.max is %q on a host with %d bytes of swap, so the replica may have paged past memory.max", open, *l.SwapTotal)}
+	case *last.MemorySwapPeak > 0:
+		return []string{fmt.Sprintf("memory.swap.peak is %d bytes, so the replica paged past memory.max", *last.MemorySwapPeak)}
+	}
+	return nil
 }
 
 func swapOpen(readings ...*Cgroup) string {
