@@ -632,8 +632,14 @@ func TestTheActorLinkAnswersLauncherSavedList(t *testing.T) {
 	defer cancel()
 	volume := t.TempDir()
 	stateHome := filepath.Join(volume, RoleStateHome("controller"))
-	start := shimwire.LauncherStart{Generation: 1, Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "controller"}}
-	settings, _, err := agentManager(t).agentSettings(start, []string{"XDG_STATE_HOME=" + stateHome}, t.TempDir())
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "role.md"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := shimwire.LauncherStart{Generation: 1, Agent: &shimwire.LauncherAgentOrder{
+		Program: shimwire.AgentProgramClaudeCode, Role: "controller", RoleTextFile: filepath.Join(dir, "role.md"),
+	}}
+	settings, _, err := agentManager(t).agentSettings(start, []string{"XDG_STATE_HOME=" + stateHome}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
