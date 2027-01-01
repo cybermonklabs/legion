@@ -174,6 +174,12 @@ func (c *idleConn) Close() error {
 type cutConn struct {
 	net.Conn
 	stopped atomic.Bool
+	// requests is how many requests are being answered on the connection, and ended, under
+	// carriedCalls.mu, how many of them the watch has cut and have not returned yet. over is
+	// whether nothing may follow the calls that a cut found here (cutLocked).
+	requests atomic.Int32
+	ended    int32
+	over     bool
 }
 
 // errCut ends the copy of a cut connection. Nothing answers it: the join's copy returns with
