@@ -1483,6 +1483,7 @@ The four share one module, which pins their dependency versions, and one image; 
   It answers every id that the caller may not end as it answers an id that is no token.
   It judges the caller before it reads what an `Idempotency-Key` holds, so what another credential of the same person sent under that key changes nothing for a refused caller.
   Two general rules still can: in a named invocation a refusal lists the person's own earlier steps, and a `Dispatch-Going-Run` header that names no live run of the caller is judged before this, with a look at the key.
+  It also judges the kept `204` itself, since otherwise another credential that reaches the token would not get it (`RefuseOtherWriter`).
   It gives the administrator no access to the projects of the token's owner.
   An administrator's credential that lists projects, or that lost every project it listed, ends only their own tokens there, since an agent that was set up for one project could otherwise end anybody's.
   So does one that holds `approve` alone.
