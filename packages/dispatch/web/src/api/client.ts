@@ -1154,7 +1154,7 @@ function watchBody(
   });
 }
 
-function statesOfList(
+export function statesOfList(
   agents: readonly Agent[],
   sessions: readonly string[],
   roles: readonly string[]
@@ -1174,6 +1174,7 @@ function statesOfList(
         capabilities: agent.capabilities,
         dir: agent.dir,
         ...(agent.from_record === undefined ? {} : { from_record: agent.from_record }),
+        ...(agent.held_messages === undefined ? {} : { held_messages: agent.held_messages }),
         host: agent.host,
         last_seen: unresponsive ? agent.last_seen : null,
         machine_id: agent.machine_id,
