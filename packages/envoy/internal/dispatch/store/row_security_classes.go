@@ -305,6 +305,7 @@ type RowSecurityTable struct {
 	GenericPlanStamp                bool
 	PlainStamp                      bool
 	onePlan                         bool
+	reachesUnseen                   bool
 	primaryKeyRead                  bool
 	OneArtifactSearch               bool
 	PlainWhen                       string

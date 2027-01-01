@@ -32,8 +32,10 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+const migrationHoldLimit = 3 * time.Second
+
 func migrationOptions() []store.OpenOption {
-	return []store.OpenOption{store.WithIndexBuildBudget(store.SmallIndexBuildBudget), store.WithLocking(pgmigrate.Locking{Clock: clock.Real()})}
+	return []store.OpenOption{store.WithIndexBuildBudget(store.SmallIndexBuildBudget), store.WithLocking(pgmigrate.Locking{Clock: clock.Real(), HoldLimit: migrationHoldLimit})}
 }
 
 func storeOpenOptions(boot bootConfig) []store.OpenOption {
