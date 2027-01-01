@@ -259,6 +259,59 @@ describe("visibleInputs", () => {
     expect(textShown(shown, "Work on PUB-1 and acme/app#1")).toBe(true);
     expect(textShown(shown, "Work on PRIV-9")).toBe(false);
     expect(textShown(shown, "See secret/repo#4")).toBe(false);
+    expect(textShown(shown, "See https://github.com/secret/repo/pull/4")).toBe(false);
+    expect(textShown(shown, "See https://github.com/acme/app/pull/4")).toBe(true);
+  });
+
+  // Fails if an issue title, document title or milestone name that names something left out
+  // reaches the rows, or one that names nothing left out is changed.
+  test("titles and names that name something left out give way to a key, a word or an id", () => {
+    const input = records();
+    const root = input.issues.get("PUB-1") as IssueRecord;
+    const sub = input.issues.get("PUB-4") as IssueRecord;
+    const issues = new Map(input.issues);
+    issues.set("PUB-1", { ...root, title: "Port the PRIV-2 fix" });
+    issues.set("PUB-4", {
+      ...sub,
+      title: "Test the PRIV-2 fix",
+      artifacts: [
+        ...(sub.artifacts ?? []),
+        {
+          slug: "notes-md",
+          title: "Notes on secret/repo#2",
+          at: h(7),
+          ref: ref("notes"),
+          by: null,
+        },
+      ],
+    });
+    const milestones = input.milestones as NonNullable<typeof input.milestones>;
+    const changed = {
+      ...input,
+      issues,
+      milestones: {
+        ...milestones,
+        items: milestones.items.map((item) =>
+          item.id === "m2" ? { ...item, name: "After PRIV-2" } : item
+        ),
+      },
+    };
+    const visible = visibleInputs(changed, shown);
+    expect(visible.issues.get("PUB-1")?.title).toBe("PUB-1");
+    expect(visible.issues.get("PUB-4")?.title).toBe("PUB-4");
+    expect(visible.issues.get("PUB-3")?.title).toBe("Title of PUB-3");
+    expect(visible.issues.get("PUB-4")?.artifacts?.map((artifact) => artifact.title)).toEqual([
+      "log.md",
+      "plan.md",
+      "A document",
+    ]);
+    expect(visible.milestones?.items.map((item) => item.name)).toEqual(["First", "m2"]);
+    const text = JSON.stringify(rowsOf(visible));
+    for (const word of ["PRIV", "secret"]) expect(text).not.toContain(word);
+    // The issue's own label gives its key, where its title named something left out.
+    expect(rowsOf(visible).parents["PUB-4"]).toBe("PUB-4: PUB-4");
+    // The control: the same records, all shown, hold the document's title.
+    expect(JSON.stringify(rowsOf(changed))).toContain("Notes on secret/repo#2");
   });
 
   // Fails if a comment, task, milestone or deploy keeps what is not shown, or a shown root

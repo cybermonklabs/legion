@@ -21,6 +21,7 @@ export type ReadRecords = Pick<
 
 const issueKey = /\b([A-Z][A-Z0-9]*)-\d+\b/g;
 const pullId = /\b([\w.-]+\/[\w.-]+)#\d+\b/g;
+const githubPath = /github\.com\/([\w.-]+\/[\w.-]+)/gi;
 
 export const projectOf = (key: string) => key.slice(0, key.lastIndexOf("-"));
 export const repositoryOf = (id: string) => id.slice(0, id.lastIndexOf("#")).toLowerCase();
@@ -38,6 +39,8 @@ export function textShown(visibility: Visibility, text: string) {
   for (const [, project] of text.matchAll(issueKey))
     if (visibility.projects !== null && !visibility.projects.has(project as string)) return false;
   for (const [id] of text.matchAll(pullId)) if (!pullShown(visibility, id)) return false;
+  for (const [, repository] of text.matchAll(githubPath))
+    if (!pullShown(visibility, `${repository}#`)) return false;
   return true;
 }
 
@@ -45,8 +48,9 @@ export function textShown(visibility: Visibility, text: string) {
  * The records a reader may see. An issue of a project not shown is left out with everything on
  * it: its title, its comments, its documents, the sessions' records on it and the pull requests
  * only it names. A shown issue under it hangs from the nearest shown issue above it. A pull request
- * of a repository not shown is left out wherever it is named. A session title, document author
- * title or note that names something left out is left out. What is left out is gone from the
+ * of a repository not shown is left out wherever it is named. A session title or note that names
+ * something left out is left out; an issue title, document title or milestone name that does gives
+ * way to the issue key, "A document" or the milestone id. What is left out is gone from the
  * records, so the rows neither show it nor count it. The caller checks that the root is shown.
  */
 export function visibleInputs<T extends ReadRecords>(input: T, visibility: Visibility): T {
@@ -76,6 +80,8 @@ export function visibleInputs<T extends ReadRecords>(input: T, visibility: Visib
     const children = shownUnder(key);
     visible.set(key, {
       ...record,
+      // A title that names something left out gives way to the key.
+      title: textShown(visibility, record.title) ? record.title : key,
       parent: shownAbove(key),
       children,
       ...(record.childJoins && {
@@ -83,11 +89,14 @@ export function visibleInputs<T extends ReadRecords>(input: T, visibility: Visib
       }),
       pulls: record.pulls.filter((link) => pull(link.id)),
       ...(record.artifacts && {
-        artifacts: record.artifacts.map((artifact) =>
-          artifact.by?.title && !textShown(visibility, artifact.by.title)
-            ? { ...artifact, by: { ...artifact.by, title: null } }
-            : artifact
-        ),
+        artifacts: record.artifacts.map((artifact) => ({
+          ...artifact,
+          title: textShown(visibility, artifact.title) ? artifact.title : "A document",
+          ...(artifact.by?.title &&
+            !textShown(visibility, artifact.by.title) && {
+              by: { ...artifact.by, title: null },
+            }),
+        })),
       }),
     });
   }
@@ -117,7 +126,8 @@ export function visibleInputs<T extends ReadRecords>(input: T, visibility: Visib
       items: input.milestones.items.map((item) => {
         // A milestone's change is a pull request or a release tag of a repository.
         const change = item.ref && changeOf(item.ref.href);
-        return change && !pull(`${change.repository}#`) ? { ...item, ref: null } : item;
+        const named = textShown(visibility, item.name) ? item : { ...item, name: item.id };
+        return change && !pull(`${change.repository}#`) ? { ...named, ref: null } : named;
       }),
     },
     deploys: issueRepositoryShown(input, visibility) ? input.deploys : [],
