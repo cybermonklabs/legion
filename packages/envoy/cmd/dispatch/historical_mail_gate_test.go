@@ -211,8 +211,8 @@ func TestTheHistoricalMailGateListsAKeptOriginalItsCursorHasNotFinished(t *testi
 // TestTheHistoricalMailGateListsASessionConsumerMadeAfterTheLastStop holds that without
 // --recreated-since the gate prints the fixed L5 recreated UNKNOWN line. With a time before the
 // session consumer was created, it lists the held row as one L5 recreated line with the consumer's
-// name, creation time and start, and prints no fixed line. With a time after the creation, it lists
-// nothing.
+// name, creation time in nanoseconds and start, and prints no fixed line. With a time after the
+// creation, it lists nothing. Once the consumer no longer selects the row's subject, it lists nothing.
 func TestTheHistoricalMailGateListsASessionConsumerMadeAfterTheLastStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -230,7 +230,7 @@ func TestTheHistoricalMailGateListsASessionConsumerMadeAfterTheLastStop(t *testi
 	before := rig.run(t, "historical-mail-gate", "--recreated-since", info.Created.Add(-time.Second).Format(time.RFC3339Nano))
 	require.Equal(t, 1, before.code, "stdout %q, stderr %q", before.out, before.stderr)
 	require.Contains(t, before.out, fmt.Sprintf("L5 recreated %s session %s consumer %s created %s start 0\n",
-		row, historicalTestSession, info.Name, info.Created.UTC().Format(time.RFC3339)))
+		row, historicalTestSession, info.Name, info.Created.UTC().Format(time.RFC3339Nano)))
 	require.NotContains(t, before.out, unread)
 	require.NotContains(t, before.out, "UNKNOWN "+row)
 
@@ -239,6 +239,15 @@ func TestTheHistoricalMailGateListsASessionConsumerMadeAfterTheLastStop(t *testi
 	require.NotContains(t, after.out, "L5 recreated "+row)
 	require.NotContains(t, after.out, unread)
 	require.NotContains(t, after.out, "UNKNOWN "+row)
+
+	moved := info.Config
+	moved.FilterSubject, moved.FilterSubjects = "notifications.agent.ses_historical_elsewhere", nil
+	_, err = rig.stream.UpdateConsumer(ctx, moved)
+	require.NoError(t, err)
+	elsewhere := rig.run(t, "historical-mail-gate", "--recreated-since", info.Created.Add(-time.Second).Format(time.RFC3339Nano))
+	require.Equal(t, 1, elsewhere.code, "stdout %q, stderr %q", elsewhere.out, elsewhere.stderr)
+	require.NotContains(t, elsewhere.out, "L5 recreated "+row)
+	require.NotContains(t, elsewhere.out, "UNKNOWN "+row)
 }
 
 // TestTheHistoricalMailGateAfterTheStopListsAHeldRowAsLate holds that --after-stop exits 0 with the
@@ -304,12 +313,74 @@ func TestTheHistoricalMailGateAfterTheStopWaitsForAQuarantineMarkInFlight(t *tes
 	require.Equal(t, "held_open 1\nbound_open 0\nL3 late "+row+" "+rig.stored.Subject+" custody bytes kept\n", late.out)
 }
 
-// TestTheHistoricalMailGateListsABoundOriginalTheSessionTookAsTaken holds that a bound row that no
+// TestTheHistoricalMailGateAfterTheStopTakesOnlyNoRespondersAsProof holds that --after-stop reads
+// nothing and exits 3 with one UNKNOWN line while a subscriber to the floor probe never answers, as a
+// listener of this release whose answer a connection fault lost does: a probe that timed out proves
+// no absence. Once that subscriber is gone, NATS answers no responders and the gate exits 0.
+func TestTheHistoricalMailGateAfterTheStopTakesOnlyNoRespondersAsProof(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := setupHistoricalMailTest(t, false)
+	_, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, rig.request)
+	require.NoError(t, err)
+	rig.stopFloor(t)
+	unsubscribe := silentHistoricalMailFloor(t, rig.url)
+	silent := rig.run(t, "historical-mail-gate", "--after-stop")
+	require.Equal(t, 3, silent.code, "stdout %q, stderr %q", silent.out, silent.stderr)
+	require.True(t, strings.HasPrefix(silent.out, "UNKNOWN: the historical mail gate could not read custody: probe the listeners' floor queue: only no responders proves"), silent.out)
+	require.NotContains(t, silent.out, "held_open")
+	unsubscribe(t)
+	requireGate(t, rig.run(t, "historical-mail-gate", "--after-stop"), 0, "held_open 0\nbound_open 0\n")
+}
+
+// TestTheHistoricalMailGateAfterTheStopHoldsTheFenceThroughItsRead holds that --after-stop keeps
+// store.HistoricalMailMarkFence through its read of the rows: while that read waits on a lock of the
+// custody table, a quarantine mark cannot take the fence shared. Once the read ends, the gate exits 0.
+func TestTheHistoricalMailGateAfterTheStopHoldsTheFenceThroughItsRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := setupHistoricalMailTest(t, false)
+	_, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, rig.request)
+	require.NoError(t, err)
+	rig.stopFloor(t)
+	block, err := rig.database.Pool.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = block.Rollback(context.Background()) })
+	_, err = block.Exec(ctx, `lock table historical_dispatch_mail in access exclusive mode`)
+	require.NoError(t, err)
+
+	done := make(chan historicalMailRun, 1)
+	go func() { done <- rig.run(t, "historical-mail-gate", "--after-stop") }()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := rig.database.Pool.QueryRow(ctx, `
+			select exists (select 1 from pg_locks l join pg_class c on c.oid = l.relation
+				where l.database = (select oid from pg_database where datname = current_database())
+					and c.relname = 'historical_dispatch_mail' and not l.granted)`).Scan(&waiting)
+		return err == nil && waiting
+	}, 30*time.Second, 50*time.Millisecond, "the gate's read never waited on the custody table")
+	mark, err := rig.database.Pool.Begin(ctx)
+	require.NoError(t, err)
+	var shared bool
+	require.NoError(t, mark.QueryRow(ctx, `select pg_try_advisory_xact_lock_shared($1)`, store.HistoricalMailMarkFence).Scan(&shared))
+	require.NoError(t, mark.Rollback(ctx))
+	require.False(t, shared, "a quarantine mark took the fence while the gate read the rows after the stop")
+
+	require.NoError(t, block.Rollback(ctx))
+	late := <-done
+	require.Equal(t, 0, late.code, "stdout %q, stderr %q", late.out, late.stderr)
+	require.Equal(t, "held_open 0\nbound_open 0\n", late.out)
+}
+
+// TestAPassedBoundOriginalStaysOpenUntilADispositionCancelsItsPermit holds that a bound row that no
 // listener of this release held, with its permit pending, is L4 present while its session consumer
-// has not acknowledged the original, and one L4 taken line with its permit once the ACK floor passes
-// it, so the gate still exits 1 and the row is never delivered again. --after-stop reads no floor, so
-// it keeps the row as L4 present.
-func TestTheHistoricalMailGateListsABoundOriginalTheSessionTookAsTaken(t *testing.T) {
+// has not acknowledged the original, and one L4 passed line with its permit, the ACK floor and "take
+// unproven" once the ACK floor passes it: an ACK can follow a drop, so it stays in bound_open and the
+// gate exits 1. historical-mail-dispose with another permit exits 2 and changes nothing. With the
+// row's permit it cancels that permit and exits 0, and a second run says the same. The gate then
+// lists the row as L4 disposed in no count and exits 0; once the original is gone, a rerun of
+// deliver-historical-mail exits 2 REFUSED and publishes nothing, and --after-stop lists it the same.
+func TestAPassedBoundOriginalStaysOpenUntilADispositionCancelsItsPermit(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	rig := setupHistoricalMailTest(t, false)
@@ -317,7 +388,7 @@ func TestTheHistoricalMailGateListsABoundOriginalTheSessionTookAsTaken(t *testin
 	row, authorized := rig.gateRow()
 	_, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, rig.request)
 	require.NoError(t, err)
-	permit, err := rig.client.PrepareDeliveryPermit(ctx, "historical-mail-gate-taken")
+	permit, err := rig.client.PrepareDeliveryPermit(ctx, "historical-mail-gate-passed")
 	require.NoError(t, err)
 	rig.bindPermit(t, in, permit)
 	present := "L4 present " + row + " nats-msg-id original-transport-id" + authorized + "\n"
@@ -329,15 +400,45 @@ func TestTheHistoricalMailGateListsABoundOriginalTheSessionTookAsTaken(t *testin
 	require.NoError(t, err)
 	require.Equal(t, rig.request.Sequence, metadata.Sequence.Stream)
 	require.NoError(t, original.DoubleAck(ctx))
-	taken := rig.run(t, "historical-mail-gate")
-	requireGate(t, taken, 1, "held_open 0\nbound_open 1\nL4 taken "+row+" permit "+permit.ID+
-		" nats-msg-id original-transport-id"+authorized+" do not deliver again\n")
-	require.NotContains(t, taken.out, "L4 present")
+	info, err := rig.consumer.Info(ctx)
+	require.NoError(t, err)
+	passed := rig.run(t, "historical-mail-gate")
+	requireGate(t, passed, 1, "held_open 0\nbound_open 1\nL4 passed "+row+" permit "+permit.ID+
+		" nats-msg-id original-transport-id"+authorized+" take unproven: the ACK floor ")
+	require.Contains(t, passed.out, " of session "+historicalTestSession+" consumer "+info.Name+" passed it; an ACK can follow a drop\n")
+	require.NotContains(t, passed.out, "L4 present")
+
+	sequence := strconv.FormatUint(rig.request.Sequence, 10)
+	other := rig.run(t, "historical-mail-dispose", "--stream-id", rig.request.StreamID, "--sequence", sequence, "--permit", "historical-mail-not-bound")
+	require.Equal(t, 2, other.code, "stdout %q, stderr %q", other.out, other.stderr)
+	require.True(t, strings.HasPrefix(other.out, "REFUSED "+row+": "), other.out)
+	requireGate(t, rig.run(t, "historical-mail-gate"), 1, "held_open 0\nbound_open 1\nL4 passed ")
+
+	dispose := []string{"historical-mail-dispose", "--stream-id", rig.request.StreamID, "--sequence", sequence, "--permit", permit.ID}
+	disposed := rig.run(t, dispose...)
+	require.Equal(t, 0, disposed.code, "stdout %q, stderr %q", disposed.out, disposed.stderr)
+	canceled, err := rig.client.LastStoredMessage(ctx, bus.ControllerDeliveryPermits+permit.ID)
+	require.NoError(t, err)
+	require.Equal(t, string(bus.DeliveryPermitCanceled), string(canceled.Data))
+	line := fmt.Sprintf("DISPOSED %s permit %s canceled at broker sequence %d\n", row, permit.ID, canceled.Sequence)
+	require.Equal(t, line, disposed.out)
+	again := rig.run(t, dispose...)
+	require.Equal(t, 0, again.code, "stdout %q, stderr %q", again.out, again.stderr)
+	require.Equal(t, line, again.out)
+	closed := fmt.Sprintf("held_open 0\nbound_open 0\nL4 disposed %s permit %s canceled at broker sequence %d: never deliver again\n", row, permit.ID, canceled.Sequence)
+	requireGate(t, rig.run(t, "historical-mail-gate"), 0, closed)
+
+	require.NoError(t, rig.stream.DeleteMsg(ctx, rig.request.Sequence))
+	copies := rig.mailboxCopies(t)
+	rerun := rig.run(t, historicalMailDeliverArgs(in)...)
+	require.Equal(t, 2, rerun.code, "stdout %q, stderr %q", rerun.out, rerun.stderr)
+	require.True(t, strings.HasPrefix(rerun.out, "REFUSED: "+store.ErrHistoricalDispatchMailDisposed.Error()), rerun.out)
+	require.Equal(t, copies, rig.mailboxCopies(t), "a rerun of a disposed row must publish nothing")
 
 	rig.stopFloor(t)
 	stopped := rig.run(t, "historical-mail-gate", "--after-stop")
 	require.Equal(t, 0, stopped.code, "stdout %q, stderr %q", stopped.out, stopped.stderr)
-	require.Equal(t, "held_open 0\nbound_open 1\n"+present, stopped.out)
+	require.Equal(t, closed, stopped.out)
 }
 
 // TestTheHistoricalMailGateNeverCountsAnUnreadBoundRowAsZero holds that a bound row whose broker

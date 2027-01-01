@@ -30,7 +30,8 @@ Direct copies go to the original mailbox or its named current controller success
 Kept role copies stay on their original role's kept delivery route. Omit --destination-session for them.
 Repeat with the same parameters to reconcile the bound effect.
 Exit 0: delivered, or already delivered. Exit 1: the copy could not be read or the authorization
-could not be bound. Exit 2: denied. Exit 3: UNKNOWN; the line says what is not known, and a
+could not be bound. Exit 2: denied, or the row was disposed by historical-mail-dispose (its permit
+is canceled) and is never delivered again. Exit 3: UNKNOWN; the line says what is not known, and a
 repeat with the same parameters reconciles it. Exit 4: the copy is absent from custody.
 Exit 64: invalid arguments or no DATABASE_URL.
 `
@@ -67,6 +68,9 @@ func deliverHistoricalMail(ctx context.Context, args []string, env settingValues
 	case errors.Is(err, store.ErrHistoricalDispatchMailAbsent):
 		fmt.Fprintln(errOut, store.ErrHistoricalDispatchMailAbsent)
 		return 4
+	case errors.Is(err, store.ErrHistoricalDispatchMailDisposed):
+		fmt.Fprintf(out, "REFUSED: %v\n", err)
+		return 2
 	case errors.Is(err, store.ErrHistoricalDispatchMailDenied):
 		fmt.Fprintln(errOut, store.ErrHistoricalDispatchMailDenied)
 		return 2

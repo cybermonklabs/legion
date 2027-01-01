@@ -31,6 +31,9 @@ var (
 	ErrHistoricalDispatchMailUnknown = errors.New("UNKNOWN: the bound historical mail delivery has no confirmed outcome")
 	// ErrHistoricalMailNoListener says that no listener of this release answered the probe before the bind.
 	ErrHistoricalMailNoListener = errors.New("no listener of this release answered the historical mailbox floor probe; nothing was bound or published; the released owner delivers the original once and custody keeps its bytes")
+	// ErrHistoricalDispatchMailDisposed says that the row's bound permit is canceled, by
+	// DisposeHistoricalDispatchMail or a canceled attempt, so no delivery of the row may run again.
+	ErrHistoricalDispatchMailDisposed = errors.New("the bound permit of this historical Dispatch copy is canceled; it is never delivered again")
 )
 
 // HistoricalDispatchMailDelivery is the privileged operator's attestation for one saved copy.
@@ -179,6 +182,11 @@ func (g *ControllerDeliveryGate) bindHistoricalMailAttempt(ctx context.Context, 
 			return fmt.Errorf("%w: %v", ErrHistoricalDispatchMailDenied, err)
 		}
 		if attempt.permit.ID != "" {
+			broker, cancel := context.WithTimeout(ctx, bus.PublishBound)
+			defer cancel()
+			if canceled, err := historicalMailPermitCanceled(broker, client, attempt.permit); err == nil && canceled != 0 {
+				return fmt.Errorf("%w: permit %s canceled at broker sequence %d", ErrHistoricalDispatchMailDisposed, attempt.permit.ID, canceled)
+			}
 			return nil
 		}
 		broker, cancel := context.WithTimeout(ctx, bus.PublishBound)

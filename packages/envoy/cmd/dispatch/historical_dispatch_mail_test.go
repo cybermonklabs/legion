@@ -120,6 +120,22 @@ func serveHistoricalMailFloor(t *testing.T, url string) func(*testing.T) {
 	}
 }
 
+func silentHistoricalMailFloor(t *testing.T, url string) func(*testing.T) {
+	t.Helper()
+	silent, err := envoybustest.Connect([]string{url})
+	require.NoError(t, err)
+	t.Cleanup(silent.Close)
+	sub, err := silent.Connection().Subscribe(bus.HistoricalMailFloorSubject, func(*nats.Msg) {})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	require.NoError(t, silent.Connection().FlushWithContext(testwait.Context(t)))
+	return func(t *testing.T) {
+		t.Helper()
+		require.NoError(t, sub.Unsubscribe())
+		require.NoError(t, silent.Connection().FlushWithContext(testwait.Context(t)))
+	}
+}
+
 func (rig historicalMailTestRig) relayCustody(t *testing.T, req bus.ControllerHistoricalMailRequest, delivery *jetstream.MsgMetadata) bus.ControllerHistoricalMailRequest {
 	t.Helper()
 	info, err := rig.consumer.Info(t.Context())
