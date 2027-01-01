@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type askRewriteStreamQuery struct {
@@ -13,10 +14,11 @@ type askRewriteStreamQuery struct {
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
-		Description: "The draft of the ask's Rewrite as the model writes it, as server-sent events to the person who " +
+		Description: "GET /api/v2/asks/{id}/rewrite accepting text/event-stream takes the place of this route. " +
+			"The draft of the ask's Rewrite as the model writes it, as server-sent events to the person who " +
 			"pressed: an `event: draft` frame whose `data:` is {\"body\": the question so far} each time the draft " +
 			"changes, and `data:` null where a new try of the model call starts again, then one `event: end` frame with " +
 			"`data:` {} once the run no longer runs or its bound passed. The stream ends with no end frame once the " +
@@ -29,17 +31,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			input := core.V2Query[askRewriteStreamQuery](r)
 			(&Server{Server: s}).AskRoutes().StreamRewrite(w, r, input.At)
 		},
-		Resource: "stream", Kind: core.KindStreamForAPI,
+		Resource: "stream", Kind: routing.KindStream,
 		Query: askRewriteStreamQuery{},
 		Shape: core.RouteShape{
 			Status:             http.StatusOK,
 			Opaque:             "the draft is a text/event-stream of event:/data: frames, not one JSON body",
 			OpaqueContentTypes: []string{"text/event-stream"},
 		},
-		IDs: &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
+		IDs: &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, rewriteAskIDRefusal,
-			{Condition: apicode.RewriteStreamAskMissing, Code: apicode.NotFound},
+			{Condition: apicode.AskMissing, Code: apicode.NotFound},
 		},
 	}
 })

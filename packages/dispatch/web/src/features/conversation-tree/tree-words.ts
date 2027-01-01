@@ -2,19 +2,16 @@ import { isProposalKind, type RowKind } from "./assemble";
 import type { NodeState } from "./conversation-wire";
 
 export const TREE_WORDS = {
+  blankLine: "Write a new line",
   acts: { accept: "Accept", edit: "Edit", reject: "Reject" },
   answerFailed: "Couldn't load the answer box.",
   closed: { declined: "Declined", resolved: "Closed", retracted: "Withdrawn" },
   contents: "Contents",
-  decided: "decided",
   editLabel: "Row words",
   fieldLabel: "Row words",
-  kindMenu: "Kind of this row",
-  empty: "No questions or posts yet.",
-  emptyLabel: "Tree empty state",
   failed: "The tree could not be read.",
   refreshFailed: "Couldn't refresh the tree.",
-  fields: { by: "By", failsWhen: "Fails when", status: "Status" },
+  fields: { failsWhen: "Fails when" },
   kinds: {
     answer: "answer",
     check: "check",
@@ -67,7 +64,6 @@ export const TREE_WORDS = {
     topLevel: "It is already at the top.",
     writeMoveHeld: "This row moves with the one it belongs to.",
   },
-  here: "you are here",
   requirements: (count: number) => `${count} ${count === 1 ? "requirement" : "requirements"}`,
   rejected: "rejected",
   states: {
@@ -83,7 +79,6 @@ export const TREE_WORDS = {
   takenBack: "Taken back by its writer.",
   by: "by",
   treeLabel: "Conversation tree",
-  unanswered: "unanswered",
   askedBack: "asked back",
   waits: "waits for you",
   writeLabel: {

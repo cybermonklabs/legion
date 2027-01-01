@@ -8,20 +8,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
-	"sync"
-	"sync/atomic"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-var storedMemoryRuns sync.Map
+const sentinelWord = "wurd"
 
-func storedMemoryRun(shape string) *atomic.Int64 {
-	run, _ := storedMemoryRuns.LoadOrStore(shape, new(atomic.Int64))
-	return run.(*atomic.Int64)
+func withSentinelWord(t *testing.T, markdown string) string {
+	t.Helper()
+	at := strings.LastIndex(markdown, "\n\nword ")
+	if at < 0 {
+		t.Fatalf("no padding in the document")
+	}
+	return markdown[:at] + "\n\n" + sentinelWord + " " + markdown[at+len("\n\nword "):]
 }
 
 type storedReading struct {
@@ -29,11 +31,10 @@ type storedReading struct {
 	peak int64
 }
 
-func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) memoryTemplate[string] {
+func storedCopy(t *testing.T, key string, shape admittedShape, onBuilt func(storedReading)) memoryTemplate[string] {
 	t.Helper()
 	requireMemoryLinux(t)
-	key := fmt.Sprintf("stored %s #%d", shape.name, storedMemoryRun(shape.name).Load())
-	return memorySnapshotFromSeed(t, key, func(t *testing.T, h *memoryHarness) string {
+	return memorySnapshotFromSeed(t, "stored "+key, func(t *testing.T, h *memoryHarness) string {
 		markdown := withSentinelWord(t, shape.markdown)
 		requireStoredCopyWeight(t, shape, markdown)
 		writer := h.start(t)
@@ -54,8 +55,8 @@ func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) 
 
 func storedCopyForConsumer(t *testing.T, shape admittedShape) memoryTemplate[string] {
 	t.Helper()
-	return storedCopy(t, shape, func(reading storedReading) {
-		t.Logf("built the stored copy of %s: %d MiB above idle in %s (want at most %d MiB, not asserted here: the TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound part that holds this shape asserts it)",
+	return storedCopy(t, shape.name, shape, func(reading storedReading) {
+		t.Logf("built the stored copy of %s: %d MiB above idle in %s (want at most %d MiB, not asserted here: requireStoredMemoryBound asserts it)",
 			shape.name, reading.peak>>20, reading.elapsed, requestMemoryBound>>20)
 	})
 }
@@ -153,130 +154,143 @@ func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string)
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
-func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEmptyFootnoteDefinitions(t *testing.T) {
-	requireStoredMemoryBound(t)
-}
+type storedMemoryPart string
 
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
-func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEmptyQuotes(t *testing.T) {
-	requireStoredMemoryBound(t)
-}
+const (
+	storedHeadings               storedMemoryPart = "headings"
+	storedListItems              storedMemoryPart = "list items"
+	storedEmptyListItems         storedMemoryPart = "empty list items"
+	storedEmptyQuotes            storedMemoryPart = "empty quotes"
+	storedEmptyFootnotes         storedMemoryPart = "empty footnote definitions"
+	storedTablesAndAutolinks     storedMemoryPart = "tables and autolinks"
+	storedHardBreaks             storedMemoryPart = "hard breaks"
+	storedImagesAndSpans         storedMemoryPart = "images and HTML spans"
+	storedDelimitersAndFootnotes storedMemoryPart = "delimiters and footnote references"
+)
 
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
-func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForListItems(t *testing.T) {
-	requireStoredMemoryBound(t)
-}
-
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
-func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForHeadings(t *testing.T) {
-	requireStoredMemoryBound(t)
-}
-
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
-func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEmptyListItems(t *testing.T) {
-	requireStoredMemoryBound(t)
-}
-
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
-func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForTablesAndAutolinks(t *testing.T) {
-	requireStoredMemoryBound(t)
-}
-
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
-func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForHardBreaksImagesAndHTMLSpans(t *testing.T) {
-	requireStoredMemoryBound(t)
-}
-
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
-func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForDelimiterRunsAndFootnoteReferences(t *testing.T) {
-	requireStoredMemoryBound(t)
-}
-
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
-func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEscapedShapes(t *testing.T) {
-	requireStoredMemoryBound(t)
-}
-
-func storedMemoryParts() []shapePart {
-	return []shapePart{
-		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEmptyFootnoteDefinitions, []string{"empty footnote definitions"}},
-		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEmptyQuotes, []string{"empty quotes"}},
-		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForListItems, []string{"list items"}},
-		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForHeadings, []string{"headings"}},
-		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEmptyListItems, []string{"empty list items"}},
-		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForTablesAndAutolinks, []string{"a two-column table", "a four-column table", "autolinks"}},
-		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForHardBreaksImagesAndHTMLSpans, []string{"hard breaks of two spaces", "hard breaks of a backslash", "images", "linked images", "HTML spans"}},
-		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForDelimiterRunsAndFootnoteReferences, []string{")_", "a_b*", "footnote references"}},
-		{TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEscapedShapes, []string{`\~a`, `)\_`, `\)\_`, `\[a`, "&#95;a"}},
+func storedMemoryPartOf(name string) storedMemoryPart {
+	switch name {
+	case "headings":
+		return storedHeadings
+	case "list items":
+		return storedListItems
+	case "empty list items":
+		return storedEmptyListItems
+	case "empty quotes":
+		return storedEmptyQuotes
+	case "empty footnote definitions":
+		return storedEmptyFootnotes
+	case "a two-column table", "a four-column table", "autolinks":
+		return storedTablesAndAutolinks
+	case "hard breaks of two spaces", "hard breaks of a backslash":
+		return storedHardBreaks
+	case "images", "linked images", "HTML spans":
+		return storedImagesAndSpans
+	case ")_", "a_b*", "footnote references":
+		return storedDelimitersAndFootnotes
+	default:
+		return ""
 	}
 }
 
-func requireStoredMemoryBound(t *testing.T) {
-	builds := slices.Concat(heaviestAdmittedBuilds(), escapedAdmittedBuilds())
-	names := make([]string, 0, len(builds))
+func TestStoredHeadingsStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredPartMemoryBound(t, storedHeadings, 1)
+}
+
+func TestStoredListItemsStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredPartMemoryBound(t, storedListItems, 1)
+}
+
+func TestStoredEmptyListItemsStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredPartMemoryBound(t, storedEmptyListItems, 1)
+}
+
+func TestStoredEmptyQuotesStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredPartMemoryBound(t, storedEmptyQuotes, 1)
+}
+
+func TestStoredEmptyFootnoteDefinitionsStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredPartMemoryBound(t, storedEmptyFootnotes, 1)
+}
+
+func TestStoredTablesAndAutolinksStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredPartMemoryBound(t, storedTablesAndAutolinks, 3)
+}
+
+func TestStoredHardBreaksStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredPartMemoryBound(t, storedHardBreaks, 2)
+}
+
+func TestStoredImagesAndHTMLSpansStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredPartMemoryBound(t, storedImagesAndSpans, 3)
+}
+
+func TestStoredDelimitersAndFootnoteReferencesStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredPartMemoryBound(t, storedDelimitersAndFootnotes, 3)
+}
+
+func TestStoredEscapesStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredMemoryBound(t, escapedAdmittedBuilds(), false)
+}
+
+func requireStoredPartMemoryBound(t *testing.T, part storedMemoryPart, want int) {
+	t.Helper()
+	builds := heaviestAdmittedBuilds()
+	selected := builds[:0]
 	for _, build := range builds {
-		names = append(names, build.name)
-	}
-	mine := shapesOfThisPart(t, names, storedMemoryParts())
-	for _, build := range builds {
-		if !mine[build.name] {
-			continue
+		of := storedMemoryPartOf(build.name)
+		if of == "" {
+			t.Fatalf("no stored-document test for %q", build.name)
 		}
-		storedMemoryRun(build.name).Add(1)
+		if of == part {
+			selected = append(selected, build)
+		}
+	}
+	if len(selected) != want {
+		t.Fatalf("stored-document part %q has %d of %d shapes, want %d", part, len(selected), len(builds), want)
+	}
+	requireStoredMemoryBound(t, selected, true)
+}
+
+func requireStoredMemoryBound(t *testing.T, builds []admittedBuild, edited bool) {
+	t.Helper()
+	for _, build := range builds {
 		t.Run(build.name, func(t *testing.T) {
 			t.Parallel()
-			markdown, units, err := heaviestAdmitted(build)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if units != build.units {
-				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
-			}
-			shape := admittedShape{name: build.name, markdown: markdown}
+			shape := requireAdmittedShape(t, build)
 			var reading storedReading
 			var built bool
-			stored := storedCopy(t, shape, func(measured storedReading) {
+			stored := storedCopy(t, memorySnapshotRunKey(t), shape, func(measured storedReading) {
 				reading, built = measured, true
 			})
 			textDB, artifactID := stored.open(t)
 			if !built {
 				t.Fatalf("copy %q was built by another test before this row ran", stored.built.Key)
 			}
-			peak := reading.peak
-			t.Logf("%s: stored, %d MiB above idle in %s", shape.name, peak>>20, reading.elapsed)
-			if peak > requestMemoryBound {
-				t.Errorf("storing %s held %d MiB above idle, want at most %d MiB", shape.name, peak>>20, requestMemoryBound>>20)
+			t.Logf("%s: stored, %d MiB above idle in %s", shape.name, reading.peak>>20, reading.elapsed)
+			if reading.peak > requestMemoryBound {
+				t.Errorf("storing %s held %d MiB above idle, want at most %d MiB", shape.name, reading.peak>>20, requestMemoryBound>>20)
 			}
 
 			blocksDB, _ := stored.open(t)
 			websocketDB, _ := stored.open(t)
-			dispatchSlots.reserve(t, 3)
-			reads := [...]*memoryWindow{
+			uses := []*memoryWindow{
 				{
-					name: "text", harness: textDB, kill: true,
+					name: "text read", harness: textDB, kill: true,
 					during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/text") },
 				},
 				{
-					name: "blocks", harness: blocksDB, kill: true,
+					name: "blocks read", harness: blocksDB, kill: true,
 					during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/blocks") },
 				},
 				{
@@ -284,14 +298,30 @@ func requireStoredMemoryBound(t *testing.T) {
 					during: func(p *memoryServer) error { return p.tryLoadOverWebsocket(artifactID) },
 				},
 			}
+			if edited {
+				editDB, _ := stored.open(t)
+				uses = append(uses, &memoryWindow{
+					name: "one-word edit and its settlement", harness: editDB, kill: true,
+					during: func(p *memoryServer) error {
+						answer, err := p.tryEdit(artifactID, map[string]any{"op": "replace", "find": sentinelWord, "with": "wird"})
+						if err != nil {
+							return err
+						}
+						if answer.status != http.StatusOK {
+							return fmt.Errorf("a one-word edit of %s answered %d %.300s, want 200", shape.name, answer.status, answer.body)
+						}
+						return editDB.tryWaitForSettled(p.waitCtx, t.Name(), artifactID)
+					},
+				})
+			}
+			dispatchSlots.reserve(t, len(uses))
 			group := atOnce(t)
-			group.start(reads[:]...)
+			group.start(uses...)
 			group.wait()
-			for _, read := range reads {
-				peak := read.peak
-				t.Logf("%s: %s read, %d MiB above idle", shape.name, read.name, peak>>20)
-				if peak > requestMemoryBound {
-					t.Errorf("%s read of %s held %d MiB above idle, want at most %d MiB", read.name, shape.name, peak>>20, requestMemoryBound>>20)
+			for _, use := range uses {
+				t.Logf("%s: cold %s, %d MiB above idle", shape.name, use.name, use.peak>>20)
+				if use.peak > requestMemoryBound {
+					t.Errorf("a cold %s of %s held %d MiB above idle, want at most %d MiB", use.name, shape.name, use.peak>>20, requestMemoryBound>>20)
 				}
 			}
 			if shape.name == coldReadShapeName {

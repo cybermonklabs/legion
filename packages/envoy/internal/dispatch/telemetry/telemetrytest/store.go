@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -60,6 +61,7 @@ type Options struct {
 	WithoutCI, KeepSchema bool
 	NotificationLanes     []string
 	Replicas              int
+	Logger                *slog.Logger
 	// Migrations is the number of migrations the schema holds. A Start of the two replicas needs it:
 	// MigrateSchema checks that the first migration after a reset applied that many.
 	Migrations int
@@ -117,6 +119,7 @@ type Store struct {
 	servers         []Server
 	down            map[string]bool
 	managedReplicas bool
+	streams         testnatsstream.Settings
 	// reset holds whether Start dropped the store and no migration has run on it since.
 	reset bool
 	// migrations is Options.Migrations.
@@ -186,7 +189,9 @@ func Start(t testing.TB, options Options) *Store {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streamSettings, options.NotificationLanes...)
+	streams := streamSettings
+	streams.Logger = options.Logger
+	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streams, options.NotificationLanes...)
 	if err != nil {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
@@ -222,7 +227,7 @@ func Start(t testing.TB, options Options) *Store {
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews, reset: reset, migrations: options.Migrations, ownDDLWait: options.OwnDDLWait}
+		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews, reset: reset, migrations: options.Migrations, ownDDLWait: options.OwnDDLWait, streams: streams}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -469,7 +474,7 @@ func migrateRelease(ctx context.Context, client *telemetry.Client, holds func(pg
 
 func (s *Store) ProvisionCI(t testing.TB) {
 	t.Helper()
-	if err := testnatsstream.ProvisionCI([]string{s.NATSURL}, streamSettings); err != nil {
+	if err := testnatsstream.ProvisionCI([]string{s.NATSURL}, s.streams); err != nil {
 		t.Fatalf("provision the CI stream on %s: %v", s.NATSURL, err)
 	}
 	s.durables[testnatsstream.CIStream] = testnatsstream.CIDurable

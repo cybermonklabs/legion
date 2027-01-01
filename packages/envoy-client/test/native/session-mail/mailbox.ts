@@ -18,6 +18,8 @@ export interface StoredMessage {
   readonly isInstruction?: true;
   readonly origin_subject?: string;
   readonly publisher?: string;
+  /** @internal The text of the CI event of which the body is the reference. */
+  readonly event?: string;
 }
 
 export class Mailbox {
