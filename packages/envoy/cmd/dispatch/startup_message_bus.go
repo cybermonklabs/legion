@@ -235,8 +235,6 @@ func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) 
 	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, options...)
 }
 
-// natsLogger is the logger of each bus client the start opens: natsLog, which a test sets to a
-// logger it owns, or with none the process's default logger.
 func (state *startupState) natsLogger() bus.DialOption {
 	return bus.WithLogger(state.natsLog)
 }
