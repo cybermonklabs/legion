@@ -48,12 +48,17 @@ func (r *holderRig) reads(t *testing.T, relays *sessionRelays, projects ...strin
 	return mail
 }
 
-func newIdleHolderRig(t *testing.T) *holderRig {
+func holderRigOver(t *testing.T, relay *relayRig, projects ...string) *holderRig {
 	t.Helper()
-	rig := &holderRig{relayRig: newRelayRigUnowned(t, relayPauseFirst, relayPauseMax), service: holdermailtest.New(mailHolder, 7)}
-	rig.mail = rig.reads(t, rig.relays)
+	rig := &holderRig{relayRig: relay, service: holdermailtest.New(mailHolder, 7)}
+	rig.mail = rig.reads(t, rig.relays, projects...)
 	rig.subscribe(t, consumerRegistration(mailHolder, "e1"))
 	return rig
+}
+
+func newIdleHolderRig(t *testing.T) *holderRig {
+	t.Helper()
+	return holderRigOver(t, newRelayRigUnowned(t, relayPauseFirst, relayPauseMax))
 }
 
 func newHolderRig(t *testing.T) *holderRig {
@@ -77,11 +82,16 @@ func newHolderRigToldOfALoss(t *testing.T) *holderRig {
 	return rig
 }
 
-func (r *holderRig) onAnEdge(t *testing.T) {
+func mailEdge(t *testing.T) *edgeGrant {
 	t.Helper()
 	grant, err := newEdgeGrant("test-machine", []string{"ACME"}, metrics.New())
 	require.NoError(t, err)
-	r.relays.cfg.edge = grant
+	return grant
+}
+
+func (r *holderRig) onAnEdge(t *testing.T) {
+	t.Helper()
+	r.relays.cfg.edge = mailEdge(t)
 }
 
 func mailItem(name, payload string) contracts.Envelope {
@@ -231,7 +241,8 @@ func TestAnUnansweredReceiptIsSentAgainAndTheMessageIsNot(t *testing.T) {
 
 func TestAWithheldRoleMessageGetsItsReceiptOnlyByTheHostsOwnDone(t *testing.T) {
 	t.Parallel()
-	rig := newHolderRig(t)
+	rig := holderRigOver(t, newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, mailEdge(t)), "ACME")
+	rig.relays.setOwned(endlessTerm())
 	rig.keeps(t, 1, "a", "")
 	standIn := rig.attach(t, nil)
 	rig.mail.reader.Push(rig.word(7))
