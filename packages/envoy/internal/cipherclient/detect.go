@@ -320,7 +320,7 @@ func externalAccountFailure(fields credentialFields, answered *oauthrefusal.Reco
 	return service + ": " + redact.Answered(status, body)
 }
 
-var libraryAnswer = regexp.MustCompile(`(?s)\Acredentials: status code ([0-9]{3}): (.*)\z`)
+var libraryAnswer = regexp.MustCompile(`(?s)credentials: status code ([0-9]{3}): (.*)\z`)
 
 const defaultTokenURL = "https://sts.googleapis.com/v1/token"
 
