@@ -213,6 +213,7 @@ var indexExceptions = append([]indexException{
 	{table: "projects", function: "dispatch_message_search_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_condition_words", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_coverage", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "session_addressed_visible", reason: "finds whether the person of a limited reader sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "search_coverage_counts", function: "dispatch_search_coverage", reason: "sums every stored coverage count, as main does", sizeBound: "one row per kind, model and state"},
 	{table: "search_coverage_deltas", function: "dispatch_search_coverage", reason: "sums stored coverage deltas under its statement limit, as main does", sizeBound: "limit 100001 in the statement"},

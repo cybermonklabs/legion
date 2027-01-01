@@ -24,8 +24,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"proves no session, for a request about an issue or a document of a private project the caller may not read " +
 			"and for every event_id of a session that Dispatch's records place in such a project, unless " +
 			"that session now acts for the caller's own person. " +
-			"To a limited member every project that they may not read counts as such a private project, unless the session " +
-			"also works in one that they may read. A personal token is refused every Legion daemon's session, known or not, " +
+			"To a limited member the same holds for every issue and document that they may not read, and for every session " +
+			"that is not their own agent. A personal token is refused every Legion daemon's session, known or not, " +
 			"with 403 ACTOR_SESSION_MISMATCH. A " +
 			"session_id that is no session id is 400 INVALID_SESSION_ID.",
 		Handler:  (&Server{Server: s}).putUnsubscribeRequestReportV2,

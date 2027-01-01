@@ -636,8 +636,8 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 
 // TestEventListsNameNothingOfAHiddenProject plants events of a visible issue and a visible document, each of which holds something of
 // a hidden project. An outsider gets each event without it in every list, and so does an agent whose token names only another project,
-// though its person is on the list, whether the token was issued for that person or for one project. A limited member does in the
-// lists of the issue and the document, which are open to them. What the event says of the visible project stays, and so do its
+// though its person is on the list, whether the token was issued for that person or for one project. A limited member, whose own agent the
+// visible one is, does in the lists of the issue and the document, which are open to them. What the event says of the visible project stays, and so do its
 // authors, whatever project they are of. An answer in a conversation with a visible agent repeats the message that it answers to who
 // may read that message alone; an agent whose token lacks its person's scope gets no such answer, since the visible agent acts for
 // another person. A delivery to a role that names no session does not say whose title it holds, so while a project is private nobody
@@ -691,6 +691,8 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 			event.check(t, past+" as "+unseen[0].name, then[event.id], false)
 		}
 	}
+	apitest.SeedExec(t, f.Rig.Database, "the visible agent is the limited member's own", `insert into agent_sessions (id, person) values ('session-in-seen-0001', $1)
+		on conflict (id) do update set person = excluded.person`, apitest.SightRestricted)
 	require(personReader(t, apitest.SightRestricted), false)
 	require(personReader(t, apitest.SightControl), true)
 	require(agentReader(t, f, f.Hidden.Key), true)

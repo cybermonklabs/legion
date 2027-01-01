@@ -299,7 +299,7 @@ func (rig *privacyRig) everyKind(t *testing.T) []writtenEvent {
 		{"another person's mark on a hidden agent", mark(bob, vaultAgent), false, false},
 		{"a full member's own mark on a hidden agent", mark(carol, vaultAgent), true, false},
 		{"a limited member's own mark on a hidden agent", mark(dave, vaultAgent), false, true},
-		{"a mark on a public agent", mark(carol, openAgent), true, true},
+		{"a mark on a public agent", mark(carol, openAgent), true, false},
 		{"another person's mark on a public issue", issueMark(carol), true, false},
 		{"a limited member's own mark on a public issue", issueMark(dave), true, true},
 		{"another person's read of a thread", threadMark(carol), true, false},

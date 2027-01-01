@@ -11,37 +11,19 @@ import (
 )
 
 // TestALimitedMemberMissesEveryProjectThatTheyDoNotSee: a public project that a limited member doesn't see is hidden from them
-// with its role and its agent, and a full member misses nothing then. An agent that also works in a project of theirs shows,
-// unless a private project that they don't see has it.
+// with its role, and a full member misses nothing then.
 func TestALimitedMemberMissesEveryProjectThatTheyDoNotSee(t *testing.T) {
 	database := seedAccess(t)
-	for _, statement := range []string{
-		`insert into session_projects (session_id, project_key) values ('elsewhere', 'PUB'), ('in both', 'PUB'), ('in both', 'PRIV')`,
-		`insert into session_projects (session_id, project_key) values ('reached', 'PRIV'), ('used', 'PRIV')`,
-		`insert into session_reached_projects (session_id, project_key) values ('reached', 'OTHER')`,
-		`insert into agent_sessions (id, target_project_keys) values ('used', '{OTHER}')`,
-	} {
-		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for kind, viewer := range map[string]string{
 		"a limited member": `{"person": "bob@other.example", "sees": ["PRIV"], "open": false, "private": false}`,
 		"a full member":    `{"person": "alice@example.com", "sees": ["PRIV"], "open": true, "private": false}`,
 	} {
 		var role bool
-		var hidden []string
-		if err := database.Pool.QueryRow(t.Context(), `select `+RoleProjectClause("'PUB'", "$1")+`, array(
-			select named.id from unnest(array['elsewhere', 'in both', 'reached', 'used']) with ordinality named(id, place)
-			where `+HiddenSessionClause("named.id", "$1")+` order by place)`, viewer).Scan(&role, &hidden); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select `+RoleProjectClause("'PUB'", "$1"), viewer).Scan(&role); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"elsewhere", "reached", "used"}
-		if kind == "a full member" {
-			want = want[1:]
-		}
-		if role != (kind == "a full member") || !slices.Equal(hidden, want) {
-			t.Errorf("%s finds a role of another project: %t, and misses the agents %q, want %q", kind, role, hidden, want)
+		if role != (kind == "a full member") {
+			t.Errorf("%s finds a role of another project: %t", kind, role)
 		}
 	}
 }
@@ -77,6 +59,8 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"SessionLoginClause over another session":                 SessionLoginClause("'session-of-nobody'", "$1"),
 		"HiddenSessionOfRequestClause over a missing session":     HiddenSessionOfRequestClause("null::text", "$1"),
 		"HiddenSessionOfRequestClause over another session":       HiddenSessionOfRequestClause("'session-of-nobody'", "$1"),
+		"AddressedSessionClause over a missing session":           AddressedSessionClause("null::text", "$1"),
+		"AddressedSessionClause over another session":             AddressedSessionClause("'session-of-nobody'", "$1"),
 		"UnfoundSessionClause over a missing session":             UnfoundSessionClause("null::text", "$1"),
 		"UnfoundSessionClause over another session":               UnfoundSessionClause("'session-of-nobody'", "$1"),
 		"PartyClause over no parties":                             PartyClause("null::text[]", "$1"),

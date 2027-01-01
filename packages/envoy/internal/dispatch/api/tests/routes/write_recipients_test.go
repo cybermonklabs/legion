@@ -768,9 +768,9 @@ func TestWriteRecipientsLeaveOutASessionThatGetsNoCopyOfALimitedMembersWrite(t *
 	const withLogin, withoutLogin = "with-login", "without-login"
 	apitest.SeedExec(t, f.db, "make bob a limited member", `insert into people (email, member_kind) values ('bob', 'restricted') on conflict (email) do update set member_kind = excluded.member_kind`)
 	apitest.SeedExec(t, f.db, "let bob see RECIP", `insert into project_access (project_key, principal_kind, principal, added_by) values ('RECIP', 'person', 'bob', '{"kind":"user","id":"alice"}')`)
-	apitest.SeedExec(t, f.db, "let bob see each session", `insert into session_projects (session_id, project_key) select unnest($1::text[]), 'RECIP' on conflict do nothing`,
+	apitest.SeedExec(t, f.db, "say where each session worked", `insert into session_projects (session_id, project_key) select unnest($1::text[]), 'RECIP' on conflict do nothing`,
 		[]string{"recipient", withLogin, withoutLogin})
-	apitest.SeedExec(t, f.db, "record what the sessions' logins named", `insert into agent_sessions (id, person, target_project_keys) values ($1, 'alice', '{RECIP}'), ($2, 'alice', '{OTHER}')`,
+	apitest.SeedExec(t, f.db, "make two sessions bob's own and record what their logins named", `insert into agent_sessions (id, person, target_project_keys) values ($1, 'bob', '{RECIP}'), ($2, 'bob', '{OTHER}')`,
 		withLogin, withoutLogin)
 	f.mu.Lock()
 	f.interests = map[string][]string{
