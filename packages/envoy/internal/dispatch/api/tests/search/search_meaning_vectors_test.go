@@ -398,9 +398,14 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		if err := graphseedtest.SeedAuthorOnly(t.Context(), tx,
 			graphstore.Node{Type: graphstore.TypeDocument, ID: hiddenDocument.RefKey, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
 			graphstore.Node{Type: graphstore.TypeComment, ID: hiddenComment, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-			graphstore.Node{Type: graphseedtest.Type(refs.StoredKindOf(refs.ItemComment.BlockKind()), "block"), ID: "comment/" + coveringComment + "#" + block, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
 		); err != nil {
-			t.Fatalf("reserve the document, the comment and the block for alice: %v", err)
+			t.Fatalf("reserve the document and the comment for alice: %v", err)
+		}
+		if err := graphseedtest.SeedRow(t.Context(), tx, refs.StoredKindOf(refs.ItemComment.BlockKind()), "block", graphstore.Node{
+			ID: "comment/" + coveringComment + "#" + block, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
+			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
+		}); err != nil {
+			t.Fatalf("reserve the block for alice: %v", err)
 		}
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)

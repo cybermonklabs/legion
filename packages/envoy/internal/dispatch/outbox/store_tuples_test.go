@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -122,20 +121,13 @@ func requireBaseAttributes(t *testing.T, database *store.Store, written []graphs
 	if err != nil {
 		t.Fatalf("read the nodes the store holds: %v", err)
 	}
-	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Node, error) {
-		var node graphstore.Node
-		var kind, supertag string
-		if err := row.Scan(&kind, &node.ID, &supertag); err != nil {
-			return node, err
-		}
-		node.Type = graphseedtest.Type(kind, supertag)
-		return node, nil
-	})
+	type storedNode struct{ Kind, ID, Supertag string }
+	held, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedNode])
 	if err != nil {
 		t.Fatalf("read the nodes the store holds: %v", err)
 	}
 	for _, want := range written {
-		if !slices.ContainsFunc(held, func(node graphstore.Node) bool { return node.Type.Kind() == want.Type.Kind() && node.ID == want.ID }) {
+		if !slices.ContainsFunc(held, func(node storedNode) bool { return node.Kind == want.Type.Kind() && node.ID == want.ID }) {
 			t.Errorf("the publisher wrote no %s node %s, so nothing below reads its base attributes", want.Type.Kind(), want.ID)
 		}
 	}
@@ -143,19 +135,19 @@ func requireBaseAttributes(t *testing.T, database *store.Store, written []graphs
 		var read graphstore.Node
 		var found bool
 		var err error
-		switch node.Type.Supertag() {
+		switch node.Supertag {
 		case schemanodes.KindSupertag:
-			read, found, err = graphstore.ReadNode[schemanodes.SupertagAttributes](ctx, database.Pool, node.Type.Kind(), node.ID)
+			read, found, err = graphstore.ReadNode[schemanodes.SupertagAttributes](ctx, database.Pool, node.Kind, node.ID)
 		case schemanodes.KindAttribute:
-			read, found, err = graphstore.ReadNode[schemanodes.AttributeAttributes](ctx, database.Pool, node.Type.Kind(), node.ID)
+			read, found, err = graphstore.ReadNode[schemanodes.AttributeAttributes](ctx, database.Pool, node.Kind, node.ID)
 		default:
-			read, found, err = graphstore.ReadAnyNode(ctx, database.Pool, node.Type.Kind(), node.ID)
+			read, found, err = graphstore.ReadAnyNode(ctx, database.Pool, node.Kind, node.ID)
 		}
 		if err != nil || !found {
-			t.Fatalf("read the %s node %s: found %t, %v", node.Type.Kind(), node.ID, found, err)
+			t.Fatalf("read the %s node %s: found %t, %v", node.Kind, node.ID, found, err)
 		}
 		if read.Visibility == "" || read.State == "" {
-			t.Errorf("%s %s carries visibility %q and state %q on its row, want both", node.Type.Kind(), node.ID,
+			t.Errorf("%s %s carries visibility %q and state %q on its row, want both", node.Kind, node.ID,
 				read.Visibility, read.State)
 		}
 		carried := map[string]bool{
@@ -163,15 +155,15 @@ func requireBaseAttributes(t *testing.T, database *store.Store, written []graphs
 			graphstore.AttributeProject: read.Project != "", graphstore.AttributeParties: len(read.Parties) > 0,
 		}
 		for _, attribute := range graphstoretest.BaseAttributes() {
-			value, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Type.Kind(), node.ID, attribute)
+			value, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Kind, node.ID, attribute)
 			if err != nil {
-				t.Fatalf("read the %s of %s %s: %v", attribute, node.Type.Kind(), node.ID, err)
+				t.Fatalf("read the %s of %s %s: %v", attribute, node.Kind, node.ID, err)
 			}
 			switch {
 			case carried[attribute] && (!ok || value == ""):
-				t.Errorf("%s %s carries no %s tuple", node.Type.Kind(), node.ID, attribute)
+				t.Errorf("%s %s carries no %s tuple", node.Kind, node.ID, attribute)
 			case !carried[attribute] && ok:
-				t.Errorf("%s %s carries a %s tuple %q its row does not name", node.Type.Kind(), node.ID, attribute, value)
+				t.Errorf("%s %s carries a %s tuple %q its row does not name", node.Kind, node.ID, attribute, value)
 			}
 		}
 	}
