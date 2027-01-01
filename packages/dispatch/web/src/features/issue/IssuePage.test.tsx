@@ -1914,7 +1914,14 @@ const writtenIssue = {
 
 function answerTree(nodes: Parameters<typeof conversationPage>[0]): void {
   answerRequests(
-    http.get("/api/v2/issues/:key/tree", () => Response.json(conversationPage(nodes)))
+    http.get("/api/v2/issues/:key/tree", () => Response.json(conversationPage(nodes))),
+    http.get("/api/v1/issues/:key/results", () =>
+      Response.json({
+        checks: [],
+        issue: "CORE-1",
+        verification_artifact_id: "",
+      } satisfies IssueCheckResults)
+    )
   );
 }
 
