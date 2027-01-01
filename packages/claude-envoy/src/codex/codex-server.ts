@@ -45,7 +45,6 @@ import {
   type SessionConfigFile,
   sessionConfigFile,
   sessionDispatchSettings,
-  sessionDispatchUrl,
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
 import {
@@ -219,6 +218,7 @@ import { hasCodexHostRecords, threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
+import { pinOwnDispatchServer } from "./own-dispatch-server"
 
 const CODEX_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
@@ -598,19 +598,6 @@ export function dispatchCommandEnv(
   env["DISPATCH_HOST"] = "codex"
   if (options.configFilePath !== null) env["ENVOY_CONFIG_FILE"] = options.configFilePath
   return env
-}
-
-async function pinOwnDispatchServer(
-  env: Record<string, string>,
-  configFile: SessionConfigFile,
-  ownDirectory: string,
-): Promise<boolean> {
-  if ((env["DISPATCH_URL"] ?? "") !== "") return true
-  delete env["DISPATCH_URL"]
-  const url = await sessionDispatchUrl(configFile, env, { cwd: ownDirectory })
-  if (url === undefined) return false
-  env["DISPATCH_URL"] = url
-  return true
 }
 
 export function runDispatchCommand(

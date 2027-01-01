@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
 import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
@@ -54,6 +55,7 @@ import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "..
 import { claudeSources } from "../src/claude-transcript-sources"
 import { commandLine } from "../src/codex/codex-session-record"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
+import { pinOwnDispatchServer } from "../src/codex/own-dispatch-server"
 import { readRecordedTakes, readRecordedTakesFile } from "../src/recorded-takes"
 import {
   procStarted,
@@ -358,9 +360,14 @@ async function nativeAskDispatch({
   cwd = process.cwd(),
 }: z.infer<typeof NoNativeAskInput>) {
   if (HOST === "codex") {
-    return await sessionDispatchSettings(sessionConfigFile(HOST, process.env), process.env, {
-      cwd,
+    const env = { ...process.env }
+    const file = sessionConfigFile(HOST, env)
+    const pluginRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
+    const isPinned = await pinOwnDispatchServer(env, file, pluginRoot)
+    return await sessionDispatchSettings(file, env, {
+      cwd: isPinned ? cwd : pluginRoot,
       session: podSession ?? session_id,
+      tokenFiles: true,
     })
   }
   const shell = { ...process.env, ...agentShellVariables(sessionConfigFile(HOST, process.env)) }

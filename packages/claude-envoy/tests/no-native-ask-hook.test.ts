@@ -280,6 +280,21 @@ test.each(CODEX_TOOLS)(
   },
 )
 
+test("Codex's question tool is denied where broker token files beside DISPATCH_URL sign Dispatch in", async () => {
+  const files = makeDirectory()
+  const result = await runHook(
+    {
+      DISPATCH_URL: refusingOrigin(),
+      DISPATCH_BROKER_TOKEN_FILE: join(files, "token"),
+      DISPATCH_BROKER_DPOP_KEY_FILE: join(files, "dpop-key"),
+    },
+    { ...askCall, tool_name: "request_user_input_async" },
+    ["--host", "codex"],
+  )
+  expect(result.exitCode).toBe(0)
+  expect(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision).toBe("deny")
+})
+
 test("Codex runs the hook before its own question tools alone", () => {
   const [entry, ...others] = codexHooks.hooks.PreToolUse
   expect(others).toEqual([])

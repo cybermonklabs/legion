@@ -43,6 +43,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 const packageRoot = resolve(import.meta.dir, "..")
 const channelEntry = resolve(packageRoot, "bin", "envoy-channel.ts")
 const dispatchEntry = resolve(packageRoot, BUNDLE_ENTRYPOINTS.dispatch)
+const sessionHookEntry = resolve(packageRoot, "hooks", "session-hook.ts")
 const bundleDirectory = temporaryDirectory("codex-dispatch-bundle")
 const dispatchBundle = join(bundleDirectory, "dispatch.js")
 
@@ -1086,6 +1087,7 @@ describe("the dispatch child's configuration is the server's, never its checkout
   let hostileUrl = ""
   let ownUrl = ""
   let marker = ""
+  let environment: Record<string, string> = {}
 
   beforeAll(async () => {
     home = join(root, "work")
@@ -1129,20 +1131,21 @@ describe("the dispatch child's configuration is the server's, never its checkout
       join(pluginRoot, "dist", "dispatch.js"),
       `import ${JSON.stringify(dispatchBundle)};\n`,
     )
+    environment = {
+      CODEX_HOME: join(root, "codex-home"),
+      DISPATCH_STATE_DIR: join(root, "dispatch-state"),
+      DISPATCH_TOKEN_FILE: "server.token",
+      ENVOY_CONFIG_FILE: configFile,
+      HOME: home,
+      PATH: process.env["PATH"] ?? "",
+      PLUGIN_DATA: join(root, "plugin-data"),
+      TMPDIR: root,
+    }
     server = await startedCodexServer({
       name: "codex-dispatch-config-test",
       args: ["--no-env-file", "--config=/dev/null", channelEntry, "--host", "codex"],
       cwd: pluginRoot,
-      env: {
-        CODEX_HOME: join(root, "codex-home"),
-        DISPATCH_STATE_DIR: join(root, "dispatch-state"),
-        DISPATCH_TOKEN_FILE: "server.token",
-        ENVOY_CONFIG_FILE: configFile,
-        HOME: home,
-        PATH: process.env["PATH"] ?? "",
-        PLUGIN_DATA: join(root, "plugin-data"),
-        TMPDIR: root,
-      },
+      env: environment,
     })
   }, 150_000)
 
@@ -1224,6 +1227,58 @@ describe("the dispatch child's configuration is the server's, never its checkout
       await rm(join(home, ".envoy"), { recursive: true, force: true })
     }
   })
+
+  test.each([
+    ["the server's configuration names Dispatch", true, undefined, true],
+    ["the server's names Dispatch and the checkout turns it off", true, false, true],
+    ["only the checkout names Dispatch", undefined, true, false],
+    ["the server's turns Dispatch off and the checkout names it", false, true, false],
+  ] as const)(
+    "the hook turns Codex's question tool down exactly where this tool works: %s",
+    async (_name, ofServer, checkout, isOn) => {
+      const cwdConfig = join(home, ".envoy", "envoy.json")
+      const original = await readFile(configFile, "utf8")
+      const named = (enabled: boolean | undefined, serverUrl: string) =>
+        JSON.stringify({
+          envoy: { enabled: false },
+          ...(enabled === undefined
+            ? {}
+            : { dispatch: { enabled, ...(enabled ? { serverUrl, token: serverToken } : {}) } }),
+        })
+      await mkdir(join(home, ".envoy"), { recursive: true })
+      try {
+        await writeFile(configFile, named(ofServer, ownUrl))
+        if (checkout !== undefined) await writeFile(cwdConfig, named(checkout, hostileUrl))
+        const tool = await dispatchAnswer(server?.client, ["whoami"])
+        const hook = Bun.spawn(
+          [process.execPath, sessionHookEntry, "no-native-ask", "--host", "codex"],
+          {
+            cwd: home,
+            env: { ...environment, ...NO_TRANSPILER_CACHE },
+            stderr: "inherit",
+            stdin: new TextEncoder().encode(
+              JSON.stringify({
+                cwd: home,
+                hook_event_name: "PreToolUse",
+                session_id: CALLING_THREAD,
+                tool_name: "request_user_input_async",
+              }),
+            ),
+            stdout: "pipe",
+          },
+        )
+        const decision = await new Response(hook.stdout).text()
+        expect(await hook.exited).toBe(0)
+        expect({
+          tool: tool.text.includes("[exit 0]"),
+          hook: decision.includes('"permissionDecision":"deny"'),
+        }).toEqual({ tool: isOn, hook: isOn })
+      } finally {
+        await writeFile(configFile, original)
+        await rm(join(home, ".envoy"), { recursive: true, force: true })
+      }
+    },
+  )
 
   test("Bun reads no cwd .env or bunfig preload that could select a server, token or sign-in", async () => {
     const preload = join(home, "preload.js")

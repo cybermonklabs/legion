@@ -77,9 +77,9 @@ session that the person left keeps the Envoy registration and gets the messages.
 messages come, and the one that they come again, show only at a tool call until then.
 
 The plugin's `PreToolUse` hook is new too, and needs the same approval.
-While Dispatch is on in the directory of a call, it turns down Codex's own question tools (`request_user_input`, `request_user_input_async` and `send_message_to_user_async`) before they run, and tells the model to ask with `dispatch ask`.
+While the `dispatch` tool has a Dispatch server, it turns down Codex's own question tools (`request_user_input`, `request_user_input_async` and `send_message_to_user_async`) before they run, and tells the model to ask with `dispatch ask`.
 So a question reaches the person in Dispatch and not in the Codex terminal.
-Where Dispatch is off, Codex keeps the three tools.
+Where the `dispatch` tool says that Dispatch is off, Codex keeps the three tools.
 Until a person approves the hook, and while Codex runs with its hooks off, the tools still work beside Dispatch.
 
 ```bash
