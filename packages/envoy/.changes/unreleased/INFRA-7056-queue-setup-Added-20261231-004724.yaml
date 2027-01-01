@@ -20,10 +20,10 @@ body: |-
   contents. Amazon uses visible and in-flight queue counts from CloudWatch
   and denies use of the intake queues as dead-letter targets.
 
-  The receiver allows 7 seconds for GitHub and 2 seconds for Slack to
-  verify and store a request, leaving time to reply within the external
-  deadlines of 8 and 2.5 seconds. It retries even after a slow definite
-  refusal when there is time for another attempt and reply.
+  The receiver allows 6.5 seconds for GitHub and 1.5 seconds for Slack to
+  read, verify, and store a request. Envoy's end-to-end answer limits of
+  8 seconds and 2.5 seconds include transport. The receiver retries a slow
+  definite refusal when there is time for another attempt and reply.
   The receiver queues response and Pub/Sub diagnostics so writes to standard
   error cannot delay the HTTP reply. The listener queues its Pub/Sub
   diagnostics through the same event log. The receiver counts each refusal.

@@ -2,8 +2,6 @@ kind: Changed
 body: |-
   Envoy's webhook intake receiver waits for Pub/Sub or Amazon SQS to store each verified GitHub
   and Slack delivery. Queue publishing permissions replace the receiver's hub credentials.
-  The receiver budgets 6.5 seconds for GitHub and 1.5 seconds for Slack, leaving time for network
-  transit within the sender's 8-second and 2.5-second deadlines.
   A message above the cloud's compressed size limit gets HTTP 413.
   With a Kubernetes receiver, use the same principal form for each GKE service account in its
   workload identity pool so the receiver, listener and resend roles go to separate accounts.
