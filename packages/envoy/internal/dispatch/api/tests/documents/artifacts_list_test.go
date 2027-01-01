@@ -36,6 +36,7 @@ type listedArtifact struct {
 type artifactsListed struct {
 	Items []listedArtifact
 	Total int
+	Next  *string
 }
 
 func (listed artifactsListed) slugs() []string {
@@ -190,6 +191,53 @@ func TestTheListOfNamedArtifactsLeavesOutWhatIsNotThere(t *testing.T) {
 	}
 }
 
+// The next address of each list names its owner, its filters and its order, so a reader that sends each
+// one as it stands reads the whole list. A page_token is refused at the list of another owner.
+func TestTheListOfEachOwnerIsReadWholeByItsNextAddresses(t *testing.T) {
+	t.Parallel()
+	world := newArtifactsWorld(t)
+	tokens := map[string]string{}
+	for _, owner := range []string{"issue=" + world.issue, "project=TEST", "ids=" + strings.Join([]string{world.plan, world.guide, world.photo}, ",")} {
+		for _, form := range []string{"", "&sort=-created_at", "&include=text", "&include_deleted=true"} {
+			whole := world.list(t, owner+form)
+			if whole.Next != nil || len(whole.Items) < 3 {
+				t.Fatalf("%s: one page holds %q and names the next one %v, want three rows or more and no next", owner+form, whole.slugs(), whole.Next)
+			}
+			var read []string
+			target := "/api/v2/artifacts?" + owner + form + "&limit=1"
+			for range whole.Items {
+				answer := apitest.DispatchRequest(t, world.handler, http.MethodGet, target, nil, "alice")
+				apitest.RequireTaken(t, target, answer, http.StatusOK)
+				page := apitest.DecodeBody[artifactsListed](t, answer)
+				read = append(read, page.slugs()...)
+				if page.Total != whole.Total || (page.Next == nil) != (len(read) == len(whole.Items)) {
+					t.Fatalf("%s: answered %q of %d and the next page %v after %d of %d rows", target, page.slugs(), page.Total, page.Next, len(read), len(whole.Items))
+				}
+				if page.Next != nil {
+					target = *page.Next
+				}
+			}
+			if !slices.Equal(read, whole.slugs()) {
+				t.Errorf("%s: the pages hold %q, want %q", owner+form, read, whole.slugs())
+			}
+			if form == "" {
+				_, tokens[owner], _ = strings.Cut(target, "page_token=")
+			}
+		}
+	}
+	for owner, token := range tokens {
+		for other := range tokens {
+			if other == owner {
+				continue
+			}
+			answer := apitest.DispatchRequest(t, world.handler, http.MethodGet, "/api/v2/artifacts?"+other+"&page_token="+token, nil, "alice")
+			if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusBadRequest || code != "PAGE_TOKEN_FILTERS" {
+				t.Errorf("%s with the page_token of %s: answered %d %s, want 400 PAGE_TOKEN_FILTERS", other, owner, answer.Code, answer.Body.String())
+			}
+		}
+	}
+}
+
 func TestTheListOfArtifactsRefusesAQueryInDoubt(t *testing.T) {
 	t.Parallel()
 	world := newArtifactsWorld(t)
@@ -223,8 +271,8 @@ func TestTheListOfArtifactsRefusesAQueryInDoubt(t *testing.T) {
 		{"project=TEST&limit=-1", http.StatusBadRequest, "INVALID_LIMIT", nil},
 		{"issue=TEST-9999", http.StatusNotFound, "ISSUE_NOT_FOUND", nil},
 		{"project=NOSUCH", http.StatusNotFound, "PROJECT_NOT_FOUND", nil},
-		{ids(51), http.StatusBadRequest, "INVALID_QUERY", []string{"ids", "51", "50"}},
-		{ids(21) + "&include=text", http.StatusBadRequest, "INVALID_QUERY", []string{"ids", "21", "20"}},
+		{"project=TEST&sort=name", http.StatusBadRequest, "INVALID_QUERY", []string{"sort", "created_at"}},
+		{"project=TEST&page_token=no-token", http.StatusBadRequest, "PAGE_TOKEN_INVALID", []string{"page_token"}},
 		{ids(257) + "&limit=0", http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "256"}},
 	} {
 		answer := apitest.DispatchRequest(t, world.handler, http.MethodGet, "/api/v2/artifacts?"+refused.query, nil, "alice")

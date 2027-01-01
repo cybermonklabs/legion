@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 
 	"github.com/jackc/pgx/v5"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
@@ -131,6 +132,7 @@ var agentArtifactListAuthority = core.AuthorityRuleForAPI{
 
 type artifactFilters struct {
 	page           core.PageQuery
+	sort           core.QuerySort
 	include        []string
 	includeDeleted bool
 	slug           string
@@ -806,6 +808,8 @@ func (s *Server) ArtifactRowV2(ctx context.Context, r *http.Request, artifact mo
 
 type ArtifactList struct {
 	owner      core.ProjectPathForAPI
+	order      keyset.Order
+	page       *keyset.Page
 	conditions []string
 	arguments  []any
 }
@@ -857,12 +861,13 @@ func (list *ArtifactList) keepSeen(ctx context.Context, q core.Queryer, path cor
 }
 
 func (s *Server) AnswerArtifactList(w http.ResponseWriter, r *http.Request, list ArtifactList, query core.PageQuery, include []string) {
-	if items, total, ok := s.listedArtifacts(w, r, list, query, include); ok {
-		core.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
+	list.order = artifactsByCreation
+	if answer, ok := s.listedArtifacts(w, r, list, query, include); ok {
+		core.WriteJSON(w, http.StatusOK, core.NewPage(answer.Items, answer.Total, query))
 	}
 }
 
-func (s *Server) listedArtifacts(w http.ResponseWriter, r *http.Request, list ArtifactList, query core.PageQuery, include []string) (items []documentkit.ArtifactV2, total int, ok bool) {
+func (s *Server) listedArtifacts(w http.ResponseWriter, r *http.Request, list ArtifactList, query core.PageQuery, include []string) (answer ArtifactsV2, ok bool) {
 	ctx := r.Context()
 	var read artifactListRead
 	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) (err error) {
@@ -876,6 +881,7 @@ func (s *Server) listedArtifacts(w http.ResponseWriter, r *http.Request, list Ar
 		read, err = list.read(ctx, tx, query)
 		return err
 	})
+	var items []documentkit.ArtifactV2
 	if err == nil {
 		items, err = documentkit.Of(s.Server).ArtifactRowsV2(ctx, r, read.artifacts, read.heads, ArtifactIncludeOf(include), asof.ElementsOf("/items"))
 	}
@@ -884,9 +890,9 @@ func (s *Server) listedArtifacts(w http.ResponseWriter, r *http.Request, list Ar
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return nil, 0, false
+		return ArtifactsV2{}, false
 	}
-	return items, read.total - len(read.artifacts) + len(items), true
+	return ArtifactsV2{Items: items, Total: read.total - len(read.artifacts) + len(items), Next: read.next}, true
 }
 
 var textStillSeenStatement = `
@@ -926,6 +932,7 @@ type artifactListRead struct {
 	artifacts []model.Artifact
 	heads     map[string]documentkit.ArtifactHead
 	total     int
+	next      *string
 }
 
 func (list ArtifactList) read(ctx context.Context, q core.Queryer, query core.PageQuery) (artifactListRead, error) {
@@ -937,16 +944,27 @@ func (list ArtifactList) read(ctx context.Context, q core.Queryer, query core.Pa
 	if query.Limit == 0 {
 		return read, nil
 	}
-	limit, offset := list.Argument(query.Limit), list.Argument(query.Offset)
+	fetch := query.Limit
+	if list.page != nil {
+		fetch = list.page.Fetch()
+		if list.page.After != nil {
+			clause += " and " + list.order.After(len(list.arguments)+1)
+			list.arguments = append(list.arguments, list.order.Arguments(list.page.After)...)
+		}
+	}
+	limit, offset := list.Argument(fetch), list.Argument(query.Offset)
 	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where `+clause+`
-		order by created_at, id limit `+limit+` offset `+offset, list.arguments...)
+		order by `+list.order.Terms()+` limit `+limit+` offset `+offset, list.arguments...)
 	if err != nil {
 		return artifactListRead{}, fmt.Errorf("read the artifacts: %w", err)
 	}
 	if read.artifacts, err = documentkit.CollectArtifacts(rows); err != nil {
 		return artifactListRead{}, err
+	}
+	if list.page != nil {
+		read.artifacts, read.next = keyset.Cut(*list.page, read.artifacts, placeOfArtifact)
 	}
 	read.heads, err = LoadArtifactHeads(ctx, q, documentkit.ArtifactPointers(read.artifacts))
 	return read, err
