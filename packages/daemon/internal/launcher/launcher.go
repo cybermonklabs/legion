@@ -741,6 +741,8 @@ type child struct {
 	output       []io.Writer
 	proxy        *sessionproxy.Proxy
 	keeper       *claudeKeeper
+	missedSince  time.Time
+	unsaved      *shimwire.LauncherUnsaved
 	stopBy       time.Time
 	space        *roleSpace
 	unheld       bool
@@ -1127,6 +1129,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
 		m.requests[command.ID] = request{body: body, result: result}
 		m.mu.Unlock()
+		if keeper != nil {
+			keeper.told = func(missed error) { m.conversationMissed(active, missed, time.Now()) }
+		}
 		go keeper.run()
 		go m.wait(active.cmd, active)
 		_ = m.state()
@@ -1380,6 +1385,12 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		end = time.Now().Add(m.cfg.StopGrace)
 	}
 	active.keeper.finish(end.Add(-sessionDrain))
+	m.mu.Lock()
+	unsaved := active.unsaved != nil
+	m.mu.Unlock()
+	if unsaved {
+		_ = m.state()
+	}
 	if active.proxy != nil {
 		_ = active.proxy.Close()
 	}
