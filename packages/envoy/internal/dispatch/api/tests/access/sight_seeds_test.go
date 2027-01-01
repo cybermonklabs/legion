@@ -98,11 +98,8 @@ func (p sightPlanter) plantDocuments() {
 		f.HiddenHandoff = tour.Handoff(t, issue)
 	}
 	f.Plant("planted23block", "the id of a block of that version", "HIDDEN's notes.md, version 2")
-	ofIssue, ofDocument := tour.SubscribeToIssue(t, issue.Key), tour.SubscribeToDocument(t, f.Hidden.Document)
-	f.Plant(ofIssue, "a session that follows a hidden issue", issue.Key)
-	f.Plant(ofDocument, "a session that follows a hidden document", "HIDDEN's notes.md")
-	p.hiddenSession(ofIssue)
-	p.hiddenSession(ofDocument)
+	f.Plant(tour.SubscribeToIssue(t, issue.Key), "a session that follows a hidden issue", issue.Key)
+	f.Plant(tour.SubscribeToDocument(t, f.Hidden.Document), "a session that follows a hidden document", "HIDDEN's notes.md")
 	apitest.RequireTaken(t, "ask on HIDDEN's document", apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/artifacts/"+f.Hidden.Document+"/asks",
 		map[string]any{"question": "Which way does the document go?" + f.Plant("planted33documentquestion", "a question on a project document", "HIDDEN's notes.md")}, "alice"), http.StatusCreated)
 	apitest.RequireTaken(t, "comment on HIDDEN's document", apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/artifacts/"+f.Hidden.Document+"/comments",

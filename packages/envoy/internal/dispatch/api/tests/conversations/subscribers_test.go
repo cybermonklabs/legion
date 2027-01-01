@@ -253,6 +253,7 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 	apitest.SeedExec(t, database, "the second project made private", `
 		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
 	`)
+	apitest.SeedSession(t, database, "planner", "TEST")
 	envoyURL, listener := testserver.NewFakeListener(t, map[string][]string{
 		"planner": {
 			contracts.LegacyDispatchIssueSubject(key, ">"), contracts.LegacyDispatchIssueSubject(hiddenKey, ">"),
