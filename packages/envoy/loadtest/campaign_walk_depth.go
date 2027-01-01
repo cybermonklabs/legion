@@ -51,7 +51,7 @@ func (c *campaign) takeWalkDepth(d *campaignDump, cp *campaignCopy, r campaignGr
 		why = "the depth that passed on " + who + " cannot be set: " + err.Error()
 	case c.st.WalkDepth == nil:
 		c.st.WalkDepth = &campaignWalkDepth{DispatchEnv: env, From: who + " (" + depth.Result + ")"}
-		c.say("every run walks the meaning graphs with %s, which %s", walkDepthText(env), c.st.WalkDepth.From)
+		c.say("every run walks the meaning graphs with %s, from %s", walkDepthText(env), c.st.WalkDepth.From)
 		return
 	case c.st.WalkDepth.From == "":
 		why = who + " chose " + walkDepthText(env)

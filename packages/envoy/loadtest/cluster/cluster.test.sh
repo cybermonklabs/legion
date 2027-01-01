@@ -12587,14 +12587,14 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-flag-apart
 FAKE_MAX_WAL_SIZE=1504 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --flag max_wal_size=16384
 ((RC == 1)) && grep -qF "the database of $inst does not run with the flags that the tool answers for it: max_wal_size (the flag 16384, the database 1504)" "$tmp/out" ||
   fail "prepare went on with a database that does not run with the instance's flag: exit $RC: $(cat "$tmp/out")"
-pass "a disk too small stops prepare naming it, leaving the instance with its delete command; a track_io_timing flag the tool's set leaves off stops it after the set, before up; a flag that the database does not run with stops it before the fill"
-}
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-flag-unknown
 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --flag pg_textsearch.memtable_pages_threshold=192
 ((RC == 1)) && grep -qF "the database of $inst does not run with the flags that the tool answers for it: pg_textsearch.memtable_pages_threshold (the flag 192, the database none)" "$tmp/out" ||
   fail "prepare went on with an extension's flag that its database does not know, or did not name it: exit $RC: $(tail -n 5 "$tmp/out")"
+pass "a disk too small stops prepare naming it, leaving the instance with its delete command; a track_io_timing flag the tool's set leaves off stops it after the set, before up; a flag that the database does not run with, or does not know, stops it before the fill"
+}
 
 part_prepare_track_stops() {
 
