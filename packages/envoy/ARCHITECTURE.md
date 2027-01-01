@@ -1852,8 +1852,8 @@ The four share one module, which pins their dependency versions, and one image; 
   It also ends the same way, with `store.ErrIndexBuildGaveWay`, where a migration run cancels one of its builds, or a statement of its own session, that holds a partition the migration waits for.
   A graph build can keep a transaction open for hours, so the reads that wait for the open transactions of all clients, or count them, pass over a session with its name and that key (`store.WritingClientBackend`).
   Those reads are the keyword table's reach, the recipients' catch-up, the keyword fill's load signal and the activation of search upkeep.
-  The copy of the work records into the graph (`graphstore.CopyStores`) waits for the open transactions too, and does not pass over such a session: a graph build only delays its proof.
   So send nothing on a graph build's connection that writes a row.
+  The copy of the work records into the graph (`graphstore.CopyStores`) waits for the open transactions too, and does not pass over such a session: a graph build only delays its proof.
 
 - The search coverage report in the worker's log (`embedqueue.RunReport`) holds sums over all projects and names no item and no project, because the log has more readers than the report.
   Its lines are written for an operator's alert rules, so a change of their words or fields needs the rules changed first.
