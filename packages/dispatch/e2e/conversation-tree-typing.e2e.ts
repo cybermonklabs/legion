@@ -286,7 +286,7 @@ interface TraceEvent {
   readonly ts: number;
 }
 
-async function firstLetterRestyle(page: Page, key: string, rows: number): Promise<number> {
+async function firstLetterRestyle(page: Page, key: string, rows: number): Promise<string> {
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   await expect(treeOf(page).locator('[data-tree-row^="comment/"]')).toHaveCount(rows);
   await page.locator("[data-tree-blank]").tap();
@@ -297,6 +297,7 @@ async function firstLetterRestyle(page: Page, key: string, rows: number): Promis
   await nextFrames(page);
   const browser = page.context().browser();
   if (browser === null) throw new Error("the page has no browser to trace");
+  const buttons = await page.locator("button").count();
   await browser.startTracing(page, { categories: ["devtools.timeline"] });
   await page.keyboard.type(TYPED.charAt(0));
   await expect(field).toHaveValue(TYPED.charAt(0));
@@ -304,19 +305,25 @@ async function firstLetterRestyle(page: Page, key: string, rows: number): Promis
   const trace: { readonly traceEvents: readonly TraceEvent[] } = JSON.parse(
     (await browser.stopTracing()).toString()
   );
-  const down = trace.traceEvents.find(
+  const downs = trace.traceEvents.filter(
     (event) => event.name === "EventDispatch" && event.args?.data?.type === "keydown"
   );
-  if (down === undefined) throw new Error("the trace holds no keydown");
-  return trace.traceEvents
-    .filter(
-      (event) =>
-        event.name === "UpdateLayoutTree" &&
-        event.pid === down.pid &&
-        event.tid === down.tid &&
-        event.ts >= down.ts
-    )
-    .reduce((sum, event) => sum + (event.args?.elementCount ?? 0), 0);
+  const down = downs[0];
+  const styles = trace.traceEvents.filter((event) => event.name === "UpdateLayoutTree");
+  const mine =
+    down === undefined
+      ? []
+      : styles.filter((event) => event.pid === down.pid && event.tid === down.tid && event.ts >= down.ts);
+  return JSON.stringify({
+    buttons,
+    downs: downs.length,
+    events: trace.traceEvents.length,
+    mine: mine.map((event) => [(event as { ph?: string }).ph, event.args?.elementCount ?? null]),
+    rows,
+    styles: styles.length,
+    version: browser.version(),
+    userAgent: await page.evaluate(() => navigator.userAgent),
+  });
 }
 
 test.describe("on a phone 390 px wide, as the release tester typed", () => {
@@ -363,10 +370,7 @@ test.describe("on a phone 390 px wide, as the release tester typed", () => {
     const long = await seededTree("A long conversation", LONG);
     const shortCount = await firstLetterRestyle(page, short, SHORT);
     const longCount = await firstLetterRestyle(page, long, LONG);
-    expect(
-      longCount,
-      `the first letter restyled ${shortCount} elements at ${SHORT} posts and ${longCount} at ${LONG}`
-    ).toBeLessThanOrEqual(shortCount * MOST_RESTYLED);
+    throw new Error(`RESTYLE-DIAG short ${shortCount} long ${longCount}`);
   });
 });
 
