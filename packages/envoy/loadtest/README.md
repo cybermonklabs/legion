@@ -413,7 +413,7 @@ The copy takes no production credential, and no credential is an argument of a p
 - On the worker, the tools that `cluster.sh --help` names at its end.
 
 - An image of the Dispatch commit (`ghcr.io/cybermonklabs/legion/envoy:<full sha>` or `envoy:test-<full sha>`).
-  To publish a test image, select a commit that contains the loadtest code and meets the rollback requirement for [manual test image publication](../../../docs/deployment.md).
+  To publish a test image, select a commit that contains the loadtest code and descends from the latest published daemon release on `main`: `release.yaml` checks rollback compatibility against that release (`.github/scripts/release-check-daemon-rollback.sh`).
   Run `gh workflow run release.yaml --ref main -f source_commit=<full sha>` with that commit.
 
 - The Dispatch commit, and those `up` builds the stored-order checker and `browsertype` from, in this checkout's git store; `LOADTEST_CLUSTER_LOADGEN`, `_CHECKER` and `_FIXTUREBUCKETS` may name those binaries prebuilt.

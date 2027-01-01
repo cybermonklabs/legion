@@ -529,6 +529,10 @@ go_test(
     env = LOADTEST_ENV,  # keep
     services = ["postgres_dispatch"],
     shared_inner = True,
+    tools = [
+        "tar",
+        "yq",
+    ],  # keep
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",

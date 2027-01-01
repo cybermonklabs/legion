@@ -624,7 +624,7 @@ func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
 
 func runNotesMigration(t *testing.T, s *Store, direction string) {
 	t.Helper()
-	seedSearchItemsExec(t, s, direction, notesMigration(t, direction))
+	execScript(t, testwait.Context(t), s, direction, notesMigration(t, direction))
 }
 
 func notesMigration(t *testing.T, direction string) string {
@@ -652,16 +652,18 @@ func TestTheMigrationOfTheNotesGivesUpBehindAnOpenTransaction(t *testing.T) {
 			t.Parallel()
 			s := openTestStore(t)
 			runNotesMigration(t, s, "down")
-			begin := func() pgx.Tx {
+			begin := func(on interface {
+				Begin(ctx context.Context) (pgx.Tx, error)
+			}) pgx.Tx {
 				t.Helper()
-				tx, err := s.Pool.Begin(t.Context())
+				tx, err := on.Begin(t.Context())
 				if err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { tx.Rollback(context.Background()) })
 				return tx
 			}
-			other, migrating := begin(), begin()
+			other, migrating := begin(s.Pool), begin(connectForTest(t, t.Context(), s))
 			if _, err := other.Exec(t.Context(), open.statement, open.args...); err != nil {
 				t.Fatal(err)
 			}

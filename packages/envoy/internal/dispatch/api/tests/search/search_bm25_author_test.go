@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -354,7 +355,7 @@ func TestAnAuthorSearchIsAsBeforeWhileTheAuthorIndexIsMissing(t *testing.T) {
 	if path := testserver.SearchPathOf(t, w.database, parameters); path != core.SearchBM25NarrowForTest {
 		t.Errorf("without %s the search reads on path %s, want narrow", store.SearchAuthorIndex, path)
 	}
-	if settings, reset := core.SearchParametersCountScanForTest(parameters); len(settings) != 0 || reset != "" {
+	if settings, reset := core.SearchParametersCountScanForTest(parameters); len(settings) != 0 || len(reset) != 0 {
 		t.Errorf("without %s the count runs under %v, want no setting", store.SearchAuthorIndex, settings)
 	}
 }
@@ -460,64 +461,76 @@ func TestNoSearchOfACommonWordScansAllOfAnAuthorsItems(t *testing.T) {
 		"bob", "issue", "'orreri'")
 }
 
+// The count by an author runs under settings of its own and ends with those that the search's
+// transaction began with, for the ranked read and for the built-in one, which begins with others.
+//
 // If this test fails because it is brittle, delete it.
 func TestAnAuthorsCountPutsTheReadsSettingsBack(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "AUTHBACK", "Harbour survey", "Readings of the old pump house.")
-	ctx := context.Background()
 	apitest.SearchComment(t, w.handler, w.issue, "bob", conditionMatch(1))
-	apitest.DrainSearchItems(t, ctx, w.database)
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, core.SearchBM25ReadPlanSettingsForTest); err != nil {
-		t.Fatal(err)
-	}
-	read := func() map[string]string {
-		t.Helper()
-		var settings map[string]string
-		if err := tx.QueryRow(ctx, `select jsonb_object_agg(name, setting) from pg_settings where name <> 'statement_timeout'`).Scan(&settings); err != nil {
-			t.Fatal(err)
-		}
-		return settings
-	}
-	changed := func(before, after map[string]string) []string {
-		var names []string
-		for name, value := range before {
-			if after[name] != value {
-				names = append(names, name)
+	apitest.DrainSearchItems(t, context.Background(), w.database)
+	for _, tt := range []struct {
+		name    string
+		builtin bool
+		moves   []string
+	}{
+		{"ranked", false, []string{"enable_bitmapscan", "enable_seqscan", "enable_sort", "work_mem"}},
+		{"built-in", true, []string{"work_mem"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			parameters := authorSearch("lantern keeper", "bob")
+			(*core.SearchParametersBuiltinForTest(&parameters)) = tt.builtin
+			ctx := t.Context()
+			tx, err := api.ServerBeginKeywordReadForTest(w.served, ctx, parameters, time.Minute)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		slices.Sort(names)
-		return names
-	}
-	before := read()
-	parameters := authorSearch("lantern keeper", "bob")
-	engine, err := core.ReadSearchEngineForTest(ctx, tx, (*core.SearchParametersTextForTest(&parameters)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	matched, err := core.CountAuthorFirstForTest(ctx, tx, parameters, engine, time.Now().Add(core.SearchStatementBound))
-	if err != nil || matched == nil || *matched != 1 {
-		t.Fatalf("the count of bob's matches is %v, %v; want his one comment", matched, err)
-	}
-	if left := changed(before, read()); len(left) > 0 {
-		t.Errorf("after the count the read runs with other values of %v than before it", left)
-	}
-	settings, _ := core.SearchParametersCountScanForTest(parameters)
-	for _, setting := range settings {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			t.Fatalf("%s: %v", setting, err)
-		}
-	}
-	for _, name := range []string{"enable_bitmapscan", "enable_seqscan", "enable_sort", "work_mem"} {
-		if !slices.Contains(changed(before, read()), name) {
-			t.Errorf("the count's settings leave %s as the read has it, so this test cannot see them kept", name)
-		}
-	}
-	if mode := read()["plan_cache_mode"]; mode != "force_custom_plan" {
-		t.Errorf("the count runs with plan_cache_mode %s, want force_custom_plan: a generic plan does not know the author", mode)
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			read := func() map[string]string {
+				t.Helper()
+				var settings map[string]string
+				if err := tx.QueryRow(ctx, `select jsonb_object_agg(name, setting) from pg_settings where name <> 'statement_timeout'`).Scan(&settings); err != nil {
+					t.Fatal(err)
+				}
+				return settings
+			}
+			changed := func(before, after map[string]string) []string {
+				var names []string
+				for name, value := range before {
+					if after[name] != value {
+						names = append(names, name)
+					}
+				}
+				slices.Sort(names)
+				return names
+			}
+			before := read()
+			engine, err := core.ReadSearchEngineForTest(ctx, tx, (*core.SearchParametersTextForTest(&parameters)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			matched, err := core.CountAuthorFirstForTest(ctx, tx, parameters, engine, time.Now().Add(time.Minute))
+			if err != nil || matched == nil || *matched != 1 {
+				t.Fatalf("the count of bob's matches is %v, %v; want his one comment", matched, err)
+			}
+			if left := changed(before, read()); len(left) > 0 {
+				t.Errorf("after the count the read runs with other values of %v than before it", left)
+			}
+			settings, _ := core.SearchParametersCountScanForTest(parameters)
+			for _, setting := range settings {
+				if _, err := tx.Exec(ctx, setting); err != nil {
+					t.Fatalf("%s: %v", setting, err)
+				}
+			}
+			for _, name := range tt.moves {
+				if !slices.Contains(changed(before, read()), name) {
+					t.Errorf("the count's settings leave %s as the read has it, so this test cannot see them kept", name)
+				}
+			}
+			if mode := read()["plan_cache_mode"]; mode != "force_custom_plan" {
+				t.Errorf("the count runs with plan_cache_mode %s, want force_custom_plan: a generic plan does not know the author", mode)
+			}
+		})
 	}
 }

@@ -37,6 +37,7 @@ const stackSeedWithStubbedServices = `
 set -euo pipefail
 source "$1/stack.sh"
 running() { [ "$1" = postgres ]; }
+postgres_locks_check() { :; }
 stop_one() { :; }
 start_dispatch() { :; }
 sql() {
