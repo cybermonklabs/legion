@@ -7,25 +7,23 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 
-import { isMissingOrForbidden } from "../../api/client";
+import { isInvalidQuery, isMissingOrForbidden } from "../../api/client";
 import {
   donePageQuery,
   donePartsServedQuery,
   everyDoneIssueQuery,
   type FactsByKey,
   factsOf,
-  isUnknownQueryValue,
   planFactsQuery,
 } from "../../api/done-issues";
 import { projectsQuery } from "../../api/queries";
 import { readAfresh } from "../../api/query-client";
 import { type ClosedWindow, holdsNoMoment, readWindow } from "../../lib/closed-window";
 import type { ListingRead } from "./issues-table-data";
-import { narrowsNothing, type View } from "./issues-table-model";
+import { columnFilterSpec, narrowsNothing, type View } from "./issues-table-model";
 import { DONE_SORT } from "./issues-table-view";
 
 const NO_FACTS: FactsByKey = {};
-const FILTERS_THAT_COUNT_NOTHING: readonly string[] = ["closed", "key", "title"];
 
 function inServerOrder(view: View, flagged: boolean): boolean {
   return (
@@ -78,7 +76,7 @@ function useStillListed(project: string, emptyAnswer: object | undefined): boole
 
 function useServedUntilRefused(error: Error | null): void {
   const client = useQueryClient();
-  const refused = isUnknownQueryValue(error);
+  const refused = isInvalidQuery(error);
   useEffect(() => {
     if (refused) client.setQueryData(donePartsServedQuery().queryKey, false);
   }, [client, refused]);
@@ -120,8 +118,9 @@ export function useDoneIssues(
   const ordered = inServerOrder(view, flagged);
   const served = useQuery({ ...donePartsServedQuery(), enabled: asks }).data;
   const paging = asks && ordered && served === true;
-  const counting = openFilter !== undefined && !FILTERS_THAT_COUNT_NOTHING.includes(openFilter);
+  const counting = openFilter !== undefined && columnFilterSpec(openFilter)?.kind === "picks";
   const readsEvery = asks && (!ordered || served === false || counting);
+  const within = hashKey([project, window]);
 
   const { read: page, shown } = useLastShown(
     {
@@ -131,18 +130,26 @@ export function useDoneIssues(
       }),
       enabled: paging,
     },
-    hashKey([project, window])
+    within
   );
   const every = useQuery({ ...everyDoneIssueQuery(project, window), enabled: readsEvery });
+  const [uncountedIn, setUncountedIn] = useState<string>();
+  const uncounted =
+    paging && (counting ? every.isError : uncountedIn === within && !every.isSuccess)
+      ? within
+      : undefined;
+  if (uncounted !== uncountedIn) setUncountedIn(uncounted);
   const everyRow = useMemo(
     () => every.data && { items: every.data, total: every.data.length },
     [every.data]
   );
-  const whole = !paging || (counting && everyRow !== undefined);
+  const whole = !paging || (counting && everyRow !== undefined && everyRow.total > 0);
   const source = whole ? every : page;
   const wholeAnswer = readsEvery ? everyRow : undefined;
   const answer = whole ? wholeAnswer : shown;
-  const error = paging || readsEvery ? source.error : null;
+  const failedCount =
+    source === page && uncounted !== undefined && every.isError ? every : undefined;
+  const error = paging || readsEvery ? (source.error ?? failedCount?.error ?? null) : null;
   useServedUntilRefused(error);
   useNotReadable(error, onNotReadable);
 
@@ -155,18 +162,19 @@ export function useDoneIssues(
     () => (answer?.items ?? []).filter(({ status }) => status === "done"),
     [answer]
   );
-  const isError = error !== null && !isUnknownQueryValue(error);
+  const isError = error !== null && !isInvalidQuery(error);
   const { refetch } = source;
+  const recount = failedCount?.refetch;
   const issues = useMemo(
     (): ListingRead => ({
       allIn: settled && whole,
       data: settled ? rows : undefined,
       isError,
       isPending: !settled && !isError,
-      refetch: () => refetch(),
+      refetch: () => Promise.all([refetch(), recount?.()]),
       total: answer?.total,
     }),
-    [answer, isError, refetch, rows, settled, whole]
+    [answer, isError, recount, refetch, rows, settled, whole]
   );
   const rowCount = whole || !known ? undefined : answer.total;
   return {
@@ -176,7 +184,7 @@ export function useDoneIssues(
     ),
     factsServed: served === true,
     read: enabled ? issues : undefined,
-    serverPage: useMemo(() => (rowCount === undefined ? undefined : { rowCount }), [rowCount]),
+    serverPage: rowCount === undefined ? undefined : { rowCount },
   };
 }
 
@@ -195,7 +203,7 @@ export function usePlanFacts(
   useNotReadable(read.error, onNotReadable);
   return {
     facts: useMemo(() => ({ ...shown, ...facts }), [facts, shown]),
-    failed: read.isError && !isUnknownQueryValue(read.error),
+    failed: read.isError && !isInvalidQuery(read.error),
     refetch: read.refetch,
   };
 }

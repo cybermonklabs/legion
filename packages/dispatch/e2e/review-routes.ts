@@ -417,6 +417,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "excluded",
+    name: "project-finished",
+    pattern: "/projects/:key/finished",
+    reason:
+      "It redirects to /projects/:key/issues?view=done, which the project-done entry already " +
+      "reviews (e2e/steps.e2e.ts).",
+  },
+  {
+    kind: "excluded",
     name: "project-pipeline",
     pattern: "/projects/:key/pipeline",
     reason:

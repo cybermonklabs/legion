@@ -6,7 +6,7 @@ import { issueSummary } from "./issue-picks";
 import { answerRequests } from "./network";
 
 const HOUR_MS = 3_600_000;
-export const NEWEST_CLOSE = Date.parse("2026-12-01T12:00:00Z");
+const NEWEST_CLOSE = Date.parse("2026-12-01T12:00:00Z");
 
 export function doneIssue(number: number, overrides: Partial<IssueSummary> = {}): IssueSummary {
   return {
@@ -55,10 +55,13 @@ export interface DoneServer {
   builds: readonly string[];
   facts: (key: string) => PlanFacts;
   failing: boolean;
-  hold: { readonly pages?: Promise<void>; readonly projects?: Promise<void> };
+  hold: {
+    readonly pages?: Promise<void>;
+    readonly projects?: Promise<void>;
+    readonly wholes?: Promise<void>;
+  };
   issues: IssueSummary[];
   older: boolean;
-  readonly builtReads: string[];
   readonly pages: URLSearchParams[];
   readonly projectReads: number[];
   readonly wholes: URLSearchParams[];
@@ -86,7 +89,7 @@ export const pagesWithFacts = (server: DoneServer) =>
   server.pages.filter((params) => params.get("include") === "plan_facts");
 
 export function answerDoneReads(
-  initial: Partial<Omit<DoneServer, "builtReads" | "pages" | "projectReads" | "wholes">> = {}
+  initial: Partial<Omit<DoneServer, "pages" | "projectReads" | "wholes">> = {}
 ): DoneServer {
   const server: DoneServer = {
     access: "granted",
@@ -97,7 +100,6 @@ export function answerDoneReads(
     issues: [],
     older: false,
     ...initial,
-    builtReads: [],
     pages: [],
     projectReads: [],
     wholes: [],
@@ -132,7 +134,6 @@ export function answerDoneReads(
     http.get("/api/v1/projects/:key/architecture-sources", () => Response.json([])),
     http.get("/api/v1/me/state", () => Response.json({})),
     http.get("/api/v2/dashboard-builds", () => {
-      server.builtReads.push(server.builds.join(" "));
       return Response.json({
         items: server.builds.map((entry, index) => ({ entry, serving: index === 0 })),
         limit: 50,
@@ -140,9 +141,10 @@ export function answerDoneReads(
         total: server.builds.length,
       });
     }),
-    http.get("/api/v1/issues", ({ request }) => {
+    http.get("/api/v1/issues", async ({ request }) => {
       const params = new URL(request.url).searchParams;
       server.wholes.push(params);
+      await server.hold.wholes;
       return (
         refusal(params) ??
         Response.json(

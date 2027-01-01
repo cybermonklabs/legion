@@ -3,7 +3,7 @@ import { queryOptions } from "@tanstack/react-query";
 
 import { readDeployment } from "../features/shell/DeploymentResilience";
 import { type ClosedWindow, windowEnds } from "../lib/closed-window";
-import { ApiError, api, isReadRefusal } from "./client";
+import { api, isReadRefusal } from "./client";
 import type { Query } from "./paths";
 import { boardMovesSettled, projectIssuesQueryKey } from "./queries";
 import { queryRetry } from "./query-client";
@@ -45,9 +45,6 @@ async function readIssues(
   );
   return { items: items ?? [], total: total ?? 0 };
 }
-
-export const isUnknownQueryValue = (error: unknown): boolean =>
-  error instanceof ApiError && error.status === 400 && error.code === "INVALID_QUERY";
 
 export const issueCountQuery = (project: string, statuses: readonly string[]) =>
   queryOptions({

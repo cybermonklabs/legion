@@ -867,6 +867,12 @@ function changesReferenceGraph(event: DispatchEvent): boolean {
   }
 }
 
+function movesIssueCounts(event: DispatchEvent): boolean {
+  if (event.type !== "issue.updated")
+    return event.type === "issue.created" || event.type === "issue.closed";
+  return issueChanges(event)?.has("status") !== false;
+}
+
 const EVERY_ISSUE_MAP: RefreshTarget = { queryKey: ["issue-map"] };
 
 function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarget[] {
@@ -1454,7 +1460,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return document === undefined ? [] : indexedDocumentTargets(document);
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
-    return [{ queryKey: doneIssuesKey(event.project || issueProject(event.payload.issue)) }];
+    return [
+      {
+        matchesKey: (key) => key[4] !== "every",
+        queryKey: doneIssuesKey(event.project || issueProject(event.payload.issue)),
+      },
+    ];
   }
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
@@ -1528,7 +1539,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     { exact: true, queryKey: ["issue", key] },
     { exact: true, queryKey: ["issue", key, "full"] },
     { queryKey: ["events", key] },
-    { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
+    {
+      ...(movesIssueCounts(event) ? undefined : { matchesKey: (read) => read[3] !== "count" }),
+      queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project],
+    },
     {
       ...documentIssueQueries,
       when: (data) => rowsOf<Pick<IssueSummary, "key">>(data).some((row) => row.key === key),

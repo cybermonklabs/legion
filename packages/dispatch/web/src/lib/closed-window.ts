@@ -31,8 +31,7 @@ function readEnd(text: string): number | null | undefined {
 
 const FIRST_TIME_THE_LIST_ROUTE_READS = Date.parse("0000-01-01T00:00:00Z");
 
-export function readWindow(value: string | undefined, nowMs: number): ClosedWindow | undefined {
-  if (value === undefined) return undefined;
+export function readWindow(value: string, nowMs: number): ClosedWindow | undefined {
   const days = /^(\d+)d$/.exec(value);
   if (days !== null) {
     const count = Number(days[1]);
@@ -51,10 +50,7 @@ function readRange(value: string): ClosedWindow | undefined {
   return { from, to };
 }
 
-export function inWindow(
-  closedAt: string | null | undefined,
-  window: ClosedWindow | undefined
-): boolean {
+export function inWindow(closedAt: string | null, window: ClosedWindow | undefined): boolean {
   if (window === undefined) return true;
   const at = Date.parse(closedAt ?? "");
   if (Number.isNaN(at)) return false;

@@ -33,6 +33,7 @@ import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
+  buildDoneIssuesPath,
   buildProjectPath,
   type ProjectTab,
   parseProjectPath,
@@ -75,10 +76,12 @@ const TABLE_TABS = "project-issue-view";
 
 function ProjectIssues({
   onNotReadable,
+  onOpen,
   project,
   view,
 }: {
   onNotReadable: () => void;
+  onOpen: () => void;
   project: string;
   view: IssuesView;
 }): ReactNode {
@@ -90,16 +93,22 @@ function ProjectIssues({
     ...issueCountQuery(project, openIssueStatuses),
     enabled: view !== "open",
   }).data;
-  const counts = { done, open };
+  const counts = { done: done || undefined, open: open || undefined };
   if (listed?.view === view && listed.count !== undefined) counts[view] = listed.count;
-  const issues = buildProjectPath({ kind: "issues", project });
   return (
     <>
       <Tabs
         activeTab={view}
         ariaLabel="Issues"
         idPrefix={TABLE_TABS}
-        onSelect={(next) => navigate(next === "done" ? `${issues}?view=done` : issues)}
+        onSelect={(next) => {
+          if (next === "done") {
+            navigate(buildDoneIssuesPath(project));
+            return;
+          }
+          onOpen();
+          navigate(buildProjectPath({ kind: "issues", project }));
+        }}
         tabs={[
           { count: counts.open, id: "open", label: "Open" },
           { count: counts.done, id: "done", label: "Done" },
@@ -382,6 +391,7 @@ function ProjectPageContent(): ReactNode {
           shownView === "list" ? (
             <ProjectIssues
               onNotReadable={onNotReadable}
+              onOpen={() => setIssueView("list")}
               project={route.project}
               view={issuesView}
             />

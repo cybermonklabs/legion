@@ -527,6 +527,10 @@ export function isMissingOrForbidden(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 403 || error.status === 404);
 }
 
+export function isInvalidQuery(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 400 && error.code === "INVALID_QUERY";
+}
+
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&

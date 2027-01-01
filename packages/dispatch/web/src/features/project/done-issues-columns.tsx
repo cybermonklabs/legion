@@ -25,17 +25,20 @@ export const PlanFactsContext = createContext<FactsByKey>({});
 const MINUTE_MS = 60_000;
 const FACT = `text-xs ${textSecondaryOnCanvas}`;
 const NUMBER = `block text-right whitespace-nowrap tabular-nums ${FACT}`;
+const NO_FACT = <span className={`block ${FACT}`}>—</span>;
 
 const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
 function WholeOnPress({
   children,
   label,
+  strong,
   words,
 }: {
   children: ReactNode;
   label: string;
-  words: ReactNode;
+  strong?: string;
+  words: string;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   return (
@@ -47,6 +50,9 @@ function WholeOnPress({
         }}
         label={
           <span className="block min-w-0 truncate underline decoration-dotted underline-offset-2">
+            {strong === undefined ? null : (
+              <strong className={textPrimaryOnCanvas}>{strong} </strong>
+            )}
             {words}
           </span>
         }
@@ -65,7 +71,7 @@ const planName = ({ source }: PlanRecord) => (source === "owner" ? "Owner" : "De
 
 function PlanCell({ issue, plans }: { issue: string; plans: readonly PlanRecord[] }): ReactNode {
   const [newest] = plans;
-  if (newest === undefined) return <span className={FACT}>—</span>;
+  if (newest === undefined) return NO_FACT;
   const runs = new Set(plans.map(({ generation }) => generation)).size;
   const words = [
     planName(newest),
@@ -80,7 +86,7 @@ function PlanCell({ issue, plans }: { issue: string; plans: readonly PlanRecord[
             {`${planName(plan)} plan · run ${plan.generation}`}
             {plan.version === null ? null : ` · version ${plan.version}`}
           </h3>
-          <ol className={`mt-1 list-decimal space-y-0.5 pl-6 ${textSecondaryOnCanvas}`}>
+          <ol className={`mt-1 list-decimal space-y-1 pl-6 ${textSecondaryOnCanvas}`}>
             {(plan.tasks ?? []).map((task) => (
               <li key={task.id}>
                 <span className={textPrimaryOnCanvas}>{task.id}</span>
@@ -104,18 +110,12 @@ function RatingCell({
   ratings: NonNullable<PlanFacts["ratings"]>;
 }): ReactNode {
   const [first] = ratings;
-  if (first === undefined) return <span className={FACT}>—</span>;
+  if (first === undefined) return NO_FACT;
   return (
     <WholeOnPress
       label={`The rating of ${issue}`}
-      words={
-        <>
-          <strong className={textPrimaryOnCanvas}>
-            {ratings.map(({ rating }) => score(rating)).join(", ")}
-          </strong>{" "}
-          {first.reason}
-        </>
-      }
+      strong={ratings.map(({ rating }) => score(rating)).join(", ")}
+      words={first.reason}
     >
       {ratings.map(({ rating, reason, step_id: step }) => (
         <p className={textSecondaryOnCanvas} key={step}>
@@ -126,7 +126,7 @@ function RatingCell({
   );
 }
 
-export function planDuration({
+function planDuration({
   ended_at: ended,
   started_at: started,
 }: Pick<PlanFacts, "ended_at" | "started_at">): string {

@@ -1,10 +1,10 @@
 import type { LayoutColumns } from "../../components/table-layout";
-import { TwoLineTitle } from "./done-issues-columns";
+import { FACT_COLUMNS, TwoLineTitle } from "./done-issues-columns";
 import { issueTableLayout, type useIssueTableColumns } from "./issues-table-columns";
 import { ALL_ROWS, PAGE_SIZES } from "./issues-table-model";
 import { doneColumnIds } from "./issues-table-view";
 
-const FACTS = ["plan", "duration", "attempts", "failures", "fixes", "retro"] as const;
+const FACTS = FACT_COLUMNS.map(({ id }) => id);
 const PINS = ["priority", "key", "title"] as const;
 const PHONE_PINS = ["key"];
 

@@ -322,9 +322,13 @@ export function retiredProjectTabRedirect(pathname: string): string | undefined 
   if (project === undefined || !RETIRED_PROJECT_TABS.includes(tab)) {
     return undefined;
   }
-  const issues = buildProjectPath({ kind: "issues", project });
-  return tab === "finished" ? `${issues}?view=done` : issues;
+  return tab === "finished"
+    ? buildDoneIssuesPath(project)
+    : buildProjectPath({ kind: "issues", project });
 }
+
+export const buildDoneIssuesPath = (project: string): string =>
+  `${buildProjectPath({ kind: "issues", project })}?view=done`;
 
 export function buildIssuePath(route: IssueRoute): string {
   const issue = `/issues/${encodeURIComponent(route.key)}`;

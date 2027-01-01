@@ -1101,10 +1101,10 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"include=plan_facts adds plan_facts to each row, the facts of the issue's plans and runs: plans, ratings, "+
 	"started_at, ended_at, attempts, failures, experiment, variant, set_model_steps and fixes, each as "+
 	"GET /api/v2/projects/{key}/plans answers it of a done issue. The first of plans is the newest. An issue that is "+
-	"not done has what its runs hold so far, and one that Legion never ran has none of them. None of them counts a "+
-	"run that was recorded by an agent of a project the reader may not see. The facts of the page's issues are read "+
-	"together. include=plan_facts beside changed_after is 400 INVALID_QUERY, as include=steps is: a plan write and a "+
-	"step write append no event of their issue. "+
+	"not done has what its runs hold so far, and one that Legion never ran has no plan, no rating, null times and "+
+	"counts of 0. No count holds a run that was recorded by an agent of a project the reader may not see. The facts "+
+	"of the page's issues are read together. include=plan_facts beside changed_after is 400 INVALID_QUERY, as "+
+	"include=steps is: a plan write and a step write append no event of their issue. "+
 	"include=billing_owner_email adds the assignee's email or the project default for an unassigned issue. "+
 	"The billing owner is null for private issues or when there is no assignee or default.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,

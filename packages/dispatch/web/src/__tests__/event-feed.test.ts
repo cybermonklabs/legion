@@ -2027,7 +2027,7 @@ test("closing a pull request does not refresh verification results", () => {
     { exact: true, queryKey: ["issue", "CORE-1"] },
     { exact: true, queryKey: ["issue", "CORE-1", "full"] },
     { queryKey: ["events", "CORE-1"] },
-    { queryKey: ["issues", "project", "CORE"] },
+    { matchesKey: expect.any(Function), queryKey: ["issues", "project", "CORE"] },
     { queryKey: ["issues", "query"], when: expect.any(Function) },
     { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
   ]);
@@ -2397,12 +2397,46 @@ test("a live accepted run report refreshes its issue without a reload", () => {
   expect(refreshedReads(incoming)).not.toContain("unrelatedDetail");
 });
 
+test("an event reads the count of a tab again only when it can move an issue between the tabs", () => {
+  const readsAgain = (incoming: DispatchEvent) => {
+    const client = new QueryClient();
+    const keys = [
+      issueCountQuery("CORE", ["done"]).queryKey,
+      projectIssuesQuery("CORE", []).queryKey,
+      [...doneIssuesKey("CORE"), "page", {}, 50, 0],
+    ];
+    for (const key of keys) client.setQueryData(key, {});
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    return keys.map((key) => client.getQueryState(key)?.isInvalidated);
+  };
+  const updated = (changed?: string[]) => event("issue.updated", issue({ ancestors: [], changed }));
+  for (const moving of [
+    event("issue.created", issue({ ancestors: [] })),
+    event("issue.closed", issue({ ancestors: [] })),
+    updated(["status"]),
+    updated(),
+  ]) {
+    expect(readsAgain(moving), moving.type).toEqual([true, true, true]);
+  }
+  for (const staying of [updated(["title"]), eventsByType["comment.created"]]) {
+    expect(readsAgain(staying), staying.type).toEqual([false, true, true]);
+  }
+});
+
 test.each(["step.recorded", "plan.recorded"] as const)(
   "a %s refreshes Done for the issue's project without a reload",
   (type) => {
     const incoming = eventsByType[type];
     expect(reloadsOnLive(incoming)).toEqual([]);
-    expect(eventRefreshTargets(incoming, "alice")).toEqual([{ queryKey: doneIssuesKey("CORE") }]);
+    const client = new QueryClient();
+    const read = (...rest: unknown[]) => [...doneIssuesKey("CORE"), ...rest];
+    const withFacts = [read("page", {}, 50, 0), read("facts", "CORE-1")];
+    const withoutFacts = [read("every", {}), [...doneIssuesKey("OTHER"), "page", {}, 50, 0]];
+    for (const key of [...withFacts, ...withoutFacts]) client.setQueryData(key, {});
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    const again = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated;
+    expect(withFacts.map(again)).toEqual([true, true]);
+    expect(withoutFacts.map(again)).toEqual([false, false]);
   }
 );
 

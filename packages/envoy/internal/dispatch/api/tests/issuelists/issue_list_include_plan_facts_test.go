@@ -3,6 +3,7 @@
 package issuelists_test
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -11,9 +12,11 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var factsOfPlansAlone = []string{"issue", "title", "closed_at", "plan", "duration_seconds", "failed_steps"}
@@ -137,6 +140,42 @@ func TestTheListOfDoneIssuesCarriesTheFactsOfTheirPlans(t *testing.T) {
 					t.Errorf("%s shows %s %q: %t, want %t", target, reader.login, text, !reader.seesVault, reader.seesVault)
 				}
 			}
+		}
+	}
+}
+
+func TestEachPageReadsPlanFactsWithAPlanForItsKeys(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	keys := apitest.CreateListedIssues(t, handler, "SEEN", 3)
+	for index, key := range keys {
+		apitest.CloseIssueAt(t, handler, database, key, apitest.At(index))
+	}
+	if err := storetest.RunScript(ctx, database.Pool, `do $$ begin
+		execute format('alter database %I set plan_cache_mode = force_generic_plan', current_database());
+	end $$`); err != nil {
+		t.Fatalf("make generic plans the database's default: %v", err)
+	}
+	rig := newContinuationRig(t, database, newFakeListenerServer(t, &apitest.FakeRoster{}))
+	const byOffset = "/api/v2/issues?project=SEEN&status=done&sort=-closed_at&include=plan_facts&limit=1"
+	later, _ := apitest.NextTargetOf(t, rig.serve(t, "alice", byOffset+"&continuation=true"))
+	for _, target := range []string{byOffset, byOffset + "&continuation=true", later, byOffset + "&key=" + keys[0]} {
+		var modes []string
+		rig.trace.setHook(func(_ context.Context, connection *pgx.Conn, sql string, _ []any) {
+			if !strings.Contains(sql, "records as (") {
+				return
+			}
+			var mode string
+			if err := connection.QueryRow(ctx, `select current_setting('plan_cache_mode')`).Scan(&mode); err != nil {
+				t.Errorf("%s: read the plan mode of the facts statement: %v", target, err)
+			}
+			modes = append(modes, mode)
+		})
+		apitest.WantStatus(t, target, rig.serve(t, "alice", target), http.StatusOK)
+		rig.trace.setHook(nil)
+		if !slices.Equal(modes, []string{"force_custom_plan"}) {
+			t.Errorf("%s reads the plan facts under plan_cache_mode %v, want once under force_custom_plan", target, modes)
 		}
 	}
 }

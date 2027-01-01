@@ -303,9 +303,6 @@ export function IssuesTable({
         ownLayout?.pins
       );
   const project = "project" in listing ? listing.project : undefined;
-  // One stored layout per view of a project, one per layout a caller names, and one for every
-  // other scoped table: the work advancing any priority is one table, so a reader who drags a
-  // column on it drags it for every priority, and not once per priority.
   const layout = useTableLayout(
     tableStorageKey(inDone ? `${project}:done` : (ownLayout?.key ?? project ?? SCOPED_LAYOUT_KEY)),
     columnsLayout

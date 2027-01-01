@@ -229,7 +229,7 @@ const renderings = (
     cell: ({ row }) => {
       const at = row.original.issue.closed_at;
       return at === null ? null : (
-        <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`} />
+        <Timestamp at={at} className={`block whitespace-nowrap text-xs ${textMutedOnCanvas}`} />
       );
     },
   },

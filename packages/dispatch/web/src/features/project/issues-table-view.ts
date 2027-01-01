@@ -17,10 +17,8 @@ import {
 
 export type IssuesView = "done" | "open";
 
-const VIEW_PARAM = "view";
-
 export const issuesViewOf = (params: URLSearchParams): IssuesView =>
-  params.get(VIEW_PARAM) === "done" ? "done" : "open";
+  params.get("view") === "done" ? "done" : "open";
 
 export const DONE_SORT: SortingState = [{ id: "closed", desc: true }];
 

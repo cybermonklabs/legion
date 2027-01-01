@@ -230,7 +230,7 @@ type PlanRecord = report.PlanRecord
 // PlanAttemptSummary names the attempt of one plan task and whether it is running or waiting.
 type PlanAttemptSummary = report.PlanAttemptSummary
 
-// PlanRating is the rating of one retro of a finished issue: the rating, 1 to 5, the agent that did
+// PlanRating is the rating of one retro of an issue: the rating, 1 to 5, the agent that did
 // the retro gave the plan, its reason, the retro's step record and the moment it ended, null where
 // its end never reached Dispatch.
 type PlanRating struct {

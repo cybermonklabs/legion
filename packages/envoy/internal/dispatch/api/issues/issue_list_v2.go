@@ -168,12 +168,15 @@ func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV
 	return nil
 }
 
-func issuesPlanFacts(ctx context.Context, q store.Queryer, keys, visibleProjects []string) (map[string]*model.PlanFacts, error) {
-	plans, err := workflowstore.PlansOfIssues(ctx, q, keys, visibleProjects)
+func issuesPlanFacts(ctx context.Context, tx pgx.Tx, keys, visibleProjects []string) (map[string]*model.PlanFacts, error) {
+	if _, err := tx.Exec(ctx, store.LocalSettingSQL, "plan_cache_mode", "force_custom_plan"); err != nil {
+		return nil, err
+	}
+	plans, err := workflowstore.PlansOfIssues(ctx, tx, keys, visibleProjects)
 	if err != nil {
 		return nil, err
 	}
-	facts, err := legionkit.PlanFactsOf(ctx, q, plans)
+	facts, err := legionkit.PlanFactsOf(ctx, tx, plans)
 	if err != nil {
 		return nil, err
 	}

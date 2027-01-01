@@ -1,7 +1,7 @@
 import { type InfiniteData, useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 
-import { ApiError } from "../../api/client";
+import { isInvalidQuery } from "../../api/client";
 import { queryRetry, useFailedRead } from "../../api/query-client";
 import { sameRead } from "../../api/read-purpose";
 import { conversationTreeKey } from "./conversation-tree-key";
@@ -26,12 +26,8 @@ export interface ConversationTreeRead {
   retry(): void;
 }
 
-function invalidQuery(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 400 && error.code === "INVALID_QUERY";
-}
-
 export function treeRetry(failureCount: number, error: Error): boolean {
-  return !invalidQuery(error) && queryRetry(failureCount, error);
+  return !isInvalidQuery(error) && queryRetry(failureCount, error);
 }
 
 export async function readWholeTree(
@@ -53,7 +49,7 @@ export async function readWholeTree(
       } while (cursor !== null);
       return { pageParams, pages };
     } catch (error) {
-      if (cursor === null || !invalidQuery(error) || restarts >= CURSOR_RESTARTS) throw error;
+      if (cursor === null || !isInvalidQuery(error) || restarts >= CURSOR_RESTARTS) throw error;
     }
   }
 }

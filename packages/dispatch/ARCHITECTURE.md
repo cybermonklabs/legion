@@ -50,7 +50,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - A project's done issues: `api/done-issues.ts`, which `features/project/done-issues-data.ts` reads in one of two ways.
   In the view's own order, newest close first with no narrowing but a Closed window, the server pages, and each row brings the facts of its plan.
-  In any other order, and with any other filter, the browser sorts and filters one whole list, and reads the facts by key for the rows on screen alone, because the whole list has no facts and a project can have thousands of done issues.
+  In any other order, and with any other filter, the browser sorts and filters one whole list, and reads the facts by key for the rows of the table's page, because the whole list has no facts and a project can have thousands of done issues.
   The page asks for the newer values of the route only while one build serves (`readDeployment`), since a server of the build before refuses them; until then it lists the whole and leaves the facts empty.
   `GET /api/v2/issues` answers a project that the reader lost with an empty list, as it answers a project with no done issue.
   So the view believes an empty answer only after a read of the projects that started later still lists the project, and shows that it loads until then.
@@ -60,7 +60,7 @@ Each concern goes through one module (paths under `web/src/`):
   An issue that itself moves or joins while another leaves, within one walk, can still be missing from that walk, and the one that left can still be in it.
   A document's issue query (`api/issue-query.ts`) reads pages through the same reader, from the issue collection that filters rows by the reader's access.
   An issue that does not change is never lost, and the read that the change's event brings corrects the table; Finish of an interrupted table action has no such read.
-  Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
+  Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's open issues.
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
 - A priority's history: `everyPriorityAct` in `api/queries.ts` reads it oldest first and without `api/whole-list.ts`, because it grows at its end, so an act that lands meanwhile shifts no page and needs no new walk.

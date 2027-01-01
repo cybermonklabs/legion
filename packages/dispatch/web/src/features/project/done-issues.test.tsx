@@ -277,6 +277,80 @@ test("a failed read of Done says so, and a retry that succeeds clears it", async
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+const withOneOlderLabel = () =>
+  [...doneIssues(60), doneIssue(61, { labels: ["bug"] })].map((issue) =>
+    issue.key === "CORE-1" ? { ...issue, labels: ["docs"] } : issue
+  );
+
+test("a filter menu whose count could not be read says so, and one retry reads it again", async () => {
+  const server = answerDoneReads({ issues: withOneOlderLabel() });
+  openProject();
+  const user = userEvent.setup();
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-61"));
+  server.failing = true;
+  await user.click(screen.getByRole("button", { name: "Filter Labels" }));
+  expect(await screen.findByRole("option", { name: /^bug/ })).toBeVisible();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load issues.");
+  expect(keysShown()[0], "the page that was read stays").toBe("CORE-61");
+
+  await user.click(screen.getByRole("button", { name: /Next/ }));
+  await waitFor(() =>
+    expect(screen.queryByRole("table", { name: "Done issues table" })).toBeNull()
+  );
+  server.failing = false;
+  await user.click(screen.getByRole("button", { name: "Retry loading issues" }));
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-11"));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(server.wholes).toHaveLength(2);
+  await user.click(screen.getByRole("button", { name: "Filter Labels" }));
+  expect(await screen.findByRole("option", { name: /^docs/ })).toBeVisible();
+});
+
+test("a count that fails after its filter menu closed says nothing", async () => {
+  const count = Promise.withResolvers<void>();
+  const server = answerDoneReads({ hold: { wholes: count.promise }, issues: withOneOlderLabel() });
+  const client = openProject();
+  const user = userEvent.setup();
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-61"));
+  await user.click(screen.getByRole("button", { name: "Filter Labels" }));
+  await waitFor(() => expect(server.wholes).toHaveLength(1));
+  await user.keyboard("{Escape}");
+  server.failing = true;
+  count.resolve();
+  await waitFor(() => expect(client.isFetching({ queryKey: doneIssuesKey("CORE") })).toBe(0));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(keysShown()[0]).toBe("CORE-61");
+});
+
+test("a filter menu of a list with no done issue stays open", async () => {
+  const server = answerDoneReads();
+  const client = openProject();
+  const user = userEvent.setup();
+  await screen.findByText("This project has no done issues.");
+  await user.click(screen.getByRole("button", { name: "Filter Labels" }));
+  await waitFor(() => expect(server.wholes).toHaveLength(1));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(screen.getByRole("button", { name: "Filter Labels" })).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
+});
+
+test("a search that could not be read leaves no error over the page once it is cleared", async () => {
+  const server = answerDoneReads({ issues: doneIssues(2) });
+  openProject();
+  const user = userEvent.setup();
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-2", "CORE-1"]));
+  server.failing = true;
+  await user.type(screen.getByRole("searchbox"), "Work 1");
+  await screen.findByRole("alert");
+
+  server.failing = false;
+  await user.clear(screen.getByRole("searchbox"));
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-2", "CORE-1"]));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("an address past the last page opens the last page", async () => {
   answerDoneReads({ issues: doneIssues(30) });
   openProject("/projects/CORE/issues?view=done&size=25&page=9");
@@ -300,6 +374,29 @@ test("the tabs change the view, and an unknown view is the open issues", async (
   await user.click(await screen.findByRole("tab", { name: "Open 1" }));
   await waitFor(() => expect(keysShown()).toEqual(["CORE-2"]));
   expect(screen.getByTestId("location")).toHaveTextContent(/^\/projects\/CORE\/issues$/);
+});
+
+test("the tab Open pressed in Done lists the open issues for a reader who prefers the Board", async () => {
+  answerDoneReads({
+    issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+  });
+  localStorage.setItem(VIEW_PREFERENCE, "board");
+  openProject("/projects/CORE/issues?view=done", (client) =>
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" })
+  );
+  const user = userEvent.setup();
+  await rowShown("CORE-1");
+  await user.click(await screen.findByRole("tab", { name: "Open 1" }));
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-2"]));
+  expect(screen.getByRole("tab", { name: "Open 1" })).toHaveFocus();
+});
+
+test("a tab that is not open gives no number for an empty answer", async () => {
+  answerDoneReads({ issues: doneIssues(1) });
+  openProject();
+  await screen.findByRole("tab", { name: "Done 1" });
+  await rowShown("CORE-1");
+  expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
 });
 
 test("the Board picked in Done opens the Board of the open issues", async () => {

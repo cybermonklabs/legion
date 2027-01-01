@@ -58,7 +58,7 @@ type finishedIssuesRead struct {
 func (s *Server) readProjectFinished(ctx context.Context, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
 	var read finishedIssuesRead
 	err := legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
-		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -68,9 +68,7 @@ func (s *Server) readProjectFinished(ctx context.Context, project string, window
 		if _, err := s.LoadProject(ctx, tx, project); err != nil {
 			return err
 		}
-		if core.ViewerHidesRows(ctx) {
-			filter.VisibleProjects = append([]string{}, viewer.Sees...)
-		}
+		filter.VisibleProjects = core.SeenProjects(ctx, nil)
 		read, err = projectFinishedIssues(ctx, tx, project, window, filter)
 		return err
 	})
@@ -96,9 +94,8 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 			Issue: issue.Issue, Title: issue.Title, ClosedAt: issue.ClosedAt, FailedSteps: issue.FailedSteps,
 			PlanFacts: facts[index],
 		}
-		if issue.Plan != nil {
-			plan := core.PlanRecord(*issue.Plan)
-			listed.Plan = &plan
+		if len(listed.Plans) != 0 {
+			listed.Plan = &listed.Plans[0]
 		}
 		if issue.StartedAt != nil && issue.EndedAt != nil && !issue.EndedAt.Before(*issue.StartedAt) {
 			seconds := int64(issue.EndedAt.Sub(*issue.StartedAt) / time.Second)

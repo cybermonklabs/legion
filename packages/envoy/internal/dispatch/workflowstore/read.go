@@ -516,7 +516,9 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 // order. An issue that is not done is answered with what its records hold so far, and with a zero
 // ClosedAt while it is open. A key that names no issue is not answered. It is one statement,
 // whatever the number of keys. A run that an agent of another project recorded is left out where
-// visibleProjects, as PlansFilter.VisibleProjects, does not list that project.
+// visibleProjects, as PlansFilter.VisibleProjects, does not list that project. A generic plan of the
+// statement expects ten keys and joins the records of more by a nested loop, so a transaction that
+// reads a page sets plan_cache_mode to force_custom_plan first.
 func PlansOfIssues(ctx context.Context, q store.Queryer, keys, visibleProjects []string) ([]IssuePlan, error) {
 	read, err := readPlans(ctx, q, plansStatement(`listed as (
 			select i.key, i.project_key, i.title, i.closed_at
@@ -536,8 +538,6 @@ const (
 
 func plansRunsVisible(project, visible string) (native, positional string) {
 	native = `(` + visible + `::text[] is null or a.team_project in ('', ` + project + `) or a.team_project = any(` + visible + `))`
-	// Positional records name the writer, not a team_project column. Use the same
-	// provenance as DispatchWorkflowActor.HiddenFrom.
 	daemonProject := func(session string) string {
 		return `substring(` + session + ` from '^` + contracts.LegionDaemonSessionPrefix + `(.*)$')`
 	}
@@ -740,13 +740,8 @@ func readPlans(ctx context.Context, q store.Queryer, statement string, arguments
 	return read, nil
 }
 
-// projectPlansAttempt is the kind the plans statement gives the row of an attempt, beside the
-// node kinds of its other rows.
 const projectPlansAttempt = "task_attempt"
 
-// projectRun is one run of an issue as ProjectPlans and PlansOfIssues count it: its id, its start and end
-// (nil where it holds none), whether it is of kind step and failed, and whether it names a
-// fix_check.
 type projectRun struct {
 	id          string
 	start, end  *time.Time
@@ -781,17 +776,12 @@ func (issue *IssuePlan) addRun(run projectRun) {
 	}
 }
 
-// projectAttempt is one attempt of the task path as ProjectPlans and PlansOfIssues read it: its run, its generation
-// (its plan node's, else the one its generated task names, else 0), and the rating of its standing
-// report where it is a retro (nil otherwise), without its end, which comes from the run.
 type projectAttempt struct {
 	run        projectRun
 	generation int64
 	rating     *Rating
 }
 
-// attemptFrom reads one attempt row of the plans statement, as the Steps read reads the attempt
-// (projectNativeSteps): a generated merger or retro task is no step, so its failure is no failure.
 func attemptFrom(id, taskKey string, started, ended *time.Time, generation *int64, decision *string, rating *int64,
 	reason *string, fixCheck *string) projectAttempt {
 	duty, generated := generatedTaskOf(taskKey)
