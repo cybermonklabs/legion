@@ -525,6 +525,9 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 		"/api/v2/issues/" + issue.Key + "/artifacts?include=text&slug=" + document.Slug,
 		"/api/v2/issues/" + issue.Key + "/artifacts?include=text",
 		"/api/v2/projects/" + document.Project + "/artifacts?include=text,blocks",
+		"/api/v2/artifacts?issue=" + issue.Key + "&include=text&slug=" + document.Slug,
+		"/api/v2/artifacts?project=" + document.Project + "&include=text,blocks",
+		"/api/v2/artifacts?ids=" + document.ID + "&include=blocks",
 	} {
 		outside := pageRequest(t, handler, http.MethodGet, route, nil, apitest.CurrentPageBuild, true)
 		body := apitest.DecodeBody[apidocuments.OutsideSchemaTextForTest](t, outside)

@@ -149,6 +149,12 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	worker.Session, worker.Projects = "ses_route_auth_work01", []string{"AUTH"}
 	broker.Says(provenWorker.brokerToken, worker)
 	policyPath := strings.NewReplacer("{key}", issue, "{run}", "00000000-0000-0000-0000-000000000002", "{task}", "missing-task")
+	entries := map[string]core.ApiRouteForTest{}
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(served)) {
+		if route.Ref.Entry {
+			entries[route.Method+" "+route.Pattern] = route
+		}
+	}
 	sendProbe := func(t *testing.T, route core.ApiRouteForTest, caller authProbe, target, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
@@ -162,7 +168,8 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		serving := handler
 		if route.Ref.Entry {
 			alone := http.NewServeMux()
-			alone.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
+			name := route.Method + " " + route.Pattern
+			alone.Handle(name, api.ServerRouteHandlerForTest(served, entries[name]))
 			serving = alone
 		}
 		answered := make(chan *httptest.ResponseRecorder, 1)
