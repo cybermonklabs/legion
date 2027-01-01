@@ -1,9 +1,9 @@
 kind: Fixed
 body: |-
   A status write that takes an issue to done, with no close request, no longer skips the issue's Verification
-  checks when no merged pull request is attributed to the issue but a task of its workflow delivered a merge.
+  checks when no merged pull request is attributed to the issue but a pull request of a task of its workflow merged.
   The write then runs every check of the Verification document, as it does for an issue with a merged pull
-  request, and judges each `after_merge` and `default_branch` check at the merges the tasks delivered: such a
+  request, and judges each `after_merge` and `default_branch` check at the merges of the tasks' pull requests: such a
   check passes only with a pass on a build proved to contain each merge, as a verified close requires. A build
   that GitHub cannot compare with a merge leaves the check unread; when every check that does not pass is
   unread, the write answers 503 and asks the caller to retry. Before, the write closed the issue without reading
