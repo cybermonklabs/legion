@@ -29,8 +29,8 @@ In any other package it leaves out the tests in the files that this tag constrai
 A Legion issue pod does not run any of these packages whole: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
 CI runs each of these packages under `-race` as a test binary of its own (`.github/workflows/ci.yaml`); the parts that `packages/envoy/internal/dispatch/api/tests/parts.bzl` marks `plain` run a plain build of it.
-The target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` runs the package's tests.
-Where the package has more than one shard, it is the suite of `<subject>_test_shard_1` onwards and of the targets that run a group of the package's tests.
+Where a package has more than one shard, the target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` is the suite of `<subject>_test_shard_1` onwards and of the targets that run a group of the package's tests.
+With one shard, it runs the tests that no group's target takes, and those targets run by their own names.
 Each of these shards has a 300-second deadline, or 60 seconds in `dependencies`, set in the package's `BUILD.bazel`, and the targets that run a group of a package's tests have the deadlines that `packages/envoy/internal/dispatch/api/tests/parts.bzl` gives them;
 the source-guard tests (`source_guards_test`, in `issuelists`), and two of the tests that grow a database to show that a read at a cut stays bounded (`cut_bounds_test`, in `issuelists`), run by name as targets of their own.
 `docs` runs under `-race` as the numbered shards of `docs_test`, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
