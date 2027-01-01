@@ -243,6 +243,37 @@ func TestAQueuedUpperLayerLendsItsRankToAHeadTheCapMayPlace(t *testing.T) {
 	}
 }
 
+// An upper layer waits for the lowest layer below it that the queue cap does not free: with room in
+// the cap, #7 stacked on #6 and #8 stacked on #7, a whole pass frees #6, #3 holds #7, and #8 waits
+// for #7. Where only #6's answer about #5 is missing, #6 is not judged, and #8, which waits for #6
+// if #6 conflicts and for #7 if not, is not judged rather than named as waiting for #6.
+func TestAnUpperLayerIsNotJudgedWhereAMissingAnswerLeavesOpenTheLayerItWaitsFor(t *testing.T) {
+	t.Parallel()
+	s := capped(9, inQueue(),
+		pull(3, issueAt("ACME", 2)),
+		pull(5, issueAt("ACME", 4)),
+		pull(6, issueAt("ACME", 8)),
+		pull(7, issueAt("ACME", 7), layerOf(2, "b6")),
+		pull(8, issueAt("ACME", 1), layerOf(3, "b7")))
+	whole := answer(s, edge{headOf(7), headOf(3)})
+	wholeEval := mergewindow.Evaluate(s, whole)
+	if _, v := verdictOf(t, wholeEval.Heads, 6); v.Kind != mergewindow.Free {
+		t.Fatalf("#6 in the whole pass: %+v, want free", v)
+	}
+	if _, v := verdictOf(t, wholeEval.Heads, 8); v.Kind != mergewindow.WaitsForLayer || v.LowerLayer != 7 {
+		t.Fatalf("#8 in the whole pass: %+v, want waiting for #7", v)
+	}
+	missing := conflicts.Question{Head: headOf(6), Protected: headOf(5)}
+	needed := mergewindow.Needed(s)
+	if !slices.Contains(needed, missing) {
+		t.Fatalf("Needed = %+v; want %+v", needed, missing)
+	}
+	cutEval := requireCutAgrees(t, "#6's answer about #5 missing", s, whole, func(k int) bool { return needed[k] != missing })
+	if _, v := verdictOf(t, cutEval.Heads, 8); v.Kind != mergewindow.NotJudged {
+		t.Fatalf("#8 while #6's answer about #5 is missing: %+v, want not judged", v)
+	}
+}
+
 // An unanswered question of a higher-ranked subject keeps the queue cap's place for it: with a cap of
 // three and two pull requests queued, #11, which ranks above #10, takes the one free place in a whole
 // pass, and #10 waits for the cap. Where #11's questions have the deadline's error, #10, every
