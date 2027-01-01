@@ -37,7 +37,9 @@ export const NO_LIST_ROW: ListRow = {
 };
 
 const isSignIn = ({ changes, debts, notices, start }: ListCall): boolean =>
-  start || (debts.rights !== undefined && changes.length + notices.size === 0);
+  start ||
+  ((debts.rights !== undefined || debts.fresh !== undefined) &&
+    changes.length + notices.size === 0);
 
 function stepOf({ gone, answered, owesRepeat }: ListRow, call: ListCall): Step {
   const { changes, notices, whole } = call;
@@ -61,6 +63,7 @@ const isOfOwnStart = ({ ownStart }: ListRow, { debts }: ListCall): boolean =>
 export const isQuestion = ({ changes, debts, notices, replaces }: ListCall): boolean =>
   debts.start === undefined &&
   debts.rights === undefined &&
+  debts.fresh === undefined &&
   changes.length === 0 &&
   notices.size === 0 &&
   replaces === undefined;

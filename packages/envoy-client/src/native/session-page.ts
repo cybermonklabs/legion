@@ -13,6 +13,7 @@ import {
 } from "./other-mailboxes";
 import type { Entry } from "./row";
 import { countAtHost, ingestPage, queueGaps } from "./session-delivery";
+import { hearEarly, hearRemovals } from "./session-lost";
 import { forgetOwnMail, leaveMailboxes, movedStore } from "./session-moves";
 import { defer, fit, hearHere, settleRead } from "./session-settle";
 import { type Attempt, type Queued, type Session, type Turn, update } from "./session-state";
@@ -100,6 +101,7 @@ export function pageAnswered(
   leaveMailboxes(turn, named.gone);
   if (next.kind !== "page") {
     if (next.kind === "doubted" || copies.length > 0) ingestPage(turn, page, copies);
+    hearRemovals(turn, page.copies, false);
     return;
   }
   const others = [...turn.state.furthest].filter(([store]) => store !== page.mailbox_id);
@@ -133,6 +135,7 @@ export function pageAnswered(
   }
   if (next.isPastGaps) update(turn, { follows: pastGaps(turn.state.follows) });
   ingestPage(turn, page, copies);
+  hearEarly(turn);
   queueGaps(
     turn,
     next.gaps.map((gap) => ({
