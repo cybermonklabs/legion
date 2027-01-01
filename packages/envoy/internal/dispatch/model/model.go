@@ -1219,6 +1219,27 @@ func (p IssueEligibilityChangedEventPayload) WithEligibility(unmet []string) any
 	return p
 }
 
+const IssueCloseInputsChangedEventType = "issue.close_inputs_changed"
+
+// The inputs of the close check that an issue.close_inputs_changed event names.
+const (
+	CloseInputGatedSteps        = "gated_steps"
+	CloseInputDefaultRepository = "default_repository"
+	CloseInputCIEvidence        = "ci_evidence"
+	CloseInputBranchAnswer      = "branch_answer"
+)
+
+// IssueCloseInputsChangedEventPayload is the payload of issue.close_inputs_changed: writes changed
+// Inputs, inputs of the close check of the issue Key, while the issue's close stood refused at the
+// issue's revision under RequestID with Code. The event moves the issue's revision, so the daemon's
+// next pass sends the close again under a new request id, which Dispatch judges anew.
+type IssueCloseInputsChangedEventPayload struct {
+	Key       string   `json:"key"`
+	Inputs    []string `json:"inputs"`
+	RequestID string   `json:"request_id"`
+	Code      string   `json:"code"`
+}
+
 // AskEditEventPayload is the full edited ask plus its prior mutable content, the actor who made
 // the edit, and what the new question text moved in the reference graph. NoQuestion marks a payload
 // read from a stored one whose question is absent or null.

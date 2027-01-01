@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -480,17 +481,31 @@ func recordBranchComparison(ctx context.Context, pool *store.Pool, repoFull, bra
 	return tx.Commit(ctx)
 }
 
-func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sha string, onBranch bool, now time.Time) error {
-	_, err := db.Exec(ctx, `
-		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
-		values (lower($1), $2, $3, $4, $5)
-		on conflict (repo, branch, sha) do update set on_branch = excluded.on_branch, checked_at = excluded.checked_at
-		where not branch_commits.on_branch or excluded.on_branch
-	`, repoFull, branch, sha, onBranch, now)
-	if err != nil {
+// writeBranchCommit stores whether sha is on branch of repoFull. A stored yes stays yes. Where the
+// write changes the stored answer (none before, or a no that becomes a yes), it owes a close-inputs
+// mark to each refused close that reads the commit (store.OweCloseInputs); a write of the answer
+// that is stored already owes none.
+func writeBranchCommit(ctx context.Context, tx pgx.Tx, repoFull, branch, sha string, onBranch bool, now time.Time) error {
+	var before, written *bool
+	if err := tx.QueryRow(ctx, `
+		with before as (
+			select on_branch from branch_commits where repo = lower($1) and branch = $2 and sha = $3
+		), written as (
+			insert into branch_commits (repo, branch, sha, on_branch, checked_at)
+			values (lower($1), $2, $3, $4, $5)
+			on conflict (repo, branch, sha) do update set on_branch = excluded.on_branch, checked_at = excluded.checked_at
+			where not branch_commits.on_branch or excluded.on_branch
+			returning on_branch
+		)
+		select (select on_branch from before), (select on_branch from written)
+	`, repoFull, branch, sha, onBranch, now).Scan(&before, &written); err != nil {
 		return fmt.Errorf("record whether %s@%s is on %s: %w", repoFull, sha, branch, err)
 	}
-	return nil
+	if written == nil || before != nil && *before == *written {
+		return nil
+	}
+	return store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputBranchAnswer,
+		Repos: []string{strings.ToLower(repoFull)}, Commits: []string{sha}})
 }
 
 func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull string) (owner, repo, token string, err error) {

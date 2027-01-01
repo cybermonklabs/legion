@@ -4,10 +4,10 @@
   "production_recordings_source": "packages/envoy/internal/dispatch/asof/testdata/payloads",
   "event_types_source": "packages/envoy/internal/contracts/generated.go:DispatchEventTypes",
   "counts": {
-    "event_types": 95,
+    "event_types": 96,
     "production_recordings": 249,
-    "additional_recordings": 186,
-    "total_recordings": 435
+    "additional_recordings": 187,
+    "total_recordings": 436
   },
   "copied_recordings": [
     {
@@ -2685,6 +2685,13 @@
       "source_symbol": "claimEvent"
     },
     {
+      "file": "issue.close_inputs_changed-writer.json",
+      "event_type": "issue.close_inputs_changed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/delivery/close_inputs_wake.go",
+      "source_symbol": "checkStatesSettler.wakeRefusedClose"
+    },
+    {
       "file": "issue.closed-writer-acceptance.json",
       "event_type": "issue.closed",
       "construction": "manually_constructed_from_writer",
@@ -5054,6 +5061,18 @@
       ]
     },
     {
+      "event_type": "issue.close_inputs_changed",
+      "files": [
+        "issue.close_inputs_changed-writer.json"
+      ],
+      "payload_members": [
+        "code",
+        "inputs",
+        "key",
+        "request_id"
+      ]
+    },
+    {
       "event_type": "issue.closed",
       "files": [
         "issue.closed-106758.json",
@@ -6150,7 +6169,7 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 166,
+    "manually_constructed_from_writer": 167,
     "retired_shape": 5,
     "manually_constructed_from_struct": 15
   }

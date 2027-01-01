@@ -1,0 +1,11 @@
+{
+  "type": "issue.close_inputs_changed",
+  "payload": {
+    "key": "ACME-1",
+    "inputs": [
+      "gated_steps"
+    ],
+    "request_id": "0f9b3f5e-6a1c-4c9e-8a57-2d4f1b6e7c80",
+    "code": "CLOSE_CHECK_PENDING"
+  }
+}

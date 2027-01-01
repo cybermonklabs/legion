@@ -24,6 +24,18 @@ import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
 import { unsubscribeEventLine } from "./unsubscribe-words";
 
+const CLOSE_INPUT_WORDS: Readonly<Record<string, string>> = {
+  branch_answer: "a branch answer",
+  ci_evidence: "CI evidence",
+  default_repository: "the project's default repository",
+  gated_steps: "the project's gated steps",
+};
+
+// closeInputsText names the close check inputs that an issue.close_inputs_changed event lists.
+export function closeInputsText(inputs: readonly string[]): string {
+  return inputs.map((input) => CLOSE_INPUT_WORDS[input] ?? input).join(", ") || "an input";
+}
+
 function inheritedPriorityLine(payload: IssueEventPayload): string | undefined {
   const changed = payload.changed ?? [];
   const inheritedOnly = changed.every(
@@ -388,6 +400,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return event.payload.holders.length === 0
         ? "Role holders cleared"
         : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
+    case "issue.close_inputs_changed":
+      return `Close to be judged again: ${closeInputsText(event.payload.inputs)} changed after the close was refused ${event.payload.code}`;
     case "issue.eligibility_changed":
       return event.payload.eligible
         ? "Ready to start: every blocker is met"

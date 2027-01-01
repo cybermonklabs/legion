@@ -1048,6 +1048,7 @@ export const QUESTION_MAP_RULES: Record<
   "github_repository.invalidated": "none",
   "handoff.recorded": "none",
   "issue.claimed": "none",
+  "issue.close_inputs_changed": "none",
   "issue.closed": "none",
   "issue.created": "none",
   "issue.deployed": "none",
@@ -1722,6 +1723,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "child.status" ||
     event.type === "workflow.report.accepted" ||
     event.type === "issue.eligibility_changed" ||
+    event.type === "issue.close_inputs_changed" ||
     event.type === "workflow.task.changed" ||
     event.type === "workflow.task.github_readiness.changed" ||
     event.type === "workflow.wait.declared" ||

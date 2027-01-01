@@ -397,6 +397,9 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 }
 
 func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.Context, issue string) (more bool, err error) {
+	if err := c.wakeRefusedClose(ctx, issue); err != nil {
+		return false, err
+	}
 	marks, failures, err := dueMarksOf(ctx, c.pool, issue)
 	if err != nil {
 		return false, err

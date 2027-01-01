@@ -689,7 +689,8 @@ func Quiet(e model.Event) bool {
 		model.UserThreadStateUpdatedEventType, "decision.kept", model.PriorityUpdatedEventType,
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", wireevents.GitHubRepositoryInvalidatedEvent,
-		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
+		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType,
+		model.IssueCloseInputsChangedEventType:
 		return true
 	case "ask.edited":
 		edit, err := model.AskEdited.Payload(e)

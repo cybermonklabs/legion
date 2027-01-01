@@ -97,11 +97,17 @@ func WithCloseRequest(ctx context.Context, fenced ...string) context.Context {
 	for _, issue := range fenced {
 		keepAnswer(&shared.fenced, issue, true)
 	}
+	if len(fenced) > 0 {
+		ctx = store.WithClosingIssues(ctx, fenced...)
+	}
 	return ctx
 }
 
+// withCloseOf names issue as the one whose close reads under ctx. A write of a close check input
+// under ctx owes issue no close-inputs mark (store.WithClosingIssues): its close reads what the
+// write stores.
 func withCloseOf(ctx context.Context, issue string) context.Context {
-	return context.WithValue(ctx, closeIssueKey{}, issue)
+	return store.WithClosingIssues(context.WithValue(ctx, closeIssueKey{}, issue), issue)
 }
 
 func closeSharedOf(ctx context.Context) *closeShared {

@@ -260,6 +260,26 @@ export type IssueEligibilityChangedEventPayload = z.output<
   typeof IssueEligibilityChangedEventPayloadSchema
 >;
 
+// issue.close_inputs_changed: writes changed inputs of the issue's close check while its close
+// stood refused at the issue's revision. The event moves the revision, so a close sent again goes
+// under a new request id and is judged anew.
+export const IssueCloseInputsChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueCloseInputsChangedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        key: z.string(),
+        inputs: z.array(z.enum(["branch_answer", "ci_evidence", "default_repository", "gated_steps"])),
+        request_id: z.string(),
+        code: z.enum(["CLOSE_CHECK_FAILED", "CLOSE_CHECK_PENDING", "CLOSE_DELIVERY_MISSING"]),
+      })
+      .readonly()
+);
+
+export type IssueCloseInputsChangedEventPayload = z.output<
+  typeof IssueCloseInputsChangedEventPayloadSchema
+>;
+
 export const IssueDeployedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "IssueDeployedEventPayloadSchema",
   () =>

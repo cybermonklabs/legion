@@ -2532,6 +2532,12 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     },
     { issue_key: null, notify: false, project: "CORE", seq: 0 }
   ),
+  "issue.close_inputs_changed": event("issue.close_inputs_changed", {
+    code: "CLOSE_CHECK_PENDING",
+    inputs: ["gated_steps"],
+    key: "CORE-1",
+    request_id: "7f1d6c8e-3a52-4b8e-9d2e-0c6f4a1b2c3d",
+  }),
   "issue.eligibility_changed": event("issue.eligibility_changed", {
     eligible: false,
     key: "CORE-1",
@@ -2725,6 +2731,7 @@ test.each([
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "issue.close_inputs_changed": ["detail", "labelledProjectList", "log", "projectList"],
   "issue.eligibility_changed": ["detail", "labelledProjectList", "log", "projectList"],
   "issue.stopped": ["detail", "labelledProjectList", "log", "projectList"],
   "node.changed": ["conversationTree", "detail", "labelledProjectList", "log", "projectList"],

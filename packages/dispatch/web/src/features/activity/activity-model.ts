@@ -13,6 +13,7 @@ import {
   noRoleRecorder,
   pullRequestCloseLine,
 } from "../issue/event-description";
+import { closeInputsText } from "../issue/event-description";
 import { unsubscribeEventLine } from "../issue/unsubscribe-words";
 import { sessionPart } from "../refs/AgentName";
 import { textSourceOf } from "../refs/text-references";
@@ -163,6 +164,8 @@ function describe(
       return event.payload.holders.length === 0
         ? "cleared the role holders"
         : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
+    case "issue.close_inputs_changed":
+      return `changed ${closeInputsText(event.payload.inputs)}, which the refused close reads, so the close is judged again`;
     case "issue.eligibility_changed":
       return event.payload.eligible
         ? "marked the issue ready to start"

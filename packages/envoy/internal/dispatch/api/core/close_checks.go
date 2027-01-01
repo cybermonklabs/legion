@@ -1052,7 +1052,7 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 		at := counts.Confirmed[key]
 		return at == 0 || at < counts.shared
 	}
-	ctx = WithCloseRequest(ctx)
+	ctx = store.WithClosingIssues(WithCloseRequest(ctx), keys...)
 	request := closeSharedOf(ctx)
 	for slices.ContainsFunc(keys, due) {
 		for _, key := range keys {

@@ -17,6 +17,7 @@ var (
 	IssueStopped                       = declareEventPayload[IssueStoppedEventPayload](contracts.DispatchIssueStopped)
 	IssueRoleHoldersChanged            = declareEventPayload[IssueRoleHoldersChangedEventPayload]("issue.role_holders_changed")
 	IssueEligibilityChanged            = declareEventPayload[IssueEligibilityChangedEventPayload](IssueEligibilityChangedEventType)
+	IssueCloseInputsChanged            = declareEventPayload[IssueCloseInputsChangedEventPayload](IssueCloseInputsChangedEventType)
 	IssueDeployed                      = declareEventPayload[IssueDeployedEventPayload]("issue.deployed")
 	IssuePullRequestAttributionChanged = declareEventPayload[IssuePullRequestAttributionEventPayload]("issue.pull_request_attribution_changed")
 	IssuePullRequestClosed             = declareEventPayload[IssuePullRequestClosedEventPayload]("issue.pull_request_closed")

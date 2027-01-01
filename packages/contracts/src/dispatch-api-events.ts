@@ -48,6 +48,7 @@ import type {
   ChildStatusEventPayload,
   DeployRecordedEventPayload,
   IssueClaimEventPayload,
+  IssueCloseInputsChangedEventPayload,
   IssueDeployedEventPayload,
   IssueEligibilityChangedEventPayload,
   IssueEventPayload,
@@ -377,6 +378,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.eligibility_changed";
       readonly payload: IssueEligibilityChangedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.close_inputs_changed";
+      readonly payload: IssueCloseInputsChangedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "issue.claimed";

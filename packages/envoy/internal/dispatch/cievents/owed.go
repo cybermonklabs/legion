@@ -8,7 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // MarkOwed marks owed, in tx, the check states of every issue that holds an open pull request at a
@@ -48,6 +50,9 @@ func MarkOwed(ctx context.Context, tx pgx.Tx, applied []Applied) error {
 			on conflict (repo, head_sha) do update set generation = ci_head_evidence.generation + 1`,
 			evidenceRepos, evidenceSHAs); err != nil {
 			return fmt.Errorf("cievents: advance canonical evidence generations: %w", err)
+		}
+		if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputCIEvidence, Repos: evidenceRepos, Commits: evidenceSHAs}); err != nil {
+			return fmt.Errorf("cievents: %w", err)
 		}
 	}
 	if len(repos) > 0 {

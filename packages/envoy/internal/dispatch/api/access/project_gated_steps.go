@@ -115,6 +115,9 @@ func (s *Server) writeProjectGatedSteps(ctx context.Context, tx pgx.Tx, actor mo
 	if written.RowsAffected() == 0 {
 		return nil, nil
 	}
+	if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputGatedSteps, Projects: []string{project.Key}}); err != nil {
+		return nil, err
+	}
 	project.GatedSteps = steps
 	event, err := s.AppendEvent(ctx, tx, model.ProjectUpdated.New(model.Event{ProjectKey: &project.Key}, actor, model.ProjectUpdatedEventPayload{Project: *project}))
 	if err != nil {

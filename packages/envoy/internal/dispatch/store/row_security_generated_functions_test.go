@@ -64,6 +64,7 @@ func generatedStatements(t *testing.T) []string {
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_reports") },
 		RowSecurityNodeChangedSQL,
 		RowSecurityLeftToFillSQL,
+		RowSecurityCloseInputsChangedSQL,
 	} {
 		text, err := render()
 		if err != nil {

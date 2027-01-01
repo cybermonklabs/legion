@@ -14,6 +14,7 @@ go_library(
         "check_states_ci.go",
         "ci_reconcile_passes_read.go",
         "ci_verification.go",
+        "close_inputs_wake.go",
         "covered_repositories.go",
         "forward_merges.go",
         "gate_joined_landed.go",

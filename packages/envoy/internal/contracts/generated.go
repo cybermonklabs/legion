@@ -533,6 +533,7 @@ var DispatchEventTypes = []string{
 	"github_repository.invalidated",
 	"handoff.recorded",
 	"issue.claimed",
+	"issue.close_inputs_changed",
 	"issue.closed",
 	"issue.created",
 	"issue.deployed",
