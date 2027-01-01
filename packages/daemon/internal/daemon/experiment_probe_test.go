@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/base64"
 	"flag"
 	"fmt"
@@ -20,6 +21,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 var probeCounts sync.Map
@@ -317,4 +320,94 @@ func probeStart(t *testing.T) {
 		b.WriteString("PPROF-END\n")
 		_, _ = os.Stdout.WriteString(b.String())
 	})
+}
+
+func probeSampleActivity(t *testing.T, dsn string, dbs ...string) func() {
+	conn, err := pgx.Connect(context.Background(), dsn)
+	if err != nil {
+		t.Logf("PROBEACT connect: %v", err)
+		return func() {}
+	}
+	counts := map[string]int{}
+	samples := 0
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+			}
+			rows, err := conn.Query(context.Background(), `select datname, state, coalesce(wait_event_type, ''),
+				coalesce(left(regexp_replace(query, '\s+', ' ', 'g'), 220), '')
+				from pg_stat_activity where state in ('active', 'idle in transaction') and pid <> pg_backend_pid() and datname = any($1)`, dbs)
+			if err != nil {
+				continue
+			}
+			samples++
+			for rows.Next() {
+				var db, state, wait, query string
+				if rows.Scan(&db, &state, &wait, &query) == nil {
+					kind := "daemon"
+					if strings.HasPrefix(db, "dispatch") {
+						kind = "dispatch"
+					}
+					counts[kind+" | "+state+" | "+wait+" | "+query]++
+				}
+			}
+			rows.Close()
+		}
+	}()
+	return func() {
+		close(stop)
+		<-done
+		_ = conn.Close(context.Background())
+		keys := make([]string, 0, len(counts))
+		for key := range counts {
+			keys = append(keys, key)
+		}
+		slices.SortFunc(keys, func(a, b string) int { return counts[b] - counts[a] })
+		t.Logf("PROBEACT %s: %d samples", t.Name(), samples)
+		for i, key := range keys {
+			if i >= 60 {
+				break
+			}
+			t.Logf("PROBEACT %d | %s", counts[key], key)
+		}
+	}
+}
+
+var probeMethod = regexp.MustCompile(`\b(GET|POST|PUT|PATCH|DELETE)\b`)
+var probePath = regexp.MustCompile(`(/api/[^\s"?&\\]+|/legion/[^\s"?&\\]+)`)
+
+func probeAccess(t *testing.T, out string) {
+	counts := map[string]int{}
+	var shown []string
+	total := 0
+	for line := range strings.SplitSeq(out, "\n") {
+		path := probePath.FindString(line)
+		if path == "" {
+			continue
+		}
+		total++
+		if len(shown) < 4 {
+			shown = append(shown, line)
+		}
+		counts[probeMethod.FindString(line)+" "+probeNormal(path)]++
+	}
+	keys := make([]string, 0, len(counts))
+	for key := range counts {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(a, b string) int { return counts[b] - counts[a] })
+	t.Logf("PROBEACCESS %s: %d lines with a path of %d; samples:\n%s", t.Name(), total, strings.Count(out, "\n"), strings.Join(shown, "\n"))
+	for i, key := range keys {
+		if i >= 50 {
+			break
+		}
+		t.Logf("PROBEACCESS %d | %s", counts[key], key)
+	}
 }

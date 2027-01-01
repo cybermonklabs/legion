@@ -507,6 +507,10 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 	probeLap(t, "rig", began)
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
 	r.experimentSource = seeded(11)
+	stopSampling := func() {}
+	if strings.HasSuffix(t.Name(), "/shares") {
+		stopSampling = probeSampleActivity(t, r.cfg.PostgresDSN, probeDBNames(r.cfg.PostgresDSN, r.scratch.database)...)
+	}
 	at := time.Now()
 	r.boot()
 	probeLap(t, "boot", at)
@@ -553,14 +557,9 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 	probeReportOwnPostgres(t, func(sql string, args ...any) func(...any) error {
 		return r.pool.QueryRow(t.Context(), sql, args...).Scan
 	}, r.cfg.PostgresDSN, r.scratch.database)
+	stopSampling()
 	if strings.HasSuffix(t.Name(), "/shares") {
-		var kept []string
-		for line := range strings.SplitSeq(r.logs.String(), "\n") {
-			if strings.Contains(line, `"`+issues[3].key+`"`) || strings.Contains(line, issues[4].key+`"`) || strings.Contains(line, issues[3].key+" ") {
-				kept = append(kept, line)
-			}
-		}
-		t.Logf("DAEMONLOG %d of %d lines\n%s", len(kept), strings.Count(r.logs.String(), "\n"), strings.Join(kept, "\n"))
+		probeAccess(t, r.scratch.output.String())
 	}
 	t.Logf("the ten issues came to %+v", issues)
 	return issues
