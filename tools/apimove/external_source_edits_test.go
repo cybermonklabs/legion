@@ -94,6 +94,7 @@ var controls = []runtimeMutation{
 func runtimeEditsFixture(t *testing.T, fixture string) (root, filename string) {
 	t.Helper()
 	module := filepath.Join(t.TempDir(), "packages", "envoy")
+	writeCensusFixture(t, filepath.Join(module, "internal", "dispatch", "api"), censusFixtureFile, "")
 	filename = filepath.Join(module, "cmd", "dispatch", "merge_bot_runtime_test.go")
 	if err := os.MkdirAll(filepath.Dir(filename), 0o755); err != nil {
 		t.Fatal(err)
