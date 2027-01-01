@@ -1968,7 +1968,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     seedRoot) and does not publish its plan; Dispatch would hold that plan.
 //   - plan_task as the planning slot each workflow holds (workflowstore.PlanCustody: "@plan", planner, readiness 1,
 //     ready while the issue is open), and tasks empty: the board holds no task slot.
-//   - attempts as readTaskWorkflowFacts answers a plan without roles (task_snapshot.go:212): one per step record
+//   - attempts as readTaskWorkflowFacts answers a plan without roles: one per step record
 //     the daemon wrote, in the order it wrote them, each with the record and the launches the daemon bound to that
 //     run (readEvidence).
 //   - approval as readWorkflowApproval: no gate line on the board names a step, so it is not required, approved,
