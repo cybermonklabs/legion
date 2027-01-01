@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
+import { KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -1494,7 +1495,7 @@ test("an Enter an input method sends while a person composes in Fails when leave
     expect(document.activeElement).toBe(fails);
     await user.keyboard("A row is left out");
 
-    fireEvent.keyDown(fails, { key: "Enter", keyCode: 229 });
+    pressInputMethodKey(fails, "Enter", KEY_CODE_229);
     expect(document.activeElement, "the composing Enter kept the caret in Fails when").toBe(fails);
     expect(fails.isConnected, "the composing Enter left the row open").toBe(true);
 
