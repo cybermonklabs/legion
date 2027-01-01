@@ -15,7 +15,7 @@ import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "r
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { whoAmIQuery } from "../../api/queries";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { ChoiceSwapRange } from "./ChoiceSwapRange";
 import { useIssuePageChoice } from "./choice";
 import { useRowOnScreen } from "./NodeRow";

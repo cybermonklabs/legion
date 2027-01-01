@@ -139,10 +139,11 @@ var reconcilePending = `select next_attempt_at, kind, id from embeddings
 	  and embedded_hash is distinct from content_hash and not dead
 	order by next_attempt_at, kind, id limit $4`
 
+var windowsAfter = `select kind, id from embeddings
+	where (kind, id) > ($1, $2) and kind ~ '^(` + windowKindAlternation + `)$'`
+
 var reconcileItems = `with dead_windows as (
-	select kind, id from embeddings
-	where (kind, id) > ($1, $2)
-	  and kind ~ '^(` + windowKindAlternation + `)$'
+	` + windowsAfter + `
 	  and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash) and dead
 	order by kind, id limit $3
 ), dead_issues as (
@@ -269,7 +270,7 @@ func (r *runner) waitForHeld(ctx context.Context) error {
 
 func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (page, left []item, err error) {
 	err = r.write(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
+		if _, err := tx.Exec(ctx, store.PlanByKey); err != nil {
 			return err
 		}
 		if err := r.requireActivation(ctx, tx, false); err != nil {
@@ -377,13 +378,11 @@ func itemInputs(items []item) (kinds, ids []string) {
 	return kinds, ids
 }
 
-var ageFillBatch = `select kind, id from embeddings
-	where (kind, id) > ($1, $2) and kind ~ '^(` + windowKindAlternation + `)$'
-	order by kind, id limit $3`
+var ageFillBatch = windowsAfter + ` order by kind, id limit $3`
 
 func (r *runner) fillAges(ctx context.Context) (done, held bool, err error) {
 	err = r.write(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
+		if _, err := tx.Exec(ctx, store.PlanByKey); err != nil {
 			return err
 		}
 		if err := r.requireActivation(ctx, tx, false); err != nil {
@@ -456,17 +455,20 @@ const inputsLockTimeout = 80 * time.Second
 // WholeInputTimeout bounds what reads search upkeep's whole input tables: each statement of the
 // activation's counts fill (fillCounts), and embedqueue's upkeep recount. A fill that it cuts starts
 // the activation over, and no process embeds queued items until an activation has ended.
+//
+// fillCounts is the counts fill of an activation of search upkeep. It locks its tables with
+// LockInputs before its first read, because that read takes the one snapshot of the whole fill.
+// Before them it takes search_upkeep_switched (HoldUpkeepSwitch), because its commit records the
+// switch there, and a removal of the older upkeep locks that table first and the inputs after it.
+// Keep that order. With the read first, the fill would miss what another session commits
+// between the snapshot and the lock, and a table that the session truncates, or rewrites with
+// alter table, would read as empty.
 const WholeInputTimeout = 30 * time.Minute
 
 // EndWithClient has the server end a statement within a second of its client's connection closing.
 // Without it a killed process leaves a statement of WholeInputTimeout running, and the next
 // activation waits for that transaction (awaitWriters).
 const EndWithClient = `set local client_connection_check_interval = '1s'`
-
-// PlanByKey keeps a statement that takes its rows by key from reading a whole table. PostgreSQL keeps
-// one plan of a statement for each connection, and a plan made while a table was empty reads all of
-// it, however large it grows, until the table is analyzed.
-const PlanByKey = `set local enable_seqscan = off; set local enable_bitmapscan = off`
 
 const hasText = `case when left(text_snapshot, 64) ~ '[^[:space:]]' then true else text_snapshot ~ '[^[:space:]]' end`
 

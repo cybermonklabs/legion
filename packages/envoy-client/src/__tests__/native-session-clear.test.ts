@@ -285,6 +285,30 @@ test("SU20: finished messages that no receipt covers hold up no read after a rec
   await mail.close(0);
 });
 
+test.each([
+  ["the newest first", [A, E]],
+  ["the oldest first", [E, A]],
+] as const)(
+  "SU20: a message in the mailboxes of two replaced sessions comes, whatever was handled behind one of its copies: %s",
+  async (_, sessions) => {
+    const bench = new Bench();
+    for (const session of sessions) bench.service.predecessor(session, "ended", RIGHTS);
+    for (let n = 1; n <= 17; n++) bench.store(n);
+    bench.service.store(E, { id: id(1), body: envelopeText("m1"), project: "ACME" });
+    const opening = bench.opening(C);
+    const handledBefore = Array.from({ length: 16 }, (_, n) => id(n + 2));
+    const replaced = sessions.map((session) => ({ session }));
+    const start = { ...opening.start, replaced, handledBefore };
+    const mail = openSessionMail({ ...opening, start });
+    await bench.run(1_000);
+    storeAtC(bench, 18);
+    await bench.run(10_000);
+    expect(bench.seen).toEqual(["m1", "m18"]);
+    expect(lastPlaces(bench).get(A)?.seq).toBe(17n);
+    await mail.close(0);
+  }
+);
+
 describe("a message that nobody holds any more is read again", () => {
   test("SU3: where it waited in the mailbox of a session that runs again, and lies in the own one too", async () => {
     const bench = new Bench();
@@ -309,6 +333,33 @@ describe("a message that nobody holds any more is read again", () => {
     for (const text of texts(17, 18)) bench.answer(text, "handled");
     await bench.run(1_000);
     expect(bench.service.left(C)).toEqual([]);
+    await mail.close(0);
+  });
+
+  test("RD7: and one that the host has put off comes from memory where that page hides it", async () => {
+    const bench = new Bench();
+    bench.service.predecessor(A, "ended", RIGHTS);
+    bench.store(2);
+    bench.hold = "session";
+    const mail = inPlaceOfA(bench);
+    await bench.run(250);
+    for (const n of [2, 3, 4]) storeAtC(bench, n);
+    await bench.run(87_500);
+    expect(bench.seen).toEqual(["m2", "m3", "m4"]);
+    bench.answer("m2", "not-now");
+    bench.answer("m3", "not-now");
+    bench.answer("m4", "handled");
+    await bench.run(100);
+    bench.service.hide(C, 3n, true);
+    bench.service.predecessor(A, "live", RIGHTS);
+    await bench.run(12_000);
+    expect(bench.seen).toEqual(["m2", "m3", "m4", "m2", "m3"]);
+    bench.answer("m2", "handled");
+    await bench.run(60_000);
+    expect(bench.service.place(C).seq).toBe(2n);
+    bench.answer("m3", "handled");
+    await bench.run(1_000);
+    expect(bench.service.place(C).seq).toBe(4n);
     await mail.close(0);
   });
 
