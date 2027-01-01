@@ -607,8 +607,8 @@ func refusalMessage(response *httptest.ResponseRecorder) string {
 	return decodeBodyLoose(response).Error
 }
 
-func decodeBodyLoose(response *httptest.ResponseRecorder) apitest.ApiErrorBody {
-	var body apitest.ApiErrorBody
+func decodeBodyLoose(response *httptest.ResponseRecorder) apitest.RefusalAnswer {
+	var body apitest.RefusalAnswer
 	_ = json.Unmarshal(response.Body.Bytes(), &body)
 	return body
 }
