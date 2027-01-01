@@ -1909,6 +1909,44 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("DocumentVersion", true, func() error { _, err := client.DocumentVersion(ctx, refs.edited, 2); return err })
 	call("EventsAfter", true, func() error { _, err := client.EventsAfter(ctx, issueKey, 0); return err })
 	call("EventsPage", true, func() error { _, err := client.EventsPage(ctx, issueKey, 0); return err })
+	call("EachEventBetween", true, func() error {
+		events, err := client.EventsAfter(ctx, issueKey, 0)
+		if err != nil {
+			return err
+		}
+		var all []int64
+		for _, event := range events {
+			var head struct {
+				Seq int64 `json:"seq"`
+			}
+			if err := json.Unmarshal(event, &head); err != nil {
+				return fmt.Errorf("read the sequence of an event of %s: %w", issueKey, err)
+			}
+			all = append(all, head.Seq)
+		}
+		if len(all) < 2 {
+			return fmt.Errorf("the event log of %s holds %d events, want two or more to read a range of", issueKey, len(all))
+		}
+		for _, read := range []struct {
+			upTo int64
+			want []int64
+		}{{upTo: 0, want: all}, {upTo: all[len(all)-2], want: all[:len(all)-1]}} {
+			var seen []int64
+			if err := client.EachEventBetween(ctx, issueKey, 0, read.upTo, func(seq int64, _ json.RawMessage) (bool, error) {
+				seen = append(seen, seq)
+				return true, nil
+			}); err != nil {
+				return fmt.Errorf("read the events of %s up to %d: %w", issueKey, read.upTo, err)
+			}
+			if read.upTo == 0 && len(seen) > len(read.want) {
+				seen = seen[:len(read.want)]
+			}
+			if !slices.Equal(seen, read.want) {
+				return fmt.Errorf("the events of %s up to %d begin %v, want %v, as EventsAfter served them", issueKey, read.upTo, seen, read.want)
+			}
+		}
+		return nil
+	})
 	call("IssueEvent", true, func() error {
 		events, err := client.EventsAfter(ctx, issueKey, 0)
 		if err != nil {

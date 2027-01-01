@@ -291,7 +291,7 @@ func importedTaskWorktreePlacement(ctx context.Context, tx pgx.Tx, issue, attemp
 		cross join lateral (
 			select imported.attempt
 			from workflow_task_imports i
-			cross join lateral jsonb_array_elements(i.contents->'attempts') imported(attempt)
+			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
 			where i.issue_key = a.issue_key and i.plan_id::text = a.plan_id
 			union all
 			select c.contents->'attempt'

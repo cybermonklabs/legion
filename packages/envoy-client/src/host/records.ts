@@ -194,11 +194,13 @@ export type FollowPayload = { readonly native?: NativeSessionPayload | undefined
       readonly topics: readonly string[];
       readonly since?: FollowTimes | undefined;
       readonly ended?: FollowTimes | undefined;
+      readonly rowTaken?: true | undefined;
     })
   | {
       readonly operation: "change";
       readonly added: FollowLists;
       readonly removed: FollowLists;
+      readonly rowTaken?: true | undefined;
     }
 );
 export type Debt =
@@ -704,6 +706,7 @@ export const FollowPayloadSchema = /* @__PURE__ */ lazySchema("FollowPayloadSche
       topics: z.array(text),
       since: z.record(text, time).optional(),
       ended: z.record(text, time).optional(),
+      rowTaken: z.literal(true).optional(),
       native: builtOnlyWhereGiven(NativeSessionPayloadSchema),
     }),
     z
@@ -711,6 +714,7 @@ export const FollowPayloadSchema = /* @__PURE__ */ lazySchema("FollowPayloadSche
         operation: z.literal("change"),
         added: FollowListsSchema,
         removed: FollowListsSchema,
+        rowTaken: z.literal(true).optional(),
         native: builtOnlyWhereGiven(NativeSessionPayloadSchema),
       })
       .passthrough(),

@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,11 +11,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const documentsOwedWindowsFromState = `
@@ -423,4 +426,112 @@ func TestDocumentsOwedWindowsReadsThePartialIndex(t *testing.T) {
 	explaintest.RequireControlFails(t, "the documents owed windows whose probe of a retirement reads by no key", "the control",
 		"a probe of artifact_retirements_pkey for each marked row from a read of artifact_retirements with no index condition", control,
 		func(tb testing.TB) { requireRetirementsReadThroughKey(tb, "the control", control) })
+}
+
+func TestAWindowWriteReadsItsOwnersRowsByIndex(t *testing.T) {
+	t.Parallel()
+	const sections, others, windowsEach = 300, 60, 50
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	documentText := func(edited bool) (string, []pmdoc.BlockOffset) {
+		parts := make([]part, 0, 2*sections)
+		for section := range sections {
+			id, body := fmt.Sprintf("s%03d", section), fmt.Sprintf("The text of section %d.", section)
+			if edited && section%2 == 1 {
+				body = fmt.Sprintf("The edited text of section %d.", section)
+			}
+			parts = append(parts, part{id, "heading", "## " + id}, part{id + "-text", "paragraph", body})
+		}
+		return documentOf(parts)
+	}
+	var artifact string
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		createReferenceProject(t, tx, "WIND")
+		artifact, _ = createReferenceArtifact(t, tx, "", "WIND", "sections-md")
+		markdown, blocks := documentText(false)
+		indexVersionAndWindow(t, tx, artifact, 1, markdown, blocks, "version 1")
+		if _, err := tx.Exec(ctx, `
+			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
+			select $1, owner.id || '#s' || n, 'window text', 'hash', 'WIND'
+			from (select gen_random_uuid()::text as id from generate_series(1, $2::int)) owner, generate_series(1, $3::int) n
+		`, DocumentWindowKind, others, windowsEach); err != nil {
+			return fmt.Errorf("write other owners' windows: %w", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write the windows: %v", err)
+	}
+	analyzeRelations(t, database, "embeddings", "embedding_window_states", "document_block_versions")
+
+	markdown, blocks := documentText(true)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the write whose statement is read: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	recorded := &explaintest.RecordedTx{Tx: tx}
+	if err := WriteDocumentWindows(ctx, recorded, artifact, markdown, blocks); err != nil {
+		t.Fatalf("write the windows of the edited text: %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("roll the write back: %v", err)
+	}
+	plan := json.RawMessage(explaintest.ExplainAfter(t, ctx, database.Pool,
+		[]explaintest.Statement{{SQL: "set local enable_seqscan = off"}}, recorded.Holding(t, "embedding_window_states"), "force_generic_plan", "json"))
+	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, "embeddings_window_owner", "the window write", explaintest.CondRequired)
+	if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, "embeddings"); len(unkeyed) != 0 {
+		t.Errorf("the window write reads embeddings by no key: %v\n%s", unkeyed, plan)
+	}
+	nodes := explaintest.Nodes(t, plan)
+	for _, node := range nodes {
+		if strings.Contains(node.Filter, "<> ALL") {
+			t.Errorf("the window write compares each row of %s with every wanted window, by the filter %q", node, node.Filter)
+		}
+	}
+	if handled, bound := explaintest.RowsHandled(nodes), float64(50*sections); handled > bound {
+		t.Errorf("the plan of the window write for %d windows handles %.0f rows, want at most %.0f, a count that grows with the windows and not with their square:\n%s",
+			sections, handled, bound, plan)
+	}
+}
+
+func TestTheDeleteOfDroppedQueuedWindowsDoesNotGrowWithTheirSquare(t *testing.T) {
+	t.Parallel()
+	const windows = 20000
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	owner := uuidAfter("")
+	kept := make([]string, windows-1)
+	for index := range kept {
+		kept[index] = fmt.Sprintf("%s#w%05d", owner, index)
+	}
+	dropped := owner + "#dropped"
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the delete: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `
+		insert into embedding_queue (kind, id, text_snapshot, content_hash)
+		select $1, id, 'window text', 'hash' from unnest($2::text[] || $3::text) as window_ids (id)
+	`, DocumentWindowKind, kept, dropped); err != nil {
+		t.Fatalf("queue the windows: %v", err)
+	}
+	// Postgres takes the generic plan of a function's statement after five runs on a connection.
+	if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', 'force_generic_plan', true), set_config('statement_timeout', '3s', true)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		queueDroppedQueuedWindows(b, DocumentWindowKind, owner, kept)
+		return nil
+	}); err != nil {
+		t.Fatalf("delete one of %d queued windows: %v", windows, err)
+	}
+	var left int
+	var held bool
+	if err := tx.QueryRow(ctx, `select count(*), coalesce(bool_or(id = $1), false) from embedding_queue`, dropped).Scan(&left, &held); err != nil {
+		t.Fatal(err)
+	}
+	if left != len(kept) || held {
+		t.Errorf("the queue holds %d windows after the delete and the dropped one %t, want the %d kept ones", left, held, len(kept))
+	}
 }
