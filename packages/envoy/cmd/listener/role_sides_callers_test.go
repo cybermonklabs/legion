@@ -278,6 +278,84 @@ func TestARoleOfAPrivateProjectIsClosedToACallerWhoseSignInNamesNoProject(t *tes
 	}
 }
 
+func TestAHolderGivesBackARoleOfAPrivateProjectThatItsSignInDoesNotName(t *testing.T) {
+	t.Parallel()
+	for name, call := range callersWithoutProjects {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			token := rig.registerAs(t, sidesHolder, sidesPerson, native.TokenMemberFull, "INFRA", "PRIV")
+			epoch := rig.takes(t, token, sidesHolder, sidesSecret)
+			rig.makePrivate(t, "PRIV")
+			held := rig.storedHolder(t, sidesSecret)
+			releases := func(what, process string, stated uint64) listenerwire.UnsubscribeResponse {
+				t.Helper()
+				fields := map[string]any{"session_id": sidesHolder, "topics": []string{contracts.RoleTopicPrefix + sidesSecret}, "holder_epochs": map[string]uint64{sidesSecret: stated}}
+				if process != "" {
+					fields["client_instance_id"] = process
+				}
+				answer := call(rig, t, http.MethodPost, "/v1/interests/unsubscribe", jsonOf(t, fields))
+				requireStatus(t, answer, http.StatusOK, what)
+				var released listenerwire.UnsubscribeResponse
+				if err := json.Unmarshal(answer.Body.Bytes(), &released); err != nil {
+					t.Fatal(err)
+				}
+				return released
+			}
+
+			if answer := releases("a release that states an earlier epoch", "epoch-1", epoch-1); len(answer.RoleRefusals) != 1 || answer.RoleRefusals[0].Reason != listenerwire.RoleEffectSuperseded || rig.storedHolder(t, sidesSecret) != held {
+				t.Errorf("a release that states an earlier epoch answered %+v and left the lease %+v, want it refused and %+v", answer, rig.storedHolder(t, sidesSecret), held)
+			}
+			if answer := releases("a release by another process", "epoch-9", epoch); len(answer.Removed) != 0 || rig.storedHolder(t, sidesSecret) != held {
+				t.Errorf("a release by another process answered %+v and left the lease %+v, want nothing removed and %+v", answer, rig.storedHolder(t, sidesSecret), held)
+			}
+			releases("a hand-back", "", epoch)
+			back := held
+			back.handedBack = true
+			if now := rig.storedHolder(t, sidesSecret); now != back {
+				t.Errorf("a hand-back left the lease %+v, want %+v", now, back)
+			}
+			releases("a release", "epoch-1", epoch)
+			if now := rig.storedHolder(t, sidesSecret); now != (leaseHolder{epoch: epoch}) {
+				t.Errorf("a release left the lease %+v, want no holder and the epoch %d", now, epoch)
+			}
+			if t.Failed() {
+				t.Logf("the role service: %s", rig.serviceLogs)
+			}
+		})
+	}
+}
+
+func TestTheListenerKnowsTheHolderOfARoleWhoseProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	token := rig.registerAs(t, sidesHolder, sidesPerson, native.TokenMemberFull, "INFRA", "PRIV")
+	rig.makePrivate(t, "PRIV")
+	rig.takes(t, token, sidesHolder, sidesSecret)
+	rig.takes(t, token, sidesHolder, sidesRole)
+	edge := rig.edgeBeside(t, "INFRA")
+	testwait.Eventually(t, "the edge listener to know the session", func() bool {
+		_, err := edge.deps.sessions.Get(sidesHolder)
+		return err == nil
+	})
+	for _, row := range []struct {
+		name          string
+		asked         *roleSides
+		role, session string
+		holds         bool
+	}{
+		{"the holder of a private project's role", rig.deps.sides, sidesSecret, sidesHolder, true},
+		{"the holder of a public project's role", rig.deps.sides, sidesRole, sidesHolder, true},
+		{"another session", rig.deps.sides, sidesSecret, sidesOther, false},
+		{"the holder, at an edge listener of the role's project", edge.deps.sides, sidesRole, sidesHolder, true},
+		{"the holder, at an edge listener that does not serve the role's project", edge.deps.sides, sidesSecret, sidesHolder, false},
+	} {
+		if holds, err := row.asked.namesHolder(testwait.Context(t), row.role, row.session); err != nil || holds != row.holds {
+			t.Errorf("%s: the listener says %t for %s (%v), want %t", row.name, holds, row.role, err, row.holds)
+		}
+	}
+}
+
 func TestACallForASessionThatIsHiddenFromTheCallerAnswersAsTodayAndReachesNobody(t *testing.T) {
 	t.Parallel()
 	for _, group := range []roles.Group{onListener(), onService()} {

@@ -196,7 +196,12 @@ func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process strin
 				return nil, err
 			}
 		}
-		read, err := d.leaseAtService(ctx, &caller, role)
+		name, err := contracts.RoleClaimOf(role)
+		if err != nil {
+			return nil, err
+		}
+		asks := d.sides.ownHold(caller, name.Project)
+		read, err := d.leaseAtService(ctx, &asks, role)
 		switch {
 		case errors.Is(err, errRoleNotAllowed):
 			return leaves(false), nil

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -80,6 +81,10 @@ func (s *roleService) granted(ctx context.Context, client *bus.Client) error {
 		return fmt.Errorf("the entry of this listener at the auth service gives it another scope at the role service than its own settings do (%s and ENVOY_MACHINE_ID), so the listener ends: %w", config.EdgeProjectsEnvVar, err)
 	}
 	return nil
+}
+
+func (s *roleService) serves(project string) bool {
+	return s.scope.Scope == native.RoleScopeAll || slices.Contains(s.scope.Projects, project)
 }
 
 func (s *roleService) authority(caller *roleCaller) native.RoleRequestAuthority {
@@ -315,6 +320,19 @@ func (d *listenerDeps) resolveAtService(ctx context.Context, caller *roleCaller,
 	return held, nil
 }
 
+// ownHold is caller with the right to project that its session's last registration or claim stored, where there is
+// one: the service can refuse to tell a caller without a right to the project of its own hold. It is for a question
+// whose answer says nothing of another holder than that session.
+func (s *roleSides) ownHold(caller roleCaller, project string) roleCaller {
+	entry, err := s.sessions.Get(caller.Session)
+	if err == nil && s.service.serves(project) && slices.Contains(entry.TokenProjects().Received(), project) {
+		caller.Scope = native.CanonicalScope{
+			Scope: native.RoleScopeNamed, Projects: []string{project}, OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerSession, caller.Session),
+		}
+	}
+	return caller
+}
+
 // namesHolder has a limit of its own: the relay asks it between two messages of a session, and its context ends only
 // with the relay; a registration asks it twice within its own few seconds.
 func (s *roleSides) namesHolder(ctx context.Context, role, sessionID string) (bool, error) {
@@ -328,9 +346,10 @@ func (s *roleSides) namesHolder(ctx context.Context, role, sessionID string) (bo
 	}
 	ctx, cancel := clock.WithShownTimeout(s.clk, ctx, roleHolderAskWait)
 	defer cancel()
-	read, err := s.service.holder(ctx, &roleCaller{
+	caller := s.ownHold(roleCaller{
 		Kind: native.RoleCallerSession, Identity: sessionID, Session: sessionID, Scope: publicScope(native.RoleUnverified),
-	}, name)
+	}, name.Project)
+	read, err := s.service.holder(ctx, &caller, name)
 	switch {
 	case err != nil:
 		return false, s.silent(role, err)
