@@ -69,6 +69,8 @@ type mixReplayOptions struct {
 	searchProfile        *searchProfileInput
 	searchReplaceMissing bool
 	searchPoolPath       string
+	editDocumentsPath    string
+	editDocuments        *editDocumentsInput
 }
 
 func (o mixReplayOptions) multiple() float64 { return o.rate * cmp.Or(o.share, 1) }
@@ -91,6 +93,7 @@ type mixFlags struct {
 	searchProfile          *string
 	searchReplaceMissing   *bool
 	searchPoolPath         *string
+	editDocuments          *string
 }
 
 func registerMixFlags(fs *flag.FlagSet) *mixFlags {
@@ -114,6 +117,8 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 		searchProfile:        fs.String("search-profile", "", "aggregate production search-text profile JSON; recorded by SHA-256, version, observation interval, population and exclusions"),
 		searchReplaceMissing: fs.Bool("search-replace-missing", false, "diagnostic seed runs only: replace missing search classes or project groups with the nearest available, counting replacements separately; counted campaigns refuse this switch"),
 		searchPoolPath:       fs.String("search-pools", "", "private pool file prepared for this copy and profile before neighbour load"),
+		editDocuments: fs.String(editDocumentsFlag, "", "file of loadgen "+editDocumentsFlag+" for the mix's hour: edits, and uploads to a document that exists, then take documents for which the server reads "+
+			"as many texts after a new version as in production; a copy without such documents is refused. Recorded by SHA-256"),
 	}
 	fs.Var(f.changes, "mix-change", "a change of the mix, repeatable: "+mixChangeForms+". "+
 		"one-project adds a line of its own, beside the mix's, that creates issues in one project of the copy or moves its open issues on the board: the project KEY, or without KEY the one with the most creates. "+
@@ -139,6 +144,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 	o.searchProfilePath = *f.searchProfile
 	o.searchReplaceMissing = *f.searchReplaceMissing
 	o.searchPoolPath = *f.searchPoolPath
+	o.editDocumentsPath = *f.editDocuments
 	o.rosterSessionsPath = *f.rosterSessionsPath
 	for kind, path := range f.credentialFiles {
 		o.credentialFiles[kind] = *path
@@ -176,7 +182,7 @@ func mixFlagNames() []string {
 	names := []string{"mix", "copy", "mix-hour", "mix-only", "mix-create-project", "rate-multiple", "share", "session-multiple", "registered-session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
 	names = append(names, "roster-sessions")
 	names = append(names, "mix-top-up", mixMeanRateFlag)
-	names = append(names, "search-profile", "search-replace-missing", "search-pools")
+	names = append(names, "search-profile", "search-replace-missing", "search-pools", editDocumentsFlag)
 	for _, c := range mixCredentialFiles {
 		names = append(names, c.flag)
 	}
@@ -406,6 +412,11 @@ func newMixSetup(o mixReplayOptions, pools mixPools) (*mixSetup, error) {
 			return nil, err
 		}
 	}
+	if o.editDocumentsPath != "" && o.editDocuments == nil {
+		if o.editDocuments, err = readEditDocuments(o.editDocumentsPath); err != nil {
+			return nil, err
+		}
+	}
 	s, err := planMixSetup(o, doc, mixSHA, rec, copySHA, pools)
 	if err != nil || pools.dry {
 		return s, err
@@ -489,6 +500,11 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 	}
 	if in := o.schedule; in != nil {
 		if err := in.checkHour(o.hour, s.hour); err != nil {
+			return nil, err
+		}
+	}
+	if in := o.editDocuments; in != nil {
+		if err := in.checkMix(doc, s.hour); err != nil {
 			return nil, err
 		}
 	}

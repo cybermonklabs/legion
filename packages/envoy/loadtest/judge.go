@@ -2243,6 +2243,7 @@ func renderReportMarkdown(r report) string {
 		}
 		fmt.Fprint(&b, mixKindsText(r.Run.WriteKinds))
 		fmt.Fprintln(&b)
+		fmt.Fprint(&b, r.Run.EditDocuments.markdown())
 		for _, project := range sortedKeys(r.Run.CreatesByProject) {
 			fmt.Fprintf(&b, "\nCreates sent to `%s`: %d.\n", project, r.Run.CreatesByProject[project])
 		}

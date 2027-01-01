@@ -1259,6 +1259,7 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 			run.Uploads = &u
 		}
 		run.WriteKinds, run.Differences = sum.Mix.WriteKinds, sum.Mix.Differences
+		run.EditDocuments = sum.Mix.EditDocuments
 		run.Multiples = reportMultiples{
 			Corpus:  sum.Mix.CorpusMultiple,
 			Rate:    sum.Mix.RateMultiple,

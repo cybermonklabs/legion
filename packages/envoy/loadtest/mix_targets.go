@@ -105,10 +105,18 @@ func mixWithin(column string, from, to time.Time) string {
 	return column + ` >= ` + quote(from) + ` and ` + column + ` < ` + quote(to)
 }
 
-func mixEditedDocuments(within string) string {
-	return `select a.id::text, '', '', '' from public.artifacts a where ` + mixLiveDocument + `
+func mixLaterVersions(within string) string {
+	return `exists (select 1 from public.artifact_versions v where v.artifact_id = a.id and v.number > 1` + within + `)`
+}
+
+func mixEditable(within string) string {
+	return mixLiveDocument + `
 			and (a.issue_key is null or ` + mixOpenIssueDocument + `)
-			and exists (select 1 from public.artifact_versions v where v.artifact_id = a.id and v.number > 1` + within + `)`
+			and ` + mixLaterVersions(within)
+}
+
+func mixEditedDocuments(within string) string {
+	return `select a.id::text, '', '', '' from public.artifacts a where ` + mixEditable(within)
 }
 
 var mixTargetSpecs = map[string]mixTargetSpec{
