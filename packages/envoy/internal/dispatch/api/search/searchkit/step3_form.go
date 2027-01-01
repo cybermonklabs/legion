@@ -52,8 +52,6 @@ const step3Packed = ` from unnest(@LEX@) x(word)
 const step3PackedSpan = `
                       where (o.number - 1) % @FOLD@ between p.spans[f.i] >> 7 and p.spans[f.i] & 127`
 
-const step3SectionHeld = `coalesce(coalesce((select array_to_tsvector(array_agg(x.word))` + step3Packed + step3PackedSpan + `), '') @@ @LOOSE@, true)`
-
 const step3SectionRead = `(select coalesce(string_agg('''' || replace(replace(x.word, '\', '\\'), '''', '''''') || ''':' || t.at, ' '), '')::tsvector` + step3Packed + `
                        cross join lateral (select string_agg(least((e.at & 16383) + u.start, 16383)::text || (array['D', 'C', 'B', 'A'])[1 + ((e.at >> 14) & 3)], ',') as at
                                              from unnest(p.at[p.starts[f.i] + 1 : coalesce(p.starts[f.i + 1], cardinality(p.at))]) e(at)
@@ -79,8 +77,7 @@ func step3ChangedVersion() string {
                   when d.number > %[4]d and not %[2]s then null
                   else %[5]s end`, form.PiecesFrom, filled(step3Held), filled(step3Read), form.RowsFrom, step3Stored)
 	if form.Fold > 0 {
-		search = fmt.Sprintf(`case when o.number <= (d.number - 1) / %[1]d * %[1]d then case when %[2]s then coalesce(%[3]s, %[4]s) end
-                  else %[4]s end`, form.Fold, filled(step3SectionHeld), filled(step3SectionRead), step3Stored)
+		search = fmt.Sprintf(`case when o.number <= (d.number - 1) / %[1]d * %[1]d and o.stored is not null then %[2]s else %[3]s end`, form.Fold, filled(step3SectionRead), step3Stored)
 	}
 	return fmt.Sprintf(`(
       select o.number, o.created_at, %s as search

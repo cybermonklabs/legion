@@ -223,6 +223,9 @@ func (b *step3Bench) build(workers int) {
 	if err != nil {
 		b.t.Fatalf("cut the stored vectors: %v", step3Told(err))
 	}
+	if count.uncut > 0 {
+		b.t.Errorf("%d versions have words without places, and no form but today's can read them", count.uncut)
+	}
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
 	b.t.Logf("cut in %.1f s by %d workers: %+v; this process holds %d MB from the system", time.Since(started).Seconds(), workers, count, memory.Sys>>20)
