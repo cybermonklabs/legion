@@ -673,6 +673,7 @@ function createStore(login: string, issueKey: string): HeldStore {
   };
 
   const storedByRead = (key: string, edit: FrozenEdit, row: TreeRow) => {
+    edited(key, edit);
     tookAsStored(key);
     patch(key, (now) => ({
       ...storedWith(now, edit, savedIn(now, row)),
