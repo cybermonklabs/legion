@@ -42,7 +42,8 @@ export function readSent(
       host.open.some(({ name }) => name === highest.copy.message_id) ||
       isGiven(facts, highest.copy.message_id) ||
       [...facts.refusing.values()].some(
-        ({ store, seq }) => store === facts.store && seq === highest.copy.seq
+        ({ id, store, seq }) =>
+          store === facts.store && (seq === highest.copy.seq || id === highest.copy.message_id)
       ));
   const reaches = (seq: bigint | undefined) =>
     facts.droppedThrough === 0 && seq !== undefined && seq >= dropped;

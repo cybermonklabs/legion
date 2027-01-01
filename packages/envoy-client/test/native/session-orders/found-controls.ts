@@ -31,12 +31,12 @@ export const FOUND_CONTROLS: readonly Control[] = [
   only(
     "193 a late bad_request to a list that a sign-in has replaced counts",
     /^service: a list is refused as malformed/,
-    ["session-answers.ts", "(isEnded || isAbandoned(turn.state, attempt))", "isEnded"]
+    ["session-answers.ts", ": isEnded || isAbandoned(turn.state, attempt)", ": isEnded"]
   ),
   only(
     "194 a recovery forgets how many reads have found no list",
     /^calls: a read that has found no list twice goes again before its pause/,
-    ["session-waits.ts", "  if ((refused ?? 0) >= 2) return undefined;\n", ""]
+    ["session-waits.ts", "  if ((refused ?? 0) >= 2 && !isLeft) return undefined;\n", ""]
   ),
   only(
     "195 what the host puts off is given again in a mode that it takes no more",
@@ -96,13 +96,13 @@ export const FOUND_CONTROLS: readonly Control[] = [
     /^2: the host gets a copy before the gap of its page/,
     [
       "session-answers.ts",
-      "  ingest(turn, next.copies, page.mailbox_id);\n  queueGaps(\n",
+      "  ingestPage(turn, page, next.copies);\n  queueGaps(\n",
       "  queueGaps(\n",
     ],
     [
       "session-answers.ts",
       "  update(turn, {\n    counters: { ...turn.state.counters, page:",
-      "  ingest(turn, next.copies, page.mailbox_id);\n  update(turn, {\n    counters: { ...turn.state.counters, page:",
+      "  ingestPage(turn, page, next.copies);\n  update(turn, {\n    counters: { ...turn.state.counters, page:",
     ]
   ),
   only(
@@ -135,7 +135,7 @@ export const FOUND_CONTROLS: readonly Control[] = [
   only(
     "208 a new connection ends the pause of the reads that name a mailbox",
     /^calls: a call that has heard of another mailbox goes again before its pause \(mail\)/,
-    ["session-elsewhere.ts", '    one.kind === "mail" ? one : {', "    now < 0 ? one : {"]
+    ["session-elsewhere.ts", '(one.kind === "mail" ? one : {', '(one.kind === "none" ? one : {']
   ),
   only(
     "209 the first read of a connection waits for the pause of those that name a mailbox",
@@ -175,8 +175,8 @@ export const FOUND_CONTROLS: readonly Control[] = [
     /^calls: before_wait \(refuse\)/,
     [
       "session-answers.ts",
-      '  if (attempt.kind === "refuse" && ms !== undefined)\n',
-      '  if (attempt.kind === "refuse" && ms !== undefined && turn.now < 0)\n',
+      '(attempt.kind === "refuse" || attempt.kind === "receipt") && ms !== undefined',
+      'attempt.kind === "receipt" && ms !== undefined',
     ]
   ),
   only(
@@ -253,8 +253,8 @@ export const FOUND_CONTROLS: readonly Control[] = [
     /^service: a mail is refused as malformed/,
     [
       "session-answers.ts",
-      "  if (next !== undefined) {\n    defer(turn, attempt, next);\n    return;\n  }\n",
-      "",
+      "  if (isFromBefore || isLeft) {\n",
+      '  if (attempt.kind !== "mail" && isLeft) {\n',
     ]
   ),
 ];

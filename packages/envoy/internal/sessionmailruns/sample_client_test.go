@@ -389,6 +389,8 @@ type sample struct {
 	awaitsSince            time.Time
 	// leftOffAt is the number that the reading had reached when it was last to begin anew.
 	leftOffAt uint64
+	// readForTheEnd says that the last read went out for the end while a sign-in for another log was owed.
+	readForTheEnd bool
 	// standsOver says that this client takes a heartbeat of the connection before for the presence of the next one.
 	standsOver bool
 }
@@ -452,9 +454,7 @@ func (c *sample) tell(word runs.Told) {
 
 func (c *sample) is(flaw string) bool { return c.flaw == flaw }
 
-func (c *sample) returns() bool {
-	return c.is(returnsByAPage) || c.is(forgetsWhatItHeardMeanwhile) || c.is(countsNoNumberFromBeforeTheWord)
-}
+func (c *sample) returns() bool { return c.form().ReturnsByAPage }
 
 func (c *sample) nextID() string {
 	if c.is(repeatsRequestIDs) {
@@ -535,6 +535,10 @@ func (c *sample) Up(conn int) {
 			}
 		}
 	}
+	if !c.is(carriesTheWaitOfABeatOver) {
+		c.beat.held = time.Time{}
+		c.beat.named = false
+	}
 	for _, a := range []*asking{&c.beat, &c.list, &c.mail, &c.receipt} {
 		c.renews(a)
 		if !c.is(keepsItsRowOverAConnection) && (a != &c.list || c.changedRow == 0 && c.listRights == c.rights) {
@@ -565,6 +569,11 @@ func (c *sample) renews(a *asking) {
 	if a.renew(); a.notYet.After(time.Now()) {
 		c.wakeAt(a.notYet)
 	}
+}
+
+// mayDropItsBase says that no sign-in is owed, or only one for the names of replaced sessions: the word on another log counts beside it.
+func (c *sample) mayDropItsBase() bool {
+	return !c.owesStart || c.owesNames && !c.is(signsInForNamesOnItsOldList)
 }
 
 func (c *sample) hearsLog(id string) {
@@ -599,7 +608,7 @@ func (c *sample) replacesTheList() {
 func (c *sample) openListEnds() {
 	log := c.otherLog
 	c.otherLog = ""
-	if log != "" && !c.noList && !c.owesStart && c.base != nil && c.base.LogID != log && !c.is(forgetsTheOtherLog) {
+	if log != "" && !c.noList && c.mayDropItsBase() && c.base != nil && c.base.LogID != log && !c.is(forgetsTheOtherLog) {
 		c.base, c.owesStart = nil, true
 	}
 }
@@ -626,6 +635,9 @@ func (c *sample) newConnection() {
 	}
 	if !c.is(givesTheOldPage) {
 		c.dropWaiting()
+	}
+	if !c.is(givesADroppedGapOnTheNextConnection) {
+		c.droppedGaps = nil
 	}
 	if c.is(countsOnEachConnection) {
 		clear(c.offSince)
@@ -1128,7 +1140,8 @@ func (c *sample) saveNext() {
 		c.saveOpen = false
 		if err != nil {
 			if c.noList && s.news.ListAskIsOver && s.news.List == nil && !c.is(savesAnOldCompletion) {
-				c.saves = c.saves[1:]
+				// The mark still stands, so nothing has to set it again.
+				c.marked, c.saves = true, slices.DeleteFunc(c.saves[1:], func(s *saving) bool { return s.news.ListWasAsked })
 				c.act()
 				return
 			}
@@ -1141,6 +1154,7 @@ func (c *sample) saveNext() {
 				return
 			}
 			c.wakeAt(s.notYet)
+			c.asksBehindTheSaves()
 			return
 		}
 		c.saves = c.saves[1:]
@@ -1248,7 +1262,6 @@ func (c *sample) waits() bool {
 }
 
 func (c *sample) dropWaiting() {
-	c.droppedGaps = nil
 	c.row = slices.DeleteFunc(c.row, func(i *item) bool {
 		if !i.open && i.give.Gap != nil {
 			delete(c.gaps, i.give.Gap.GapID)
@@ -1711,7 +1724,7 @@ func (c *sample) otherMailbox(id string) {
 	}
 	for at, x := range c.missed {
 		if at.box == id {
-			x.foreign, x.owed = true, true
+			x.foreign, x.owed, x.isTaken = true, !x.isEntry && !x.isKnown, false
 			c.missed[at] = x
 		}
 	}
@@ -1733,6 +1746,7 @@ func (c *sample) otherMailbox(id string) {
 	c.leftOffAt = 0
 	clear(c.shownAs)
 	clear(c.showsAt)
+	c.droppedGaps = nil
 	c.dropWaiting()
 	c.reset()
 	c.waitsForPage()
@@ -1812,13 +1826,56 @@ func (c *sample) stopsForRefusals() bool {
 	return c.is(waitsForItsRefusalsAtTheStop) || c.is(readsOnAtTheStop)
 }
 
+// endsUnderAnotherLog says that the session ends for good while another log alone asks for a sign-in.
+func (c *sample) endsUnderAnotherLog() bool {
+	return c.forGood && (c.owesStart || c.otherLog != "") && c.first != nil && !c.owesNames && !c.owesRights && !c.noList && !c.recovers
+}
+
+func (c *sample) readsWithoutAList() bool {
+	return c.forGood && !c.firstPage && (c.is(readsForTheEndWithoutAList) && c.noList || c.is(readsForTheEndWithoutItsRights) && c.owesRights && !c.list.open)
+}
+
+// awaitsItsRights is a client that lets the end wait for the list under new rights that is out.
+func (c *sample) awaitsItsRights() bool {
+	isOver := c.listAnswered || c.list.named || c.list.unfit
+	if c.firstPage || !c.owesRights || isOver && !c.is(waitsOnAfterTheAnswerToItsRights) {
+		return false
+	}
+	switch c.flaw {
+	case waitsOnAfterTheAnswerToItsRights:
+		return c.owesAReceipt()
+	case waitsForTheListOfItsRights, readsForTheEndWithoutItsRights:
+		return c.list.open && c.owesAReceipt()
+	case waitsOnForTheListOfItsRights:
+		return (c.list.open || c.list.tries > 0) && c.owesAReceipt()
+	case waitsForItsRightsWithoutAReceipt:
+		return c.list.open
+	}
+	return false
+}
+
+func (c *sample) signInHoldsTheRead() bool {
+	switch {
+	case c.readsWithoutAList():
+		return false
+	case c.endsUnderAnotherLog() && !c.firstPage:
+		return c.list.open && !c.is(readsForTheEndAtOnce) && !c.is(readsTwiceForTheEnd) || c.startIsOut() && c.is(readsNothingBehindALostSignIn)
+	}
+	return c.owesStart || c.owesRights || c.noList || c.otherLog != ""
+}
+
 func (c *sample) sendRead() {
 	if c.is(readsBeforeTheSignIn) && c.owesStart && c.mail.may() && c.mail.number <= 1 {
 		body, err := native.EncodeSessionMailRequest(native.SessionMailRequest{RequestID: c.nextID()})
 		c.send(&c.mail, native.SessionCallVerbMail, body, err, func([]byte) (bool, time.Duration, bool) { return true, 0, false })
 		return
 	}
-	if (c.stopping || c.asked.Load()) && c.firstPage && !c.is(readsAfterStop) && !c.readsOnForARefusal() && !(c.is(readsOnceMoreAtTheStop) && c.pagedBox != c.mailbox && c.handled != c.told) && !(c.stopsForRefusals() && c.pagedBox != c.mailbox && c.owesARefusal()) || c.owesStart || c.owesRights || c.noList || c.otherLog != "" || c.adding || c.heldAtSignIn || !c.mail.may() {
+	again := c.is(readsTwiceForTheEnd) && c.readForTheEnd && c.firstPage && !c.startIsOut() && c.mail.may()
+	if again {
+		c.readForTheEnd = false
+		c.asksForARead()
+	}
+	if !again && ((c.stopping || c.asked.Load()) && c.firstPage && !c.is(readsAfterStop) && !c.readsOnForARefusal() && !(c.is(readsOnceMoreAtTheStop) && c.pagedBox != c.mailbox && c.handled != c.told) && !(c.stopsForRefusals() && c.pagedBox != c.mailbox && c.owesARefusal()) || c.signInHoldsTheRead() || c.adding && !c.readsWithoutAList() || c.heldAtSignIn || !c.mail.may()) {
 		return
 	}
 	if c.is(readsNothingAfterTheStop) && c.stopping {
@@ -1850,6 +1907,7 @@ func (c *sample) sendRead() {
 	if time.Now().Before(c.pageWait) && !c.is(readsBeforeTheWait) || time.Now().Before(c.offWait) && !atOnce {
 		return
 	}
+	c.readsAtAWord()
 	if !c.fresh && !c.more && c.reach <= c.number && !c.gapsAsked && !c.owesAWord() {
 		return
 	}
@@ -1888,7 +1946,7 @@ func (c *sample) sendRead() {
 		c.wantsSince = sent
 		c.later(silentAfter+time.Millisecond, func() {})
 	}
-	c.readSinceThen = true
+	c.readSinceThen, c.readForTheEnd = true, c.endsUnderAnotherLog()
 	c.mail.goesTo = boxCall{native.SessionCallVerbMail, request.MailboxID}
 	c.send(&c.mail, native.SessionCallVerbMail, body, err, func(raw []byte) (bool, time.Duration, bool) {
 		a, err := native.DecodeSessionMailAnswer(raw)
@@ -1992,9 +2050,9 @@ func (c *sample) form() runs.Form {
 		return runs.Form{HearsLate: true}
 	case waitsForThePage, readsOnceMoreAtTheStop, waitsForThePageAfterOther, waitsForASecondPageAfterOther, passesADroppedCopyUnderATakenNumber, holdsOnlyTheHighestNumber, holdsItsPlaceForADroppedNumber, holdsItsPlaceForGood:
 		return runs.Form{WaitsForThePage: true}
-	case returnsByAPage, forgetsWhatItHeardMeanwhile, countsNoNumberFromBeforeTheWord:
+	case returnsByAPage, forgetsWhatItHeardMeanwhile, countsNoNumberFromBeforeTheWord, letsALiveCopyTakeANumber:
 		return runs.Form{ReturnsByAPage: true}
-	case dropsPagesForASignIn, losesTheGapsOfADroppedPage, dropsAPageForASignInForGood:
+	case dropsPagesForASignIn, losesTheGapsOfADroppedPage, dropsAPageForASignInForGood, endsBeforeThePageAfterADroppedOne, readsForTheEndAtOnce, readsTwiceForTheEnd, readsNothingBehindALostSignIn, givesADroppedGapWithTheNextPage, givesADroppedGapOnTheNextConnection:
 		return runs.Form{DropsForASignIn: true}
 	}
 	return runs.Form{}
@@ -2044,24 +2102,32 @@ type inNumber struct {
 type missed struct {
 	at            time.Time
 	foreign, owed bool
+	// isEntry is for fan-out's own entry: any page that goes over its number names its gap.
+	isEntry bool
+	// isKnown is for a message that the host has not finished: its number holds the place once a live copy has shown another one there, or once
+	// this client has dropped the message.
+	isKnown, isTaken bool
 }
 
-// misses notes a message that this client has heard of and that the host has not got. A number without an id is that of a
-// copy that nobody can read.
-// missesLive notes a message that a dropped live copy has shown. The entry of a gap is no message: only the place of a
-// page names it.
+// missesLive notes a message that a dropped live copy has shown. The entry of a gap is no message, but its number holds the place as well.
 func (c *sample) missesLive(m native.SessionLiveCopy, foreign bool) {
 	at := inBox{m.MailboxID, m.MessageID}
 	c.dropped[at] = max(c.dropped[at], m.Seq)
 	if m.Kind != native.SessionLiveGap || c.is(readsForAGapThatComesTwice) {
 		c.misses(m.MessageID, m.MailboxID, m.Seq, foreign)
+	} else if !c.is(letsAnEntryHoldNothing) {
+		c.missesGap(m.MessageID, m.MailboxID, m.Seq)
 	}
 }
 
-func (c *sample) misses(id, box string, seq uint64, foreign bool) {
-	if c.hasGot(id) && !(c.is(readsAnewForEachLateCopy) && box == c.mailbox && seq <= c.number && c.firstPage) || c.is(forgetsWhatItHasHeardOf) || c.is(passesOverANumberBelowThePlace) && box == c.mailbox && c.known && seq <= c.confirmed {
-		return
+// missesGap is for fan-out's own entry in a live copy, and for a gap that a dropped page has named under a number.
+func (c *sample) missesGap(id, box string, seq uint64) {
+	if box != c.mailbox || seq > c.number {
+		c.notes(id, box, seq, missed{at: time.Now(), isEntry: true})
 	}
+}
+
+func (c *sample) notes(id, box string, seq uint64, x missed) {
 	if c.missed == nil {
 		c.missed = map[inNumber]missed{}
 	}
@@ -2069,12 +2135,62 @@ func (c *sample) misses(id, box string, seq uint64, foreign bool) {
 	if c.is(holdsOnlyTheHighestNumber) {
 		maps.DeleteFunc(c.missed, func(lower inNumber, _ missed) bool { return lower.inBox == at.inBox && lower.seq < seq })
 	}
-	c.missed[at] = missed{at: time.Now(), foreign: foreign, owed: true}
+	c.missed[at] = x
+}
+
+// misses notes a message that this client has heard of and that the host has not got. A number without an id is that of a
+// copy that nobody can read.
+func (c *sample) misses(id, box string, seq uint64, foreign bool) {
+	isDouble := c.hasGot(id) && !(c.is(readsAnewForEachLateCopy) && box == c.mailbox && seq <= c.number && c.firstPage)
+	if isDouble && c.isUnfinished(id) && !slices.ContainsFunc(c.reading, func(n numbered) bool { return n.id == id && n.seq == seq }) {
+		at := inNumber{inBox{box, id}, seq}
+		isHeld := slices.ContainsFunc(c.row, func(i *item) bool { return i.open && i.id == id && c.numberHere(i) >= seq })
+		c.notes(id, box, seq, missed{at: time.Now(), foreign: foreign, isKnown: true, isTaken: seq <= c.number && c.isAnothers(at) && !isHeld})
+	}
+	if isDouble || c.is(forgetsWhatItHasHeardOf) || c.is(passesOverANumberBelowThePlace) && box == c.mailbox && c.known && seq <= c.confirmed {
+		return
+	}
+	c.notes(id, box, seq, missed{at: time.Now(), foreign: foreign, owed: true})
 	if box == c.mailbox && seq <= c.number && !c.fresh {
 		c.anewForLate = c.is(readsAnewForALateCopy) || c.is(readsAnewForEachLateCopy)
 		number, heard := max(c.number, c.through.seq), max(c.reach, seq)
 		if c.readsAnewForAWord(); c.is(namesNoReachedNumberAgain) {
 			c.reached, c.reach = number, heard
+		}
+	}
+}
+
+func (c *sample) isUnfinished(id string) bool {
+	return c.isOpen(id) || c.refusing(id) || slices.ContainsFunc(c.row, func(i *item) bool { return i.id == id && c.givenBox[id] != "" })
+}
+
+// isAnothers says that the present mailbox has shown another message under this number last.
+func (c *sample) isAnothers(at inNumber) bool {
+	by := c.showsAt[at.seq]
+	return at.box == c.mailbox && by != "" && by != at.id
+}
+
+// holds says whether a word on a dropped copy holds the place of the present mailbox.
+func (c *sample) holds(at inNumber, x missed) bool {
+	return at.box == c.mailbox && (x.isKnown && (x.isTaken || c.refusing(at.id) && c.isAnothers(at)) || !c.hasGot(at.id))
+}
+
+// readsAtAWord begins the reading anew where a live copy has brought the own number to one that a dropped copy holds: no page from after it
+// goes over that number. A read that is out and went after the word still does.
+func (c *sample) readsAtAWord() {
+	if c.is(waitsForGoodAtATakenNumber) {
+		return
+	}
+	for at, x := range c.missed {
+		if at.seq > c.number || !c.holds(at, x) {
+			continue
+		}
+		if x.isEntry || x.isKnown && !x.foreign {
+			x.owed = true
+			c.missed[at] = x
+		}
+		if !c.fresh && !(c.mail.open && !c.mail.sentAt.Before(x.at)) {
+			c.readsAnewForAWord()
 		}
 	}
 }
@@ -2088,14 +2204,12 @@ func (c *sample) readsAnewForAWord() {
 		c.dropWaiting()
 		c.gaps = known
 	case c.is(dropsWhatWaitsForAWord), c.is(losesTheGapThatItDropsForAWord):
-		dropped := c.droppedGaps
 		for _, i := range c.row {
-			if i.give.Gap != nil && !i.open && c.is(dropsWhatWaitsForAWord) {
-				dropped = append(dropped, i.give.Gap.SessionMailPageGap)
+			if i.give.Gap != nil && !i.open {
+				c.droppedGaps = append(c.droppedGaps, i.give.Gap.SessionMailPageGap)
 			}
 		}
 		c.dropWaiting()
-		c.droppedGaps = dropped
 	}
 }
 
@@ -2133,7 +2247,8 @@ func (c *sample) settles(sent time.Time, after uint64, own native.SessionPlace) 
 			continue
 		}
 		older := sent.Before(x.at) && !c.is(settlesAWordByAnEarlierPage)
-		if c.hasGot(at.id) || !older && own.Seq >= at.seq && after < at.seq {
+		isOver := (!older || x.isEntry) && own.Seq >= at.seq && after < at.seq
+		if isOver || !x.isTaken && c.hasGot(at.id) && !(x.isKnown && c.isUnfinished(at.id)) {
 			delete(c.missed, at)
 			continue
 		}
@@ -2162,9 +2277,9 @@ func (c *sample) holdsFrom() (from uint64) {
 		}
 		return seq
 	}
-	for at := range c.missed {
+	for at, x := range c.missed {
 		isTaken := c.showsAt[at.seq] != "" && c.showsAt[at.seq] != at.id
-		if at.box == c.mailbox && !c.hasGot(at.id) && !(isTaken && c.is(passesADroppedCopyUnderATakenNumber)) {
+		if c.holds(at, x) && !(isTaken && c.is(passesADroppedCopyUnderATakenNumber)) {
 			hold(at.seq)
 		}
 	}
@@ -2187,14 +2302,13 @@ func (c *sample) holdsFrom() (from uint64) {
 
 // holdsForADropped says that this client holds its place below a number that no page or live copy in line has shown.
 func (c *sample) holdsForADropped(id string, seq uint64) bool {
-	r := c.refusals[id]
-	isUnfinished := c.isOpen(id) || r != nil && !r.over
-	return c.showsAt[seq] == "" && (c.is(holdsItsPlaceForGood) && c.givenBox[id] != "" || c.is(holdsItsPlaceForADroppedNumber) && isUnfinished)
+	isLeft := c.is(holdsItsPlaceForGood) && c.givenBox[id] != "" || c.is(holdsItsPlaceForADroppedNumber) && (c.isOpen(id) || c.refusing(id))
+	return c.showsAt[seq] == "" && isLeft
 }
 
 func (c *sample) owesAWord() bool {
 	for at, x := range c.missed {
-		if at.box == c.mailbox && x.owed && !c.hasGot(at.id) {
+		if x.owed && c.holds(at, x) {
 			return true
 		}
 	}
@@ -2228,7 +2342,15 @@ func (c *sample) dropsPage(p *native.SessionMailPage, fromStart bool, sent time.
 	}
 	c.saysNumbers(p)
 	for _, g := range p.Gaps {
-		c.namesAgain(g.GapID, sent)
+		if c.namesAgain(g.GapID, sent) {
+			continue
+		}
+		if c.is(keepsTheGapsOfADroppedPage) {
+			c.droppedGaps = append(c.droppedGaps, g)
+		}
+		if g.LastLost > 0 && !c.is(passesAGapOfADroppedPage) {
+			c.missesGap(g.GapID, g.MailboxID, g.LastLost)
+		}
 	}
 	if p.RetryAfterMs > 0 {
 		c.waitOf[p.MailboxID] = time.Now().Add(wait(c.rand, time.Duration(p.RetryAfterMs)*time.Millisecond))
@@ -2270,7 +2392,8 @@ func (c *sample) hostHas(id string) bool { return c.givenBox[id] != "" && (c.isO
 
 // withDroppedGaps puts the gaps that this client has dropped before those of a page that is past them and does not name them (rule 9).
 func (c *sample) withDroppedGaps(p *native.SessionMailPage, own native.SessionPlace, after uint64) *native.SessionMailPage {
-	if len(p.Copies)+len(p.Gaps) == 0 && (p.More || p.RetryAfterMs > 0) && (after == 0 || own.Seq <= after) {
+	isPast := own.Seq > 0 && (len(p.Copies) > 0 || !p.More && p.RetryAfterMs == 0 || after > 0 && own.Seq > after)
+	if !isPast && !c.is(givesADroppedGapWithTheNextPage) {
 		return p
 	}
 	whole := *p
@@ -2307,7 +2430,7 @@ func (c *sample) takePage(p *native.SessionMailPage, own native.SessionPlace, af
 		}
 	}
 	p = c.withDroppedGaps(p, own, after)
-	c.pageAt = time.Now()
+	c.pageAt, c.droppedOne = time.Now(), c.droppedOne && !c.forGood
 	if c.boxAsks && (c.is(forgetsWhatItHeardMeanwhile) || c.is(countsNoNumberFromBeforeTheWord) && c.reach == c.reachAtWord) {
 		c.reach, c.heardAgain = 0, 0
 	}
@@ -2377,6 +2500,7 @@ func (c *sample) takePage(p *native.SessionMailPage, own native.SessionPlace, af
 		}
 	}
 	slept := c.marked || c.noList
+	var brought []string
 	behind := len(c.row)
 	if i := slices.IndexFunc(c.row, func(i *item) bool {
 		return !i.open && i.give.Gap == nil && slices.ContainsFunc(p.Copies, func(m native.SessionMailCopy) bool { return m.MessageID == i.id })
@@ -2392,6 +2516,7 @@ func (c *sample) takePage(p *native.SessionMailPage, own native.SessionPlace, af
 			continue
 		}
 		c.gaps[g.GapID] = gapGiven
+		brought = append(brought, g.GapID)
 		id := fmt.Sprint(g.GapID)
 		if c.is(keepsTheOpenStart) {
 			g.OpenStart = false
@@ -2421,6 +2546,18 @@ func (c *sample) takePage(p *native.SessionMailPage, own native.SessionPlace, af
 		}
 		c.liveBox = ""
 	}
+	for held := range c.missed {
+		if held.box != c.mailbox || held.seq <= after || held.seq > own.Seq {
+			continue
+		}
+		// The page says what stands at that number: a live copy that came under it since does not, unless the page shows it there.
+		c.reading = slices.DeleteFunc(c.reading, func(n numbered) bool {
+			return n.seq == held.seq && !slices.ContainsFunc(p.Copies, func(m native.SessionMailCopy) bool { return m.Seq == n.seq && m.MessageID == n.id })
+		})
+		if c.through.seq == own.Seq {
+			c.through = numbered{seq: own.Seq, logID: own.LogID, logSeq: own.LogSeq}
+		}
+	}
 	c.settles(sent, after, own)
 	c.losesNumbers(p, own, after)
 	for id := range c.refusals {
@@ -2433,6 +2570,9 @@ func (c *sample) takePage(p *native.SessionMailPage, own native.SessionPlace, af
 		if m.Seq <= before {
 			c.misses(m.MessageID, c.mailbox, m.Seq, false)
 		}
+	}
+	if c.is(losesTheGapThatItDropsForAWord) && c.fresh {
+		c.droppedGaps = slices.DeleteFunc(c.droppedGaps, func(g native.SessionMailPageGap) bool { return slices.Contains(brought, g.GapID) })
 	}
 	if !stays {
 		c.more, c.waitsAlone, c.pageWait = p.More || p.RetryAfterMs > 0, !p.More, time.Time{}
@@ -2538,8 +2678,15 @@ func (c *sample) takeCopy(m native.SessionMailCopy, live bool) {
 	defer func() { c.showing = 0 }()
 	delete(c.passedOpen, m.MessageID)
 	maps.DeleteFunc(c.missed, func(at inNumber, _ missed) bool {
-		return (live || c.is(letsAnOlderPageTakeANumber)) && at.box == c.mailbox && at.seq == m.Seq && at.id != m.MessageID
+		isFree := live && c.is(letsALiveCopyTakeANumber) || !live && c.is(letsAnOlderPageTakeANumber)
+		return isFree && at.box == c.mailbox && at.seq == m.Seq && at.id != m.MessageID
 	})
+	for at, x := range c.missed {
+		if live && at.box == c.mailbox && at.seq == m.Seq && at.id != m.MessageID {
+			x.isTaken = true
+			c.missed[at] = x
+		}
+	}
 	for id, r := range c.refusals {
 		if id != m.MessageID && !r.over && r.seq == m.Seq && !c.is(refusesTheOldNumber) && !c.is(refusesUnderAnyNumber) {
 			r.seq = 0
@@ -2629,26 +2776,34 @@ func (c *sample) itemOf(m native.SessionMailCopy, at numbered, live bool) *item 
 	return i
 }
 
+// missesANumber is for a live copy of which only the mailbox and the number count.
+func (c *sample) missesANumber(headers map[string][]string) {
+	seq := headers[native.HeaderNatsSequence]
+	if box := headers[native.HeaderMailboxID]; len(box) == 1 && box[0] == c.mailbox && len(seq) == 1 {
+		if n, ok := native.ParseSequence(seq[0]); ok && (n > c.number || !c.is(letsANamelessCopyHoldNothing)) {
+			c.reach = max(c.reach, n)
+			c.misses("", c.mailbox, n, false)
+			c.act()
+		}
+	}
+}
+
 func (c *sample) Live(conn int, headers map[string][]string, body []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.dead || (conn != c.conn || !c.up) && !c.is(readsForADouble) || len(headers[native.HeaderNatsStream]) == 0 {
 		return
 	}
-	if !ownMailbox(headers[native.HeaderNatsSubject], c.env.Session) {
+	if !ownMailbox(headers[native.HeaderNatsSubject], c.env.Session) && !c.is(looksAtTheHeadersAlone) {
 		c.status.DroppedLive++
+		if c.is(keepsTheNumberOfAnothersCopy) {
+			c.missesANumber(headers)
+		}
 		return
 	}
 	m, err := native.DecodeSessionLiveCopy(c.env.Session, headers, body)
 	if err != nil {
-		seq := headers[native.HeaderNatsSequence]
-		if box := headers[native.HeaderMailboxID]; len(box) == 1 && box[0] == c.mailbox && len(seq) == 1 {
-			if n, ok := native.ParseSequence(seq[0]); ok && (n > c.number || !c.is(letsANamelessCopyHoldNothing)) {
-				c.reach = max(c.reach, n)
-				c.misses("", c.mailbox, n, false)
-				c.act()
-			}
-		}
+		c.missesANumber(headers)
 		return
 	}
 	defer c.act()
@@ -2735,6 +2890,7 @@ func (c *sample) Live(conn int, headers map[string][]string, body []byte) {
 		c.anew = true
 		c.reset()
 	}
+	c.readsAtAWord()
 }
 
 func ownMailbox(subject []string, session string) bool {
@@ -3186,7 +3342,7 @@ func (c *sample) takeMail(m native.HeartbeatMail, sent time.Time) {
 	if c.is(givesAnOpenSignInUp) && c.owesStart && c.list.open && c.base != nil && c.base.LogID != m.LogID {
 		c.hearsLog(m.LogID)
 	}
-	if c.first != nil && c.base != nil && c.base.LogID != m.LogID && !c.owesStart && !(c.is(waitsTenMinutesForAnotherLog) && c.listRights != c.rights) {
+	if c.first != nil && c.base != nil && c.base.LogID != m.LogID && c.mayDropItsBase() && !(c.is(waitsTenMinutesForAnotherLog) && c.listRights != c.rights) {
 		c.hearsLog(m.LogID)
 	}
 	if own := c.base; own != nil && own.LogID == m.LogID {
@@ -3575,6 +3731,9 @@ func (c *sample) holdsItsQuestion() bool {
 	if c.is(asksBehindEverySave) {
 		return len(c.saves) > 0
 	}
+	if (c.is(asksBehindACompletion) || c.is(takesTheListBehindACompletion) || c.is(silentBehindACompletion)) && c.saveOpen && c.saves[0].news.ListAskIsOver {
+		return true
+	}
 	return (c.is(asksBehindEachNotice) || c.is(silentWhileItsQuestionWaits)) && slices.ContainsFunc(c.saves, func(s *saving) bool { return len(s.news.TakenOff)+len(s.news.TakenOn) > 0 })
 }
 
@@ -3838,6 +3997,10 @@ func (c *sample) hearsNoList() {
 	c.noList, c.recovers, c.owesStart, c.wholeReady, c.reconciles, c.pastGaps = true, true, true, false, false, false
 	c.saves = slices.DeleteFunc(c.saves, func(s *saving) bool { return s.news.ListAskIsOver && !(c.saveOpen && s == c.saves[0]) })
 	ends := c.saveOpen && c.saves[0].news.ListAskIsOver
+	if c.is(asksBesideAnOldCompletion) && ends && c.base == nil {
+		c.askWhole()
+		return
+	}
 	if !c.newSession && (!c.marked || ends) {
 		c.marked = false
 		c.queue(runs.News{ListWasAsked: true}, func() { c.marked = true })
@@ -4237,7 +4400,20 @@ func (c *sample) takeChanged(t try, result *native.SessionListResult) (retries b
 		return retries
 	}
 	c.adding = true
-	c.askNext = func() { c.askHost(then) }
+	c.askNext = func() {
+		if c.marked || !c.is(takesTheListBehindACompletion) && !c.is(silentBehindACompletion) {
+			c.askHost(then)
+			return
+		}
+		c.adding, c.saves = false, append(c.saves, removal...)
+		gone, come := c.adopt(l)
+		news := runs.News{List: saved(l), TakenOn: c.elsewhere(come, false, func(string) bool { return false })}
+		if !c.is(silentBehindACompletion) {
+			news.TakenOff = c.elsewhere(gone, true, c.isOffAnyway)
+		}
+		c.recordLosses(&news, heardAt)
+		c.queue(news, nil)
+	}
 	c.asksBehindTheSaves()
 	return retries
 }
@@ -4301,13 +4477,13 @@ func (c *sample) waitsForReceipts() bool {
 	switch {
 	case c.is(endsBesideTheReceipts), !c.forGood:
 		return false
-	case c.openCount() > 0:
+	case c.openCount() > 0, c.awaitsItsRights():
 		return true
-	case !c.firstPage && c.is(endsBeforeAPageForARefusal):
+	case !c.firstPage && (c.is(endsBeforeAPageForARefusal) || c.is(endsBeforeThePageAfterADroppedOne)):
 		return false
 	case !c.firstPage && c.mail.named && time.Now().Before(c.mail.notYet) && (c.is(endsBesideAReadThatWaits) || c.is(endsWhereNoPageCanCome) && c.mail.notYet.After(c.endBy)):
 		return false
-	case !c.firstPage && !c.startIsOut() && (c.noList || c.owesStart || c.owesRights || c.otherLog != ""):
+	case !c.firstPage && !c.startIsOut() && !c.endsUnderAnotherLog() && !c.readsWithoutAList() && (c.noList || c.owesStart || c.owesRights || c.otherLog != ""):
 		return c.is(holdsTheEndForAReceipt) && c.handled != c.told
 	}
 	if c.owesARefusal() {
@@ -4323,7 +4499,7 @@ func (c *sample) waitsForReceipts() bool {
 func (c *sample) owesARefusal() bool {
 	for _, r := range c.refusals {
 		isLate := c.is(endsBesideARefusalThatComesTooLate) && r.notYet.After(c.endBy) || c.is(endsBesideARefusalThatWaits)
-		if !r.over && (r.seq != 0 || c.stopsForRefusals()) && !(r.unfit && c.nextBeat.After(c.endBy.Add(-time.Second))) && !(r.named && time.Now().Before(r.notYet) && isLate) {
+		if !r.over && (r.seq != 0 || c.stopsForRefusals() && !c.forGood) && !(r.unfit && c.nextBeat.After(c.endBy.Add(-time.Second))) && !(r.named && time.Now().Before(r.notYet) && isLate) {
 			return true
 		}
 	}
@@ -4416,7 +4592,7 @@ func (c *sample) endList() {
 }
 
 func (c *sample) finishEnd() {
-	owes, left := c.owesAReceipt(), time.Until(c.endBy)
+	owes, left := c.owesAReceipt() && (c.firstPage || !c.is(endsBeforeThePageAfterADroppedOne)), time.Until(c.endBy)
 	if c.is(waitsPastTheBound) && c.openCount() > 0 {
 		return
 	}
@@ -4638,7 +4814,7 @@ func (c *sample) tellStandstill() {
 
 // dropsForASignIn says whether this client drops a page for a sign-in that is owed, and notes that it has to read again.
 func (c *sample) dropsForASignIn(p *native.SessionMailPage) bool {
-	drops := c.form().DropsForASignIn && (c.otherLog != "" || !c.owesNames)
+	drops := c.form().DropsForASignIn && (c.otherLog != "" || !c.owesNames) && !c.endsUnderAnotherLog()
 	if drops && c.is(dropsAPageForASignInForGood) {
 		c.firstPage, c.fresh, c.gapsAsked, c.number, c.reach = true, false, false, max(c.number, c.reach), 0
 		return true
