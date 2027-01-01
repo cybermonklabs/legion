@@ -14929,9 +14929,10 @@ pass "a refused guard and a failed trial each stop calibrate, deleting the insta
 
 part_embed_query_delays() {
 
-local delays=$tmp/query-delays.json answers=$tmp/answers.json name=eqd stop cp judge
+local delays=$tmp/query-delays.json answers=$tmp/answers.json tables=$tmp/tables.json name=eqd stop cp judge
 printf '{"schema": 1, "delays": []}\n' >"$delays"
 printf '[]\n' >"$answers"
+printf '{}\n' >"$tables"
 replay_mix_setup "$tmp/root-embed-query-delays"
 run_cluster replay-mix --namespace "$ns" "$name" --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --embed-query-delays "$tmp/no-such-delays.json"
@@ -14939,7 +14940,7 @@ run_cluster replay-mix --namespace "$ns" "$name" --mix "$replay_mix_file" "${emb
   fail "replay-mix took a missing --embed-query-delays: $(cat "$tmp/out")"
 [ ! -d "$run_dir/steps/$name" ] || fail "a refused replay-mix made its step directory"
 run_cluster replay-mix --namespace "$ns" "$name" --mix "$replay_mix_file" "${embed_args[@]}" \
-  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --embed-query-delays "$delays" --production-answers "$answers"
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --embed-query-delays "$delays" --production-answers "$answers" --production-tables "$tables"
 ((RC == 0)) || fail "replay-mix --embed-query-delays exited $RC: $(cat "$tmp/out")"
 cmp -s "$delays" "$fake/runner/work/stub-embed/$name/query-delays" || fail "the delays were not staged in the runner"
 grep -qE "^stub-embed-$name .* -query-delays /work/stub-embed/$name/query-delays " "$fake/runner-starts" ||
@@ -14950,6 +14951,8 @@ grep -qF -- "-mix /work/steps/$name/mix-2026-11-30.json -embed-query-delays /wor
   fail "judge-input was not given -embed-query-delays: $(cat "$fake/judge-input-runs")"
 grep -qF -- "-production-answers /work/steps/$name/production-answers.json" "$fake/judge-input-runs" && cmp -s "$answers" "$fake/runner/work/steps/$name/production-answers.json" ||
   fail "judge-input was not given the file of production's answers: $(cat "$fake/judge-input-runs")"
+grep -qF -- "-production-tables /work/steps/$name/production-tables.json" "$fake/judge-input-runs" && cmp -s "$tables" "$fake/runner/work/steps/$name/production-tables.json" ||
+  fail "judge-input was not given the file of production's tables: $(cat "$fake/judge-input-runs")"
 ! grep -F 'job-files' "$fake/kubectl.log" | grep -q 'stub-embed.log\|query-delays' || fail "job-files shipped the stub embedder's log or the delays"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix exited $RC: $(cat "$tmp/out")"
@@ -14960,7 +14963,7 @@ part_run_job_shape() {
 
 local image doc cm job mountdir flag args=() before1=$tmp/rj-before-1.sql before2=$tmp/rj-before-2.sql
 local -A files=([hot-set-relations]=$tmp/rj-hot.txt [graph-kinds]=$tmp/rj-kinds.json [reuse-copy]=$tmp/rj-copy.json [mix]=$tmp/rj-mix.json
-  [embed-query-delays]=$tmp/rj-delays.json [production-answers]=$tmp/rj-answers.json [neighbour-profile]=$tmp/rj-neighbour.json [production-flags]=$tmp/rj-production.json)
+  [embed-query-delays]=$tmp/rj-delays.json [production-answers]=$tmp/rj-answers.json [production-tables]=$tmp/rj-tables.json [neighbour-profile]=$tmp/rj-neighbour.json [production-flags]=$tmp/rj-production.json)
 run_job_doc() {
   doc=$(PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$tmp/out") || fail "run-job did not print YAML: $(cat "$tmp/out")"
   cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
