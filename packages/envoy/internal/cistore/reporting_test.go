@@ -2027,61 +2027,6 @@ func (r *missedRig) put(h head, edit func(*State)) uint64 {
 	return revision
 }
 
-type earlierState struct {
-	Owner            string                       `json:"owner"`
-	Repo             string                       `json:"repo"`
-	Number           string                       `json:"number"`
-	SHA              string                       `json:"sha"`
-	RepositoryID     string                       `json:"repository_id,omitempty"`
-	RepositoryNodeID string                       `json:"repository_node_id,omitempty"`
-	Checks           map[string]Check             `json:"checks"`
-	ChecksByApp      map[string]map[string]AppRun `json:"checks_by_app,omitempty"`
-	Suites           map[string]earlierSuite      `json:"suites"`
-	Statuses         map[string]Status            `json:"statuses,omitempty"`
-	LastEventAt      int64                        `json:"last_event_at"`
-	Generation       uint64                       `json:"generation"`
-	EmittedCount     uint64                       `json:"emitted_count"`
-	SettledEmitted   bool                         `json:"settled_emitted"`
-	Claim            *SettlementClaim             `json:"claim,omitempty"`
-	Runs             map[string][]Check           `json:"runs,omitempty"`
-	RunsWhole        bool                         `json:"runs_whole,omitempty"`
-	SuiteFacts       map[string]earlierSuiteFacts `json:"suite_facts,omitempty"`
-	JobAttempts      map[checkRunID]int           `json:"job_attempts,omitempty"`
-	DroppedRuns      map[string][]checkRunID      `json:"dropped_runs,omitempty"`
-	Overflowed       bool                         `json:"overflowed,omitempty"`
-	Webhook          bool                         `json:"webhook,omitempty"`
-	WebhookAt        int64                        `json:"webhook_at,omitempty"`
-	Schema           int                          `json:"schema,omitempty"`
-	VerifiedRev      uint64                       `json:"verified_rev,omitempty"`
-	VerifiedStream   int64                        `json:"verified_stream,omitempty"`
-	VerifyHeldRev    uint64                       `json:"verify_held_rev,omitempty"`
-	VerifyHeldStream int64                        `json:"verify_held_stream,omitempty"`
-	VerifyHeldAt     int64                        `json:"verify_held_at,omitempty"`
-	VerifyStopped    string                       `json:"verify_stopped,omitempty"`
-	VerifyStops      int                          `json:"verify_stops,omitempty"`
-	VerifyRetryAt    int64                        `json:"verify_retry_at,omitempty"`
-	SettledHash      string                       `json:"settled_hash,omitempty"`
-}
-
-type earlierSuite struct {
-	ID               string `json:"id"`
-	AppID            string `json:"app_id"`
-	Status           string `json:"status"`
-	Conclusion       string `json:"conclusion"`
-	ObservedAt       string `json:"observed_at"`
-	NoPullRequest    bool   `json:"no_pull_request,omitempty"`
-	LatestRuns       int    `json:"latest_runs,omitempty"`
-	CompletedAttempt int    `json:"completed_attempt,omitempty"`
-}
-
-type earlierSuiteFacts struct {
-	Path     string    `json:"path,omitempty"`
-	Event    string    `json:"event,omitempty"`
-	RunID    string    `json:"run_id,omitempty"`
-	Attempts []Attempt `json:"attempts,omitempty"`
-	Listed   bool      `json:"listed,omitempty"`
-}
-
 func TestASuiteCountedAtZeroSurvivesAnEarlierBuildsVerifyAnswer(t *testing.T) {
 	t.Parallel()
 	r := newMissedRig(t)
@@ -2090,22 +2035,10 @@ func TestASuiteCountedAtZeroSurvivesAnEarlierBuildsVerifyAnswer(t *testing.T) {
 	empty.SuiteNoRuns = true
 	r.record(passedAppRun(h), empty)
 	before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-	raw, err := json.Marshal(before)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var earlier earlierState
-	if err := json.Unmarshal(raw, &earlier); err != nil {
-		t.Fatal(err)
-	}
-	earlier.VerifiedRev, earlier.VerifiedStream = 7, 1
-	if raw, err = json.Marshal(earlier); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), raw); err != nil {
-		t.Fatal(err)
-	}
-	awaitRowAtStored(t, r.store, h)
+	r.put(h, func(st *State) {
+		*st, _ = asEarlierListenerWrites(t, *st, earlierListenerDrops...)
+		st.VerifiedRev, st.VerifiedStream = 7, 1
+	})
 	after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
 	if after.VerifiedRev != 7 || after.namesHash() != before.namesHash() || !SettlementReady(before) || !SettlementReady(after) {
 		t.Fatalf("an earlier build's answer moved the name-level hash or readiness: before %+v, after %+v", before, after)
