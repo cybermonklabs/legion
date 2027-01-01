@@ -1,6 +1,7 @@
 package codegraphsched
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -202,6 +203,59 @@ func TestAWithdrawalIsOneRunOfCodegraphRuns(t *testing.T) {
 		len(jobsOf(f.ports, KindWithdraw, engineA)) != 1 {
 		t.Fatalf("a generation that both indexes mark left withdraw runs %+v and Jobs %+v; want one done run with chain %s and no Job",
 			got, jobsOf(f.ports, KindWithdraw, engineA), base.ChainID)
+	}
+}
+
+// refusingPorts makes the manager refuse the next withdraw Jobs it is asked to create.
+type refusingPorts struct {
+	*fakePorts
+	refusals int
+}
+
+func (p *refusingPorts) CreateJob(ctx context.Context, request JobRequest, ownsLease func() error) (Job, error) {
+	if request.Kind == KindWithdraw && p.refusals > 0 {
+		p.refusals--
+		return Job{}, fmt.Errorf("%w: the manager refuses withdraw Job %s", ErrJobRefused, request.Name)
+	}
+	return p.fakePorts.CreateJob(ctx, request, ownsLease)
+}
+
+// The withdraw run is the only record of a withdrawal, so a refused try waits and tries again,
+// and the run ends only when both indexes hold the mark.
+func TestARefusedWithdrawRunWaits(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.tick()
+	base := f.latest()
+	f.ports.publish(t, base)
+	f.tick()
+	const generation = "8e38ed3c-89e4-49d0-9dd8-136b13c6ea31"
+	f.ports.indexes[base.ChainID][0][0].Generation = generation
+	f.current = New(f.db, &refusingPorts{fakePorts: f.ports, refusals: 1}, f.clock)
+	requireOK(t, f.admin.Withdraw(f.ctx, generation, true))
+	tickErr := f.scheduler().Tick(f.ctx)
+	var state, outcome string
+	var tries int
+	read := func() {
+		t.Helper()
+		requireOK(t, f.db.QueryRow(f.ctx, `select r.state, r.outcome, (select count(*) from codegraph_attempts a where a.run_id = r.run_id)
+			from codegraph_runs r where r.test and r.work_key = $1`, "withdraw:"+generation).Scan(&state, &outcome, &tries))
+	}
+	read()
+	if state != "open" || outcome != "refused" || tries != 1 {
+		t.Fatalf("a refused withdraw Job left the run %s with outcome %q after %d tries; want it open and waiting (tick: %v)", state, outcome, tries, tickErr)
+	}
+	f.now = f.now.Add(time.Minute)
+	f.tick()
+	jobs := jobsOf(f.ports, KindWithdraw, engineA)
+	if read(); len(jobs) != 1 || jobs[0].Attempt != 2 || state != "open" || tries != 2 {
+		t.Fatalf("after the wait the run is %s after %d tries with Jobs %+v; want the second try's Job", state, tries, jobs)
+	}
+	f.ports.withdrawn[base.ChainID] = &[2][]string{{generation}, {generation}}
+	f.ports.finish(t, jobs[0], regionalSuccess())
+	f.tick()
+	if read(); state != "done" {
+		t.Fatalf("both marks and a receipt left the withdraw run %s (%q)", state, outcome)
 	}
 }
 

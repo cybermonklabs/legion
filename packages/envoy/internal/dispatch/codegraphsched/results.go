@@ -454,6 +454,9 @@ func finishAuxiliary(ctx context.Context, tx pgx.Tx, chain chainState, attempt a
 			if request.Attempt > len(retryWait) {
 				return endRun(ctx, tx, attempt.runID, "failed", outcome, now)
 			}
+		case KindWithdraw:
+			// The run is the withdrawal's only record: a failed try, a refused one too, waits.
+			return deferRun(ctx, tx, attempt, outcome, now)
 		}
 		if outcome == "refused" || outcome == "disabled" {
 			return endRun(ctx, tx, attempt.runID, "failed", outcome, now)
