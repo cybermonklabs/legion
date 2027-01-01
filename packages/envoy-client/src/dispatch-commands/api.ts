@@ -108,7 +108,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/issues/{key}/result-carries/dry-run", commands: ["result"] },
   { method: "PUT", pattern: "/api/v2/results/{id}/state", commands: ["result"] },
   { method: "POST", pattern: "/api/v2/artifacts/{id}/reviews", commands: ["review"] },
-  { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
+  { method: "POST", pattern: "/api/v2/projects/{key}/spec-check-results", commands: ["result"] },
   { method: "POST", pattern: "/api/v2/deploys", commands: ["deploy"] },
   { method: "POST", pattern: "/api/v2/issues/{key}/handoffs", commands: ["handoff-write"] },
   {
@@ -205,6 +205,7 @@ const V1_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-message"] },
   { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
 ];
 
 export const WRITE_ROUTES: readonly WriteRoute[] = [

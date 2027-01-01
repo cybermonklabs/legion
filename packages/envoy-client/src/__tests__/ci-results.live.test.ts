@@ -19,6 +19,7 @@ import {
   type JobRun,
   type LogLines,
   PROBE_CHECK,
+  type StoredResult,
   startCIResultsStack,
   useCIResultsStackDirectory,
   writeProbeSpec,
@@ -425,7 +426,7 @@ describe.skipIf(!dispatchStackEnabled)(
     test("a random access token with a valid DPoP proof is refused as not active, and nothing is stored", async () => {
       const at = commit("7");
       running().setFiles(at, specFiles);
-      const url = `${running().dispatch.url}/api/v1/projects/${running().project}/results`;
+      const url = `${running().dispatch.url}/api/v2/projects/${running().project}/spec-check-results`;
       const accessToken = crypto.randomUUID();
       const key = await newDpopKey();
 
@@ -473,7 +474,7 @@ describe.skipIf(!dispatchStackEnabled)(
         named: true,
       });
       const response = await fetch(
-        `${running().dispatch.url}/api/v1/projects/${running().project}/results`,
+        `${running().dispatch.url}/api/v2/projects/${running().project}/spec-check-results`,
         {
           method: "POST",
           headers: {
@@ -500,8 +501,8 @@ describe.skipIf(!dispatchStackEnabled)(
       const routes = [
         ["GET", `/api/v1/issues?project=${project}`, null],
         ["POST", "/api/v2/issues", { project, title: "An issue a CI job writes" }],
-        ["GET", `/api/v1/projects/${project}/results?commit=${at}`, null],
-        ["POST", `/api/v1/projects/${project}/artifacts`, { name: "an artifact a CI job writes" }],
+        ["GET", `/api/v2/projects/${project}/spec-check-results?commit=${at}`, null],
+        ["POST", `/api/v2/projects/${project}/artifacts`, { name: "an artifact a CI job writes" }],
       ];
       const probe = `import { ownIdentityDispatch } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-config.ts"))};
 const resolution=ownIdentityDispatch(process.env);
@@ -529,8 +530,8 @@ console.log(JSON.stringify(answers));
       expect(answers).toEqual([
         `GET /api/v1/issues?project=${project}: 403 airlock REQUEST_NOT_ALLOWED`,
         "POST /api/v2/issues: 403 airlock REQUEST_NOT_ALLOWED",
-        `GET /api/v1/projects/${project}/results?commit=${at}: 403 airlock REQUEST_NOT_ALLOWED`,
-        `POST /api/v1/projects/${project}/artifacts: 403 dispatch RESULTS_ONLY_TOKEN`,
+        `GET /api/v2/projects/${project}/spec-check-results?commit=${at}: 403 airlock REQUEST_NOT_ALLOWED`,
+        `POST /api/v2/projects/${project}/artifacts: 403 dispatch RESULTS_ONLY_TOKEN`,
       ]);
     }, 120_000);
 
@@ -584,6 +585,95 @@ console.log(JSON.stringify(answers));
           `${"x".repeat(SPEC_CHECK_OBSERVED_END - last.length)}${last}`
       );
       expect(observed.length).toBe(SPEC_CHECK_OBSERVED_MAX);
+    }, 120_000);
+
+    test("dispatch results lists more results of one commit than one page holds, each once, as GET /api/v1/projects/{key}/results gives them", async () => {
+      useRowGuard(120_000);
+      const at = commit("e");
+      const { dispatch, project } = running();
+      const first = await writeResult(runAt(at, 111), at);
+      if (first.code !== 0) throw new Error(`the first result failed: ${JSON.stringify(first)}`);
+      await dispatch.readDatabase(
+        (sql) => sql`
+          insert into spec_check_results (project_key, repository, check_id, commit_sha,
+            procedure_digest, job, leg, check_run_id, run_id, attempt, verdict, attestation, session)
+          select project_key, repository, check_id, commit_sha, procedure_digest, job, leg,
+            check_run_id, run_id, attempt, verdict,
+            jsonb_set(attestation, '{predicate,observed}', to_jsonb('copy ' || copy)), session
+          from spec_check_results, generate_series(1, 204) as copy where commit_sha = ${at}`
+      );
+      const unpaged = await fetch(
+        `${dispatch.url}/api/v1/projects/${project}/results?commit=${at}`,
+        { headers: { Authorization: `Bearer ${dispatch.token}` } }
+      );
+      const { results } = (await unpaged.json()) as { results: StoredResult[] };
+      const list = (key: string, ...extra: string[]) =>
+        cli(["results", "--project", key, "--commit", at, ...extra], asSession());
+
+      const rows = await list(project, "--json");
+      const lines = await list(project);
+      const noProject = await list("NOPE");
+
+      expect(new Set(results.map(({ id }) => id)).size).toBe(205);
+      expect(rows).toEqual({
+        code: 0,
+        stdout: `${JSON.stringify(results, null, 2)}\n`,
+        stderr: "",
+      });
+      expect({ code: lines.code, stderr: lines.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(lines.stdout.trimEnd().split("\n")).toEqual([
+        `Results of ${project} at ${at}, newest first:`,
+        ...results.map(({ seq }) => expect.stringContaining(`- #${seq} ${PROBE_CHECK}: pass. `)),
+      ]);
+      refused(noProject, "PROJECT_NOT_FOUND");
+    }, 120_000);
+
+    test("a result whose first answer is lost is sent again under its key, and one result is stored", async () => {
+      useRowGuard(120_000);
+      const at = commit("f");
+      const env = await running().jobEnv(runAt(at, 112));
+      const argv = resultArgv(running().project, at).slice(2);
+      const script = `import { runDispatchCli } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-cli.ts"))};
+const sent = [];
+const code = await runDispatchCli(${JSON.stringify(argv)}, process.env, {
+ stdout: (text) => process.stdout.write(text),
+ stderr: (text) => process.stderr.write(text),
+ readText: () => "",
+ cwd: process.cwd(),
+ fetchImpl: async (input, init) => {
+  const response = await fetch(input, init);
+  sent.push({ route: init.method + " " + new URL(input).pathname, key: new Headers(init.headers).get("Idempotency-Key"), status: response.status });
+  if (sent.length > 1) return response;
+  await response.arrayBuffer();
+  throw Object.assign(new Error("the first answer is lost"), { code: "ECONNRESET" });
+ },
+});
+console.log(JSON.stringify({ code, sent }));
+`;
+
+      const ran = await exec(running().jobCommand([process.execPath, "-e", script]), env);
+
+      const stored = await running().results(at);
+      const printed = ran.stdout.trimEnd().split("\n");
+      const { code, sent } = JSON.parse(printed.pop() ?? "") as {
+        code: number;
+        sent: { route: string; key: string | null; status: number }[];
+      };
+      const write = {
+        route: `POST /api/v2/projects/${running().project}/spec-check-results`,
+        key: sent[0]?.key,
+      };
+      expect({ code, stderr: ran.stderr, sent }).toEqual({
+        code: 0,
+        stderr: "",
+        sent: [
+          { ...write, status: 201 },
+          { ...write, status: 201 },
+        ],
+      });
+      expect(write.key).toBeString();
+      expect(stored).toHaveLength(1);
+      expect(JSON.parse(printed.join("\n"))).toMatchObject({ id: stored[0]?.id });
     }, 120_000);
 
     async function placeholderOf(env: Readonly<Record<string, string>>): Promise<string> {
@@ -658,7 +748,7 @@ console.log(JSON.stringify(answers));
         calls: [
           {
             method: "POST",
-            path: `/api/v1/projects/${running().project}/results`,
+            path: `/api/v2/projects/${running().project}/spec-check-results`,
             status: 201,
             grant: true,
             run: String(checkRunId),
@@ -702,7 +792,7 @@ console.log(JSON.stringify(answers));
       }).toEqual({ code: 1, neverOpened: "", unknown: false, stored: 0, calls: 0 });
 
       const placeholder = await placeholderOf(env);
-      const url = `${running().dispatch.url}/api/v1/projects/${running().project}/results`;
+      const url = `${running().dispatch.url}/api/v2/projects/${running().project}/spec-check-results`;
       const key = await newDpopKey();
       const response = await fetch(url, {
         method: "POST",
@@ -832,7 +922,7 @@ console.log(JSON.stringify(answers));
       const at = "a7".repeat(20);
       const project = running().project;
       const env = await running().jobEnv(runAt(at, 207));
-      const resultsPath = `/api/v1/projects/${project}/results`;
+      const resultsPath = `/api/v2/projects/${project}/spec-check-results`;
       const probe = (
         withPlaceholder: boolean
       ): string => `const response = await fetch(process.env.DISPATCH_URL + ${JSON.stringify(resultsPath)}, {

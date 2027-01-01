@@ -651,9 +651,14 @@ const server = Bun.serve({
         { status: 404 }
       );
     }
-    if (pathname === "/api/v1/projects/ACME/results" && request.method === "GET") {
+    if (pathname === "/api/v2/projects/ACME/spec-check-results" && request.method === "GET") {
       specResultQueries.push(search);
-      return Response.json({ results: storedSpecResults });
+      return Response.json({
+        items: storedSpecResults,
+        total: storedSpecResults.length,
+        limit: 200,
+        offset: 0,
+      });
     }
     if (pathname === "/api/v1/search" && request.method === "GET") {
       searchQueries.push(search);
@@ -1555,8 +1560,8 @@ describe("the dispatch CLI", () => {
     expect(rows.code, rows.stdout).toBe(0);
     expect(JSON.parse(rows.stdout)).toEqual(storedSpecResults);
     expect(specResultQueries).toEqual([
-      `?commit=${SPEC_COMMIT}`,
-      `?commit=${SPEC_COMMIT}&check=p-1`,
+      `?commit=${SPEC_COMMIT}&limit=200&offset=0`,
+      `?commit=${SPEC_COMMIT}&check=p-1&limit=200&offset=0`,
     ]);
   });
 
@@ -1572,14 +1577,17 @@ describe("the dispatch CLI", () => {
   });
 
   test.each(["claude", "codex"])("large project results stay whole on %s", async (host) => {
-    const results = Array.from({ length: 65 }, (_, i) =>
-      storedSpecResult(99 - i, "pass", "linux", 1)
+    const results = Array.from({ length: 205 }, (_, i) =>
+      storedSpecResult(999 - i, "pass", "linux", 1)
     );
     const fetchImpl = (async (input, init) => {
       const url = new URL(new Request(input, init).url);
-      if (url.pathname === "/api/v1/projects/ACME/results") {
+      if (url.pathname === "/api/v2/projects/ACME/spec-check-results") {
         expect(url.searchParams.get("commit")).toBe(SPEC_COMMIT);
-        return Response.json({ results });
+        const limit = Number(url.searchParams.get("limit"));
+        const offset = Number(url.searchParams.get("offset"));
+        const items = results.slice(offset, offset + limit);
+        return Response.json({ items, total: results.length, limit, offset });
       }
       return fetch(input, init);
     }) as typeof fetch;

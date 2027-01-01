@@ -502,7 +502,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
               hosts: [DISPATCH_HOST],
               headers: ["Authorization"],
               allow: [
-                { method: "POST", pathPrefix: "/api/v1/projects/" },
+                { method: "POST", pathPrefix: "/api/v2/projects/" },
                 { method: "POST", pathPrefix: "/api/v1/issues/" },
               ],
             },
@@ -605,7 +605,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       const agent = `${LOG_READ_AGENT}${crypto.randomUUID()}`;
       await asPerson(
         "GET",
-        `/api/v1/projects/${PROJECT}/results?commit=${"0".repeat(40)}`,
+        `/api/v2/projects/${PROJECT}/spec-check-results?commit=${"0".repeat(40)}`,
         undefined,
         { "User-Agent": agent }
       );
@@ -669,9 +669,9 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       async results(commit: string): Promise<StoredResult[]> {
         const read = (await asPerson(
           "GET",
-          `/api/v1/projects/${PROJECT}/results?commit=${commit}`
-        )) as { results: StoredResult[] };
-        return read.results;
+          `/api/v2/projects/${PROJECT}/spec-check-results?commit=${commit}&limit=200`
+        )) as { items: StoredResult[] };
+        return read.items;
       },
       accessWritten,
       async logMark(): Promise<LogMark> {

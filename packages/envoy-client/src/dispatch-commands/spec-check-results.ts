@@ -66,7 +66,7 @@ export async function specCheckResultsCommand(
   const commit = stringArg(args, "commit");
   const check = optionalString(args, "check");
   const json = printsJson(args);
-  const results = (await client.specCheckResults(project, commit, check)).results ?? [];
+  const results = await client.specCheckResults(project, commit, check);
   return {
     text: specCheckResultsOutput(project, commit, check, results, json),
     details: { project, commit, results: results.length },
