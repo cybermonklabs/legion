@@ -307,12 +307,15 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 func (r *runner) given(it *item, t *turn, sent string, inside bool) {
 	r.hub.Message(acphub.Message{ID: it.id, Actor: legionacp.ActorLegion, Blocks: it.blocks})
 	it.soon = inside
-	went := time.Now()
+	went, ended := time.Now(), time.Time{}
 	r.seek(it, func() bool {
 		over := !t.runs()
+		if over && ended.IsZero() {
+			ended = time.Now()
+		}
 		shown, there, read := r.shows(it.id, t.conversation, []string{sent})
 		if !there && !(over && it.quiet && t.answered()) {
-			return over && read && inside && r.notIn(it)
+			return over && read && inside && time.Since(ended) >= latestRow && r.notIn(it)
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()

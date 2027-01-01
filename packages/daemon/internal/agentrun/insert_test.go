@@ -983,6 +983,37 @@ func TestASteeredResultThatATurnReadDuringTheLookGetsNoTurn(t *testing.T) {
 	}
 }
 
+// Claude Code runs a message that waits by itself when the turn fails, and its adapter can answer the failed prompt
+// before that, as after a login error.
+func TestASteeredResultThatTheProgramWritesAfterTheFailedEndGoesInOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() != "Do it." {
+				return turn.Reply("Done.")
+			}
+			turn.Show()
+			<-turn.Steers()
+			failed := agentruntest.Overloaded()
+			failed.Then = func(own *agentruntest.Turn) agentruntest.Outcome {
+				time.Sleep(time.Second)
+				own.Write(result)
+				return own.Reply("Done.")
+			}
+			return failed
+		}
+		r.turn("m-1", "Do it.").next()
+		r.jobEnds("job:call_1", result)
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.", newTry)
+		wantShown(t, r, result, 1)
+		wantHeld(t, r)
+	})
+}
+
 // A program can start a turn of its own for a steered message, also when it was asked not to. The end of the
 // turn that ran then says nothing of it.
 func TestASteeredResultThatTheProgramTakesIntoAnotherTurnGoesInOnce(t *testing.T) {
