@@ -58,25 +58,18 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	}
 	layouts, err := stepLayouts()
 	require.NoError(t, err)
-	operatorIn := func(phase natsgrant.OperatorPhase, builder, user string, layout natslayout.Layout) {
-		decision, admitted, err := operatorDecision(config.NATSService{Kind: config.NATSOperator, AllProjects: true}, user, layout, phase)
+	operator := func(builder, user string, layout natslayout.Layout) {
+		decision, admitted, err := operatorDecision(config.NATSService{Kind: config.NATSOperator, AllProjects: true}, user, layout, natsgrant.OperatorPhaseHeld)
 		require.NoError(t, err)
 		require.True(t, admitted, "%s at %q", user, layout.Step)
 		grants = append(grants, grant{builder, issued(inventory, decision)})
-	}
-	operator := func(builder, user string, layout natslayout.Layout) {
-		operatorIn(natsgrant.OperatorPhaseHeld, builder, user, layout)
 	}
 	operator("HoldCensus", natscred.HoldCensusUser, natslayout.Layout{})
 	stores := 0
 	for _, layout := range layouts {
 		operator("HeldClientsOperator", natscred.ServiceUser, layout)
 		for _, account := range layout.StoreAccounts() {
-			if layout.Step == natslayout.StepNative {
-				operatorIn(natsgrant.OperatorPhaseReleased, "OperatorReleasedIn", natslayout.OperatorUser(account.Name), layout)
-			} else {
-				operator("OperatorHeldIn", natslayout.OperatorUser(account.Name), layout)
-			}
+			operator("OperatorHeldIn", natslayout.OperatorUser(account.Name), layout)
 			stores++
 		}
 	}
@@ -101,8 +94,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	held := Deps{DaemonProjects: func(string, string) ([]string, bool) { return []string{project}, true }}
 	permissions, err := entryGrant(held, daemon, "")
 	require.NoError(t, err)
-	scoped, _ := serviceDecision(daemon, daemon.User(), permissions, natslayout.Layout{})
-	grants = append(grants, grant{"WithinProjects(Daemon)", issued(inventory, scoped)})
+	grants = append(grants, grant{"WithinProjects(Daemon)", issued(inventory, serviceDecision(daemon, daemon.User(), permissions, natslayout.Layout{}))})
 
 	var signed, declared []string
 	for _, grant := range grants {
