@@ -131,7 +131,6 @@ var undrivenSeries = map[string]string{
 	"envoy_dispatch_outbox_windows_total":                "the outbox hands no run of publishes to a JetStream fast batch",
 	"envoy_dispatch_overload_refusals_total":             "no request is refused for overload",
 	"envoy_dispatch_priorities_request_duration_seconds": "no request reads priorities",
-	"envoy_dispatch_result_roles_named_total":            "no result write names a role",
 	"envoy_dispatch_search_record_failures_total":        "no search is recorded, so none fails",
 }
 
