@@ -206,14 +206,14 @@ def live_proofs():
         tools = ["gh", "git", "jq", "omp", "tmux"],
         data = [
             ":composed_previous",
-            "//packages/envoy/scripts:dispatch_recipient_order_previous",
+            "//packages/envoy/scripts:dispatch_delivery_copy_release",
             "//scripts/e2e/lib:bounded_docker_runner",
             "//scripts/e2e/lib:driver-junit.py",
             "//scripts/e2e/lib:target_go",
         ] + upgrade.data,
         env = {
             "LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous"),
-            "LEGION_E2E_DISPATCH_BETWEEN": _runfile("//packages/envoy/scripts:dispatch_recipient_order_previous") + "/envoy-dispatch",
+            "LEGION_E2E_DISPATCH_BETWEEN": _runfile("//packages/envoy/scripts:dispatch_delivery_copy_release") + "/envoy-dispatch",
         } | upgrade.env,
         cli = True,
         args = ["--cases", "readers,upgrade"],

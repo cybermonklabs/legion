@@ -29,15 +29,12 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const recipientOrderPrevious = "175e90fbc9c371544dd8a0ee3032ca1a0b3d7705"
-
 func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset(t *testing.T) {
 	t.Parallel()
 	builds := recipientOrderBuilds(t)
 	run := newRecipientOrderRun(t, builds)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
-	run.previousSends = true
 	run.process("previous-holder", previous)
 	recipientOrderPublisher(t, builds.database, previous)
 	current := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{"DISPATCH_ROLES": "api"})
@@ -145,7 +142,6 @@ func recipientOrderCommittedCopy(t *testing.T, reason string) {
 	run := newRecipientOrderRun(t, builds)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
-	run.previousSends = true
 	run.process("previous-holder", previous)
 	recipientOrderPublisher(t, builds.database, previous)
 	current := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{
@@ -482,14 +478,12 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	if copies := run.copies(before, later, contracts.LegacyAgentSubject(session)); len(copies) != 1 || copies[0].Sequence != acknowledged.Sequence {
 		run.productFatalf("stored later copy: e2 storage proof does not identify one exact session copy: %+v; observed %+v", copies, acknowledged)
 	}
-	for _, subject := range run.issueSubjects(earlier) {
-		topics := run.copies(before, earlier, subject)
-		if len(topics) != 1 {
-			run.productFatalf("topic count: e1 has %d copies on %s before the kill, want exactly one", len(topics), subject)
-		}
-		if topic, first := topics[0], min(acknowledged.Sequence, left[0].Sequence); topic.Sequence >= first {
-			run.productFatalf("destination order: e1 topic on %s stored at %d, want before the first session copy of e2 at %d", subject, topic.Sequence, first)
-		}
+	topics := run.copies(before, earlier, earlier.topic())
+	if len(topics) != 1 {
+		run.productFatalf("topic count: e1 has %d copies on %s before the kill, want exactly one", len(topics), earlier.topic())
+	}
+	if first := min(acknowledged.Sequence, left[0].Sequence); topics[0].Sequence >= first {
+		run.productFatalf("destination order: e1 topic on %s stored at %d, want before the first session copy of e2 at %d", earlier.topic(), topics[0].Sequence, first)
 	}
 	recipientOrderRequireUnrecorded(t, builds.database, earlier.ID, later.ID)
 	run.requireCommitRecipients(builds.database, earlier)
@@ -557,8 +551,6 @@ type recipientOrderRun struct {
 	storage   []recipientOrderStored
 	requests  []map[string]any
 	processes map[string]*dispatchProcess
-
-	previousSends bool
 }
 
 func recipientOrderBuilds(t *testing.T) *twoBuilds {
@@ -566,10 +558,10 @@ func recipientOrderBuilds(t *testing.T) *twoBuilds {
 	if runtime.GOOS != "linux" {
 		t.Fatal("schedule: recipient-order cases require Linux process stop witnesses")
 	}
-	if _, set := os.LookupEnv(previousBuildVariable); !set {
-		t.Fatalf("schedule: %s is unset; the exact previous build %s is required", previousBuildVariable, recipientOrderPrevious)
+	if _, set := os.LookupEnv(rollbackFloorBuildVariable); !set {
+		t.Fatalf("schedule: %s is unset; the exact build %s is required", rollbackFloorBuildVariable, rollbackFloorRelease)
 	}
-	return newTwoBuildsOf(t, openPinnedBuild(t, previousBuildVariable, recipientOrderPrevious, "recipient-order previous release", "dedicated recipient-order fixture"))
+	return newTwoBuildsOf(t, openRollbackFloorBuild(t))
 }
 
 func newRecipientOrderRun(t *testing.T, builds *twoBuilds) *recipientOrderRun {
@@ -912,17 +904,13 @@ func (r *recipientOrderRun) copies(stored []recipientOrderStored, event recipien
 	return copies
 }
 
-func (r *recipientOrderRun) issueSubjects(event recipientOrderEvent) []string {
-	subjects := []string{contracts.DispatchIssueSubject(event.Project, event.Issue, event.Type)}
-	if r.previousSends {
-		subjects = append(subjects, contracts.LegacyDispatchIssueSubject(event.Issue, event.Type))
-	}
-	return subjects
+func (e recipientOrderEvent) topic() string {
+	return contracts.DispatchIssueSubject(e.Project, e.Issue, e.Type)
 }
 
 func (r *recipientOrderRun) subjects(stored []recipientOrderStored, event recipientOrderEvent, recipients ...string) {
 	r.t.Helper()
-	want := append(r.issueSubjects(event), recipients...)
+	want := append([]string{event.topic()}, recipients...)
 	var got []string
 	for _, copy := range r.copies(stored, event, "") {
 		got = append(got, copy.Subject)
@@ -936,19 +924,17 @@ func (r *recipientOrderRun) subjects(stored []recipientOrderStored, event recipi
 
 func (r *recipientOrderRun) topics(stored []recipientOrderStored, events ...recipientOrderEvent) {
 	r.t.Helper()
-	previous := map[int]uint64{}
+	previous := uint64(0)
 	for _, event := range events {
-		for form, subject := range r.issueSubjects(event) {
-			copies := r.copies(stored, event, subject)
-			if len(copies) != 1 {
-				r.productErrorf("topic count: event %d has %d actual copies on %s, want one", event.ID, len(copies), subject)
-				continue
-			}
-			if copies[0].Sequence <= previous[form] {
-				r.productErrorf("topic order: event %d owner sequence %d stored at %d after %d on %s", event.ID, event.Seq, copies[0].Sequence, previous[form], subject)
-			}
-			previous[form] = copies[0].Sequence
+		copies := r.copies(stored, event, event.topic())
+		if len(copies) != 1 {
+			r.productErrorf("topic count: event %d has %d actual copies on %s, want one", event.ID, len(copies), event.topic())
+			continue
 		}
+		if copies[0].Sequence <= previous {
+			r.productErrorf("topic order: event %d owner sequence %d stored at %d after %d on %s", event.ID, event.Seq, copies[0].Sequence, previous, event.topic())
+		}
+		previous = copies[0].Sequence
 	}
 }
 
