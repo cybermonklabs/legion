@@ -181,6 +181,9 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 
 Awareness uses the bus alone while connected, except when answering another process's marked outage.
 A process with no bus connection sends only on `dispatch_doc_awareness` through the shared pool and marks each message with `o`.
+Every login that can connect to the database can listen and send on that channel, so each message there is sealed under the room bus's keys.
+A process drops one that none of its keys opens, or that was sealed more than a minute ahead of its own clock or behind it.
+While a release from before this seal runs beside a later one, neither shows the other's cursors while the bus is down.
 During the outage it asks again for each open room every 15 seconds, including rooms whose pages send no awareness, to renew the mark before a connected process's 25-second answer window ends.
 A connected process that hears a mark sends the states and awareness queries of every room on both paths, without `o`, for 25 seconds after the last marked message.
 Those replies include subsequent local cursor and presence changes and do not extend the outage window.
