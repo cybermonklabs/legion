@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +22,8 @@ const (
 	startTablesFile      = "start-tables.json"
 	searchUnwrittenTable = "search_items_unwritten"
 	scopeQuestionsTable  = "document_scope_questions"
+	searchMemtableFlag   = "pg_textsearch.memtable_pages_threshold"
+	settingNotSet        = "not set"
 	startUnwrittenMost   = 500
 
 	searchUnwrittenMigration   = 20261230080000
@@ -39,11 +43,22 @@ var (
 
 type startTables struct {
 	At             time.Time           `json:"at"`
+	Settings       *startSettings      `json:"settings,omitempty"`
 	Unwritten      unwrittenRows       `json:"search_items_unwritten"`
 	WorkerStart    *unwrittenRows      `json:"worker_start,omitempty"`
 	DecisionsStep  *decisionsStep      `json:"decisions_step,omitempty"`
 	SearchRead     *searchRead         `json:"search_read,omitempty"`
 	ScopeQuestions *scopeQuestionsRows `json:"document_scope_questions,omitempty"`
+}
+
+type startSettings struct {
+	Deployments []startDeployment `json:"deployments"`
+	Database    map[string]string `json:"database"`
+}
+
+type startDeployment struct {
+	Name     string            `json:"name"`
+	Settings map[string]string `json:"settings"`
 }
 
 type decisionsStep struct {
@@ -224,10 +239,18 @@ func readScopeQuestions(ctx context.Context, conn *pgx.Conn) scopeQuestionsRows 
 	return q
 }
 
+func (s *startSettings) readDatabase(ctx context.Context, conn *pgx.Conn) {
+	var value string
+	if err := conn.QueryRow(ctx, `select coalesce(current_setting($1, true), $2)`, searchMemtableFlag, settingNotSet).Scan(&value); err != nil {
+		value = "not read: " + err.Error()
+	}
+	s.Database = map[string]string{searchMemtableFlag: value}
+}
+
 func runStartTables(args []string) error { return startTablesCommand(args, clock.Real()) }
 
 func startTablesCommand(args []string, clk clock.Clock) error {
-	fs := newCommandFlagSet("start-tables", "-dsn-file <file> -out <file> (-before-worker | -limit <duration> | -no-wait <why>) [-read-before-worker <file>] [-worker-started-at <time>] [-worker-start <file>] [-decisions-step <file>] [-search-read <file>] [-scope-questions] | -dsn-file <file> -database-start",
+	fs := newCommandFlagSet("start-tables", "-dsn-file <file> -out <file> (-before-worker | -limit <duration> | -no-wait <why>) [-read-before-worker <file>] [-worker-started-at <time>] [-worker-start <file>] [-server-settings <file>] [-decisions-step <file>] [-search-read <file>] [-scope-questions] | -dsn-file <file> -database-start",
 		fmt.Sprintf("Waits until %s, the rows that the keyword indexes owe, holds at most %d, and ends with a\n"+
 			"failure once -limit has passed. Writes what it read as JSON ("+startTablesFile+"), which says so where the database\n"+
 			"has no such table: then nothing waits. With -before-worker it reads once, before the search worker starts, and refuses\n"+
@@ -244,6 +267,7 @@ func startTablesCommand(args []string, clk clock.Clock) error {
 	noWait := fs.String("no-wait", "", "why the run's server cannot clear the table: one count is taken and recorded with these words, and nothing waits")
 	startedAt := fs.String("worker-started-at", "", "when the search worker was started, RFC 3339: the JSON holds the time from then until the count was reached")
 	workerStart := fs.String("worker-start", "", "what this command wrote at the worker's start, which the JSON carries as worker_start")
+	settings := fs.String("server-settings", "", "the settings of each Dispatch Deployment that replay-mix reads from the cluster, which the JSON carries with the value that the database answers for "+searchMemtableFlag)
 	decisions := fs.String("decisions-step", "", "the servers and when each finished a tick of its decisions step, as replay-mix writes them, which the JSON carries with each one's seconds since its start")
 	read := fs.String("search-read", "", "when a server had read search_items into the database machine's memory, as replay-mix writes it, which the JSON carries with the seconds since the database's start")
 	databaseStart := fs.Bool("database-start", false, "print when the run's database server last started, RFC 3339, and do nothing else")
@@ -303,6 +327,13 @@ func startTablesCommand(args []string, clk clock.Clock) error {
 		}
 		rec.WorkerStart = &before.Unwritten
 	}
+	if *settings != "" {
+		held, _, err := readStepFile[startSettings](*settings, "servers' settings", "replay-mix's record of them", false)
+		if err != nil {
+			return err
+		}
+		rec.Settings = &held
+	}
 	if *decisions != "" {
 		step, _, err := readStepFile[decisionsStep](*decisions, "servers' decisions step", "replay-mix's record of it", false)
 		if err != nil {
@@ -333,6 +364,9 @@ func startTablesCommand(args []string, clk clock.Clock) error {
 		return fmt.Errorf("connect to the run's database: %w", err)
 	}
 	defer func() { _ = conn.Close(ctx) }()
+	if rec.Settings != nil {
+		rec.Settings.readDatabase(ctx, conn)
+	}
 	var held error
 	if *beforeWorker {
 		held = readUnwrittenBeforeWorker(ctx, conn, &rec.Unwritten)
@@ -344,6 +378,18 @@ func startTablesCommand(args []string, clk clock.Clock) error {
 	}
 	rec.At = clk.Now().UTC()
 	return errors.Join(held, writeIndentedJSON(*out, rec))
+}
+
+func (s *startSettings) text() string {
+	var parts []string
+	for _, d := range s.Deployments {
+		held := make([]string, 0, len(d.Settings))
+		for _, name := range slices.Sorted(maps.Keys(d.Settings)) {
+			held = append(held, name+": "+d.Settings[name])
+		}
+		parts = append(parts, fmt.Sprintf("Deployment %s ran with %s", d.Name, cmp.Or(strings.Join(held, ", "), "settings that were not read from the cluster")))
+	}
+	return strings.Join(append(parts, fmt.Sprintf("the database answered %s: %s", searchMemtableFlag, cmp.Or(s.Database[searchMemtableFlag], "not read"))), "; ")
 }
 
 func (u unwrittenRows) text() string {
@@ -425,6 +471,9 @@ func startTablesText(dir string) []string {
 		return []string{"tables before the load lost: the run's " + startTablesFile + " holds no reading"}
 	}
 	var lines []string
+	if rec.Settings != nil {
+		lines = append(lines, "before the load "+rec.Settings.text())
+	}
 	if rec.WorkerStart != nil {
 		lines = append(lines, "at the search worker's start "+rec.WorkerStart.text())
 	}
@@ -451,6 +500,7 @@ func writeShapeStartTables(b *strings.Builder, sum shapesSummary) {
 		"Where its servers run the decisions step, its load starts once each has finished a tick of it. "+
 		"Where the run expects a server to read search_items into the database machine's memory after each start of the database, its load starts once one has; no load waits for that after a restart inside its step. "+
 		"Documents without a row in %s hold no run back: the server settles their questions beside the load. Neither changes a verdict. "+
+		"The settings are those that the cluster held for each Dispatch Deployment and that the database answered, not those that the run was given; they change no verdict either. "+
 		"A search that reads the lists of each kind without a reason is no pass.\n\n"+
 		"| Shape | Run | Reading |\n| --- | --- | --- |\n", searchUnwrittenTable, startUnwrittenMost, scopeQuestionsTable)
 	for _, r := range sum.everyRun() {

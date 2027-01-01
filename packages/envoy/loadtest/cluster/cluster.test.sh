@@ -1130,6 +1130,9 @@ case $verb in
           status: (if $e == "running" then {active: 1} else {conditions: [{type: $e, status: "True"}]} end
             + (if $e == "Complete" then {completionTime: "2026-12-20T10:00:00Z"} else {} end))}'
         ;;
+      *" get deployments -l "*" -o json")
+        if [ -f "$FAKE_DIR/deployments.json" ]; then print_json_file "$FAKE_DIR/deployments.json"; else echo '{"items": []}'; fi
+        ;;
       *" get deployments,pods -l "*)
         # replay_listing's read: a table of the fake's pods with their Deployment and api columns.
         printf 'NAME READY STATUS DEPLOYMENT API\n'
@@ -4360,7 +4363,7 @@ reset_fake() {
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
     "$fake/guard-runs" "$fake/rank-clone-runs" "$fake/rank-clone-done" "$fake/copy-full-failed" "$fake/reuse-checks" \
     "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" "$fake/drive-lost" "$fake/drive-end" \
-    "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
+    "$fake/pods.role.drive.json" "$fake/deployments.json" "$fake/cgroup-merge-roles.log" \
     "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/followlog.* "$fake"/livelog.* \
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/request-roles" "$fake/runner-running" \

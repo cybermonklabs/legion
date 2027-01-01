@@ -284,6 +284,38 @@ func TestStartTablesCarryTheWorkersStartIntoTheRunsRecord(t *testing.T) {
 	}
 }
 
+func TestARunsRecordNamesTheSettingsThatItsServersAndItsDatabaseHold(t *testing.T) {
+	r := newStartTablesRig(t)
+	var threshold string
+	if err := r.pool.QueryRow(t.Context(), `select current_setting('pg_textsearch.memtable_pages_threshold')`).Scan(&threshold); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(r.dir, "server-settings.json")
+	if err := os.WriteFile(settings, []byte(`{"deployments": [
+		{"name": "dispatch", "settings": {"DISPATCH_SEARCH_INDEX_JOINS": "steps", "DISPATCH_SEARCH_PAGES_WARM_BYTES": "69793218560"}},
+		{"name": "dispatch-worker", "settings": {"DISPATCH_SEARCH_INDEX_JOINS": "not set", "DISPATCH_SEARCH_PAGES_WARM_BYTES": "not set"}},
+		{"name": "dispatch-wake", "settings": null}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.run(r.clk, "-limit", "30m", "-server-settings", settings); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.record().Settings; s == nil || len(s.Deployments) != 3 || s.Database["pg_textsearch.memtable_pages_threshold"] != threshold {
+		t.Errorf("the run's record holds the settings %+v, want three Deployments and the %s that the database answers", s, threshold)
+	}
+	lines := strings.Join(startTablesText(r.dir), "\n")
+	for _, want := range []string{
+		"Deployment dispatch ran with DISPATCH_SEARCH_INDEX_JOINS: steps, DISPATCH_SEARCH_PAGES_WARM_BYTES: 69793218560",
+		"Deployment dispatch-worker ran with DISPATCH_SEARCH_INDEX_JOINS: not set, DISPATCH_SEARCH_PAGES_WARM_BYTES: not set",
+		"Deployment dispatch-wake ran with settings that were not read",
+		"pg_textsearch.memtable_pages_threshold: " + threshold,
+	} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("the report does not say %q:\n%s", want, lines)
+		}
+	}
+}
+
 func TestARunsRecordHoldsTheSecondsOfTheDecisionsStepAndItsRestartSaysSo(t *testing.T) {
 	r := newStartTablesRig(t)
 	if err := writeIndentedJSON(filepath.Join(r.dir, afterHourFile), afterHourRecord{BoundS: 1200, Before: afterHourCounts{At: startTablesAt}, Times: afterHourTimes{RestartS: new(150.0)}}); err != nil {

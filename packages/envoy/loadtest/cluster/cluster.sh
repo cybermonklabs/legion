@@ -674,6 +674,10 @@
 #       with no --github-fake is refused before anything is made.
 #       Before any load, loadgen start-tables writes <step>/start-tables.json: how many rows
 #       search_items_unwritten holds, and how many documents have a row in document_scope_questions.
+#       Its settings give DISPATCH_SEARCH_INDEX_JOINS and DISPATCH_SEARCH_PAGES_WARM_BYTES of each
+#       Dispatch Deployment as the cluster holds them, not as the run was given them ("not set" where
+#       the Deployment does not name one), and the database's answer for
+#       pg_textsearch.memtable_pages_threshold. No value of them stops a run.
 #       A build that lists DISPATCH_SEARCH_KEYWORD_LIST in its settings is given it at one (an up
 #       --dispatch-env overrides that). At one, its worker starts before its other servers, and neither those
 #       nor the load start while search_items_unwritten holds more than 500 rows: after 30 minutes
@@ -2606,6 +2610,7 @@ START_TABLES_BEFORE_JOB=before-worker-tables START_TABLES_BEFORE=/work/before-wo
 START_TABLES_WORKER_JOB=worker-start-tables START_TABLES_WORKER=/work/worker-start-tables.json
 START_TABLES_LIMIT_SECONDS=1800 START_TABLES_MARGIN_SECONDS=600 LOAD_START_TABLES_WAIT=60s
 DECISIONS_STEP_FILE=decisions-step.json
+SERVER_SETTINGS_FILE=server-settings.json SERVER_SETTINGS='["DISPATCH_SEARCH_INDEX_JOINS", "DISPATCH_SEARCH_PAGES_WARM_BYTES"]'
 DECISIONS_STEP_LIMIT_SECONDS=1800 DECISIONS_STEP_JOBS_SECONDS=120 DECISIONS_STEP_POLL_SECONDS=5
 SEARCH_READ_FILE=search-read.json SEARCH_READ_LIMIT_SECONDS=7200 SEARCH_READ_POLL_SECONDS=5
 SEARCH_READ_GIVEN_UP="dispatch: reading the pages of search_items failed too often for this start of the database; this process does not try again before the next one"
@@ -4932,8 +4937,21 @@ replay_search_read() {
   runner_put "$file" "/work/steps/$name/$SEARCH_READ_FILE"
 }
 
+replay_server_settings() {
+  local name=$1 file=$RUN_DIR/steps/$1/$SERVER_SETTINGS_FILE listing
+  listing=$(kube_read get deployments -l "$RUN_LABEL=$RUN" -o json) || listing=""
+  # shellcheck disable=SC2016 # jq's variables
+  jq -n --slurpfile listing <(printf '%s' "$listing") --argjson settings "$SERVER_SETTINGS" '{deployments: [$ARGS.positional[] as $d | {name: $d, settings:
+      ([$listing[].items[]? | select(.metadata.name == $d) | .spec.template.spec.containers[] | select(.name == "envoy-dispatch") | .env // []][0] as $env
+        | if $env == null then null else [$settings[] as $s | {key: $s, value: ([$env[] | select(.name == $s) | .value // ""] | last // "not set")}] | from_entries end)}]}' \
+    --args "${REPLAY_DISPATCH_DEPLOYMENTS[@]}" >"$file" || die "replay-mix $name: writing $file failed"
+  runner_put "$file" "/work/steps/$name/$SERVER_SETTINGS_FILE"
+  note "replay-mix $name: what each Dispatch Deployment of the cluster holds before the load: $(jq -r '[.deployments[] | "\(.name) \(if .settings == null then "was not read" else .settings | to_entries | map("\(.key): \(.value)") | join(", ") end)"] | join("; ")' "$file")"
+}
+
 replay_start_tables() {
-  local name=$1 dir=$RUN_DIR/steps/$1 args=(-scope-questions -decisions-step "/work/steps/$1/$DECISIONS_STEP_FILE" -search-read "/work/steps/$1/$SEARCH_READ_FILE" -out "/work/steps/$1/$START_TABLES_FILE")
+  local name=$1 dir=$RUN_DIR/steps/$1 args=(-server-settings "/work/steps/$1/$SERVER_SETTINGS_FILE" -scope-questions -decisions-step "/work/steps/$1/$DECISIONS_STEP_FILE" -search-read "/work/steps/$1/$SEARCH_READ_FILE" -out "/work/steps/$1/$START_TABLES_FILE")
+  replay_server_settings "$name"
   replay_decisions_step "$name"
   if keyword_list_one; then
     note "replay-mix $name: the load starts once search_items_unwritten holds at most 500 rows (loadgen start-tables), within $START_TABLES_LIMIT_SECONDS s"

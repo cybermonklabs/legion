@@ -18,7 +18,7 @@ var stepFilesForLog = []string{
 	shapeNeighbourFile, networkLimitFile, podCPUFileName, "pods.json", podsWindowDeletedFile,
 	"prewarm.json", "prewarm-arm.json", "prewarm-end.json", shapePrewarmLogFile, "prewarm-rate.json", prewindowFile, processesWindowFile,
 	queueCountFile, "rank-*.json", "reconnects.json", relatedChecksFile, replayPreparedFile, rolloutFileName, routeAnswersFile, roundTripAfterFile, roundTripBeforeFile,
-	campaignMeasuredFile, searchPreparedPlanFile, searchReadFile, searchRecordsFile, serverSpeedFile, shapeInstanceFile, shapeRecordFile, shapeRunRecordFile,
+	campaignMeasuredFile, searchPreparedPlanFile, searchReadFile, searchRecordsFile, "server-settings.json", serverSpeedFile, shapeInstanceFile, shapeRecordFile, shapeRunRecordFile,
 	standInsFileName, "stand-ins-served-before.json", "stand-ins-served-end.json", standInsServedStartFile, startTablesFile, summaryFileName, "swap-index.json", "verbs.json", webhooksFile,
 }
 
