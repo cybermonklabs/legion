@@ -10,11 +10,12 @@ const OTHER_ISSUE = "notifications.dispatch.issue.DSP-2.>";
 const STORED_AT = Date.UTC(2026, 9, 26, 12, 0, 0);
 
 describe("a stored subscription removal", () => {
-  const removal = (session: string, topics: readonly string[]) =>
+  const removal = (session: string, topics: readonly string[], created_at?: string) =>
     JSON.stringify({
       source: "dispatch",
       payload: JSON.stringify({
         issue_key: "DSP-1",
+        created_at,
         type: "subscription.removed",
         actor: { kind: "user", id: "alice" },
         payload: { session_id: session, by: { kind: "user", id: "alice" }, topics },
@@ -61,6 +62,29 @@ describe("a stored subscription removal", () => {
     expect([...session.open]).toEqual([OTHER_ISSUE]);
     expect(session.calls).toEqual([`unregister ${ISSUE}`, "followedChanged"]);
     expect(session.unregisteredBeforeReturn()).toBe(true);
+  });
+
+  test("is judged by the time that Dispatch names, and closes each form of its topics", async () => {
+    const other = "notifications.dispatch.issue.DSP.DSP-1";
+    const base = "notifications.dispatch.issue.DSP-1";
+    const session = host({ [base]: true, [other]: true, [ISSUE]: true });
+    const asked: number[] = [];
+    const closed = await closeReplayedRemoval(
+      { data: removal("ses-1", [ISSUE], "2026-10-26T11:00:00Z"), storedAtMs: STORED_AT },
+      {
+        ...session.removalHost,
+        relay: {
+          followedBefore: (_topic, at) => {
+            asked.push(at);
+            return true;
+          },
+        },
+      }
+    );
+
+    expect([...closed].sort()).toEqual([base, ISSUE, other]);
+    expect([...session.open]).toEqual([]);
+    expect(new Set(asked)).toEqual(new Set([STORED_AT - 60 * 60_000]));
   });
 
   // If this test fails because it is brittle, delete it.

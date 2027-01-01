@@ -472,6 +472,10 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 			if !strings.Contains(out.String(), equivalent) || !strings.Contains(out.String(), "private database is upgraded only through the old catalog") {
 				t.Errorf("output did not explain the exact schema comparison exclusion: %q", out.String())
 			}
+			const census = "TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement not covered: asserts that no integer column exists"
+			if !strings.Contains(out.String(), census) {
+				t.Errorf("output did not explain the exclusion of the claim columns' census: %q", out.String())
+			}
 			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
 				t.Errorf("result = %v, want %q", err, tc.wantError)
 			}
@@ -1578,15 +1582,16 @@ func TestGapAFailureStillComparesLinesTheRuleDoesNotName(t *testing.T) {
 	}
 }
 
-func TestReplayExcludesOnlyTheTwoOldCatalogAssertions(t *testing.T) {
+func TestReplayExcludesOnlyTheThreeOldCatalogAssertions(t *testing.T) {
 	t.Parallel()
 	pattern := regexp.MustCompile(replayTestSkip)
 	for name, want := range map[string]bool{
-		"TestMigrateAppliesNothingASecondTime":                          true,
-		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase":      true,
-		"TestMigrateAppliesNothingASecondTimeAfterRollback":             false,
-		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabaseReads": false,
-		"TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask":   false,
+		"TestMigrateAppliesNothingASecondTime":                           true,
+		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase":       true,
+		"TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement": true,
+		"TestMigrateAppliesNothingASecondTimeAfterRollback":              false,
+		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabaseReads":  false,
+		"TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask":    false,
 	} {
 		if got := pattern.MatchString(name); got != want {
 			t.Errorf("excluded %s = %t, want %t", name, got, want)
