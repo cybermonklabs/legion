@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -126,7 +127,7 @@ const movedParents = "block_parent_moved"
 // block, which leaves out the project and the visibility that its document states: each of those
 // kinds' terms counts that tuple, and none has a second term for its node, which its own term counts
 // already. The parties of a block of a session's document are in no term.
-func storeKinds() []StoreKind {
+func storeKinds(deliveries string) []StoreKind {
 	return []StoreKind{{
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
 		Driver: "comments.created_at: the comment's node and its visibility, state and project or parties",
@@ -154,9 +155,9 @@ func storeKinds() []StoreKind {
 			` and created_at > ` + sizingWindow + `)`,
 	}, {
 		Name: "bus_delivery", MovedBy: movedHere, Tuples: 1,
-		Driver: "events.published_destinations of the comment events written in the window, each a session's or a role's" +
+		Driver: "event_delivery.published_destinations of the comment events written in the window, each a session's or a role's" +
 			" topic as the outbox reads one: a delivered_to for each destination the bus reached",
-		count: `(select count(*) from events e cross join lateral (
+		count: `(select count(*) from ` + deliveries + ` e cross join lateral (
 			select distinct coalesce('` + graphstore.KindSession + `/' || ` + subjectnames.AgentSessionSQL("reached.topic") + `,
 			                         '` + graphstore.KindRole + `/' || ` + subjectnames.RoleClaimSQL("reached.topic") + `)
 			from unnest(e.published_destinations) reached (topic)
@@ -689,7 +690,11 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx, form versions.Form) ([]Store
 	if err := installStoreBlockSchema(ctx, tx); err != nil {
 		return nil, err
 	}
-	kinds := storeKinds()
+	deliveries, err := store.EventDeliveryRelation(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	kinds := storeKinds(deliveries)
 	counts := make([]string, 0, len(kinds))
 	targets := make([]any, 0, len(kinds))
 	for index := range kinds {

@@ -27,6 +27,7 @@ workspace_sources(
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
+# gazelle:build_tags recipientorder
 # gazelle:build_tags repackcheck
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
@@ -172,6 +173,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
@@ -249,6 +251,7 @@ go_library(
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotbuild",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
         "//packages/envoy/internal/dispatch/mergewindow",
@@ -433,7 +436,6 @@ _MERGE_BOT_SMALL_RUNTIME = _MERGE_BOT_RUNTIME | dict(
 
 # keep
 _BOOT_READS_TESTS = {
-    "boot_reads_approval_check_test": "TestTheServerAtBootWithTheApprovalCheckRepairsOnlyWhatItsRecordProvesMissing",
     "boot_reads_backfill_test": "TestTheServersLoopsReadNoCIBesideTheBackfill",
     "boot_reads_production_test": "TestTheServerAtBootRepairsOnlyWhatItsRecordProvesMissing",
 }
@@ -443,6 +445,14 @@ _RESULTS_READS_PARTS = {
     "dispatch_merge_bot_results_event_test": "event",
     "dispatch_merge_bot_results_records_test": "records",
     "dispatch_merge_bot_results_warm_record_test": "warm-record",
+}
+
+# keep
+_GROUP_CI_PARTS = {
+    "dispatch_merge_bot_group_ci_green_test": "ci-green-without-agent-result",
+    "dispatch_merge_bot_group_ci_ok_green_test": "ci-ok-green-without-agent-result",
+    "dispatch_merge_bot_group_ci_ok_red_test": "ci-ok-red-with-agent-pass",
+    "dispatch_merge_bot_group_ci_red_test": "ci-red-with-agent-pass",
 }
 
 # keep
@@ -799,7 +809,13 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = [
             "-test.skip",
-            anchored(["TestMergeBotResultsReadsRuntime"]) + "/" + anchored(_RESULTS_READS_PARTS.values()),
+            "|".join([
+                anchored([case]) + "/" + anchored(parts.values())
+                for case, parts in [
+                    ("TestMergeBotResultsReadsRuntime", _RESULTS_READS_PARTS),
+                    ("TestMergeGroupCIAndDispatchResultsAreIndependent", _GROUP_CI_PARTS),
+                ]
+            ]),
         ],
         cases = [
             "TestMergeGroupCIAndDispatchResultsAreIndependent",
@@ -814,6 +830,13 @@ _DISPATCH_TEST_PARTS = [
         subtests = [subtest],
     )
     for name, subtest in _RESULTS_READS_PARTS.items()
+] + [
+    dict(
+        cases = ["TestMergeGroupCIAndDispatchResultsAreIndependent"],
+        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = name),
+        subtests = [subtest],
+    )
+    for name, subtest in _GROUP_CI_PARTS.items()
 ] + [
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
@@ -1036,7 +1059,6 @@ _DISPATCH_TEST_PARTS = [
             of = "deploys_test",
             check = "//packages/envoy/scripts:require_each_go_test_pass",
             data = [
-                "testdata/infra-4843-approval-check.env",
                 "testdata/production-github-loops.env",
                 "//packages/envoy/scripts:files_fixtures_github_recorded_any",
             ],
@@ -1857,6 +1879,28 @@ dispatch_build_inner(
 
 # keep
 dispatch_build_inner(
+    name = "dispatch_recipient_order_inner",
+    of = "dispatch_test",
+    data = [
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    ],
+    gotags = _TWOBUILD_GOTAGS + [
+        "multiprocess",
+        "recipientorder",
+    ],
+    local_test_tags = [
+        "multiprocess",
+        "recipientorder",
+        "twobuild",
+    ],
+)
+
+# keep
+dispatch_build_inner(
     name = "dispatch_basebuild_inner",
     of = "dispatch_test",
     data = [
@@ -1990,6 +2034,111 @@ _CURRENT_DECLARE = {
     "DISPATCH_NEXT_RELEASE_BUILDS": ":dispatch_next_release_builds",
     "DISPATCH_PLANTED_MIGRATION_BUILDS": ":dispatch_planted_migration_builds",
 }
+
+# keep
+dispatch_build_test(
+    name = "dispatch_previous_publisher_unset_recipients_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_previous_publisher_committed_route_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestThePreviousPublisherKeepsAHeadCommittedRouteAfterItMoves",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_previous_publisher_committed_follower_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestThePreviousPublisherKeepsAHeadCommittedFollowerAfterItLeaves",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_head_publisher_previous_order_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestTheHeadPublisherOrdersPreviousEventsWithRecipientsAtCommitUnset",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_head_successor_previous_order_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord",
+)
 
 # keep
 dispatch_next_release_edits(
@@ -2272,6 +2421,23 @@ dispatch_build_test(
         "x86_64",
     ],
     test = "TestThePreviousReleaseServesTheSchemaOfThisTree",
+    tools = ["jq"],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_ruleset_wake_previous_test",
+    size = "small",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    deadline = 60,
+    env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence",
     tools = ["jq"],
 )
 

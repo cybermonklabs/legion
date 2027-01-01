@@ -136,7 +136,9 @@ func (probeLookup) primaryDocumentAuthors(string) ([]string, error) {
 	return []string{"probe-primary-credit"}, nil
 }
 
-func (probeLookup) failedMentionSessions(string) ([]string, error) { return nil, nil }
+func (probeLookup) mentionOutcomes(string) (mentionOutcomes, error) {
+	return mentionOutcomes{}, nil
+}
 
 func (probeLookup) threadLeaves(string) ([]string, error) { return nil, nil }
 
@@ -379,6 +381,7 @@ const (
 	worldPrevious    = "session-v"
 	worldProposer    = "session-o"
 	worldActing      = "session-i"
+	worldPoster      = "session-q"
 	worldRole        = "r"
 )
 
@@ -488,6 +491,9 @@ func worldPayloads(eventType string, w worldIssue) []namedPayload {
 			{Kind: "session", ID: worldWriter},
 		} {
 			nodes = append(nodes, model.ChangedNode{Kind: "requirement", Text: "Writes keep their order.", Act: model.NodeActEdited, Author: author})
+		}
+		for _, moved := range []string{"ask", "comment"} {
+			nodes = append(nodes, model.ChangedNode{Kind: moved, Text: "Which order do writes keep?", Act: model.NodeActMoved, Author: model.Actor{Kind: "session", ID: worldPoster}})
 		}
 		return []namedPayload{
 			{"nodes a person changed", model.NodeChangedEventPayload{Nodes: nodes, ByPerson: true}},

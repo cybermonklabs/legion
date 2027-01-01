@@ -801,10 +801,17 @@ The four share one module, which pins their dependency versions, and one image; 
   `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
 
 - With `DISPATCH_RECIPIENTS_AT_COMMIT=on` a write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
+  An edit also records, under a negative `place`, a session that left the thread, or that only a document credits on a claimed issue, where an earlier mention of its comment has not reached that session.
+  A mention of a role counts for a session from the first attempt that names that session.
+  The outbox decides that copy by every attempt of the mention: it holds the edit while one can still reach the session, sends it where none did, and sends nothing where one did.
+  A pending attempt of a role that names no session yet can reach the role's holder alone, or any session while the holder cannot be read.
+  An edit with no mark follows the same rule.
   It is off by default: an outbox of a build that does not know the mark can hold the publisher hold during a roll, and would send a marked event by its own lookups.
   A role recipient stays a role until delivery resolves its holder.
   The answers view reads recorded session recipients and pending mention or message intents from their commit; a role adds no session item until an attempt reaches its holder.
   An event with no mark keeps the lookup path, whose record names each session that a copy reached, and every process with the role `api` catches up the older publisher's recorded session destinations before serving and throughout its life.
+  Each pass looks up the recipients of an event with no mark again, so if a publisher is killed between a send and its record and the route changes before the next pass, a late copy can follow a newer event to the same session.
+  That ends once every waiting event has a mark.
   The lookup path writes a recipient row only for a destination whose send NATS confirmed.
   Where a fast batch's answer is that confirmation, it writes the row only while the batch's take still holds the publisher hold, since a later take may have sent the event again.
 
@@ -1075,6 +1082,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Before its first block, the fill of a table commits a mark, `key_fills.started_at`, and then waits until every transaction that could have missed the mark has ended, so a trigger that reads no mark may leave the rows of that table to its fill.
   It then waits once more, for the transactions that had begun to write by the end of the first wait: one of them can have read a source whose first keys were not committed yet, and stored a row without keys.
   Each transaction of the fill checks before its commit that it changed nothing but keys, and one that did stops the whole fill (`key_fill_guard.go`).
+  The fill also stops itself before a batch while a server runs that does not record each session's use, because such a server stores an agent's words behind it without the agent's project.
   The server runs the fill under an operator's pause and at a pace; `store.FillKeys`, which only tests call, has neither.
   A row takes its keys from a parent that stands already, and a later change of the parent's keys reaches the row.
   A row that copies words keeps their keys as of the copy (`RowSecurityParent.Copy`).
@@ -1100,6 +1108,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - While a project is private, a full member who may not see it finds each agent that Dispatch has a record of, and reads its conversation, unless a record names a project that the member does not see.
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.
+  A row in `agent_sessions` alone is no such record, because a migration gave one to each agent that the listener listed, also to one that never used Dispatch.
+  `dispatch_session_recorded` tells such a row from one that a use, an entry of the agent or a person tied to it stands behind.
   The records that hide an agent are the projects that it wrote in or reached, and those in its row of `agent_sessions`: the project that it belongs to, and each project that a credential of it listed.
   A project that the credential has lost stays in that list, because the agent can hold what it read there; it only hides the agent, and gives it no project.
   What the person who started the agent sees does not count: one person's login can run agents of many projects, and a full member's credential reaches a private project only when its list names it.
@@ -1488,9 +1498,23 @@ The four share one module, which pins their dependency versions, and one image; 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
-  No server runs a statement as `dispatch_app`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
+  No server runs a statement as `dispatch_app` or `dispatch_open`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
   `store.OpenRequestPool` opens a pool that runs as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside transactions carrying their viewer settings, and rejects a role that owns a relation, inherits an owner's privileges or can bypass row security, since non-`FORCE` row security cannot constrain an effective owner (`store/README.md`).
+  Each transaction on such a pool asks the database for its role by the step of its build (`public.dispatch_role_for_build`, `buildStep` in `store/viewer.go`).
+  While the row security switch is on, or a person is limited, it gets `dispatch_app`.
+  Otherwise a build of step 1 gets the tables' owner, and one of step 2 gets `dispatch_open`, which has the rights of `dispatch_app` and from which no policy hides a row (`store/request_role_rights.go`).
+  A project can turn private before the switch is on: until then the server's own access checks alone hide it, and they ask `public.dispatch_privacy_active`, which does not follow the switch.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+
+- Each table of content has a policy for `dispatch_app` too, rendered from its class in `RowSecurityClasses` (`store/row_security_policies.go`), and every other database login keeps its access, as on `issues`.
+  A read-only login is the exception while a project is private: it then reads the rows that quote other items as the evidence of a run only if it may dump the database (`goingEvidenceConditions`).
+  A table whose policy admits `dispatch_app` to no row gives that role no right either, so a request that names it fails instead of reading nothing.
+  A table that a handler still uses in a request, and that no request may use in the end, says so in its class (`ClosedLater`).
+  The row security switch refuses while a request may read or write such a table, or any other whose rows no policy judges (`tablesLeftOpen` in `store/closed_tables.go`).
+  PostgreSQL applies the policy of a partitioned table only to a statement that names that table, so each partition carries the same policy from the transaction that makes it.
+  Under a policy an index serves a request only for a leakproof comparison.
+  Where there is none, a request takes the keys of readable rows from a function that runs as the owner and applies the policy's rule before any limit (the store's README, "The policies and the look-ups").
+  No statement of the server calls one yet.
 
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
   A route that checks the credential of a command-bar run declares the rule for it, as the review of a plan does.
@@ -2010,6 +2034,52 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `GET /healthz` needs no credential, so of a failed read of GitHub it gives only the kind (`githubreads.Failure.Public`).
   The words of the failure can name an issue, a branch or a file of a private project, so the server logs them instead.
+
+- Event delivery state lives in `event_delivery_state`, one row keyed by the immutable event id.
+  Its only index is the primary key, so changing a delivery value can use a HOT update; an unchanged outcome writes no row.
+  `event_delivery_queue` holds only outstanding events and their owner, feed lane, creation time and retry time.
+  `event_delivery_publications` holds the publication keys of people's words for recipient catch-up and session-answer cursors.
+  Readers use `event_delivery`, `event_delivery_outstanding` and `event_delivery_published`; state-row presence chooses the delivery values, preserving a null owed snapshot.
+  Pending commands stay outside the queue, and events complete on insert never enter it.
+  The append writes state in its transaction, and a keyed bridge copies an older build's event writes in that same transaction.
+  The `seed-event-delivery-state` boot repair copies at most 500 rows per transaction below the safe event horizon and resumes its stored cursor after a restart.
+  A page waits for no event that another transaction holds: it copies the others, keeps its cursor in front of that event and tries it again.
+  The migration records the highest legacy event id after waiting for earlier event writers, and seeding finishes only through that fixed watermark.
+  During seeding the views include legacy rows with no state, so publication and recipient catch-up continue.
+  Settlement locks its events in id order and then their state, in both phases; the later phase changes state alone.
+  One settlement writes every owner whose last answer is in by then, and the answers that arrive while it runs are taken before the next one.
+  Its state, queue, recipient and graph changes share one SQL statement, so a failed settlement records none of them.
+  A settlement that the database refuses for its data is written again owner by owner within the same time limit, so only the owner whose data is refused stays unrecorded; after any other failure every owner of it does.
+  The events of an owner left unrecorded are sent again under the same message ids.
+  Single acknowledgements and refusals can be recorded after a lost take; batched acknowledgements, scheduling and owed snapshots require the current take.
+  A settlement accepts a late recipient row only while the event remains unpublished, so it cannot appear below the recipient catch-up cursor.
+  The row of a session's late copy is the exception: `internal/dispatch/outbox/late_copies.go` writes it once the event is published.
+  That write names the session among the event's destinations under the locks of a settlement, in the same order, and schedules nothing again.
+  Rollout keeps `legacy_writes = true` in this release and mirrors changed delivery values to the old columns for rolling readers and image rollback.
+  A release after the last legacy reader may disable those writes only once seeding is complete and no legacy writer or rollback target remains.
+  At least one further release keeps the bridge and old columns; their later removal also retires the old event indexes through the store's index retirement mechanism.
+  A rollback from state-only mode must reconcile the old columns before starting a legacy build.
+
+- The counts of what the outbox owes by destination come from the resolution its batches send by, never from a second rule or from `owed_keys`, which can be older than a change of a dependency, of a role's holder or of the recipients of an unmarked event (`internal/dispatch/outbox/owed.go`).
+  The count and the read of the oldest item list owed events from `event_delivery_outstanding`, as the publisher does, and take their delivery values from `event_delivery`.
+  The publisher hold's holder makes that read beside its sends, in one read-only snapshot under one deadline, and a scrape of `/metrics` reads only its last answer.
+  A read that cannot name what every event owes publishes no count at all, since a partial count reads as a smaller backlog.
+  It reads the role claim first for a simple forward written by a session, and the holder's session only when that claim names the author.
+  A comment's copy that waits behind its own mentions and a role no claim can name need full resolution.
+  A role bucket that does not answer hides every count while an unsent event needs it, and none otherwise.
+  A claim read that the bus refuses leaves the role forward and a copy waiting on a pending role mention owed, as it does for the publisher.
+  A complete count omits string bodies only in its own event-row projection and builds validated routing metadata through the publisher's shared envelope helper; published payloads and the ordered oldest-item read retain every body.
+  That projection loads each stored payload once, by an empty-path extraction inside the row's one-row lateral read, since each JSON operator on the stored column would load a large body again.
+  Selected-plan dependents are read by page through the same plan decoder and newest-plan comparison that scalar callers use.
+  The count reads its events by pages of 1,000, resolves each role once in a read, and asks at most sixteen role holders at once.
+  A read of the count gets 12 s, and the next starts 5 s after it ends.
+  A sample is dated at its read's start and served until the next read ends, so two reads and the 5 s between them must take less than the 30 s after which it counts as missing.
+
+- The oldest-item sampler uses that same resolver, with the role windows captured from the running product in the rig's existing configuration record.
+  It refuses a missing captured value, an invalid duration or a different product commit before opening credentials.
+  Each private JSONL reading includes `read_duration_seconds` for `total`, `postgres`, `role_claim` and `session`, including failed reads.
+  Total time includes connection acquisition and snapshot cleanup; PostgreSQL time covers query calls and row consumption but excludes pool acquisition and the independent cleanup context.
+  The role and session phases sum their calls, so calls made in parallel can sum to more than total elapsed time.
 
 - Each rule that a write the capability route can plan a step for (a binding of the going catalogue, or a non-GET `/api/v2` route with a command binding) runs on its caller, its inputs or its stored rows is one predicate that the write and `POST /api/v2/me/capability-checks` both call, or, where only the write itself or an outside service decides it, a rule the route names at call time, with each rule the write meets after it.
   A refusal that only a lock not taken in time or another writer's concurrent change decides, or that only stored state no write of this server produces can cause, is neither.

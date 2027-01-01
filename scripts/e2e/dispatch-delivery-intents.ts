@@ -872,7 +872,7 @@ async function issueRoutedTo(routed: string): Promise<string> {
   const key = String(created.key);
   await asPerson("PATCH", `/api/v2/issues/${encodeURIComponent(key)}`, { route: `role:${routed}` });
   await awaitSql(
-    `select not exists (select 1 from events where issue_key = '${key}' and published_at is null)`,
+    `select not exists (select 1 from event_delivery where issue_key = '${key}' and published_at is null)`,
     `the events of ${key} were not sent`
   );
   return key;
@@ -1546,7 +1546,7 @@ await runCase("role-held", async () => {
   if (early !== undefined) return `with the role service stopped for ${silenceMs} ms: ${early}`;
   const tries = Number(
     sql(
-      `select coalesce(max(attempt_count), 0) from events where issue_key = '${routed}' and published_at is null`,
+      `select coalesce(max(attempt_count), 0) from event_delivery where issue_key = '${routed}' and published_at is null`,
       "read the waiting event's tries"
     )
   );
@@ -1636,7 +1636,7 @@ await runCase("controller-feed", async () => {
     "write an event of the controller feed"
   );
   await awaitSql(
-    `select next_attempt_at is not null or published_at is not null from events where id = ${id}`,
+    `select next_attempt_at is not null or published_at is not null from event_delivery where id = ${id}`,
     "the outbox did not try the controller feed's event"
   );
   const vacant = await onceEachFault([marker], 0, from);
@@ -1651,7 +1651,7 @@ await runCase("controller-feed", async () => {
     await Bun.sleep(1_000);
   } while (
     sql(
-      `select next_attempt_at > now() + interval '30 minutes' from events where id = ${id}`,
+      `select next_attempt_at > now() + interval '30 minutes' from event_delivery where id = ${id}`,
       "read the feed's next try"
     ) !== "t"
   );

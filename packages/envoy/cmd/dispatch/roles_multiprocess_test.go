@@ -160,6 +160,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
 	{name: "fill-review-content-hashes", otherTest: bootRepairTakeoverTest},
 	{name: "fill-task-run-starts", otherTest: bootRepairTakeoverTest},
+	{name: "seed-event-delivery-state", otherTest: bootRepairTakeoverTest},
 }
 
 func (row workerTakeover) passRan() lineWant {
@@ -575,7 +576,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobMergeWindowReconcile, unitTests: []string{
 		"TestWindowReconcileReadsGitHubsCapturedAnswers",
 		"TestAPullRequestNoEventReachedGetsItsHeadRow",
-		"TestGitHubReadinessRepairsWhileCensusWaits",
+		"TestGitHubReadinessRepair",
 		"TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage",
 	}},
 	{job: jobMergeWindow, unitTests: []string{

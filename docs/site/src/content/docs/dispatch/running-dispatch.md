@@ -933,8 +933,10 @@ and `failed` any other failure. A denied publish also logs at ERROR, naming the 
 `dispatch outbox: publish event` for an event, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
-`envoy_dispatch_outbox_publish_round_trip_seconds` is a histogram, with no label, of the seconds from each acknowledged publish of the outbox's NATS client, to a topic or to a session's subject, to its answer, leaving out role forwards: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
-Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so its median reads the round trip to NATS.
+`envoy_dispatch_outbox_publish_round_trip_seconds` is a histogram of the seconds from each acknowledged send of the outbox to its answer, by the label `destination`: `owner_topic`, `session`, `task_dependency`, `role_forward`, `role_kept` or `delivery_intent`.
+The stream answers every kind but the last by storing the message, a role forward among them, whose answer is not the holder's; a `delivery_intent` is answered by the listener, or by the stream where Dispatch queues the message itself.
+A one-at-a-time send counts once, and a fast batch counts twice, its first message and its commit.
+Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so the median of `owner_topic` reads the round trip to NATS.
 `envoy_dispatch_outbox_windows_total` counts each run of one owner's publishes to one destination (its topics, a session or a dependent issue) the outbox handed to a JetStream fast batch, labelled `outcome`: `batch` where the batch covered the run whole, `stopped` where it stopped or went unanswered part-way with some of it sent, and `one_at_a_time` where none of it was sent.
 `DISPATCH_OUTBOX_LANE_WINDOW` sets how many publishes a run holds: a whole number from 1 to 1000, default 200. While `ENVOY_MACHINE_ID` is unset, every publish goes alone, whatever this setting says.
 `1` sends one publish at a time and hands nothing to a batch; a window of `2` also never batches because a batch requires at least three sends; a value outside the permitted range refuses startup.
@@ -1959,10 +1961,10 @@ Otherwise searches, issue lists, priorities, session names and the Legion board 
 With `priority=` it leaves that issue out.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
-Before you restore a dump of a Dispatch database, look for the three roles that its migrations make on the target server:
+Before you restore a dump of a Dispatch database, look for the four roles that its migrations make on the target server:
 
 ```sql
-SELECT role, pg_catalog.to_regrole(role) FROM unnest(ARRAY['dispatch_reader', 'dispatch_app', 'dispatch_row_limited']) AS role;
+SELECT role, pg_catalog.to_regrole(role) FROM unnest(ARRAY['dispatch_reader', 'dispatch_app', 'dispatch_open', 'dispatch_row_limited']) AS role;
 ```
 
 Make each role that it shows without a second value, as a login that may make roles:
@@ -1970,11 +1972,15 @@ Make each role that it shows without a second value, as a login that may make ro
 ```sql
 CREATE ROLE dispatch_reader NOLOGIN;
 CREATE ROLE dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT;
+CREATE ROLE dispatch_open NOLOGIN NOBYPASSRLS NOINHERIT;
 CREATE ROLE dispatch_row_limited NOLOGIN;
 ```
 
-Then let Dispatch's login act as `dispatch_app`, as its requests do: `GRANT dispatch_app TO <service login> WITH SET TRUE, INHERIT FALSE`.
-No dump holds the roles or this grant, because both belong to the server.
+No migration makes a fifth role, `dispatch_dump_reader`, which an administrator gives to [a login that dumps the database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own).
+Where the dumped database's server had it, make it on the target server too, because the dump holds a grant to it: `CREATE ROLE dispatch_dump_reader NOLOGIN`.
+
+Then let Dispatch's login act as `dispatch_app` and as `dispatch_open`, the two roles of its requests: `GRANT dispatch_app, dispatch_open TO <service login> WITH SET TRUE, INHERIT FALSE`.
+No dump holds the roles or these grants, because both belong to the server.
 The dump holds the database's grants and row policies for the roles, so without a role each statement that names it fails, for example with `role "dispatch_reader" does not exist`.
 Restore a dump with its grants into an existing database and in one transaction, so that the first such error stops the restore and leaves the database as it was: `pg_restore --single-transaction --dbname=<database> <archive>` for an archive, `psql -X --dbname=<database> --single-transaction --set=ON_ERROR_STOP=1 --file=<dump>` for plain SQL, where `-X` keeps a `psqlrc` file from changing the restore's settings.
 Neither command can make the database inside its transaction, so make the database first, owned by Dispatch's login as the AWS bootstrap makes it (`CREATE DATABASE <database> OWNER <service login>`, as a login that may make databases and is a member of Dispatch's login, such as an administrator), and do not use `pg_restore --create` or a plain dump that `pg_dump --create` wrote.
@@ -2261,7 +2267,7 @@ is. Dispatch judges every recorded migration again before each one it applies, s
 finds such a row only then, because another server recorded it meanwhile, stops before that
 migration and keeps the ones it applied. A refused database that ran another branch's or an earlier
 commit's migration, or an edit of one, and need not keep its data, such as a test or preview database, is reset: drop it,
-create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` (`GRANT dispatch_app TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
+create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app`, `dispatch_open` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` and `dispatch_open` (`GRANT dispatch_app, dispatch_open TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
 or a start with the step off. This includes a
 fresh preview or development database that a newer build created, where that build recorded as
 applied a text that the older build's file neither is nor names: the older build refuses it, and you
@@ -2364,19 +2370,23 @@ Migration `20261230125920_one_process_maintenance` gives Dispatch's database the
 To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
 A release that carries it sets the default again.
 
-Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving.
+Every server whose roles include `worker` starts five background repairs, and a step-on one a sixth; none of them holds up serving.
 The decisions loop and the leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
 The overdue check starts earlier, while a step-on server waits for release prerequisites.
-Three repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `fill-review-content-hashes` and `fill-task-run-starts`.
+Four repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `fill-review-content-hashes`, `fill-task-run-starts` and `seed-event-delivery-state`.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random. An attempt of
 `fill-task-run-starts` that stores a value or records an unreadable version makes the next wait
-the first wait again. What a repair committed
-stays written (tokens, review hashes in batches of 500, task run starts in batches
+the first wait again. So does an attempt of `seed-event-delivery-state` in which a page returns without
+an error, or which gets past an event that another transaction held, so a large history is copied in
+attempts of up to 30 seconds with about a minute between them. What a repair committed
+stays written (tokens, review hashes and event delivery state in batches of 500, task run starts in batches
 of 128 versions), so a server that takes over after another dies starts from what is left.
+The delivery-state seed persists its cursor below the safe event horizon and keeps reads available through legacy fallback views until it finishes.
+`event_delivery_rollout` reports `cursor_id`, the migration's fixed `through_id` watermark, `seeded` and `legacy_writes`; this release keeps legacy writes enabled.
 
 - The token repair revokes each refresh token still stored in plain text at the sign-in issuer,
   then clears it, and logs `dispatch: retired the refresh tokens stored in plain text` with the
@@ -2477,10 +2487,10 @@ of 128 versions), so a server that takes over after another dies starts from wha
   `dispatch: no stored document version owes its task run starts` once none is owed, and a process
   that has logged it does not run the repair again: a version that an older build writes after
   that is filled at the next start of a server whose roles include `worker`.
-- The fourth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
+- The fifth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
-- A step-on server's fifth, the parent status repair, reopens each listed issue that a server of
+- A step-on server's sixth, the parent status repair, reopens each listed issue that a server of
   the earlier list closed over an open one after `migrate` repaired them and before this run, as
   the release pass does
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one

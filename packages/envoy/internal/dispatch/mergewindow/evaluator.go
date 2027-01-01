@@ -59,27 +59,30 @@ var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 var errPassDeadline = errors.New("merge window: the pass's deadline")
 
 type Evaluator struct {
-	Pool                *store.Pool
-	Load                func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
-	GitHub              *githubapp.Client
-	Worker              *conflicts.Client
-	ContentsTokens      githubapp.RepositoryTokenSource
-	ReadOnly            bool
-	Repos               []string
-	ClaimRepos          []string
-	QueueCaps           QueueCaps
-	Log                 *slog.Logger
-	Clock               clock.Clock
-	Build               string
-	OnEvaluation        func(ctx context.Context, repo string, s Snapshot, e Evaluation)
-	WantsJudgement      func(repo string) bool
-	OnPass              func(ctx context.Context, repo string)
-	Bot                 BotView
-	CIGate              []string
-	Labels              LabelWrites
-	LabelBudget         time.Duration
-	FactWait            time.Duration
-	Events              *events.Broker
+	Pool           *store.Pool
+	Load           func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
+	GitHub         *githubapp.Client
+	Worker         *conflicts.Client
+	ContentsTokens githubapp.RepositoryTokenSource
+	ReadOnly       bool
+	Repos          []string
+	ClaimRepos     []string
+	QueueCaps      QueueCaps
+	Log            *slog.Logger
+	Clock          clock.Clock
+	Build          string
+	OnEvaluation   func(ctx context.Context, repo string, s Snapshot, e Evaluation)
+	WantsJudgement func(repo string) bool
+	OnPass         func(ctx context.Context, repo string)
+	Bot            BotView
+	CIGate         []string
+	Labels         LabelWrites
+	LabelBudget    time.Duration
+	FactWait       time.Duration
+	Events         *events.Broker
+	// Rules reads the rules GitHub applies to each repository's default branch at each decision
+	// (ReadBranchRules). Where it is nil, the window judges under the rules that Load gives.
+	Rules               BranchRulesReader
 	leaseMu             sync.Mutex
 	RunningHolderLimits RunningHolderLimits
 
@@ -90,19 +93,27 @@ type Evaluator struct {
 	work             map[string]*workerMemo
 	asks             map[string]*askState
 	mintFailures     map[string]mintFailure
+	rulesFailures    map[string]mintFailure
 	botInputs        map[string]string
+	botJudgements    map[string]int64
 	noLabelWriter    sync.Once
 	lendingTold      map[string]bool
 	ownEvents        *events.Broker
 }
 
-func (e *Evaluator) needsInputJudgement(repo, input string) bool {
+// needsInputJudgement reports whether the pass over input must judge it again for the merge bot of
+// repo: where the bot holds no judgment of input from this evaluator, or where the judgment recorded
+// for repo (recorded, merge_window_decision_inputs) is not the one this evaluator gave its bot. A
+// bot starts a staging only under the recorded judgment (mergebotstore's start), so after another
+// replica judged the same input and left, this replica's bot holds a judgment no start accepts
+// until this replica judges again.
+func (e *Evaluator) needsInputJudgement(repo, input string, recorded int64) bool {
 	if e.OnEvaluation == nil || e.WantsJudgement == nil || !e.WantsJudgement(repo) {
 		return false
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.botInputs[repo] != input
+	return e.botInputs[repo] != input || e.botJudgements[repo] != recorded
 }
 
 func (e *Evaluator) clock() clock.Clock {
@@ -285,7 +296,7 @@ func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (S
 	if err != nil {
 		return Snapshot{}, err
 	}
-	s = e.QueueCaps.Apply(s)
+	s = e.QueueCaps.Apply(e.ReadBranchRules(ctx, repo, s))
 	s = e.RunningHolderLimits.Apply(s, now)
 	if e.Bot != nil {
 		facts, err := e.Bot.Facts(ctx, s)
@@ -494,7 +505,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		return
 	}
 	s = GiveWayUnreadSince(s, state.watched, m.now)
-	m.unread, m.wake = s.Unread, giveWayAt(s, state.watched)
+	m.unread, m.wake = s.Unread, sooner(giveWayAt(s, state.watched), s.rulesRetryAt)
 	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
 		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
@@ -512,7 +523,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	}
 	mintHeld := !e.ReadOnly && m.token == "" && m.now.Before(state.mintRetryAt) && m.mintGiveWaySince.IsZero()
 	switch {
-	case !mintHeld && recordedInput != "" && m.fingerprint == recordedInput && e.needsInputJudgement(m.repo, recordedInput):
+	case !mintHeld && recordedInput != "" && m.fingerprint == recordedInput && e.needsInputJudgement(m.repo, recordedInput, state.judgement):
 		m.class = classDue
 	case m.fingerprint != "" && state.completed == m.fingerprint && !state.observe:
 		if !state.retryAt.IsZero() && !m.now.Before(state.retryAt) {
@@ -533,6 +544,12 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	}
 	if mintHeld && m.class == classDue {
 		m.class, m.wake = classHeld, sooner(m.wake, state.mintRetryAt)
+	}
+	// A pass that waits for the next try of a failed rules read has read no rules of its own: another
+	// replica may have read them since and decided under them. It decides nothing until its own read
+	// is due (ReadBranchRules).
+	if s.rulesWaiting && m.class == classDue {
+		m.class, m.wake = classHeld, sooner(m.wake, s.rulesRetryAt)
 	}
 	m.fill = len(m.undecided) > 0 && state.decided == m.fingerprint && m.class != classDue
 	m.state = state
@@ -585,11 +602,6 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		}
 	}
 	w := newWindow(s)
-	carry, carryRead := e.readApprovalCarry(workerCtx, m.repo, fetch, w)
-	if len(carry) != 0 {
-		s.approvalCarry = carry
-		w = newWindow(s)
-	}
 	resultsUnread := false
 	if takes := e.botTakes(workerCtx, s, w); takes != nil {
 		for _, take := range takes {
@@ -629,10 +641,13 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			}
 		}
 	}
+	// A read of the rules that failed is tried again at its stored time (rulesRetryAt), which the
+	// pass stores as its retry, so another replica or a restart tries it then too.
+	peerWake = sooner(peerWake, s.rulesRetryAt)
 	if e.ReadOnly {
 		m.cost.heads, m.cost.admissions = len(evaluation.Heads), admissionLog(evaluation.Admissions)
 		m.logPass()
-		done := asked && carryRead && peerErr == nil && decisionErr == nil
+		done := asked && peerErr == nil && decisionErr == nil
 		return nil, e.finishPass(lease, m.repo, m.fingerprint, done, peerWake, m.state.failures, resultsUnread, w.stackLending())
 	}
 	factWake := sooner(peerWake, e.waitForFacts(ctx, lease, m, s, evaluation, decisionAt))
@@ -643,15 +658,15 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		if evaluation.Judgement > 0 && !evaluation.PassAt.IsZero() {
 			e.mu.Lock()
 			if e.botInputs == nil {
-				e.botInputs = map[string]string{}
+				e.botInputs, e.botJudgements = map[string]string{}, map[string]int64{}
 			}
-			e.botInputs[m.repo] = m.fingerprint
+			e.botInputs[m.repo], e.botJudgements[m.repo] = m.fingerprint, evaluation.Judgement
 			e.mu.Unlock()
 		}
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
+	p := &publication{member: m, lease: lease, all: asked && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
@@ -737,8 +752,11 @@ func fingerprintOf(build string, s Snapshot) string {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
 		s.PullRequests[k].Rank.Priority = nil
-		s.PullRequests[k].GitHubReadiness = nil
 		s.PullRequests[k].Labels = nil
+		if observation := s.PullRequests[k].GitHubReadiness; observation != nil {
+			observed := observation.withoutReadTimes()
+			s.PullRequests[k].GitHubReadiness = &observed
+		}
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string
@@ -766,13 +784,16 @@ func queueStays(s Snapshot) map[string][]int {
 }
 
 func BaseHeads(s Snapshot) map[string]string {
-	layers := layersByHeadRef(s.PullRequests)
+	return indexedBaseHeads(s.PullRequests, layersByHeadRef(s.PullRequests), s.DefaultBranch, s.BaseSHA)
+}
+
+func indexedBaseHeads(prs []PullRequest, layers map[string]int, defaultBranch, base string) map[string]string {
 	heads := make(map[string]string, len(layers)+1)
 	for ref, i := range layers {
-		heads[ref] = s.PullRequests[i].Head
+		heads[ref] = prs[i].Head
 	}
-	if s.DefaultBranch != "" {
-		heads[s.DefaultBranch] = s.BaseSHA
+	if defaultBranch != "" {
+		heads[defaultBranch] = base
 	}
 	return heads
 }
@@ -1446,7 +1467,8 @@ func (e *Evaluator) post(p *publication, c change) {
 	if c.halfBound(j.named()) {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
-	reservedAt := e.clock().Now()
+	clk := e.clock()
+	reservedAt := clk.Now()
 	reservation, due, spent, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reservedAt, perMinute, perHour)
 	if err != nil {
 		log.Error(j.logPrefix+" reserve a check-write attempt", "error", err)
@@ -1477,10 +1499,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	if j.named() && c.verdict.Conclusion == "success" {
 		current, err := c.current(ctx, lease)
 		if err != nil || !current {
-			restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row.confirmed)
-			if restoreErr == nil {
-				_, restoreErr = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
-			}
+			restoreErr := j.cancelUnsent(lease, reservation, invalidate, c.row.confirmed)
 			if err != nil || restoreErr != nil {
 				p.err = errors.Join(err, restoreErr)
 				p.stop(time.Time{})
@@ -1490,7 +1509,7 @@ func (e *Evaluator) post(p *publication, c change) {
 			return
 		}
 	}
-	send, cancel := e.clock().WithDeadline(ctx, reservedAt.Add(postSendBy))
+	send, cancel := clk.WithDeadline(ctx, reservedAt.Add(postSendBy))
 	id := c.row.id
 	if c.create {
 		id, err = e.GitHub.CreateCheckRun(send, p.token, p.owner, p.name, githubapp.CheckRunPost{
@@ -1503,7 +1522,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		err = e.GitHub.UpdateCheckRunOutput(send, p.token, p.owner, p.name, id, c.verdict.Title, c.verdict.Summary)
 	}
 	cancel()
-	at := e.clock().Now()
+	at := clk.Now()
 	limited, isLimited := githubapp.AsRateLimit(err)
 	if isLimited && limited.Held {
 		if _, releaseErr := j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id = $1/*check*/`, reservation); releaseErr != nil {

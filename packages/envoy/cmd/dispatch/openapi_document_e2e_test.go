@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -170,6 +172,9 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 				dispatchSlots.reserve(t, 2)
 			}
 			process, database := startOpenAPILive(t, settings, mount.hooks)
+			if renders, beforeListening := openAPIRenders(process.Output.String()); renders != 1 || beforeListening != 1 {
+				t.Errorf("the process rendered its document %d times, %d before it listened; want once, before", renders, beforeListening)
+			}
 			host := strings.TrimPrefix(devSignInOrigin, "http://")
 			index := readOpenAPILive(t, client, http.MethodGet, process.url("/api/v2"), host, nil, "")
 			index.requireLink(t)
@@ -204,13 +209,23 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 					t.Fatal(err)
 				}
 				openAPILiveBodies(t, "hooked server and committed document", plain.body, committed)
-				again, _ := startOpenAPILive(t, settings, true)
+				deferred := maps.Clone(settings)
+				deferred["DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST"] = "1"
+				again, _ := startOpenAPILive(t, deferred, true)
+				again.awaitLinesQueuedSoFarAt(t, host)
+				if renders, _ := openAPIRenders(again.Output.String()); renders != 0 {
+					t.Errorf("with DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST=1 the process rendered its document %d times before a request for it, want 0", renders)
+				}
 				for _, row := range []struct{ encoding, tag string }{{"", plain.header.Get("ETag")}, {"gzip", zipped.header.Get("ETag")}} {
 					answer := readOpenAPILive(t, client, http.MethodGet, again.url(liveOpenAPIPath), host, http.Header{"Accept-Encoding": {row.encoding}}, "")
 					answer.require(t, http.StatusOK, "")
 					answer.requireLink(t)
 					if tag := answer.header.Get("ETag"); tag != row.tag {
 						t.Errorf("second hooked process, Accept-Encoding %q: ETag = %q, want %q", row.encoding, tag, row.tag)
+					}
+					again.awaitLinesQueuedSoFarAt(t, host)
+					if renders, beforeListening := openAPIRenders(again.Output.String()); renders != 1 || beforeListening != 0 {
+						t.Errorf("with DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST=1, after the request with Accept-Encoding %q, the process had rendered its document %d times, %d before it listened; want once, after", row.encoding, renders, beforeListening)
 					}
 				}
 			} else {
@@ -219,6 +234,22 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 			}
 		})
 	}
+}
+
+func openAPIRenders(output string) (renders, beforeListening int) {
+	listening := false
+	for _, line := range dispatchlog.ServerLines(output) {
+		switch {
+		case line.Message == listeningMessage:
+			listening = true
+		case line.Message == "dispatch: rendered an OpenAPI document" && line.Attrs["root"] == "/api/v2":
+			renders++
+			if !listening {
+				beforeListening++
+			}
+		}
+	}
+	return renders, beforeListening
 }
 
 func proveOpenAPILinkAnswers(t *testing.T, client *http.Client, process *dispatchProcess, database *store.Store, caller *ciphertokentest.Caller, host string) {

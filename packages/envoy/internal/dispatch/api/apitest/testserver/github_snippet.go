@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -70,21 +72,14 @@ func (rig *SnippetRig) PrivateProjectNaming(t *testing.T, key, repository string
 	}
 	apitest.SeedExec(t, rig.Database, "the project's default repository", `update projects set default_repo = $2 where key = $1`, key, repository)
 	ctx := context.Background()
-	tx, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the visibility write: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, key, "alice", by); err != nil {
-		t.Fatalf("give %s to alice: %v", key, err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, key, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", key, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the visibility write: %v", err)
-	}
+	apitest.AccessWrite(t, rig.Database, "make the project private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, key, "alice", by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, key, model.ProjectPrivate, by)
+		return err
+	})
 }
 
 func (rig *SnippetRig) Snippet(t *testing.T, login, repository, ref, path string, from, to int) (apigithub.GitHubSnippetAnswerForTest, string) {

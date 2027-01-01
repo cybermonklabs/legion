@@ -5320,8 +5320,9 @@ The answer decides:
 | `ended` | An earlier try was stored and has ended since. The send ends with a comment, and nothing of it is sent again. |
 | `unavailable` | The send is tried again: a post until its limit, and an event's copy on the outbox's back-off with no limit, counted under `role_service`. |
 
-An event stores only how many of its tries failed (`events.attempt_count`, and that of each keep), so
-the comment on an event with a failed try says that Dispatch does not know whether it arrived. An
+The state of an event's delivery stores only how many of its tries failed
+(`event_delivery_state.attempt_count`, and that of each keep), so the comment on an event with a
+failed try says that Dispatch does not know whether it arrived. An
 event that is released at once counts a try all the same where the role service's answer was lost, as
 when Dispatch stops while the copy is on its way.
 

@@ -428,7 +428,7 @@ func (s *laneScene) assertStoredOn(t *testing.T, written []model.Event, subjects
 func (s *laneScene) assertPublishedWithoutAttempts(t *testing.T, written []model.Event) {
 	t.Helper()
 	for _, event := range written {
-		row := readRefusedRow(t, s.database, event.ID)
+		row := readDelivery(t, s.database, event.ID)
 		if row.publishedAt == nil || row.attempts != 0 || row.nextAttempt != nil {
 			t.Fatalf("event %d: published_at %v, attempt_count %d, next_attempt_at %v, want published with no attempt",
 				event.ID, row.publishedAt, row.attempts, row.nextAttempt)

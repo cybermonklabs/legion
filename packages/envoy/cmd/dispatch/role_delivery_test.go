@@ -102,6 +102,10 @@ func TestAProcessThatServesTheAPIAloneKnowsHowRolesAreSentTo(t *testing.T) {
 			t.Errorf("at %s the API of a process without the worker reads roles at the service: %t, with a sender: %t, want %t and none",
 				delivery, deps.RolesAtService, deps.RoleSender != nil, want)
 		}
+		if recipients := (&startupState{boot: boot}).roleHolderDeps(nil); recipients.RolesAtService != (delivery == roleDeliveryService) || recipients.RoleSender != nil {
+			t.Errorf("at %s a write names its recipients as at the service: %t, with a sender: %t, want the setting's own answer and none",
+				delivery, recipients.RolesAtService, recipients.RoleSender != nil)
+		}
 	}
 }
 

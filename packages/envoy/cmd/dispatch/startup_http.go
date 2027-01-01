@@ -113,14 +113,13 @@ func (state *startupState) registerBeforeLoops() bool {
 
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
 	registration, err := joinRegistry(state.ctx, state.database, processes.Instance{
-		Commit:             buildCommit,
-		DashboardBuild:     state.release.DashboardBuild,
-		SigningKeys:        state.signingKey.Fingerprints(),
-		SchemaVersion:      pmdoc.SchemaVersion(),
-		SchemaCreatable:    pmdoc.SchemaCreatable(),
-		EmbedderIdentity:   state.embedderIdentity(),
-		FileStore:          state.fileStore != nil,
-		MergeableReadSince: state.mergeableReadSince,
+		Commit:           buildCommit,
+		DashboardBuild:   state.release.DashboardBuild,
+		SigningKeys:      state.signingKey.Fingerprints(),
+		SchemaVersion:    pmdoc.SchemaVersion(),
+		SchemaCreatable:  pmdoc.SchemaCreatable(),
+		EmbedderIdentity: state.embedderIdentity(),
+		FileStore:        state.fileStore != nil,
 	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
 	if err == nil {
 		registrationTestHooks(registration)
@@ -181,7 +180,7 @@ func (state *startupState) prepareServer() {
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
-	if boot.Roles.Has(dispatchroles.API) {
+	if boot.Roles.Has(dispatchroles.API) && openAPIAtBoot(boot) {
 		if err := background.PrepareOpenAPI(); err != nil {
 			slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
 			cancel()

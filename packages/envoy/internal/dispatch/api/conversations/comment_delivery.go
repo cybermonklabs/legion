@@ -90,11 +90,13 @@ type SendOutcome struct {
 	sendMade        bool
 	destination     string
 	answer          *rolesend.Answer
+	roundTrip       time.Duration
 }
 
 func (outcome SendOutcome) observeDelivered(fence model.Fence) {
 	if outcome.destination != "" {
 		fence.Delivered(outcome.destination)
+		fence.Acknowledged(outcome.roundTrip)
 	}
 }
 
@@ -168,12 +170,14 @@ func (s *Server) SendResolvedDelivery(ctx context.Context, d PreparedDelivery) S
 	}
 	input.DirectSend, input.Project = d.directSend, d.project
 	input.LimitPassed = d.sendLimitPassed
+	sentAt := time.Now()
 	send, err := s.Deps.Envoy.Send(ctx, input)
+	roundTrip := time.Since(sentAt)
 	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
 		return SendOutcome{notSent: true}
 	}
 	outcome := sendAnswer(d.resolvedDelivery, send, err)
-	outcome.sendMade = true
+	outcome.sendMade, outcome.roundTrip = true, roundTrip
 	return outcome
 }
 
@@ -266,6 +270,7 @@ func (s *Server) publishForRole(ctx context.Context, d PreparedDelivery) SendOut
 		return refusedWith(&kept.listenerAnswer)
 	}
 	carried, _ := model.EventBody(d.body)
+	sentAt := time.Now()
 	published, err := s.Deps.Envoy.PublishToRole(ctx, dispatchenvoy.RolePublishInput{
 		Role:           kept.keepForRole,
 		Post:           d.post,
@@ -282,12 +287,12 @@ func (s *Server) publishForRole(ctx context.Context, d PreparedDelivery) SendOut
 	if err != nil {
 		return SendOutcome{failure: listenerFailureText(err), sendMade: true}
 	}
-	destination := "role_forward"
+	roundTrip, destination := time.Since(sentAt), "role_forward"
 	if published.Kept {
 		destination = "role_kept"
 	}
 	return SendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session,
-		destination: destination, sendMade: true}
+		destination: destination, sendMade: true, roundTrip: roundTrip}
 }
 
 func keptRoleAttempt(target, sessionID, state string) bool {

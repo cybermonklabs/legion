@@ -711,10 +711,9 @@ func convertedGateReadiness(issue, head string, number int, results mergebot.Iss
 	project := core.LegionProjectOfForTest(issue)
 	own := deliveryrank.Base{Issue: issue, Project: project, Board: "a"}
 	pr := mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "legion/" + issue + "-converted",
-		BaseRef: "main", Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck},
-		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
+		BaseRef: "main",
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue, Project: project, Priority: &priority, BoardRank: "a",
 			Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
-	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, nil, nil, "main",
-		mergewindow.ApprovalCheck{})
+	mergewindowtest.SetGitHubInputs(&pr, "base")
+	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, "main", "base", 0)
 }

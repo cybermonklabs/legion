@@ -84,6 +84,40 @@ func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	return false, refusal
 }
 
+// answersCursorViewer reads caller's projects afresh for an answers read that takes or answers a
+// cursor, and answers r carrying them. It is called after the read's horizon: the request's own read
+// of them came first, at its admission, and a project that the caller gained between the two would be
+// neither in the list at the horizon nor in an event that a later after read walks.
+func (s *Server) answersCursorViewer(r *http.Request, caller model.Actor) (*http.Request, model.Viewer, error) {
+	ctx, viewer, err := core.SnapshotViewerOf(core.WithRequestViewer(r.Context(), caller), s.Deps.Store.Pool)
+	if err != nil {
+		return r, model.Viewer{}, err
+	}
+	return r.WithContext(ctx), viewer, nil
+}
+
+// cursorMayPass says whether an answers read as viewer, whose projects were read after horizon, may
+// answer a cursor at horizon. It may not where the read leaves out what a later after read takes for
+// seen there. A project made private after horizon was public at horizon, which is all a later read
+// asks (access.GainedBetween), though this one hides what the project holds. And hidden, which
+// empties the read, was judged at the request's admission: the caller can have gained the session's
+// project since. It is judged again by the rule of that admission (refuseAnswersOfAnotherPerson), so a
+// session without a record answers a cursor as a hidden one does.
+func (s *Server) cursorMayPass(ctx context.Context, caller model.Actor, viewer model.Viewer, session string, hidden bool, horizon int64) (bool, error) {
+	losses, err := access.LossesSince(ctx, s.Deps.Store.Pool, viewer, horizon)
+	if err != nil || viewer.Open && len(losses.Hidings) > 0 {
+		return false, err
+	}
+	if !hidden {
+		return true, nil
+	}
+	judge := sessionanswers.Unfound
+	if core.HoldsPersonalToken(caller) {
+		judge = sessionanswers.OutOfSight
+	}
+	return judge(ctx, s.Deps.Store.Pool, viewer, session)
+}
+
 // recordAnswersRead records a read of session's answers as a use of it. Its callers have checked the
 // query and have not read the list: a refused query is no use, and a list read before the record is
 // judged without it, while its cursor passes over what it left out. So where the record fails, the
@@ -145,13 +179,6 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	needsCursor, listed := !atCut && !limited, !hidden && !since.After(now)
-	var viewer model.Viewer
-	if needsCursor || listed {
-		if viewer, err = s.ViewerAt(r.Context(), caller); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	var cursor string
 	items := []model.SessionAnswer{}
 	var horizon int64
@@ -161,6 +188,20 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+	}
+	var viewer model.Viewer
+	switch {
+	case needsCursor:
+		r, viewer, err = s.answersCursorViewer(r, caller)
+	case listed:
+		viewer, err = s.ViewerAt(r.Context(), caller)
+	}
+	if err == nil && proven {
+		proven, err = s.cursorMayPass(r.Context(), caller, viewer, session, hidden, horizon)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	switch {
 	case proven && !listed:
@@ -258,7 +299,13 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		return
 	}
 	since := s.Clock().Now().UTC().Add(-sessionAnswersOldest)
-	viewer, err := s.ViewerAt(r.Context(), caller)
+	// A process that proved no observation yet has the horizon 0.
+	horizon = max(horizon, after.ID)
+	r, viewer, err := s.answersCursorViewer(r, caller)
+	passes := false
+	if err == nil {
+		passes, err = s.cursorMayPass(r.Context(), caller, viewer, session, hidden, horizon)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -272,7 +319,10 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer.Cursor, answer.Changed, answer.Removed = change.Next.Cursor(), displaymodel.SessionAnswersWithTrees(change.Changed), change.Removed
+	if passes {
+		answer.Cursor = change.Next.Cursor()
+	}
+	answer.Changed, answer.Removed = displaymodel.SessionAnswersWithTrees(change.Changed), change.Removed
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeSessionAnswers(reader, answer.Changed)
 	reader.Resolve()

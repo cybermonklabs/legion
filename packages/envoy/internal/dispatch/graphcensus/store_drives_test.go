@@ -405,11 +405,19 @@ func commandBarRunDrives(t *testing.T) []StoreDrive {
 
 func lateCopyDrives(t *testing.T) []StoreDrive {
 	t.Helper()
-	database := storetest.Open(t)
 	const site = "outbox/late_copies.go#nameSessions"
-	return []StoreDrive{{
-		Name: site, Sites: []string{site, "graphstore/write.go#Write"}, Database: database,
+	return []StoreDrive{lateCopyDrive(t, site, site, true), lateCopyDrive(t, site+" over the delivery state alone", site, false)}
+}
+
+func lateCopyDrive(t *testing.T, name, site string, legacyWrites bool) StoreDrive {
+	t.Helper()
+	database := storetest.Open(t)
+	return StoreDrive{
+		Name: name, Sites: []string{site, "graphstore/write.go#Write"}, Database: database,
 		Ready: func(t *testing.T) {
+			if tag, err := database.Pool.Exec(t.Context(), `update event_delivery_rollout set legacy_writes = $1 where seeded`, legacyWrites); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("set whether the record writes the events' own columns: %d rows, %v", tag.RowsAffected(), err)
+			}
 			if _, err := database.Pool.Exec(t.Context(), `
 				insert into projects (key, name, default_assignee) values ('LATE', 'Late copies', 'alice');
 				insert into issues (key, project_key, number, title, created_by, rank, route) values
@@ -417,13 +425,15 @@ func lateCopyDrives(t *testing.T) []StoreDrive {
 				create sequence failed_records;
 				create function fail_the_record_while_routed() returns trigger language plpgsql as $$
 				begin
-					if new.published_at is not null and exists (select from issues where key = new.issue_key and route is not null) then
+					if new.published_at is not null and exists (
+						select from events e join issues i on i.key = e.issue_key where e.id = new.id and i.route is not null
+					) then
 						perform nextval('failed_records');
 						raise exception 'the record fails';
 					end if;
 					return new;
 				end $$;
-				create trigger fail_the_record_while_routed before update on events
+				create trigger fail_the_record_while_routed before update on event_delivery_state
 					for each row execute function fail_the_record_while_routed();
 			`); err != nil {
 				t.Fatalf("route an issue to a session and make its record fail: %v", err)
@@ -454,10 +464,10 @@ func lateCopyDrives(t *testing.T) []StoreDrive {
 			if _, err := database.Pool.Exec(t.Context(), `update issues set route = null where key = 'LATE-1'`); err != nil {
 				t.Fatalf("take the issue's route away: %v", err)
 			}
-			await("the event to name the session", `select 'notifications.agent.ses_late' = any(published_destinations) from events`)
+			await("the event to name the session", `select 'notifications.agent.ses_late' = any(published_destinations) from event_delivery`)
 		},
 		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.TupleDeliveredTo}: {"bus_delivery"}},
-	}}
+	}
 }
 
 // The seed's three sites, each a drive of its own over one run of the seed.

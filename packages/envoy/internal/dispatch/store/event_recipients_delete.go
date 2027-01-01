@@ -39,7 +39,7 @@ func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time,
 			with doomed as (
 				select w.event_id
 				  from event_recipients_written w
-				  join events e on e.id = w.event_id
+				  join event_delivery e on e.id = w.event_id
 				 where w.event_id <= (` + newestEventBeforeSQL + `)
 				   and e.published_at is not null and e.created_at < $1
 				 limit $2
@@ -49,7 +49,7 @@ func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time,
 			with doomed as (
 				select r.event_id, r.addressee_kind, r.addressee
 				  from event_recipients r
-				  join events e on e.id = r.event_id
+				  join event_delivery e on e.id = r.event_id
 				 where (r.addressee_kind = 'role' or not r.person_words)
 				   and r.event_id <= (` + newestEventBeforeSQL + `)
 				   and e.published_at is not null and e.created_at < $1

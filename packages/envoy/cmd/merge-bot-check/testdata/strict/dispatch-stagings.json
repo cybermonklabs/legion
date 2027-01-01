@@ -15,6 +15,13 @@
       "cancels": [{ "work": "plan", "count": 0 }],
       "retried": [],
       "left": [],
+      "main_runs": [
+        {
+          "commit": "5555555555555555555555555555555555555555",
+          "intended_at": "2026-12-24T10:40:05Z",
+          "build": { "jobs": [], "result": null }
+        }
+      ],
       "pushes": [
         {
           "n": 1,
@@ -26,7 +33,6 @@
           "run_url": "",
           "retry": [],
           "base_runs": [{ "run": 900, "attempt": 1 }],
-          "main_runs": [{ "run": 901, "attempt": 1 }],
           "build": {
             "jobs": [
               {
