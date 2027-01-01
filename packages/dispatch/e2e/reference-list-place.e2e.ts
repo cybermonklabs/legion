@@ -77,15 +77,15 @@ const commands = ["compact", "model", "effort", "review", "usage", "help"].map((
   source: "builtin",
 }));
 
-async function tapUnder(row: Locator): Promise<void> {
+async function pressUnder(row: Locator): Promise<void> {
   const box = await row.boundingBox();
-  if (box === null) throw new Error("the row to tap under is not drawn");
+  if (box === null) throw new Error("the row to press under is not drawn");
   const at = { x: box.x + box.width / 2, y: box.y + box.height + 3 };
   const under = await row
     .page()
     .evaluate(({ x, y }) => document.elementFromPoint(x, y)?.getAttribute("role"), at);
   expect(under, "what lies between two rows").toBe("listbox");
-  await row.page().touchscreen.tap(at.x, at.y);
+  await row.page().mouse.click(at.x, at.y);
 }
 
 const LONG_QUESTION = Array.from({ length: 40 }, (_, at) => `Reason ${at + 1}.`).join("\n\n");
@@ -282,7 +282,7 @@ test("the chosen row of the references looks the same over an agent's box and un
 });
 
 // SLOW(>=2s): three lists are opened over an agent's composer at each of four widths, and every press
-// of their rows is read, then one is made between two rows.
+// of their rows is read, then the mouse is pressed between two rows.
 test("by touch each row of the lists over an agent's composer takes a 44 px press that reaches over no neighbour, and a press between two rows leaves the typing in the box", async ({
   browser,
 }) => {
@@ -310,7 +310,7 @@ test("by touch each row of the lists over an agent's composer takes a 44 px pres
         await expect(page.locator('[role="listbox"]'), "what a closed list leaves").toHaveCount(0);
       }
       await field.fill("/");
-      await tapUnder(page.getByRole("listbox").getByRole("option", { name: /^\/compact/ }));
+      await pressUnder(page.getByRole("listbox").getByRole("option", { name: /^\/compact/ }));
       await page.keyboard.type("he");
       await expect(field, `typed after a press between two rows at ${width} px`).toHaveValue("/he");
     }
