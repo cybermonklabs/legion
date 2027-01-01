@@ -1,3 +1,4 @@
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -38,6 +39,9 @@ go_library(
         "awareness_room.go",
         "awareness_seal.go",
         "block_index.go",
+        "block_index_left.go",
+        "block_index_metrics.go",
+        "block_index_pass.go",
         "block_index_roll.go",
         "block_index_testhooks.go",
         "caller_content.go",
@@ -173,6 +177,7 @@ go_library(
         "upload_alike.go",
         "upload_anchors.go",
         "upload_rebuild.go",
+        "version_document.go",
         "version_task_identities.go",
         "websocket.go",
         "window_membership_repair.go",
@@ -231,7 +236,6 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@com_github_pmezard_go_difflib//difflib",
         "@com_github_reearth_ygo//awareness",
         "@com_github_reearth_ygo//cluster",
         "@com_github_reearth_ygo//crdt",
@@ -303,6 +307,13 @@ _EDIT_REBUILD_REFUSALS = [
     "TestAnEditsRebuildPassesARoomLoadingInAnotherProcess",
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
 ]
+
+# These time work that the race detector makes many times slower.
+# keep
+_LARGE_TEXTS = ["TestTwoLargeTextsAreMatchedInSeconds"]
+
+# keep
+MEASUREMENTS = ["TestMeasureLockHolds"]
 
 # keep
 _REBUILD_ONCE = [
@@ -476,14 +487,25 @@ go_test(
         "block_id_corpus_test.go",
         "block_ids_hooks_test.go",
         "block_index_backlog_test.go",
+        "block_index_batches_test.go",
+        "block_index_comparison_test.go",
+        "block_index_edit_test.go",
         "block_index_event_log_reset_test.go",
         "block_index_fence_hooks_test.go",
         "block_index_fence_test.go",
+        "block_index_lock_reads_test.go",
+        "block_index_marker_test.go",
         "block_index_older_read_test.go",
         "block_index_pace_test.go",
+        "block_index_pass_test.go",
         "block_index_replaced_read_test.go",
+        "block_index_retype_test.go",
         "block_index_roll_owner_lock_test.go",
+        "block_index_shrunk_hooks_test.go",
         "block_index_test.go",
+        "block_index_timed_edit_test.go",
+        "block_index_timed_size_test.go",
+        "block_index_timed_test.go",
         "block_index_unchanged_document_test.go",
         "block_index_writers_hooks_test.go",
         "block_index_writers_test.go",
@@ -557,6 +579,7 @@ go_test(
         "decode_reason_test.go",
         "deep_delete_test.go",
         "default_logger_test.go",
+        "deferred_index_read_test.go",
         "deleted_room_close_hooks_test.go",
         "deleted_room_close_test.go",
         "deleted_socket_hooks_test.go",
@@ -686,6 +709,7 @@ go_test(
         "one_place_stored_hooks_test.go",
         "one_place_stored_test.go",
         "one_place_test.go",
+        "one_place_torn_test.go",
         "one_place_writes_test.go",
         "open_repair_hooks_test.go",
         "outlived_fork_test.go",
@@ -1001,6 +1025,8 @@ go_test(
         "upload_render_once_test.go",
         "upload_typed_text_test.go",
         "uploaded_document_version_test.go",
+        "version_document_pass_test.go",
+        "version_document_test.go",
         "version_index_bench_test.go",
         "version_line_feeds_test.go",
         "version_schema_admission_test.go",
@@ -1017,7 +1043,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_HISTORIES + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _REBUILD_ONCE + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _ROOM_BUS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_HISTORIES + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _REBUILD_ONCE + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _ROOM_BUS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -1138,6 +1164,13 @@ go_test(
 )
 
 # keep
+go_test_by_hand(
+    name = "docs_measurements",
+    of = "docs_test",
+    tests = MEASUREMENTS,
+)
+
+# keep
 [
     go_test_part(
         name = name,
@@ -1165,7 +1198,7 @@ go_test_part(
     of = "docs_test",
     args = [
         "-test.run",
-        anchored(_SETTLEMENT_STRESS),
+        anchored(_SETTLEMENT_STRESS + _LARGE_TEXTS),
         "-test.v",
     ],
     deadline = 120,
