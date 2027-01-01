@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/service/connections.go
 +++ b/packages/envoy/internal/fanout/service/connections.go
-@@ -316,7 +316,7 @@
+@@ -321,7 +321,7 @@
  }
  
  func (s *Service) openAnswering(on *Stores) (_ *answering, err error) {
@@ -9,7 +9,7 @@
  	defer func() {
  		if err != nil {
  			life.lose()
-@@ -331,11 +331,7 @@
+@@ -336,11 +336,7 @@
  	if err != nil {
  		return nil, err
  	}

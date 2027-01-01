@@ -40,7 +40,7 @@ func TestACopyGoesOverThePresentConnectionOfTheOwnerAlone(t *testing.T) {
 	clock := clocktest.New(time.Unix(0, 0))
 	held := map[int]bool{}
 	c := &copying{}
-	c.copies = copyHandle{handle: handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Mailboxes.Write }}, owned: c.owned}
+	c.copies = copyHandle{writeHandle: writeHandle{handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Mailboxes.Write }}}, owned: c.owned}
 	for slice := range native.FanoutSlices {
 		c.slices[slice].Store(&copier{taken: Taken{Claim: func() (state.Owner, bool) { return state.Owner{}, held[slice] }}})
 		held[slice] = true
@@ -122,7 +122,7 @@ func (b blocked) PublishMsg(ctx context.Context, msg *nats.Msg, _ ...jetstream.P
 
 func TestTheNextConnectionsBringTheirLimitOfQuietCopies(t *testing.T) {
 	c := &copying{writers: map[string]*copywrite.Writer{}}
-	c.copies = copyHandle{handle: handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Mailboxes.Write }}, owned: func(string) error { return nil }}
+	c.copies = copyHandle{writeHandle: writeHandle{handle{on: &c.on, of: func(on *Stores) jetstream.JetStream { return on.Mailboxes.Write }}}, owned: func(string) error { return nil }}
 	js := blocked{opened: make(chan string, 4)}
 	on := func(quiet int) *Stores {
 		return &Stores{Life: &Life{ctx: t.Context(), clock: clock.Real(), until: time.Now().Add(time.Minute)}, Mailboxes: Servers{Write: js}, QuietCopies: quiet}

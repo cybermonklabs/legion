@@ -53,9 +53,16 @@ func (h handle) ResetConsumerToSequence(ctx context.Context, stream, consumer st
 	})
 }
 
+// writeHandle publishes too.
+type writeHandle struct{ handle }
+
+func (h writeHandle) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	return over(h.handle, func(js jetstream.JetStream) (*jetstream.PubAck, error) { return js.PublishMsg(ctx, msg, opts...) })
+}
+
 // copyHandle writes a copy only while the process owns the slice of its session.
 type copyHandle struct {
-	handle
+	writeHandle
 	owned func(session string) error
 }
 
@@ -64,7 +71,7 @@ func (h copyHandle) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetst
 	if err := h.owned(session); err != nil {
 		return nil, err
 	}
-	return over(h.handle, func(js jetstream.JetStream) (*jetstream.PubAck, error) { return js.PublishMsg(ctx, msg, opts...) })
+	return h.writeHandle.PublishMsg(ctx, msg, opts...)
 }
 
 // kept is the state of one slice over the connections that the slice was given last. It writes only while they
