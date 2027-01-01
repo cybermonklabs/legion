@@ -98,6 +98,67 @@ func TestMergeBotRunsFailedTestsOnceMore(t *testing.T) {
 		}
 	})
 
+	t.Run("full_second_run_reports_stay_with_the_commit", func(t *testing.T) {
+		r, _, records, finish := testerBuildStaging(t)
+		records.alterPush = func(push *mergebot.StagingPush) {
+			if push.Reason == mergebot.PushSecondRun {
+				push.Named = nil
+			}
+		}
+		r.step(t)
+		first := r.first(t)
+		finish(first, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		second := requireSecondRun(t, r, first)
+		requireNamedPlanJournaledFirst(t, r, second)
+		finish(second, nil)
+		r.step(t)
+		deliverPostRuleRun(t, r, second, first.Pushes[0].N, records)
+		deliverPostRuleRun(t, r, second, second.Pushes[1].N, records)
+		batches, err := r.s.TargetReportBatches(t.Context(), stagingRepo, first.SHA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{mergebot.BuildTargetRun(first, first.Pushes[0].N), mergebot.BuildTargetRun(first, second.Pushes[1].N)}
+		var runs []string
+		for _, batch := range batches {
+			runs = append(runs, batch.Run)
+		}
+		if !slices.Equal(runs, want) {
+			t.Fatalf("the commit's batches are of the runs %v; want %v, the first run and its second run of the full list", runs, want)
+		}
+		if full, err := r.s.GroupTargetReports(t.Context(), second, second.Pushes[1].N); err != nil || full == nil {
+			t.Fatalf("the exact read of the full second run = %v, %v; want its batch", full, err)
+		}
+	})
+
+	t.Run("full_second_run_of_another_plan_left_out", func(t *testing.T) {
+		r, _, records, finish := testerBuildStaging(t)
+		r.step(t)
+		first := r.first(t)
+		failed := testerBuildFailure(testerReachedTarget, "pkg/x.go")
+		failed.Targets = append(failed.Targets, testerBuildFailure(testerUnrelatedTarget, "z/z.go").Targets...)
+		finish(first, failed)
+		second := requireSecondRun(t, r, first, testerReachedTarget, testerUnrelatedTarget)
+		finish(second, nil)
+		r.step(t)
+		deliverPostRuleRun(t, r, second, first.Pushes[0].N, records)
+		deliverPostRuleRun(t, r, second, second.Pushes[1].N, records)
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set named=null where repo=$1 and staging=$2 and n=$3`,
+			stagingRepo, first.ID, second.Pushes[1].N); err != nil {
+			t.Fatal(err)
+		}
+		batches, err := r.s.TargetReportBatches(t.Context(), stagingRepo, first.SHA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(batches) != 1 || batches[0].Run != mergebot.BuildTargetRun(first, first.Pushes[0].N) {
+			t.Fatalf("the commit's batches = %+v; want the first run's batch alone, not that of a second run of the full list whose plan named two targets", batches)
+		}
+		if retry, err := r.s.GroupTargetReports(t.Context(), second, second.Pushes[1].N); err != nil || retry != nil {
+			t.Fatalf("the exact read of a second run of the full list whose plan named two targets = %v, %v; want none", retry, err)
+		}
+	})
+
 	t.Run("build_only_second_run_lands", func(t *testing.T) {
 		r, g, records, finish := testerBuildStagingWith(t, testerBuildTarget)
 		postRuleTarget(t, r, 2)

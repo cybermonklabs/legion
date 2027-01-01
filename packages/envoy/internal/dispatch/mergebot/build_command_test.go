@@ -127,8 +127,8 @@ esac
 `
 
 // A build-service run gives a verdict in a repository without the base hook. A part Job of a
-// named-test run tests its targets with --nocache_test_results, so that a cached pass of the first
-// run cannot stand for the second run; a full run keeps the cached test results.
+// second run, named or full, tests its targets with --nocache_test_results, so that a cached pass
+// of the first run cannot stand for the second run; a first run keeps the cached test results.
 func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 	t.Parallel()
 	for _, tool := range []string{"bash", "git", "jq", "python3", "sha256sum", "stat"} {
@@ -138,11 +138,12 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name    string
-		named   []string
+		push    StagingPush
 		nocache string
 	}{
-		{name: "full_run", nocache: "0"},
-		{name: "named_run", named: []string{"//:sample_test"}, nocache: "1"},
+		{name: "first_run", nocache: "0"},
+		{name: "named_second_run", push: namedSecondRun("//:sample_test"), nocache: "1"},
+		{name: "full_second_run", push: StagingPush{N: 2, Ref: "automation/merge-bot-build/x/2", Reason: PushSecondRun, NamedOf: 1}, nocache: "1"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -163,8 +164,8 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 			r.targets = []buildTarget{{Label: "//:sample_test", Test: true}}
 			r.baseFiles = nil
 			r.tester.Settings.Parts = 1
-			if row.named != nil {
-				r.push = namedSecondRun(row.named...)
+			if row.push.N != 0 {
+				r.push = row.push
 			}
 			run := func(job string) jobRun {
 				return jobRun{upload: func(pod BuildPod, workerUID string) []byte {

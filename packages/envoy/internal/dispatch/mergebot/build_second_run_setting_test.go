@@ -334,6 +334,73 @@ func TestBuildMissingOutputBesideOnlyBaseFailuresRunsAgain(t *testing.T) {
 	}
 }
 
+// A second run judges with the base builds that the first run's comparison read, not with the
+// builds on main that the base has when the second run ends: a base failure that the comparison
+// left out stays out when main no longer lists those builds. When the pinned builds can no longer
+// be read, the bot tries again, and StagingStallAfter after the second run's result the staging
+// ends stalled, with no member judged.
+func TestBuildSecondRunReadsTheFirstRunsBase(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		lost bool
+	}{
+		{name: "main_lists_no_build_at_the_base"},
+		{name: "pinned_base_gone", lost: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			r.baseFails("//a:a_test")
+			failedA := func() map[string][]byte {
+				objects := r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})
+				objects[BuildFailedObject] = mustJSON(r.failureOf("//a:a_test"))
+				return objects
+			}
+			parts := r.toParts(jobRun{})
+			r.run(parts[0], jobRun{objects: failedA()})
+			other := r.partObjects(2, 0, nil)
+			delete(other, "testlogs/b/b_test/test.xml")
+			r.run(parts[1], jobRun{objects: other})
+			b, stagings := r.bot()
+			b.StagingGitHub = memberChanges{changes: map[int]MemberChange{1: {Number: 1, Files: []string{"a/a.go"}}, 2: {Number: 2, Files: []string{"b/b.go"}}}}
+			r.stepBot(b)
+			if !fullSecondRun(stagings) {
+				t.Fatalf("ends %v %v, pushes %+v; want a full second run for the missing output of //b:b_test", stagings.ended, stagings.unknown, stagings.pushes)
+			}
+			r.push = stagings.pushes[0]
+			if row.lost {
+				r.jr.mu.Lock()
+				r.jr.events = slices.DeleteFunc(r.jr.events, func(e BuildEvent) bool { return e.Staging == rigBaseBuild.Staging })
+				r.jr.mu.Unlock()
+			} else {
+				r.tester.MainRunsAt = func(context.Context, string, string) ([]BuildRunRef, error) { return nil, nil }
+			}
+			if read := r.partsRun(map[int]jobRun{1: {objects: failedA()}}); read.State != BuildFailed {
+				t.Fatalf("second run: state %v (%s); want a failure", read.State, read.Reason)
+			}
+			if !row.lost {
+				r.stepBot(b)
+				if !slices.Equal(stagings.ended, []StagingVerdict{StagingLands}) || len(stagings.left[0]) != 0 {
+					t.Fatalf("ends %v %v, departures %+v; want the group to land: the base that the first run compared already fails //a:a_test",
+						stagings.ended, stagings.unknown, stagings.left)
+				}
+				return
+			}
+			if err := r.stepBotErr(b); err == nil || len(stagings.ended)+len(stagings.unknown)+len(stagings.stalled) != 0 {
+				t.Fatalf("step: %v; ends %v %v %v; want an error and no end before StagingStallAfter", err, stagings.ended, stagings.unknown, stagings.stalled)
+			}
+			r.now = r.now.Add(StagingStallAfter)
+			if err := r.stepBotErr(b); err != nil {
+				t.Fatalf("step at StagingStallAfter: %v", err)
+			}
+			if len(stagings.stalled) != 1 || len(stagings.ended)+len(stagings.unknown) != 0 {
+				t.Fatalf("stalled %v, ends %v %v, departures %+v; want the staging stalled, with no member judged", stagings.stalled, stagings.ended, stagings.unknown, stagings.left)
+			}
+		})
+	}
+}
+
 // A failed first run that an earlier release recorded with one missing output, and no list of
 // them, runs a full second run: the record cannot say which other tests lack output, also when the one
 // it names is a failed test that the second run would cover.

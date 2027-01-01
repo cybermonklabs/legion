@@ -987,6 +987,7 @@ type testerMainFailureStore struct {
 	realWriter    bool
 	beforeConfirm func([]mergebot.MergeLayer) error
 	beforePush    func(mergebot.StagingPush) error
+	alterPush     func(*mergebot.StagingPush)
 	targetReports map[string]json.RawMessage
 }
 
@@ -1021,6 +1022,9 @@ func (s *testerMainFailureStore) IntendPush(ctx context.Context, repo string, id
 		if err := s.beforePush(push); err != nil {
 			return false, err
 		}
+	}
+	if s.alterPush != nil {
+		s.alterPush(&push)
 	}
 	return s.Store.IntendPush(ctx, repo, id, after, run, push)
 }
