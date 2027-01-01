@@ -474,7 +474,11 @@ func (m boundMergerFixture) closeTask(t *testing.T, attempt string) workflowstor
 
 func (m boundMergerFixture) openTask(t *testing.T, closed workflowstore.TaskRelease) {
 	t.Helper()
-	bindings := map[string]string{m.work: m.workBinding, m.merger: m.binding}
+	m.openTaskEnding(t, closed, map[string]string{m.work: m.workBinding, m.merger: m.binding})
+}
+
+func (m boundMergerFixture) openTaskEnding(t *testing.T, closed workflowstore.TaskRelease, bindings map[string]string) {
+	t.Helper()
 	ended := []report.LaunchEnd{}
 	for _, launch := range closed.Launches {
 		ended = append(ended, report.LaunchEnd{Attempt: launch.Attempt, Number: launch.Number, BindingID: bindings[launch.Attempt]})
