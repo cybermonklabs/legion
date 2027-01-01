@@ -81,6 +81,32 @@ func TestAWayAChangeStandsOnceInEachOrder(t *testing.T) {
 	}
 }
 
+// wayASteps gives the body of each of the model's step actions, and fails on one that is not written as the others are.
+func wayASteps(t *testing.T, code string) []string {
+	t.Helper()
+	head := regexp.MustCompile(`^  action \w+: bool = (?:nondet \w+ = \w+\.oneOf\(\) )*(?:any|all) \{`)
+	next := regexp.MustCompile(`^\s*\n\s*(?:\}|(?:action|assume|const|def|export|import|pure|run|temporal|type|val|var)\b)`)
+	var bodies []string
+	for _, at := range regexp.MustCompile(`(?m)^  action (\w+Step)\b`).FindAllStringSubmatchIndex(code, -1) {
+		name, rest := code[at[2]:at[3]], code[at[0]:]
+		begin := len(head.FindString(rest))
+		require.NotZero(t, begin, "%s begins in a form that this test does not read", name)
+		end := begin
+		for open := 1; open != 0; end++ {
+			require.Less(t, end, len(rest), "a brace of %s is never closed", name)
+			switch rest[end] {
+			case '{':
+				open++
+			case '}':
+				open--
+			}
+		}
+		require.True(t, next.MatchString(rest[end:]), "%s goes on after its closing brace", name)
+		bodies = append(bodies, rest[begin:end])
+	}
+	return bodies
+}
+
 // TestEachActionOfTheWayAModelHasOneCarrier reads the actions that the model's steps take, so that a new one cannot be
 // left without a carrier.
 func TestEachActionOfTheWayAModelHasOneCarrier(t *testing.T) {
@@ -89,13 +115,13 @@ func TestEachActionOfTheWayAModelHasOneCarrier(t *testing.T) {
 	require.NoError(t, err)
 	model, err := os.ReadFile(filepath.Join(root, "tests/models/way-a/way_a.qnt"))
 	require.NoError(t, err)
-	code := regexp.MustCompile(`//[^\n]*`).ReplaceAllString(string(model), "")
+	code := regexp.MustCompile(`//[^\n]*|"[^"\n]*"`).ReplaceAllString(string(model), "")
 	declared := map[string]bool{}
 	for _, found := range regexp.MustCompile(`(?m)^  action (\w+)`).FindAllStringSubmatch(code, -1) {
 		declared[found[1]] = !strings.HasSuffix(found[1], "Step")
 	}
 	var taken, carried []string
-	for _, step := range regexp.MustCompile(`(?ms)^  action \w+Step: bool = .*?\n(?:  }\n|\n)`).FindAllString(code, -1) {
+	for _, step := range wayASteps(t, code) {
 		for _, word := range regexp.MustCompile(`\w+`).FindAllString(step, -1) {
 			if declared[word] {
 				taken = append(taken, word)

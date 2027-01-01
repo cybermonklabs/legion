@@ -386,14 +386,13 @@ exports_files(
 )
 
 # keep
-exports_files(
-    [
+filegroup(
+    name = "way_a",
+    srcs = [
         "way-a/way_a.qnt",
         "way-a/way_a_fault.qnt",
     ],
-    visibility = [
-        "//packages/envoy/internal/catchup/calls:__pkg__",
-    ],
+    visibility = ["//packages/envoy/internal/catchup/calls:__pkg__"],
 )
 
 # keep

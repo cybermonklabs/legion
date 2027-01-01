@@ -19,8 +19,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/modelreplay/waya"
 )
@@ -44,7 +44,6 @@ var wayACarriers = map[string][]string{
 	"nobody: the service does not answer the call mail": {
 		"hbAnswer", "hbStop", "qConnectAt", "qDeliver", "qForward", "qJudge", "qPause", "qRead", "qResume", "qSend", "sessRead",
 	},
-	// One heartbeat of the model is the service's look, its write and, where both stores lost the list, the program's own calls.
 	"nobody: the one step of the model is several calls of a program": {"heartbeat", "signIn"},
 	"nobody: only a planted fault of the model takes it":              {"noteBid"},
 }
@@ -74,6 +73,7 @@ func (a *wayAArm) Carry(_ context.Context, step waya.Step) error {
 type wayACall struct {
 	by      *replica
 	session string
+	before  native.CanonicalScope
 	scope   native.CanonicalScope
 	request native.SessionListRequest
 }
@@ -122,10 +122,13 @@ func (w *wayAWorld) firstList(entry waya.Entry) error {
 	if entry.Kind != "list" || entry.RestsOn != 0 {
 		return fmt.Errorf("%+v is not a first list", entry)
 	}
-	call := wayACall{by: w.replicas[0], session: wayASessions[entry.Session], scope: wayAScope(entry), request: startOn(nil)}
+	call := wayACall{by: w.replicas[0], session: wayASessions[entry.Session], scope: wayAScope(entry.Generation, entry.Sees), request: startOn(nil)}
 	none, err := call.answer()
 	if err != nil {
 		return err
+	}
+	if none.Status != native.SessionListStatusNoList {
+		return fmt.Errorf("the service answered %s with the list %+v before the first list of %s", none.Status, none.List, call.session)
 	}
 	call.request = wholeAfter(none, nil, topicsOf(entry)...)
 	call.request.NewSession = true
@@ -149,7 +152,11 @@ func (w *wayAWorld) change(step waya.Step, start bool) error {
 	}
 	_, before := newestWayAList(step.Before.Log, entry.Session)
 	request.Add, request.Remove = without(topicsOf(entry), topicsOf(before)), without(topicsOf(before), topicsOf(entry))
-	got, err := w.send(wayACall{by: w.replicas[step.Index%2], session: session, scope: wayAScope(entry), request: request})
+	rights := step.Before.Sessions[entry.Session]
+	got, err := w.send(wayACall{
+		by: w.replicas[step.Index%2], session: session, request: request,
+		before: wayAScope(rights.Generation, rights.Sees), scope: wayAScope(entry.Generation, entry.Sees),
+	})
 	if err != nil {
 		return err
 	}
@@ -207,6 +214,12 @@ func (w *wayAWorld) held(session string, number, first uint64, firstWrite string
 	}
 }
 
+type wayARecord struct {
+	Stands, NamesFanout, Gap bool
+	ContextID                string
+	Place                    uint64
+}
+
 func (w *wayAWorld) holds(state waya.State, asked *replica) error {
 	info, err := w.js.StreamInfo(bus.Stream)
 	if err != nil {
@@ -231,7 +244,7 @@ func (w *wayAWorld) holdsList(state waya.State, name string, asked *replica) err
 	if number == 0 {
 		return errors.New("the model has no list here, and this arm has no answer to compare with that")
 	}
-	session, scope := wayASessions[name], wayAScope(entry)
+	session, scope := wayASessions[name], wayAScope(entry.Generation, entry.Sees)
 	id, base := callerOf(w.t, session, scope).ContextID, w.saved[session]
 	want := wayAHeld{
 		Number: uint64(number), First: uint64(entry.FirstSeq), RestsOn: uint64(entry.RestsOn), FirstWrite: base.Write, Topics: topicsOf(entry),
@@ -258,9 +271,25 @@ func (w *wayAWorld) holdsList(state waya.State, name string, asked *replica) err
 		return fmt.Errorf("the copy holds %+v, and the model %+v", got, want)
 	}
 
-	open := state.Reader.OpenGap[name] != 0 || state.Reader.OpenTimeGap[name] >= 0
-	if gaps := w.gaps(session); (len(gaps) != 0) != open {
-		return fmt.Errorf("the record holds the gaps %+v, and an open gap in the model is %t", gaps, open)
+	recordAt, record, err := w.store.ReadSession(testnats.Context(w.t), session)
+	if err != nil {
+		return err
+	}
+	gaps, err := stores.DecodeGaps(record.Gaps)
+	if err != nil {
+		return err
+	}
+	rights, reader := state.Sessions[name], state.Reader
+	wantRecord := wayARecord{
+		Stands: reader.BucketID[name] != 0, NamesFanout: reader.BucketID[name] == state.Bucket.ID,
+		Gap:       reader.OpenGap[name] != 0 || reader.OpenTimeGap[name] >= 0,
+		ContextID: callerOf(w.t, session, wayAScope(rights.Generation, rights.Sees)).ContextID, Place: uint64(rights.ReadPlace),
+	}
+	if got := (wayARecord{
+		Stands: recordAt.Value.Data != nil, NamesFanout: record.FanoutID == fanoutID, Gap: len(gaps) != 0,
+		ContextID: record.ContextID, Place: record.Place.Seq,
+	}); got != wantRecord {
+		return fmt.Errorf("the session's record holds %+v with the gaps %s, and the model %+v", got, record.Gaps, wantRecord)
 	}
 
 	got, err := wayACall{by: asked, session: session, scope: scope, request: startOn(nil)}.answer()
@@ -274,33 +303,21 @@ func (w *wayAWorld) holdsList(state waya.State, name string, asked *replica) err
 	return nil
 }
 
-type wayAAnswer struct {
-	result native.SessionListResult
-	err    error
-}
-
 func (w *wayAWorld) racesAnOlderCopy() {
 	w.t.Helper()
-	relay := testnats.StartUnansweredRelayOn(w.t, w.cluster.URLs()[1], recordsBucket+"list."+wayASessions["s1"])
-	older := w.startReplica(relay.URL())
-	rights := fullScope
+	older := w.startReplica(w.cluster.URLs()[1])
 	w.send = func(call wayACall) (native.SessionListResult, error) {
-		release, answered := make(chan struct{}), make(chan wayAAnswer, 1)
-		relay.HoldNext(release)
-		late := wayACall{by: older, session: call.session, scope: rights, request: native.SessionListRequest{Base: call.request.Base, Remove: []string{publicTopic}}}
-		go func() {
-			result, err := late.answer()
-			answered <- wayAAnswer{result, err}
-		}()
-		testnats.AwaitSent(w.t, relay, 1, "the change on the older copy", answered)
-		got, err := call.answer()
-		close(release)
-		overtaken := testwait.Receive(w.t, "the answer to the change on the older copy", answered)
-		if err := errors.Join(err, overtaken.err); err != nil {
-			return got, err
+		request := startOn(call.request.Base)
+		request.Remove = []string{publicTopic}
+		var got native.SessionListResult
+		late, err := older.calls.List(w.context(), older.conn, callerOf(w.t, call.session, call.before), request, func(context.Context) (err error) {
+			got, err = call.answer()
+			return err
+		})
+		if err != nil {
+			return got, fmt.Errorf("the change on the older copy: %w", err)
 		}
-		rights = call.scope
-		return got, showsTheSame(overtaken.result, got)
+		return got, call.showsTheSame(late, got, call.before)
 	}
 }
 
@@ -326,14 +343,23 @@ func (w *wayAWorld) losesTheLogsAnswer() {
 		if err != nil {
 			return got, fmt.Errorf("the same change once more: %w", err)
 		}
-		return got, showsTheSame(again, got)
+		return got, call.showsTheSame(again, got, call.scope)
 	}
 }
 
-func showsTheSame(later, stored native.SessionListResult) error {
+func (c wayACall) showsTheSame(later, stored native.SessionListResult, asked native.CanonicalScope) error {
+	id := callerOf(c.by.rig.t, c.session, c.scope).ContextID
+	var lacks *native.SessionListLacks
+	if projects := without(asked.Projects, c.scope.Projects); len(projects) != 0 {
+		lacks = &native.SessionListLacks{Projects: projects}
+	}
 	if later.Status != native.SessionListStatusChanged || stored.List == nil ||
 		later.List.SessionListBase != stored.List.SessionListBase || !slices.Equal(later.List.Topics, stored.List.Topics) {
 		return fmt.Errorf("the later change answered %s with the list %+v, and the earlier one %s with %+v", later.Status, later.List, stored.Status, stored.List)
+	}
+	if later.ContextID != id || !reflect.DeepEqual(later.Lacks, lacks) || later.Gap != nil {
+		return fmt.Errorf("the later change answered the rights %s, what they lack %+v and the gap %+v, and the model has %s, %+v and no gap",
+			later.ContextID, later.Lacks, later.Gap, id, lacks)
 	}
 	return nil
 }
@@ -349,10 +375,10 @@ func newestWayAList(log waya.Log, session string) (int, waya.Entry) {
 	return 0, waya.Entry{}
 }
 
-func wayAScope(entry waya.Entry) native.CanonicalScope {
+func wayAScope(generation int, sees []string) native.CanonicalScope {
 	scope := fullScope
-	scope.BindingGeneration = uint64(entry.Generation)
-	if !slices.Contains(entry.Sees, "P") {
+	scope.BindingGeneration = uint64(generation)
+	if !slices.Contains(sees, "P") {
 		scope.Projects = nil
 	}
 	return scope
@@ -368,6 +394,6 @@ func topicsOf(entry waya.Entry) []string {
 
 func sorted(topics []string) []string { return slices.Sorted(slices.Values(topics)) }
 
-func without(topics, others []string) []string {
-	return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return slices.Contains(others, topic) })
+func without(values, others []string) []string {
+	return slices.DeleteFunc(slices.Clone(values), func(value string) bool { return slices.Contains(others, value) })
 }

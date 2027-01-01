@@ -34,6 +34,12 @@ go_library(
     ],
 )
 
+_WAY_A = [
+    "TestAWayAChangeStandsOnceInEachOrder",
+    "TestEachActionOfTheWayAModelHasOneCarrier",
+    "TestTheRealListKeepsTheWayAModel",
+]
+
 go_test(
     name = "calls_test",
     size = "small",
@@ -48,6 +54,10 @@ go_test(
         "way_a_carriers_test.go",
         "way_a_replay_live_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_WAY_A),
+    ],  # keep
     data = glob(["testdata/**"]),
     embed = [":calls"],
     deps = [
@@ -71,12 +81,6 @@ go_test(
         "@com_github_stretchr_testify//require",
     ],
 )
-
-_WAY_A = [
-    "TestAWayAChangeStandsOnceInEachOrder",
-    "TestEachActionOfTheWayAModelHasOneCarrier",
-    "TestTheRealListKeepsTheWayAModel",
-]
 
 # keep
 go_tagged_test(
@@ -107,8 +111,7 @@ go_test_part(
     ],
     data = [
         "//:bazel_pins",
-        "//tests/models:way-a/way_a.qnt",
-        "//tests/models:way-a/way_a_fault.qnt",
+        "//tests/models:way_a",
     ],
     deadline = 60,
     shared = True,
