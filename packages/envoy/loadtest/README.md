@@ -989,6 +989,7 @@ An exact match does not qualify unmeasured populated subtrees or broader query s
 `loadgen pr-heads` replicates source heads at the fake's SHAs; *seeded-heads.json* lists heads and checks.
 Replicas remap typed commit keys and matching cached head identities, preserve parser versions and NULL debt, and replace reusable input digests with `''`.
 On a headless seed copy, `-seed-repos` first creates clone heads with that no-input sentinel.
+There it also gives each issue its head's repository, and stores GitHub's answers about the commits of the seed's results, as a copy of production holds them.
 The fake (`-pg-file`) reads open, closed and merged heads from the copy's database, lists open heads, answers closed heads closed, and finds merged heads in searches.
 
 `results-load.sh` runs the results check on one machine, with its own NATS, listener, token issuer, fake, a small project of heads and checks, and the judge.
