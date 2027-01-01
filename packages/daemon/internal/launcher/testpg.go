@@ -145,7 +145,7 @@ func checkTestPGDisk(ctx context.Context, cfg Config, log *roleLog, guard *pidGu
 		ensureTestPG(ctx, cfg, log, guard)
 		return
 	}
-	if free >= testPGResetFloor {
+	if free > testPGResetFloor {
 		ensureTestPG(ctx, cfg, log, guard)
 		return
 	}
