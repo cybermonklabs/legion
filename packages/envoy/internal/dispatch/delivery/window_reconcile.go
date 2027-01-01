@@ -2035,7 +2035,8 @@ const windowClaimRetryOwed = `
 // (pull_request_heads_moves_to): a pull request of another repository, the fork's parent, stored
 // under the fork's key. The window's read of it asks GitHub for the fork's own pull request of that
 // number, which is another pull request or none, so such a read never answers the debt.
-// $3 and $4 wake the window's refresh of the repository and the check's evaluator.
+// $3 and $4 wake the window's refresh and the check's evaluator. Both wakes carry nothing: the
+// refresh selects the reads owed from pull_request_link_reads, not from the wake.
 var hiddenCreditReadsOwed = `
 	with recursive open_heads as materialized (
 		select lower(h.repo) as repo, h.number, h.issue_key, ` + windowHeldID + ` as held_id
@@ -2057,7 +2058,7 @@ var hiddenCreditReadsOwed = `
 		on conflict (repo, number) do update set generation = excluded.generation, due_at = excluded.due_at
 		returning repo
 	)
-	select pg_notify($3, notified.repo), pg_notify($4, '') from (select distinct repo from written) notified`
+	select pg_notify($3, ''), pg_notify($4, '') from (select distinct repo from written) notified`
 
 // windowHeldID is the repository id an open head row h holds its pull request by, 0 where it
 // stores none (pullIdentity.heldID).
