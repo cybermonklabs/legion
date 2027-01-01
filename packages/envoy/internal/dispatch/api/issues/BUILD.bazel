@@ -276,6 +276,7 @@ go_library(
         "v2_refusals.go",
         "v2_role_holders.go",
         "v2_threads.go",
+        "votes_example.go",
         "workflow_report_answers.go",
         "workflow_report_launches.go",
         "workflow_reports.go",
