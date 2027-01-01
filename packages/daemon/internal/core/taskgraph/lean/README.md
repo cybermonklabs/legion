@@ -66,11 +66,11 @@ The comparison covers each slot over the values that `Decide` tells apart, pairs
 It also plants two changes in the Go side and requires a difference for each.
 A change of `Decide`, or of a field that it reads, fails the test until the copy and its proofs follow.
 
-The Bazel rules, the runner and the Go link are those of the [agent-session copy](../../agentsession/lean/README.md).
+The Bazel rules, the runner and the Go link are those of [every Lean copy](../../lean/README.md).
 After changing a Lean module's imports or the entry, regenerate `modules.bzl` from `packages/daemon`:
 
 ```sh
-go run ./internal/core/agentsession/lean/leancores generate
+go run ./internal/core/lean/leancores generate internal/core/taskgraph/lean
 ```
 
 To fuzz the comparison, run `bazel run //packages/daemon/internal/core/taskgraph/lean:step_taskgraph_fuzz_compare`, for the time in `LEANCOMPARE_FUZZTIME`.

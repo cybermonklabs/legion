@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script=packages/daemon/internal/core/agentsession/lean/compare.sh
+script=packages/daemon/internal/core/lean/compare.sh
 work=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}/compare-test
 rm -rf "$work"
 tree=$work/bin/target.runfiles

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-package=packages/daemon/internal/core/agentsession/lean
+package=packages/daemon/internal/core/lean
 script=$package/entry-test.sh
 want=4
 work=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}/entry-test-contract

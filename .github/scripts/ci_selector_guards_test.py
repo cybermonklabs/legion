@@ -462,7 +462,7 @@ class RequiredTest(RequiredFixture):
         self.base = self.commit()
         self.write(step + '/step.go')
         head = self.commit()
-        compared = [f'//{lean}:step_agentsession_fixed_seed_test', f'//{lean}:step_agentsession_test']
+        compared = [f'//{lean}:{name}' for name in ('modules_test', 'step_agentsession_fixed_seed_test', 'step_agentsession_test')]
         rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (step, lean))
         rows += ''.join(f'sh_test rule {label}\n' for label in (*compared, f'//{lean}:entry_test_test'))
         self.comparison(rows)
@@ -477,11 +477,11 @@ class RequiredTest(RequiredFixture):
     def test_the_lean_comparison_follows_each_package_of_the_agent_session_step(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
         step = 'packages/daemon/internal/core/agentsession'
-        lean = step + '/lean'
-        compared = {f'//{lean}:step_agentsession_fixed_seed_test', f'//{lean}:step_agentsession_test'}
+        lean, tools = step + '/lean', 'packages/daemon/internal/core/lean'
+        compared = {f'//{lean}:{name}' for name in ('modules_test', 'step_agentsession_fixed_seed_test', 'step_agentsession_test')}
         for package, expected in (
-            (step, compared), (lean, compared), (lean + '/leancores', compared), (step + '/leancopy', compared),
-            (step + '/leancopy/leancodec', compared), (step + '/leancopy/leanlink', compared),
+            (step, compared), (lean, compared), (step + '/leancopy', compared), (tools, compared),
+            (tools + '/leancores', compared), (tools + '/leancodec', compared), (tools + '/leanlink', compared),
             (step + '-old', set()), ('packages/daemon/internal/core', set()),
             ('packages/daemon/internal/agentsession/driver', set()),
         ):
@@ -496,27 +496,28 @@ class RequiredTest(RequiredFixture):
         self.base = self.commit()
         self.write(graph + '/decide.go')
         head = self.commit()
-        compared = f'//{lean}:step_taskgraph_test'
+        compared = [f'//{lean}:modules_test', f'//{lean}:step_taskgraph_test']
         rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (graph, lean))
-        rows += f'sh_test rule {compared}\n'
+        rows += ''.join(f'sh_test rule {label}\n' for label in compared)
         self.comparison(rows)
-        self.assertEqual(sorted(['//:gazelle_test', '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e', compared]),
+        self.assertEqual(sorted(['//:gazelle_test', '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e', *compared]),
                          self.select(head, rows).stdout.splitlines())
         self.results(''.join(row + '\n' for row in rows.splitlines() if f'//{lean}:' in row), path='present')
-        result = self.select(head, rows, tags={compared: ['manual']}, fails=True)
-        self.assertIn('no longer small and nonmanual: ' + compared, result.stderr)
+        for label in compared:
+            with self.subTest(label=label):
+                result = self.select(head, rows, tags={label: ['manual']}, fails=True)
+                self.assertIn('no longer small and nonmanual: ' + label, result.stderr)
 
     def test_the_lean_comparison_of_the_task_graph_follows_the_code_it_shares(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
         graph = 'packages/daemon/internal/core/taskgraph'
         step = 'packages/daemon/internal/core/agentsession'
-        lean = graph + '/lean'
-        compared = {f'//{lean}:step_taskgraph_test'}
+        lean, tools = graph + '/lean', 'packages/daemon/internal/core/lean'
+        compared = {f'//{lean}:modules_test', f'//{lean}:step_taskgraph_test'}
         for package, expected in (
-            (graph, compared), (lean, compared), (graph + '/leancopy', compared), (step + '/lean', compared),
-            (step + '/lean/leancores', compared), (step + '/leancopy/leancodec', compared),
-            (step + '/leancopy/leanlink', compared), (step, set()), (graph + '-old', set()),
-            ('packages/daemon/internal/core', set()),
+            (graph, compared), (lean, compared), (graph + '/leancopy', compared), (tools, compared),
+            (tools + '/leancores', compared), (tools + '/leancodec', compared), (tools + '/leanlink', compared),
+            (step, set()), (step + '/lean', set()), (graph + '-old', set()), ('packages/daemon/internal/core', set()),
         ):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, {lean: '100644'}, set(), False))

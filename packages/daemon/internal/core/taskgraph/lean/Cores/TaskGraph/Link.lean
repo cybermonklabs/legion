@@ -3,7 +3,7 @@ import Cores.TaskGraph.Decide
 /-!
 # `TaskGraph.Link`: the export Go's `internal/core/taskgraph/leancopy` links
 
-The bytes are those of `agentsession/leancopy/leancodec`: a `Bool` is one byte, 0 or 1, a count is
+The bytes are those of `core/lean/leancodec`: a `Bool` is one byte, 0 or 1, a count is
 an unsigned LEB128 varint, a string is its byte count and its UTF-8 bytes, a list is its count and
 its elements, and a struct is its fields in order. The comparison needs no proof of this code: Go
 reads the answer back, so a field that is lost or swapped here makes the two disagree.

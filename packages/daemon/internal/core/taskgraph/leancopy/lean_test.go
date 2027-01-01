@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
+	"github.com/sjawhar/legion/daemon/internal/core/lean/leanlink"
 )
 
 // Each theorem the entry names builds and rests only on Lean's three standard axioms.

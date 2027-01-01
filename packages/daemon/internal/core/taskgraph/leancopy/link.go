@@ -15,6 +15,6 @@ static void* lc_decide(void) { return (void*)cores_taskgraph_decide; }
 */
 import "C"
 
-import "github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
+import "github.com/sjawhar/legion/daemon/internal/core/lean/leanlink"
 
 var TaskGraph = leanlink.Module{Name: "Cores.TaskGraph.Link", InitFn: C.lc_init(), RoundTripFn: C.lc_decide()}

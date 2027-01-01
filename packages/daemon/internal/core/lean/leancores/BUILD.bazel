@@ -8,26 +8,19 @@ go_library(
         "project.go",
         "verdict.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/core/agentsession/lean/leancores",
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/lean/leancores",
     visibility = ["//visibility:private"],
 )
 
 go_binary(
     name = "leancores",
     embed = [":leancores_lib"],
-    visibility = [
-        "//packages/daemon/internal/core/agentsession/lean:__pkg__",
-        "//packages/daemon/internal/core/taskgraph/lean:__pkg__",
-    ],
+    visibility = ["//packages/daemon/internal/core:__subpackages__"],
 )
 
 go_test(
     name = "leancores_test",
     size = "small",
     srcs = ["leancores_test.go"],
-    data = [
-        "//packages/daemon/internal/core/agentsession/lean:modules_inputs",
-        "//packages/daemon/internal/core/taskgraph/lean:modules_inputs",
-    ],  # keep
     embed = [":leancores_lib"],
 )

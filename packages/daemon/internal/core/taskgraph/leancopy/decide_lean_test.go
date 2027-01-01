@@ -11,8 +11,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leancodec"
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
+	"github.com/sjawhar/legion/daemon/internal/core/lean/leancodec"
+	"github.com/sjawhar/legion/daemon/internal/core/lean/leanlink"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph/leancopy"
 )

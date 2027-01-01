@@ -1,5 +1,5 @@
-// Package leancodec reads and writes bytes exchanged with the agent-session Lean copy.
-// Cores.AgentSessionCodec proves that reading undoes writing.
+// Package leancodec reads and writes the bytes exchanged with the Lean copy of a core.
+// Cores.AgentSessionCodec in agentsession/lean proves that reading undoes writing.
 // An int64 is 8 bytes, little-endian two's complement. A bool is one byte, 0 or 1. A count,
 // a string's byte length or a list's length, is an unsigned varint (binary.AppendUvarint). A string
 // is its count and its UTF-8 bytes; both readers refuse other bytes. A list is its count and its

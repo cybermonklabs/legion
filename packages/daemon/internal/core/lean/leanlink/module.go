@@ -1,4 +1,4 @@
-// Package leanlink runs the agent-session Lean copy inside a Go test binary. cgo links the
+// Package leanlink runs a Lean copy of a core inside a Go test binary. cgo links the copy's
 // archive, and each call carries bytes to and from Lean, which keeps state between events.
 // Without the leancopy and cgo tags the stub lets an ordinary Go test run without Lean.
 //
@@ -20,7 +20,7 @@ import (
 	"unsafe"
 )
 
-// Module names the C initializer and functions exported by the agent-session Lean copy.
+// Module names the C initializer and functions that one Lean copy exports.
 type Module struct {
 	Name        string
 	InitFn      unsafe.Pointer

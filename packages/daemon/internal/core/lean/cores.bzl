@@ -5,9 +5,10 @@ the archive of the project's entry and checks every named test and checked-in fu
 """
 
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
-_PACKAGE = "//packages/daemon/internal/core/agentsession/lean"
+_PACKAGE = "//packages/daemon/internal/core/lean"
 _LINK_FLAG = _PACKAGE + ":link"
 _LEANCORES = _PACKAGE + "/leancores"
 _ENTRY_TEST = _PACKAGE + ":entry-test.sh"
@@ -421,7 +422,8 @@ def _compare(name, mode_args, entry, data, go_tests, fuzz_binary, timeout):
     )
 
 def lean_cores(entry, entries, modules, go_tests, compare_test, seed_test = None):
-    """Declare the modules of the calling package's Lake project and the Go comparison of its entry.
+    """Declare the modules of the calling package's Lake project, the Go comparison of its entry, and
+    modules_test, which fails when its modules.bzl is not current.
 
     Args:
       entry: the id of the entry, which names entries/<id>.json and the targets.
@@ -443,6 +445,13 @@ def lean_cores(entry, entries, modules, go_tests, compare_test, seed_test = None
             lean_toolchain_file = "lean-toolchain",
             toolchain = "//bazel/tools:lean_toolchain",
         )
+    harness_test(
+        name = "modules_test",
+        size = "small",
+        src = _LEANCORES,
+        args = ["generate", "-check", native.package_name()],
+        data = native.glob(["Cores/**/*.lean", "entries/*.json"]) + ["modules.bzl"],
+    )
 
     declared = entries[entry]
     if compare_test not in go_tests or native.package_relative_label(compare_test).package != declared["fuzz_package"]:

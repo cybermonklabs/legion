@@ -8,16 +8,6 @@ import (
 	"testing"
 )
 
-// Each project's modules.bzl is what `leancores generate` writes from it, as Gazelle's diff holds a
-// BUILD.bazel to what Gazelle writes.
-func TestModulesBzlIsWhatGenerateWrites(t *testing.T) {
-	t.Chdir(filepath.Join("..", "..", "..", "..", ".."))
-	var out bytes.Buffer
-	if err := runGenerate(&out, []string{"-check"}); err != nil {
-		t.Fatalf("%v\n%s", err, out.String())
-	}
-}
-
 // The check fails on a stale file: here a module whose imports changed after the file was written.
 func TestGenerateCheckRefusesAStaleFile(t *testing.T) {
 	dir := writeProject(t, map[string]string{
@@ -25,18 +15,17 @@ func TestGenerateCheckRefusesAStaleFile(t *testing.T) {
 		"Cores/B.lean":        "import Cores.A\n",
 		"entries/step-x.json": strings.Replace(stepEntry, `"archive": "Cores.A"`, `"archive": "Cores.B"`, 1),
 	})
-	out := filepath.Join(dir, "modules.bzl")
-	if err := runGenerate(&bytes.Buffer{}, []string{dir, out}); err != nil {
+	if err := runGenerate(&bytes.Buffer{}, []string{dir}); err != nil {
 		t.Fatal(err)
 	}
-	if err := runGenerate(&bytes.Buffer{}, []string{"-check", dir, out}); err != nil {
+	if err := runGenerate(&bytes.Buffer{}, []string{"-check", dir}); err != nil {
 		t.Fatalf("a file generate just wrote: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "Cores/B.lean"), []byte("theorem b : True := trivial\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var said bytes.Buffer
-	if err := runGenerate(&said, []string{"-check", dir, out}); err == nil || !strings.Contains(said.String(), "run `go run ./internal/core/agentsession/lean/leancores generate`") {
+	if err := runGenerate(&said, []string{"-check", dir}); err == nil || !strings.Contains(said.String(), "run `go run ./internal/core/lean/leancores generate "+dir+"`") {
 		t.Fatalf("a stale file: %v, %q", err, said.String())
 	}
 }
@@ -61,9 +50,8 @@ func TestGenerateCheckRefusesDuplicateTheoremNames(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeProject(t, map[string]string{"Cores/A.lean": "\n", first: stepEntry, second: other})
-			out := filepath.Join(dir, "modules.bzl")
-			check := []string{"-check", dir, out}
-			if err := runGenerate(&bytes.Buffer{}, []string{dir, out}); err != nil {
+			check := []string{"-check", dir}
+			if err := runGenerate(&bytes.Buffer{}, []string{dir}); err != nil {
 				t.Fatal(err)
 			}
 			if err := runGenerate(&bytes.Buffer{}, check); err != nil {
