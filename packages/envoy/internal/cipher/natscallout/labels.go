@@ -36,7 +36,7 @@ type record struct{ kind, id string }
 // connection, which says nothing about whether one stands.
 func IsLabelKind(kind string) bool {
 	switch kind {
-	case "token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list":
+	case "token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list", recordAssignment:
 		return true
 	}
 	return false

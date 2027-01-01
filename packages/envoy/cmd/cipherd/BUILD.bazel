@@ -101,6 +101,8 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/workloadsession",
+        "//packages/envoy/internal/workloadsession/envoystore",
         "//packages/envoy/internal/redirects",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",

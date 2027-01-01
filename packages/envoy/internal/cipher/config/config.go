@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/workloadsession"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -1625,6 +1626,9 @@ type NATSCallout struct {
 	SessionPaths                           NATSSessionPaths
 	LoginDatabaseURL                       string
 	LoginDatabaseIAM                       bool
+	// Workloads are the issuers and accounts of the workload sessions that sign in to the hub
+	// (BROKER_NATS_WORKLOAD_ISSUERS, BROKER_NATS_WORKLOAD_ACCOUNTS).
+	Workloads workloadsession.Config
 }
 
 func (n NATSCallout) Enabled() bool { return len(n.URLs) > 0 }
@@ -3560,6 +3564,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if err := loadNATSLoginDatabase(getenv, &cfg.NATS); err != nil {
+		return Config{}, err
+	}
+	if err := loadNATSWorkloads(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
 	}
 	if cfg.NATSHoldReaders, err = parseNATSHoldReaders(getenv("BROKER_NATS_HOLD_READERS"), cfg.Identity); err != nil {

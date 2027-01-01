@@ -230,6 +230,7 @@ go_library(
         "size.go",
         "stored_path.go",
         "tokens.go",
+        "workload.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/natscallout",
     visibility = ["//packages/envoy:__subpackages__"],

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/workloadsession"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -196,6 +197,38 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 		return err
 	}
 	settings.HoldSigningKeys = keys
+	return nil
+}
+
+// The settings of the NATS auth service's workload sessions (internal/workloadsession): the issuers
+// whose workloads sign in to the hub as sessions and the accounts of those workloads, with the values of
+// the listener's ENVOY_WORKLOAD_ISSUERS and ENVOY_WORKLOAD_ACCOUNTS.
+const (
+	NATSWorkloadIssuersVariable  = "BROKER_NATS_WORKLOAD_ISSUERS"
+	NATSWorkloadAccountsVariable = "BROKER_NATS_WORKLOAD_ACCOUNTS"
+)
+
+// loadNATSWorkloads reads the NATS auth service's workload settings. Issuers need BROKER_NATS_URLS, the
+// hub the service answers, and BROKER_NATS_LOGIN_DATABASE_URL: Envoy's record of the sessions'
+// assignments stands in the login's own database, apart from the broker's, so that a fault of the
+// broker's store stops no workload session's sign-in.
+func loadNATSWorkloads(getenv func(string) string, settings *NATSCallout) error {
+	workloads, err := workloadsession.LoadConfig(getenv, workloadsession.Settings{
+		Issuers: NATSWorkloadIssuersVariable, Accounts: NATSWorkloadAccountsVariable,
+		Owner: workloadsession.EnvoyOwner, OwnerForm: workloadsession.EnvoyOwnerForm,
+	})
+	switch {
+	case err != nil:
+		return err
+	case !workloads.Enabled():
+		return nil
+	case settings.URLs == nil:
+		return fmt.Errorf("%s names issuers, and BROKER_NATS_URLS is not set: only the NATS auth service reads it", NATSWorkloadIssuersVariable)
+	case settings.LoginDatabaseURL == "":
+		return fmt.Errorf("%s names issuers, and %s is not set: Envoy keeps the record of the workload sessions' assignments in the NATS login's own database, apart from the broker's, so that a fault of the broker's store stops no workload session's sign-in",
+			NATSWorkloadIssuersVariable, NATSLoginDatabaseVariable)
+	}
+	settings.Workloads = workloads
 	return nil
 }
 

@@ -84,6 +84,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/workloadsession"
+	"github.com/sjawhar/envoy/internal/workloadsession/envoystore"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -632,6 +634,11 @@ func main() {
 		}
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
+		}
+		if cfg.NATS.Workloads.Enabled() {
+			deps.Workloads = workloadsession.New(cfg.NATS.Workloads, envoystore.New(login.Pool, login.Schema), nil, clock.Real())
+			slog.Info("NATS workload sessions", "state", "on", "issuers", len(cfg.NATS.Workloads.Issuers), "accounts", len(cfg.NATS.Workloads.Accounts),
+				"schema", login.Schema)
 		}
 		var cut *connectionCut
 		if cfg.NATS.ServerNames != nil {
