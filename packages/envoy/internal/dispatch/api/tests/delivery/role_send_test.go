@@ -324,11 +324,11 @@ func TestTheCommentOnAnUndeliveredPostNamesNoAgent(t *testing.T) {
 	const notStored = "envoy listener: listener returned 504: role " + servedRole + ": event e was not stored for its holder " + roleHolder + " within 5s (delivery_failed)"
 	atListener := func(capability string) func(t *testing.T) *roleSendRig {
 		return func(t *testing.T) *roleSendRig {
-			listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-				roleHolder: {title: "Holder", capabilities: []string{capability}},
+			listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+				roleHolder: {Title: "Holder", Capabilities: []string{capability}},
 			}, map[string]string{servedRole: roleHolder})
 			return newRoleSendRig(t, func(input *testserver.TestServerOptions) {
-				input.EnvoyURL, input.RoleSender, input.RolesAtService = listener.url, nil, false
+				input.EnvoyURL, input.RoleSender, input.RolesAtService = listener.Url, nil, false
 			})
 		}
 	}
@@ -355,7 +355,7 @@ func TestTheCommentOnAnUndeliveredPostNamesNoAgent(t *testing.T) {
 				post := rig.seed(t, kind)
 				rig.exec(t, `update delivery_intents set first_tried_at = now() - $2::interval, created_at = least(created_at, now() - $2::interval),
 					last_error = nullif($3, '') where post_id = $1`, post.ID, row.triedIn, row.cause)
-				rig.exec(t, `update `+kind+`_deliveries set created_at = least(created_at, now() - $2::interval) where `+kind+`_id = $1`, post.ID, row.triedIn)
+				rig.exec(t, `update comment_deliveries set created_at = least(created_at, now() - $2::interval) where comment_id = $1`, post.ID, row.triedIn)
 				requireRelayed(t, rig.server, post.ID)
 				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || !strings.Contains(got.failure, row.cause) {
 					t.Errorf("the attempt is %+v, want it failed with %q", got, row.cause)
