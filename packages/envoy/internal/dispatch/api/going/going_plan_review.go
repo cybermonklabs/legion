@@ -56,7 +56,14 @@ func (s *Server) goingPersonOf(r *http.Request) (string, model.Actor, core.Going
 
 func (s *Server) authorizeGoingPlanKey(w http.ResponseWriter, r *http.Request) bool {
 	id, person, _, ok := s.signedGoingPerson(w, r)
-	return ok && s.requireOwnGoingRun(w, r, id, person)
+	if !ok {
+		return false
+	}
+	if err := s.ownGoingRun(r.Context(), id, person); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	return true
 }
 
 func (s *Server) goingReplayReader(r *http.Request) (string, *PlanBackend, error) {
