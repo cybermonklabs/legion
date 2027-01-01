@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, type Route } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import {
   createAsk,
@@ -10,6 +10,7 @@ import {
   getArtifact,
   recordCheckResult,
 } from "./api";
+import { untilRoutesSeeRequests } from "./held-press";
 import { marginShell } from "./issue-page";
 import { focusRow, READER, recorderActor, rowAct } from "./issue-page-g";
 import { focusedNodeId, onScreen } from "./issue-page-i";
@@ -69,24 +70,16 @@ export async function sendWithKeys(page: Page, id: string, words: string): Promi
   await page.keyboard.press("Enter");
 }
 
-export async function holdPostAnswers(
-  page: Page,
-  pattern: string
-): Promise<{ readonly release: () => Promise<void> }> {
-  const { promise: held, resolve } = Promise.withResolvers<void>();
-  const hold = async (route: Route) => {
+export async function holdPostAnswers(page: Page, pattern: string): Promise<() => void> {
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  await page.route(pattern, async (route) => {
     if (route.request().method() !== "POST") return route.fallback();
     const answer = await route.fetch();
     await held;
     await route.fulfill({ response: answer });
-  };
-  await page.route(pattern, hold);
-  return {
-    release: async () => {
-      resolve();
-      await page.unroute(pattern, hold);
-    },
-  };
+  });
+  await untilRoutesSeeRequests(page);
+  return release;
 }
 
 export async function clearOfBox(row: Locator): Promise<boolean> {

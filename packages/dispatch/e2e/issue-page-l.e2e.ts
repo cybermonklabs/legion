@@ -594,13 +594,13 @@ test("a row drawn before its send is answered takes the focus as the answer come
     await expectOpeningLanded(page);
     const field = composerField(page);
     const sendAnsweredLate = async (words: string, send: () => Promise<void>): Promise<void> => {
-      const answers = await holdPostAnswers(page, `**/api/*/issues/${seeded.key}/*`);
+      const release = await holdPostAnswers(page, `**/api/*/issues/${seeded.key}/*`);
       await send();
       const row = nodeRows(page).filter({ hasText: words });
       await expect(row, `no live update drew "${words}" before its answer`).toHaveCount(1);
       await expect(field, `the box let go of "${words}" before its answer`).toHaveValue(words);
       const id = (await row.getAttribute("data-node-id")) ?? "";
-      await answers.release();
+      release();
       await expect(field, `the box still holds "${words}" after its answer`).toHaveValue("");
       await expect
         .poll(() => focusedNodeId(page), {
