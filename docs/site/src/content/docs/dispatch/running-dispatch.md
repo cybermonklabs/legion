@@ -1621,7 +1621,7 @@ What a reader sees while two servers are serving:
 
 - A document that a server of the earlier version removes or makes again during the rollout can
   leave this version's record of it out of step: `envoy-dispatch census --store` then names it
-  `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone`.
+  `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone`.
 - Once the rollout is done, run `envoy-dispatch backfill-graph-store`. It gives each run of the
   command bar recorded before this version its interaction node, and it clears each `gone` line.
 - A comment that a server of the earlier version writes during the rollout, and a document block
@@ -1756,11 +1756,11 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 76 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 141 | 51 |
-| `api,worker` or `all` | 141 | 51 |
+| `worker` or `rooms,worker` | 142 | 52 |
+| `api,worker` or `all` | 142 | 52 |
 
-All 51 lease callers run in `worker`.
-They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, and one for the search coverage report.
+All 52 lease callers run in `worker`.
+They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, and one for the object pass.
 The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
 The CI intake's three holds and renewals use six callers.
 The two take-over intakes use four for their holds and renewals, and the standalone CI record watch uses two for its hold and renewal when the delivery intake has no GitHub reader.

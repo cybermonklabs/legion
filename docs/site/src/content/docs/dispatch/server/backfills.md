@@ -171,7 +171,9 @@ Raise `refs.BlockIndexMarkingRule` when what a pass or its tick owes changes (wh
 Block-index event reads stop at the safe horizon because event ids are not commit order and an uncapped cursor can pass an event that is still committing.
 Every tick with a proven safe horizon reads its events, also with no other build live, because an earlier build writes rows with no node and sets no mark.
 Events also owe the object pass, because that build can hold every period of the shared lease while it serves.
-With nothing to write, the object pass took 97 to 190 ms at production's row counts, and at ten times them 0.9 to 1.8 s, with one run of seven at 8.6 s.
+The object pass runs in a loop of its own, under the lease `object-nodes`: it reads four tables and every document node to their end, which takes more than a minute at ten times production's rows, and large documents wait for the block index's lease.
+One process of a build runs it ten minutes after the build's last pass ended (`block_index_event_cursors.object_nodes_finished_at`), at each tick while another build serves, and once events owe it.
+It logs `dispatch: object pass` when it wrote something.
 The tick takes document revision rows before nodes, matching the block writers' lock order to avoid a cycle.
 Use a cursor or backfill horizon only from the same marking rule, because another rule proves only its own work.
 The run records its horizon before it reads any row, once every event at or below it is final, so every event that the run cannot have seen is above it.
