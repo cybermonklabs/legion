@@ -7,7 +7,7 @@ import "encoding/json"
 
 var _ = declareTool(3675, DispatchTool{
 	Name:        "dispatch_merge_bot_stops",
-	Description: "List the record of the stops of the merge bot's landings, newest first: in which repository, who stopped the landings, when and why, and who started them again, when and why. Any signed-in caller may read it, except a restricted member. A stop with no one who started the landings again still stands, and while it stands the bot sends no merge call in its repository. Where more stops follow, it prints the next page's token, which --page takes with the same --repo.",
+	Description: "List the record of the stops of the merge bot's landings, newest first: in which repository, who stopped the landings, when and why, and who started them again, when and why. Any signed-in caller may read it, except a restricted member. A stop with no one who started the landings again still stands, and while it stands the bot posts no new merge-bot success and sends no new merge call in its repository; dispatch api --path '/api/v2/settings?include=merge_bot' reads the state that stands in each repository. Where more stops follow, it prints the next page's token, which --page takes with the same --repo.",
 	Arguments: []ToolField{
 		{Name: "repo", Kind: ToolFieldString, Description: "Only the stops in this repository, owner/name."},
 		{Name: "limit", Kind: ToolFieldNumber, Description: "Maximum stops, 0-200; default 50. 0 prints the number of stops alone.", Min: new(float64(0)), Max: new(float64(200))},

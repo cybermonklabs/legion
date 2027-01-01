@@ -147,41 +147,81 @@ The commands send `PATCH /api/v2/settings` with `{"merge_bot": {"<owner/name>": 
 characters. Any person may stop or resume, with their own sign-in or a token that acts for them, and
 so may the owner proxy. A restricted member may not, and neither may a credential that acts for no
 person. A repeat of the state that stands changes nothing. The command answers the state that its
-change made; a later change can replace it, and `GET /api/v2/settings?include=merge_bot` reads the
-state that stands.
+change made. A later change can replace it, and `GET /api/v2/settings?include=merge_bot`
+(`dispatch api --path '/api/v2/settings?include=merge_bot'`) reads the state that stands.
 
 The bot reads the stop right before each `merge-bot` success it posts and each merge call it sends,
-and at each landing step once the merges it sent settle. Before its last read, right before the send,
-it records the send, and it sends on a deadline a minute away at most; it deletes the record once the
-send returns. A stop commits first, then reads the records of its repository, and waits until each
-of them is deleted. Where a record stays, because the process or the database connection that sent
-went away, the stop waits a minute and a margin of five seconds from its read, on the server's own
-clock, and then deletes the record: no clock of the database's ends the wait. So once
-`dispatch merge-bot-stop` answers, the bot begins no new merge call and posts no new success in the
-repository while the stop stands. Where the request ends before that, the stop stands all the same,
-and the answer is `503 MERGE_BOT_STOP_UNCONFIRMED`. After it, or after a failed or timed-out
-command, read `GET /api/v2/settings?include=merge_bot`: 65 seconds after a read that shows the stop,
-no send that the bot began before it can begin. Or run `dispatch merge-bot-stop` again, which changes
-nothing and waits again. A call sent before the stop is not taken
-back: a squash merge that GitHub accepted stays merged, and a stack merge that GitHub accepted runs
-to its end. While the stop stands the bot still settles the merges it sent, posts the `merge-bot`
-failure that takes back each success that no merge holds, and keeps its stagings: a passed staging
-waits and lands after the resume. A stop that the bot cannot read holds the landing too. Drain sends
-no merge call either way. `GET /api/v2/settings?include=merge_bot` shows the stop of each repository
-that the bot serves, and `dispatch merge-bot-stops` (`GET /api/internal/merge-bot/stops`) lists who
-stopped and resumed each repository, when and why, newest first.
+and at each landing step once the merges it sent settle. A stop or a resume that changes the state
+wakes the bot. Before its last read, the bot records the send, and it sends on a deadline a minute
+away at most. The bot deletes the record when the call returns before that deadline, or when it
+sent nothing. When the deadline or a stop of the process cuts the call off, the bot marks the record
+instead, because the request may still reach GitHub.
+
+A stop commits first. Then it reads the records of its repository and waits until their senders
+delete them. A send that read the state before the stop was saved can still begin while the command
+waits, and the command answers only after that send returned. The answer is `200` only with proof:
+each record that the stop read was deleted by its own sender, and each registered Dispatch process
+runs a release that obeys the stop. So once `dispatch merge-bot-stop` succeeds, no merge call or
+`merge-bot` success post that the bot began before the stop can still begin in the repository, and
+the bot begins no new one while the stop stands.
+
+Otherwise the answer is `503 MERGE_BOT_STOP_UNCONFIRMED`, and the stop is saved all the same. The
+answer names each reason that applies, with its count:
+
+- A pending send: its record is still there 65 seconds (the send's minute and a margin of five
+  seconds) after the stop read it, on the server's own clock. The stop keeps the record, because its
+  sender still runs and can still send.
+- An unanswered send: the sender marked its record, because its call was cut off. The request may
+  still reach GitHub.
+- A gone sender: the process that recorded the send is no longer registered. It exited, or its
+  heartbeat stopped for long enough that Dispatch removed it.
+- An earlier build: a registered Dispatch process runs a release that does not obey the stop.
+- Unread records: the stop could not read the records or the list of processes in time.
+- An ended request: the request ended before the wait did.
+
+The stop deletes the records of the unanswered sends and the gone senders that it reported, so a
+later stop does not wait for those sends. Each process of this release registers that it obeys the
+stop. While a process of an earlier release is registered, as during a rolling release or after a
+rollback to a release before this one, a stop answers `503` and names the earlier build.
+
+Dispatch keeps the `503` under the request's `Idempotency-Key`: a repeat under that key gets the same
+answer and does not wait again. After a `503`, or after a failed or timed-out command, read
+`GET /api/v2/settings?include=merge_bot` for the state that stands: a later change may have resumed
+the landings. Check the sends in the journal (below) and on GitHub. Then run
+`dispatch merge-bot-stop` again. It sends a new stop under a new key, which reads the records again.
+
+A call sent before the stop is not taken back: a squash merge that GitHub accepted stays merged, and
+a stack merge that GitHub accepted runs to its end. While the stop stands the bot still settles the
+merges it sent, posts the `merge-bot` failure that takes back each success that no merge holds, and
+keeps its stagings: a passed staging waits and lands after the resume. A stop that the bot cannot
+read holds the landing too. Drain sends no merge call either way.
+`GET /api/v2/settings?include=merge_bot` shows the stop of each repository that the bot serves, and
+`dispatch merge-bot-stops` (`GET /api/internal/merge-bot/stops`) lists who stopped and resumed each
+repository, when and why, newest first.
 
 The stop blocks the bot's new sends only. While the branch ruleset requires `merge-bot` from the
 bot's App, a pull request merges outside the bot (other than through the ruleset's bypass) only
 where its head still carries a passing `merge-bot` check. Such a success can outlive the stop: the
 bot takes back the success on a head that did not merge at its next step, and retries that post
 until GitHub takes it, and a stack merge whose outcome the bot does not know keeps its success until
-GitHub answers. To halt merging in an incident, set the stop and keep the requirement, and then check
-that the journal (`GET /api/v2/merge-bot/journal`) shows no merge call without its result and that no
-open pull request's head carries a passing `merge-bot` check. To give merging back to people, set the
-stop first, make the same two checks, and then remove `merge-bot` and `merge-window` from the
-ruleset in one change. Removing the requirement first opens the branch at once to merges that the
-bot did not test, while a merge call the bot is about to send can still go out.
+GitHub answers.
+
+To halt merging in an incident:
+
+1. Set the stop, and keep the requirement in the ruleset.
+2. Read the journal, `GET /api/v2/merge-bot/journal?repo=<owner/name>&day=<YYYY-MM-DD>`, for each
+   UTC day of the landings. Check that it shows no merge call without its result.
+3. Check that no open pull request's head carries a passing `merge-bot` check.
+
+To give merging back to people, do these steps in this order:
+
+1. Halt merging as above: set the stop, then check the journal and the heads.
+2. Remove `merge-bot` and `merge-window` from the ruleset in one change.
+3. Set the repository's mode back to `stage`, through `drain` as above.
+4. Then the [train run by hand](#clean-groups-for-a-train-run-by-hand) merges again.
+
+Do not remove the requirement first. That opens the branch at once to merges that the bot did not
+test, while a merge call that the bot is about to send can still go out.
 
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),

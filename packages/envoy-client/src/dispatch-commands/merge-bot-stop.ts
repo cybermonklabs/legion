@@ -1,6 +1,11 @@
-import type { WithWriteRecipients } from "@legion/contracts";
+import { MERGE_BOT_STOP_UNCONFIRMED, type WithWriteRecipients } from "@legion/contracts";
 import { canonicalRepo } from "@legion/contracts/repo";
-import type { DispatchClient, MergeBotSettings, MergeBotState } from "../dispatch-http";
+import {
+  type DispatchClient,
+  DispatchServiceError,
+  type MergeBotSettings,
+  type MergeBotState,
+} from "../dispatch-http";
 import { printable } from "../runner-log";
 import { printsJson } from "./as-of";
 import type { DispatchToolResult, SessionContext } from "./context";
@@ -14,10 +19,9 @@ type StateWrite = (
   reason: string
 ) => Promise<WithWriteRecipients<MergeBotSettings>>;
 
-function stateText(repo: string, state: MergeBotState | undefined): string {
-  if (state === undefined) {
-    return `Dispatch's answer holds no merge bot state for ${printable(repo)}; dispatch api GET '/api/v2/settings?include=merge_bot' reads each repository's state.`;
-  }
+const SETTINGS_READ = "dispatch api --path '/api/v2/settings?include=merge_bot'";
+
+function stateText(repo: string, state: MergeBotState): string {
   const set = [
     state.updated_by === null ? undefined : `by ${printable(state.updated_by.id)}`,
     state.updated_at === null ? undefined : `at ${printable(state.updated_at)}`,
@@ -39,17 +43,24 @@ export async function mergeBotStateCommand(
   try {
     answer = await write(newClient(), sent, stringArg(args, "reason"));
   } catch (error) {
-    throw refusalWithCode(error);
+    throw error instanceof DispatchServiceError && error.code === MERGE_BOT_STOP_UNCONFIRMED
+      ? refusalWithCode(error, `read the state that stands with ${SETTINGS_READ}.`)
+      : refusalWithCode(error);
   }
   const json = printsJson(args);
   const [owner = "", name = ""] = sent.split("/");
   const repo = canonicalRepo(owner, name);
   const states = answer.merge_bot ?? {};
   const state = Object.hasOwn(states, repo) ? states[repo] : undefined;
+  if (state === undefined) {
+    throw new Error(
+      `Dispatch answered 200, but its answer holds no merge bot state for ${printable(repo)}, so this command cannot show the state that the change made. ${SETTINGS_READ} reads each repository's state.`
+    );
+  }
   return withWriteRecipients(
     {
       text: json ? JSON.stringify(answer, null, 2) : stateText(repo, state),
-      details: { repo, state: state ?? null },
+      details: { repo, state },
     },
     answer,
     { json }

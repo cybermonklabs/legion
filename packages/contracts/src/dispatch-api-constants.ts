@@ -494,7 +494,9 @@ export const REFERENCE_TARGETS_MAX = 256;
  * that check is replayed without it.
  * `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's verdict that its wait ran out,
  * from a release whose `test` handoff waits for its issue's check states. A repeat under that key
- * receives the refusal again and never writes the handoff after a later settle. Keys belong to the
+ * receives the refusal again and never writes the handoff after a later settle. So is
+ * `503 MERGE_BOT_STOP_UNCONFIRMED`: a repeat under that key receives it again and does not wait for
+ * the merge bot's sends again. Keys belong to the
  * caller that sent them (`requestKeyLogin`) and are kept at least `IDEMPOTENCY_KEY_TTL_MS`. A repeat of a
  * failed sync of a project's architecture sources imports what the first attempt did not, and is
  * never `409 IDEMPOTENCY_KEY_COMMITTED`. Some routes answer a repeat from the record they made
@@ -614,6 +616,17 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
  */
 export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 
+/**
+ * The code of the `503` that `PATCH /api/v2/settings` answers where a change leaves an operator's
+ * stop of the merge bot standing and Dispatch has no proof that no merge call or `merge-bot`
+ * success post that the bot began before the stop can still begin. The change is saved all the
+ * same. It is a verdict, not an outage: Dispatch stores it under the request's
+ * `IDEMPOTENCY_KEY_HEADER`, so a repeat under that key is answered it again (with
+ * `IDEMPOTENCY_REPLAYED_HEADER`) and does not wait again. The caller reads the settings and sends
+ * a new stop under a new key.
+ */
+export const MERGE_BOT_STOP_UNCONFIRMED = "MERGE_BOT_STOP_UNCONFIRMED";
+
 export const ISSUE_CHECKS_CHANGED = "ISSUE_CHECKS_CHANGED";
 export const ISSUE_CHECKS_NOT_PASSING = "ISSUE_CHECKS_NOT_PASSING";
 export const ISSUE_CHECKS_UNREADABLE = "ISSUE_CHECKS_UNREADABLE";
@@ -640,7 +653,7 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a
  * 5xx, a 408 or a 429, which Dispatch does not store, `IDEMPOTENCY_KEY_HEADER`), or
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
- * Dispatch's keyed-write layer rather than an outage. `503 CHECK_STATES_UNSETTLED` is a stored
+ * Dispatch's keyed-write layer rather than an outage. A `storedUnavailable` answer is a stored
  * verdict, so this rule does not retry it. Any other answer outside those outage statuses is
  * Dispatch's verdict, which this rule does not retry, also where the key keeps no answer, as for a
  * 401 and for `403 ISSUE_CREATE_SCOPE_REQUIRED`, which wrote nothing and whose missing grant can be
@@ -652,8 +665,17 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * checks failed). The command takes an answer that carries `TEXT_REFUSAL_HEADER`.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
-  if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;
+  if (storedUnavailable(status, code)) return false;
   return outage(status) || (status === 409 && code === IDEMPOTENCY_KEY_IN_FLIGHT);
+}
+
+/**
+ * Whether an answer of `status` and `code` is a `503` that Dispatch stores under the request's
+ * `IDEMPOTENCY_KEY_HEADER` as its verdict: `CHECK_STATES_UNSETTLED` or
+ * `MERGE_BOT_STOP_UNCONFIRMED`. Dispatch stores no other 5xx.
+ */
+export function storedUnavailable(status: number, code: string | undefined): boolean {
+  return status === 503 && (code === CHECK_STATES_UNSETTLED || code === MERGE_BOT_STOP_UNCONFIRMED);
 }
 
 /**

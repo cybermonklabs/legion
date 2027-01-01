@@ -8,8 +8,8 @@ export function dispatch_merge_bot_resume() {
     description:
       "Start the merge bot's landings again in one repository that the merge window serves, where dispatch merge-bot-stop stopped them, and say why. " +
       "Use a person's credential: a person's sign-in or personal token, or the owner proxy's session token, which acts for a person; Dispatch refuses an agent token that acts for no person, and a restricted member. " +
-      "The bot then posts merge-bot success and sends merge calls in the repository again, and the stagings that stayed in place while the stop stood are kept. " +
-      "Sending the state that already stands changes nothing, and dispatch api GET '/api/v2/settings?include=merge_bot' reads the state without a write.",
+      "The resume wakes the bot, which then posts merge-bot success and sends merge calls in the repository again, and the stagings that stayed in place while the stop stood are kept. " +
+      "Sending the state that already stands changes nothing, and dispatch api --path '/api/v2/settings?include=merge_bot' reads the state without a write.",
     arguments: (z) => ({
       repo: z.string().describe("The repository, owner/name."),
       reason: z

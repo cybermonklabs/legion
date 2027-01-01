@@ -3,19 +3,25 @@ body: |-
   `dispatch merge-bot-stop` and `dispatch merge-bot-resume` (`PATCH /api/v2/settings`, member
   `merge_bot`) stop and resume the merge bot's landings in one repository, with a reason, and with
   no deploy or restart. Any person and the owner proxy may act; a restricted member and a
-  credential that acts for no person may not. The bot reads the stop right before each
-  `merge-bot` success it posts and each merge call it sends, after it records the send, and it
-  sends on a deadline a minute away at most. The stop commits first, and the command answers once
-  each recorded send of the repository has returned, or, where its sender went away, once a minute
-  and a margin have passed on the server's own clock, so no new call goes out after the answer while
-  the stop stands. The answer is the state that the change made. Where the request ends before the
-  wait does, the answer is `503 MERGE_BOT_STOP_UNCONFIRMED` and the stop stands all the same; after
-  it, or after a failed or timed-out command, read the settings: 65 seconds after a read that shows
-  the stop, no earlier send can begin. A call sent before is not taken back; the bot still
-  settles the merges it sent and takes back each success that no merge holds. The stop blocks the
-  bot's new sends only: before relying on the branch ruleset to block other merges, check that the
-  journal has no merge call without its result and that no open head carries a passing `merge-bot`
-  check. `GET /api/v2/settings?include=merge_bot` shows each served
+  credential that acts for no person may not. A stop or a resume that changes the state wakes the
+  bot. The bot reads the stop right before each `merge-bot` success it posts and each merge call it
+  sends, after it records the send, and it sends on a deadline a minute away at most. The stop
+  answers 200 only with proof that no send that the bot began before the stop can still begin:
+  each record that the stop read was deleted by its own sender, after the call returned before its
+  deadline or where the sender sent nothing, and each registered Dispatch process runs a release
+  that obeys the stop. A send that read the state before the stop was saved can still begin while
+  the command waits, and the command answers only after that send returned. Otherwise the answer is
+  `503 MERGE_BOT_STOP_UNCONFIRMED`, the stop is saved all the same, and the answer names each reason
+  with its count: a send still pending 65 seconds after the stop read it, a send cut off before its
+  answer, a send whose process is gone, a process of an earlier release (as during a rolling
+  release or a rollback below this release), records that the stop could not read in time, or a
+  request that ended. Dispatch keeps that answer under the request's key: read the settings, check
+  the sends in the journal and on GitHub, and send a new stop under a new key. The command fails
+  where Dispatch's answer holds no state for the repository. A call sent before the stop is not
+  taken back; the bot still settles the merges it sent and takes back each success that no merge
+  holds. The stop blocks the bot's new sends only: before relying on the branch ruleset to block
+  other merges, check that the journal has no merge call without its result and that no open head
+  carries a passing `merge-bot` check. `GET /api/v2/settings?include=merge_bot` shows each served
   repository's stop, and `dispatch merge-bot-stops` (`GET /api/internal/merge-bot/stops`) lists the
   stops, newest first.
 time: 2027-01-01T17:07:36Z

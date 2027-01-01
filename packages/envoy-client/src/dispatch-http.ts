@@ -95,7 +95,6 @@ import type {
 } from "@legion/contracts";
 import {
   answerNotKept,
-  CHECK_STATES_UNSETTLED,
   DEFAULT_ISSUE_READ_EVENTS,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_FILLED_THROUGH_HEADER,
@@ -128,6 +127,7 @@ import {
   retryNoRoute,
   type Sleep,
   sleep,
+  storedUnavailable,
   TEXT_REFUSAL_HEADER,
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
@@ -1330,7 +1330,7 @@ async function writeAnswer(
 function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
   return (
     (status >= 400 && status < 500 && status !== 401 && !outage(status)) ||
-    (status === 503 && code === CHECK_STATES_UNSETTLED)
+    storedUnavailable(status, code)
   );
 }
 

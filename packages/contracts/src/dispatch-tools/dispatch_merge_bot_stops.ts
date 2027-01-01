@@ -8,7 +8,7 @@ export function dispatch_merge_bot_stops() {
     description:
       "List the record of the stops of the merge bot's landings, newest first: in which repository, who stopped the landings, when and why, and who started them again, when and why. " +
       "Any signed-in caller may read it, except a restricted member. " +
-      "A stop with no one who started the landings again still stands, and while it stands the bot sends no merge call in its repository. " +
+      "A stop with no one who started the landings again still stands, and while it stands the bot posts no new merge-bot success and sends no new merge call in its repository; dispatch api --path '/api/v2/settings?include=merge_bot' reads the state that stands in each repository. " +
       "Where more stops follow, it prints the next page's token, which --page takes with the same --repo.",
     arguments: (z) => ({
       repo: z.string().describe("Only the stops in this repository, owner/name.").optional(),

@@ -45,6 +45,7 @@ import {
   type IssueReleasedEventPayload,
   IssueReleasedEventPayloadSchema,
   IssueSchema,
+  MERGE_BOT_STOP_UNCONFIRMED,
   type Message,
   MessageEventPayloadSchema,
   type MessageReplyInput,
@@ -198,15 +199,18 @@ describe("retriesUnderKey", () => {
     expect(retriesUnderKey(422, IDEMPOTENCY_KEY_REUSED)).toBe(false);
   });
 
-  test("does not retry 503 CHECK_STATES_UNSETTLED", () => {
-    expect(retriesUnderKey(503, CHECK_STATES_UNSETTLED)).toBe(false);
-    for (const code of [undefined, "UNAVAILABLE", "DATABASE_UNAVAILABLE", "BROKER_UNAVAILABLE"]) {
-      expect(retriesUnderKey(503, code)).toBe(true);
+  test.each([CHECK_STATES_UNSETTLED, MERGE_BOT_STOP_UNCONFIRMED])(
+    "does not retry 503 %s",
+    (kept) => {
+      expect(retriesUnderKey(503, kept)).toBe(false);
+      for (const code of [undefined, "UNAVAILABLE", "DATABASE_UNAVAILABLE", "BROKER_UNAVAILABLE"]) {
+        expect(retriesUnderKey(503, code)).toBe(true);
+      }
+      for (const status of [500, 502, 504]) {
+        expect(retriesUnderKey(status, kept)).toBe(true);
+      }
     }
-    for (const status of [500, 502, 504]) {
-      expect(retriesUnderKey(status, CHECK_STATES_UNSETTLED)).toBe(true);
-    }
-  });
+  );
 });
 
 describe("answerNotKept", () => {

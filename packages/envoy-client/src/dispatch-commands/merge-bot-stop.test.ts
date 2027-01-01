@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_HEADER, MERGE_BOT_STOP_UNCONFIRMED } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
@@ -17,7 +17,7 @@ interface Sent {
   readonly body: unknown;
 }
 
-type Answer = (request: string, body: unknown) => Response;
+type Answer = (request: string, body: unknown, key: string | null) => Response;
 
 function settingsAnswer(state: Record<string, unknown>): Answer {
   return () =>
@@ -60,8 +60,9 @@ async function cli(argv: string[], answer: Answer) {
             const text = await request.text();
             const body: unknown = text === "" ? null : JSON.parse(text);
             const line = `${request.method} ${url.pathname}${url.search}`;
-            sent.push({ request: line, key: request.headers.get(IDEMPOTENCY_KEY_HEADER), body });
-            return answer(line, body);
+            const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
+            sent.push({ request: line, key, body });
+            return answer(line, body, key);
           }
         ),
         { preconnect: fetch.preconnect }
@@ -149,15 +150,42 @@ test("dispatch merge-bot-stop prints a reason's line breaks and controls as esca
   ]);
 });
 
-test("dispatch merge-bot-stop says so when the answer holds no state for the repository", async () => {
+test("dispatch merge-bot-stop and merge-bot-resume refuse a 200 answer that holds no state for the repository, and name the command that reads it", async () => {
+  for (const command of ["merge-bot-stop", "merge-bot-resume"]) {
+    for (const json of [[], ["--json"]]) {
+      const result = await cli(
+        [command, "--repo", "acme/widgets", "--reason", "main is red", ...json],
+        () => Response.json({ merge_bot: { "acme/gadgets": gadgets } })
+      );
+      const label = `${command} ${json.join(" ")}`;
+      expect(result.code, label).not.toBe(0);
+      expect(result.output, label).toContain(
+        "Dispatch answered 200, but its answer holds no merge bot state for acme/widgets, so this command cannot show the state that the change made. dispatch api --path '/api/v2/settings?include=merge_bot' reads each repository's state."
+      );
+      expect(result.sent, label).toHaveLength(1);
+    }
+  }
+});
+
+test("dispatch merge-bot-stop prints a 503 MERGE_BOT_STOP_UNCONFIRMED with Dispatch's text and code, sends it once, and names the command that reads the state", async () => {
+  const said =
+    "Dispatch saved the stop of acme/widgets, but it cannot confirm that no merge call or merge-bot success post that the bot began before the stop can still begin: 1 send gone.";
   const result = await cli(
     ["merge-bot-stop", "--repo", "acme/widgets", "--reason", "main is red"],
-    () => Response.json({ merge_bot: { "acme/gadgets": gadgets } })
+    (_, __, key) =>
+      Response.json(
+        { code: MERGE_BOT_STOP_UNCONFIRMED, error: said },
+        { status: 503, headers: key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key } }
+      )
   );
-  expect(result.code, result.output).toBe(0);
-  expect(result.output.trim()).toBe(
-    "Dispatch's answer holds no merge bot state for acme/widgets; dispatch api GET '/api/v2/settings?include=merge_bot' reads each repository's state."
+  expect(result.code, result.output).not.toBe(0);
+  expect(result.output).toContain(`${MERGE_BOT_STOP_UNCONFIRMED}: ${said}`);
+  expect(result.output).toContain(
+    `${said} Read the state that stands with dispatch api --path '/api/v2/settings?include=merge_bot'.`
   );
+  expect(result.output).not.toContain("may or may not have taken effect");
+  expect(result.sent).toHaveLength(1);
+  expect(result.sent[0]?.key).toMatch(UUID);
 });
 
 test("dispatch merge-bot-stop and merge-bot-resume refuse a missing, blank or long reason and a repository that is no GitHub name before a request", async () => {

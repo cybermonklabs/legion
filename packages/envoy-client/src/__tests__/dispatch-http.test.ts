@@ -5,6 +5,7 @@ import {
   DISPATCH_ASKS_HEADER,
   type IssueSummary,
   type ItemBlocks,
+  MERGE_BOT_STOP_UNCONFIRMED,
   type Sleep,
   sleep,
   TRANSACTION_OUTCOME_UNKNOWN,
@@ -2931,6 +2932,37 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(requests).toHaveLength(1);
     expect(keysOf(requests)).toEqual([undefined]);
     expect(state.waits).toEqual([]);
+  });
+
+  test("a merge bot stop answered 503 MERGE_BOT_STOP_UNCONFIRMED under its key, at once or after a gateway page, is not sent again and ends as Dispatch's refusal", async () => {
+    const unconfirmed = (key: string) => refusal(503, MERGE_BOT_STOP_UNCONFIRMED, undefined, key);
+    const gateway = () =>
+      new Response("<html>502 Bad Gateway</html>", {
+        status: 502,
+        headers: { "Content-Type": "text/html" },
+      });
+    for (const answers of [[unconfirmed], [gateway, unconfirmed]]) {
+      const { fetchImpl, requests } = keyedDispatch(answers);
+      const { writeRetry } = fakeClock();
+
+      const error = await retryClient(fetchImpl, writeRetry)
+        .mergeBotStop("acme/widgets", "main is red")
+        .then(
+          () => undefined,
+          (caught: unknown) => caught
+        );
+      expect(error).toBeInstanceOf(DispatchServiceError);
+      expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error).toMatchObject({
+        code: MERGE_BOT_STOP_UNCONFIRMED,
+        status: 503,
+        fromDispatch: true,
+      });
+      expect(writeOutcomeUnknown(error)).toBe(false);
+      expect(requests).toHaveLength(answers.length);
+      expect(new Set(keysOf(requests)).size).toBe(1);
+      expect(keysOf(requests)[0]).toBeDefined();
+    }
   });
 
   test("a DELETE answered 503 TRANSACTION_TIMEOUT is not sent again and ends as Dispatch's refusal", async () => {
