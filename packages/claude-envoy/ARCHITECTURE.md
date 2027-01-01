@@ -210,6 +210,16 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A late message comes again as a card; one that a Stop ended does not.
   Another agent's card asks nothing, so it is written again after a Stop.
 
+- A new server does not know the writes of the server before it, so it refuses each, and it sends their messages again.
+  While a write waits for its question, the mod answers such a copy at once: a copy that waited there would hold up the session's other mail, and a write that Claude Code never answers would hold the message for good.
+  The write that hears the refusal acts on the copy, where one has come by then (`writeAttributed` and `attributeLine` in `hooks/mod-writer.ts`).
+  A line asks again under the copy's token and keeps its words, but only where the copy is a person's message too: behind a card the line loses them, and the mod writes them as a note.
+  In an idle session the copy waits behind the first one's prompt, so that line loses its words too, and they come as a new prompt.
+  A person's message that has no row yet enters the running turn as a new prompt (`goesAnew`).
+  Where no turn runs it goes back to Envoy, and after an Escape it waits for the person's next prompt.
+  A message that had a row is written again as that row, since its server follows the first row that it heard of.
+  `tests/mod-writer-server-orders.test.ts` plays every order of up to three or four events after such a change of servers, and its titles name the faults that it leaves out.
+
 - An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
   The last saves and that close share one limit, `SHUTDOWN_SETTLE_MS`: a store step that still runs has that long to finish, whoever called the store, and no step starts after it.
   On Codex the saves have 1.5 s (`savesAtStopMs`), because Codex kills a server only 2 s after its SIGTERM; a delivery that is still under way has the shorter limit there too, since it can wait for Dispatch or for a run.
