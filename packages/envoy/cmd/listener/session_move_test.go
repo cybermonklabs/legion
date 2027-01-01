@@ -356,6 +356,40 @@ func TestThePathThatOneListenerHearsStopsTheOthers(t *testing.T) {
 	}
 }
 
+func TestAListenerWhoseLookFailedStopsForAPathThatAnotherHeardOnceItsLooksAreGood(t *testing.T) {
+	t.Parallel()
+	const session = "ses_heard_while_unread"
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	looks := clocktest.New(time.Now())
+	records := followMovesOn(t, rig.sessionConsumerRig, looks)
+	records.look(t)
+	look := func(what string, fails bool) {
+		t.Helper()
+		records.reads.fail.Store(fails)
+		looks.AwaitArmedAt(t, "the time of "+what, looks.Now().Add(sessionpath.LookEvery))
+		looks.Advance(sessionpath.LookEvery)
+		looks.AwaitArmedAt(t, what+" to end", looks.Now().Add(sessionpath.LookEvery))
+	}
+	rig.relays.setOwned(endlessTerm())
+	standIn := startSessionStandIn(t, rig.url, session, answerDone)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	rig.noneThroughMarker(t, standIn, session)
+	look("a look that fails", true)
+
+	sessions := rig.deps.sessions
+	if err := sessions.MarkServedElsewhere(testwait.Context(t), session, records.delivery.untold(session), nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the word of another listener", func() bool { return records.delivery.untold(session) == "" })
+	rig.noneThroughMarker(t, standIn, session)
+
+	look("a good look", false)
+	stopped, _ := relayHandOverLines(relayCancelPathElsewhere)
+	waitFor(t, "the relay to stop", func() bool {
+		return len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": session, "reason": relayCancelPathElsewhere.String()})) > 0
+	})
+}
+
 func TestNoSocketServesASessionThatMoves(t *testing.T) {
 	t.Parallel()
 	const moves, stays = "ses_socket_moves", "ses_socket_stays"
@@ -1240,7 +1274,7 @@ func TestATokensWordOnThePathCountsWhereNoRecordNamesASide(t *testing.T) {
 		{"old_only", nil, false, answer{StoredPath: "unknown", PathProblem: "try_again", OnlyPath: "legacy"}, http.StatusOK, ""},
 		{"try_again", nil, false, answer{StoredPath: "none", PathProblem: "try_again"}, http.StatusServiceUnavailable, "path_unknown"},
 		{"no_record", nil, false, answer{StoredPath: "legacy", StoredPathPlace: thrice}, http.StatusServiceUnavailable, "path_unknown"},
-		{"back", moveEnded(native.SideLegacy, true), false, answer{StoredPath: "legacy", StoredPathPlace: thrice}, http.StatusOK, ""},
+		{"back", moveEnded(native.SideLegacy, true), false, answer{StoredPath: "legacy", StoredPathPlace: new(int64(1))}, http.StatusOK, ""},
 		{"on_its_way", moveOpen, false, answer{StoredPath: "unknown", PathProblem: "try_again", OnlyPath: "legacy"}, http.StatusServiceUnavailable, "path_elsewhere"},
 		{"unread_new", nil, true, answer{StoredPath: "none", StoredPathPlace: never}, http.StatusOK, ""},
 		{"unread_no_number", nil, true, answer{StoredPath: "none"}, http.StatusServiceUnavailable, "path_unknown"},
