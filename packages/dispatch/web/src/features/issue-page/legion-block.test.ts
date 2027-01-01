@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import type { LegionIssueResponse, LegionIssueState, LegionIssueWaitingOn } from "../../api/types";
+import type {
+  LegionIssueResponse,
+  LegionIssueState,
+  LegionIssueWaitingOn,
+} from "@legion/contracts";
 import {
   type LegionBlock,
   type LegionDocuments,
