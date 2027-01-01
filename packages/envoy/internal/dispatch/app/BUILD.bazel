@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/platform/routing",
     ],
 )
 
@@ -34,6 +35,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",  # keep
     ],
     deps = [
+        "//packages/envoy/internal/dispatch/platform/routing",
         ":app",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apptest",

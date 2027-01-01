@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -215,7 +216,7 @@ func findVisibleIssue(ctx context.Context, q core.Queryer, issueKey string, cred
 // answers an issue the caller may not read. It ignores its argument: HidesRow is passed the path's
 // {id}, and these paths name {key}.
 func missingCheckInIssue(string) error {
-	code, message := apiaccess.SightNotFound(core.ProjectPathIssueForAPI, nil)
+	code, message := apiaccess.SightNotFound(routing.ProjectPathIssue, nil)
 	return core.Errorf(code, "%s", message)
 }
 
@@ -253,7 +254,7 @@ func (s *server) checkInThread(ctx context.Context, q core.Queryer, issueKey, co
 
 func (s *server) putCheckIn(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.RequireCallerReads(w, r, core.IssueNotFoundV2(key), core.ProjectPathIssueForAPI) {
+	if !s.RequireCallerReads(w, r, core.IssueNotFoundV2(key), routing.ProjectPathIssue) {
 		return
 	}
 	actor, ok := s.ActingPerson(w, r)
@@ -322,7 +323,7 @@ func (s *server) finishCheckInWrite(w http.ResponseWriter, r *http.Request, tx p
 		return
 	}
 	s.Publish(ctx, events...)
-	core.WriteJSON(w, status, views[0])
+	routing.WriteJSON(w, status, views[0])
 }
 
 func applyCheckInInput(row *checkins.Row, input checkInInput) {
@@ -426,7 +427,7 @@ func changeCheckIn(ctx context.Context, tx pgx.Tx, row *checkins.Row, input chec
 
 func (s *server) deleteCheckIn(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.RequireCallerReads(w, r, core.IssueNotFoundV2(key), core.ProjectPathIssueForAPI) {
+	if !s.RequireCallerReads(w, r, core.IssueNotFoundV2(key), routing.ProjectPathIssue) {
 		return
 	}
 	actor, ok := s.ActingPerson(w, r)
@@ -478,7 +479,7 @@ func (s *server) getIssueCheckIn(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}) {
-		core.WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 	}
 }
 
@@ -489,7 +490,7 @@ func (s *server) getIssueCheckInReminders(w http.ResponseWriter, r *http.Request
 		answer.Reminders, err = s.checkInReminders(ctx, tx, key)
 		return err
 	}) {
-		core.WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 	}
 }
 
@@ -617,7 +618,7 @@ func (s *server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if hidden {
-			core.WriteJSON(w, http.StatusOK, sessionCheckInsView{Now: s.CheckInClock().Now(), CheckIns: []sessionCheckInView{}})
+			routing.WriteJSON(w, http.StatusOK, sessionCheckInsView{Now: s.CheckInClock().Now(), CheckIns: []sessionCheckInView{}})
 			return
 		}
 	}
@@ -652,7 +653,7 @@ func (s *server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
 			State: row.State, IssueOpen: row.IssueOpen, IntervalHours: row.IntervalHours, Prompt: row.Prompt, NextDueAt: next,
 		})
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
@@ -730,7 +731,7 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 		ID: strconv.FormatInt(event.ID, 10), DueAt: due, RecordedAt: now,
 		Message: checkins.Message(checkins.MessageInput{IssueKey: row.IssueKey, ThreadID: row.ThreadID, Prompt: row.Prompt}),
 	}
-	core.WriteJSON(w, http.StatusCreated, recordedCheckInReminder{Reminder: reminder, NextDueAt: checkins.NextDue(now, row.IntervalHours), Now: now})
+	routing.WriteJSON(w, http.StatusCreated, recordedCheckInReminder{Reminder: reminder, NextDueAt: checkins.NextDue(now, row.IntervalHours), Now: now})
 }
 
 func checkInReminderOtherSession(id string) error {

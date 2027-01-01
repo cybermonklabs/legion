@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/check-in", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/check-in", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Turn on, change, move, pause or resume the issue's check-in, with a person's credential: the named agent " +
 			"session is due the prompt every interval_hours in one comment thread of the issue, and an issue has one check-in " +
 			"that is not removed. thread_id names a comment of the issue, and the check-in takes the thread that holds it. " +
@@ -36,10 +37,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A delete of the first comment of the check-in's thread removes the check-in. 404 ISSUE_NOT_FOUND for an issue that does not exist or that the caller may " +
 			"not read.",
 		Handler:  (&server{Server: s}).putCheckIn,
-		Resource: "check-in", Kind: core.KindSingletonForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: checkInInput{}},
-		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkInView{}, Also: []core.RouteAnswer{{Status: http.StatusOK, Body: checkInView{}}}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, HidesRow: missingCheckInIssue,
+		Resource: "check-in", Kind: routing.KindSingleton,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: checkInInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkInView{}, Also: []routing.StatusBody{{Status: http.StatusOK, Body: checkInView{}}}},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, HidesRow: missingCheckInIssue,
 		NoCommand: "program-only:check-ins",
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, checkInThreadKindRefusal, checkInOffAnIssueRefusal,
