@@ -185,14 +185,23 @@ func takesNoOtherValue(t *testing.T, what string, got, app any, compared ...stri
 	}
 }
 
-func backfillJobCarries(t *testing.T) []string {
+func backfillJobCarries(t *testing.T, alsoSet ...any) []string {
 	t.Helper()
-	var env []any
+	var names []string
 	for _, row := range settings() {
-		env = append(env, map[string]any{"name": row.Name, "value": "set"})
+		names = append(names, row.Name)
 		if row.File {
-			env = append(env, map[string]any{"name": row.fileVariable(), "value": "set"})
+			names = append(names, row.fileVariable())
 		}
+	}
+	for _, entry := range alsoSet {
+		if name, _ := jsonAt(entry, "name").(string); name != "" {
+			names = append(names, name)
+		}
+	}
+	var env []any
+	for _, name := range slices.Compact(slices.Sorted(slices.Values(names))) {
+		env = append(env, map[string]any{"name": name, "value": "set"})
 	}
 	deployment, err := json.Marshal(map[string]any{
 		"metadata": map[string]any{"namespace": "dispatch"},
@@ -269,9 +278,9 @@ func TestTheBackfillJobTakesTheAppsSettingsProxyAndNATSCredentialAlone(t *testin
 		wantArgs = append(wantArgs, arg)
 	}
 	sameJSON(t, "the run's arguments", jsonAt(container, "args"), wantArgs)
-	carried := backfillJobCarries(t)
-	var wantEnv []any
 	appEnv, _ := jsonAt(appContainer, "env").([]any)
+	carried := backfillJobCarries(t, appEnv...)
+	var wantEnv []any
 	for _, entry := range appEnv {
 		if name, _ := jsonAt(entry, "name").(string); slices.Contains(carried, name) {
 			wantEnv = append(wantEnv, entry)
