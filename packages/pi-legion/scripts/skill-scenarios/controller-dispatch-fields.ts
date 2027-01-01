@@ -56,9 +56,10 @@ const BODY = exclusions(
     "references to other records",
   ],
   [
-    "anchor.artifact anchor.mark_id anchor.quote blocks.[].id in_reply_to in_reply_to_block quote rank.after rank.before reply_to reply_to_block",
+    "anchor.artifact anchor.block_range.block_id anchor.block_range.quote anchor.mark_id anchor.quote blocks.[].id in_reply_to in_reply_to_block quote rank.after rank.before reply_to reply_to_block",
     "existing text and positions used to address a passage",
   ],
+  ["anchor.source_snapshot", "encoded document state at selection"],
   [
     "branch commit default_repository end_commit external external_links.[].kind external_links.[].url program repo repos.[] run_branch screenshots.[] start_commit url",
     "references to code, deployments or attachments",
