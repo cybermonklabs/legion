@@ -262,12 +262,7 @@ type heldTuple struct {
 func (s *tupleStore) tuples(t *testing.T, q store.Queryer) []heldTuple {
 	t.Helper()
 	rows, err := q.Query(t.Context(), `
-		select seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted from (
-			select seq, from_kind, from_id, kind, to_kind, to_id, at, `+store.TupleWriterSQL("t")+` as who, source_event, asserted
-			from graph_tuples t
-			union all
-			select seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, true from (`+storetest.PlacementRowsSQL+`) given
-		) stated
+		select seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted from (`+storetest.StatedRowsSQL+`) stated
 		where seq > $1
 		order by from_kind, from_id, kind, seq`, s.floor)
 	if err != nil {
