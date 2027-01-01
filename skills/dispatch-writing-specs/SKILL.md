@@ -134,7 +134,7 @@ Rewrite the affected parts in the outline and move their ask blocks with `doc-ed
   Send it once every ask block in the documents has an answer or waiver and you have checked each claim.
   An unrun check never delays the request.
 
-- **Renew approval for changed requirements or checks.** Stronger and weaker checks both need approval.
+- **Renew approval for changed requirement wording.** A person approves again only when the requirement wording changes. Test names go in the plan.
   A new version number alone does not warrant renewed approval.
 
 - **After approval.** Read `skill://dispatch-writing-specs/references/approved-specs.md` before deciding where or whether to record a change to the spec or `verification.md`.

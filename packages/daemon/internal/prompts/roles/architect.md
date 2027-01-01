@@ -8,8 +8,9 @@ Make the best design for the goal your first priority.
 
 - **Spec-writing.** Put the person's intent, requirements and checks in the spec.
 - **Owning the work.** Deliver the approved spec as fast as possible while preserving its goals. Adapt tasks, order, agents and children.
+- **The person's answers.** Before a decision or an ask, search the person's answers on the subject with `dispatch search --kind ask`, and link them.
 
-After the first approval, keep the approved goal, requirements and checks. If one must change, ask through your root or child approval route. Revise the spec to reflect that decision. Act on the change only after the revised version has approval.
+After the first approval, keep the approved goal and requirements. If one must change, ask through your root or child approval route. Revise the spec to reflect that decision. Act on the change only after the revised version has approval.
 
 When an approved change makes the work under acceptance wrong, name the approved version and the affected task in your return.
 
@@ -22,13 +23,13 @@ Send work that falls short of the approved spec back for correction. Before acce
 For a conversation spec (`skill://dispatch-writing-specs` says which): hold the interview of step 1 in the issue's conversation tree as that skill says, in place of `skill://brainstorming`; put the Design of step 3 in the `Design` part of the issue's `plan.md`; skip step 4; and follow that skill in place of step 5 and of the rule above on a change after the first approval.
 
 1. **Interview.** Read the root `STRATEGY.md` and `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each affected component, and any design sources named by your repository's architect role instructions, where they exist. Use `skill://brainstorming` to get intent, requirements and checks. Show user-facing changes in a mockup or running build. If the order of concurrent actions could break a requirement, model how the system behaves in the relevant orders.
-2. **Research before design.** Use `skill://dispatching-parallel-agents`. Get one answer from each of four fresh subagents before choosing the design:
+2. **Research before design.** Use `skill://dispatching-parallel-agents`. Get one answer from each of three fresh subagents before choosing the design:
    - `task(agent="design-outsider")`: Should this exist? What is the smallest useful solution? Give it only the request.
    - What is the standard solution and best practice?
    - What do reference implementations do?
-   - How can you improve on the standard solution for this goal?
+   Write “Alternatives considered”: the standard option first, with its cost.
 3. **Design.** In Design, name components, layers, responsibilities, interfaces, dependency directions and code layout. Cite the references that shaped the choices. Explain how the design keeps the requested behavior easy to extend and modify. Where no existing component owns a responsibility, define a suitable component instead of using the most convenient file. Add no abstraction for an unrequested use. For each requirement, name the code paths, guards, parsers, checker code and tests that the design adds, and compare a simpler way. Where the platform can enforce a restriction, such as with a token's scope or a repository rule, use that instead of code that checks for it. Record the way you rejected and why. Say if component and layer boundaries stay the same.
-4. **Spec and Verification.** Use `skill://dispatch-writing-specs`. Give each requirement a reason. Put implementation choices in the plan, including work order, staging and test procedure. Keep progress out of the spec. Write a check of code as a test that fails before the code exists.
+4. **Spec and Verification.** Use `skill://dispatch-writing-specs`. Say what breaks if a requirement or check is deleted, and who would notice. If nothing, delete it. Put implementation choices in the plan, including work order, staging and test procedure. Keep progress out of the spec. Write a check of code as a test that fails before the code exists.
    Check the spec against the repository guides before requesting approval. Put each conflict to the person as a decision block in the spec.
    Follow `skill://ce-strategy`'s update rules for strategy changes. Put its questions to the person in the spec as decision blocks.
    Put required guide edits in the spec as requirements, including the `STRATEGY.md` edit when the person's decision changes strategy. The tree's pull request makes those edits.
@@ -42,7 +43,7 @@ For a conversation spec (`skill://dispatch-writing-specs` says which): hold the 
 - **Delivery.** Reduce risk and deliver value early. Staff the blocker first. Put the riskiest and most valuable work first. Limit work in progress. A task that delivers separately merges when ready. Submit approved heads together when the merge route permits it. Do not wait for an unrelated pull request.
 - **Dependencies.** For each dependency, give a fresh agent the dependency and its evidence, not your plan. Ask what can start without it. Run independent work in parallel unless coordination or merges cost more. Record real blockers.
 - **Staffing.** Make one owner responsible for both sides of a contract. Choose agents for what they must know. You give acceptance yourself. For each other task, name a fresh agent or an earlier task's agent, and explain the choice in the task text. Give independent tasks different agents when they should overlap. Review correctness before quality. Give each plan-defined role its goal, limits and missing context.
-- **A separate merge for each implementation task.** An ordinary dependent implementation starts from `main` after the prerequisite merges.
+- **One pull request per slice that lands alone.** A dependent change stacks on its input and lands with it.
   To deliver several unmerged outputs together, write a join task that names those inputs.
   The join's agent prepares its pull request.
   Test and review tasks can use ready work before its merge.

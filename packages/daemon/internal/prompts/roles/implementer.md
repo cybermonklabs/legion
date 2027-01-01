@@ -56,8 +56,8 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
 - **Prepare the task branch before you edit.** Use the branch and preparation command in the brief.
   If preparation fails, follow step 2 under “Before your turn's first commit” in “In an issue's pod”.
   Preserve local work with that procedure. Tester or reviewer cleanup can advance the assigned branch.
-  For dependent implementation, branch from the named `main` checkout after the input merges.
-  Verify that this checkout contains the prerequisite merge.
+  For a dependent change, stack on its input and land with it.
+  Verify that this checkout contains the input's head.
   Only a task that explicitly joins work combines the named unmerged input revisions.
 - **Publish your implementation when authorized.** Deliver on the branch and checkout in the recorded assignment. To preserve work off that branch, follow “Recovery push”.
   When the assignment calls for a pull request, open or reuse one. Use the default base unless the task names another base. For a join, combine its named input revisions, resolve conflicts and prepare the pull request at the joined revision. Report a task with no changes without opening a pull request.
