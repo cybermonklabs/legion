@@ -256,6 +256,7 @@ use_repo(
     "com_github_googleapis_enterprise_certificate_proxy",
     "com_github_googleapis_gax_go_v2",
     "com_github_gorilla_websocket",
+    "com_github_gowebpki_jcs",
     "com_github_grafana_ai_sdk",
     "com_github_grafana_ai_sdk_providers_anthropic",
     "com_github_grafana_ai_sdk_providers_azure",

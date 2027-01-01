@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"debug/buildinfo"
+	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
 	"reflect"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gowebpki/jcs"
 	"github.com/rogpeppe/go-internal/testscript"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/sjawhar/envoy/clikit/compat"
@@ -40,10 +43,11 @@ func TestContractOutputScripts(t *testing.T) {
 }
 
 // TestCatalogueSchemaDigestAndBuild is the catalogue half of c-contract-output part (2). The
-// repository holds no schema file of legion-cli-catalogue/v1, so testdata/script/catalogue.schema.json
-// is the schema that clikit's catalogue types declare, closed to other members. compat.Decode
-// recomputes contract_digest over the RFC 8785 form of the contract members, and build must be
-// the build identity that the binary's own build information holds.
+// printed catalogue validates against testdata/script/catalogue.schema.json, the schema of
+// legion-cli-catalogue/v1. contract_digest is the SHA-256 of the contract members, every member
+// but contract_digest and build, in the RFC 8785 form that github.com/gowebpki/jcs writes, and
+// compat.Decode computes the same digest. build must be the build identity that the binary's own
+// build information holds.
 func TestCatalogueSchemaDigestAndBuild(t *testing.T) {
 	bin := cmdtest.Build(t, "envoy")
 	output, err := frameCall(t, bin, "help", "--json")
@@ -65,6 +69,10 @@ func TestCatalogueSchemaDigestAndBuild(t *testing.T) {
 	if _, err := compat.Decode([]byte(output)); err != nil {
 		t.Errorf("envoy help --json: %v", err)
 	}
+	printed, computed := jcsDigest(t, output)
+	if printed != computed {
+		t.Errorf("help --json names contract_digest %q; the SHA-256 of the RFC 8785 form (gowebpki/jcs) of its contract members is %q", printed, computed)
+	}
 	var catalogue struct {
 		Build map[string]any `json:"build"`
 	}
@@ -75,6 +83,29 @@ func TestCatalogueSchemaDigestAndBuild(t *testing.T) {
 	if want := releaseIdentity(t, bin); !reflect.DeepEqual(catalogue.Build, want) {
 		t.Errorf("help --json names build %v; the binary's build information gives %v", catalogue.Build, want)
 	}
+}
+
+func jcsDigest(t *testing.T, catalogue string) (printed, computed string) {
+	t.Helper()
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(catalogue), &members); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(members["contract_digest"], &printed); err != nil {
+		t.Fatalf("contract_digest: %v", err)
+	}
+	delete(members, "contract_digest")
+	delete(members, "build")
+	contract, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := jcs.Transform(contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(canonical)
+	return printed, hex.EncodeToString(sum[:])
 }
 
 func releaseIdentity(t *testing.T, bin string) map[string]any {
