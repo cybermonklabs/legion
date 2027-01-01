@@ -322,6 +322,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A topic that the new list lacks and does not name as left is no leave for another running process of the session: that one keeps it, and saves it again at its next read.
   Where that process ends before this read, the saved list has lost the topic for the next start.
   A time in the list's `ended` names no leave either: it is when the session lost a controller's role, and the session still follows the topic of that role.
+  A topic that the list names as left counts as left at the time of that file and not of the list, since `envoy-agent` left nothing after it wrote the file, and an unsubscribe that the list only copies is older still.
   A file that names another session is left alone, and where its words are damaged, all of the row stays.
   The mark takes only the topics out of the file, since `envoy-agent` still needs the rest, and `envoy-agent` drops the mark when it writes the file again.
   Where the listener does not answer, nothing changes, and the session tries again as for each other failure of its opening.

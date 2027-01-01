@@ -94,7 +94,8 @@ export function withoutEmptyTopics<Saved extends object>(saved: Saved, leftOut: 
 function leaveTime(change: FollowPayload, topic: string, savedAt: number): number | undefined {
   if (change.operation === "change" || change.takenFrom === undefined) return savedAt;
   const forms = topicForms(normalizeSubscriptionTopic(topic));
-  return change.unfollowed?.some((left) => forms.includes(left)) ? savedAt : undefined;
+  if (!change.unfollowed?.some((left) => forms.includes(left))) return undefined;
+  return Math.min(askedFileTime(change.takenFrom) ?? savedAt, savedAt);
 }
 
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
@@ -362,6 +363,11 @@ async function readAsked(file: string): Promise<AskedFile | undefined> {
   } finally {
     await handle.close();
   }
+}
+
+function askedFileTime(state: string): number | undefined {
+  const written = /@(\d+)$/.exec(state)?.[1];
+  return written === undefined ? undefined : Math.floor(Number(written) / 1e6);
 }
 
 async function markTaken(file: string, state: string, asked: object): Promise<void> {
