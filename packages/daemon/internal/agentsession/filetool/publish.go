@@ -121,7 +121,7 @@ func (c *fileChange) publish() (bool, error) {
 }
 
 func createNew(temp string, dir int, base string) (linked bool, err error) {
-	err = unix.Renameat2(unix.AT_FDCWD, temp, dir, base, unix.RENAME_NOREPLACE)
+	err = renameNew(temp, dir, base)
 	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EOPNOTSUPP) {
 		return false, err
 	}
