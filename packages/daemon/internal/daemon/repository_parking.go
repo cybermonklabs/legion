@@ -16,6 +16,7 @@ type readStreak struct {
 	parked   time.Time
 	tried    time.Time
 	retries  int
+	owed     bool
 	woken    bool
 	wokeOnce bool
 }
@@ -24,7 +25,7 @@ func (s *readStreak) nextTry(bounds repositoryReadBounds) (time.Time, bool) {
 	switch {
 	case s.woken:
 		return s.tried, true
-	case s.retries < bounds.parkedTries:
+	case s.retries < bounds.parkedTries || s.owed:
 		return s.tried.Add(bounds.parkedRetry), true
 	}
 	return time.Time{}, false
@@ -54,16 +55,20 @@ func (r *repositories) mayRead(name ghrepo.Repository, work bool, now time.Time,
 		return true
 	}
 	due := !now.Before(streak.tried.Add(bounds.parkedRetry))
+	hourly := streak.retries < bounds.parkedTries
 	switch {
 	case streak.woken:
 		streak.woken = false
-	case due && streak.retries < bounds.parkedTries:
+	case due && hourly:
 		streak.retries++
-	case work && (streak.retries < bounds.parkedTries || due):
+	case due && (work || streak.owed), work && hourly:
+	case work:
+		streak.owed = true
+		return false
 	default:
 		return false
 	}
-	streak.tried = now
+	streak.tried, streak.owed = now, false
 	return true
 }
 
@@ -165,9 +170,9 @@ func (w *workflowRuntime) readEnded(under ghrepo.Repository, apps appInstallatio
 	bounds, now := w.reads(), w.refresherNow()
 	parked, woken := w.repositories.readEnded(under, readError != "", apps.implement.answered || apps.review.answered, now, bounds.rereads)
 	if parked {
-		w.log.Warn("workflow: GitHub failed the daemon's reads of a repository past the retry ladder's re-reads, so no timer of the daemon reads it now; "+
-			"it is read again once each parked retry for the parked tries, for new work that needs it (an issue, a spawn or a follow), "+
-			"on GitHub's next answer for another repository of its owner, and at the daemon's start",
+		w.log.Warn("workflow: GitHub failed the daemon's reads of a repository past the retry ladder's re-reads, so the daemon's timers take the stored answer; "+
+			"it is read again once each parked retry for the parked tries, for new work that needs it (an issue, a spawn or a follow; "+
+			"past the parked tries, once each parked retry), on GitHub's next answer for another repository of its owner, and at the daemon's start",
 			"repo", under.String(), "reason", readError, "rereads", bounds.rereads, "nextTry", now.Add(bounds.parkedRetry),
 			"parkedRetry", bounds.parkedRetry.String(), "parkedTries", bounds.parkedTries)
 	}

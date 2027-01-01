@@ -9,11 +9,21 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type repositoryRequests struct{ total, charged int }
 
-var mainRepositoryRequests = map[string]repositoryRequests{}
+var mainRepositoryRequests = map[string]repositoryRequests{
+	"steady hour":                                       {total: 6, charged: 2},
+	"GitHub fails 2 h":                                  {total: 70, charged: 2},
+	"GitHub fails 25 h, then a new issue":               {total: 622, charged: 2},
+	"a name read fails 2 h":                             {total: 54, charged: 18},
+	"an unread repository fails 2 h":                    {total: 43, charged: 3},
+	"an unread repository fails 25 h, then a new issue": {total: 319, charged: 3},
+	"an App is not installed 2 h":                       {total: 38, charged: 2},
+	"a start while GitHub fails, 1 h":                   {total: 40, charged: 0},
+}
 
 type requestHarness struct {
 	w         *workflowRuntime
@@ -87,34 +97,36 @@ func TestTheRepositoryReadsSendNoMoreGitHubRequestsThanMainOnEachPath(t *testing
 	t.Parallel()
 	down := func(h *requestHarness) { h.gitHubDown(true) }
 	for _, path := range []struct {
-		name   string
-		before func(h *requestHarness)
-		run    func(t *testing.T, h *requestHarness)
+		name     string
+		before   func(h *requestHarness)
+		run      func(t *testing.T, h *requestHarness)
+		served   []string
+		recorded map[string]string
 	}{
-		{name: "steady hour", run: func(t *testing.T, h *requestHarness) { h.refresher.run(t, time.Hour) }},
+		{name: "steady hour", run: func(t *testing.T, h *requestHarness) { h.refresher.run(t, time.Hour) }, served: []string{"acme/widgets", "zeta/tools"}},
 		{name: "GitHub fails 2 h", before: down, run: func(t *testing.T, h *requestHarness) {
 			h.refresher.run(t, 2*time.Hour)
 			h.gitHubDown(false)
 			h.refresher.run(t, 3*time.Hour)
-		}},
+		}, served: []string{"acme/widgets", "zeta/tools"}},
 		{name: "GitHub fails 25 h, then a new issue", before: down, run: func(t *testing.T, h *requestHarness) {
 			h.refresher.run(t, 25*time.Hour)
 			h.gitHubDown(false)
 			deliver(t, h.w, h.client, issue("LEGION-3670", "zeta/tools", "todo", true, "", 1))
 			h.refresher.run(t, time.Hour)
-		}},
+		}, served: []string{"zeta/tools"}, recorded: map[string]string{"LEGION-3670": "zeta/tools"}},
 		{name: "a name read fails 2 h", before: func(h *requestHarness) { h.nameFails("zeta/tools", true) }, run: func(t *testing.T, h *requestHarness) {
 			h.refresher.run(t, 2*time.Hour)
 			h.nameFails("zeta/tools", false)
 			h.refresher.run(t, 3*time.Hour)
-		}},
+		}, served: []string{"acme/widgets", "zeta/tools"}},
 		{name: "an unread repository fails 2 h", run: func(t *testing.T, h *requestHarness) {
 			h.installs.setFailing(errors.New("GitHub answered 502"), "implement orbit/gadgets")
 			deliver(t, h.w, h.client, issue("LEGION-3671", "orbit/gadgets", "todo", true, "", 1))
 			h.refresher.run(t, 2*time.Hour)
 			h.installs.setFailing(nil, "implement orbit/gadgets")
 			h.refresher.run(t, 3*time.Hour)
-		}},
+		}, recorded: map[string]string{"LEGION-3671": "orbit/gadgets"}},
 		{name: "an unread repository fails 25 h, then a new issue", run: func(t *testing.T, h *requestHarness) {
 			h.installs.setFailing(errors.New("GitHub answered 502"), "implement orbit/gadgets")
 			deliver(t, h.w, h.client, issue("LEGION-3672", "orbit/gadgets", "todo", true, "", 1))
@@ -122,13 +134,13 @@ func TestTheRepositoryReadsSendNoMoreGitHubRequestsThanMainOnEachPath(t *testing
 			h.installs.setFailing(nil, "implement orbit/gadgets")
 			deliver(t, h.w, h.client, issue("LEGION-3673", "orbit/gadgets", "todo", true, "", 1))
 			h.refresher.run(t, time.Hour)
-		}},
+		}, recorded: map[string]string{"LEGION-3672": "orbit/gadgets", "LEGION-3673": "orbit/gadgets"}},
 		{name: "an App is not installed 2 h", before: func(h *requestHarness) { h.installs.setMissing(true, "review zeta/tools") }, run: func(t *testing.T, h *requestHarness) {
 			h.refresher.run(t, 2*time.Hour)
 			h.installs.setMissing(false, "review zeta/tools")
 			h.refresher.run(t, time.Hour)
-		}},
-		{name: "a restart after 13 h down, GitHub still failing", before: down, run: func(t *testing.T, h *requestHarness) {
+		}, served: []string{"acme/widgets", "zeta/tools"}},
+		{name: "a start while GitHub fails, 1 h", before: down, run: func(t *testing.T, h *requestHarness) {
 			h.refresher.run(t, time.Hour)
 		}},
 	} {
@@ -138,6 +150,17 @@ func TestTheRepositoryReadsSendNoMoreGitHubRequestsThanMainOnEachPath(t *testing
 			path.run(t, h)
 			got := h.count()
 			t.Logf("GitHub requests on %q: total=%d charged=%d", path.name, got.total, got.charged)
+			for _, repo := range path.served {
+				if entry := h.w.repositories.entryOf(repo); !entry.served() || entry.readError != "" {
+					t.Errorf("%s at the end of %q = %+v, want it served", repo, path.name, entry)
+				}
+			}
+			for key, repo := range path.recorded {
+				testwait.Eventually(t, key+" recorded on "+repo+" at the end of "+path.name, func() bool {
+					issue := recordedIssue(t, h.w, key)
+					return issue != nil && issue.Repo == repo
+				})
+			}
 			if bound, measured := mainRepositoryRequests[path.name]; measured && (got.total > bound.total || got.charged > bound.charged) {
 				t.Fatalf("%q sent %d requests, %d charged, want at most main's %d, %d charged", path.name, got.total, got.charged, bound.total, bound.charged)
 			}
