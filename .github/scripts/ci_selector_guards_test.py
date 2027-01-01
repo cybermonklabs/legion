@@ -101,7 +101,12 @@ case " $* " in
             cat "$fixture/repository-dump"
         else
             for input in "$fixture/child-proof-deps" .git/proof-loads; do
-                if [ -f "$input" ]; then sed -n 's|^@@\([^/]*\)//.*|BZLMOD_REPO_RULE:@@\1|p' "$input"; fi
+                if [ -f "$input" ]; then
+                    awk -F'//' '/^@@[^/]+\/\// {
+                        print "BZLMOD_REPO_RULE:" $1 "\n  Group 1:\n    PRECOMPUTED:starlark_semantics"
+                        print "  Group 2:\n    MODULE_FILE:Key[moduleKey=<root>]"
+                    }' "$input"
+                fi
             done
         fi
         exit 0
@@ -2167,12 +2172,18 @@ class ProofEvidenceTest(RequiredFixture):
         self.assert_selected(head, self.both, 'source file //:BUILD.bazel')
 
     def test_a_partial_repository_dump_selects_every_proof_after_retry(self):
+        self.assert_incomplete_repository_dump_selects_every_proof('BZLMOD_REPO_RULE:@@unrelated+\n')
+
+    def test_a_repository_dump_header_without_dependencies_selects_every_proof(self):
+        self.assert_incomplete_repository_dump_selects_every_proof(f'BZLMOD_REPO_RULE:@@{self.repository}\n')
+
+    def assert_incomplete_repository_dump_selects_every_proof(self, dump):
         self.configure_proofs()
         self.write('.git/child-proof-deps', f'@@{self.repository}//:payload.txt\n')
         self.write(self.marker, 'rule-digest\n')
         self.write('pkg/seed.txt', 'changed\n')
         head = self.commit('pkg/seed.txt')
-        self.write('.git/repository-dump', 'BZLMOD_REPO_RULE:@@unrelated+\n')
+        self.write('.git/repository-dump', dump)
         self.write('.git/repository-dump-trace')
         self.assert_selected(head, self.both, modes=('larger',))
         self.assertEqual(2, len((self.root / '.git/repository-dump-trace').read_text().splitlines()))

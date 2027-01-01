@@ -1756,14 +1756,15 @@ def proofs_with_changed_repository_inputs(changes, paths, other_paths, mode, cwd
         if not repos:
             return set()
         graph = repository_skyframe(cwd)
-        missing = repos - {key.removeprefix('BZLMOD_REPO_RULE:@@') for key in graph
-                           if key.startswith('BZLMOD_REPO_RULE:@@')}
+        incomplete = repos - {key.removeprefix('BZLMOD_REPO_RULE:@@') for key, dependencies in graph.items()
+                              if key.startswith('BZLMOD_REPO_RULE:@@') and dependencies}
         server = proof_server_identity(output_base)
-        if not missing and server is not None and identities == {server}:
+        if not incomplete and server is not None and identities == {server}:
             changed = repositories_with_changed_inputs(changes, paths, other_paths, cwd, graph, repos)
             if changed is not None:
                 return {proof for proof, repositories in by_proof.items() if repositories & changed}
-    print(f'Cannot verify the Bazel repository graph for {cwd or "."}; missing {sorted(missing)}', file=sys.stderr)
+    print(f'Cannot verify the Bazel repository graph for {cwd or "."}; incomplete nodes {sorted(incomplete)}',
+          file=sys.stderr)
     return DAEMON_LIVE_PROOFS.copy()
 
 
