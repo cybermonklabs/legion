@@ -6,12 +6,12 @@
 # must fail: TestALoginKeepsTheTimeItsDecisionTakes/a_clock_of_the_auth_service_2_minutes_behind/a_cutoff_30_seconds_away_taken_300ms_into_the_second
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -266,7 +266,7 @@
+@@ -269,7 +269,7 @@
  		}
  		return
  	}
 -	received := receipt{at: s.clock.Now(), now: s.answer.deps.now()}
 +	received := receipt{at: s.clock.Now(), now: s.clock.Now()}
  	if s.waiting.Add(1) <= int64(s.settings.maxWaiting) {
- 		deadline := received.at.Add(s.settings.budget)
- 		ctx, cancel := s.clock.WithDeadline(context.Background(), deadline)
+ 		turn := &turn{deciding: s.slots, committing: s.commits, ends: received.at.Add(s.settings.budget)}
+ 		ctx, cancel := s.clock.WithDeadline(context.Background(), turn.ends)
