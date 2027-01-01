@@ -4,6 +4,7 @@ package embedqueue
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -64,7 +65,7 @@ func (d Deps) PaceIntervalForTest() time.Duration {
 }
 
 func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocked, throttled bool, err error) {
-	if ready, err := deps.batchReady(ctx); err != nil || !ready {
+	if may, err := deps.mayRun(ctx); err != nil || !may {
 		return 0, 0, false, false, err
 	}
 	rows, _, err := scanPending(ctx, deps, nil, scanStart)
@@ -82,7 +83,18 @@ func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocke
 	return settled + succeeded, failed, blocked, throttled, err
 }
 
+func (d Deps) mayRun(ctx context.Context) (bool, error) {
+	err := d.askMayRun(ctx, d.Store.Pool)
+	if errors.Is(err, errQueueGateOff) || errors.Is(err, errIdentityInactive) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func Cover(ctx context.Context, deps Deps) error {
+	if may, err := deps.mayRun(ctx); err != nil || !may {
+		return err
+	}
 	_, err := coverPass(ctx, deps)
 	return err
 }
