@@ -73,7 +73,7 @@ func TestTheWindowsOfMessagesGoInBatches(t *testing.T) {
 	exec(t, f.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash) values ('message_block', 'message/' || $1 || '#b51', 'A queued text', 'new')`, ids[0])
 	exec(t, f.Pool, `insert into embedding_window_states (kind, owner_key, block_state) values ('message_block', 'message/' || gen_random_uuid(), 'gone')`)
 	exec(t, f.Pool, `insert into meaning_vectors (project_key, kind, id, owner_id, model, embedding)
-		select 'UP', 'message_block', 'message/' || $1 || '#b' || n, $1, $2, $3::text::halfvec from generate_series(1, 3) n`, ids[0], embed.BedrockModel, vector)
+		select 'UP', 'message_block', 'message/' || $1 || '#b' || n, $1, $2, $3::text::halfvec from generate_series(1, 3) n on conflict do nothing`, ids[0], embed.BedrockModel, vector)
 	apitest.FillMeaningVectors(t, t.Context(), f.Store)
 	comments := textAt(t, f, commentRows)
 

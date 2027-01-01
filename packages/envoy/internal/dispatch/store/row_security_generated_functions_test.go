@@ -331,7 +331,19 @@ func generatedStatements(t *testing.T) []string {
 	for _, function := range onePlanFunctionsThatStand() {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}
-	return statements
+	return slices.DeleteFunc(statements, ofMessages)
+}
+
+func ofMessages(statement string) bool {
+	if trigger := installedTrigger.FindStringSubmatch(statement); trigger != nil {
+		return slices.Contains(messageTables, trigger[1]) || strings.Contains(statement, `"message_id"`)
+	}
+	function := statedFunction.FindStringSubmatch(statement)
+	if function == nil {
+		return false
+	}
+	kept := keptFunction.FindStringSubmatch(function[1])
+	return kept != nil && slices.Contains(messageTables, kept[1])
 }
 
 func definitions(t *testing.T, tx pgx.Tx) map[string]string {
@@ -368,6 +380,9 @@ func unlikeGenerated(t *testing.T, database *Store, statements []string, change 
 		change(tx)
 	}
 	stood := definitions(t, tx)
+	if _, err := tx.Exec(t.Context(), `set local check_function_bodies = off`); err != nil {
+		t.Fatal(err)
+	}
 	for _, statement := range statements {
 		if _, err := tx.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("run a generated statement again: %v\n%.300s", err, statement)

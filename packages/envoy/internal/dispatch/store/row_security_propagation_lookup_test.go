@@ -307,16 +307,17 @@ func TestAPropagationUpdatesEachChildTableOnce(t *testing.T) {
 	t.Parallel()
 	for _, registry := range []struct {
 		name    string
+		open    func(*testing.T) *Store
 		classes RowSecurityList
 		tables  []string
 	}{
-		{name: "content-stage0", classes: contentSQLRegistry()},
-		{name: "content", classes: contentNewestRegistry()},
-		{name: "graph", classes: graphPropagationClasses(), tables: graphRowSecurityTables},
+		{name: "content-stage0", open: openTestStoreWithMessages, classes: contentSQLRegistry()},
+		{name: "content", open: openTestStore, classes: contentNewestRegistry()},
+		{name: "graph", open: openTestStore, classes: graphPropagationClasses(), tables: graphRowSecurityTables},
 	} {
 		t.Run(registry.name, func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := registry.open(t)
 			installPropagation(t, database, registry.classes, registry.tables...)
 			for _, repeated := range repeatedPropagationUpdates(installedPropagationLookups(t, database)) {
 				t.Error(repeated)

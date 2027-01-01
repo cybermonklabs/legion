@@ -41,10 +41,18 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 	}
 }
 
+const messageTablesGone = 20270101080000
+
+// openTestStoreWithMessages opens the schema between 20270101070000_messages_left and the drop of the message tables, which
+// the rules of an earlier stage name.
+func openTestStoreWithMessages(t *testing.T) *Store {
+	t.Helper()
+	return openMigratedTestStore(t, migrationBefore(t, messageTablesGone))
+}
+
 func openStoreThatServed(t *testing.T) *Store {
 	t.Helper()
-	const dropsWhereNoServerRan = 20270101080000
-	database := openMigratedTestStore(t, migrationBefore(t, dropsWhereNoServerRan))
+	database := openTestStoreWithMessages(t)
 	changeRow(t, database, `insert into server_build_announcements (commit) values ('a-build')`)
 	if err := database.Migrate(t.Context()); err != nil {
 		t.Fatal(err)

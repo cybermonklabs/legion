@@ -865,7 +865,7 @@ func TestTheReadRoleHasItsColumnsAgainAfterADownFileAndAMigrate(t *testing.T) {
 	} {
 		t.Run(down, func(t *testing.T) {
 			t.Parallel()
-			st := openTestStore(t)
+			st := openTestStoreWithMessages(t)
 			if err := runDownScript(t, st, down, psqlStops); err != nil {
 				t.Fatal(err)
 			}

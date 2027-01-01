@@ -82,7 +82,7 @@ func coldUnread(t *testing.T) []string {
 
 func TestAHistoryAtTheFirstSendRequestKeyColumnEndsWithTheColdGrantsOfTheReadRole(t *testing.T) {
 	t.Parallel()
-	requireColdGrantsAfterMigrate(t, OpenAtSendRequestKeyColumn, "messages.send_request_key")
+	requireColdGrantsAfterMigrate(t, OpenAtSendRequestKeyColumn)
 }
 
 func TestAHistoryBeforeTheQuestionMapRevisionsEndsWithTheColdGrantsOfTheReadRole(t *testing.T) {
@@ -95,7 +95,7 @@ func TestAHistoryBeforeTheVersionFormEndsWithTheColdGrantsOfTheReadRole(t *testi
 	requireColdGrantsAfterMigrate(t, OpenBeforeVersionForm)
 }
 
-func requireColdGrantsAfterMigrate(t *testing.T, open func(testing.TB) *store.Store, unread ...string) {
+func requireColdGrantsAfterMigrate(t *testing.T, open func(testing.TB) *store.Store) {
 	t.Helper()
 	ready(t)
 	end, bounded := testdb.ConnectEnd(t)
@@ -122,11 +122,10 @@ func requireColdGrantsAfterMigrate(t *testing.T, open func(testing.TB) *store.St
 	if !slices.Contains(want, "agent_tokens.token_hash") {
 		t.Fatalf("the cold database's census finds %v unread, which holds no withheld credential, so it shows nothing", want)
 	}
-	want = slices.Sorted(slices.Values(slices.Concat(want, unread)))
 	if len(before) <= len(want) {
 		t.Fatalf("control: before the history's Migrate the census finds %d unread columns, want more than the cold database's %d", len(before), len(want))
 	}
 	if !slices.Equal(after, want) {
-		t.Errorf("after the history's Migrate dispatch_reader cannot read %v, want %v: a cold database's, and %v", after, want, unread)
+		t.Errorf("after the history's Migrate dispatch_reader cannot read %v, want a cold database's %v", after, want)
 	}
 }

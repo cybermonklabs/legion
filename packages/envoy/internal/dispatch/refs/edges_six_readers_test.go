@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -177,6 +178,7 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
+	refstest.EmptyMessageTables(t, database)
 	targets := seedEdgeReaders(t, ctx, database.Pool)
 	restatement := graphEdgesStatement + viewText(t, kindsRestatement)
 	if count := strings.Count(restatement, blockRefProbeKindTest); count != 1 {
