@@ -2135,7 +2135,6 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
     ["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"],
     ["TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration"],
     ["TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll"],
-    ["TestTwoBuildsKeepEachPostThroughTheMigrations"],
     ["TestTwoBuildsPassMessagesBothWays"],
     [
         "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
@@ -2146,7 +2145,10 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
         "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
     ],
     ["TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated"],
-    ["TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild"],
+    [
+        "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
+        "TestTwoBuildsKeepEachPostThroughTheMigrations",
+    ],
     ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
     [
         "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
@@ -2200,7 +2202,7 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 24,
+    shard_count = 23,
     tag = "twobuild",
     tags = [
         "cpu:5",
