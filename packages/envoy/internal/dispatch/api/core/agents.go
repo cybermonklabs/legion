@@ -24,28 +24,40 @@ type AgentResponse struct {
 // AnsweredRoster returns the listener's answer with every session, whoever asks, or answers the request
 // with why there is none. Its callers leave out the sessions that the caller of r may not see.
 func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (RouteRoster, bool) {
-	if s.Deps.Envoy == nil {
-		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return RouteRoster{}, false
-	}
-
-	roster, err := s.sendRouteRoster(r.Context()).whole(r.Context(), s, true)
+	roster, err := s.AskedRoster(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return RouteRoster{}, false
 	}
-	if !roster.Answered && s.Lifetime.Err() != nil {
-		roster = s.ListRouteRoster(r.Context())
-	}
 	if !roster.Answered {
-		if roster.Reason == model.RouteReasonRefilling {
-			WriteEnvoyRefilling(w, r, roster.RetryAfter)
-			return RouteRoster{}, false
-		}
-		s.WriteEnvoyError(w, r, roster.Err)
+		s.WriteUnansweredRoster(w, r, roster)
 		return RouteRoster{}, false
 	}
 	return roster, true
+}
+
+// AskedRoster returns the listener's answer with every session, whoever asks. A roster that is not
+// Answered lists none and says why.
+func (s *Server) AskedRoster(ctx context.Context) (RouteRoster, error) {
+	if s.Deps.Envoy == nil {
+		return RouteRoster{}, nil
+	}
+	roster, err := s.sendRouteRoster(ctx).whole(ctx, s, true)
+	if err == nil && !roster.Answered && s.Lifetime.Err() != nil {
+		roster = s.ListRouteRoster(ctx)
+	}
+	return roster, err
+}
+
+func (s *Server) WriteUnansweredRoster(w http.ResponseWriter, r *http.Request, roster RouteRoster) {
+	switch {
+	case s.Deps.Envoy == nil:
+		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+	case roster.Reason == model.RouteReasonRefilling:
+		WriteEnvoyRefilling(w, r, roster.RetryAfter)
+	default:
+		s.WriteEnvoyError(w, r, roster.Err)
+	}
 }
 
 const AgentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +
@@ -53,22 +65,22 @@ const AgentRosterScope = "Project-based visibility fails closed while private pr
 	"matches it and there is no project evidence for the session. A stored session owner takes precedence over " +
 	"the owner attested by the pod."
 
-type rosterVisibility struct {
+type RosterVisibility struct {
 	Seen       map[string]bool            `json:"-" dispatch:"private"`
 	Bindings   map[string]podview.Binding `json:"-" dispatch:"private"`
 	BindingErr error                      `json:"-" dispatch:"private"`
 }
 
-func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWriter, ids []string, withPods bool) (rosterVisibility, error) {
+func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWriter, ids []string, withPods bool) (RosterVisibility, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
-		return rosterVisibility{}, err
+		return RosterVisibility{}, err
 	}
 	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), ids, viewer)
 	if err != nil {
-		return rosterVisibility{}, err
+		return RosterVisibility{}, err
 	}
-	result := rosterVisibility{Seen: seen}
+	result := RosterVisibility{Seen: seen}
 	canOwn := viewer.Person != "" && viewer.Session == "" &&
 		(CallerAtOwnSignIn(ctx) || viewer.Restricted && !viewer.AnyPrivate) &&
 		!access.SeesEveryRow(viewer) && len(seen) < len(ids)
@@ -93,7 +105,7 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 	}
 	if canOwn {
 		if err := s.addOwnedPodSessions(ctx, viewer, ids, result); err != nil {
-			return rosterVisibility{}, err
+			return RosterVisibility{}, err
 		}
 	}
 	return result, nil
@@ -116,7 +128,7 @@ const ownedPodSessionsStatement = `select listed.id
 			select from agent_sessions used
 			where used.id = listed.id and not (($4::jsonb->'sees') ?& (used.target_project_keys || used.project_key))))`
 
-func (s *Server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, ids []string, visibility rosterVisibility) error {
+func (s *Server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, ids []string, visibility RosterVisibility) error {
 	defer AuthTimeOf(ctx).Span()()
 	var candidates, owners []string
 	for _, id := range ids {
@@ -150,19 +162,23 @@ type AgentStatesQuery struct {
 }
 
 func CheckAgentStatesQuery(query AgentStatesQuery) error {
-	switch named := len(query.ID) + len(query.Role); {
-	case named == 0:
+	if len(query.ID)+len(query.Role) == 0 {
 		return Errorf(apicode.InvalidQuery,
 			"id or role is required: name each session a page draws in an id parameter of its own and each role in a "+
 				"role parameter of its own, 1 to %d values in all", contracts.KnownSessionsMax)
-	case named > contracts.KnownSessionsMax:
+	}
+	return CheckNamedAgents("id", query.ID, query.Role)
+}
+
+func CheckNamedAgents(idKey string, ids, roles []string) error {
+	if named := len(ids) + len(roles); named > contracts.KnownSessionsMax {
 		return Errorf(apicode.InvalidQuery,
-			"id and role name at most %d values in all (%d named)", contracts.KnownSessionsMax, named)
+			"%s and role name at most %d values in all (%d named)", idKey, contracts.KnownSessionsMax, named)
 	}
 	for _, parameter := range []struct {
 		key    string
 		values []string
-	}{{"id", query.ID}, {"role", query.Role}} {
+	}{{idKey, ids}, {"role", roles}} {
 		for _, value := range parameter.values {
 			switch {
 			case value == "":

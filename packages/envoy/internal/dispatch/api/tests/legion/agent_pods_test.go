@@ -362,6 +362,7 @@ func TestEachReadThatWaitsOnThePodViewOutlivesTheDefault(t *testing.T) {
 		{"/api/v2/issues/" + f.Seen.Issue + "/subscribers", 1},
 		{"/api/v1/issues/" + f.Seen.Issue + "/steps", 1},
 		{"/api/v2/agents/pods?id=" + own, 2},
+		{"/api/v2/agents?include=pod&ids=" + own, 2},
 	} {
 		reader.waits = 0
 		response := apitest.ReadOnClock(f.Rig.Handler, reader.clock, apitest.NewDispatchRequest(t, http.MethodGet, row.target, nil, apitest.SightControl))

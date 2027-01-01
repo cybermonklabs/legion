@@ -17,7 +17,11 @@ import (
 )
 
 type agentPodRow struct {
-	SessionID        string   `json:"session_id"`
+	SessionID string `json:"session_id"`
+	AgentPod
+}
+
+type AgentPod struct {
 	Pod              string   `json:"pod"`
 	State            string   `json:"state" enum:"running,restarting,killed_for_memory,evicted,pending,ended,unknown"`
 	Restarts         *int64   `json:"restarts"`
@@ -70,6 +74,17 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	rows, unavailable := s.PodsOf(w, r, visibility, ids)
+	if unavailable != "" {
+		core.WriteError(w, r, apicode.PodViewUnavailable, unavailable)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
+}
+
+// PodsOf answers the pod of each session of ids that the caller sees and that runs in one, ordered by
+// session_id, or says why no pod could be read.
+func (s *Server) PodsOf(w http.ResponseWriter, r *http.Request, visibility core.RosterVisibility, ids []string) (rows []agentPodRow, unavailable string) {
 	if visibility.BindingErr != nil && len(visibility.Seen) > 0 {
 		message := podSeriesUnavailable
 		if errors.Is(visibility.BindingErr, podview.ErrNoLocations) {
@@ -77,8 +92,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		}
 		s.Log().WarnContext(r.Context(), "dispatch: cannot read the pod bindings for the pods' series",
 			core.RefusalConversionFields(r, visibility.BindingErr, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
-		core.WriteError(w, r, apicode.PodViewUnavailable, message)
-		return
+		return nil, message
 	}
 	sessions := make([]podview.Session, 0, len(visibility.Seen))
 	for _, id := range ids {
@@ -87,8 +101,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(sessions) == 0 {
-		core.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
-		return
+		return []agentPodRow{}, ""
 	}
 	slices.SortFunc(sessions, func(left, right podview.Session) int { return strings.Compare(left.ID, right.ID) })
 	httpanswer.DeclareReadBound(w, core.PodViewReadBound)
@@ -96,27 +109,26 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.Log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series",
 			core.RefusalConversionFields(r, err, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
-		core.WriteError(w, r, apicode.PodViewUnavailable, podSeriesUnavailable)
-		return
+		return nil, podSeriesUnavailable
 	}
-	rows := make([]agentPodRow, 0, len(readings))
+	rows = make([]agentPodRow, 0, len(readings))
 	for _, reading := range readings {
 		rows = append(rows, agentPodRowOf(reading))
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
+	return rows, ""
 }
 
 const podSeriesUnavailable = "the pods' series could not be read from Cloud Monitoring"
 
 func agentPodRowOf(reading podview.Reading) agentPodRow {
-	row := agentPodRow{
-		SessionID: reading.SessionID, Pod: reading.Pod, State: string(reading.State), Restarts: reading.Restarts,
+	row := agentPodRow{SessionID: reading.SessionID, AgentPod: AgentPod{
+		Pod: reading.Pod, State: string(reading.State), Restarts: reading.Restarts,
 		CPUCores: reading.CPUCores, CPULimitCores: reading.CPULimitCores,
 		MemoryBytes: reading.MemoryBytes, MemoryLimitBytes: reading.MemoryLimit,
 		DiskBytes: reading.DiskBytes, DiskLimitBytes: reading.DiskLimit,
 		MeasuredAt: podReadTime(reading.MeasuredAt), LastTurnAt: apiform.TimestampPtr(reading.LastTurnAt),
 		TurnsReadAt: podReadTime(reading.TurnsReadAt), SpendReadAt: podReadTime(reading.SpendReadAt),
-	}
+	}}
 	if !reading.SpendReadAt.IsZero() {
 		row.SpendUSD = reading.SpendUSD
 	}

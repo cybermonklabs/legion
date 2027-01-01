@@ -13,7 +13,11 @@ import (
 )
 
 type sessionAskCount struct {
-	SessionID      string   `json:"session_id"`
+	SessionID string `json:"session_id"`
+	AskCounts
+}
+
+type AskCounts struct {
 	WaitingOnYou   int      `json:"waiting_on_you"`
 	WaitingOnAgent int      `json:"waiting_on_agent"`
 	IssueKeys      []string `json:"issue_keys"`
@@ -30,7 +34,7 @@ func sessionAskCounts(rows []core.InboxCountRow, viewer string, now time.Time) [
 		if !listed {
 			index = len(counts)
 			entries[ask.Author.ID] = index
-			counts = append(counts, sessionAskCount{SessionID: ask.Author.ID, IssueKeys: []string{}})
+			counts = append(counts, sessionAskCount{SessionID: ask.Author.ID, AskCounts: AskCounts{IssueKeys: []string{}}})
 		}
 		entry := &counts[index]
 		if ask.WaitsOn(viewer, now) {
@@ -86,13 +90,22 @@ func (s *Server) getSessionAskCounts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	login := model.CanonicalLogin(caller.ID)
-	asks, err := s.ReadInboxCountRows(r, inboxCountRowsOfSessions, "", login)
+	counts, err := s.SessionAskCounts(r, caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, sessionAskCountsRead{Sessions: sessionAskCounts(asks, login, s.Clock().Now())})
+	core.WriteJSON(w, http.StatusOK, sessionAskCountsRead{Sessions: counts})
+}
+
+// SessionAskCounts counts, for person, the open asks that each session wrote.
+func (s *Server) SessionAskCounts(r *http.Request, person model.Actor) ([]sessionAskCount, error) {
+	login := model.CanonicalLogin(person.ID)
+	asks, err := s.ReadInboxCountRows(r, inboxCountRowsOfSessions, "", login)
+	if err != nil {
+		return nil, err
+	}
+	return sessionAskCounts(asks, login, s.Clock().Now()), nil
 }
 
 func asksWaitingOn(rows []core.InboxCountRow, viewer string, now time.Time) int {
