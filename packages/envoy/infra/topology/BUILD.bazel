@@ -1,5 +1,5 @@
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 _CALLOUTD_ENV = {"ENVOY_TEST_BINARIES": json.encode({
     "command": "calloutd",
@@ -209,7 +209,7 @@ go_control_run_test(
     patch = "faults/list-without-log-readers.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":topology_test",
+    test = ":topology_test_shard_1",
 )
 
 # keep
@@ -224,7 +224,7 @@ go_control_run_test(
     patch = "faults/readers-wait-for-a-refused-setting.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":topology_test",
+    test = ":topology_test_shard_1",
 )
 
 # keep

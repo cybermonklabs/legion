@@ -271,9 +271,6 @@ func withFixedText(err error) error {
 	if err == nil || err == io.EOF {
 		return err
 	}
-	if errors.Is(err, io.ErrUnexpectedEOF) {
-		return io.ErrUnexpectedEOF
-	}
 	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return tooLarge
 	}
@@ -315,7 +312,7 @@ func (w *drainingWriter) begin(status int) {
 		w.ResponseWriter.Header().Set("Connection", "close")
 	case unread && err == nil && !bodyBoundKeepsStatus(status) && !w.staleEpoch.Load():
 		w.replace(func() {
-			apirefusal.WriteAt(w.ResponseWriter, w.req, w.form, w.tooLarge.Code, 0, w.tooLarge.Message)
+			apirefusal.Write(w.ResponseWriter, w.req, w.form, w.tooLarge.Code, w.tooLarge.Message)
 		}, false)
 	}
 }

@@ -46,32 +46,6 @@ func newDependencyResultsReader(q store.Queryer) *dependencyResultsReader {
 	}
 }
 
-// UnresolvedAdmissionBlockers keeps legacy issue closure compatible before task plans are selected.
-func (w *TaskWorkflow) UnresolvedAdmissionBlockers(ctx context.Context, q store.Queryer) ([]string, error) {
-	reader := newDependencyResultsReader(q)
-	reader.workflows[w.Issue] = w
-	var held []string
-	for _, issue := range w.blockedBy {
-		if !w.Plan.TaskForm() {
-			source, err := reader.workflow(ctx, issue)
-			if err != nil {
-				return nil, err
-			}
-			if source != nil && !source.Open && !source.Plan.TaskForm() {
-				continue
-			}
-		}
-		delivered, err := reader.issueDelivery(ctx, issue)
-		if err != nil {
-			return nil, err
-		}
-		if len(delivered) == 0 {
-			held = append(held, issue)
-		}
-	}
-	return held, nil
-}
-
 type dependencyVisibilityKey struct{}
 
 // WithDependencyVisibility scopes result reads to the projects the caller may access.
@@ -87,9 +61,7 @@ func (r *dependencyResultsReader) visible(ctx context.Context, issue string) (bo
 	defer access.Span(ctx)()
 	var project string
 	var private bool
-	err := r.q.QueryRow(ctx, `
-		select p.key, p.visibility = 'private' from issues i join projects p on p.key = i.project_key
-		where i.key = $1`, issue).Scan(&project, &private)
+	err := r.q.QueryRow(ctx, access.IssueProjectQuery, issue).Scan(&project, &private, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

@@ -299,8 +299,8 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 			paths: []string{
 				"/api/v1/asks/a0000002",
 				"/api/v1/asks/a0000002/followers",
-				"/api/v1/asks/a0000002/rewrites/stream",
 				"/api/v2/asks/a0000002",
+				"/api/v2/asks/a0000002/rewrite",
 				"/api/v2/asks/a0000002/rewrites/stream",
 				"/api/v1/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/ask/a0000002"),
 				"/api/v2/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/ask/a0000002"),
@@ -527,7 +527,7 @@ func TestAWriteRouteThatParsesNoIDActsOnTheResolvedItem(t *testing.T) {
 
 // TestAProjectScopedTokenResolvesAnotherProjectsAskByAPrefix: the project check runs behind the
 // prefix layer, so it judges the item the prefix named, and a credential scoped to one project
-// writes another project's ask as a credential that names no project does (INFRA-4799). It
+// writes another project's ask as a credential that names no project does. It
 // resolves one ask of another project by its whole id and another by its prefix, and each
 // request reaches the handler, which answers 200 with the ask the path named, resolved.
 func TestAProjectScopedTokenResolvesAnotherProjectsAskByAPrefix(t *testing.T) {

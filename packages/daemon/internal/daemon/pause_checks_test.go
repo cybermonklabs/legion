@@ -736,7 +736,9 @@ func TestPauseKeepsThePods(t *testing.T) {
 	trace := r.traced()
 	// The test is about a round that stands when the pause lands. A sweep can find stopped's round
 	// complete before the pause, and that replacement is no fault of the pause. So each replacement
-	// call waits here until the pause has landed, and its last word then reads the pause.
+	// call waits here until the pause has landed. The held call then replaces nothing: its last word
+	// reads the pause, or its bound (orphanSweep) runs out while it waits. This test is no evidence
+	// that the last word reads the pause; TestAPauseThatLandsAfterTheLastWordReadItKeepsThePod is.
 	landed := make(chan struct{})
 	var land sync.Once
 	defer land.Do(func() { close(landed) })

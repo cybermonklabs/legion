@@ -19,7 +19,7 @@ var updateAbsentFields = flag.Bool("update", false, "rewrite ../asof/testdata/ab
 const absentFieldsFixture = "../asof/testdata/absent-fields.json"
 
 // TestTheAbsentFieldsFixtureIsTheDeclarations holds ../asof/testdata/absent-fields.json to the
-// absent fields that the composed routes declare (api.Policy.AbsentFields): an object that names,
+// absent fields that the composed routes declare (routing.Policy.AbsentFields): an object that names,
 // by route, each pointer the route's past-time answer can name in Dispatch-As-Of-Absent, sorted.
 // The file is the bytes this test writes. A change to a route's list, or a hand edit of the file,
 // is red here until the file is written again:
@@ -30,18 +30,20 @@ func TestTheAbsentFieldsFixtureIsTheDeclarations(t *testing.T) {
 	server := apptest.New(t, apptest.WithoutTestHooks())
 	pointers := map[string][]string{}
 	named := map[core.RouteRef]bool{}
-	for _, route := range server.Composed {
-		fields := route.Policy().AbsentFields
-		if fields == nil || named[route.Ref()] {
-			continue
+	for _, composed := range server.Composed {
+		for _, route := range composed.Answering() {
+			fields, ref := route.Policy().AbsentFields, route.Ref()
+			if fields == nil || named[ref] && !ref.Entry {
+				continue
+			}
+			named[ref] = true
+			declared := make([]string, 0, len(fields))
+			for _, field := range fields {
+				declared = append(declared, field.Pointer)
+			}
+			slices.Sort(declared)
+			pointers[route.Key()] = declared
 		}
-		named[route.Ref()] = true
-		declared := make([]string, 0, len(fields))
-		for _, field := range fields {
-			declared = append(declared, field.Pointer)
-		}
-		slices.Sort(declared)
-		pointers[route.Key()] = declared
 	}
 	encoded, err := json.MarshalIndent(pointers, "", "  ")
 	if err != nil {

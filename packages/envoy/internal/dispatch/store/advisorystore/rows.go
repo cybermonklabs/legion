@@ -259,7 +259,6 @@ const (
 	deferredIndexSQL         = "select pg_try_advisory_lock($1)"
 	deferredIndexUnlock      = "select pg_advisory_unlock($1)"
 	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
-	deliveryChangeLogTry     = `pg_try_advisory_xact_lock(6900, 0)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 	searchIndexBuildSQL      = `select pg_try_advisory_lock($1)`
@@ -306,15 +305,12 @@ const (
 	meaningVectorIndexBuildSQL    = `select pg_try_advisory_lock($1)`
 	meaningVectorIndexBuildUnlock = `select pg_advisory_unlock($1)`
 	meaningVectorPartitionSQL     = `select pg_try_advisory_xact_lock($1)`
-	meaningVectorsFillBatchSQL    = `select written, done, paused from public.meaning_vectors_fill_batch($1)`
 	gitHubSnippetCacheSQL         = `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`
 	mergeBotStagingStartSQL       = `select pg_advisory_xact_lock(hashtextextended($1,0))`
 	sessionMovesSQL               = `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`
 	ciLaneControlsSQL             = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
 	ciLossSQL                     = `select pg_advisory_xact_lock(hashtextextended('ci-loss:' || $1, 0))`
 	mergeWindowBaseSQL            = `select pg_advisory_xact_lock(hashtextextended('merge_window_base:' || $1, 0))`
-	readinessPolicyExclusive      = `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-policy:' || $1, 0))`
-	readinessPolicyShared         = `select pg_advisory_xact_lock_shared(hashtextextended('merge-window-readiness-policy:' || $1, 0))`
 	readinessCheckSQL             = `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`
 	pushWaitsSQL                  = `select pg_advisory_xact_lock(hashtextextended('dispatch:push-waits', 0))`
 	hnswFreezeWorkTry             = `select pg_try_advisory_lock($1, 0)`
@@ -596,16 +592,13 @@ var (
 		KeyCapturedAt: "eebcf0e7",
 		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
 	}
-	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go: for
-	// a move of the waiting changes, which waits for the key (delivery.DrainPending) or tries it
-	// (delivery.ChangeMover), and in a testhooks build ahead of a session-group write (delivery's
-	// queueLockChanges). The registry times the session-group write's take alone.
+	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), untimed, and so does
+	// Go, in a testhooks build, ahead of a session-group write (delivery's queueLockChanges).
 	DeliveryChangeLog = Row{
-		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive | Tried, Scopes: Transaction, Extent: Deployment,
-		Guards:            "The order of delivery change sequence numbers as seen by a reader's watermark.",
-		Why:               "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
-		Statements:        []Statement{{Exclusive, Transaction, deliveryChangeLogSQL}, {Tried, Transaction, deliveryChangeLogTry}},
-		StatementCaptures: []StatementCapture{{Tried, Transaction, "6a84389c867c"}},
+		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:     "The order of delivery change sequence numbers as seen by a reader's watermark.",
+		Why:        "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
+		Statements: []Statement{{Exclusive, Transaction, deliveryChangeLogSQL}},
 	}
 	LegionObservations = Row{
 		Name: "legion-observations", Key: pair(literal(int64(ObservationsLockKey)), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -713,10 +706,10 @@ var (
 		KeyCapturedAt: "288e6a65",
 		Statements:    []Statement{{Tried, Transaction, eventIDsRaiseTry}},
 	}
-	// LockPriorityMembers takes PriorityMembers exclusive, through priority_members_lock, and only
-	// the SQL function priority_members_lock_shared (migration 20261206010100) takes it shared, so
-	// the row names that mode and its function apart (SQLModes), and the registry times only
-	// LockPriorityMembers' take.
+	// PriorityMembers' statement takes it exclusive, through priority_members_lock, and only the SQL
+	// function priority_members_lock_shared (migration 20261206010100) takes it shared, so the row
+	// names that mode and its function apart (SQLModes), and the registry times only the exclusive
+	// take.
 	PriorityMembers = Row{
 		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
 		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) takes it exclusive before it reads a source row. The deferred triggers on issues of migrations 20261206010101 and 20261206095643 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair, issues_priority_members_delete and issues_priority_members_rank, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",
@@ -752,7 +745,7 @@ var (
 	}
 	// No take of this registry takes MeaningVectorsOwner's key: the functions that take it run in the
 	// triggers of embeddings, in the fill's batch, meaning_vectors_fill_batch, which
-	// FillMeaningVectorsBatch calls, and in the marking of repeats, meaning_vectors_set_repeats, and
+	// store's FillMeaningVectorsBatch calls, and in the marking of repeats, meaning_vectors_set_repeats, and
 	// a move of a project's vectors, the owner repair, the repeat pass and the stale sweep each try it
 	// in a statement of their own.
 	MeaningVectorsOwner = Row{
@@ -811,13 +804,6 @@ var (
 		KeyCapturedAt: "d53d2670",
 		Statements:    []Statement{{Exclusive, Transaction, mergeWindowBaseSQL}},
 	}
-	MergeWindowReadinessPolicy = Row{
-		Name: "merge-window-readiness-policy", Key: single(extendedHash("merge-window-readiness-policy:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One repository's GitHub readiness policy: a policy write's fence holds it exclusive, and a readiness write (a status's recent check run and a subject's store) holds it shared, so each readiness write reads the policy whole.",
-		ChanceMeeting: chance64,
-		KeyCapturedAt: "5a587ea0",
-		Statements:    []Statement{{Exclusive, Transaction, readinessPolicyExclusive}, {Shared, Transaction, readinessPolicyShared}},
-	}
 	MergeWindowReadinessCheck = Row{
 		Name: "merge-window-readiness-check", Key: single(extendedHash("merge-window-readiness-check:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "The recorded GitHub readiness check runs of one commit of a repository: a status's write of a recent check run, and a subject's read of the check runs of its head and merge commit, which takes the two commits' keys in order.",
@@ -872,7 +858,7 @@ var Rows = []*Row{
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
-	&SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 }
 

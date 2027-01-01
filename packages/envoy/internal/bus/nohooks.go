@@ -76,8 +76,6 @@ func (*Client) beforeConfirmedPublishForTest(context.Context) {}
 
 func (*Client) afterInstallForTest(*nats.Conn) {}
 
-func (*Client) beforeFailedReleaseForTest() {}
-
 func (*Client) lifeEndGateForTest() {}
 
 func (*clientTestHooks) beforeCoreSubscriptionForTest() {}
@@ -154,9 +152,11 @@ type requeueHooks struct{}
 
 func (*SessionConsumers) requeueHooksNow() requeueHooks { return requeueHooks{} }
 
-func (requeueHooks) faulted() bool { return false }
+func (requeueHooks) afterShortAckWait(short, _ time.Duration) time.Duration { return short }
 
-func (requeueHooks) held(context.Context) (held bool, err error) { return false, nil }
+func (requeueHooks) afterShortUpdate(_ context.Context, err error) error { return err }
+
+func (requeueHooks) aroundWait(_ context.Context, wait func() error) func() error { return wait }
 
 type pullTestHooks struct{}
 

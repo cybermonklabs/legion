@@ -54,7 +54,7 @@ func (c *roleCalls) watch(config *pgxpool.Config) { config.ConnConfig.Tracer = c
 // TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce: a call in the transaction of each file would read the whole
 // catalog more than a hundred times. The one call at the end must not hold a table against its readers, so each table has
 // its open policy by then. The release before stands on no file from openRoleMigration
-// to lastOfOpenRole, and on no later one that names the role, or a function or a table that a file it lacks makes, or
+// to lastOfOpenRole, and on no later one that names the role, or a function, a policy or a table that a file it lacks makes, or
 // that drops a table, because one of them can name it.
 func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 	t.Parallel()
@@ -69,7 +69,10 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		database := storeWithPool(t, copyOfTemplate(t, admin, template), calls.watch)
 		var others []int
 		for _, migration := range shippedMigrations(t) {
-			if migration.Version > lastOfOpenRole && !strings.Contains(migration.SQL, OpenRole) && !strings.Contains(migration.SQL, "public.dispatch_session_recorded(") && !strings.Contains(migration.SQL, "public.table_copies") && !strings.Contains(migration.SQL, "\ndrop table ") {
+			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "alter policy dispatch_search_", "public.table_copies", "\ndrop table "}, func(made string) bool {
+				return strings.Contains(migration.SQL, made)
+			})
+			if migration.Version > lastOfOpenRole && !rests {
 				others = append(others, migration.Version)
 			}
 		}

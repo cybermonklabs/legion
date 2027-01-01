@@ -18,25 +18,29 @@ func IssueProjectClause(keyExpr, viewerParam string) string {
 func IssueKeyHiddenClause(keyExpr, viewerParam string) string {
 	return clause("IssueKeyHiddenClause", `(case when exists (select 1 from issues held_issue where held_issue.key = `+keyExpr+`)
 		then not `+IssueProjectClause(keyExpr, viewerParam)+`
-		else exists (select 1 from projects named
-			where named.key = substring(`+keyExpr+` from '^(.*)-[^-]*$') and not `+ProjectClause("named.key", viewerParam)+`) end)`)
+		else `+unseenProjectSQL(`array[substring(`+keyExpr+` from '^(.*)-[^-]*$')]`, viewerParam)+` end)`)
 }
 
 // ProjectKeyHiddenClause is true of a key that names a project which the viewer may not read. A key that no project
 // holds, or null, hides nothing.
 func ProjectKeyHiddenClause(keyExpr, viewerParam string) string {
-	return clause("ProjectKeyHiddenClause", `exists (select 1 from projects named
-		where named.key = `+keyExpr+` and not `+ProjectClause("named.key", viewerParam)+`)`)
+	return clause("ProjectKeyHiddenClause", unseenProjectSQL(`array[`+keyExpr+`]`, viewerParam))
 }
 
 // MissesListedProjectClause is true of a viewer whose credential lists a project that the viewer doesn't see, such as one
 // that the person of the credential has left. The list alone can't tell that from one they never were in. The list of a
 // token that lost a project no longer names it, so the projects that such a token was issued for count. What such a
-// credential wrote outside any project can hold that project's words. It names public.projects, so a statement bound at a
-// cut judges the list by the projects of the present.
+// credential wrote outside any project can hold that project's words.
 func MissesListedProjectClause(viewerParam string) string {
-	return clause("MissesListedProjectClause", `exists (select 1 from public.projects listed
-		where coalesce(nullif(`+viewerParam+`::jsonb->'issued', 'null'), `+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
+	return clause("MissesListedProjectClause", unseenProjectSQL(`array(select jsonb_array_elements_text(
+		coalesce(nullif(`+viewerParam+`::jsonb->'issued', 'null'), nullif(`+viewerParam+`::jsonb->'lists', 'null'))))`, viewerParam))
+}
+
+// unseenProjectSQL asks the tables' owner, since a request under the row policies can't tell a hidden project from a key that
+// no project holds. A statement bound at a cut judges by the projects of the present.
+func unseenProjectSQL(keys, viewerParam string) string {
+	return `(not ` + ViewerFlag(viewerParam, "all") + ` and public.dispatch_projects_unseen(` + keys + `,
+		array(select jsonb_array_elements_text(` + viewerParam + `::jsonb->'sees'))))`
 }
 
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
@@ -79,7 +83,7 @@ func MessagePartiesSQL(idExpr string) string {
 func postPartiesSQL(kind, table, answers, addressed, idExpr string) string {
 	post := `post.` + answers + ` as answers, post.author, ` + addressed + ` as addressed`
 	return `(select case when coalesce(cardinality(post_node.parties), 0) = 0
-				or not (select public.dispatch_privacy_active())
+				or not (select public.dispatch_privacy_active() or ` + store.MayHideSQL + `)
 			then post_node.parties
 			else post_node.parties || array(
 				with recursive above as (
@@ -107,7 +111,7 @@ func postPartiesSQL(kind, table, answers, addressed, idExpr string) string {
 // the id of the conversation's first message. The agent that wrote it reads that message, and stands here without the exemption.
 func ConversationPartiesSQL(rootIDExpr string) string {
 	return `(select case when coalesce(cardinality(root_node.parties), 0) = 0
-				or not (select public.dispatch_privacy_active())
+				or not (select public.dispatch_privacy_active() or ` + store.MayHideSQL + `)
 			then root_node.parties
 			else root_node.parties || array(
 				select distinct stands.party from messages began
@@ -125,8 +129,8 @@ func writingSession(actor string) string {
 }
 
 // DirectMessageClause passes the direct message idExpr by those whom its reader has to be allowed to see: the parties of its
-// conversation and, while a project is private, the session that wrote it and the one that wrote the conversation's first
-// message. The stored parties name the author and the target of the first message, and an agent that works for a person writes
+// conversation and, while a project is private or a person may be limited, the session that wrote it and the one that wrote the
+// conversation's first message. The stored parties name the author and the target of the first message, and an agent that works for a person writes
 // as that person, so they do not name its session.
 //
 // Two sessions need not see the others then, and stand there as "reader:session:<id>" too: the one that the conversation is
@@ -137,7 +141,7 @@ func DirectMessageClause(idExpr, viewerParam string) string {
 }
 
 func partiesClause(parties, viewerParam string) string {
-	return `(select ` + PartyClause("stated.parties", viewerParam) + ` from (select ` + parties + ` as parties offset 0) stated)`
+	return `(` + EveryRowSeen(viewerParam) + ` or (select ` + PartyClause("stated.parties", viewerParam) + ` from (select ` + parties + ` as parties offset 0) stated))`
 }
 
 // DirectPostPartiesSQL is the parties of the post of a direct conversation with the id of idExpr, which is kept as a message or as a
@@ -204,7 +208,7 @@ func ResultClause(resultExpr, viewerParam string) string {
 // StoreNodeClause passes a node the graph store holds alone, the graph_nodes row at alias: by the project where the row
 // names one, else by its conversation's party rule where it names parties. Null and empty parties alike name none (a
 // scope write can store either). A node of neither passes for every reader, except a question that was asked of the command
-// bar: it can hold a private project's words, and nobody can tell from its row. So once a project is private, it passes
+// bar: it can hold a hidden project's words, and nobody can tell from its row. So unless the reader sees every row, it passes
 // a person at their own sign-in and the session that asked it, unless that session's list names a project that it doesn't
 // see (MissesListedProjectClause), and no other agent or token of the person. The caller of the clause holds such a
 // question to its author.
@@ -219,7 +223,7 @@ func StoreNodeClause(alias, viewerParam string) string {
 // private. A run that a person started names their login as its maker, and a session can carry the same name, so the
 // maker's kind counts too.
 func unplacedQuestionClause(alias, viewerParam string) string {
-	return `(` + viewerParam + `::jsonb->>'private' = 'false' or ` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "own_sign_in") + `
+	return `(` + viewerParam + `::jsonb->>'private' = 'false' and ` + ViewerFlag(viewerParam, "open") + ` or ` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "own_sign_in") + `
 			or ` + alias + `.made_by->>'kind' = 'session' and ` + alias + `.made_by->>'id' = ` + viewerParam + `::jsonb->>'session'
 				and not ` + MissesListedProjectClause(viewerParam) + `)`
 }
