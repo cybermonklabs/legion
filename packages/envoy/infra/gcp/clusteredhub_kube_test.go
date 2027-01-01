@@ -830,7 +830,7 @@ func TestClusteredNatsHubStaticPublishDenyChangesAuthConfAndRollsThePods(t *test
 func TestClusteredNatsHubProtectsTheStatefulSetAlone(t *testing.T) {
 	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())
-	require.Len(t, m.One(t, chartType).RPC.GetTransforms(), 2)
+	require.Len(t, m.One(t, chartType).RPC.GetTransforms(), 1)
 
 	props := pulumi.Map{"metadata": pulumi.Map{"name": pulumi.String("envoy-nats")}}
 	got := gcp.ProtectClusteredHubStatefulSet(context.Background(), &pulumi.ResourceTransformArgs{

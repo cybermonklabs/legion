@@ -145,8 +145,8 @@ func serveEnvoyInfra(t *testing.T) (port int) {
 
 type newHub struct {
 	*hubStack
-	hub           *accountgatetest.Hub
-	withConfigMap bool
+	hub                       *accountgatetest.Hub
+	withConfigMap, withStores bool
 }
 
 func (h *newHub) program(ctx *pulumi.Context) error {
@@ -169,8 +169,7 @@ func (h *newHub) program(ctx *pulumi.Context) error {
 		needed = append(needed, proofs)
 	}
 	stores := struct{ name, hash pulumi.String }{pulumi.String(path.Base(newHubStoresJob)), "example-hash"}
-	var compared pulumi.CustomResourceState
-	if err := ctx.RegisterResource("envoy-infra:index:AccountGate", "accounts", pulumi.Map{
+	inputs := pulumi.Map{
 		"kubeconfig": pulumi.String(h.kubeconfig), "namespace": pulumi.String(accountgatetest.Namespace),
 		"statefulSetName": hub.StatefulSetName, "serviceName": pulumi.String(accountgatetest.Service),
 		"accounts": hub.Accounts, "fileConfigMapName": hub.FileConfigMapName,
@@ -178,8 +177,12 @@ func (h *newHub) program(ctx *pulumi.Context) error {
 			"namespace": pulumi.String(accountgatetest.JobNamespace), "serviceAccountName": pulumi.String(accountgatetest.JobAccount),
 			"image": pulumi.String(accountgatetest.Image),
 		},
-		"storesJob": pulumi.Map{"namespace": pulumi.String(accountgatetest.Namespace), "name": stores.name, "hash": stores.hash},
-	}, &compared, pulumi.Version("0.0.1"), pulumi.DependsOn(needed)); err != nil {
+	}
+	if h.withStores {
+		inputs["storesJob"] = pulumi.Map{"namespace": pulumi.String(accountgatetest.Namespace), "name": stores.name, "hash": stores.hash}
+	}
+	var compared pulumi.CustomResourceState
+	if err := ctx.RegisterResource("envoy-infra:index:AccountGate", "accounts", inputs, &compared, pulumi.Version("0.0.1"), pulumi.DependsOn(needed)); err != nil || !h.withStores {
 		return err
 	}
 	_, err = batchv1.NewJob(ctx, string(stores.name), &batchv1.JobArgs{
@@ -233,14 +236,20 @@ func (h *newHub) servers() {
 // One update with a file with accounts makes a hub of which nothing existed, and the empty ConfigMap of the
 // proof. AccountGate waits for the servers and compares them, though no login service and no other client is
 // connected, and only then the Job starts that makes the stores. The next update writes nothing. Where the
-// stack does not make the ConfigMap, the update fails and names it, and that Job does not start.
+// first update has no such Job, it compares too, and the one that brings the Job compares once more before the
+// Job starts. Where the stack does not make the ConfigMap, the update fails and names it, and that Job does
+// not start.
 func TestAccountGateCompareLetsTheFirstDeployOfANewHubThroughByPulumi(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
 	plugins := pulumiPlugins(t)
-	for name, withConfigMap := range map[string]bool{"with the ConfigMap of the proof": true, "without it": false} {
+	for name, row := range map[string]struct{ withConfigMap, withStores bool }{
+		"with the ConfigMap of the proof":               {true, true},
+		"without it":                                    {false, true},
+		"with the Job of the stores in the next update": {true, false},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			h := &newHub{hubStack: &hubStack{t: t, api: newHubAPI(), limit: hubAPILimit, args: accountsHub()}, hub: accountgatetest.New(t), withConfigMap: withConfigMap}
+			h := &newHub{hubStack: &hubStack{t: t, api: newHubAPI(), limit: hubAPILimit, args: accountsHub()}, hub: accountgatetest.New(t), withConfigMap: row.withConfigMap, withStores: row.withStores}
 			jobs := &jobsAPI{hubAPI: h.api, open: func() (k8s.Interface, error) { return kubeclient.Open(h.kubeconfig) }}
 			server := httptest.NewServer(jobs)
 			t.Cleanup(server.Close)
@@ -253,13 +262,20 @@ func TestAccountGateCompareLetsTheFirstDeployOfANewHubThroughByPulumi(t *testing
 			var err error
 			writes := h.api.writesOf(func() { err = h.deploy() })
 			require.Equal(t, make([]uint64, len(accountgatetest.Members)), h.hub.Connections())
-			if !withConfigMap {
+			if !row.withConfigMap {
 				require.ErrorContains(t, err, natsproof.ProofsConfigMap)
 				require.NotContains(t, writes, "WRITE "+newHubStoresJob)
 				return
 			}
 			require.NoError(t, err)
 			before(t, writes, newHubStatefulSet, newHubCompareJob)
+			if !row.withStores {
+				require.NotContains(t, writes, "WRITE "+newHubStoresJob)
+				require.Contains(t, h.api.data(newHubProofs), natsproof.LayoutKey)
+				h.withStores = true
+				writes = h.api.writesOf(func() { require.NoError(t, h.up()) })
+			}
+			before(t, writes, newHubCompareJob, newHubStoresJob)
 			before(t, writes[slices.Index(writes, "WRITE "+newHubCompareJob):], newHubProofs, newHubStoresJob)
 			settings, err := gcp.ResolveClusteredNatsHub(h.args)
 			require.NoError(t, err)

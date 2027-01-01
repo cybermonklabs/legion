@@ -2625,6 +2625,7 @@ The stack's declaration of it never changes the live data: else a later deploy t
 **The first deploy of a new hub with accounts needs no second one.**
 One deploy can make the hub, this ConfigMap and the stores.
 It waits for the servers, compares them, and only then starts the Job that makes the stores.
+Where a later deploy brings that Job, the first one compares too, and the later one compares once more before the Job starts.
 No login service has to run for the comparison.
 
 **It asks in each update,** and in a preview it reads and starts nothing.

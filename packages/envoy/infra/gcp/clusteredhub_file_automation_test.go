@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
 	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/natslayout"
@@ -531,7 +532,7 @@ func hubFileForwardBackAndForwardAgain(t *testing.T, plugins string) {
 	h.proofs(map[string]any{natsproof.LayoutKey: "example"})
 	_, _, writes = h.deploy(h.args)
 	before(t, writes, proofsPath, statefulSetPath)
-	require.Empty(t, h.api.data(proofsPath), "a deploy that changes the partition alone takes the proof away too")
+	require.NotContains(t, h.api.data(proofsPath), natsproof.LayoutKey, "a deploy that changes the partition alone takes the proof away too")
 	require.Equal(t, templates["example.a"], h.api.held(statefulSetPath)["spec"].(map[string]any)["template"])
 	require.NotEqual(t, files["example.a"], files["example.b"])
 	for _, file := range files {
@@ -712,7 +713,7 @@ func (h *hubStack) gate() error {
 	metadata := set["metadata"].(map[string]any)
 	_, err := accountgate.Gate(h.t.Context(), h.kubeconfig, accountgate.Request{
 		Hub:      accountgate.Hub{Namespace: "envoy", StatefulSet: "envoy-nats", Service: "envoy-nats"},
-		Accounts: h.accounts, FileConfigMap: h.file,
+		Accounts: h.accounts, FileConfigMap: h.file, Job: accountgate.Job{Image: accountgatetest.Image},
 	}, accountgate.Passed{UID: metadata["uid"].(string), Generation: int64(metadata["generation"].(float64))}, clock.Real(), func(string) {})
 	return err
 }

@@ -132,18 +132,27 @@ func TestAccountGateCompareRunsWhereTheProofOrTheServersHaveChanged(t *testing.T
 // The first deploy of a hub that starts with accounts goes through by itself. The cluster holds nothing of the
 // hub before it, and it makes the empty ConfigMap of the proof and the StatefulSet. It waits for the servers
 // and compares them, though no client is connected, so no login service either. The Job that makes the
-// stores can start only after that. The next deploy compares nothing. Where nobody makes the ConfigMap, the
-// deploy fails and names it.
+// stores can start only after that. The next deploy compares nothing. Where the first deploy has no such Job,
+// it compares all the same, and the one that brings the Job compares once more before the Job can start. Where
+// nobody makes the ConfigMap, the deploy fails and names it.
 func TestAccountGateCompareLetsTheFirstDeployOfANewHubThrough(t *testing.T) {
 	t.Parallel()
-	for name, made := range map[string]bool{"with the ConfigMap of the proof": true, "without it": false} {
+	stores := &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Hash: "first"}
+	for name, row := range map[string]struct {
+		made bool
+		with *accountgate.StoresJob
+	}{
+		"with the ConfigMap of the proof":               {true, stores},
+		"without it":                                    {false, stores},
+		"with the Job of the stores in the next deploy": {true, nil},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			s := &stack{Hub: accountgatetest.New(t), t: t, stores: &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Hash: "first"}}
+			s := &stack{Hub: accountgatetest.New(t), t: t, stores: row.with}
 			s.Readings = 5
 			text := s.File(accountgatetest.Accounts)
 			require.NoError(t, accountgate.Withdraw(testwait.Context(t), s.Kubeconfig, accountgatetest.Namespace, clock.Real()))
-			if made {
+			if row.made {
 				s.SetProofs(accountgatetest.Namespace, nil)
 			}
 			s.Write(text)
@@ -159,15 +168,25 @@ func TestAccountGateCompareLetsTheFirstDeployOfANewHubThrough(t *testing.T) {
 			now.Advance(time.Minute)
 			err := <-ended
 			require.Equal(t, make([]uint64, len(accountgatetest.Members)), s.Connections())
-			if !made {
+			if !row.made {
 				require.ErrorContains(t, err, natsproof.ProofsConfigMap)
 				require.Zero(t, s.last)
 				require.Nil(t, s.Proofs(accountgatetest.Namespace))
 				return
 			}
-			require.NoError(t, err)
-			require.Equal(t, 1, s.Jobs())
-			require.Equal(t, map[string]string{natsproof.LayoutKey: s.Digest(text)}, s.Proofs(accountgatetest.Namespace))
+			requireCompared := func() {
+				t.Helper()
+				require.NoError(t, err)
+				require.Equal(t, 1, s.Jobs())
+				require.Equal(t, map[string]string{natsproof.LayoutKey: s.Digest(text)}, s.Proofs(accountgatetest.Namespace))
+			}
+			requireCompared()
+			if row.with == nil {
+				s.requireNothing(text)
+				s.stores, s.clock = stores, clock.Real()
+				err = s.gate(text, 0)
+				requireCompared()
+			}
 			s.storesJob("first", batchv1.JobComplete)
 			s.requireNothing(text)
 		})
