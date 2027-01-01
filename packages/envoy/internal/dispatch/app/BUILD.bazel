@@ -35,9 +35,9 @@ go_test(
         "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",  # keep
     ],
     deps = [
-        "//packages/envoy/internal/dispatch/platform/routing",
         ":app",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apptest",
+        "//packages/envoy/internal/dispatch/platform/routing",
     ],
 )
