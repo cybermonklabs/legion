@@ -1129,7 +1129,10 @@
 #       whatever that line says, and refuses a copy whose search_items has no keyword index. prepare.json's
 #       keyword_index_option says whether it was expected, whether prepare waited and how many keyword
 #       indexes there are. Then VACUUM (FREEZE, ANALYZE) and
-#       CHECKPOINT on dispatch in the SQL pod, which end the copy's build: its ready time is frozen_at,
+#       CHECKPOINT on dispatch in the SQL pod, and alter database dispatch set
+#       max_parallel_maintenance_workers = 0, which a migration gave production's database and a restore
+#       keeps nothing of: last, since an index build or a vacuum after it would run in one process. A
+#       copy that does not keep it is refused. They end the copy's build: its ready time is frozen_at,
 #       the copy server's now() read once the checkpoint has ended, which loadgen copy -mark-ready
 #       writes once into copy.json's ready_at (a ready_at already there stops prepare); loadgen
 #       job-files of instance.json, copy.json, the
