@@ -110,6 +110,7 @@ pass "shape --print-requests gives, with no call to the cluster, what the shape 
 
 part_requests_derive() {
 
+local up_args=("${no_server_args[@]}")
 local printed prep=${cloudsql_prefix}prep1-a1b2c3
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-requests-derive FAKE_FAST_SLEEP='70 30 10'

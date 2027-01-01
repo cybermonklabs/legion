@@ -4478,7 +4478,9 @@ other_stand_in_args=(--chat-no-record "the test's answerer has no record of the 
   --broker-no-record "the test's broker has no record of the day")
 stand_in_args=("${other_stand_in_args[@]}" "${identity_no_record[@]}" "${file_store_no_record[@]}")
 embed_args=(--embed-no-record "no record of production's embedding calls holds the test's day" --stub-embed-latency 250ms --stub-embed-documents-latency 100ms)
-up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy "${stand_in_args[@]}" --legion-sample "$legion_sample")
+pass_off=(--production-env DISPATCH_VERSION_PASS=off)
+no_server_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy "${stand_in_args[@]}" --legion-sample "$legion_sample")
+up_args=("${no_server_args[@]}" "${pass_off[@]}")
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37
 readonly billing_label_key=accounting.example/session
 readonly server_ended='loadgen server-log: the server ended with status 1'
@@ -5890,6 +5892,7 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
   replay_fetch_parts() { printf 'download-seed\n' >>"$local_trace"; }
   jq '.seed.migration = 114' "$seeded" >"$RUN_DIR/default.json"
   trap - EXIT
+  CMD=all
   cmd_all --namespace "$ns" --profile quick --manifest "$RUN_DIR/default.json" 2>"$RUN_DIR/notes"
   trap - EXIT
   [ ! -s "$local_trace" ] || fail 'all downloaded the default seed or ran a replay'
@@ -7248,6 +7251,7 @@ part_named_shape_stop() { named_shape_holds stop:DISPATCH_MEANING_PREWARM_SCOPE=
 
 part_named_calibrate() {
 
+local up_args=("${no_server_args[@]}")
 calibrate_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-named-calibrate
@@ -8804,7 +8808,7 @@ rm -f "$fake/gh.log"
 : >"$fake/go.log"
 : >"$fake/curl.log"
 LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets \
-  run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" "${stand_in_args[@]}" \
+  run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" "${stand_in_args[@]}" "${pass_off[@]}" \
   --dispatch-image "$envimg" --listener-image "$listenerimg" --nats-image "$natsimg" "${cloudsql_args[@]}" --log-run i0042-3
 ((RC == 0)) || fail "up in in-cluster mode exited $RC: $(cat "$tmp/out")"
 PATH=$real_path python3 - "$fake/applied.yaml" "$LOADTEST_IMAGE" <<'PY' || fail "up applied a server whose log the run's loadgen does not keep"
@@ -8868,12 +8872,12 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-image "
 ((RC != 0)) || fail "up accepted --dispatch-image outside in-cluster mode"
 grep -qF 'in-cluster mode' "$tmp/out" || fail "up's refusal of --dispatch-image outside in-cluster mode does not say so: $(cat "$tmp/out")"
 LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets \
-  run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" "${stand_in_args[@]}" \
+  run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" "${stand_in_args[@]}" "${pass_off[@]}" \
   --dispatch-image "$envimg" --listener-image "$listenerimg" --stored-order-source "$commit_ok" "${cloudsql_args[@]}"
 ((RC != 0)) || fail "in-cluster up accepted --stored-order-source"
 : >"$fake/curl.log"
 LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets \
-  run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" "${stand_in_args[@]}" \
+  run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" "${stand_in_args[@]}" "${pass_off[@]}" \
   --dispatch-image "$envimg" --listener-image ghcr.io/cybermonklabs/legion/envoy:listener "${cloudsql_args[@]}"
 ((RC != 0)) || fail "in-cluster up accepted a --listener-image with no digest"
 grep -qF "image 'ghcr.io/cybermonklabs/legion/envoy:listener' names no digest" "$tmp/out" || fail "in-cluster up's refusal of a listener image with no digest does not name it: $(cat "$tmp/out")"
@@ -9491,19 +9495,23 @@ part_tenfold() {
 
 local mix_args dump_args fimg fake_args
 tenfold_case "$tmp/root-tenfold"
-local before=0 from
-run_cluster_override 'up_run() { note "the run starts"; exit 0; }' tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${dump_args[@]}" "${fake_args[@]}" "${mix_args[@]}"
-{ ((RC == 0)) && [ "$(grep -nE 'will hold no value of DISPATCH_VERSION_PASS|the run starts' "$tmp/out" | sed -E 's/.*(will hold no value|the run starts).*/\1/' | paste -sd'|')" = "will hold no value|the run starts" ]; } ||
-  fail "tenfold with no value of the version pass does not say so once before it makes anything (exit $RC): $(tail -n 5 "$tmp/out")"
+local before=0 from given want
 # shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
 run_cluster_override 'up_run() { :; }; restore_run() { note "the restore takes bucket [$1] and claim [${5:-}]"; exit 0; }' tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" \
   --dump-claim small-dump --dump-prefix "$restore_prefix" --private-projects none --public-projects "$public_projects" "${fake_args[@]}" "${mix_args[@]}"
 { ((RC == 0)) && grep -qF 'the restore takes bucket [] and claim [small-dump]' "$tmp/out"; } ||
   fail "tenfold does not give its restore the claim of --dump-claim (exit $RC): $(tail -n 5 "$tmp/out")"
 tenfold_case "$tmp/root-tenfold"
+for given in DISPATCH_VERSION_PASS=on DISPATCH_VERSION_PASS= DISPATCH_EXAMPLE=off; do
+  run_cluster tenfold "${up_args[@]/DISPATCH_VERSION_PASS=off/$given}" --dispatch-commit "$commit_ok" "${dump_args[@]}" "${fake_args[@]}" "${mix_args[@]}"
+  [[ $given == DISPATCH_VERSION_PASS=on ]] && want=on || want=
+  { ((RC != 0)) && grep -qF "tenfold: DISPATCH_VERSION_PASS is '$want': give --production-env DISPATCH_VERSION_PASS=off" "$tmp/out"; } ||
+    fail "tenfold given $given started, or does not name the version pass's value (exit $RC): $(tail -n 5 "$tmp/out")"
+done
+no_create || fail "tenfold created something before it refused servers that may run the version pass"
 [ ! -f "$fake/kubectl.log" ] || before=$(wc -l <"$fake/kubectl.log")
 FAKE_BUILD_SETTINGS=DISPATCH_VERSION_PASS run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
-  --private-projects none --public-projects "$public_projects" "${fake_args[@]}" "${mix_args[@]}" --production-env DISPATCH_VERSION_PASS=off
+  --private-projects none --public-projects "$public_projects" "${fake_args[@]}" "${mix_args[@]}"
 ((RC == 0)) || fail "tenfold exited $RC: $(cat "$tmp/out")"
 jq -e '.version_pass == {flag: "--production-env", value: "off", set: true}' "$fake/runner/work/steps/tf/layout.json" >/dev/null ||
   fail "tenfold's replay does not record the version pass with its value and that the build took it: $(jq -c .version_pass "$fake/runner/work/steps/tf/layout.json")"
@@ -10451,7 +10459,7 @@ jq -e '. == {layout: "split",
     {name: "dispatch-worker", roles: ["worker"], replicas: 1, cpu: "4", memory: "8Gi", pools: {}}],
   pods: [{pod: "dispatch-a1", deployment: "dispatch", roles: ["api", "rooms"]}, {pod: "dispatch-a2", deployment: "dispatch", roles: ["api", "rooms"]},
     {pod: "dispatch-worker-w1", deployment: "dispatch-worker", roles: ["worker"]}],
-  version_pass: {flag: null, value: null, set: false, why: "neither --production-env nor --dispatch-env gives DISPATCH_VERSION_PASS, so the servers run the default of their build"}}' "$run_dir/steps/lj/layout.json" >/dev/null ||
+  version_pass: {flag: "--production-env", value: "off", set: false, why: .version_pass.why}}' "$run_dir/steps/lj/layout.json" >/dev/null ||
   fail "layout.json does not give the layout, each Deployment and each pod's Deployment and roles: $(cat "$run_dir/steps/lj/layout.json" 2>/dev/null)"
 cmp -s "$run_dir/steps/lj/layout.json" "$fake/runner/work/steps/lj/layout.json" || fail "layout.json did not reach the runner's step directory"
 grep -qF '"pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":1,' "$fake/runner/work/steps/lj/cgroup.jsonl" 2>/dev/null ||
@@ -10574,7 +10582,7 @@ envimg=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'b%.0s' {1..64})
 oldimg=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'a%.0s' {1..64})
 incluster_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" "${stand_in_args[@]}"
   --dispatch-image "$envimg" --listener-image "ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'c%.0s' {1..64})"
-  --legion-sample "$legion_sample")
+  --legion-sample "$legion_sample" "${pass_off[@]}")
 mix_args=(--mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 2m --name ts "${embed_args[@]}")
 seed_fake_args=(--github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"
   --merge-window-no-record "the test's merge window worker has no record of the day" --merges-per-day 100)
@@ -13270,7 +13278,7 @@ readonly production_settings=(DISPATCH_MEANING_GRAPH_BUILD_MEMORY DISPATCH_MEANI
   DISPATCH_INDEX_UPKEEP_TABLES DISPATCH_MEANING_PREWARM_SCOPE DISPATCH_MEANING_PREWARM_SESSIONS DISPATCH_VERSION_PASS)
 readonly production_flags=(--production-env DISPATCH_MEANING_GRAPH_BUILD_MEMORY=96GB --production-env DISPATCH_MEANING_GRAPH_BUILD_CPUS=6
   --production-env DISPATCH_MEANING_GRAPH_BUILD_WORKERS=0 --production-env 'DISPATCH_INDEX_UPKEEP_TABLES=public.meaning_vectors_p_*'
-  --production-env DISPATCH_MEANING_PREWARM_SCOPE=graphs --production-env DISPATCH_MEANING_PREWARM_SESSIONS=3 --production-env DISPATCH_VERSION_PASS=off)
+  --production-env DISPATCH_MEANING_PREWARM_SCOPE=graphs --production-env DISPATCH_MEANING_PREWARM_SESSIONS=3)
 
 part_shape_production_env() {
 
@@ -13308,7 +13316,7 @@ shape_prewarm_run "$tmp/root-shape-production-unlisted" "" restart:DISPATCH_MEAN
 unset FAKE_BUILD_SETTINGS
 ! grep -qF DISPATCH_MEANING_PREWARM_SESSIONS "$fake/kubectl.log" ||
   fail "a build that lists no DISPATCH_MEANING_PREWARM_SESSIONS was given one: $(grep -F DISPATCH_MEANING_PREWARM_SESSIONS "$fake/kubectl.log")"
-[ -n "$(kline 'set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=on DISPATCH_ARMS_NOTE=a=b DISPATCH_MEANING_GRAPH_BUILD_MEMORY=96GB')" ] ||
+[ -n "$(kline 'set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=on DISPATCH_ARMS_NOTE=a=b DISPATCH_VERSION_PASS=off DISPATCH_MEANING_GRAPH_BUILD_MEMORY=96GB')" ] ||
   fail "the servers' first start does not carry the settings the build lists: $(grep -F 'set env deployment/dispatch' "$fake/kubectl.log")"
 name=DISPATCH_MEANING_PREWARM_SESSIONS
 jq -e --arg n "$name" '.production_env[$n].set == false and (.production_env[$n].why | test("lists no " + $n + " among the [0-9]+ settings of its envoy-dispatch settings"))
@@ -14424,6 +14432,7 @@ pass "a run whose graph wait reaches its deadline at --start-by starts no replay
 
 part_derive() {
 
+local up_args=("${no_server_args[@]}")
 local part=hyper1 inst prep=${cloudsql_prefix}prep1-a1b2c3 run_dir bad flags da
 inst=$(scratch_full "$part")
 da=$(delete_after 30)
@@ -14604,6 +14613,7 @@ calibrate_setup() {
 
 part_calibrate() {
 
+local up_args=("${no_server_args[@]}")
 local run_dir bad flags cal_json i
 calibrate_setup
 reset_fake
@@ -14735,6 +14745,7 @@ pass "calibrate refuses each flag it does not take by name, a tier outside produ
 
 part_calibrate_profile_stops() {
 
+local up_args=("${no_server_args[@]}")
 calibrate_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-no-profile
@@ -14765,6 +14776,7 @@ pass "no profile by --profile-wait, a dead runner during the pause, and a profil
 
 part_calibrate_profile_files() {
 
+local up_args=("${no_server_args[@]}")
 calibrate_setup
 local broken=$tmp/calibrate-broken.json bad
 printf '{"databases": [' >"$broken"
@@ -14803,6 +14815,7 @@ pass "calibrate names each handed-in file it cannot take with why (no JSON objec
 
 part_calibrate_no_trial() {
 
+local up_args=("${no_server_args[@]}")
 local cal_json
 calibrate_setup
 reset_fake
@@ -14834,6 +14847,7 @@ pass "calibrate --no-trial drives the hour alone on the profile given, with no p
 
 part_calibrate_flags() {
 
+local up_args=("${no_server_args[@]}")
 local cal_json=$fake/runner/work/steps/calibrate/calibrate.json bad flags stale k want
 calibrate_setup
 local hour=("${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_core[@]}" --tier db-custom-32-212992 --no-trial)
@@ -14882,6 +14896,7 @@ pass "calibrate refuses, before the tool runs, a reading of production's flags t
 
 part_calibrate_flags_admitted() {
 
+local up_args=("${no_server_args[@]}")
 local cal_json=$fake/runner/work/steps/calibrate/calibrate.json forms=$tmp/production-flags-forms.json
 calibrate_setup
 local hour=("${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_core[@]}" --tier db-custom-32-212992 --no-trial)
@@ -14908,6 +14923,7 @@ pass "calibrate with each difference admitted runs its hour and calibrate.json h
 
 part_calibrate_run_stops() {
 
+local up_args=("${no_server_args[@]}")
 calibrate_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-guard
