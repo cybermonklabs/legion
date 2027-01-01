@@ -790,9 +790,9 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 		switch {
 		case got == nil || after == nil:
 		case publishRefused:
-			return noAnswer(fmt.Errorf("%w: the server refused the publish, and neither the call nor a flush after it gave a verdict within the caller's budget", errNoDefiniteAnswer))
+			return none, (fmt.Errorf("%w: the server refused the publish, and neither the call nor a flush after it gave a verdict within the caller's budget", errNoDefiniteAnswer))
 		case ctx.Err() != nil || endedUnanswered(got.err) || !after.connected:
-			return noAnswer(fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err))
+			return none, (fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err))
 		default:
 			return got.value, got.err
 		}
