@@ -48,7 +48,8 @@ const (
 // window on empty stores with a slow leader.
 const ControlMedian = 31600 * time.Microsecond
 
-// Result is the record of one pace run.
+// Result is the record of one pace run. LogServers are the log's own servers, if it had some: Servers are then
+// those of the mailboxes and of fan-out's bucket, and hold what the run has once, such as the clocks.
 type Result struct {
 	Args            []string               `json:"args"`
 	Commit          string                 `json:"commit,omitempty"`
@@ -69,6 +70,7 @@ type Result struct {
 	From            time.Time              `json:"from"`
 	End             time.Time              `json:"end"`
 	Servers         Servers                `json:"servers"`
+	LogServers      *Servers               `json:"log_servers,omitempty"`
 	Filling         *fanouttest.FillRecord `json:"filling,omitempty"`
 	Load            Load                   `json:"load"`
 	Replica         Replica                `json:"replica"`
@@ -94,9 +96,10 @@ type PlaceCores struct {
 	Machine   float64 `json:"machine"`
 }
 
-// Servers are the rig's three members: what each reports of itself, the settings a run needs, and what
+// Servers are the three members of a rig: what each reports of itself, the settings a run needs, and what
 // they, the loader and their machines took from the first message on.
 type Servers struct {
+	OfLog         bool                       `json:"of_log,omitempty"`
 	Versions      []string                   `json:"versions"`
 	Members       []fanouttest.MemberAbout   `json:"members"`
 	Apart         bool                       `json:"apart"`
@@ -123,8 +126,33 @@ type Servers struct {
 	AllDisks      fanouttest.DiskTimes       `json:"all_disks"`
 }
 
-// LeadRecord is who led the rig's streams: once the stores were made, once they were filled, before the first message of the load,
-// at the window's start and after the replica's end. Server is the one that was to lead all three, or empty.
+func (s *Servers) name(i int) string { return fanouttest.ServerName(s.OfLog, i) }
+
+func (s *Servers) all() string {
+	if s.OfLog {
+		return "the log's servers"
+	}
+	return "the servers"
+}
+
+func (s *Servers) streams() (theirs, all string) {
+	if s.OfLog {
+		return "the log's stream", "it"
+	}
+	return "the streams", "them all"
+}
+
+func processOf(server string) string { return "nats " + server }
+
+func (r *Result) sets() []*Servers {
+	if r.LogServers == nil {
+		return []*Servers{&r.Servers}
+	}
+	return []*Servers{&r.Servers, r.LogServers}
+}
+
+// LeadRecord is who led a rig's streams: once the stores were made, once they were filled, before the first message of the load,
+// at the window's start and after the replica's end. Server is the one that was to lead them all, or empty.
 type LeadRecord struct {
 	Server       string            `json:"server,omitempty"`
 	Made         fanouttest.Leads  `json:"made"`
@@ -202,7 +230,7 @@ func (r *Result) measured() bool { return r.Arrangement.Name != fanouttest.Smoke
 const HotShare = 0.8
 
 // Settle sets r's failures, its outcome and what it must show, and is nil where it shows that: a pass, and
-// for a control run ControlShown.
+// for a control run ControlShown. processes are those of a run whose log has no servers of its own.
 //
 // A record that lacks a setting of the servers, the replica's bound or a process's cores gives no
 // result whatever else it shows, since the run then measured something else. A miss goes before every other
@@ -214,14 +242,22 @@ const HotShare = 0.8
 // bars count from when the loader was ready to send them. A run that meets them so is run once more, and is a
 // miss where that is the second time in the window.
 func (r *Result) Settle(processes []string) error {
+	if s := r.LogServers; s != nil {
+		processes = slices.Clone(processes)
+		for i := range s.Members {
+			processes = append(processes, processOf(s.name(i)))
+		}
+	}
 	r.NoResult, r.Failures, r.Again = JudgeLimits(r.Limits, processes), nil, ""
 	none := func(format string, args ...any) { r.NoResult = append(r.NoResult, fmt.Sprintf(format, args...)) }
 	miss := func(format string, args ...any) { r.Failures = append(r.Failures, fmt.Sprintf(format, args...)) }
-	if !r.Servers.SyncAlways {
-		none("the record does not show that the servers sync each write")
-	}
-	if r.measured() && r.Servers.Wait.Entries == 0 {
-		none("the record does not show that the servers' leaders wait")
+	for _, s := range r.sets() {
+		if !s.SyncAlways {
+			none("the record does not show that %s sync each write", s.all())
+		}
+		if r.measured() && s.Wait.Entries == 0 {
+			none("the record does not show that %s' leaders wait", s.all())
+		}
 	}
 
 	hot, hadRoom := r.room()
@@ -230,8 +266,10 @@ func (r *Result) Settle(processes []string) error {
 	} else if r.Replica.ExitCode != 0 || r.Replica.OOMKilled {
 		miss("the replica exited %d (killed for its memory: %v)", r.Replica.ExitCode, r.Replica.OOMKilled)
 	}
-	for _, server := range r.Servers.Ended {
-		miss("a server ended during the run: %s", server)
+	for _, s := range r.sets() {
+		for _, server := range s.Ended {
+			miss("a server ended during the run: %s", server)
+		}
 	}
 	if r.Load.Failed != "" {
 		miss("%s", r.Load.Failed)
@@ -340,7 +378,9 @@ func (r *Result) shownNothing() []string {
 		none("%s", moved)
 	}
 	if r.measured() {
-		reasons = append(reasons, r.Servers.lacking()...)
+		for _, s := range r.sets() {
+			reasons = append(reasons, s.lacking()...)
+		}
 	}
 	for _, m := range r.machines() {
 		if lacking := r.minutes() - len(m.minutes); toItsEnd && lacking > 0 {
@@ -376,20 +416,21 @@ func (s *Servers) lacking() []string {
 	if l == nil {
 		l = &LeadRecord{}
 	}
+	streams, _ := s.streams()
 	for _, at := range []struct {
 		when  string
 		leads *fanouttest.Leads
 	}{{"before the first message", l.Play}, {"at the window's start", l.Window}, {"after the replica's end", l.End}} {
 		if at.leads == nil {
-			lacking = append(lacking, "the record lacks who led the streams "+at.when)
+			lacking = append(lacking, fmt.Sprintf("the record lacks who led %s %s", streams, at.when))
 		}
 	}
 	if len(s.Disks) == 0 {
-		lacking = append(lacking, "the record lacks what the servers' disks did in the window")
+		lacking = append(lacking, fmt.Sprintf("the record lacks what %s' disks did in the window", s.all()))
 	}
 	for i, disk := range s.Disks {
 		if disk.Syncs.Syncs == 0 {
-			lacking = append(lacking, fmt.Sprintf("the record lacks what n%d's disk did in the window", i+1))
+			lacking = append(lacking, fmt.Sprintf("the record lacks what %s's disk did in the window", s.name(i)))
 		}
 	}
 	return lacking
@@ -409,11 +450,14 @@ type machineMinutes struct {
 
 func (r *Result) machines() []machineMinutes {
 	machines := []machineMinutes{{"the machine", r.Servers.Minutes}}
-	if r.Servers.Apart {
-		for i := range r.Servers.Members {
-			m := machineMinutes{name: fmt.Sprintf("the machine of n%d", i+1)}
-			if i < len(r.Servers.MemberMinutes) {
-				m.minutes = r.Servers.MemberMinutes[i]
+	for _, s := range r.sets() {
+		if !s.Apart {
+			continue
+		}
+		for i := range s.Members {
+			m := machineMinutes{name: "the machine of " + s.name(i)}
+			if i < len(s.MemberMinutes) {
+				m.minutes = s.MemberMinutes[i]
 			}
 			machines = append(machines, m)
 		}
@@ -524,19 +568,26 @@ func Summarize(r Result) string {
 		line("pace: with its blocked publish calls, sent over %s late %d of %d (p99 %.3f s, most %.3f s); stored over %s after the loader was ready to send them %d of %d, %.2f%% (p99 %.3f s, most %.3f s)", fanouttest.SentWithin, j.Sent.Late, j.Sent.Copies, j.Sent.P99, j.Sent.Most,
 			fanouttest.LoggedWithin, j.Logged.Late, j.Logged.Copies, 100*j.Logged.Share(), j.Logged.P99, j.Logged.Most)
 	}
-	s := r.Servers
-	line("servers: %s; sync always %v; a leader made %d entries of %d messages in %.2f s; mailboxes %s at the start", strings.Join(slices.Compact(slices.Clone(s.Versions)), ", "), s.SyncAlways, s.Wait.Entries, s.Wait.Messages, s.Wait.Seconds, s.Mailboxes)
-	for _, e := range s.Entries {
-		line("  %-24s %9.1f messages/s (peak %8.1f), %6.1f entries/s (peak %6.1f)", e.Stream, float64(e.Messages)/max(e.Seconds, 1e-6), e.PeakMessagesPerSecond, float64(e.Entries)/max(e.Seconds, 1e-6), e.PeakEntriesPerSecond)
-	}
-	s.Leads.summary(line)
-	fillSummary(r.Filling, line)
-	for i, bytes := range s.ReadBytes {
-		disk := int64(0)
-		if i < len(s.Disks) {
-			disk = s.Disks[i].ReadBytes
+	for _, s := range r.sets() {
+		name, start := "servers", fmt.Sprintf("; mailboxes %s at the start", s.Mailboxes)
+		if s.OfLog {
+			name, start = "the log's servers", ""
 		}
-		line("read from the disk in the window: n%d's process %.1f MiB, its disk %.1f MiB", i+1, float64(bytes)/(1<<20), float64(disk)/(1<<20))
+		line("%s: %s; sync always %v; a leader made %d entries of %d messages in %.2f s%s", name, strings.Join(slices.Compact(slices.Clone(s.Versions)), ", "), s.SyncAlways, s.Wait.Entries, s.Wait.Messages, s.Wait.Seconds, start)
+		for _, e := range s.Entries {
+			line("  %-24s %9.1f messages/s (peak %8.1f), %6.1f entries/s (peak %6.1f)", e.Stream, float64(e.Messages)/max(e.Seconds, 1e-6), e.PeakMessagesPerSecond, float64(e.Entries)/max(e.Seconds, 1e-6), e.PeakEntriesPerSecond)
+		}
+		s.leadsSummary(line)
+	}
+	fillSummary(r.Filling, line)
+	for _, s := range r.sets() {
+		for i, bytes := range s.ReadBytes {
+			disk := int64(0)
+			if i < len(s.Disks) {
+				disk = s.Disks[i].ReadBytes
+			}
+			line("read from the disk in the window: %s's process %.1f MiB, its disk %.1f MiB", s.name(i), float64(bytes)/(1<<20), float64(disk)/(1<<20))
+		}
 	}
 	r.useSummary(line)
 	r.disksSummary(line)
@@ -558,7 +609,7 @@ func Summarize(r Result) string {
 		}
 		line("first copies to a session: the server refused %d of %d", j.FirstRefused, j.FirstCopies)
 		line("writes of rows: answered after a median of %.1f ms, p99 %.1f ms, most %.1f ms, over %d", 1e3*j.RowWrites.Median, 1e3*j.RowWrites.P99, 1e3*j.RowWrites.Most, j.RowWrites.Copies)
-		if s.Apart {
+		if r.Servers.Apart {
 			copies, reads := int64(0), int64(0)
 			for _, o := range j.Slices {
 				copies, reads = copies+o.Judged.ByClock, reads+o.Reads.ByClock
@@ -632,15 +683,13 @@ func Summarize(r Result) string {
 	return b.String() + reasons(r)
 }
 
-func (l *LeadRecord) summary(line func(string, ...any)) {
+func (s *Servers) leadsSummary(line func(string, ...any)) {
+	l := s.Leads
 	if l == nil {
 		return
 	}
-	asked := "no server was to lead them all"
-	if l.Server != "" {
-		asked = l.Server + " was to lead them all"
-	}
-	line("who led the streams, %s:", asked)
+	streams, all := s.streams()
+	line("who led %s, %s was to lead %s:", streams, cmp.Or(l.Server, "no server"), all)
 	for _, at := range []struct {
 		when  string
 		leads *fanouttest.Leads
@@ -655,7 +704,7 @@ func (l *LeadRecord) summary(line func(string, ...any)) {
 		}
 		line("  %s, %s: %s", at.when, at.leads.At.UTC().Format("15:04:05"), strings.Join(each, ", "))
 	}
-	if l.Play != nil {
+	if l.Play != nil && l.Play.Has(bus.Stream) {
 		var start []string
 		for _, reader := range l.Play.Readers {
 			start = append(start, reader.Server)
@@ -665,32 +714,39 @@ func (l *LeadRecord) summary(line func(string, ...any)) {
 }
 
 func (r *Result) machinesSummary(line func(string, ...any)) {
-	s := r.Servers
 	if r.Node != "" {
 		line("machine of the loader and the replica: %s, %s", r.MachineType, r.Node)
 	}
-	machines := map[string]bool{}
-	for i, m := range s.Members {
-		machines[m.Machine] = true
-		from := ""
-		if m.Archive.SHA256 != "" {
-			from = fmt.Sprintf(" from the archive %s, sha256 %s", m.Archive.Path, m.Archive.SHA256)
-		}
-		version := "not started"
-		if i < len(s.Versions) {
-			version = s.Versions[i]
-		}
-		line("n%d: %s %s, %s, its program's sha256 %s%s", i+1, m.MachineType, m.Node, version, m.Program.SHA256, from)
+	if r.LogServers != nil {
+		line("TWO SETS OF SERVERS: the log stands on %s to %s, the mailboxes and fan-out's bucket on %s to %s", r.LogServers.name(0), r.LogServers.name(2), r.Servers.name(0), r.Servers.name(2))
 	}
-	if len(s.Members) > 0 {
-		line("the servers run on %d machines, apart from the loader's: %v", len(machines), s.Apart)
+	machines, started, read := map[string]bool{}, false, true
+	var restarted []string
+	for _, s := range r.sets() {
+		for i, m := range s.Members {
+			machines[m.Machine] = true
+			from := ""
+			if m.Archive.SHA256 != "" {
+				from = fmt.Sprintf(" from the archive %s, sha256 %s", m.Archive.Path, m.Archive.SHA256)
+			}
+			version := "not started"
+			if i < len(s.Versions) {
+				version = s.Versions[i]
+			}
+			line("%s: %s %s, %s, its program's sha256 %s%s", s.name(i), m.MachineType, m.Node, version, m.Program.SHA256, from)
+		}
+		restarted = append(restarted, s.Restarted...)
+		started, read = started || len(s.Starts) > 0, read && s.StartsRead
+	}
+	if len(machines) > 0 {
+		line("the servers run on %d machines, apart from the loader's: %v", len(machines), r.Servers.Apart)
 	}
 	switch {
-	case len(s.Restarted) > 0:
-		line("A SERVER RESTARTED BETWEEN ITS START AND THE END OF THE RUN: %s", strings.Join(s.Restarted, ", "))
-	case s.StartsRead:
+	case len(restarted) > 0:
+		line("A SERVER RESTARTED BETWEEN ITS START AND THE END OF THE RUN: %s", strings.Join(restarted, ", "))
+	case read:
 		line("no server restarted between its start and the end of the run")
-	case len(s.Starts) > 0:
+	case started:
 		line("the servers could not be asked whether one restarted")
 	}
 }
@@ -704,16 +760,28 @@ func (s *Servers) clocksLine() string {
 
 func (r *Result) highServers() string {
 	var high []string
-	for i, use := range r.Servers.Use {
-		if i > 0 && r.ServerCoresHigh > 0 && use.Process.PeakCores > r.ServerCoresHigh {
-			high = append(high, fmt.Sprintf("%s %.2f", use.Process.Process, use.Process.PeakCores))
+	for _, s := range r.sets() {
+		for i, use := range s.Use {
+			if i > 0 && r.ServerCoresHigh > 0 && use.Process.PeakCores > r.ServerCoresHigh {
+				high = append(high, fmt.Sprintf("%s %.2f", use.Process.Process, use.Process.PeakCores))
+			}
 		}
 	}
 	return strings.Join(high, ", ")
 }
 
 func (r *Result) useSummary(line func(string, ...any)) {
-	s := r.Servers
+	for _, s := range r.sets() {
+		r.useOf(s, line)
+	}
+	for _, machine := range r.machines() {
+		for _, minute := range machine.minutes {
+			line("  minute from %s: container at %.1f%% of its CPU, %s at %.1f%%", minute.From.Format("15:04:05"), 100*minute.Container, machine.name, 100*minute.Machine)
+		}
+	}
+}
+
+func (r *Result) useOf(s *Servers, line func(string, ...any)) {
 	if len(s.Use) > 1 && r.ServerCores > 0 {
 		var each []string
 		for _, use := range s.Use[1:] {
@@ -721,11 +789,17 @@ func (r *Result) useSummary(line func(string, ...any)) {
 		}
 		line("servers' CPU in the busiest second of each: %s, of the %g cores that each may use", strings.Join(each, ", "), r.ServerCores)
 	}
-	for _, use := range s.Use {
+	for i, use := range s.Use {
+		if i == 0 && s.OfLog {
+			continue
+		}
 		u := use.Process
 		line("  %-24s %5.2f cores (peak %5.2f), %7.2f MB/s written (peak %7.2f), %d MiB resident", u.Process, u.Cores, u.PeakCores, u.WrittenPerSecond/1e6, u.PeakWrittenASecond/1e6, u.PeakResidentBytes>>20)
 	}
 	for i, use := range s.Use {
+		if i == 0 && s.OfLog {
+			continue
+		}
 		if i > 0 && !s.Apart {
 			break
 		}
@@ -743,21 +817,15 @@ func (r *Result) useSummary(line func(string, ...any)) {
 			line("    in the window: the machine %.2f cores, of which %s took %.2f and everything else %.2f", c.Machine, of, c.Container+replica, c.Machine-c.Container-replica)
 		}
 	}
-	for _, machine := range r.machines() {
-		for _, minute := range machine.minutes {
-			line("  minute from %s: container at %.1f%% of its CPU, %s at %.1f%%", minute.From.Format("15:04:05"), 100*minute.Container, machine.name, 100*minute.Machine)
-		}
-	}
 }
 
 func (r *Result) disksSummary(line func(string, ...any)) {
 	s := r.Servers
 	for _, w := range s.Before {
-		var each []string
-		for _, d := range w.Disks {
-			each = append(each, fmt.Sprintf("median %.2f ms, p99 %.2f ms over %d", 1e3*d.Median, 1e3*d.P99, d.Syncs))
+		line("before the servers started, %s from %s: a synced write of 4 KiB took %s; wanted a p99 of at most %s at %d a second on each; the clocks can have differed by %.2f ms, wanted at most %s", s.Steady.Window, w.From.Format("15:04:05"), eachDisk(w.Disks), s.Steady.P99, s.Steady.PerSecond, 1e3*w.ClocksApart, s.Steady.Clocks)
+		if len(w.LogDisks) > 0 {
+			line("  on the log's servers, of which nothing was wanted: %s", eachDisk(w.LogDisks))
 		}
-		line("before the servers started, %s from %s: a synced write of 4 KiB took %s; wanted a p99 of at most %s at %d a second on each; the clocks can have differed by %.2f ms, wanted at most %s", s.Steady.Window, w.From.Format("15:04:05"), strings.Join(each, " | "), s.Steady.P99, s.Steady.PerSecond, 1e3*w.ClocksApart, s.Steady.Clocks)
 	}
 	beside := func(d fanouttest.DiskTimes) string {
 		var each []string
@@ -766,17 +834,27 @@ func (r *Result) disksSummary(line func(string, ...any)) {
 		}
 		return strings.Join(each, ", ")
 	}
-	for i, d := range s.Disks {
-		line("disk of n%d in the window: %s, device %q", i+1, d.Disk, d.Device)
-		line("  write and sync of 4 KiB: median %.2f ms, p99 %.2f ms, most %.2f ms over %d", 1e3*d.Syncs.Median, 1e3*d.Syncs.P99, 1e3*d.Syncs.Most, d.Syncs.Syncs)
-		line("  %s; a write took %.2f ms", diskRates(d), 1e3*d.WriteSeconds)
-		if len(r.DiskWrites) > 0 {
-			line("  its busiest second of writes is %s", beside(d))
+	for _, s := range r.sets() {
+		for i, d := range s.Disks {
+			line("disk of %s in the window: %s, device %q", s.name(i), d.Disk, d.Device)
+			line("  write and sync of 4 KiB: median %.2f ms, p99 %.2f ms, most %.2f ms over %d", 1e3*d.Syncs.Median, 1e3*d.Syncs.P99, 1e3*d.Syncs.Most, d.Syncs.Syncs)
+			line("  %s; a write took %.2f ms", diskRates(d), 1e3*d.WriteSeconds)
+			if len(r.DiskWrites) > 0 {
+				line("  its busiest second of writes is %s", beside(d))
+			}
+		}
+		if len(s.Disks) > 0 {
+			line("all of %s' disks together: %s", s.all(), diskRates(s.AllDisks))
 		}
 	}
-	if len(s.Disks) > 0 {
-		line("all of the servers' disks together: %s", diskRates(s.AllDisks))
+}
+
+func eachDisk(disks []fanouttest.SyncTimes) string {
+	var each []string
+	for _, d := range disks {
+		each = append(each, fmt.Sprintf("median %.2f ms, p99 %.2f ms over %d", 1e3*d.Median, 1e3*d.P99, d.Syncs))
 	}
+	return strings.Join(each, " | ")
 }
 
 func diskRates(d fanouttest.DiskTimes) string {
