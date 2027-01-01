@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Tabs } from "../../components/Tabs";
 import { useThreadsWaiting } from "../issue-threads/waiting";
 import type { IssueTab } from "../refs/page-routes";
-import { barTabOf, issueTabs } from "./issue-tab-list";
+import { issueTabs } from "./issue-tab-list";
 
 export function IssueTabs({
   activeTab,
@@ -25,12 +25,13 @@ export function IssueTabs({
   return (
     <div data-testid="issue-tabs">
       <Tabs
-        activeTab={barTabOf(activeTab)}
+        activeTab={activeTab}
         ariaLabel="Issue detail"
         compact
         idPrefix="issue"
         onBeforeTabChange={onBeforeTabChange}
         onSelect={onSelect}
+        subject={issueKey}
         tabs={issueTabs(artifactCount, threads, waiting)}
       />
     </div>
