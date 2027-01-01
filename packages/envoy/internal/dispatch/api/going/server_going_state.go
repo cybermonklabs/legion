@@ -3,7 +3,6 @@ package going
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -35,22 +34,7 @@ func RegisterGoingAgentReads(s *apicore.Server) *http.ServeMux {
 
 func RegisterGoingAgentRead(agentReads *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
 	if route.Method == http.MethodGet && GoingAgentReadRoute(route.Pattern) {
-		if route.Pattern == "/api/v2/agents" {
-			handler = withoutInclude(handler)
-		}
 		agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
-	}
-}
-
-// withoutInclude keeps from the command bar what the list of agents brings only on request: the pods,
-// whose read records demand, and the asks that wait for a person.
-func withoutInclude(handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Has("include") {
-			core.WriteError(w, r, apicode.InvalidQuery, "the command bar reads the list of agents without include")
-			return
-		}
-		handler(w, r)
 	}
 }
 
