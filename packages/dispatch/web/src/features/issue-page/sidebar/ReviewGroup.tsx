@@ -5,8 +5,8 @@ import type { Artifact, IssueDetails } from "../../../api/types";
 import { approvalPillClassName } from "../../../components/Pill";
 import { requestedDocument, useWaitingItems } from "../../dashboard/useWaitingItems";
 import { ApprovalChip } from "../../doc/ApprovalChip";
-import { ApprovalSteps } from "../../issue/ApprovalSteps";
-import { gatedStepEntries } from "../../issue/gated-steps";
+import { ApprovalSteps, StepReason } from "../../issue/ApprovalSteps";
+import { gatedStepEntries, STEP_LABELS } from "../../issue/gated-steps";
 import { useKeymap } from "../../shell/keymap";
 import { chipOfLostAction, focusedApprovalAction } from "../approval-chip-box";
 import { useFocusKeeper } from "../focus-keeper";
@@ -99,6 +99,13 @@ function ReviewRows({
             size="compact"
             variant="header"
           />
+        )}
+        {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : (
+          <div className="min-w-0 basis-full">
+            <StepReason
+              entry={{ document: documentArtifact, label: STEP_LABELS.spec, step: "spec" }}
+            />
+          </div>
         )}
         {entries.length === 0 ? null : (
           <ApprovalSteps

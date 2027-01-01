@@ -10,7 +10,6 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { displayTree } from "../../../__tests__/display-trees";
 import { realClock } from "../../../__tests__/fake-clock";
@@ -25,6 +24,7 @@ import { userOnFakeClock } from "../../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../../api/client";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { primarySpec } from "../../../api/issue-cache";
+import { legionIssueQuery } from "../../../api/legion-issue";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { isLiveQuery, refreshQueries } from "../../../api/query-refresh";
@@ -42,6 +42,7 @@ import type {
 } from "../../../api/types";
 import { LAYOUT_GROUP_MAX } from "../../../components/CappedGroup";
 import { pageFailedText } from "../../../theme/classes";
+import configuredFalse from "../../dashboard/fixtures/legion-issue/configured-false.json";
 import { dueDateControlName, dueDateTextControlName } from "../../issue/DueDateControl";
 import { COMPONENT_CHIP, componentsControlName } from "../../issue/IssueComponentsLine";
 import { labelsControlName } from "../../issue/IssueLabels";
@@ -199,6 +200,10 @@ function renderDetails(
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const legion = legionIssueQuery("CORE-1").queryKey;
+  if (queryClient.getQueryData(legion) === undefined) {
+    queryClient.setQueryData(legion, { ...configuredFalse, issue: "CORE-1", project: "CORE" });
+  }
   const view = render(tree(drawer));
   return {
     queryClient,

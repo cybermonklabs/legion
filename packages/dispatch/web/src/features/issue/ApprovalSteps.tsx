@@ -150,7 +150,7 @@ function StepState({
   );
 }
 
-function StepReason({ entry }: { entry: StepEntry }): ReactNode {
+export function StepReason({ entry }: { entry: StepEntry }): ReactNode {
   const page = usePageWords();
   const approval = entry.document?.approval;
   if (approval === undefined || approval.state !== "changes_requested") {
