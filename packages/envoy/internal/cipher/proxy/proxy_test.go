@@ -1349,8 +1349,8 @@ func TestAStoredValueIsReadAgainWithinTenMinutes(t *testing.T) {
 // there, and the service is sent nothing: an IAM query call carries its action in the body, so the
 // command would otherwise choose the action after the refusal. A grant whose own end passes while
 // the body is held is refused there too, though its values are still within their hold. A Limited
-// post is held to the channels that second read lists, so a channel the project's owner took off
-// while the body was held is refused. A key whose grant is still live is read again and its call
+// post is held to the channels that the last look at its grant before it leaves lists, so a channel
+// the project's owner took off while the body was held is refused. A key whose grant is still live is read again and its call
 // leaves signed. The rows move the clock by a literal ten minutes while the body is held; the
 // grant-end row moves it to the grant's end, five minutes in.
 //
@@ -1381,8 +1381,8 @@ func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) 
 		head := `{"channel":"`
 		return sendHeldOpen(t, r.client(limitedPlaceholder), request, head, post[len(head):])
 	}
-	limitedTo := func(expires time.Time, channels ...string) requests.AirlockSecret {
-		return requests.AirlockSecret{Slots: map[string]string{requests.SlotValue: slackValue}, Limited: true, Channels: channels, Expires: expires}
+	slackUntil := func(expires time.Time) requests.AirlockSecret {
+		return requests.AirlockSecret{Slots: map[string]string{requests.SlotValue: slackValue}, Expires: expires}
 	}
 	refusedAndUnsent := func(t *testing.T, r *rig, got heldBodyAnswer) {
 		t.Helper()
@@ -1413,7 +1413,7 @@ func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) 
 		fake := fakeClock()
 		r := newRuledRig(t, slackRules(), Options{Clock: fake, Watch: time.Hour})
 		read := fake.Now()
-		grantSlack(r, limitedPlaceholder, grantID, limitedTo(read.Add(tenMinutes), channelA))
+		grantSlack(r, limitedPlaceholder, grantID, limitedTo(channelA), slackUntil(read.Add(tenMinutes)))
 		finish, done := slackHeld(t, r, channelA)
 		awaitValueReads(t, r, grantID, 1)
 		r.grants.refuseValues(requests.ErrGrantNotLive)
@@ -1427,10 +1427,11 @@ func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) 
 		fake := fakeClock()
 		r := newRuledRig(t, slackRules(), Options{Clock: fake, Watch: time.Hour})
 		read := fake.Now()
-		grantSlack(r, limitedPlaceholder, grantID, limitedTo(read.Add(tenMinutes), channelA, channelB))
+		grantSlack(r, limitedPlaceholder, grantID, limitedTo(channelA, channelB), slackUntil(read.Add(tenMinutes)))
 		finish, done := slackHeld(t, r, channelB)
 		awaitValueReads(t, r, grantID, 1)
-		r.grants.setValues(grantID, map[string]requests.AirlockSecret{slackName: limitedTo(read.Add(2*tenMinutes), channelA)})
+		r.grants.setValues(grantID, map[string]requests.AirlockSecret{slackName: slackUntil(read.Add(2 * tenMinutes))})
+		limitSlack(r, limitedPlaceholder, grantID, limitedTo(channelA))
 		fake.Set(read.Add(tenMinutes))
 		finish()
 		got := testwait.Receive(t, "the held Slack post to be answered", done)

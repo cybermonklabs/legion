@@ -363,13 +363,25 @@ func (a slackAnswer) refusedAs(t *testing.T, what string, p slackPost, code, wor
 	}
 }
 
-// grantSlack makes placeholder the password of a fake grant holding the token, released as secret.
-func grantSlack(r *rig, placeholder, grantID string, secret requests.AirlockSecret) {
+// limitedTo is the token's name as a connection of a grant limited to channels carries it.
+func limitedTo(channels ...string) requests.AirlockGrantName {
+	return requests.AirlockGrantName{Limited: true, Channels: channels}
+}
+
+// grantSlack makes placeholder the password of a fake grant holding the token, released as secret,
+// each connection of which carries it with name's limit.
+func grantSlack(r *rig, placeholder, grantID string, name requests.AirlockGrantName, secret requests.AirlockSecret) {
+	limitSlack(r, placeholder, grantID, name)
+	r.grants.setValues(grantID, map[string]requests.AirlockSecret{slackName: secret})
+}
+
+// limitSlack has every later connection of that grant carry the token with name's limit.
+func limitSlack(r *rig, placeholder, grantID string, name requests.AirlockGrantName) {
+	name.Slots = map[string]string{requests.SlotValue: placeholder}
 	r.grants.setConnection(placeholder, requests.AirlockConnection{
 		GrantID: grantID, EnrollmentID: testEnrollID, RequestID: testRequest, Issue: testIssue,
-		Names: map[string]requests.AirlockGrantName{slackName: {Slots: map[string]string{requests.SlotValue: placeholder}}},
+		Names: map[string]requests.AirlockGrantName{slackName: name},
 	})
-	r.grants.setValues(grantID, map[string]requests.AirlockSecret{slackName: secret})
 }
 
 // TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels: a Limited grant of the token carries
@@ -381,9 +393,9 @@ func grantSlack(r *rig, placeholder, grantID string, secret requests.AirlockSecr
 func TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels(t *testing.T) {
 	r := newRuledRig(t, slackRules(), Options{})
 	value := map[string]string{requests.SlotValue: slackValue}
-	grantSlack(r, limitedPlaceholder, "grant-slack-limited", requests.AirlockSecret{Slots: value, Limited: true, Channels: []string{channelA, channelB}})
-	grantSlack(r, unlimitedPlaceholder, "grant-slack-unlimited", requests.AirlockSecret{Slots: value})
-	grantSlack(r, noListPlaceholder, "grant-slack-no-list", requests.AirlockSecret{Slots: value, Limited: true})
+	grantSlack(r, limitedPlaceholder, "grant-slack-limited", limitedTo(channelA, channelB), requests.AirlockSecret{Slots: value})
+	grantSlack(r, unlimitedPlaceholder, "grant-slack-unlimited", requests.AirlockGrantName{}, requests.AirlockSecret{Slots: value})
+	grantSlack(r, noListPlaceholder, "grant-slack-no-list", limitedTo(), requests.AirlockSecret{Slots: value})
 	limited, unlimited := r.client(limitedPlaceholder), r.client(unlimitedPlaceholder)
 	served, refused := servedPosts(), refusedPosts(t)
 
@@ -411,7 +423,12 @@ func TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels(t *testing.T) {
 	t.Run("a Limited name whose binding is no header swap", func(t *testing.T) {
 		aws := newAWSRig(t, false)
 		values := map[string]string{requests.SlotAWSAccessKeyID: awsRealKeyID, requests.SlotAWSSecretAccessKey: awsRealSecret}
-		aws.grants.setValues(testGrantID, map[string]requests.AirlockSecret{awsName: {Slots: values, Limited: true, Channels: []string{channelA}}})
+		aws.grants.setValues(testGrantID, map[string]requests.AirlockSecret{awsName: {Slots: values}})
+		limited := aws.grants.connections[awsKeyPlaceholder]
+		name := limited.Names[awsName]
+		name.Limited, name.Channels = true, []string{channelA}
+		limited.Names = map[string]requests.AirlockGrantName{awsName: name}
+		aws.grants.setConnection(awsKeyPlaceholder, limited)
 		post := jsonPost(postTo(channelA))
 		request := awsRequest(t, post.method, "https://"+boundHost+post.path, post.body, "execute-api", false, "Content-Type", slackJSON)
 		sendRequest(t, aws, aws.client(awsKeyPlaceholder), request).refused(t, "a Limited name of way sign", post)
@@ -576,8 +593,8 @@ func TestTheLegionSlackBotTokenPostsOnlyInChannels(t *testing.T) {
 	value := map[string]string{requests.SlotValue: slackValue}
 	onlyChannels := requests.AirlockSecret{Slots: value, ChannelsOnly: true}
 	r := slackHostsRig(t)
-	grantSlack(r, channelsOnlyPlaceholder, "grant-slack-channels-only", onlyChannels)
-	grantSlack(r, unlimitedPlaceholder, "grant-slack-other", requests.AirlockSecret{Slots: value})
+	grantSlack(r, channelsOnlyPlaceholder, "grant-slack-channels-only", requests.AirlockGrantName{}, onlyChannels)
+	grantSlack(r, unlimitedPlaceholder, "grant-slack-other", requests.AirlockGrantName{}, requests.AirlockSecret{Slots: value})
 	channelsOnlyClient, other := r.client(channelsOnlyPlaceholder), r.client(unlimitedPlaceholder)
 	served, refused := channelPosts(), directMessages(t)
 
@@ -623,7 +640,7 @@ func TestTheLegionSlackBotTokenPostsOnlyInChannels(t *testing.T) {
 
 	t.Run("the conversations.info lookup", func(t *testing.T) {
 		lookupRig := slackHostsRig(t)
-		grantSlack(lookupRig, channelsOnlyPlaceholder, "grant-slack-lookups", onlyChannels)
+		grantSlack(lookupRig, channelsOnlyPlaceholder, "grant-slack-lookups", requests.AirlockGrantName{}, onlyChannels)
 		client := lookupRig.client(channelsOnlyPlaceholder)
 		send := func(p slackPost) (slackAnswer, []seenRequest) {
 			return sendSlack(t, lookupRig, client, channelsOnlyPlaceholder, p).lookups()
@@ -666,8 +683,7 @@ func TestTheLegionSlackBotTokenPostsOnlyInChannels(t *testing.T) {
 
 	t.Run("a Limited grant, which asks Slack too", func(t *testing.T) {
 		limitedRig := slackHostsRig(t)
-		grantSlack(limitedRig, bothPlaceholder, "grant-slack-both-lookups", requests.AirlockSecret{Slots: value, Limited: true,
-			Channels: []string{freshChannel, directMessage, groupDMChannel}, ChannelsOnly: true})
+		grantSlack(limitedRig, bothPlaceholder, "grant-slack-both-lookups", limitedTo(freshChannel, directMessage, groupDMChannel), onlyChannels)
 		both := limitedRig.client(bothPlaceholder)
 		send := func(p slackPost) (slackAnswer, []seenRequest) {
 			return sendSlack(t, limitedRig, both, bothPlaceholder, p).lookups()
