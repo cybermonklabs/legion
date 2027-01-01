@@ -16,6 +16,7 @@
 - **A base merge into an accepted pull request, on every route below.**
   Use the merger prompt's conflict worker classification to decide whether the planned attestations and acceptance stand.
   Check any approval GitHub requires at the new head separately.
+  On the merge bot's route, send the architect the head of a join by hand that changes program code in a way you are not sure of, for review beside the landing; repair its findings after landing.
 
 - **Choose the route from those rules before handling an open pull request, including one from a fork.**
   If `main` requires `merge-bot`, alone or beside the merge window’s check (`Legion merge order` or `merge-window`), Dispatch’s merge bot merges: select it without looking up or contacting the train.
