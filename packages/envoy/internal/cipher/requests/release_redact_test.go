@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/redact/credentials/credentialstest"
 )
 
@@ -268,7 +269,9 @@ func TestALargeCommandCostsTheRedactionNoMoreThanItRecords(t *testing.T) {
 
 // TestACommandHoldingEachShapeOfCredentialIsRedacted: a release records no piece of a credential,
 // for each shape of credentialstest, whatever its source, as one argument of a command. Each near
-// miss is recorded as written.
+// miss, which the detector does not find, is recorded as written, unless it is a credential of a
+// form of credentialform: those forms go by a token's prefix and length alone, so a near miss of
+// the detector's rule can still be one, and then the record hides it.
 func TestACommandHoldingEachShapeOfCredentialIsRedacted(t *testing.T) {
 	t.Parallel()
 	for _, shape := range credentialstest.Shapes() {
@@ -282,7 +285,14 @@ func TestACommandHoldingEachShapeOfCredentialIsRedacted(t *testing.T) {
 			if shape.NearMiss == "" {
 				return
 			}
-			if got := loggedCommand([]string{"sh", "-c", shape.NearMiss}, nil); got[2] != shape.NearMiss {
+			got := loggedCommand([]string{"sh", "-c", shape.NearMiss}, nil)
+			if credentialform.Spans(shape.NearMiss) != nil {
+				if got[2] == shape.NearMiss {
+					t.Errorf("the near miss holds a credential of a form of credentialform but is recorded as written, %q", shape.NearMiss)
+				}
+				return
+			}
+			if got[2] != shape.NearMiss {
 				t.Errorf("the near miss is recorded as %q, want it as written, %q", got[2], shape.NearMiss)
 			}
 		})
