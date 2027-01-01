@@ -4,7 +4,9 @@ import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
 import { usePicturePath, useReferenceHref, useReferenceTarget } from "./reference-target";
+import { referenceTriggerProps } from "./reference-trigger";
 import { type DispatchReferenceRoute, parseNodeReference, shortForm } from "./routes";
+import { WorkspaceLink } from "./WorkspaceLink";
 
 export const PICTURE_SOURCE = "data-picture-src";
 export const PICTURE_CAPTION = "data-picture-caption";
@@ -164,12 +166,14 @@ export function FramedPicture({
 
 export function DispatchPicture({
   caption,
+  inText = false,
   linked = false,
   linkRoute,
   route,
   variant,
 }: {
   caption: string;
+  inText?: boolean;
   linked?: boolean;
   linkRoute?: DispatchReferenceRoute | undefined;
   route: DispatchReferenceRoute;
@@ -177,14 +181,26 @@ export function DispatchPicture({
 }): ReactNode {
   const [failedSrc, setFailedSrc] = useState<string>();
   const page = useReferenceHref(route);
+  const { missing } = useReferenceTarget(route, { text: false });
   const opensLink = useOpensLink(linked, linkRoute);
   const src = usePicturePath(route);
   if (src === undefined || src === failedSrc) {
     if (opensLink) {
       return <span>{shortForm(route)}</span>;
     }
-    const name = <RefLink address reads="name" route={route} text={caption} />;
-    return linked ? <a href={page}>{name}</a> : name;
+    const words = caption === "" ? shortForm(route) : caption;
+    const name = <RefLink address reads="name" route={route} text={words} />;
+    if (linked) return <a href={page}>{name}</a>;
+    if (inText || missing || page === undefined) return name;
+    return (
+      <WorkspaceLink
+        {...referenceTriggerProps(route)}
+        className="dispatch-inline-link break-words underline underline-offset-[3px]"
+        to={page}
+      >
+        {name}
+      </WorkspaceLink>
+    );
   }
   return variant === "inline" ? (
     <>

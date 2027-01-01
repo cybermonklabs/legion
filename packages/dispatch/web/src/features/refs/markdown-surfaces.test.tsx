@@ -31,6 +31,7 @@ import type { ReactNode } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { pictureDocument } from "../../__tests__/document-rows";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { ApiError, api } from "../../api/client";
 import { AgentThread } from "../agent-view/AgentThread";
@@ -618,7 +619,7 @@ test("the broadcasts list shows each broadcast's first line formatted", async ()
 
 const PICTURE = "The broken layout: ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
 
-const PICTURE_SRC = "/api/v2/artifacts/artifact-shot/versions/1";
+const PICTURE_SRC = "/api/v2/artifacts/artifact-shot-png/versions/1";
 
 const PICTURE_WORDS = "The broken layout: shot.png";
 
@@ -747,16 +748,7 @@ describe("a Dispatch picture on every surface", () => {
     testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
     getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
       ...issue,
-      documents: [
-        {
-          id: "artifact-shot",
-          kind: "image",
-          latest_version: 1,
-          name: "shot.png",
-          primary: false,
-          slug: "shot-png",
-        },
-      ],
+      documents: [pictureDocument("shot-png")],
     });
     whoAmI = spyOn(api, "whoAmI").mockRejectedValue(
       new ApiError(401, { code: "NO_IDENTITY", error: "no identity" })

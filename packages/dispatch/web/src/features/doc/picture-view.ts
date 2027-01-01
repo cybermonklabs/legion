@@ -80,7 +80,7 @@ export function pictureView(
     }
     return { dom: DOMSerializer.renderSpec(document, toDOM(node)).dom };
   }
-  const { named, route } = picture;
+  const { route } = picture;
   const wrapper = document.createElement("span");
   wrapper.dataset.dispatchDocPicture = buildDispatchReference(route);
   const linked = pictureLinkAnchor(node, document);
@@ -117,15 +117,12 @@ export function pictureView(
     wrapper.replaceChildren(img);
     img.setAttribute("src", src);
   };
-  let stopWatching = () => {};
   showLink();
-  if (named !== undefined) {
-    stopWatching = watchPicture(route, (src) => {
-      if (src === shown) return;
-      if (src === undefined) showLink();
-      else showPicture(src);
-    });
-  }
+  const stopWatching = watchPicture(route, (src) => {
+    if (src === shown) return;
+    if (src === undefined) showLink();
+    else showPicture(src);
+  });
   return {
     dom: linked ?? wrapper,
     stopEvent: (event) =>

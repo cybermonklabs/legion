@@ -1,4 +1,4 @@
-import type { IssueReferenceSummaryDocument } from "@legion/contracts";
+import type { IssueReferenceSummary, IssueReferenceSummaryDocument } from "@legion/contracts";
 import { http, type RequestHandler } from "msw";
 
 import type { Artifact, ArtifactV2 } from "../api/types";
@@ -43,5 +43,17 @@ export function pictureDocument(slug: string): IssueReferenceSummaryDocument {
     name: slug,
     primary: false,
     slug,
+  };
+}
+
+export function issueSummary(
+  documents: readonly IssueReferenceSummaryDocument[]
+): IssueReferenceSummary {
+  return {
+    documents: [...documents],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
   };
 }

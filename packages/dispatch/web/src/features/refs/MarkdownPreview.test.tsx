@@ -5,6 +5,7 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ComponentProps, ReactNode } from "react";
 import { displayTree, snippetSource, snippetTree } from "../../__tests__/display-trees";
+import { pictureDocument } from "../../__tests__/document-rows";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import fixtures from "./__fixtures__/display-trees.json";
@@ -39,16 +40,7 @@ const issue: IssueReferenceSummary = {
 
 const pictured: IssueReferenceSummary = {
   ...issue,
-  documents: [
-    {
-      id: "artifact-shot",
-      kind: "image",
-      latest_version: 1,
-      name: "shot.png",
-      primary: false,
-      slug: "shot-png",
-    },
-  ],
+  documents: [pictureDocument("shot-png")],
 };
 
 type PreviewProps = Omit<ComponentProps<typeof MarkdownPreview>, "taskComments"> & {
@@ -297,7 +289,7 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
   try {
     await waitFor(() => expect(preview().querySelector("img")).not.toBeNull());
     const thumbnail = preview().querySelector("img");
-    expect(thumbnail?.getAttribute("src")).toBe("/api/v2/artifacts/artifact-shot/versions/1");
+    expect(thumbnail?.getAttribute("src")).toBe("/api/v2/artifacts/artifact-shot-png/versions/1");
     expect(thumbnail?.className.split(" ")).toEqual(
       expect.arrayContaining(["h-10", "w-10", "object-cover"])
     );
@@ -337,7 +329,7 @@ test("a linked picture in a preview inside another control is inert, as a text l
   try {
     await waitFor(() =>
       expect(
-        preview().querySelector('img[src="/api/v2/artifacts/artifact-shot/versions/1"]')
+        preview().querySelector('img[src="/api/v2/artifacts/artifact-shot-png/versions/1"]')
       ).not.toBeNull()
     );
     expect(preview().querySelector('img[src="https://example.com/a.png"]')).not.toBeNull();

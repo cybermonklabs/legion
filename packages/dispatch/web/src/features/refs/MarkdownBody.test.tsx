@@ -14,7 +14,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
-import { pictureDocument } from "../../__tests__/document-rows";
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { type PageTasks, stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
@@ -109,10 +109,6 @@ const picture: IssueReferenceSummaryDocument = {
   primary: false,
   slug: "shot-png",
 };
-
-function issueSummary(documents: IssueReferenceSummaryDocument[]): IssueReferenceSummary {
-  return { documents, key: "CORE-1", project: "CORE", status: "in_progress", title: "Core one" };
-}
 
 const face = (session: string, slug: string): Artifact => ({
   created_at: "2026-09-09T00:00:00Z",

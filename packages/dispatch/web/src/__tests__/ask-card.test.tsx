@@ -35,7 +35,7 @@ import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { commentDeliveryFields } from "./comment-fixture";
-import { pictureDocument } from "./document-rows";
+import { issueSummary, pictureDocument } from "./document-rows";
 import { realClock, tick } from "./fake-clock";
 import { afterFrameAndTasks } from "./frames";
 import { graphNode } from "./graph-fixture";
@@ -740,13 +740,9 @@ function png(name: string): File {
 }
 
 function answerIssueOfShot() {
-  return spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [pictureDocument("shot-png")],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Core one",
-  });
+  return spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary([pictureDocument("shot-png")])
+  );
 }
 
 test("AskCard writes a picture pasted into its answer as an inline picture, and waits for it", async () => {

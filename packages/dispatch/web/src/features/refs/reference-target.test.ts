@@ -21,7 +21,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
-import { pictureDocument } from "../../__tests__/document-rows";
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { seedChunk } from "../../__tests__/registry-states";
@@ -1017,13 +1017,9 @@ test.each(["image", "file", "doc"] as const)(
   async (kind) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const reported: (string | undefined)[] = [];
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-      documents: [{ ...pictureDocument("shot-png"), kind, latest_version: 3 }],
-      key: "CORE-1",
-      project: "CORE",
-      status: "in_progress",
-      title: "Core one",
-    });
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+      issueSummary([{ ...pictureDocument("shot-png"), kind, latest_version: 3 }])
+    );
     const route = { key: "CORE-1", kind: "artifact", slug: "shot-png", version: 1 } as const;
     const address = "/api/v2/artifacts/artifact-shot-png/versions/1";
     const stop = watchPicturePath(queryClient, route, (path) => reported.push(path));

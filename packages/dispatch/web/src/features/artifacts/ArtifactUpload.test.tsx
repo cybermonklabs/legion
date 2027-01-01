@@ -1,10 +1,9 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { IssueReferenceSummary } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { pictureDocument } from "../../__tests__/document-rows";
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { untilAttempted } from "../../__tests__/stop-late-write";
@@ -767,14 +766,7 @@ test("an upload refused with an empty reason still says that it failed", async (
 
 test("a picture that names the file of an upload has its address once the upload answers, also where the page read the issue before", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const issue: IssueReferenceSummary = {
-    documents: [],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Core one",
-  };
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
   const reported: (string | undefined)[] = [];
   const stop = watchPicturePath(
     queryClient,
@@ -784,7 +776,7 @@ test("a picture that names the file of an upload has its address once the upload
   try {
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(reported.at(-1)).toBeUndefined();
-    getIssueSummary.mockResolvedValue({ ...issue, documents: [pictureDocument("shot-png")] });
+    getIssueSummary.mockResolvedValue(issueSummary([pictureDocument("shot-png")]));
 
     await refreshOwnerArtifacts(queryClient, { issue: "CORE-1" });
 

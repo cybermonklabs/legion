@@ -6,7 +6,7 @@ import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
-import { pictureDocument } from "../../__tests__/document-rows";
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { seedChunk } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -24,13 +24,7 @@ afterEach(() => {
 const WEB_PICTURE = "https://ci.example.test/flip-rate.png";
 const STORED_PICTURE = "/api/v2/artifacts/artifact-rollout-png/versions/1";
 const FRAME_SIZE = ["h-48", "w-full", "overflow-hidden"];
-const ISSUE: IssueReferenceSummary = {
-  documents: [pictureDocument("rollout-png")],
-  key: "CORE-1",
-  project: "CORE",
-  status: "in_progress",
-  title: "Core one",
-};
+const ISSUE = issueSummary([pictureDocument("rollout-png")]);
 
 function draw(node: ReactNode) {
   const queryClient = new QueryClient({

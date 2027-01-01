@@ -31,7 +31,7 @@ function picture(src: string, alt = "") {
 
 const noCaret = () => {};
 const noWatch = () => {
-  throw new Error("watchPicture called for a source that names no artifact");
+  throw new Error("watchPicture called for a source that is no Dispatch reference");
 };
 const pinnedWatch: WatchPicture = (route, onPicture) => {
   if (!("version" in route) || route.version === undefined) {
@@ -204,7 +204,7 @@ test("an error raised as the source is set is not missed", () => {
 
 test("a source that names no artifact is a link at once", () => {
   const source = "dispatch://CORE-1/ask/a1";
-  const dom = wrapper(source, "notes.md", noWatch);
+  const dom = wrapper(source, "notes.md", fakeWatch().watch);
 
   expect(dom.getAttribute("data-dispatch-doc-picture")).toBe(source);
   expect(dom.querySelector("img")).toBeNull();
