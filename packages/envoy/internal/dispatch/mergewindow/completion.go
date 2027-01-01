@@ -60,17 +60,13 @@ func (w *window) stackFact(i int) bool {
 }
 
 func (w *window) settledDraft(i int) bool {
-	return w.draft(i) && !slices.Contains(w.prs[i].Unread, UnreadState)
+	return w.draft(i) && !StateUnread(w.prs[i])
 }
 
 func (w *window) readinessMayRead(i int) bool {
 	p := &w.prs[i]
 	_, indexed := w.bases[p.BaseRef]
-	return indexed || p.stateUnread() || p.ReadOwedSince != nil
-}
-
-func (pr PullRequest) stateUnread() bool {
-	return slices.Contains(pr.Unread, UnreadState)
+	return indexed || StateUnread(*p)
 }
 
 func (w *window) queueFact(i int) bool {
@@ -80,7 +76,7 @@ func (w *window) queueFact(i int) bool {
 
 func (w *window) mayTakeOnceStacked(i int) bool {
 	p := &w.prs[i]
-	if !w.stackFact(i) || p.Draft && !p.stateUnread() || w.flying[i] || w.queued(i) || !w.mayLendRank(i) {
+	if !w.stackFact(i) || p.Draft && !StateUnread(*p) || w.flying[i] || w.queued(i) || !w.mayLendRank(i) {
 		return false
 	}
 	return w.takeMayMatter(i)
@@ -187,12 +183,12 @@ func (w *window) indexCompletions() completionIndex {
 	mayJudge := func(i int) bool { return w.subject(i) || w.unreadLayer[i].Unread != "" }
 	var places int
 	for i, p := range w.prs {
-		if w.mayLandOnDefault(i) && (!p.Draft || p.stateUnread()) && !w.queued(i) && mayJudge(i) && w.chain[i] != nil &&
+		if w.mayLandOnDefault(i) && (!p.Draft || StateUnread(*p)) && !w.queued(i) && mayJudge(i) && w.chain[i] != nil &&
 			!slices.ContainsFunc(w.chain[i], func(j int) bool { return !mayJudge(j) }) {
 			x.viable[i] = true
 		}
 		counted := false
-		atQueuedHead := p.Draft && p.stateUnread() && w.mayLandOnDefault(i) && w.placesFirst(p.Head)
+		atQueuedHead := p.Draft && StateUnread(*p) && w.mayLandOnDefault(i) && w.placesFirst(p.Head)
 		if (w.subject(i) && !w.draft(i) || p.Draft && (x.viable[i] || atQueuedHead)) && !w.queued(i) && !w.recorded(p.Number) {
 			x.firstSeats[i] = w.placesFirst(p.Head)
 			if x.viable[i] || x.firstSeats[i] {
@@ -249,14 +245,14 @@ func (w *window) indexCompletions() completionIndex {
 		for _, layer := range w.chain[i] {
 			for q, p := range w.prs {
 				if !moves && !mutable[q] || p.Head == "" || !w.pairs(i, layer, q) || !w.mayLandOnDefault(q) ||
-					w.inFlight(i) && !w.inFlight(q) || p.Draft && !slices.Contains(p.Unread, UnreadState) ||
-					!w.inFlight(q) && w.tiesAtBest(x, q) {
+					w.inFlight(i) && !w.inFlight(q) || p.Draft && !StateUnread(p) ||
+					!w.inFlight(q) && !w.memberDraftUnread(q) && w.tiesAtBest(x, q) {
 					continue
 				}
 				if !w.peer[q] && w.unreadLayer[q].Unread == "" && !w.stackFact(q) {
 					continue
 				}
-				if !stacksMove && !w.inFlight(q) && !w.couldRankAbove(i, q, stackedOn[q], against) &&
+				if !stacksMove && !w.inFlight(q) && !w.memberDraftUnread(q) && !w.couldRankAbove(i, q, stackedOn[q], against) &&
 					(w.s.QueueCap == 0 || !w.placesFirst(p.Head)) {
 					continue
 				}
@@ -392,7 +388,7 @@ func (c *factCollector) addFacts(i int, rank bool) {
 			}
 		}
 	}
-	if r.Unread != "" && r.Fact != UnreadQueue && !w.queued(i) && w.readinessMayRead(i) {
+	if r.Unread != "" && r.Fact != UnreadQueue && !w.queued(i) && !w.memberDraftUnread(i) && w.readinessMayRead(i) {
 		kind := replayReady
 		if r.Fact == UnreadState && w.s.QueueCap > 0 && !p.Draft {
 			kind = replayState
@@ -472,7 +468,7 @@ func (c *factCollector) addRun(i int) {
 	}
 	for _, q := range c.x.questions[i] {
 		answer := c.a[q.key]
-		if q.noHead || w.prs[q.q].Draft && !w.prs[q.q].stateUnread() || staleStack(answer) {
+		if q.noHead || w.prs[q.q].Draft && !StateUnread(w.prs[q.q]) || staleStack(answer) {
 			continue
 		}
 		if !w.mayLandOnDefault(q.q) {
@@ -602,7 +598,7 @@ func (w *window) collectFacts(x completionIndex, members []int, a Answers, waits
 				if head := w.prs[i].Head; head != "" {
 					addHead(head)
 				}
-			case !viable && x.firstSeats[i] && w.prs[i].stateUnread():
+			case !viable && x.firstSeats[i] && StateUnread(w.prs[i]):
 				c.addPR(i)
 				if r := w.unreadLayer[i]; r.Fact == UnreadState && w.readinessNeedsStack(i) && !w.stackFact(i) {
 					c.add(replayKey{kind: replayState, name: r.Unread}, r.Cause, i)
@@ -1238,7 +1234,7 @@ func (w *window) replayAsked(x completionIndex, i int, inputs []replayFact, worl
 
 func (w *window) mayHoldOnceUndrafted(q int) bool {
 	p := w.prs[q]
-	return p.Draft && p.stateUnread() && w.unreadLayer[q].Unread != "" && w.mayLandOnDefault(q)
+	return p.Draft && StateUnread(*p) && w.unreadLayer[q].Unread != "" && w.mayLandOnDefault(q)
 }
 
 func (w *window) ownQueueFact(i int, original judgement, inputs []replayFact) int {
@@ -1451,17 +1447,19 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				asked := original.asked
 				if len(worlds) > 0 {
 					asked = w.replayAsked(x, i, inputs, worlds, unread, held[:len(worlds)], named[:len(worlds)])
-					for _, name := range original.unread.names {
-						number, possible := original.asked[name]
-						if q := w.byNumber(number); possible && q >= 0 && w.untried(q, name) &&
-							!slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.name == name }) {
-							asked = recordAsked(asked, number, name)
-							note := original.unread.notes[name]
-							unread.add(name, note.cause, note.pull)
-						}
-					}
-					slices.SortFunc(unread.names, compareFacts)
 				}
+				// A fact the replay did not try stays named, also where it tried nothing at all
+				// (more inputs than maxCompletionFacts).
+				for _, name := range original.unread.names {
+					number, possible := original.asked[name]
+					if q := w.byNumber(number); possible && q >= 0 && w.untried(q, name) &&
+						!slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.name == name }) {
+						asked = recordAsked(asked, number, name)
+						note := original.unread.notes[name]
+						unread.add(name, note.cause, note.pull)
+					}
+				}
+				slices.SortFunc(unread.names, compareFacts)
 				h.judged[m] = judgement{kind: NotJudged, unread: unread, asked: asked,
 					peerReadOnly:     w.samePeerReads(original, unread, inputs),
 					conflictReadOnly: original.conflictReadOnly && original.onlySameReads(unread)}
@@ -1538,7 +1536,7 @@ func sameCompletionWait(a, b judgement, exact bool) bool {
 func (w *window) untried(q int, fact string) bool {
 	p := &w.prs[q]
 	return p.Head == "" || fact == queueFactName(p.Number) && p.QueueHead != "" && p.QueueHead != p.Head ||
-		w.draftUnread(q) && fact == w.unreadLayer[q].Unread
+		(w.draftUnread(q) || w.memberDraftUnread(q)) && fact == w.unreadLayer[q].Unread
 }
 
 func (w *window) queueEntryHolds(h headJudgement) bool {

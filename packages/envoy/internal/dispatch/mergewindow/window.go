@@ -333,11 +333,11 @@ func (w *window) readFacts(i int) {
 	if s.Admission == RequireHeadCIOK && layer.Fact == UnreadQueue {
 		w.readiness[i] = GitHubAdmission(p, base, s.Producer, s.Admission)
 	}
-	if p.Draft && slices.Contains(p.Unread, UnreadState) {
+	if p.Draft && StateUnread(p) {
 		p.Draft = false
 		layer = WindowReadiness(p, base, s.Producer, s.Admission)
 		if queuedAndRead(&p) {
-			layer = p.unreadAs(UnreadState, fmt.Sprintf("the GitHub facts of #%d at its current head and base", p.Number))
+			layer = GitHubAdmission(p, base, s.Producer, s.Admission)
 		}
 	}
 	layer = w.bestAnswersLayer(p, layer)
@@ -470,7 +470,7 @@ func (w *window) lend() {
 
 func (w *window) mayLendUnreadRank(i int) bool {
 	p := &w.prs[i]
-	if p.Draft && !p.stateUnread() || !w.trunkKnown[i] || w.trunk[i] != w.s.DefaultBranch {
+	if p.Draft && !StateUnread(*p) || !w.trunkKnown[i] || w.trunk[i] != w.s.DefaultBranch {
 		return false
 	}
 	if w.strictQueueUnread[i] || QueuePlaceUnread(*p) {
@@ -650,7 +650,7 @@ func (w *window) mayLendRank(i int) bool {
 
 func (w *window) readinessMayLend(i int) bool {
 	r := w.readiness[i]
-	if p := &w.prs[i]; p.Draft && p.stateUnread() {
+	if p := &w.prs[i]; p.Draft && StateUnread(*p) {
 		r = w.unreadLayer[i]
 	}
 	return r.Ready || w.running[i].ok || r.Unread != "" && (!awaitsAnswer(r) || w.unreadLayer[i].Unread != "")
@@ -705,8 +705,19 @@ func (w *window) botUnread(i int) string {
 	return w.s.Bot.Takes[w.prs[i].Number].Unread
 }
 
+// inFlight is whether pull request i is a member of a group that the merge bot tests or merges,
+// and so holds at any rank: a draft holds nobody.
 func (w *window) inFlight(i int) bool {
 	return w.flying[i] && w.mayLandOnDefault(i) && !w.prs[i].Draft
+}
+
+// memberDraftUnread is whether pull request i is a member of such a group that was last read as a
+// draft and whose state is not read now (StateUnread): whether it holds (inFlight) waits on that
+// read, so a conflict with it leaves the pull request it may hold Not judged, as a queued draft's
+// does (draftUnread).
+func (w *window) memberDraftUnread(i int) bool {
+	p := w.prs[i]
+	return w.flying[i] && w.mayLandOnDefault(i) && p.Draft && StateUnread(p) && w.unreadLayer[i].Unread != ""
 }
 
 func (w *window) sharesHead(i int) bool {
@@ -729,14 +740,14 @@ func (w *window) draftUnread(i int) bool {
 
 func (w *window) queueUnread(i int) bool {
 	p := &w.prs[i]
-	return (!p.Draft || slices.Contains(p.Unread, UnreadState)) && w.mayLandOnDefault(i) && (queuePlaceUnread(p) || w.queued(i) && !w.trunkKnown[i])
+	return (!p.Draft || StateUnread(*p)) && w.mayLandOnDefault(i) && (queuePlaceUnread(p) || w.queued(i) && !w.trunkKnown[i])
 }
 
 func (w *window) mayHold(i int) bool {
 	if w.ruledOut(i) {
 		return false
 	}
-	if w.queueUnread(i) || w.inFlight(i) || w.runningHolder(i) {
+	if w.queueUnread(i) || w.inFlight(i) || w.memberDraftUnread(i) || w.runningHolder(i) {
 		return true
 	}
 	return w.subject(i) && (w.readiness[i].Ready || w.readiness[i].Unread != "" || w.botUnread(i) != "")
@@ -765,7 +776,7 @@ func (w *window) refusedOutsideQueue(i int) bool {
 }
 
 func outsideQueue(p PullRequest) PullRequest {
-	p.Queued, p.QueueHead, p.Draft = false, "", p.Draft && !p.stateUnread()
+	p.Queued, p.QueueHead, p.Draft = false, "", p.Draft && !StateUnread(*p)
 	p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(fact string) bool { return fact == UnreadQueue })
 	return p
 }
@@ -794,7 +805,7 @@ func (w *window) botExcludes(i int) bool {
 }
 
 func (w *window) holderUnread(q int) bool {
-	return w.unread(q) || w.queueUnread(q)
+	return w.unread(q) || w.queueUnread(q) || w.memberDraftUnread(q)
 }
 
 func (w *window) sameStack(i, j int) bool {
@@ -843,7 +854,7 @@ func (w *window) ask(i, x, q int, ranks []int) (byRank, ok bool) {
 		return false, false
 	}
 	byRank = !w.inFlight(i) && (w.mayLendRank(q) || w.runningHolder(q) || w.queueUnread(q)) && w.countsAgainstRun(q, ranks)
-	return byRank, byRank || w.inFlight(q)
+	return byRank, byRank || w.inFlight(q) || w.memberDraftUnread(q)
 }
 
 // mayBeAsked is whether a run may ask about a conflict with pull request q at all: q holds
@@ -1172,7 +1183,7 @@ func (w *window) unreadFact(q int) (string, string) {
 		return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
 	case unread && w.strictQueueUnread[q]:
 		return queue, cause
-	case unread && w.draftUnread(q):
+	case unread && w.draftUnread(q), w.memberDraftUnread(q):
 		return w.unreadLayer[q].Unread, w.unreadLayer[q].Cause
 	case unread && w.readiness[q].Unread != "":
 		return w.readiness[q].Unread, w.readiness[q].Cause
@@ -1194,12 +1205,20 @@ func UnreadRankFact(p PullRequest) string {
 	return fmt.Sprintf("the delivery rank of #%d", p.Number)
 }
 
+// addPeerUnread adds to f the fact that decides whether pull request q.q holds, and whether that
+// fact is another pull request's GitHub read (peer): a ready pull request that waits only for such
+// reads keeps its held label until their bound (boundPeerReads). A draft whose state is not read
+// now waits on its state read (unreadLayer), as the same pull request's unread state does where it
+// is no draft.
 func (w *window) addPeerUnread(f *facts, q question) string {
 	fact, cause := w.unreadFact(q.q)
 	p := w.prs[q.q]
 	peer := false
 	if !w.queueUnread(q.q) {
 		r := w.readiness[q.q]
+		if w.draftUnread(q.q) || w.memberDraftUnread(q.q) {
+			r = w.unreadLayer[q.q]
+		}
 		switch r.Fact {
 		case UnreadState, UnreadChecks, UnreadMergeability:
 			peer = fact == r.Unread
@@ -1308,8 +1327,12 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		unread.add(UnreadRankFact(p), "", p.Number)
 	}
 	unread.add(w.readiness[i].Unread, w.readiness[i].Cause, p.Number)
-	if p.Draft && slices.Contains(p.Unread, UnreadState) {
-		unread.add(fmt.Sprintf("the GitHub facts of #%d at its current head and base", p.Number), p.UnreadCauses[UnreadState], p.Number)
+	if p.Draft && StateUnread(p) {
+		fact := fmt.Sprintf("the GitHub facts of #%d at its current head and base", p.Number)
+		if p.ReadOwedSince != nil {
+			fact = p.owedReadFact()
+		}
+		unread.add(fact, p.UnreadCauses[UnreadState], p.Number)
 	}
 	subjectUnread := len(unread.names) > 0
 	runUnread := w.strictQueueUnread[i] && w.sharesHead(i)
@@ -1341,7 +1364,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		x, other := w.prs[q.x], w.prs[q.q]
 		ranks := w.layerRanks(q.x, w.runSources[i])
 		mayLand := w.mayHold(q.q) && !w.landsThroughHead(i, q.q) &&
-			(w.inFlight(q.q) || q.byRank)
+			(w.inFlight(q.q) || w.memberDraftUnread(q.q) || q.byRank)
 		if q.noHead {
 			fact := fmt.Sprintf("the state of #%d", other.Number)
 			unread.add(fact, "", other.Number)
