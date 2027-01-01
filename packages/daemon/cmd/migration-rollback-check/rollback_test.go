@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -2266,14 +2267,13 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 }
 
 // TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease prepares a previous release
-// as the replay does (prepareReplayPrevious), below a candidate that adds a migration. The previous
-// release's store migrations differ from those this commit embeds: it holds one migration more, and
-// another one's statements differ. migrationtest.LoadBase, which the previous release's store tests
-// call, reads the change base through the two variables that runReplayPackage sets, and finds each
-// migration of the previous release, with its statements, and not the candidate's. A stand-in test
-// binary of the store package, which passes only when the state file says base and files.tar lies
-// beside it, passes on the untouched and on the candidate-migrated schema, and fails once the state
-// file is gone.
+// as the replay does, below a candidate that adds a migration. The previous release's store
+// migrations differ from those this commit embeds: it holds one migration more, and another one's
+// statements differ. On the untouched and on the candidate-migrated schema, a stand-in test binary of
+// the store package prints the two variables that runReplayPackage gives it. migrationtest.LoadBase,
+// which the previous release's store tests call, reads the change base with exactly those values, with
+// GITHUB_ACTIONS true as on the release runner, and finds each migration of the previous release, with
+// its statements, and not the candidate's.
 func TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -2306,48 +2306,46 @@ func TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Run("LoadBase reads the previous release's migrations", func(t *testing.T) {
-		t.Setenv("RUNFILES_DIR", filepath.Join(build, replayRunfiles))
-		t.Setenv("DAEMON_MIGRATION_BASE_STATE", replayMigrationBase)
-		got := migrationtest.LoadBase(t)
-		same := func(a, b migrations.Migration) bool { return a.Name == b.Name && a.SQL == b.SQL }
-		if !slices.EqualFunc(got, want, same) {
-			t.Errorf("LoadBase read %d migrations, from %s to %s; want the %d of the previous release with their statements, from %s to %s",
-				len(got), got[0].Name, got[len(got)-1].Name, len(want), want[0].Name, want[len(want)-1].Name)
-		}
-	})
 	const test = "TestADatabaseMainMigratedTakesThisBranchsMigrationsLast"
 	store := replayModule + "internal/store"
 	script := "#!/bin/sh\necho '=== RUN   " + test + "'\n" +
-		`state=$RUNFILES_DIR/$DAEMON_MIGRATION_BASE_STATE` + "\n" +
-		`if [ -n "$RUNFILES_DIR" ] && [ -n "$DAEMON_MIGRATION_BASE_STATE" ] && [ "$(cat "$state")" = base ] && [ -s "$(dirname "$state")/files.tar" ]; then` + "\n" +
-		"  echo '--- PASS: " + test + " (0.00s)'\n  echo PASS\nelse\n" +
-		"  echo '    migration_deployed_order_test.go:13: no change base at '\"$state\"\n" +
-		"  echo '--- FAIL: " + test + " (0.00s)'\n  echo FAIL\n  exit 1\nfi\n"
+		`echo "    RUNFILES_DIR=$RUNFILES_DIR"` + "\n" +
+		`echo "    DAEMON_MIGRATION_BASE_STATE=$DAEMON_MIGRATION_BASE_STATE"` + "\n" +
+		"echo '--- PASS: " + test + " (0.00s)'\necho PASS\n"
 	if err := testexec.WriteFile(filepath.Join(build, "store.test"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	result := func(migrationsDir string) string {
-		t.Helper()
-		suite, err := runReplayPackage(io.Discard, tree, build, "", migrationsDir, store, 0, nil)
-		if err != nil {
-			t.Fatalf("runReplayPackage with migrations %q = %v", migrationsDir, err)
-		}
-		if suite.cases[store+"/"+test] == nil {
-			t.Fatalf("runReplayPackage with migrations %q read no %s", migrationsDir, test)
-		}
-		return suite.cases[store+"/"+test].result
-	}
-	for schema, migrationsDir := range map[string]string{"untouched": "", "candidate-migrated": t.TempDir()} {
-		if got := result(migrationsDir); got != "pass" {
-			t.Errorf("%s on the %s schema: %s, want pass", test, schema, got)
-		}
-	}
-	if err := os.Remove(filepath.Join(build, replayRunfiles, filepath.FromSlash(replayMigrationBase))); err != nil {
-		t.Fatal(err)
-	}
-	if got := result(""); got != "fail" {
-		t.Errorf("control: %s with no state file: %s, want fail", test, got)
+	t.Setenv("GITHUB_ACTIONS", "true")
+	for _, schema := range []struct{ name, migrationsDir string }{
+		{"untouched schema", ""},
+		{"candidate-migrated schema", t.TempDir()},
+	} {
+		t.Run(schema.name, func(t *testing.T) {
+			var out bytes.Buffer
+			suite, err := runReplayPackage(&out, tree, build, "", schema.migrationsDir, store, 0, nil)
+			if err != nil || suite.cases[store+"/"+test] == nil || suite.cases[store+"/"+test].result != "pass" {
+				t.Fatalf("runReplayPackage = %v, with %s: %+v\n%s", err, test, suite.cases[store+"/"+test], out.String())
+			}
+			received := map[string]string{}
+			for line := range strings.Lines(out.String()) {
+				name, value, found := strings.Cut(strings.TrimSpace(line), "=")
+				if found && (name == "RUNFILES_DIR" || name == "DAEMON_MIGRATION_BASE_STATE") {
+					received[name] = value
+				}
+			}
+			if len(received) != 2 {
+				t.Fatalf("the stand-in printed %v, want RUNFILES_DIR and DAEMON_MIGRATION_BASE_STATE\n%s", received, out.String())
+			}
+			for name, value := range received {
+				t.Setenv(name, value)
+			}
+			got := migrationtest.LoadBase(t)
+			same := func(a, b migrations.Migration) bool { return a.Name == b.Name && a.SQL == b.SQL }
+			if !slices.EqualFunc(got, want, same) {
+				t.Errorf("LoadBase with %v read %d migrations, from %s to %s; want the %d of the previous release with their statements, from %s to %s",
+					received, len(got), got[0].Name, got[len(got)-1].Name, len(want), want[0].Name, want[len(want)-1].Name)
+			}
+		})
 	}
 }
 
