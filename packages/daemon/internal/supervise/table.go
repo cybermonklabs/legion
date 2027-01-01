@@ -2072,10 +2072,7 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 		a.ReadyNamed = true
 		m.log.Info(freshSessionReadyLine, "oldSession", a.Session, "newSession", m.claim.Session, "reason", a.Why)
 	}
-	if !m.claim.treeRoot() {
-		// A tree root architect keeps its launch failures through ready (forgiveLaunchFailures).
-		m.claim.Budgets.LaunchFailures = 0
-	}
+	m.claim.Budgets.LaunchFailures = 0
 	m.claim.PendingCause = ""
 	m.clearLaunchFailures()
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
