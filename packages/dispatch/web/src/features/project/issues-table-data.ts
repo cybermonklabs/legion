@@ -95,7 +95,7 @@ export function useIssueTableItems(
     readsRegistry,
     wantsDone,
   }: {
-    done: DoneRead | undefined;
+    done?: DoneRead | undefined;
     openRead: ListingRead | undefined;
     readsRegistry: boolean;
     wantsDone: boolean;
