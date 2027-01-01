@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -152,6 +153,21 @@ func (c lossCopy) listsGrant(t *testing.T, grant, person string) func() error {
 		if err == nil && !slices.ContainsFunc(rows, func(row ApproverGrant) bool { return row.GrantID == grant }) {
 			return errNotListed
 		}
+		return err
+	}
+}
+
+func (c lossCopy) revokes(t *testing.T, grant, person string) func() error {
+	return func() error { return c.RevokeByApprover(t.Context(), grant, person, record.HumanActor(person)) }
+}
+
+// dismisses is person's dismissal of a request whose deadline has passed, for reason.
+func (c lossCopy) dismisses(t *testing.T, reason, person string) func() error {
+	t.Helper()
+	request := c.waiting(t, reason)
+	pastDeadline(t, c.Machine, request.ID)
+	return func() error {
+		_, err := c.Dismiss(t.Context(), *request.RecordID, person)
 		return err
 	}
 }
@@ -304,12 +320,9 @@ func TestNoCopyLetsInOnItsMemoryAfterALoss(t *testing.T) {
 		}},
 		{name: "a revoke by an approver after the person became limited", loss: limited(insider), asks: func(t *testing.T, c lossCopy) lossAsks {
 			id := grantList.row(t, c.Machine, "pod-loss-grant", "rotate the key")
-			revokes := func(person string) func() error {
-				return func() error { return c.RevokeByApprover(t.Context(), id, person, record.HumanActor(person)) }
-			}
 			return lossAsks{
 				before: []func() error{c.listsGrant(t, id, insider), c.listsGrant(t, id, outsider)},
-				lost:   revokes(insider), others: revokes(outsider), want: ErrNotApprover,
+				lost:   c.revokes(t, id, insider), others: c.revokes(t, id, outsider), want: ErrNotApprover,
 			}
 		}},
 		{name: "the request of another session after a lost project", loss: losesPRIV(fixtureOperator), asks: func(t *testing.T, c lossCopy) lossAsks {
@@ -396,6 +409,12 @@ func TestALossBetweenTwoQuestionsOfOneDecision(t *testing.T) {
 		{name: "an approval after a lost project", loss: losesPRIV(insider), last: insider, nth: 1, asks: func(t *testing.T, c lossCopy) func() error {
 			return c.decides(t, *c.waiting(t, "PRIV-3: rotate the key").RecordID, insider, true)
 		}, want: pgx.ErrNoRows},
+		{name: "a revoke by an approver after a lost project", loss: losesPRIV(insider), last: insider, nth: 1, asks: func(t *testing.T, c lossCopy) func() error {
+			return c.revokes(t, grantList.row(t, c.Machine, "pod-loss-grant", "PRIV-3: rotate the key"), insider)
+		}, want: pgx.ErrNoRows},
+		{name: "a dismissal after a lost project", loss: losesPRIV(insider), last: insider, nth: 1, asks: func(t *testing.T, c lossCopy) func() error {
+			return c.dismisses(t, "PRIV-3: rotate the key", insider)
+		}, want: pgx.ErrNoRows},
 		{name: "a request after the person became limited", loss: limited, last: privProject, nth: 2, asks: func(t *testing.T, c lossCopy) func() error {
 			return c.asks(t, c.session, c.key, "PRIV_KEY")
 		}, want: errNoGrant},
@@ -443,6 +462,43 @@ func TestALossBetweenTwoQuestionsOfOneDecision(t *testing.T) {
 			}
 		})
 	}
+}
+
+// shortened is the context of a request whose deadline a test moves while the request runs.
+type shortened struct {
+	context.Context
+	deadline atomic.Pointer[time.Time]
+}
+
+func (c *shortened) Deadline() (time.Time, bool) {
+	if at := c.deadline.Load(); at != nil {
+		return *at, true
+	}
+	return c.Context.Deadline()
+}
+
+// TestARevokeWithNoTimeToAskAgainGoesByNoAnswerFromBeforeTheLoss is a revoke whose person loses the
+// project while the answer to its second question is on its way. Dispatch then answers nothing more, and the
+// time for its answers is over. So the revoke goes by the stored answers, and the one from before the loss
+// showed the person the project.
+func TestARevokeWithNoTimeToAskAgainGoesByNoAnswerFromBeforeTheLoss(t *testing.T) {
+	t.Parallel()
+	m, _, _, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+	m.Projects = newKeptProcess(dispatch, m.Store).client
+	grant := grantList.row(t, m, "pod-loss-grant", "PRIV-3: rotate the key")
+	keepProject(t, m.Store, insider, privProject, projectaccess.VisibilityPrivate)
+	m.Projects = newKeptProcess(dispatch, m.Store).client
+	ctx := &shortened{Context: t.Context()}
+	dispatch.WhileOnItsWay(insider, func() {
+		loses(t, m, dispatch, wire.AccessLoss{Person: insider, Project: privProject})
+		dispatch.SetStall(24 * time.Hour)
+		ctx.deadline.Store(new(time.Now().Add(revokeReadReserve)))
+	})
+	err := m.RevokeByApprover(ctx, grant, insider, record.HumanActor(insider))
+	if _, asked := ctx.Deadline(); !asked || !errors.Is(err, ErrProjectAccessUnavailable) {
+		t.Errorf("the revoke that the loss overtook = %v, asked its second question %v; want ErrProjectAccessUnavailable", err, asked)
+	}
+	requireGrantLive(t, m, grant)
 }
 
 // TestALossWhileAListIsBuilt is a list that remembers the answer about one row's project when the person
