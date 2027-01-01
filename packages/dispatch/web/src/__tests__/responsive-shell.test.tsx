@@ -251,7 +251,7 @@ test("desktop exposes the persistent sidebar navigation and review margin", asyn
   expect(screen.queryByRole("button", { name: /Open review panel/ })).not.toBeInTheDocument();
 });
 
-test("with the new page stored, a link to a row of the tree draws the tree under the new head, with no review margin", async () => {
+test("with the new page stored, a link to a row of the tree draws the tree under the new head, and the review margin in Details", async () => {
   const pageKey = userPreferenceStorageKey("alice", "issue.page");
   window.localStorage.setItem(pageKey, "outline");
   const post = treeNode({ id: IDS.post, kind: "comment", text: "An invented post." });
@@ -261,6 +261,7 @@ test("with the new page stored, a link to a row of the tree draws the tree under
     return conversationPage([post]);
   }) as never);
   api.getInbox = async () => [];
+  const reads = stubOutlineReads();
   try {
     renderShellAt(1280, 0, 0, [], treeRowPath(issue.key, row));
 
@@ -272,9 +273,13 @@ test("with the new page stored, a link to a row of the tree draws the tree under
       "data-shell-layout",
       "full-width"
     );
-    expect(screen.queryByRole("complementary", { name: "Review margin" })).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("complementary", { name: "Review margin" }).closest("aside[data-details]")
+    ).not.toBeNull();
   } finally {
+    cleanup();
     get.mockRestore();
+    for (const read of reads) read.mockRestore();
     window.localStorage.removeItem(pageKey);
   }
 });
@@ -558,6 +563,7 @@ function stubOutlineReads(): { mockRestore(): void }[] {
     ...stubReads(),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listAskThreads").mockResolvedValue({
       before: null,
       remaining: 0,
