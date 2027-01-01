@@ -1282,8 +1282,9 @@ func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 // write from the account that holds the store it names, the notices and wakes from the notification
 // stream's, and role mail by the three tokens of a copy, so neither the barrier nor another subject
 // crosses. One entry of the grant reaches no store: the connection's request about its own login,
-// which the server answers in every account. No other account but the readers and, at the first
-// hold, CLIENTS imports a request of the role service's own stores.
+// which the server answers in every account. Of the other accounts only the readers and CLIENTS import a
+// request of the role service's own stores, CLIENTS at the containment cut exactly the listeners' reads:
+// both copies of the groups' records, and the info of each other store.
 func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.ReplyRoot+".role-storage.service."+AccountWord(RoleLeasesAccount), natsgrant.RoleStorageInbox)
@@ -1322,6 +1323,11 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		"$JS.FC.KV_envoy_role_groups_copy.>", "$KV.envoy_role_groups_copy.>",
 		"$JS.FC.KV_envoy_role_outcomes.>", "$JS.FC.KV_envoy_role_groups.>", "$KV.envoy_role_outcomes.>", "$KV.envoy_role_groups.>", "$KV.envoy_role_leases.>", "$KV.envoy_role_succession.>",
 	}
+	listenerReads := []string{
+		"$JS.API.STREAM.INFO.KV_envoy_role_groups", "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups",
+		"$JS.API.STREAM.INFO.KV_envoy_role_groups_copy", "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy",
+		"$JS.API.STREAM.INFO.KV_envoy_role_leases", "$JS.API.STREAM.INFO.KV_envoy_role_succession", "$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
+	}
 	for _, n := range []string{"0", "1", "2", "3"} {
 		stream := "ENVOY_ROLE_MAILBOXES_" + n
 		for _, call := range []string{"INFO", "MSG.GET", "PURGE"} {
@@ -1329,6 +1335,7 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		}
 		want["notifications.envoy.mailbox.role."+n+".*.*.*"] = stream
 		owns = append(owns, "$JS.API.*.*."+stream, "$JS.API.*.*."+stream+".>", "$JS.API.STREAM.MSG.*."+stream, "$JS.FC."+stream+".>")
+		listenerReads = append(listenerReads, "$JS.API.STREAM.INFO."+stream)
 	}
 	for _, step := range declaredSteps {
 		t.Run(string(step), func(t *testing.T) {
@@ -1349,13 +1356,109 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 				if a.Name == "ROLE" || strings.HasPrefix(a.Name, readerAccountPrefix) || (a.Name == "CLIENTS" && step == StepFirstHold) {
 					continue
 				}
+				var reads []string
 				for _, i := range a.ServiceImports {
+					if a.Name == "CLIENTS" && slices.Contains(listenerReads, i.Subject) {
+						reads = append(reads, i.Subject)
+						continue
+					}
 					for _, own := range owns {
 						require.False(t, natsgrant.SubjectsOverlap(i.Subject, own), "%s imports %s, which reaches %s", a.Name, i.Subject, own)
 					}
 				}
+				if a.Name == "CLIENTS" {
+					require.ElementsMatch(t, listenerReads, reads)
+				}
 			}
 		})
+	}
+}
+
+// withoutRoute are the rights of grant, on the role service and on stores, that lead nowhere from account: a
+// request or a key write needs a service import from the account that holds the store it names, and a
+// call to the role service and its answer need that service in the same account, with no import that takes the
+// call away.
+func withoutRoute(l Layout, account string, grant natsgrant.Permissions) []string {
+	importer, _ := l.Account(account)
+	service := natsgrant.RoleService()
+	beside := l.Place(Occupant{Kind: natsgrant.KindRoleService, User: natscred.RoleServiceUser}) == account
+	carriedTo := func(right string) []string {
+		var holders []string
+		for _, i := range importer.ServiceImports {
+			if bus.SubjectContains(i.LocalSubject(), right) {
+				holders = append(holders, i.From)
+			}
+		}
+		return holders
+	}
+	takes := func(entries []string, right string) bool {
+		return slices.ContainsFunc(entries, func(entry string) bool {
+			subject, _, _ := strings.Cut(entry, " ")
+			return bus.SubjectContains(subject, right)
+		})
+	}
+	var lost []string
+	for _, right := range grant.Publish {
+		tokens := strings.Split(right, ".")
+		if tokens[0] == "$KV" {
+			tokens[1] = "KV_" + tokens[1]
+		}
+		routed := beside && len(carriedTo(right)) == 0 && takes(service.Subscribe, right)
+		if named := slices.IndexFunc(tokens, func(token string) bool { return containmentHolders[token] != "" }); named >= 0 {
+			routed = slices.Equal(carriedTo(right), []string{containmentHolderAt(l.Step, tokens[named])})
+		}
+		if !routed {
+			lost = append(lost, right)
+		}
+	}
+	for _, right := range grant.Subscribe {
+		if !beside || !takes(service.Publish, right) {
+			lost = append(lost, right)
+		}
+	}
+	return lost
+}
+
+// Every kind of listener whose entry gives it natsgrant.RoleListener reaches, at each step, all that this
+// grant lets it ask: both copies of the records that say who serves a role, the info of each other store of
+// the role service, and the service itself. A right without a route gets no answer, and a listener that
+// cannot read who serves a role answers each call for one with "try again".
+func TestEachRightOfAListenerOnTheRoleServiceHasARouteAtEveryStep(t *testing.T) {
+	t.Parallel()
+	const machine, groups = "example.machine", "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups"
+	for _, step := range declaredSteps {
+		for kind, projects := range map[string][]string{
+			natsgrant.KindListener: nil, natsgrant.KindWebhookListener: nil, natsgrant.KindDispatchListener: nil, natsgrant.KindEdgeListener: {"P1", "P2"},
+		} {
+			t.Run(string(step)+"/"+kind, func(t *testing.T) {
+				t.Parallel()
+				scope, err := natsgrant.RoleListenerScope(machine, projects == nil, projects)
+				require.NoError(t, err)
+				rights, err := natsgrant.RoleListener(machine, scope)
+				require.NoError(t, err)
+				entry, err := natsgrant.ListenerEntry(kind, machine, StoreAccountWords(), projects == nil, projects)
+				require.NoError(t, err)
+				require.Subset(t, entry.Publish, rights.Publish, "the entry of kind %s", kind)
+				require.Subset(t, entry.Subscribe, rights.Subscribe, "the entry of kind %s", kind)
+				require.Contains(t, rights.Publish, groups)
+				if running := "$KV.envoy_presence._listeners"; kind != natsgrant.KindDispatchListener {
+					require.Contains(t, entry.Publish, running, "the entry of kind %s", kind)
+					rights.Publish = append(rights.Publish, running)
+				}
+
+				l := declared(t, step, Inputs{EdgeMachines: []string{machine}})
+				account := l.Place(Occupant{Kind: kind, User: natscred.ServiceUser})
+				require.Empty(t, withoutRoute(l, account, rights), "the rights of kind %s in %s that have no route", kind, account)
+
+				for i := range l.Accounts {
+					l.Accounts[i].ServiceImports = slices.DeleteFunc(l.Accounts[i].ServiceImports, func(imported ServiceImport) bool {
+						return l.Accounts[i].Name == account && bus.SubjectContains(imported.Subject, groups)
+					})
+				}
+				require.Contains(t, withoutRoute(l, account, rights), groups, "a read whose import is gone")
+				require.Contains(t, withoutRoute(l, RoleAccount, rights), rights.Publish[0], "a call from an account without the role service")
+			})
+		}
 	}
 }
 

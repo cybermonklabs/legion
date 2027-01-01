@@ -917,7 +917,8 @@ func declaredMutation(step, account, operation, stream, holder string) bool {
 	}
 	switch account {
 	case natslayout.ClientsAccount:
-		reached := stream != kvStream(native.FanoutBucket) && stream != topology.ControlStream && stream != kvStream(native.TransfersBucket)
+		reached := stream != kvStream(native.FanoutBucket) && stream != topology.ControlStream && stream != kvStream(native.TransfersBucket) &&
+			!slices.Contains(topology.RoleServiceStreams(), stream)
 		switch operation {
 		case "CONSUMER.DELETE":
 			return reached

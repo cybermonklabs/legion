@@ -1,0 +1,455 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/rolestore"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	roleKeyServes      = 10 * time.Second
+	roleKeyPause       = 2 * time.Second
+	roleKeyPauseMoving = 200 * time.Millisecond
+	roleKeyPauseNone   = 5 * time.Second
+	roleKeyReadWait    = 2 * time.Second
+	roleAwayRetry      = 5 * time.Second
+	roleHolderAskWait  = time.Second
+)
+
+type roleAway string
+
+const (
+	roleMoves        roleAway = "moving"
+	roleKeyMissing   roleAway = "key_missing"
+	roleKeyUnread    roleAway = "key_unreadable"
+	roleKeyOlder     roleAway = "older_value"
+	roleKeyNewer     roleAway = "newer_version"
+	roleKeysDiffer   roleAway = "values_contradict"
+	roleStoresLost   roleAway = "stores_lost"
+	roleAtService    roleAway = "service"
+	roleServiceMutes roleAway = "service_silent"
+	roleDispatchLate roleAway = "dispatch_through_listener"
+)
+
+var errRoleStoresLost = errors.New("the hub has stores of the role service and none of the two that say who serves a role")
+
+type roleSide struct {
+	side, from roles.GroupSide
+	away       roleAway
+	number     uint64
+	leasesLost time.Time
+}
+
+func (s roleSide) listener() bool { return s.side == roles.GroupListener }
+func (s roleSide) service() bool  { return s.side == roles.GroupService }
+
+type roleAwayError struct {
+	role      string
+	why       roleAway
+	retry     time.Duration
+	cause     error
+	maybeDone bool
+	counted   *metrics.Counter
+}
+
+func (e *roleAwayError) Unwrap() error { return e.cause }
+
+func (e *roleAwayError) Is(target error) bool {
+	return target == store.ErrServedElsewhere && e.why == roleAtService
+}
+
+func (e *roleAwayError) Error() string {
+	if e.cause != nil {
+		return e.what() + ": " + e.cause.Error()
+	}
+	return e.what()
+}
+
+func (e *roleAwayError) what() string {
+	switch e.why {
+	case roleMoves:
+		return fmt.Sprintf("role %s is moving between the listener and the role service, so nobody serves it for a moment", e.role)
+	case roleAtService:
+		return fmt.Sprintf("role %s is served by the role service, not by this listener", e.role)
+	case roleServiceMutes:
+		if e.role == "" {
+			return "the role service did not say who holds its roles"
+		}
+		return fmt.Sprintf("the role service, which serves role %s, did not say what this listener asked", e.role)
+	case roleKeyMissing:
+		return fmt.Sprintf("no record that counts says who serves role %s", e.role)
+	case roleKeyOlder:
+		return fmt.Sprintf("the records that say who serves role %s are older than what this listener has read before", e.role)
+	case roleKeyNewer:
+		return fmt.Sprintf("a record of a newer version says who serves role %s, and this listener cannot read it", e.role)
+	case roleKeysDiffer:
+		return fmt.Sprintf("the two records that say who serves role %s contradict each other", e.role)
+	case roleDispatchLate:
+		return fmt.Sprintf("this listener does not serve role %s, and Dispatch asks the listener for it and not the role service itself", e.role)
+	}
+	return fmt.Sprintf("this listener cannot read now who serves role %s", e.role)
+}
+
+func awayOf(err error) (*roleAwayError, bool) { return errors.AsType[*roleAwayError](err) }
+
+type roleKey struct {
+	group  roles.Group
+	none   bool
+	asked  time.Time
+	answer bool
+	why    roleAway
+	stores [2]rolestore.GroupStoreRead
+	differ bool
+}
+
+type roleSides struct {
+	service *roleService
+
+	read   func(ctx context.Context, key string) (rolestore.GroupRead, error)
+	others func(ctx context.Context) (bool, error)
+	clk    clock.Clock
+	logger *logging.Logger
+	ends   func(error)
+
+	tryAgain *metrics.Counter
+
+	mu      sync.Mutex
+	keys    map[string]roleKey
+	hasRead bool
+}
+
+var roleKeys = []string{bus.RoleGroupSmall, bus.RoleGroupRest}
+
+func (s *roleSides) look(ctx context.Context, key string) error {
+	asked := s.clk.Now()
+	ctx, cancel := clock.WithShownTimeout(s.clk, ctx, roleKeyReadWait)
+	defer cancel()
+	read, err := s.read(ctx, key)
+	next := roleKey{group: read.Group, asked: asked, answer: true, stores: read.Stores, differ: read.Contradict}
+	if errors.Is(err, rolestore.ErrNoRoleService) {
+		err = s.lostOrNever(ctx, read)
+		next.none = err == nil
+	}
+	s.note(key, next, err)
+	return err
+}
+
+func (s *roleSides) lookAtAll(ctx context.Context) error {
+	var looks sync.WaitGroup
+	failed := make([]error, len(roleKeys))
+	for i, key := range roleKeys {
+		looks.Go(func() { failed[i] = s.look(ctx, key) })
+	}
+	looks.Wait()
+	return errors.Join(failed...)
+}
+
+func (s *roleSides) lostOrNever(ctx context.Context, read rolestore.GroupRead) error {
+	s.mu.Lock()
+	hasRead := s.hasRead
+	s.mu.Unlock()
+	switch {
+	case hasRead:
+		return errRoleStoresLost
+	case errors.Is(read.Stores[0].Why, rolestore.ErrGroupsUnwritten):
+		return nil
+	}
+	others, err := s.others(ctx)
+	if others {
+		return errRoleStoresLost
+	}
+	return err
+}
+
+func (s *roleSides) note(key string, next roleKey, err error) {
+	why := roleAway("")
+	switch {
+	case errors.Is(err, errRoleStoresLost):
+		why = roleStoresLost
+	case err != nil:
+		why = roleKeyUnread
+	case !next.none:
+		why = next.nobody()
+	}
+	s.mu.Lock()
+	before := s.keys[key]
+	if next.asked.Before(before.asked) {
+		s.mu.Unlock()
+		return
+	}
+	stays := before.answer && (err != nil || why == roleKeyMissing || why == roleKeyOlder)
+	if err != nil || stays {
+		stores := next.stores
+		next = before
+		next.stores = stores
+	}
+	next.why = why
+	s.hasRead = s.hasRead || why == "" && !next.none
+	s.keys[key] = next
+	s.mu.Unlock()
+	switch {
+	case why != "" && before.why != why:
+		attrs := []slog.Attr{slog.String("group", key), slog.String("cause", string(why))}
+		if err != nil {
+			attrs = append(attrs, slog.String("error", err.Error()))
+		}
+		then := "it answers each call for such a role with \"try again\""
+		if stays {
+			then = "it goes by what it read last for 10 seconds, and then answers each call for such a role with \"try again\""
+		}
+		s.logger.LogEvent(slog.LevelError, "listener has no record that says who serves a group of roles: "+then, attrs...)
+	case why == "" && (!before.answer || before.why != "" || before.none != next.none || before.group.Side != next.group.Side || before.group.Number != next.group.Number):
+		s.logger.Info("listener read who serves a group of roles",
+			slog.String("group", key), slog.String("side", string(next.group.Side)), slog.Uint64("number", next.group.Number),
+			slog.Bool("role_service", !next.none))
+	}
+}
+
+func (s *roleSides) pause(key string) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch now := s.keys[key]; {
+	case now.none && now.why == "":
+		return roleKeyPauseNone
+	case now.group.Side == roles.GroupMoving || !now.group.StartedAt.IsZero():
+		return roleKeyPauseMoving
+	}
+	return roleKeyPause
+}
+
+func (s *roleSides) start(ctx context.Context) error {
+	since := s.clk.Now()
+	for _, key := range roleKeys {
+		for {
+			err := s.look(ctx, key)
+			if errors.Is(err, rolestore.ErrGroupsDenied) {
+				return fmt.Errorf("this listener may not read who serves a group of roles, so it cannot know whether a role has moved: %w", err)
+			}
+			if err == nil || s.clk.Now().Sub(since) >= roleKeyServes || s.clk.Sleep(ctx, roleKeyPauseMoving) != nil {
+				break
+			}
+		}
+	}
+	return ctx.Err()
+}
+
+func (s *roleSides) follow(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	var loops sync.WaitGroup
+	for _, key := range roleKeys {
+		loops.Go(func() {
+			for {
+				if err := s.look(ctx, key); errors.Is(err, rolestore.ErrGroupsDenied) && !s.answered() {
+					s.ends(err)
+				}
+				if s.clk.Sleep(ctx, s.pause(key)) != nil {
+					return
+				}
+			}
+		})
+	}
+	go func() {
+		defer close(done)
+		loops.Wait()
+	}()
+	return done
+}
+
+func (s *roleSides) answered() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(roleKeys, func(key string) bool { return s.keys[key].answer })
+}
+
+type roleKeysNow struct {
+	small, rest roleKey
+	at          time.Time
+}
+
+func (s *roleSides) now() roleKeysNow {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return roleKeysNow{small: s.keys[bus.RoleGroupSmall], rest: s.keys[bus.RoleGroupRest], at: s.clk.Now()}
+}
+
+func (s *roleSides) of(role string) roleSide {
+	if s == nil {
+		return roleSide{side: roles.GroupListener}
+	}
+	return s.now().side(role)
+}
+
+func (s *roleSides) listenerServesAll() bool {
+	if s == nil {
+		return true
+	}
+	now := s.now()
+	return now.small.none || now.small.unfit(now.at) == "" && now.rest.unfit(now.at) == "" &&
+		now.small.group.Side == roles.GroupListener && now.rest.group.Side == roles.GroupListener
+}
+
+func (n roleKeysNow) stated(small, rest native.RoleGroupState) bool {
+	same := func(key roleKey, state native.RoleGroupState) bool {
+		return !key.none && key.unfit(n.at) == "" && string(key.group.Side) == state.Side && key.group.Number == state.Number
+	}
+	return same(n.small, small) && same(n.rest, rest)
+}
+
+func (n roleKeysNow) side(role string) roleSide {
+	if why := n.small.unfit(n.at); why != "" {
+		return roleSide{side: roles.GroupMoving, away: why}
+	}
+	if n.small.none {
+		return roleSide{side: roles.GroupListener}
+	}
+	group := n.small
+	if !slices.Contains(n.small.group.Roles, role) {
+		group = n.rest
+		why := n.rest.unfit(n.at)
+		if why == "" && n.rest.none {
+			why = roleKeyMissing
+		}
+		if why != "" {
+			return roleSide{side: roles.GroupMoving, away: why}
+		}
+	}
+	side := roleSide{side: group.group.Side, number: group.group.Number, leasesLost: group.group.LeasesLostAt}
+	switch {
+	case side.service():
+		side.away = roleAtService
+	case !side.listener():
+		side.away, side.from = roleMoves, group.group.From
+	}
+	return side
+}
+
+func (k roleKey) unfit(now time.Time) roleAway {
+	switch {
+	case !k.answer || now.Sub(k.asked) >= roleKeyServes:
+		return cmp.Or(k.why, roleKeyUnread)
+	case k.none:
+		return ""
+	}
+	return k.nobody()
+}
+
+func (k roleKey) nobody() roleAway {
+	if k.group.Side != roles.GroupMoving || k.group.From != "" {
+		return ""
+	}
+	says := func(word roles.GroupSaid) bool {
+		return slices.ContainsFunc(k.stores[:], func(store rolestore.GroupStoreRead) bool { return store.Said == word })
+	}
+	switch {
+	case says(roles.GroupNewer):
+		return roleKeyNewer
+	case k.differ:
+		return roleKeysDiffer
+	case says(roles.GroupOlder):
+		return roleKeyOlder
+	}
+	return roleKeyMissing
+}
+
+func (s *roleSides) serves(role string) error {
+	if side := s.of(role); !side.listener() {
+		return s.away(role, side.away)
+	}
+	return nil
+}
+
+func readsRoleKeys(environment func(string) (string, bool)) bool {
+	tokenFile, _ := environment(bus.ServiceTokenFileEnvVar)
+	googleAudience, _ := environment(bus.ServiceGoogleAudienceEnvVar)
+	return tokenFile != "" || googleAudience != ""
+}
+
+func newRoleSides(client *bus.Client, machineID string, projects []string, met *metrics.Registry, logger *logging.Logger, ends func(error)) (*roleSides, error) {
+	service, err := newRoleService(client.Connection, machineID, projects)
+	if err != nil {
+		return nil, err
+	}
+	s := &roleSides{
+		service: service, read: rolestore.NewGroupReader(client.Connection).ReadGroup, clk: clock.Real(), logger: logger, ends: ends,
+		others: func(ctx context.Context) (bool, error) { return rolestore.HasOtherStores(ctx, client.Connection()) },
+		keys:   map[string]roleKey{},
+	}
+	s.tryAgain = s.registerSeries(met)
+	return s, nil
+}
+
+// registerSeries is called on a nil s too: a listener that reads no records serves the same series, with no sample.
+func (s *roleSides) registerSeries(met *metrics.Registry) (tryAgain *metrics.Counter) {
+	groups := func(value func(key roleKey, now time.Time) int64) func() []metrics.GaugeSample {
+		return func() []metrics.GaugeSample {
+			if s == nil {
+				return nil
+			}
+			now := s.now()
+			var samples []metrics.GaugeSample
+			for i, key := range []roleKey{now.small, now.rest} {
+				if !key.answer || key.none {
+					continue
+				}
+				samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"group", roleKeys[i]}, {"side", string(key.group.Side)}}, Value: value(key, now.at)})
+			}
+			return samples
+		}
+	}
+	met.NewGaugeSetFunc("envoy_listener_role_group_number", "The number of the record that says who serves a group of roles, by group and side; none where the hub has no role service",
+		groups(func(key roleKey, _ time.Time) int64 { return int64(key.group.Number) }))
+	met.NewGaugeSetFunc("envoy_listener_role_group_read_age_seconds", "How long ago the read was sent whose answer says who serves a group of roles, by group and side; from 10 seconds on, a call for such a role hears \"try again\"",
+		groups(func(key roleKey, now time.Time) int64 { return int64(now.Sub(key.asked) / time.Second) }))
+	met.NewGaugeSetFunc("envoy_listener_role_group_store", "1 for what each of the two stores last said of a group of roles, by group, store and word: good, absent (it has no record), older, newer, spoiled, missing (the hub has no such store), refused (by the hub's rights), unwritten (its installation is not finished) or unread", func() []metrics.GaugeSample {
+		if s == nil {
+			return nil
+		}
+		now := s.now()
+		var samples []metrics.GaugeSample
+		for i, key := range []roleKey{now.small, now.rest} {
+			for n, store := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+				if key.asked.IsZero() {
+					continue
+				}
+				samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"group", roleKeys[i]}, {"store", store}, {"said", saidOf(key.stores[n], key.group.Number)}}, Value: 1})
+			}
+		}
+		return samples
+	})
+	return met.NewCounter("envoy_listener_role_try_again_total",
+		"Answers that a role is served by nobody for a moment, so that the caller tries again, by cause: its group moves, no record says who serves it, the record cannot be read, every store of the records is lost, the role service gave no answer, or Dispatch asked the listener for a role that it has to ask the role service for")
+}
+
+func saidOf(store rolestore.GroupStoreRead, counts uint64) string {
+	switch {
+	case store.Said == roles.GroupGood && store.Number < counts:
+		return groupSaid[roles.GroupOlder]
+	case store.Said != roles.GroupUnread:
+		return groupSaid[store.Said]
+	case bus.BucketMissing(store.Why):
+		return "missing"
+	case errors.Is(store.Why, bus.ErrPublishDenied):
+		return "refused"
+	case errors.Is(store.Why, rolestore.ErrGroupsUnwritten):
+		return "unwritten"
+	}
+	return groupSaid[store.Said]
+}
+
+var groupSaid = map[roles.GroupSaid]string{
+	roles.GroupAbsent: "absent", roles.GroupGood: "good", roles.GroupSpoiled: "spoiled", roles.GroupUnread: "unread", roles.GroupOlder: "older", roles.GroupNewer: "newer",
+}

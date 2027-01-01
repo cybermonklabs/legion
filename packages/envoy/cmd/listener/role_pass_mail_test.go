@@ -73,18 +73,23 @@ func TestARepeatOverTheHandOverShowsNoCopyThatWentToARoleItsProjectsNoLongerName
 			first := rig.send(t, passOf(t, passSession(passSender, "INFRA", "PRIV"), passEnvelope(passPrivateRole, "agent", passSender, key, words))).
 				require(t, "the send to the private project's role", http.StatusOK)
 
-			repeat := rig.send(t, passOf(t, passSession(passSender, row.projects...), passEnvelope(sharedRole, "agent", passSender, key, "words for the shared role")))
-
+			repeat := func(text string) passedAs {
+				return rig.send(t, passOf(t, passSession(passSender, row.projects...), passEnvelope(sharedRole, "agent", passSender, key, text)))
+			}
 			if row.shown {
-				repeat.requireOwnRepeat(t, "the repeat", first.taken.EventID)
-				if !strings.Contains(repeat.body, words) {
-					t.Errorf("the repeat answered %s, want the caller's own stored words", repeat.body)
+				answer := repeat(words)
+				answer.requireOwnRepeat(t, "the repeat", first.taken.EventID)
+				if !strings.Contains(answer.body, words) {
+					t.Errorf("the repeat answered %s, want the caller's own stored words", answer.body)
 				}
 				return
 			}
-			repeat.requireKeyTaken(t, "the repeat", words)
-			if repeat.taken.EventID != first.taken.EventID || strings.Contains(repeat.body, passPrivateRole) {
-				t.Errorf("the repeat answered %s, want the first send's event %s and no name of the private project's role", repeat.body, first.taken.EventID)
+			for _, text := range []string{words, "words for the shared role"} {
+				answer := repeat(text)
+				answer.requireKeyTaken(t, "the repeat with "+text, words)
+				if answer.taken.EventID != first.taken.EventID || strings.Contains(answer.body, passPrivateRole) {
+					t.Errorf("the repeat with %s answered %s, want the first send's event %s and no name of the private project's role", text, answer.body, first.taken.EventID)
+				}
 			}
 		})
 	}

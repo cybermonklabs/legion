@@ -1,0 +1,223 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	roleListServes   = 10 * time.Second
+	roleListReadWait = 5 * time.Second
+	roleListReads    = 3
+)
+
+var errRoleListMoved = errors.New("the groups of roles changed their side during each read of who holds a role")
+
+type roleLists struct {
+	registry *store.Registry
+	sides    *roleSides
+	dispatch string
+
+	mu      sync.Mutex
+	kept    *roleListRead
+	reading *roleListRead
+}
+
+type roleListRead struct {
+	asked time.Time
+	done  chan struct{}
+	held  map[string][]string
+	err   error
+}
+
+func newRoleLists(registry *store.Registry, sides *roleSides) *roleLists {
+	return &roleLists{registry: registry, sides: sides}
+}
+
+func (d *listenerDeps) heldRoles() *roleLists {
+	return cmp.Or(d.lists, newRoleLists(d.registry, nil))
+}
+
+// at is the list that the caller of r gets. Dispatch's holds the listener's own claims alone, on every side:
+// Dispatch joins them with the service's holders itself, and an error would empty its page of the agents.
+func (l *roleLists) at(r *http.Request) *roleLists {
+	if fromDispatch(r, l.dispatch) {
+		return newRoleLists(l.registry, nil)
+	}
+	return l
+}
+
+func fromDispatch(r *http.Request, principal string) bool {
+	return principal != "" && verifiedPrincipal(r) == principal
+}
+
+func (l *roleLists) heldBy(ctx context.Context, sessionID string) ([]string, error) {
+	if l.sides.listenerServesAll() {
+		return l.registry.RolesHeldBy(sessionID)
+	}
+	held, err := l.joined(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{}, held[sessionID]...), nil
+}
+
+func (l *roleLists) of(ctx context.Context, ids []string) (map[string][]string, error) {
+	if l.sides.listenerServesAll() {
+		return l.registry.RolesOf(ids)
+	}
+	held, err := l.joined(ctx)
+	if err != nil {
+		return nil, err
+	}
+	only := make(map[string][]string, len(ids))
+	for _, id := range ids {
+		if of := held[id]; len(of) > 0 {
+			only[id] = slices.Clone(of)
+		}
+	}
+	return only, nil
+}
+
+func (l *roleLists) bySession(ctx context.Context) (map[string][]string, error) {
+	if l.sides.listenerServesAll() {
+		return l.registry.RolesBySession()
+	}
+	held, err := l.joined(ctx)
+	if err != nil {
+		return nil, err
+	}
+	all := make(map[string][]string, len(held))
+	for id, of := range held {
+		all[id] = slices.Clone(of)
+	}
+	return all, nil
+}
+
+// holderOf names whoever the list has for role, or nobody where there is no list. It can be ten seconds old, so it
+// is for the traces that a former holder leaves at the listeners alone.
+func (l *roleLists) holderOf(ctx context.Context, role string) string {
+	ctx, cancel := clock.WithShownTimeout(l.sides.clk, ctx, roleHolderAskWait)
+	defer cancel()
+	held, err := l.joined(ctx)
+	if err != nil {
+		return ""
+	}
+	for sessionID, named := range held {
+		if slices.Contains(named, role) {
+			return sessionID
+		}
+	}
+	return ""
+}
+
+func (l *roleLists) forget() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.kept, l.reading = nil, nil
+}
+
+func (l *roleLists) joined(ctx context.Context) (map[string][]string, error) {
+	l.mu.Lock()
+	if kept := l.kept; kept != nil && l.sides.clk.Now().Sub(kept.asked) < roleListServes {
+		l.mu.Unlock()
+		return kept.held, nil
+	}
+	read := l.reading
+	if read == nil {
+		read = &roleListRead{asked: l.sides.clk.Now(), done: make(chan struct{})}
+		l.reading = read
+		go l.run(read)
+	}
+	l.mu.Unlock()
+	select {
+	case <-read.done:
+		return read.held, read.err
+	case <-ctx.Done():
+		return nil, l.sides.later("", 0, "it did not list the held roles in time")
+	}
+}
+
+func (l *roleLists) run(read *roleListRead) {
+	ctx, cancel := clock.WithShownTimeout(l.sides.clk, context.Background(), roleListReadWait)
+	defer cancel()
+	read.held, read.err = l.read(ctx)
+	l.mu.Lock()
+	if l.reading == read {
+		l.reading = nil
+		if read.err == nil {
+			l.kept = read
+		}
+	}
+	l.mu.Unlock()
+	close(read.done)
+}
+
+func (l *roleLists) read(ctx context.Context) (map[string][]string, error) {
+	for range roleListReads {
+		holders, whole, err := l.atService(ctx)
+		if err != nil {
+			return nil, err
+		}
+		here, err := l.registry.RolesBySession()
+		if err != nil {
+			return nil, err
+		}
+		if err := l.sides.lookAtAll(ctx); err != nil {
+			return nil, l.sides.later("", 0, "who serves the roles could not be read again: "+err.Error())
+		}
+		keys := l.sides.now()
+		if !whole || !keys.stated(holders.Small, holders.Rest) {
+			continue
+		}
+		held := map[string][]string{}
+		for sessionID, named := range here {
+			for _, role := range named {
+				if side := keys.side(role); side.listener() || side.from == roles.GroupListener {
+					held[sessionID] = append(held[sessionID], role)
+				}
+			}
+		}
+		for _, holder := range holders.Holders {
+			held[holder.Session] = append(held[holder.Session], contracts.RoleClaimKey(holder.Project, holder.Role))
+		}
+		for _, named := range held {
+			slices.Sort(named)
+		}
+		return held, nil
+	}
+	return nil, l.sides.later("", 0, errRoleListMoved.Error())
+}
+
+func (l *roleLists) atService(ctx context.Context) (native.RoleHoldersAnswer, bool, error) {
+	all, err := l.sides.service.holders(ctx, "")
+	for page := all; ; {
+		switch {
+		case err != nil:
+			return all, false, l.sides.silent("", err)
+		case page.Result != native.RoleHoldersResultPage:
+			return all, false, l.sides.later("", page.RetryAfterMs, "it cannot list the held roles now")
+		case page.Small != all.Small || page.Rest != all.Rest || page.ListenerServesAll != all.ListenerServesAll:
+			return all, false, nil
+		case page.Next == "":
+			return all, true, nil
+		}
+		if page, err = l.sides.service.holders(ctx, page.Next); err == nil {
+			all.Holders = append(all.Holders, page.Holders...)
+		}
+	}
+}
