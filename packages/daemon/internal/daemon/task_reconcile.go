@@ -1681,6 +1681,9 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 		recovered, unsettled = intake.ReadTaskReopenProgress(ctx, events, issue.Key, fact.Seq, through, *fact.VerifiedCloseAt)
 	}
 	if unread != nil {
+		if !snapshot.Open && errors.Is(unsettled, intake.ErrTaskLogUnusable) {
+			return nil, unsettled
+		}
 		return nil, unread
 	}
 	if _, err := q.work.taskRootIssueAt(ctx, snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Revision); err != nil {
