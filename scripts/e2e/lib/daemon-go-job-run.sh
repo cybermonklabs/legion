@@ -269,17 +269,6 @@ daemon_go_shared_executable() {
     chmod 0555 "$path.part" && mv -f "$path.part" "$path"
 }
 
-daemon_go_prepush_strace() {
-  local config=$1 path=$2 strace
-  strace=$(jq -c '.prepush_strace // empty' "$config") || return 1
-  [ -n "$strace" ] || return 0
-  if ! daemon_go_shared_executable "$strace" "$path"; then
-    echo "could not stage the prepush strace recorder of sha256 $(jq -r '.sha256' <<<"$strace") that the client read" >&2
-    return 1
-  fi
-  export LEGION_PREPUSH_STRACE="$path"
-}
-
 daemon_go_nats_server() {
   local dir=$1 config=${2:-} copy=''
   [ -z "$config" ] || copy=$(jq -c '.nats_server // empty' "$config")
@@ -694,7 +683,6 @@ daemon_go_main() {
   local bun_dsn="postgres://postgres_bun:ci@${dsn##*@}"
   export DISPATCH_TEST_DATABASE_URL="$dsn" BROKER_TEST_DATABASE_URL="$dsn" LEGION_TEST_PG_DSN="$dsn" LEGION_E2E_PG_DSN="$dsn"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
-  daemon_go_prepush_strace "$config" "$scratch/bin/prepush-strace" || return 3
   local jj
   jj=$(jq -c '.jj // empty' "$config")
   if [ -n "$jj" ]; then

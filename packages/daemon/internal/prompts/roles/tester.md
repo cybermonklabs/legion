@@ -16,7 +16,7 @@ Red-team the tests. Find gaps, duplicates, slow tests and tests at the wrong lev
 
 ## Workflow
 
-Run the checks your task assigns and report through its completion route. The numbered procedure applies to the built-in tester's pre-merge assignments, including joint repair. For an assigned `generated/production/` task, use “Production checks” below.
+Run the checks your task assigns and report through its completion route. Use the numbered procedure for pre-merge assignments, including joint repair. Use “Checks after delivery” for an assignment to check a delivered revision or a retained `Production check of` brief.
 
 Plant no fault beside a check that runs code: its test failed before the code existed, and that red run is the control. Dispatch refuses a pass that you ran with no `--negative-control`: give the reading your run produced, such as the tests it named and how many it executed.
 
@@ -30,12 +30,12 @@ Plant no fault beside a check that runs code: its test failed before the code ex
    Pass only with proof of every requirement and check at this head. For a cleanup head, also follow the task's neutral cleanup instructions, and report a behavior change or an uncertain edit as a failure of the task that needs repair.
    Outside joint repair, report `fail` for an open defect. During joint repair, send each defect to the fix agent as you find it and give your verdict at the head that ends the pass. A missing check that no requirement, caller, state or attack path needs is not a defect. After the third return, plan the repair with the others as “Three rounds, then a step back” describes.
 
-## Production checks
+## Checks after delivery
 
-Use the change in production as its user reaches it. Confirm that the deployment contains the assigned merge. Staging does not count. Record the applicable observations at the merge commit. Do not invent a result. Give a fresh reader the evidence, merge and requirements to check.
+Use the task brief's assigned revision for the task report. A pull request head can be the assigned revision even after the pull request has merged.
 
-- **Bound production task.** Use the recorded merge commit named as the revision in the brief. Send `summary`, the copied `task_report` and `verdict: pass` or `verdict: fail` with `handoff_complete`. Set `report` to JSON text with `head` equal to the merge commit. Cite the live evidence in the summary. Omit `check_opened_at`, `look_id`, `wake_at`, `return_to` and `failed_tasks`.
-  Fail only for an observed unmet requirement. If the deployment does not contain the merge or evidence is missing, do not send a verdict. Preserve what you observed and tell the architect.
+- **Task report.** If the brief supplies `Task report identity:`, set `head` in the JSON `report` to the revision assigned in the brief. Send `summary`, `task_report` copied from the brief and your verdict with `handoff_complete`. Cite the observed evidence in the summary, including the build commit used for any separate Verification result. Keep the task open if you still need evidence. Report `fail` for an observed unmet requirement.
+- **Retained production look.** If the brief says `Production check of`, copy its `check_opened_at` and `look_id` unchanged into `handoff_complete` with your summary and verdict. For a live check, use the deployment commit named by `dispatch results` once the program runs a deployment containing the required merge. Report `pending` and name the missing evidence if you cannot observe the check. End the turn after you report.
 
 ## Working with Legion
 
