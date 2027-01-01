@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The implementer's prompt now tells the agent that pushes without a pull request to name the open
+  pull request of its task's branch at the pushed head, where there is one. Dispatch reads such a
+  report as naming that pull request. Dispatch names a task's branch as the daemon does
+  (`report.TaskBranch`, `report.IsIssueBranch`), and a daemon test pins the two.
+time: 2027-01-01T21:57:17Z
+custom:
+    Issue: INFRA-4843
