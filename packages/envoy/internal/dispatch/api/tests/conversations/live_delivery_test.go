@@ -133,6 +133,7 @@ func (rig *timedSocketRig) holdableReads() *heldReads {
 	(*api.ServerEventRelayForTest(rig.Served)).AroundReadForTest(func() func() {
 		r.running.Add(1)
 		if !r.holding.Load() {
+			time.Sleep(400 * time.Millisecond)
 			return func() { r.running.Add(-1) }
 		}
 		r.running.Add(-1)
