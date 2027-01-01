@@ -113,10 +113,10 @@ func TestAnUnprovenTodoChildIsReadAgainAndEntersOnTheMoveItsLogProves(t *testing
 				}
 			}
 			w.issueReconcileMu.Lock()
-			asked := w.issueReconcileOwed.issues[writeChild]
+			waitForCatchUp, asked := w.issueReconcileOwed.issues[writeChild]
 			w.issueReconcileMu.Unlock()
-			if asked != tc.reread {
-				t.Fatalf("the issue reconcile owes %s = %v, want %v", writeChild, asked, tc.reread)
+			if asked != tc.reread || waitForCatchUp != tc.reread {
+				t.Fatalf("the issue reconcile owes %s = %v, catch up = %v, want both %v", writeChild, asked, waitForCatchUp, tc.reread)
 			}
 
 			if err := w.reconcileTaskAdmission(ctx, []dispatch.IssueSummary{summaryOf(row)}, tc.boot); err != nil {

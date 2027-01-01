@@ -477,8 +477,9 @@ func TestNativeBlockerReadFailureDoesNotPreemptTaskClose(t *testing.T) {
 	if err := w.applyTaskSnapshot(ctx, snapshot, client, nil); err != nil {
 		t.Fatalf("retry the same eligible snapshot: %v", err)
 	}
+	waitForCatchUp, queued := w.issueReconcileOwed.issues[issue]
 	if len(requests) != 1 || <-requests != first || len(w.issueReconcileWake) != 1 ||
-		len(w.issueReconcileOwed.issues) != 1 || !w.issueReconcileOwed.issues[issue] ||
+		len(w.issueReconcileOwed.issues) != 1 || !queued || waitForCatchUp ||
 		len(reader.calls) != 2 || reader.calls[1] != project+"/"+issue || reader.bulk != 0 {
 		t.Fatalf("retry changed the stable close request or keyed wake: owed=%+v point=%v bulk=%d", w.issueReconcileOwed, reader.calls, reader.bulk)
 	}
