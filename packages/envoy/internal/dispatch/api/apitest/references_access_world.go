@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -783,7 +784,7 @@ func (s *referencesAccessSeeder) lens(label string, hidden bool, issue string, i
 		key := s.world.keys[issue]
 		body := map[string]any{"on": "dispatch://" + key, "kind": graphstore.LensKindPreMortem}
 		maps.Copy(body, input)
-		invoked := s.send("invoke "+label, http.MethodPost, "/api/v1/issues/"+key+"/lenses", body, http.StatusCreated)
+		invoked := s.send("invoke "+label, http.MethodPost, "/api/v2/issues/"+key+"/lenses", body, http.StatusCreated)
 		s.holdStored(label, graphstore.KindLens, stringField(s.t, invoked, "id"))
 		findings, _ := invoked["findings"].([]any)
 		if wrote, _ := body["findings"].([]string); len(findings) != len(wrote) || len(findings) > 1 {
@@ -817,17 +818,18 @@ func (s *referencesAccessSeeder) readStored(kind, id string) referencesAccessSto
 	held := referencesAccessStored{node: node}
 	for rows.Next() {
 		tuple := graphstore.Tuple{FromKind: kind, FromID: id}
+		var name string
 		var who []byte
-		if err := rows.Scan(&tuple.Kind, &tuple.ToKind, &tuple.ToID, &who, &tuple.Asserted); err != nil {
+		if err := rows.Scan(&name, &tuple.ToKind, &tuple.ToID, &who, &tuple.Asserted); err != nil {
 			s.t.Fatalf("read a fact of the %s %s: %v", kind, id, err)
 		}
 		if err := json.Unmarshal(who, &tuple.Who); err != nil {
 			s.t.Fatalf("decode the writer of a fact of the %s %s: %v", kind, id, err)
 		}
-		if graphstore.IsBaseAttribute(tuple.Kind) {
+		if graphstore.IsBaseAttribute(name) {
 			continue
 		}
-		held.tuples = append(held.tuples, tuple)
+		held.tuples = append(held.tuples, graphseedtest.Named(name, tuple))
 	}
 	if err := rows.Err(); err != nil {
 		s.t.Fatalf("read the facts of the %s %s: %v", kind, id, err)

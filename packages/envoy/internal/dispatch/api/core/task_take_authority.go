@@ -238,11 +238,13 @@ func AdvanceTaskApprovalBasis(ctx context.Context, tx pgx.Tx, artifact string, c
 	maps.Copy(configured, published)
 	if change.Standing {
 		if !available {
-			return workflowstore.TaskDesignReadinessChanged(ctx, tx, issue)
+			_, err := workflowstore.TaskDesignReadinessChanged(ctx, tx, issue)
+			return err
 		}
 		for _, id := range configured {
 			if id == artifact {
-				return workflowstore.TaskDesignReadinessChanged(ctx, tx, issue)
+				_, err := workflowstore.TaskDesignReadinessChanged(ctx, tx, issue)
+				return err
 			}
 		}
 	}

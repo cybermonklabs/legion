@@ -82,6 +82,7 @@ go_test(
             ("envoy-listener", _LISTENER),
         ]
     ])},  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         ":live",

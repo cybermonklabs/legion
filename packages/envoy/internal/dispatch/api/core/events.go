@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -227,7 +229,7 @@ func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, af
 		return nil, nil, "", err
 	}
 	page = slices.Clone(stored)
-	if err := s.fillEventPage(ctx, who, page, planViewer); err != nil {
+	if err := s.fillEventPage(ctx, s.eventReads(), who, page, planViewer); err != nil {
 		return nil, nil, "", err
 	}
 	return page, stored, log, nil
@@ -351,22 +353,55 @@ func readStoredEvents(ctx context.Context, q store.Queryer, kind eventRows, log 
 	return events, planViewer, nil
 }
 
+type eventReads struct {
+	rows  store.Queryer
+	posts store.Queryer
+	asks  *asks.Reads
+}
+
+func (s *Server) eventReads() eventReads {
+	return eventReads{rows: s.Deps.Store.Pool, posts: s.Deps.Store.Pool, asks: s.AskReads()}
+}
+
 func (s *Server) ReadEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
-	events, planViewer, err := readStoredEvents(ctx, s.Deps.Store.Pool, kind, nil, query, arguments...)
+	return s.readEventPage(ctx, s.eventReads(), who, kind, query, arguments...)
+}
+
+// ReadEventRowsFor reads the rows of query, a statement of EventSelect, on the request pool, as viewer. Each event comes as the log
+// holds it, with what every page adds to an event, and its thread_logins names to a limited member only the people that a list of events
+// names to them. Its caller still cuts the rest for its reader. Three facts are read as the tables' owner: which event opened an ask, how
+// many things refer to the ask, and whether the post of an event was edited or deleted.
+func (s *Server) ReadEventRowsFor(ctx context.Context, viewer model.Viewer, query string, arguments ...any) ([]model.Event, error) {
+	reading := store.WithViewer(WithHeldViewer(ctx, *model.ServerViewer), StoreViewerOf(viewer))
+	var read []model.Event
+	if err := s.Deps.Requests.Pool.InSnapshot(reading, func(tx pgx.Tx) error {
+		return store.AsOwnerIn(reading, tx, store.OwnerReadsPostMarks, func(owner store.Queryer) (err error) {
+			reads := eventReads{rows: tx, posts: owner, asks: s.AskReads().InRead(tx)}
+			read, err = s.readEventPage(reading, reads, model.Actor{}, PlainEventRows, query, arguments...)
+			return err
+		})
+	}); err != nil {
+		return nil, err
+	}
+	return read, s.filterEventThreadLogins(WithHeldViewer(ctx, viewer), read)
+}
+
+func (s *Server) readEventPage(ctx context.Context, reads eventReads, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
+	events, planViewer, err := readStoredEvents(ctx, reads.rows, kind, nil, query, arguments...)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.fillEventPage(ctx, who, events, planViewer); err != nil {
+	if err := s.fillEventPage(ctx, reads, who, events, planViewer); err != nil {
 		return nil, err
 	}
 	return events, nil
 }
 
-func (s *Server) fillEventPage(ctx context.Context, who model.Actor, events []model.Event, planViewer *model.Viewer) error {
-	if err := s.attachAskEventFields(ctx, who, events); err != nil {
+func (s *Server) fillEventPage(ctx context.Context, reads eventReads, who model.Actor, events []model.Event, planViewer *model.Viewer) error {
+	if err := reads.attachAskEventFields(ctx, who, events); err != nil {
 		return err
 	}
-	if err := s.attachPostMarks(ctx, events); err != nil {
+	if err := reads.attachPostMarks(ctx, events); err != nil {
 		return err
 	}
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
@@ -459,7 +494,7 @@ var askEventKinds = func() map[string]bool {
 	return kinds
 }()
 
-func (s *Server) attachPostMarks(ctx context.Context, events []model.Event) error {
+func (reads eventReads) attachPostMarks(ctx context.Context, events []model.Event) error {
 	ids := map[refs.ItemKind][]string{}
 	keys := make([]refs.EventPost, len(events))
 	raws := make([]json.RawMessage, len(events))
@@ -483,7 +518,7 @@ func (s *Server) attachPostMarks(ctx context.Context, events []model.Event) erro
 		asked[key] = true
 		ids[key.Kind] = append(ids[key.Kind], key.ID)
 	}
-	marks, err := refs.ReadEventPostMarks(ctx, s.Deps.Store.Pool, ids)
+	marks, err := refs.ReadEventPostMarks(ctx, reads.posts, ids)
 	if err != nil {
 		return err
 	}
@@ -513,7 +548,7 @@ type storedAskEvent struct {
 	members map[string]json.RawMessage
 }
 
-func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
+func (reads eventReads) attachAskEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
 	stored := []storedAskEvent{}
 	for index := range events {
 		event := &events[index]
@@ -557,7 +592,7 @@ func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	for index, one := range stored {
 		described[index] = &asks.Ask{ID: one.ask.ID, Options: one.ask.Options, Answer: one.ask.Answer}
 	}
-	if err := s.AskReads().Describe(ctx, who, described); err != nil {
+	if err := reads.asks.Describe(ctx, who, described); err != nil {
 		return err
 	}
 	for index, one := range stored {
@@ -573,7 +608,7 @@ func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, even
 			return err
 		}
 	}
-	if err := s.attachAskDocumentArtifacts(ctx, stored); err != nil {
+	if err := reads.attachAskDocumentArtifacts(ctx, stored); err != nil {
 		return err
 	}
 	for _, one := range stored {
@@ -649,7 +684,7 @@ func attachAnsweredSelected(members map[string]json.RawMessage, answered model.A
 	return nil
 }
 
-func (s *Server) attachAskDocumentArtifacts(ctx context.Context, stored []storedAskEvent) error {
+func (reads eventReads) attachAskDocumentArtifacts(ctx context.Context, stored []storedAskEvent) error {
 	byAsk := map[string][]storedAskEvent{}
 	for _, one := range stored {
 		if one.ask.Anchor != nil || one.ask.Approval != nil {
@@ -659,7 +694,7 @@ func (s *Server) attachAskDocumentArtifacts(ctx context.Context, stored []stored
 	if len(byAsk) == 0 {
 		return nil
 	}
-	named, err := asks.NamedDocumentsUnchecked(ctx, s.Deps.Store.Pool, slices.Collect(maps.Keys(byAsk)))
+	named, err := asks.NamedDocumentsUnchecked(ctx, reads.rows, slices.Collect(maps.Keys(byAsk)))
 	if err != nil {
 		return err
 	}

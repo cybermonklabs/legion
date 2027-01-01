@@ -1,4 +1,4 @@
-import { CLEARANCE_FOR_32, CONTROL_GAP, ToolbarButton } from "@legion/design/ui";
+import { Chip, CONTROL_GAP, ToolbarButton, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
 import {
   createContext,
   type FocusEvent,
@@ -17,7 +17,6 @@ import { observeStrip } from "../../hooks/observe-strip";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { borderDefault, borderTransparent } from "../../theme/shell-classes";
 import { BarAction, type BarActionProps } from "../BarAction";
-import { Chip } from "../Chip";
 import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
 import {
   type ControlRowScope,
@@ -44,7 +43,7 @@ import { SegmentedControl, type SegmentedControlProps } from "../SegmentedContro
 import { ViewPanel, type ViewPanelOptions } from "../ViewPanel";
 import { useWrapWhenFull } from "./wrap-when-full";
 
-const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${CLEARANCE_FOR_32}`;
+const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${XL_CLEARANCE_FOR_32}`;
 
 export type FilterTriggerProps = Omit<ViewPanelOptions, "label"> & { readonly count?: number };
 
@@ -234,7 +233,7 @@ function PanelChips({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which chip of the list took the focus, for the hand-off when a commit takes that chip away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the list (`armOnPress`), so the list needs no role of its own.
     <div
-      className={`flex w-full flex-col items-start gap-2 ${CLEARANCE_FOR_32}`}
+      className={`flex w-full flex-col items-start gap-2 ${XL_CLEARANCE_FOR_32}`}
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={list}
@@ -556,12 +555,12 @@ export function ControlRow<TData = unknown>({
           aria-expanded={open}
           aria-haspopup="dialog"
           aria-label={moreName}
+          data-control={CONTROL.chip}
+          label={searchGivesWay ? `+${inPanel.length}` : `+${inPanel.length} more`}
           onClick={() => setOpen((was) => !was)}
           ref={moreRef}
           size={size}
-        >
-          {searchGivesWay ? `+${inPanel.length}` : `+${inPanel.length} more`}
-        </Chip>
+        />
       )}
       <PanelPopover
         anchorRef={moreRef}

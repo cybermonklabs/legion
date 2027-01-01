@@ -633,6 +633,7 @@ go_library(
         "write_advice_approval.go",
         "write_advice_declined_asks.go",
         "write_answers.go",
+        "write_attempts.go",
         "write_rig.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest",
@@ -640,6 +641,7 @@ go_library(
         "//packages/envoy/checks/dead-code:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/apptest/callerfixture:__pkg__",
         "//packages/envoy/internal/dispatch/upkeep:__pkg__",
     ],
     deps = [

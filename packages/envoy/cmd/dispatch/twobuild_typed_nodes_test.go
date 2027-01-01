@@ -67,7 +67,7 @@ func (r typedNodesReads) supertag(address string) string {
 	if !held {
 		return noDocumentNode
 	}
-	return node.Supertag
+	return node.Type.Supertag()
 }
 
 func (r typedNodesReads) ties(kind, id, tuple string) []string {
@@ -170,24 +170,24 @@ func TestADecisionBlockThePreviousBuildAddsIsADecisionNode(t *testing.T) {
 	if value := read.value(decision, refs.ValueUncertaintyReason); value != "A store that needs streams would change it." {
 		t.Errorf("%s the uncertainty_reason of %s is %q, want the one its block states", when, decision, value)
 	}
-	read.requireTies(when, refs.BlockNodeKind, decision, refs.TupleFromAsk, graphstore.KindAsk+":"+transportAsk)
-	read.requireTies(when, refs.BlockNodeKind, decision, refs.TupleShaped, refs.BlockNodeKind+":"+address("r2"))
+	read.requireTies(when, refs.BlockNodeKind, decision, graphstore.TupleFromAsk, graphstore.KindAsk+":"+transportAsk)
+	read.requireTies(when, refs.BlockNodeKind, decision, graphstore.TupleShaped, refs.BlockNodeKind+":"+address("r2"))
 	if supertag := read.supertag(reading); supertag != refs.ReadingSupertag {
 		t.Errorf("the reading block %s that the previous build added is not a reading node %s: its supertag is %s", reading, when, supertag)
 	}
 	read.requireTies(when, refs.BlockNodeKind, reading, graphstore.TupleAuthoredBy, session)
-	read.requireTies(when, graphstore.KindAsk, storeAsk, refs.TupleShaped, refs.BlockNodeKind+":"+address("r2"))
-	read.requireTies(when, refs.BlockNodeKind, store, refs.TupleShaped)
+	read.requireTies(when, graphstore.KindAsk, storeAsk, graphstore.TupleShaped, refs.BlockNodeKind+":"+address("r2"))
+	read.requireTies(when, refs.BlockNodeKind, store, graphstore.TupleShaped)
 	var nodeKind, nodeAddress string
 	if err := builds.database.Pool.QueryRow(ctx, `
 		select coalesce(node_kind, ''), coalesce(node_address, '') from block_refs
 		where artifact_id = $1::uuid and block_id = 'a2' and kind = $2 and to_kind = $3 and to_id = $4
-	`, issue.PrimaryArtifactID, refs.TupleShaped, refs.BlockNodeKind, address("r2")).Scan(&nodeKind, &nodeAddress); err != nil {
+	`, issue.PrimaryArtifactID, graphstore.TupleShaped, refs.BlockNodeKind, address("r2")).Scan(&nodeKind, &nodeAddress); err != nil {
 		t.Fatalf("read the block_refs row of a2's shaped: %v", err)
 	}
 	if nodeKind != graphstore.KindAsk || nodeAddress != storeAsk {
 		t.Errorf("%s the block_refs row of a2's shaped names the node (%s, %s), want the ask's node (%s, %s)", when, nodeKind, nodeAddress, graphstore.KindAsk, storeAsk)
 	}
 	read.requireTies(when, refs.BlockNodeKind, address("d1"), graphstore.TupleDecidedBy, session)
-	read.requireTies(when, refs.BlockNodeKind, address("d1"), refs.TupleFromAsk, graphstore.KindAsk+":"+transportAsk)
+	read.requireTies(when, refs.BlockNodeKind, address("d1"), graphstore.TupleFromAsk, graphstore.KindAsk+":"+transportAsk)
 }
