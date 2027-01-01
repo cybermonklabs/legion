@@ -385,11 +385,18 @@ Where none of them grew since the kill, or below the urgent share, the guard dec
 In an issue pod, and not in the controller's pod, the guard has two rules more, both of dispatch://INFRA-7466, about a rise it would otherwise give up (`memoryguard.Config.IssuePod`, which `serveMemoryGuard` sets by the pod's roles).
 
 The first ends a role's agent, its Oh My Pi process (`rule=agent`, `endAgent`).
-The agent is the oldest direct child of the role's shim whose executable matches the one the launcher expects for that generation (`resolveAgentExecutable`, `roleAgent`).
+For a start without a launch report, the agent is the oldest direct child of the role's shim whose executable matches the one the launcher expects for that generation (`resolveAgentExecutable`, `roleAgent`).
 For a marked Oh My Pi installation wrapper, the expected executable is the `omp.real` beside the wrapper where that file is compiled, or where the launcher, not root and on Linux, may execute that file but not read it.
 Where the launcher reads that file and it is not compiled, as where it is a second wrapper script, the expected executable is the compiled `omp.real` beside the entry the start names, which the launcher must be able to read.
 So a start wrapper that has not run `exec` yet is no agent, and a Claude Code role has none: its shim's child is `legion claude-bridge`, a Legion process.
 Where the entry the start names resolves to no such file, because a file the launcher checks is missing or unsafe, or is replaced while the launcher checks it in each of three checks in a row (after a replacement, as in an upgrade, it checks again), because the launcher cannot read the entry, cannot read the `omp.real` beside the wrapper and may not take it as execute-only (as root, or where an ACL or a security module refuses the read), or cannot read the `omp.real` beside the entry where it checks that file, or because neither file is compiled, the launcher expects no executable, and that role has no agent either.
+A start with a launch report, where `/opt/omp/bin/omp` links to the installed outer wrapper that a manifest pins with the second wrapper, the reaper and the session helper, has its agent by that report and not by its place under the shim (`reportedIdentity`, `packages/daemon/internal/launcher/memoryguard.go`).
+The launcher expects the same executable there; the shim's direct child is the launch slot, and the agent is the child the slot forks.
+The slot prepares that child, and from the prepare on the launcher holds the child by its PID descriptor (`launchState`, `launchstate_linux.go`).
+At each scan that child is the agent while its descriptor and the slot's name live processes, its parent is still the slot, the slot is a direct child of the shim, and the child runs the executable the launcher expects: so it is while the report has not decided yet, once the child committed, and after the report fell back.
+A report falls back when the slot does not arm within 30 minutes of the generation's start (`armWindow`), when 2 s pass after the arm before the child commits (`reportWindow`), or when the report's stream or the generation ends first.
+Where the report was refused, because the prepared child sent a report the launcher rejected or committed when it was no longer live or no longer the slot's child, where the slot prepared no child, or where that child is gone, has another parent or runs another program, the generation has no agent at that scan.
+No other process takes the agent's place there: not a direct child of the shim that runs the agent's executable, nor another child of the slot.
 Nothing else is an agent: no helper of Oh My Pi nor its eval kernel, the CodeGraph warm-up, the agent-secrets renewer, a process the launcher holds, the test database, a `role-init`, a shim, or a command that runs the agent's executable.
 The agent stays protected ("What it protects, and why", below): the order of ends never chooses it, and this rule alone ends it.
 Its base is its size in the stay's base scan, the first scan of every process, of any trigger, that started in the stay and finished ("The lines", below), counted as that scan counts a size, its `smaps` with the memfds it holds by a descriptor and no process maps, whatever the `processes` line's floor and cap leave out.
@@ -454,6 +461,9 @@ In each role it protects:
 - the role's shim, the oldest direct child of that `role-init` that is the launcher's own executable run as `worker-shim`;
 
 - every direct child of the shim but the CodeGraph warm-up: the agent, whether its start wrapper has run `exec` yet or not, and the agent-secrets renewer;
+  in a generation with a launch report, the launch slot, but not a direct child of the shim that runs the agent's executable, which is no agent there;
+
+- in a generation with a launch report, the agent, the slot's prepared child, at each scan where it is the agent ("What it ends where it would give a rise up", above);
 
 - Oh My Pi's helpers, each reached from the agent through a chain of helpers:
   a process that runs the agent's own executable with a first argument that starts `__omp_worker_`, except `__omp_worker_js_eval_process`, the kernel of Oh My Pi's JavaScript eval tool, which runs the code the agent writes, and whose parent is the agent or another such helper.

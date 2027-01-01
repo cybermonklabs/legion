@@ -120,6 +120,7 @@ A session process that shows the sign before it leaves, as an agent that the ker
 Where a session process of its role, that process itself among them, has left by the time the pass that would name it looks for those processes, it is set aside instead, and its kill ends on the `killed unnamed` line, unless a pass names another process in its place within the rule's one limit, as above.
 
 The classifier counts every direct child of the shim as a session process, by its place in the tree: the agent, and the shim's other direct children, the secrets renewer and the CodeGraph warm-up, alike.
+In a generation with a launch report the shim's direct child is the launch slot, and the classifier also counts the slot's prepared child as a session process at each scan where that child is the agent ("What it ends where it would give a rise up" in [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod)).
 Where one of those ends by itself, the watch names no process of its role for the rest of that wait either.
 That costs kills left unnamed, and a wrong name only within the rule's one limit ("What the sign does not show", below).
 
@@ -246,7 +247,7 @@ For a process of a role, the watch also gives a report to that role's part of th
 - The `launcher_memory_kill` frame carries a `cause`, which the guard's own report leaves out.
   It is `cause: kernel` for a command of the role, a process that the classifier does not protect.
   It is `cause: kernel-protected` for a process of the role that the classifier protected before the rise:
-  the role's `role-init`, its shim, a direct child of the shim such as the agent, one of Oh My Pi's helpers, or `claude` or its MCP server under the Claude bridge ("What it protects, and why" in that section).
+  the role's `role-init`, its shim, a direct child of the shim such as the agent or a launch slot, the agent that a launch slot prepared, one of Oh My Pi's helpers, or `claude` or its MCP server under the Claude bridge ("What it protects, and why" in that section).
 
 - Its `guard` is the watch's own id, random at each start, and its `sequence` is the watch's count of the kills it named, from 1.
   Every named kill counts, a process of no role's included.

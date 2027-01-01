@@ -123,12 +123,19 @@ The generation's check admits two processes (`sessionPeer`, `internal/launcher/s
 - The launcher's own process, because the resume lookups (`resumable`, and `sessionByID` for a start that names its session by its id alone) and a Claude Code keeper (`claudeKeeper`) connect from it.
 
 - The generation's Oh My Pi process.
-  The check finds it in the process table (`memoryguard.Scan`), never from the process that connects.
+  For a start without a launch report, the check finds it in the process table (`memoryguard.Scan`), never from the process that connects.
   It reads the generation's role-init, then the role's shim, then the oldest direct child of the shim whose `/proc/<pid>/exe` is the agent's executable.
   The shim is the oldest direct child of the role-init that runs the launcher's own executable as `worker-shim` (`roleShim`, `internal/launcher/memoryguard.go`), the rule the memory guard uses too.
   The first connection that finds the Oh My Pi process pins its pid and its start time.
   Every later connection must come from that pid, with that start time, so a process that takes the pid after Oh My Pi ends is refused.
   In a microVM pod the check also refuses the pinned Oh My Pi process at each connection while it is still dumpable (below).
+  For a start with a launch report, where `/opt/omp/bin/omp` links to the installed outer wrapper that a manifest pins with the second wrapper, the reaper and the session helper, the check takes Oh My Pi from that report instead (`admitReported`, `sessionpeer.go`).
+  The shim's direct child there is the launch slot, and Oh My Pi is the child the slot forks; the slot prepares that child, and from the prepare on the launcher holds it by its PID descriptor (`launchState`, `internal/launcher/launchstate_linux.go`).
+  While the report has not decided, a connection from the shim's subtree (for an isolated controller, also from the user namespace the launcher holds for the generation) waits until the report decides, the generation ends, or its wait ends: 2 s after its admission began (`reportWindow`), or 2 s after the slot's arm where that comes first.
+  A report that committed, one that fell back and one still pending when the wait ended admit that prepared child alone, checked again at each connection by its PID descriptor: it and the slot must still be live, its parent must still be the slot, and its `/proc/<pid>/exe` must be the agent's executable, and in a microVM pod it must not be dumpable.
+  A refused report admits no process, and nor does a slot that prepared no child.
+  A report is refused when the prepared child sends a report the launcher rejects, or commits when it is no longer live or no longer the slot's child.
+  It falls back when the slot does not arm within 30 minutes of the generation's start (`armWindow`), when 2 s pass after the arm before the child commits, or when the report's stream or the generation ends first.
 
 A Claude Code generation has no agent that connects, so its check admits the launcher alone.
 The proxy closes every other connection before any dial, writes nothing back, and logs one line, which the container's log shows behind the role's prefix:
@@ -136,9 +143,18 @@ The proxy closes every other connection before any dial, writes nothing back, an
 `<command>` is the process's `/proc/<pid>/comm`, quoted because the process chooses it, or `?` when it cannot be read.
 A connection whose peer cannot be read is closed in the same way, with the line `sessionproxy: refused a connection to <instance> from a process whose pid could not be read: <error>`.
 A process table that cannot be read, a missing role-init, shim or agent, a peer that is not the pinned process, and in a microVM pod an agent that is still dumpable each refuse the connection, and `<reason>` says which.
+In a generation with a launch report, so do a refused report, a slot that prepared no child, a prepared child that is gone, is no longer the slot's child or runs another program, a peer that is not that child, a peer outside the shim's subtree while the report is pending, and a generation that ends while the connection waits.
 A refused connection costs no dial and no credential work, and its line holds no token.
 
-No other process of the role passes the check:
+Each writer connection also ends with its generation (`sessionproxy.Generation`), and the launcher's own connections alone do not.
+Once the launcher retires the generation, no writer dial starts, a dial in flight is cancelled, and a dialed connection that is not forwarding yet is closed before its first byte; a connection already forwarding drains.
+The proxy logs one line for each connection it so refuses or closes:
+`sessionproxy: refused a connection to <instance> from pid <pid>: its generation ended before its dial`,
+`sessionproxy: closed a connection to <instance> from pid <pid>: its generation ended during its dial, which returned: <error>`,
+`sessionproxy: closed a connection to <instance> from pid <pid> and the connection its dial returned: its generation ended during that dial`, or
+`sessionproxy: closed a connection to <instance> from pid <pid> and its dialed connection: its generation ended before forwarding began`.
+
+No other process of the role passes the check of a start without a launch report:
 
 - A command that Oh My Pi runs is a descendant of Oh My Pi, so it is never a direct child of the shim.
   A shim under role-init never makes itself a subreaper, so an orphan goes to role-init: the init of the role's PID namespace in a gVisor pod, and the child subreaper of the role's processes in a microVM pod.
@@ -147,6 +163,8 @@ No other process of the role passes the check:
 
 - The shim's other direct children (the secrets renewer and the CodeGraph warm-up) run other executables.
   Oh My Pi's own helpers are its children, not the shim's.
+
+In a generation with a launch report the check names the prepared child by its PID descriptor and searches the process table for no other, so no other process passes: not a direct child of the shim that runs the agent's executable, not another child of the slot, and not a process that takes the child's pid after it ends.
 
 The start command names the agent's executable as `agentExecutable` (`shimwire.LauncherStart.AgentExecutable`).
 The daemon fills it for every Oh My Pi launch with the first word of the agent's own argv, `/opt/omp/bin/omp` in the image, and leaves it out of a Claude Code launch (`launcherCommand`, `internal/runtime/sandbox/launcher.go`).
@@ -176,8 +194,9 @@ So a microVM pod's launcher sets `LEGION_AGENT_PRELOAD` to `/opt/legion/pi-legio
 `legion worker-shim` starts the agent's process alone with `--preload=<that path>` appended to its `BUN_OPTIONS`, after any options the pod already sets there, and with `LEGION_NOT_DUMPABLE_PARENT` set to the shim's own pid; the shim's other children start without either (`PreloadedAgentEnv` in `internal/shimwire/agentpreload.go`, from `spawnOnce` in `internal/shim/shim.go`).
 Bun runs the module inside Oh My Pi's process before Oh My Pi's own code (`packages/pi-legion/preload/not-dumpable.ts`).
 The module makes its process not dumpable (`prctl(PR_SET_DUMPABLE, 0)`) only where that process's parent is the pid `LEGION_NOT_DUMPABLE_PARENT` names, which among the processes that carry the option only Oh My Pi's is.
+In a generation with a launch report Oh My Pi's parent is the launch slot and not the shim, so there the module also makes its process not dumpable where `LEGION_LAUNCHED_AGENT` names that process as `<pid>:<start tick>`, the marker the slot's child carries once its commit is sent (`matchesLaunchedAgent`, `packages/pi-legion/preload/launched-agent.ts`).
 It then reads the flag back, and where the process is still dumpable it throws, naming what it read, so Oh My Pi fails to start rather than start and be refused at its first connection.
-Every process that runs the module removes the module's own `--preload` word from `BUN_OPTIONS`, keeping the other words, and removes `LEGION_NOT_DUMPABLE_PARENT`, from `process.env` and from the process's C environment alike, since Oh My Pi's shell starts each command from the C environment: no command Oh My Pi runs finds either.
+Every process that runs the module removes the module's own `--preload` word from `BUN_OPTIONS`, keeping the other words, and removes `LEGION_NOT_DUMPABLE_PARENT`, `LEGION_LAUNCHED_AGENT`, `LEGION_LAUNCH_REPORT_FD` and `LEGION_LAUNCH_DATA_FD`, from `process.env` and from the process's C environment alike, since Oh My Pi's shell starts each command from the C environment: no command Oh My Pi runs finds any of them.
 At each connection from Oh My Pi the check reads the owners of `/proc/<pid>/status` and of `/proc/<pid>`, and admits the connection only where the two differ (`requireNotDumpable`, `sessionpeer.go`).
 The kernel gives the per-process files of a process that is not dumpable to root and leaves its `/proc/<pid>` directory to the process's owner (`task_dump_owner`, Linux's `fs/proc/base.c`), and the check reads both at every connection because an `exec` would make Oh My Pi dumpable again under the same pid and start time.
 Its refusal is the `<reason>` of the proxy's line, and it names both paths and both owners:
