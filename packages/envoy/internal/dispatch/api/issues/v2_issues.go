@@ -92,8 +92,10 @@ const planInputText = "The id must be a UUID: plan validation refuses any other 
 
 var (
 	ParentLoopRefusal = apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle}
-	// ParentTooDeepRefusal is declared by each route whose write loads the issue (issuekit.LoadIssue), which
-	// refuses an issue whose stored parent chain is past the depth limit (core.RefuseChainPastLimit).
+	// ParentTooDeepRefusal is declared by each route that creates or reparents an issue, which refuses a parent
+	// past the depth limit (issuekit.RefuseParentTooDeep), and by each route whose write loads the issue
+	// (issuekit.LoadIssue) or reads its close checks, which refuse an issue whose stored parent chain is past
+	// the depth limit (core.RefuseChainPastLimit).
 	ParentTooDeepRefusal  = apicode.Refusal{Condition: apicode.ParentChainTooDeep, Code: apicode.ParentTooDeep}
 	dependencyLoopRefusal = apicode.Refusal{Condition: apicode.DependencyLoop, Code: apicode.DependencyCycle}
 

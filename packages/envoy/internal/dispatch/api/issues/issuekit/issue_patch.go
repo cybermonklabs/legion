@@ -381,6 +381,9 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *core.IssueWriteCal
 func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *core.IssueWriteCall) (*verifiedCloseCheckRead, error) {
 	call.Close.Cancelled, call.Close.Record = false, nil
 	read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
+	// The read resolves the issue's repository before the write loads the issue, so a stored parent chain
+	// past the limit is refused here, as LoadIssue would refuse it.
+	err = core.RefuseChainPastLimit(s.Log(), call.Key, err)
 	if err == nil && read != nil {
 		checkkit.Of(s.Server).SettleCheckDefectsOfForAPI(ctx, call.Key, read.checks)
 	}
@@ -1129,7 +1132,7 @@ func (w *issueWrite) prepareRest(ctx context.Context) (*IssueWriteResult, error)
 		// checks verified close counts without a new revision of the issue. The close now holds that lock
 		// (the issue is among the rank orders' seeds), so the checks it judged hold through its write.
 		if err := w.server.confirmVerifiedCloseInputs(ctx, tx, key, w.opened.verified); err != nil {
-			return nil, err
+			return nil, core.RefuseChainPastLimit(w.server.Log(), key, err)
 		}
 	}
 	return nil, nil
