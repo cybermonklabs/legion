@@ -14,6 +14,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   For a change in `packages/contracts`, `packages/envoy-client` or `packages/pi-shared`, which both Oh My Pi plugins bundle, it selects each plugin's `bun_test_schemas_at_import` too.
+  A change in `packages/envoy-client` or a package below it also selects the `typecheck` of `packages/claude-envoy`, `packages/pi-envoy`, `packages/pi-legion` and `packages/pi-shared`: each compiles files of envoy-client with compiler options of its own, such as a `lib` without the DOM.
+  A change in `scripts/e2e/lib` selects `//packages/envoy-client:typecheck`, which compiles `scripts/e2e/lib/dispatch-log-line.ts` with envoy-client's compiler options and with the files of envoy-client that import it.
   For a change to `//packages/contracts:api_documents` or a file of it, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
   A change to a Go file other than a test in `packages/envoy/internal/dispatch/api` or a directory below it, or to `packages/envoy/go.mod`, also selects `//packages/envoy/cmd/dispatch:openapi_check` and `//packages/envoy/cmd/dispatch:openapi_hooks_check`, which compare the committed documents of Dispatch's API with a fresh render by the server.
   If a route or an operation goes, it also selects the test that `REMOVED_ROUTE_READERS` in that script names, and each small, non-manual test that holds `//packages/contracts:api_documents` or `//packages/contracts:api_generated` itself or through one rule of its own package.
@@ -118,7 +120,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - A draft that is marked ready runs `ci` on the merge that GitHub stored at its last push or reopening, which can stand on an older `main`.
   If that `main` does not build and no push is due, close the draft and reopen it, read the first parent of `refs/pull/<n>/merge`, and mark it ready once that parent is the `main` you need.
 
-- The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
+- The separate `Full CI` workflow runs the changed packages' larger tests, and for a changed package of Dispatch's API those of its subject in `packages/envoy/internal/dispatch/api/tests`, without the omissions of the required `ci` job.
   It does not block merging.
   It leaves out the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`): one GitHub runner cannot finish them, so the job warns that they are not judged and need the build service.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
