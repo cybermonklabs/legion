@@ -334,6 +334,26 @@ for (const width of [1280, 390]) {
   });
 }
 
+/** Runs in the page: keeps the top of the row of tabs in each frame from the first that has it. */
+function watchTheRow(): void {
+  const places = new Set<number>();
+  Object.assign(window, { __rowPlaces: places });
+  const read = () => {
+    const row = document.querySelector("[data-testid=issue-tabs]");
+    if (row !== null) places.add(Math.round(row.getBoundingClientRect().y + window.scrollY));
+    else if (places.size > 0) places.add(-1);
+    requestAnimationFrame(read);
+  };
+  requestAnimationFrame(read);
+}
+
+async function expectTheRowStill(page: Page): Promise<void> {
+  const places = await page.evaluate(() => [
+    ...(window as unknown as { __rowPlaces: Set<number> }).__rowPlaces,
+  ]);
+  expect(places, "the top of the row of tabs in each painted frame").toHaveLength(1);
+}
+
 for (const width of [1280, 390]) {
   test(`at ${width} px the row of tabs stays at its place while the last question that waits is answered`, async ({
     page,
@@ -350,26 +370,14 @@ for (const width of [1280, 390]) {
     const waits = issuePage(page).getByText(/^Waiting on you/);
     await expect(waits).toBeVisible();
     await settledPlace(page);
-    await page.evaluate(() => {
-      const places = new Set<number>();
-      Object.assign(window, { __rowPlaces: places });
-      const read = () => {
-        const row = document.querySelector("[data-testid=issue-tabs]");
-        places.add(row === null ? -1 : Math.round(row.getBoundingClientRect().y));
-        requestAnimationFrame(read);
-      };
-      read();
-    });
+    await page.evaluate(watchTheRow);
     const pane = page.locator("#issue-threads-panel").getByTestId("inbox-pane");
     await pane.getByRole("radio", { name: "Yes" }).click();
     await pane.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect.poll(async () => (await getAsk(ask.id)).ask.state).toBe("answered");
     await expect(waits).toHaveCount(0);
     await nextFrames(page);
-    const places = await page.evaluate(() => [
-      ...(window as unknown as { __rowPlaces: Set<number> }).__rowPlaces,
-    ]);
-    expect(places, "the y of the row of tabs in each painted frame").toHaveLength(1);
+    await expectTheRowStill(page);
   });
 }
 
@@ -420,16 +428,7 @@ for (const { at, use } of [
       page,
     }) => {
       const states = await seedCountStates();
-      await page.addInitScript(() => {
-        const places = new Set<number>();
-        Object.assign(window, { __rowPlaces: places });
-        const read = () => {
-          const row = document.querySelector("[data-testid=issue-tabs]");
-          if (row !== null) places.add(Math.round(row.getBoundingClientRect().y + window.scrollY));
-          requestAnimationFrame(read);
-        };
-        requestAnimationFrame(read);
-      });
+      await page.addInitScript(watchTheRow);
       const turn = page.getByTestId("issue-whose-turn");
       for (const { counts, key, state } of states) {
         await test.step(state, async () => {
@@ -463,10 +462,7 @@ for (const { at, use } of [
           await expect(turn).toHaveCount(counts);
           await nextFrames(page);
           expect((await line.boundingBox())?.height, "the height of the count's line").toBe(tall);
-          const places = await page.evaluate(() => [
-            ...(window as unknown as { __rowPlaces: Set<number> }).__rowPlaces,
-          ]);
-          expect(places, "the top of the row of tabs in each painted frame").toHaveLength(1);
+          await expectTheRowStill(page);
           await page.unrouteAll({ behavior: "wait" });
         });
       }
