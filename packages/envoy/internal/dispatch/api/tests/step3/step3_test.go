@@ -126,14 +126,12 @@ type step3Run struct {
 	text          []byte
 	total         int
 	read          int64
-	readMS        float64
 	startedAtUnix int64
 }
 
 type step3Bench struct {
 	t        *testing.T
 	pool     *pgxpool.Pool
-	served   *store.Pool
 	plan     step3Plan
 	handler  http.Handler
 	quick    bool
@@ -324,7 +322,7 @@ func (b *step3Bench) keep(run step3Run) {
 	}
 	run.members, run.text = nil, nil
 	b.runs = append(b.runs, run)
-	line := fmt.Sprintf("%d,%s,%t,%s,%t,%d,%d,%.2f,%d,%s,%d,%d,%.1f", run.n, run.row, run.failed, run.form, run.cold, run.together, run.turn, run.ms, run.status, run.same, run.total, run.read, run.readMS)
+	line := fmt.Sprintf("%d,%s,%t,%s,%t,%d,%d,%.2f,%d,%s,%d,%d", run.n, run.row, run.failed, run.form, run.cold, run.together, run.turn, run.ms, run.status, run.same, run.total, run.read)
 	fmt.Fprintln(b.out, line)
 	b.t.Log("RUN," + line)
 }
@@ -357,20 +355,21 @@ func (b *step3Bench) others() {
 	}
 }
 
-// disk counts the pages read from disk so far. Each connection of the server reports its own only now and then, so it is told to first.
+// disk counts the pages that PostgreSQL has read so far and the time it took. A connection reports its reads at the latest
+// after ten idle seconds, and the searches run on connections that nothing here can ask, so it waits for that.
 func (b *step3Bench) disk() (read int64, ms float64) {
 	b.t.Helper()
-	for _, conn := range b.served.AcquireAllIdle(b.t.Context()) {
-		_, err := conn.Exec(b.t.Context(), `select pg_stat_force_next_flush()`)
-		conn.Release()
-		if err != nil {
-			b.t.Fatalf("report the pages read: %v", step3Told(err))
-		}
-	}
+	time.Sleep(11 * time.Second)
 	if err := b.pool.QueryRow(b.t.Context(), `select blks_read, blk_read_time from pg_stat_database where datname = current_database()`).Scan(&read, &ms); err != nil {
 		b.t.Fatalf("the pages read from disk: %v", step3Told(err))
 	}
 	return read, ms
+}
+
+// held counts the pages in PostgreSQL's cache. After empty, what a search adds is what it had to read.
+func (b *step3Bench) held() int64 {
+	b.t.Helper()
+	return step3One[int64](b, "the pages in the cache", `select buffers_used::bigint from pg_buffercache_summary()`)
 }
 
 // empty drops the database's pages from PostgreSQL's cache and then from the operating system's. The command is fixed, and its
@@ -397,16 +396,19 @@ func (b *step3Bench) empty() {
 		end $$`)
 }
 
-func (b *step3Bench) cold(search step3Search, form step3Form, turn int) {
+func (b *step3Bench) cold(search step3Search, form step3Form, turn int) (read int64) {
 	b.t.Helper()
 	b.empty()
-	read, ms := b.disk()
+	before := b.held()
 	searchkit.UseStep3Form(form.form)
 	run := b.ask(search, form)
-	after, afterMS := b.disk()
-	run.cold, run.turn, run.read, run.readMS = true, turn, after-read, afterMS-ms
+	run.cold, run.turn, run.read = true, turn, b.held()-before
 	b.keep(run)
+	return run.read
 }
+
+// step3FewPages is less than any search reads once the cache is empty: its indexes alone are more.
+const step3FewPages = 50
 
 // step3Ordered is the order of the forms for one search in one round. Half of each row's searches begin with today's form,
 // and the third round turns the first one's order around.
@@ -471,13 +473,23 @@ func (b *step3Bench) alone(searches []step3Search, forms []step3Form, round int)
 
 func (b *step3Bench) aloneCold(searches []step3Search, forms []step3Form, round int) {
 	b.t.Helper()
-	started := time.Now()
+	started, pages, few := time.Now(), map[string][]float64{}, 0
 	for _, search := range searches {
 		for _, form := range step3Ordered(forms, search, round) {
-			b.cold(search, form, round)
+			read := b.cold(search, form, round)
+			pages[form.name] = append(pages[form.name], float64(read))
+			if read < step3FewPages {
+				few++
+			}
 		}
 	}
 	b.t.Logf("one at a time, cold, round %d: %.0f s", round, time.Since(started).Seconds())
+	for _, form := range forms {
+		b.t.Logf("  %s: pages read by a search, fewest %.0f, middle %.0f, most %.0f", form.name, slices.Min(pages[form.name]), step3Middle(pages[form.name]), slices.Max(pages[form.name]))
+	}
+	if few > 0 {
+		b.t.Errorf("cold round %d: %d searches read fewer than %d pages, so their cache was not empty", round, few, step3FewPages)
+	}
 }
 
 func (b *step3Bench) together(searches []step3Search, form step3Form, turn int, cold bool) {
@@ -1136,6 +1148,10 @@ func TestStep3(t *testing.T) {
 	if super {
 		b.t.Logf("the server's machine: %s", step3One[string](b, "the machine's memory", `select (regexp_match(pg_read_file('/proc/meminfo'), 'MemTotal: *([0-9]+ kB)'))[1] || ' of memory, ' || (select count(*) from regexp_matches(pg_read_file('/proc/cpuinfo'), 'processor\s*:', 'g')) || ' processors'`))
 		b.exec("the time of each read", `do $$ begin execute format('alter database %I set track_io_timing = on', current_database()); end $$`)
+		if os.Getenv("STEP3_DSN") == "" {
+			b.exec("the time of each read, on the connections that are open already", `alter system set track_io_timing = on`)
+			b.exec("read the settings again", `select pg_reload_conf()`)
+		}
 		b.exec("the cache's functions", `create extension if not exists pg_buffercache; create extension if not exists pg_prewarm`)
 	}
 	switch way := cmp.Or(os.Getenv("STEP3_COLD"), "quick"); {
@@ -1154,7 +1170,6 @@ func TestStep3(t *testing.T) {
 		b.handler, _, _, _ = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, CutStatementBound: time.Duration(setting("STEP3_BOUND", 15)) * time.Second, Logger: slog.New(slog.DiscardHandler)})
 		searches = step3Recorded(b)
 	}
-	b.served = database.Pool
 	b.bound(database, searches)
 	before := b.standingRows()
 	t.Log("rows at the start: " + before)
@@ -1214,6 +1229,7 @@ func TestStep3(t *testing.T) {
 	if b.quick || b.slow {
 		b.aloneCold(cold, rest, 1)
 		b.aloneCold(cold, likely, 2)
+		b.warmThenCold(searches)
 		judged("all cold runs, one at a time")
 	}
 	b.alone(searches, rest, 1)
@@ -1263,7 +1279,8 @@ func TestStep3(t *testing.T) {
 	}
 }
 
-// warmThenCold shows whether a search after empty reads its pages from disk.
+// warmThenCold shows that a warm search reads next to nothing, and that after empty each page comes from the disk: it takes
+// much longer than a page that only PostgreSQL's cache lacks.
 func (b *step3Bench) warmThenCold(searches []step3Search) {
 	b.t.Helper()
 	if !b.quick && !b.slow {
@@ -1275,18 +1292,21 @@ func (b *step3Bench) warmThenCold(searches []step3Search) {
 		b.ask(searches[0], form)
 		read, _ := b.disk()
 		warm := b.ask(searches[0], form)
-		warmRead, _ := b.disk()
+		warmRead, warmMS := b.disk()
 		b.exec("empty PostgreSQL's cache alone", `select pg_buffercache_evict_all()`)
-		halfRead, halfMS := b.disk()
 		half := b.ask(searches[0], form)
-		halfAfter, halfAfterMS := b.disk()
+		halfRead, halfMS := b.disk()
 		b.empty()
-		coldRead, coldMS := b.disk()
+		emptyRead, emptyMS := b.disk()
 		cold := b.ask(searches[0], form)
-		coldAfter, coldAfterMS := b.disk()
+		coldRead, coldMS := b.disk()
 		each := func(pages int64, ms float64) float64 { return 1000 * ms / max(1, float64(pages)) }
+		halfEach, coldEach := each(halfRead-warmRead, halfMS-warmMS), each(coldRead-emptyRead, coldMS-emptyMS)
 		b.t.Logf("search %d in %s: warm %.1f ms, %d pages read; PostgreSQL's cache empty %.1f ms, %d pages, %.1f us each; both empty %.1f ms, %d pages, %.1f us each", searches[0].n, form.name,
-			warm.ms, warmRead-read, half.ms, halfAfter-halfRead, each(halfAfter-halfRead, halfAfterMS-halfMS), cold.ms, coldAfter-coldRead, each(coldAfter-coldRead, coldAfterMS-coldMS))
+			warm.ms, warmRead-read, half.ms, halfRead-warmRead, halfEach, cold.ms, coldRead-emptyRead, coldEach)
+		if warmRead-read >= step3FewPages || halfRead-warmRead < step3FewPages || coldRead-emptyRead < step3FewPages || coldEach < 2*halfEach {
+			b.t.Errorf("search %d in %s: the cache is not full when warm, or not empty when cold", searches[0].n, form.name)
+		}
 	}
 }
 
