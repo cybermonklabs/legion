@@ -40,7 +40,7 @@ var touchedTablePatterns = []struct {
 }
 
 var createTriggerPattern = keyedPattern{
-	whole:    regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+[\w."]+.*?\bon\s+([\w."]+)`),
+	whole:    regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+[\w."]+[^;]*?\bon\s+([\w."]+)`),
 	keywords: []string{"create"},
 	required: "trigger",
 }
