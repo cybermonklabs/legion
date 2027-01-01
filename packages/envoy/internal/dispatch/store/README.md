@@ -1149,6 +1149,9 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    - Every message server (the listener) runs a release that asks Dispatch's stored privacy answer whether anything is hidden.
      An older one knows only the list of private projects, which says nothing of a limited person or of a project that is being made private.
 
+   - Every server runs a release that asks `dispatch_session_recorded` whether an agent ever used Dispatch, and no image rollback goes back past it.
+     An older one takes each row in `agent_sessions` as the proof, also a row that a migration made, and shows an agent of a private project that never used Dispatch to everybody.
+
 6. Before the first limited person, say from when every use of a session is known, whichever credential brought it:
    `insert into session_history_complete (complete_from) values (now() + interval '1 minute')`.
    Without this row a new session does not count its person among its readers, so a limited person could not read their own agent.

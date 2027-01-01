@@ -234,25 +234,26 @@ func TestASearchOfAnAgentWaitsForItsProject(t *testing.T) {
 }
 
 // TestASearchWithoutAProjectFilterStaysWithItsMaker: such a search can show words and items of every project that its maker
-// sees. A number that was looked up in one project is no filter.
+// sees. A number that was looked up in one project is no filter. A search that an agent made for a person is the agent's too.
 func TestASearchWithoutAProjectFilterStaysWithItsMaker(t *testing.T) {
 	t.Parallel()
 	database := openSearchingSessionStore(t)
 	names := map[string]string{}
-	for i, search := range []struct{ name, kind, caller, filters string }{
-		{"an agent's", "session", searchingSession, `{}`},
-		{"filtered", "user", "carol", `{"projects":["ALPHA"],"project_count":1}`},
-		{"filtered to BETA", "user", "carol", `{"projects":["BETA"],"project_count":1}`},
-		{"number alone", "user", "carol", `{"number_project":"ALPHA"}`},
-		{"unfiltered", "user", "carol", `{}`},
+	for i, search := range []struct{ name, kind, caller, filters, acting string }{
+		{"an agent's", "session", searchingSession, `{}`, ""},
+		{"filtered", "user", "carol", `{"projects":["ALPHA"],"project_count":1}`, ""},
+		{"filtered to BETA", "user", "carol", `{"projects":["BETA"],"project_count":1}`, ""},
+		{"number alone", "user", "carol", `{"number_project":"ALPHA"}`, ""},
+		{"unfiltered", "user", "carol", `{}`, ""},
+		{"by the agent for her", "user", "carol", `{}`, searchingSession},
 	} {
 		id := fmt.Sprintf("96000000-0000-4000-8000-0000000001%02d", i)
 		names[id] = search.name
 		changeRow(t, database, insertSessionSearch, id)
 		changeRow(t, database, insertOpenedHit, id)
-		changeRow(t, database, `update search_records set caller_kind = $2, caller_id = $3, filters = $4::jsonb where id = $1`, id, search.kind, search.caller, search.filters)
+		changeRow(t, database, `update search_records set caller_kind = $2, caller_id = $3, filters = $4::jsonb, acting_session = nullif($5, '') where id = $1`, id, search.kind, search.caller, search.filters, search.acting)
 	}
-	every := []string{"an agent's", "filtered", "filtered to BETA", "number alone", "unfiltered"}
+	every := []string{"an agent's", "by the agent for her", "filtered", "filtered to BETA", "number alone", "unfiltered"}
 	for _, state := range []struct {
 		visibility string
 		readers    map[string]Viewer
@@ -267,9 +268,9 @@ func TestASearchWithoutAProjectFilterStaysWithItsMaker(t *testing.T) {
 		}, map[string][]string{
 			"a full member outside BETA":    {"filtered"},
 			"a reader of every project":     every,
-			"the maker":                     {"filtered", "number alone", "unfiltered"},
+			"the maker":                     {"by the agent for her", "filtered", "number alone", "unfiltered"},
 			"the maker as a limited member": {"filtered", "number alone"},
-			"the agent itself":              {"an agent's", "filtered"},
+			"the agent itself":              {"an agent's", "by the agent for her", "filtered"},
 		}},
 		{"public", map[string]Viewer{
 			"a full member":    {Person: "dave", Open: true},

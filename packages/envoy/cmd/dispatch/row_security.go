@@ -90,6 +90,7 @@ var (
 		"the secrets broker's workflow entry of the project names a person who sees it",
 		"copies of the event log outside Dispatch show no text and no writer while a project is private",
 		"every message server runs a release that asks Dispatch whether anything is hidden",
+		"every server runs a release that takes no row which a migration made for a proof that an agent used Dispatch, and no image rollback goes back past it",
 		"every server has run for 7 days a release that notes which projects a run of the command bar read",
 	}
 )

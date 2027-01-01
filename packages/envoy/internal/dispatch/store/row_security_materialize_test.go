@@ -40,7 +40,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		matchContentMigration(t, path, migration.Up)
 	}
 	requireNoOtherContentFile(t, rendered)
-	matchContentMigration(t, "migrations/20261229080405_search_records_policies.up.sql", RowSecuritySearchPoliciesSQL())
+	matchContentMigration(t, "migrations/20270101020000_search_records_policies.up.sql", RowSecuritySearchPoliciesSQL())
 	for _, stage := range []struct {
 		name string
 		up   func() (string, error)
