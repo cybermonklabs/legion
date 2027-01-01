@@ -18,7 +18,7 @@ const ROW =
 
 function look(dense: boolean, row: boolean): string {
   if (row) return ROW;
-  return `inline-flex max-w-full shrink-0 ${dense ? `${CONTROL_TARGET} isolate min-h-7 any-pointer-coarse:before:-z-1` : "min-h-11 text-sm text-disclosure"}`;
+  return `inline-flex max-w-full shrink-0 cursor-pointer select-none ${dense ? `${CONTROL_TARGET} isolate min-h-7 any-pointer-coarse:before:-z-1` : "min-h-11 text-sm text-disclosure"}`;
 }
 
 export function DisclosureButton({
@@ -35,7 +35,7 @@ export function DisclosureButton({
       {...props}
       {...palette}
       aria-expanded={open}
-      className={`group min-w-0 cursor-pointer select-none items-center gap-2 text-left ${look(dense, row)}`}
+      className={`group min-w-0 items-center gap-2 text-left ${look(dense, row)}`}
       data-design-dense={dense ? "" : undefined}
       data-design-focus=""
       onKeyDown={pressOnce(onKeyDown)}

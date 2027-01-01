@@ -61,7 +61,7 @@ test("a dense disclosure button takes the type and colour of the line it sits in
   expect([...(triangle?.classList ?? [])].filter((name) => name.includes("text-"))).toEqual([]);
 });
 
-test("a row disclosure button fills its line, 44 px tall by touch, in the line's type and colour, and draws no triangle before its words", () => {
+test("a row disclosure button fills its line, 44 px tall by touch, in the line's type, colour and cursor, and draws no triangle before its words", () => {
   render(
     <p className="text-sm text-page-ink">
       <DisclosureButton open={false} row>
@@ -77,9 +77,15 @@ test("a row disclosure button fills its line, 44 px tall by touch, in the line's
     )
   ).toEqual([]);
   expect(
-    ["inline-flex", "shrink-0", "min-h-11", "text-sm", "text-disclosure"].filter((name) =>
-      button.classList.contains(name)
-    )
+    [
+      "inline-flex",
+      "shrink-0",
+      "min-h-11",
+      "text-sm",
+      "text-disclosure",
+      "cursor-pointer",
+      "select-none",
+    ].filter((name) => button.classList.contains(name))
   ).toEqual([]);
   expect(button.querySelector("svg")).toBeNull();
   expect(button.firstElementChild?.className).toBe("truncate");
