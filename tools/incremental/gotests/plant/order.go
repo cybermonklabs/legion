@@ -237,6 +237,9 @@ func prepare(b *analysis.Binary, random *rand.Rand, n int) (*preparation, error)
 		return nil, fmt.Errorf("only %d start-up variables can be prepared, and not %d", len(all), n)
 	}
 	random.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
+	// A test seldom notices that an error is gone, where it asks whether one thing is the other. So every second variable is a map, as long as
+	// there are any.
+	isMap := func(v victim) bool { return strings.HasPrefix(v.typ, "map[") && !strings.Contains(v.typ, ".") }
 	kinds := forms()
 	random.Shuffle(len(kinds), func(i, j int) { kinds[i], kinds[j] = kinds[j], kinds[i] })
 	p := &preparation{base: map[string]string{}}
@@ -251,9 +254,16 @@ func prepare(b *analysis.Binary, random *rand.Rand, n int) (*preparation, error)
 	inFile := map[string][]int{}
 	for i := range n {
 		f := kinds[i%len(kinds)]
-		k := slices.IndexFunc(all, func(v victim) bool { return f.how != late || v.typ != "" && !strings.Contains(v.typ, ".") })
+		// The compiler lays an error of errors.New down as data, so that nothing ever finds the variable without it. A map is made while the
+		// program starts.
+		k := 0
+		if f.how == late || i%2 == 0 {
+			k = slices.IndexFunc(all, isMap)
+		}
 		if k < 0 {
-			return nil, fmt.Errorf("no start-up variable is left for %s", f.how)
+			if k = 0; f.how == late {
+				f.how = byName
+			}
 		}
 		v := all[k]
 		all = slices.Delete(all, k, k+1)
@@ -328,7 +338,9 @@ func prepare(b *analysis.Binary, random *rand.Rand, n int) (*preparation, error)
 				write(o.after, c, shared+"\n"+writer)
 				write(o.after, t, "")
 			case renamed:
-				write(o.before, m, shared+"\n"+reader)
+				// What is cleared has its value before the other file, whichever name that one has.
+				write(o.before, "planted"+id+"_a.go", shared)
+				write(o.before, m, reader)
 				write(o.before, t, writer)
 				write(o.after, c, writer)
 				o.after[filepath.Join(v.dir, t)] = ""

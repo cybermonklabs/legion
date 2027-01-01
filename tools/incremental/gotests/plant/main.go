@@ -734,6 +734,11 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 		more[rel(name)] = text
 	}
 	c.more = more
+	gone := make([]string, len(c.gone))
+	for i, name := range c.gone {
+		gone[i] = rel(name)
+	}
+	c.gone = gone
 	began := time.Now()
 	restore, err := c.write()
 	if err != nil {
