@@ -29,7 +29,7 @@ function keyOf(files: Files, { ran, places }: Ran): string {
     const base = normalize(join(dirname(from), specifier));
     return [base, `${base}.tsx`, `${base}.ts`].find((path) => path in files) ?? null;
   });
-  return whole.key(["main.ts"], ran, places);
+  return whole.key(["main.ts"], ran, places).key;
 }
 
 /** Runs the program, with its marks or as it is: what it printed, and what ran. */
@@ -392,6 +392,33 @@ test.each([
   expect(ran.places).toBe(false);
   const after = edited(files, LINE);
   expect(keyOf(after, ran)).toBe(keyOf(files, ran));
+});
+
+/** Loads that are another one, and nothing can meet the difference. */
+const NO_MOMENTS: Record<string, [Files, [string, string, string][]]> = {
+  "one more module that asks for a package": [
+    {
+      "main.ts": 'import { first } from "./first";\nimport { second } from "./second";\nconsole.log(first(), typeof second);\n',
+      "first.ts": 'import { basename } from "node:path";\nexport const first = () => basename("/first");\n',
+      "second.ts": "export const second = () => 2;\n",
+    },
+    [["second.ts", "export", 'import { basename } from "node:path";\nexport const other = () => basename("/other");\nexport']],
+  ],
+  "one more module below a circle in which nothing acts": [
+    {
+      "main.ts": 'import { left } from "./left";\nconsole.log(left());\n',
+      "left.ts": 'import { right } from "./right";\nexport function left() {\n  return right();\n}\n',
+      "right.ts": 'import { left } from "./left";\nexport function right() {\n  return typeof left;\n}\n',
+      "below.ts": "export const below = () => 3;\n",
+    },
+    [["right.ts", "export", 'import { below } from "./below";\nexport const other = () => below();\nexport']],
+  ],
+};
+test.each(Object.entries(NO_MOMENTS))("the key stays after an edit of %s", (_, [before, edits]) => {
+  const after = edited(before, edits);
+  const ran = run(before);
+  expect(keyOf(after, ran)).toBe(keyOf(before, ran));
+  expect(run(after, false).said).toBe(run(before, false).said);
 });
 
 test("one name that comes over two ways from one module is no doubt", () => {

@@ -11,9 +11,9 @@ import { type ModuleFacts, PLACES, type Target } from "./module-facts";
 /** The module that a name in an import leads to from a module; null where it is none of the project's own. */
 export type LeadsTo = (from: string, specifier: string) => string | null;
 type Part = { module: number; name: string; digest: string; mentions: string[] };
-type Counted = { order: Set<string>; parts: Set<number> };
+type Counted = { order: Set<string>; parts: Set<number>; isAnyTaken: boolean };
 /** What loading one module does where nothing is loaded yet: what runs, in this order, and every module that is loaded by it. */
-type Load = { order: string[]; acting: number[]; modules: number[] };
+type Load = { order: Set<string>; acting: number[]; modules: number[] };
 
 /** Everything that any mention can lead to. */
 const EVERYTHING = "import()";
@@ -78,7 +78,7 @@ export class WhatCounts {
     const order = new Set<string>();
     const load = (module: number) => {
       const { order: own, acting, modules } = this.#loadOf(module);
-      order.add(`${this.#paths[module]}: ${own.join(", ")}`);
+      order.add(`${this.#paths[module]}: ${[...own].join(", ")}`);
       for (const one of modules) loaded.add(one);
       for (const part of acting) count(part);
     };
@@ -139,12 +139,13 @@ export class WhatCounts {
       }
     }
     if (places) for (const module of loaded) count(this.#other(`every byte ${this.#paths[module]} ${this.#facts[module]!.text}`));
-    return { order, parts: counted };
+    return { order, parts: counted, isAnyTaken };
   }
 
-  /** The key of a test file: it changes where something that counts for it does. `places` says that code took a piece of the program's text. */
-  key(entries: string[], ran: Map<string, string[]>, places: boolean): string {
-    const { order, parts: counted } = this.#count(entries, ran, places);
+  /** The key of a test file: it changes where something that counts for it does. `places` says that code took a piece of the program's text.
+   *  `isAnyTaken` says that code which counts makes the name of a module in the run. */
+  key(entries: string[], ran: Map<string, string[]>, places: boolean): { key: string; isAnyTaken: boolean } {
+    const { order, parts: counted, isAnyTaken } = this.#count(entries, ran, places);
     const hash = new Bun.CryptoHasher("sha256");
     for (const one of order) hash.update(`${one}\n`);
     let last = -2;
@@ -156,7 +157,7 @@ export class WhatCounts {
     }
     // What is no part of a module gets its number when it is first met, so its order says nothing.
     const others = [...counted].filter((part) => this.#parts[part]!.module < 0).map((part) => this.#parts[part]!.digest);
-    return hash.update(`\n${others.sort().join("\n")}`).digest("hex");
+    return { key: hash.update(`\n${others.sort().join("\n")}`).digest("hex"), isAnyTaken };
   }
 
   /** The same for a person: each part that counts, and its digest. */
@@ -186,32 +187,37 @@ export class WhatCounts {
   #loadOf(first: number): Load {
     const known = this.#loading[first];
     if (known) return known;
-    const found: Load = { order: [], acting: [], modules: [] };
+    const found: Load = { order: new Set(), acting: [], modules: [] };
     const entered = new Set<number>();
+    /** The circles of which a module did something already. */
+    const begun = new Set<number>();
     // Modules run in the order in which a walk over their imports leaves them.
-    const way: { module: number; next: number; isInCircle: boolean }[] = [];
-    const enter = (module: number, isBelowCircle: boolean) => {
+    const way: { module: number; next: number; circles: number[] }[] = [];
+    const enter = (module: number, around: number[]) => {
       if (entered.has(module)) return;
       entered.add(module);
       found.modules.push(module);
-      way.push({ module, next: 0, isInCircle: isBelowCircle || this.#sizes.get(this.#circles[module]!)! > 1 });
+      const circle = this.#circles[module]!;
+      way.push({ module, next: 0, circles: this.#sizes.get(circle)! > 1 && !around.includes(circle) ? [...around, circle] : around });
     };
-    enter(first, false);
+    enter(first, []);
     while (way.length) {
       const at = way[way.length - 1]!;
       const { own, all } = this.#loadsOf(at.module);
       if (at.next < all.length) {
         const next = own[at.next]!;
-        if (next < 0) found.order.push(all[at.next]!);
-        else enter(next, at.isInCircle);
+        if (next < 0) found.order.add(all[at.next]!);
+        else enter(next, at.circles);
         at.next++;
         continue;
       }
       way.pop();
       const acting = this.#actingIn(at.module);
-      // In a circle, and below one, the order says which names are set when a module of the circle takes them. Elsewhere a module runs after
-      // all that it imports.
-      if (acting.length || at.isInCircle) found.order.push(at.isInCircle ? `${this.#paths[at.module]} in a circle` : this.#paths[at.module]!);
+      // A module runs after all that it imports, but not in a circle. What a module of the circle does can then meet names that are not set
+      // yet: those of each module in the circle and below it that runs later. Where one runs before all that, its place says nothing.
+      const isLate = at.circles.some((circle) => begun.has(circle));
+      if (acting.length || isLate) found.order.add(isLate ? `${this.#paths[at.module]} late` : this.#paths[at.module]!);
+      if (acting.length) begun.add(this.#circles[at.module]!);
       found.acting.push(...acting);
     }
     return (this.#loading[first] = found);

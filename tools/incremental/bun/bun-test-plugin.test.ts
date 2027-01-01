@@ -2,7 +2,7 @@
 //
 //   INCREMENTAL_ENGINE=<incremental-engine> bun test ./bun-test-plugin.test.ts
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -49,7 +49,7 @@ class Project {
   readonly #above = mkdtempSync(join(tmpdir(), "bun-test-plugin-"));
   readonly root = join(this.#above, "project");
 
-  constructor(files: Record<string, string>) {
+  constructor(files: Record<string, string>, readonly workers = 2) {
     for (const dir of ["home", "scratch", "memory", "project/node_modules"]) mkdirSync(join(this.#above, dir), { recursive: true });
     symlinkSync("../lib", join(this.root, "node_modules/lib"));
     for (const [path, text] of Object.entries(files)) this.write(path, text);
@@ -59,7 +59,7 @@ class Project {
     const at = join(this.root, path);
     if (text === null) {
       rmSync(at, { force: true });
-      if (!readdirSync(dirname(at)).length) rmdirSync(dirname(at));
+      for (let dir = dirname(at); dir !== this.root && !readdirSync(dir).length; dir = dirname(dir)) rmdirSync(dir);
       return;
     }
     mkdirSync(dirname(at), { recursive: true });
@@ -67,20 +67,50 @@ class Project {
     if (path.endsWith(".sh")) chmodSync(at, 0o755);
   }
 
-  /** Runs what has to run, and gives the names of those test files and of those that failed. */
-  run(variables: Record<string, string> = {}) {
+  #engine(what: "run" | "status", variables: Record<string, string>) {
     const at = (name: string) => join(this.#above, name);
     const given = ["HOME", "TMPDIR"].flatMap((name) => ["--give", name, "--plain", name]);
     for (const name of Object.keys(variables)) given.push("--give", name);
-    const plugin = ["bun", join(import.meta.dir, "bun-test-plugin.ts"), "--in", "app", "--memory", at("memory"), "--", "--parallel=2"];
+    const plugin = ["bun", join(import.meta.dir, "bun-test-plugin.ts"), "--in", "app", "--memory", at("memory"), "--", `--parallel=${this.workers}`];
     const { stdout, stderr, exitCode } = Bun.spawnSync(
-      [engine!, "run", "--store", at("store"), "--root", this.root, "--watch", "--accept", "plug-in", ...given, "--", ...plugin],
+      [engine!, what, "--store", at("store"), "--root", this.root, ...(what === "run" ? ["--watch"] : []), "--accept", "plug-in", ...given, "--", ...plugin],
       { env: { PATH: process.env.PATH, HOME: at("home"), TMPDIR: at("scratch"), ...variables } },
     );
     const said = `${stdout}\n${stderr}`;
-    const named = (word: string) => [...said.matchAll(new RegExp(`^${word} +app/test/(\\S+)\\.test\\.ts:`, "gm"))].map(([, name]) => name!);
-    const failed = named("failed").sort();
-    return { ran: [...named("ran"), ...failed].sort(), failed, kept: named("kept").sort(), said, exitCode };
+    const named = (word: string) => [...said.matchAll(new RegExp(`^${word} +app/test/(\\S+)\\.test\\.ts:`, "gm"))].map(([, name]) => name!).sort();
+    return { said, exitCode, named };
+  }
+
+  /** Runs what has to run, and gives the names of those test files and of those that failed. */
+  run(variables: Record<string, string> = {}) {
+    const { said, exitCode, named } = this.#engine("run", variables);
+    const failed = named("failed");
+    return { ran: [...named("ran"), ...failed].sort(), failed, kept: named("kept"), said, exitCode };
+  }
+
+  /** The test files whose results hold now, and all that the engine says. Runs nothing. */
+  status() {
+    const { said, named } = this.#engine("status", {});
+    return { holds: named("holds"), said };
+  }
+
+  /** The test files that fail where nothing is kept. */
+  failing(): string[] {
+    const { stderr } = Bun.spawnSync(["bun", "test"], { cwd: join(this.root, "app"), env: { PATH: process.env.PATH, HOME: join(this.#above, "home") } });
+    const failed = new Set<string>();
+    let file = "";
+    // Below this line stand the same failures once more.
+    for (const line of stderr.toString().split(/^\d+ tests? failed:$/m)[0]!.split("\n")) {
+      file = /^test\/(\S+)\.test\.ts:$/.exec(line)?.[1] ?? file;
+      if (line.startsWith("(fail)") || line.startsWith("# Unhandled error")) failed.add(file);
+    }
+    return [...failed].sort();
+  }
+
+  /** The test file that took longest when it ran last. */
+  slowest(): string {
+    const { files }: { files: Record<string, number> } = JSON.parse(readFileSync(join(this.#above, "memory/times.json"), "utf8"));
+    return Object.keys(files).sort((a, b) => files[b]! - files[a]!)[0]!.slice("test/".length, -".test.ts".length);
   }
 
   remove() {
@@ -187,6 +217,135 @@ afterAll(() => rmSync(made, { recursive: true }));
     project.remove();
   }
 }, 60_000);
+
+const is = (what: string) => `export const is = "${what}";\n`;
+const expects = (what: string, from: string) => `${imports}import { is } from "${from}";\ntest("is", () => expect(is).toBe("${what}"));\n`;
+/** A test that asks for a module that is not there, by a name that no import shows. */
+const asks = (how: string) =>
+  `${imports}const name = ["lat", "er"].join("");\ntest("is", async () => { let found = true; try { ${how}; } catch { found = false; } expect(found).toBe(false); });\n`;
+const TESTS: Record<string, string> = {
+  one: expects("ts", "../src/one"),
+  two: expects("tsx", "../src/two"),
+  three: expects("js", "../src/three"),
+  dir: expects("index.js", "../src/dir"),
+  folder: expects("folder", "../src/folder"),
+  alias: expects("alias", "@/alias"),
+  pkg: expects("pkg", "pkg"),
+  useful: expects("pkg", "../src/useful"),
+  both: expects("second", "~/both"),
+  tries: expects("missing", "../src/tries"),
+  hidden: `${imports}test("is", async () => expect((await import(["../src/hid", "den"].join(""))).is).toBe("ts"));\n`,
+  import: asks("await import(`../src/far/${name}`)"),
+  require: asks("require(`../src/far/${name}`)"),
+  resolve: asks("Bun.resolveSync(`./${name}`, `${import.meta.dir}/../src/far`)"),
+  list: `${imports}import { readdirSync } from "node:fs";\ntest("is", () => expect(readdirSync(\`\${import.meta.dir}/../src/far\`)).toEqual(["there.ts"]));\n`,
+  glob: `${imports}test("is", async () => expect(await Array.fromAsync(new Bun.Glob("*").scan(\`\${import.meta.dir}/../src/far\`))).toEqual(["there.ts"]));\n`,
+};
+/** Each test file twice. Bun keeps what it found for the first one in a process, so the recorder sees less for the second. */
+const twice = (names: string[]) => names.flatMap((name) => [name, `${name}2`]).sort();
+const WITH_PLACES: Record<string, string> = {
+  "package.json": "{}",
+  "app/package.json": '{"name":"app"}',
+  "app/tsconfig.json": '{"extends":"./base.json"}',
+  "app/base.json": '{"compilerOptions":{"paths":{"@/*":["./src/*"],"~/*":["./src/first/*","./src/second/*"]}}}',
+  "app/src/one.ts": is("ts"),
+  "app/src/two.tsx": is("tsx"),
+  "app/src/three.js": is("js"),
+  "app/src/dir/index.js": is("index.js"),
+  "app/src/folder/index.ts": is("folder"),
+  "app/src/alias.ts": is("alias"),
+  "app/src/far/there.ts": is("there"),
+  "app/src/first/more.ts": is("more"),
+  "app/src/second/both.ts": is("second"),
+  "app/src/empty/more.ts": is("more"),
+  "app/src/tries.ts": 'export const is = await import("./empty").then(() => "there", () => "missing");\n',
+  "app/src/useful.ts": 'export { is } from "pkg";\n',
+  // Nothing but the run shows that a test loads this one.
+  "app/src/hidden.ts": 'export { is } from "./one";\n',
+  "node_modules/pkg/package.json": '{"name":"pkg","main":"i.js"}',
+  "node_modules/pkg/i.js": 'exports.is = "pkg";',
+  ...Object.fromEntries(Object.entries(TESTS).flatMap(([name, text]) => twice([name]).map((one) => [`app/test/${one}.test.ts`, text]))),
+};
+const FAR = { "app/src/far/alias.ts": is("far") };
+const SETTINGS = '{"compilerOptions":{"paths":{"@/*":["../src/far/*"]}}}';
+/** Files that come and go, and the test files that end otherwise then. */
+const COME_AND_GO: Record<string, { to: Edit["to"]; fails: string[] }> = {
+  "one.tsx beside one.ts": { to: { "app/src/one.tsx": is("tsx") }, fails: ["one", "hidden"] },
+  "one.js beside one.ts": { to: { "app/src/one.js": is("js") }, fails: [] },
+  "two.ts beside two.tsx": { to: { "app/src/two.ts": is("ts") }, fails: [] },
+  "two.ts for two.tsx": { to: { "app/src/two.tsx": null, "app/src/two.ts": is("ts") }, fails: ["two"] },
+  "three.ts beside three.js": { to: { "app/src/three.ts": is("ts") }, fails: ["three"] },
+  "a file with no ending": { to: { "app/src/one": is("none") }, fails: ["one", "hidden"] },
+  "index.ts beside index.js": { to: { "app/src/dir/index.ts": is("index.ts") }, fails: ["dir"] },
+  "a file with the name of a folder": { to: { "app/src/folder.ts": is("file") }, fails: ["folder"] },
+  "a folder with the name of a module": { to: { "app/src/one/index.ts": is("folder") }, fails: [] },
+  "package.json in a folder": { to: { "app/src/dir/package.json": '{"main":"./other.js"}', "app/src/dir/other.js": is("main") }, fails: ["dir"] },
+  "package.json on the way up that gives a package": { to: { "app/src/package.json": '{"name":"pkg","exports":{".":"./one.ts"}}' }, fails: ["useful"] },
+  "tsconfig.json on the way up": { to: { "app/test/tsconfig.json": SETTINGS, ...FAR }, fails: ["alias", "both", "list", "glob"] },
+  "jsconfig.json on the way up": { to: { "app/test/jsconfig.json": SETTINGS, ...FAR }, fails: ["alias", "both", "list", "glob"] },
+  "settings that others take over": { to: { "app/base.json": '{"compilerOptions":{"paths":{"@/*":["./src/far/*"],"~/*":["./src/second/*"]}}}', ...FAR }, fails: ["alias", "list", "glob"] },
+  "a nearer package": { to: { "app/node_modules/pkg/index.js": 'exports.is = "nearer";' }, fails: ["pkg", "useful"] },
+  "a package beside the module that asks for it": { to: { "app/src/node_modules/pkg/index.js": 'exports.is = "nearest";' }, fails: ["useful"] },
+  "a module that was missing": { to: { "app/src/far/later.ts": is("later") }, fails: ["import", "require", "resolve", "list", "glob"] },
+  "another ending beside a module that only the run shows": { to: { "app/src/hidden.tsx": is("other") }, fails: ["hidden"] },
+  "a module at the first of two places": { to: { "app/src/first/both.ts": is("first") }, fails: ["both"] },
+  "a first index in a folder": { to: { "app/src/empty/index.ts": is("index") }, fails: ["tries"] },
+  "a file that nobody asks for": { to: { "app/src/spare.ts": is("spare") }, fails: [] },
+};
+
+describe("files that come and go", () => {
+  let project: Project;
+  beforeAll(() => {
+    project = new Project(WITH_PLACES, 1);
+    expect(project.run()).toMatchObject({ ran: twice(Object.keys(TESTS)), failed: [] });
+  }, 60_000);
+  afterAll(() => project.remove());
+
+  test.each(Object.entries(COME_AND_GO))("%s", (_, { to, fails }) => {
+    for (const [path, text] of Object.entries(to)) project.write(path, text);
+    try {
+      const failing = project.failing();
+      expect(failing).toEqual(twice(fails));
+      const { holds, said } = project.status();
+      expect(holds.filter((name) => failing.includes(name)), said).toEqual([]);
+    } finally {
+      for (const path of Object.keys(to)) project.write(path, WITH_PLACES[path] ?? null);
+    }
+    expect(project.status(), "everything is as it was").toMatchObject({ holds: twice(Object.keys(TESTS)) });
+  }, 60_000);
+});
+
+test("the slowest file is the second of its worker and tests stay shuffled where the project shuffles both", () => {
+  const quick = Array.from({ length: 16 }, (_, i) => `quick${i}`);
+  const says = (name: string, wait: number) =>
+    `${imports}import "../src/all";\nconsole.log("loads ${name}", process.pid, Date.now());\nfor (const one of "abcdefgh") test(one, async () => { await Bun.sleep(${wait}); console.log("at ${name}", one); expect(1).toBe(1); });\n`;
+  const project = new Project({
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/bunfig.toml": "[test]\nrandomize = true\n",
+    "app/src/all.ts": "globalThis.all = 1;\nexport {};\n",
+    "app/test/slow.test.ts": says("slow", 300),
+    ...Object.fromEntries(quick.map((name) => [`app/test/${name}.test.ts`, says(name, 25)])), // so that the second worker is up before the first is through with all of them
+  });
+  try {
+    project.run();
+    // On a busy machine it can be a quick one, which waited for its worker.
+    const slowest = project.slowest();
+    project.write("app/src/all.ts", "globalThis.all = 2;\nexport {};\n");
+    const { ran, said } = project.run();
+    expect(ran).toHaveLength(17);
+    const at = [...said.matchAll(/^at (\S+) (\w)$/gm)].map(([, name, one]) => ({ name: name!, one: one! }));
+    expect(at).toHaveLength(17 * 8);
+    // Bun shows what a file says when that file is through, so the lines are in another order than the starts.
+    const loads = [...said.matchAll(/^loads (\S+) (\d+) (\d+)$/gm)].map(([, name, worker, at]) => ({ name, worker, at: Number(at) })).sort((a, b) => a.at - b.at);
+    const order = (of: string) => at.filter(({ name }) => name === of).map(({ one }) => one).join("");
+    expect(quick.filter((name) => order(name) !== "abcdefgh").length).toBeGreaterThan(8);
+    const { worker } = loads.find(({ name }) => name === slowest)!;
+    expect(loads.filter((one) => one.worker === worker).findIndex(({ name }) => name === slowest), said).toBe(1);
+  } finally {
+    project.remove();
+  }
+}, 90_000);
 
 test("an error outside of every test fails its file, and no other", () => {
   const project = new Project({

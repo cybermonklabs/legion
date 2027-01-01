@@ -15,7 +15,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { FACTS_VERSION } from "./module-facts";
-import { aroundPackages, isModule, lookAroundPackages, Project, type Used } from "./project";
+import { aroundPackages, isModule, lookAroundPackages, Project, SETTINGS_OF_IMPORTS, type Used } from "./project";
 import { MARKS_GLOBAL, markName, PLACES_GLOBAL, type Told } from "./told";
 
 type Case = { name: string; ended: string };
@@ -136,10 +136,13 @@ function answerAll(questions: Question[]): unknown[] {
     const [kind, of] = question.own;
     switch (kind) {
       case "project":
-        return isKnown() ? { answer: project.digest(), rests_on: project.rests(), complete: !project.isLost } : null;
+        // Only Bun knows all places where it looks for a module, so the engine has to ask each time where the imports lead.
+        return isKnown() ? { answer: project.digest(), rests_on: project.rests() } : null;
       case "what counts": {
         const [unit, used]: [string, Used] = unpack(of);
-        return isKnown() ? { answer: project.key(unit, used), rests_on: [{ own: ["project", ""] }], complete: true } : null;
+        if (!isKnown()) return null;
+        const { answer, isOfProject } = project.key(unit, used);
+        return { answer, rests_on: [{ own: ["project", ""] }], complete: isOfProject };
       }
       case "packages": {
         const { answer, rests } = lookAroundPackages(ROOT, unpack(of));
@@ -211,7 +214,7 @@ function packages(dirs: string[]): unknown[] {
   return dirs.length ? [[{ own: ["packages", pack(dirs)] }, lookAroundPackages(ROOT, dirs).answer]] : [];
 }
 
-/** Where Bun looks for a `package.json` and a `tsconfig.json` for these modules. It keeps what it read, so the recorder sees that only for
+/** Where Bun looks for the settings of these modules. It keeps what it read, so the recorder sees that only for
  *  the first test file of a process. */
 function settingsAbove(modules: Iterable<string>): string[] {
   const dirs = new Set<string>();
@@ -221,7 +224,7 @@ function settingsAbove(modules: Iterable<string>): string[] {
       if (dir === ROOT || dir.endsWith("/node_modules")) break;
     }
   }
-  return [...dirs].filter((dir) => !dir.endsWith("/node_modules")).flatMap((dir) => ["package.json", "tsconfig.json"].map((name) => join(dir, name)));
+  return [...dirs].filter((dir) => !dir.endsWith("/node_modules")).flatMap((dir) => SETTINGS_OF_IMPORTS.map((name) => join(dir, name)));
 }
 
 /** Writes the output of `bun test` on, without the marks in the lines of the program that Bun shows. Gives the test files, as Bun names them,
@@ -285,18 +288,24 @@ class Times {
 const times = new Times();
 
 /** The flags of this run, and the variables. Bun loads the preloads of its settings first, so these go without them, and ours comes before
- *  all. The workers of `bun test` don't obey its `--config`, but this variable: `begin.ts` takes it back. */
-function start(to: string): { flags: string[]; variables: Record<string, string> } {
+ *  all. Where the settings shuffle, Bun shuffles the files too, and then has no ear for how long each took. So there are two settings: what
+ *  `--config` names says how the files are handed out, and the workers obey this variable alone, which `begin.ts` takes back. */
+function start(scratch: string): { flags: string[]; variables: Record<string, string> } {
   const { test, others } = settings();
   const { preload, ...kept } = test;
-  const isTaken = preload !== undefined;
-  if (isTaken) writeFileSync(to, Bun.TOML.stringify({ ...others, test: kept }) ?? "");
+  const isTaken = preload !== undefined || kept.randomize === true;
+  const write = (name: string, settings: object) => {
+    const to = join(scratch, name);
+    writeFileSync(to, Bun.TOML.stringify({ ...others, test: settings }) ?? "");
+    return to;
+  };
   const own = new Set([...PRELOAD, "--parallel", "--reporter", "--reporter-outfile", ...(isTaken ? ["-c", "--config"] : [])]);
   const rest = flags.filter(([flag = ""]) => !own.has(flag.replace(/=.*$/s, "")));
   const loads = [join(HERE, "begin.ts"), ...preloadNames(), join(HERE, "end.ts")].flatMap((name) => ["--preload", name]);
-  const options = process.env.BUN_OPTIONS;
-  const variables: Record<string, string> = isTaken ? { BUN_OPTIONS: `${options ? `${options} ` : ""}"--config=${to}"`, INCREMENTAL_BUN_OPTIONS: options ?? "" } : {};
-  return { flags: [...rest.flat(), ...loads], variables };
+  if (!isTaken) return { flags: [...rest.flat(), ...loads], variables: {} };
+  const options = process.env.BUN_OPTIONS ?? "";
+  const variables = { BUN_OPTIONS: `${options} "--config=${write("workers.toml", kept)}"`.trim(), INCREMENTAL_BUN_OPTIONS: options };
+  return { flags: [...rest.flat(), `--config=${write("files.toml", { ...kept, randomize: false })}`, ...loads], variables };
 }
 
 const running = new Set<Bun.Subprocess>();
@@ -312,7 +321,7 @@ async function run(id: number, units: string[]) {
   const numbers = new Map(marked.map(({ path }, module) => [path, module]));
   const umask = process.umask();
   const workers = Number(valuesOf("--parallel").at(-1)) || Math.min(4, availableParallelism());
-  const { flags: given, variables } = start(join(scratch, "bunfig.toml"));
+  const { flags: given, variables } = start(scratch);
   const command = ["bun", "test", ...given, `--parallel=${workers}`];
   command.push(...times.flags(join(scratch, "times.json"), units, workers), "--reporter=junit", `--reporter-outfile=${report}`, ...units.map((unit) => `./${relative(IN, join(ROOT, unit))}`));
   const child = Bun.spawn(command, {
@@ -349,7 +358,7 @@ async function run(id: number, units: string[]) {
   const inEach = new Set(placesOf(common));
   if (told.length) send({ shared: { name: `modules of ${id}`, asked: [...[...common].map((path) => contents.asked(path)), ...packages([...inEach])] } });
   for (const { unit, said, cases = [], files, used } of all) {
-    const counts = [{ own: ["what counts", pack([unit, used])] }, project.key(unit, used)];
+    const counts = [{ own: ["what counts", pack([unit, used])] }, project.key(unit, used).answer];
     send({
       ran: {
         unit,

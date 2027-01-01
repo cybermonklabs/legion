@@ -12,14 +12,14 @@ type Kept = { version: string; facts: Record<string, ModuleFacts> };
 
 const SOURCE = /\.[cm]?[jt]sx?$/;
 /** What Bun looks for beside a module and above it, to know how to read it and where an import leads. */
-const SETTINGS = ["package.json", "tsconfig.json", "jsconfig.json"];
+export const SETTINGS_OF_IMPORTS = ["package.json", "tsconfig.json", "jsconfig.json"];
 /** With these, Bun puts names into what it makes of a module that its text does not mention. */
 const HIDDEN_NAMES = /"(?:jsxFactory|jsxFragmentFactory|emitDecoratorMetadata)"/;
 
 /** What a test file used of the modules: each that it loaded, with the functions that ran, or null where it had no marks. */
 export type Used = { ran: [path: string, functions: string[] | null][]; places: boolean };
 /** What is left to say of a module that counts by all of its text. */
-const WHOLE = { functions: [], statements: [], imports: {}, exports: {}, stars: [], loads: [], marks: [] };
+const WHOLE = { functions: [], statements: [], imports: {}, exports: {}, stars: [], marks: [] };
 
 /** A file of the project whose functions this can tell apart. */
 export function isModule(path: string): boolean {
@@ -39,8 +39,12 @@ export class Project {
   #outside = new Map<string, string>();
   #whole: WhatCounts | null = null;
   #isWhole = new Map<string, boolean>();
-  /** What decided where imports lead, at the first look. Bun keeps what it found then as long as this process lives. */
-  #around: string | null = null;
+  /** Where all imports of a module lead, as one text. */
+  #leads = new Map<string, string>();
+  /** The modules that no import shows, and what they load, by their paths: a project of its own for each list of them. */
+  #hidden = new Map<string, Project>();
+  /** What stands where imports can lead, at the first look and at the last one. Bun keeps what it found first as long as this process lives. */
+  #around: { first: string; last: string } | null = null;
 
   constructor(root: string, preloads: string[], store: string | null) {
     this.#root = root;
@@ -61,6 +65,8 @@ export class Project {
     const before = this.#modules;
     this.#modules = new Map();
     this.#isWhole.clear();
+    this.#hidden.clear();
+    this.#leads.clear();
     this.#places.clear();
     this.#outside.clear();
     this.#whole = null;
@@ -77,9 +83,10 @@ export class Project {
       }
     }
     this.#save();
-    const around = this.#lookAround();
-    this.#around ??= around;
-    return this.#around === around;
+    const last = this.#lookAround();
+    const first = this.#around?.first ?? last;
+    this.#around = { first, last };
+    return first === last;
   }
 
   #read(path: string, before: Module | undefined): Module | null {
@@ -101,7 +108,7 @@ export class Project {
       this.#known.set(key, facts);
       this.#isNew = true;
     }
-    return { digest: key, facts: this.#hasHiddenNames(dirname(path)) ? { ...facts, ...WHOLE, broken: facts.text } : facts, stamp };
+    return { digest: key, facts: this.#hasHiddenNames(dirname(path)) ? { ...facts, ...WHOLE, loads: namesIn(facts), broken: facts.text } : facts, stamp };
   }
 
   /** The settings for this directory let Bun use names that no text shows, so a module there counts by all of its text. */
@@ -151,18 +158,17 @@ export class Project {
 
   /** The own module that a name leads to from a module, by its path from the root; null where it leads out of the project or nowhere. */
   leadsTo = (from: string, name: string): string | null => {
-    const dir = dirname(from);
-    const key = `${dir}\0${name}`;
+    const key = placeOf(from, name);
     const known = this.#places.get(key);
     if (known !== undefined) return known;
     let to: string | null = null;
     let found = "nowhere";
     try {
-      found = Bun.resolveSync(name, join(this.#root, dir));
+      found = Bun.resolveSync(name, join(this.#root, dirname(from)));
     } catch {}
     if (found.startsWith(`${this.#root}/`)) {
-      const path = found.slice(this.#root.length + 1);
-      if (!path.split("/").includes("node_modules")) to = path;
+      found = found.slice(this.#root.length + 1);
+      if (!found.split("/").includes("node_modules")) to = found;
     }
     if (to === null) this.#outside.set(key, found);
     this.#places.set(key, to);
@@ -173,18 +179,45 @@ export class Project {
     return this.#modules.has(path);
   }
 
-  /** An import leads nowhere, and its name doesn't say where a file would have to come for it to lead there. */
-  get isLost(): boolean {
-    return [...this.#outside].some(([key, found]) => found === "nowhere" && !key.slice(key.indexOf("\0") + 1).startsWith("."));
-  }
-
-  /** What counts for a test file, as one text. */
-  key(unit: string, { ran, places }: Used): string {
+  /** What counts for a test file, as one text. It rests on the project alone, but where the run loaded modules that no import shows. */
+  key(unit: string, { ran, places }: Used): { answer: string; isOfProject: boolean } {
     this.#whole ??= new WhatCounts(new Map([...this.#modules].map(([path, { facts }]) => [path, facts])), this.leadsTo);
     // Nobody saw which functions of a module without marks ran, or whether its code read a stack.
     const named = new Map(ran.map(([path, names]) => [path, names ?? this.#modules.get(path)?.facts.functions.map(({ name }) => name) ?? []]));
     const reads = ran.some(([path, names]) => names === null && this.#modules.get(path)?.facts.readsStack);
-    return this.#whole.key([...this.#preloads, unit], named, places || reads);
+    const { key, isAnyTaken } = this.#whole.key([...this.#preloads, unit], named, places || reads);
+    const hash = new Bun.CryptoHasher("sha256").update(key);
+    // A file or a package that is new can lead an import elsewhere though no module changed. Bun keeps where it found a module for the next
+    // test file of the process, so the recorder sees it look only for the first one.
+    for (const [path] of ran) hash.update(this.#leadsOf(path));
+    // Code that makes a name in the run can ask for any file, also for one that is not there yet.
+    if (isAnyTaken) hash.update(`\n${this.#around?.last}`);
+    const hidden = this.#hiddenAmong(ran.map(([path]) => path).filter((path) => !this.#modules.has(path)));
+    if (hidden) hash.update(`\n${hidden.digest()}`);
+    return { answer: hash.digest("hex"), isOfProject: !hidden };
+  }
+
+  #leadsOf(path: string): string {
+    const known = this.#leads.get(path);
+    if (known !== undefined) return known;
+    const module = this.#modules.get(path);
+    const names = module ? namesIn(module.facts) : [];
+    const leads = `\n${path}${names.map((name) => `\n ${name} ${this.leadsTo(path, name) ?? this.#outside.get(placeOf(path, name))}`).join("")}`;
+    this.#leads.set(path, leads);
+    return leads;
+  }
+
+  /** What these modules are and load, each by its whole text: no import shows them, as where code makes their names in the run. */
+  #hiddenAmong(paths: string[]): Project | null {
+    if (!paths.length) return null;
+    const key = paths.join("\0");
+    let hidden = this.#hidden.get(key);
+    if (!hidden) {
+      hidden = new Project(this.#root, [], null);
+      hidden.look(paths);
+      this.#hidden.set(key, hidden);
+    }
+    return hidden;
   }
 
   /** A digest of everything that `key` is made from. */
@@ -192,10 +225,11 @@ export class Project {
     const hash = new Bun.CryptoHasher("sha256");
     for (const [path, { digest }] of [...this.#modules].sort(([a], [b]) => (a < b ? -1 : 1))) hash.update(`${path} ${digest}\n`);
     for (const [key, to] of [...this.#places].sort(([a], [b]) => (a < b ? -1 : 1))) hash.update(`${key} ${to ?? this.#outside.get(key)}\n`);
-    return hash.digest("hex");
+    return hash.update(`${this.#around?.last}`).digest("hex");
   }
 
-  /** What all of this rests on: the modules, the lists of names that decide where an import leads, and the settings above them. */
+  /** What all of this rests on: the modules, the lists of names that decide where an import leads, and the settings above them. Bun has more
+   *  rules for that than stand here, so these are not all. */
   rests(): Place[] {
     const questions: Place[] = [...this.#modules.keys()].sort().map((file) => ({ file }));
     const dirs = new Set<string>();
@@ -216,7 +250,7 @@ export class Project {
     }
     for (const dir of dirs) questions.push({ dir });
     for (const dir of above) {
-      for (const name of SETTINGS) questions.push({ file: join(dir, name) });
+      for (const name of SETTINGS_OF_IMPORTS) questions.push({ file: join(dir, name) });
       questions.push(...this.#packagesIn(dir));
     }
     for (const file of this.#inherited(above)) questions.push({ file });
@@ -313,6 +347,11 @@ export class Project {
 function namesIn(facts: ModuleFacts): string[] {
   const dynamic = [...facts.functions, ...facts.statements].flatMap(({ mentions }) => mentions.filter((one) => one.startsWith("import(") && one !== "import()"));
   return [...facts.loads, ...dynamic.map((one) => one.slice(7, -1))];
+}
+
+/** Modules of one directory have the same answer for where a name leads. */
+function placeOf(from: string, name: string): string {
+  return `${dirname(from)}\0${name}`;
 }
 
 /** What is the same as long as nobody wrote to the file. */

@@ -3,13 +3,16 @@
 //
 //   bun made-programs.ts <first seed> <programs> [<edits of each>]   counts; prints each wrong keep with its seed; exit 1 if there is one
 //   bun made-programs.ts show <seed> <edit>                          that program, the edit, and what both say
+//   bun made-programs.ts files <first seed> <programs> [<edits of each>]   the same where imports have no ending and files come and go
+//   bun made-programs.ts show-files <seed> <edit>
 //
 // A few thousand programs run in one process, so start one process for each range of seeds.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { hearTexts } from "../hear";
 import { type ModuleFacts, readModule, withMarks } from "../module-facts";
+import { Project } from "../project";
 import { MARKS_GLOBAL } from "../told";
 import { WhatCounts } from "../what-counts";
 
@@ -292,6 +295,8 @@ function isInline(module: Module, { local, as }: Export): boolean {
   return Number(module.path[1]) % 2 === 1 && !!defined && (as === local || as === "default") && module.exports.filter((one) => one.local === local).length === 1;
 }
 
+/** Imports name a module with its ending, so that no other file can come before it. */
+let hasEndings = true;
 function textOf(module: Module): string {
   const lines = [
     ...module.only.map((from) => `import "./${from}";`),
@@ -308,7 +313,8 @@ function textOf(module: Module): string {
   ];
   const listed = module.exports.filter((one) => !isInline(module, one));
   if (listed.length) lines.push(`export { ${listed.map(({ local, as }) => (local === as ? local : `${local} as ${as}`)).join(", ")} };`);
-  return `${lines.join("\n")}\n`;
+  const text = `${lines.join("\n")}\n`;
+  return hasEndings ? text : text.replace(/(["/])(m\d)\.ts"/g, '$1$2"');
 }
 
 const EDITS = [
@@ -430,6 +436,28 @@ function edit(r: Chance, modules: Program): string | null {
   return names.size && isDone() ? `${what} in ${module.path}` : null;
 }
 
+/** What stands beside the modules after an edit: files that came, and modules under another name, or gone. */
+type Files = { come: [path: string, text: string][]; go: [path: string, to: string | null][] };
+const FILE_EDITS = ["a file comes", "a file goes", "a file gets another name"];
+
+/** Lets a file come, go or get another name where names have no ending, so that an import can lead elsewhere though no module changed. */
+function editFiles(r: Chance, modules: Program): { did: string; files: Files } {
+  const what = r.of(FILE_EDITS);
+  const module = r.of(modules.slice(1));
+  const name = module.path.slice(0, -3);
+  // Bun takes the first two before `.ts`.
+  const other = `${name}${r.is(0.5) ? r.of([".tsx", ""]) : r.of([".js", ".mjs", ".cjs", ".jsx", ".mts", ".json", "/index.ts", "/index.js", "/index.tsx"])}`;
+  if (what === "a file goes") return { did: `${what}: ${module.path}`, files: { come: [], go: [[module.path, null]] } };
+  if (what === "a file gets another name") return { did: `${what}: ${module.path} is ${other}`, files: { come: [], go: [[module.path, other]] } };
+  // As the module itself, but for what one of its numbers or texts says.
+  const text = textOf(module);
+  const hits = [...text.matchAll(/\b\d\b(?!\.ts)|"s\d"/g)];
+  const hit = hits.length ? r.of(hits) : null;
+  const come: Files["come"] = [[other, hit ? `${text.slice(0, hit.index)}${hit[0].startsWith('"') ? '"s9"' : "9"}${text.slice(hit.index + hit[0].length)}` : `${text}log("came");\n`]];
+  if (other !== name && r.is(0.15)) come.push([`${name}/package.json`, `{"main":"./${r.of(["index.ts", "main.js"])}"}`], [`${name}/main.js`, 'log("main");\n']);
+  return { did: `${what}: ${come.map(([path]) => path).join(" and ")}`, files: { come, go: [] } };
+}
+
 /** What a program says, and what it did: the same text for the same behaviour. */
 const said: string[] = [];
 let ticks = 0;
@@ -478,13 +506,27 @@ Bun.plugin({
     });
   },
 });
-/** Runs it, with marks or as it is. */
-async function run(modules: Program, facts: Map<string, ModuleFacts> | null): Promise<{ text: string; ran: Map<string, string[]>; places: boolean }> {
+type Ran = { text: string; ran: Map<string, string[]>; places: boolean };
+/** Writes the program to a directory of its own, each module as `of` gives it, and lets files come and go there. */
+function layOut(modules: Program, { come, go }: Files = { come: [], go: [] }, of: (module: Module, i: number) => string = textOf): string {
   const at = join(scratch, `${turn++}`);
-  mkdirSync(at);
+  const write = (path: string, text: string) => {
+    mkdirSync(dirname(join(at, path)), { recursive: true });
+    writeFileSync(join(at, path), text);
+  };
+  for (const [i, module] of modules.entries()) write(module.path, of(module, i));
+  for (const [path, to] of go) {
+    if (to !== null) write(to, readFileSync(join(at, path), "utf8"));
+    rmSync(join(at, path));
+  }
+  for (const [path, text] of come) write(path, text);
+  return at;
+}
+/** Runs it, with marks or as it is. */
+async function run(modules: Program, facts: Map<string, ModuleFacts> | null, files?: Files): Promise<Ran> {
   const marks: Record<number, number>[] = modules.map(() => ({}));
   Reflect.set(globalThis, MARKS_GLOBAL, marks);
-  modules.forEach((module, i) => writeFileSync(join(at, module.path), facts ? withMarks(textOf(module), facts.get(module.path)!, i) : textOf(module)));
+  const at = layOut(modules, files, (module, i) => (facts ? withMarks(textOf(module), facts.get(module.path)!, i) : textOf(module)));
   said.length = 0;
   ticks = 0;
   places = false;
@@ -504,21 +546,75 @@ async function run(modules: Program, facts: Map<string, ModuleFacts> | null): Pr
   const ran = new Map<string, string[]>();
   for (const [i, { path }] of modules.entries()) {
     if (!asked.has(join(at, path))) continue;
-    delete require.cache[join(at, path)];
     if (facts) ran.set(path, Object.keys(marks[i]!).map((id) => facts.get(path)!.functions[Number(id)]!.name));
   }
+  for (const path of Object.keys(require.cache)) if (path.startsWith(`${at}/`)) delete require.cache[path];
   rmSync(at, { recursive: true, force: true });
   return { text, ran, places };
 }
 
 const factsOf = (modules: Program) => new Map(modules.map((module) => [module.path, readModule(module.path, textOf(module))]));
 const keyOf = (facts: Map<string, ModuleFacts>, { ran, places }: { ran: Map<string, string[]>; places: boolean }) =>
-  new WhatCounts(facts, (_, name) => (name.startsWith("./") && facts.has(name.slice(2)) ? name.slice(2) : null)).key(["m0.ts"], ran, places);
+  new WhatCounts(facts, (_, name) => (name.startsWith("./") && facts.has(name.slice(2)) ? name.slice(2) : null)).key(["m0.ts"], ran, places).key;
 /** The control that leaves out what other code mentions. */
 const bare = (facts: Map<string, ModuleFacts>) =>
   new Map([...facts].map(([path, one]) => [path, { ...one, functions: one.functions.map((part) => ({ ...part, mentions: [] })), statements: one.statements.map((part) => ({ ...part, mentions: [] })) }]));
 
+/** The key as the plug-in makes it from what stands in a directory. The control takes it that imports lead where they led before. */
+function keyOfFiles(modules: Program, files: Files | undefined, { ran, places }: Ran): { key: string; control: string } {
+  const at = layOut(modules, files);
+  const project = new Project(at, [], null);
+  project.look(["m0.ts"]);
+  const { answer } = project.key("m0.ts", { ran: [...ran].sort(([a], [b]) => (a < b ? -1 : 1)), places });
+  const facts = new Map(modules.filter(({ path }) => existsSync(join(at, path))).map(({ path }) => [path, readModule(path, readFileSync(join(at, path), "utf8"))]));
+  const control = new WhatCounts(facts, (_, name) => (/^\.\/m\d$/.test(name) ? `${name.slice(2)}.ts` : null)).key(["m0.ts"], ran, places).key;
+  rmSync(at, { recursive: true, force: true });
+  return { key: answer, control };
+}
+
+/** Programs whose imports can lead elsewhere though no module changed. Gives the number of wrong keeps. */
+async function comeAndGo(first: number, count: number, each: number, isShown: boolean): Promise<number> {
+  hasEndings = false;
+  const sum = { programs: 0, edits: 0, "another output": 0, kept: 0, "ran though nothing was another": 0, "wrong keeps": 0, "wrong keeps of the control": 0, "marks that changed the output": 0 };
+  for (let seed = first; seed < first + count; seed++) {
+    const base = program(new Chance(seed));
+    const before = await run(base, factsOf(base));
+    const plain = await run(base, null);
+    sum.programs++;
+    if (plain.text !== before.text) {
+      sum["marks that changed the output"]++;
+      continue;
+    }
+    const was = keyOfFiles(base, undefined, before);
+    for (let n = 0; n < each; n++) {
+      const { did, files } = editFiles(new Chance(seed * 1000 + n), base);
+      const after = await run(base, null, files);
+      const now = keyOfFiles(base, files, before);
+      const isSame = after.text === before.text;
+      sum.edits++;
+      if (!isSame) sum["another output"]++;
+      if (now.key === was.key) sum.kept++;
+      else if (isSame) sum["ran though nothing was another"]++;
+      if (!isSame && now.control === was.control) sum["wrong keeps of the control"]++;
+      if (!isSame && now.key === was.key && ++sum["wrong keeps"] <= 12) console.log(`WRONG KEEP: seed ${seed}, edit ${n}: ${did}`);
+      if (isShown && n === each - 1) {
+        for (const module of base) console.log(`--- ${module.path}\n${textOf(module)}`);
+        for (const [path, text] of files.come) console.log(`--- ${path} comes\n${text}`);
+        console.log(`=== ${did}; key ${now.key === was.key ? "stays" : "changes"}; ran ${JSON.stringify(Object.fromEntries(before.ran))}\n--- said before\n${before.text}\n--- said after\n${after.text}`);
+      }
+    }
+  }
+  console.log(JSON.stringify({ first, ...sum }));
+  return sum["wrong keeps"];
+}
+
 const args = process.argv.slice(2);
+if (args[0] === "files" || args[0] === "show-files") {
+  const [seed, other] = [Number(args[1]), Number(args[2])];
+  const wrong = await (args[0] === "files" ? comeAndGo(seed, other, Number(args[3] ?? 6), false) : comeAndGo(seed, 1, other + 1, true));
+  rmSync(scratch, { recursive: true, force: true });
+  process.exit(wrong ? 1 : 0);
+}
 const isShown = args[0] === "show";
 const [first, count, each] = isShown ? [Number(args[1]), 1, Number(args[2]) + 1] : [Number(args[0] ?? 1), Number(args[1] ?? 100), Number(args[2] ?? 6)];
 const sum = { programs: 0, edits: 0, "another output": 0, kept: 0, "ran though nothing was another": 0, "wrong keeps": 0, "wrong keeps of the control": 0, "marks that changed the output": 0, "wrong keeps where marks changed the output": 0, "refused by the parser": 0 };

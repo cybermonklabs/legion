@@ -6,7 +6,7 @@ import { join } from "node:path";
 type Edit = [file: string, was: string, is: string];
 export const CONTROLS: Record<string, Edit[]> = {
   /** Nothing of the project's modules counts. */
-  modules: [["project.ts", "    return this.#whole.key(", '    return "same" || this.#whole.key(']],
+  modules: [["project.ts", "    return { answer: hash.digest(\"hex\"), isOfProject", '    return { answer: "same", isOfProject']],
   /** What a definition mentions doesn't count: only what ran, and what acts when a module loads. */
   mentions: [
     [
