@@ -193,6 +193,7 @@ _PARTS = {
         "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
+        "cut_copies",
         "cut_few_items",
         "cut_nearest_items",
         "cut_task_comments",

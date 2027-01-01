@@ -30,7 +30,7 @@ type copiedSearch struct {
 
 func newCopiedSearch(t *testing.T) *copiedSearch {
 	t.Helper()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{unindexed: true})
 	sql, err := asof.Bind(searchkit.SearchAsOfMeaningQueryForTest(store.TextVersions{Cut: built.cut.Time()}, false, 0), built.cut)
 	if err != nil {
 		t.Fatal(err)
@@ -322,7 +322,8 @@ func TestTheComparisonByTheCopiesCarriesNoVectorIntoItsJoin(t *testing.T) {
 		t.Fatal("search_texts_copied answers no single query")
 	}
 	query = strings.NewReplacer("p_kind", "$1", "p_model", "$2", "p_by", "$3::timestamptz", "p_project", "$4::text", "p_query", "$5::vector",
-		"v_query", "$5::vector::halfvec(1536)", "v_queued", "'{}'::text[]", "p_first", "6000").Replace(query)
+		"v_query", "$5::vector::halfvec(1536)", "v_queued", "'{}'::bigint[]",
+		"v_partitions", "array(select h.inhrelid from pg_catalog.pg_inherits h where h.inhparent = 'public.meaning_vectors'::regclass)", "p_first", "6000").Replace(query)
 	for _, kind := range copiedKinds {
 		widest := func(query string) int {
 			t.Helper()
