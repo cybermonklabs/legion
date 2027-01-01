@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -294,21 +295,29 @@ type personMark struct {
 // then loses its claim and stores nothing.
 func (i *Importer) claimForPerson(ctx context.Context, project, repo string) (*personMark, *readClaim, error) {
 	claim := &readClaim{project: project, repo: repo, token: newClaimToken()}
-	var took bool
-	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
-		if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
+	tx, err := i.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := duty.CheckFence(ctx, tx); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `
-			update architecture_sources
-			set read_owed_at = coalesce(read_owed_at, now()), read_marks = read_marks + 1,
-			    read_claim = case when `+readsEnded+` or read_claim = any($5::text[]) then $3 else read_claim end,
-			    read_claim_until = case when `+readsEnded+` or read_claim = any($5::text[])
-			        then now() + make_interval(secs => $4::double precision) else read_claim_until end
-			where project_key = $1 and repo = $2
-			returning id, read_marks, settings_saves, read_claim is not distinct from $3
-		`, project, repo, claim.token, claimFor.Seconds(), i.keptClaims()).Scan(&claim.id, &claim.marks, &claim.saves, &took)
+		return store.LockOwner(ctx, tx, store.ProjectOwner(project))
 	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("begin the read claim of %s from %s: %w", project, repo, err)
+	}
+	defer tx.Rollback(ctx)
+	var took bool
+	err = tx.QueryRow(ctx, `
+		update architecture_sources
+		set read_owed_at = coalesce(read_owed_at, now()), read_marks = read_marks + 1,
+		    read_claim = case when `+readsEnded+` or read_claim = any($5::text[]) then $3 else read_claim end,
+		    read_claim_until = case when `+readsEnded+` or read_claim = any($5::text[])
+		        then now() + make_interval(secs => $4::double precision) else read_claim_until end
+		where project_key = $1 and repo = $2
+		returning id, read_marks, settings_saves, read_claim is not distinct from $3
+	`, project, repo, claim.token, claimFor.Seconds(), i.keptClaims()).Scan(&claim.id, &claim.marks, &claim.saves, &took)
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, fmt.Errorf("%w for %s from %s", ErrNoSource, project, repo)
 	}

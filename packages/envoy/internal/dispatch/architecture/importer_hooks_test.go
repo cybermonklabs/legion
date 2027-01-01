@@ -314,7 +314,7 @@ func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	claimB := storetest.NewRunningStatements(store.OwnerLockStatement)
+	claimB := storetest.NewRunningStatements(`public.owner_lock(`)
 	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(storetest.TracedStore(t, database, claimB), client, events.NewBroker())
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
