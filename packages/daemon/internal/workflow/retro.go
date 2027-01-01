@@ -514,7 +514,7 @@ func (e *Engine) endRetroOfFailedClaim(ctx context.Context, tx pgx.Tx, issue rec
 }
 
 // endRetrosOfFailedAgents ends, at each boot, the open retros whose agent's claim failed with no start queued to launch
-// it again, stopped by its agent's going. No fact ends such a retro any more: an earlier release applied the claim's
+// it again, under its claim's role or the retro's, stopped by its agent's going. No fact ends such a retro any more: an earlier release applied the claim's
 // failure before it ended the retro, or opened the retro on a claim that had already failed. The boot runs after the
 // daemon's replay of the claims' terminal facts, and a second boot finds no such retro open.
 func (e *Engine) endRetrosOfFailedAgents(ctx context.Context, tx pgx.Tx) error {
@@ -540,6 +540,17 @@ func (e *Engine) endRetrosOfFailedAgents(ctx context.Context, tx pgx.Tx) error {
 		}
 		if run.Claim == nil || !supervise.IsGone(run.Claim.State) || run.StartQueued() {
 			continue
+		}
+		// A retro start names its agent in full under the retro's role (handRetroTask), and an owner's claim is an
+		// architect's: its retro start launches it again as well.
+		if retroRole := record.PlaceRole(record.PlaceRetro, record.PlanStep{}); retroRole != agent.Role {
+			retro, err := e.store.RoleRun(ctx, tx, agent.Agent, *issue, retroRole)
+			if err != nil {
+				return err
+			}
+			if retro.StartQueued() {
+				continue
+			}
 		}
 		if err := e.endRetrosOfGoneAgent(ctx, tx, *issue, agent.Agent); err != nil {
 			return err

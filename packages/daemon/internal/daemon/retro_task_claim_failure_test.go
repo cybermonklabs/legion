@@ -30,7 +30,7 @@ import (
 // claim fails. The close opens the retro on the implementer's own claim (retroAgent names it when no run of the
 // role names another), and an implementer task whose plan agent is the implementer launches on that same claim, so
 // the claim can hold a task launch. The daemon leaves the terminal fact of a claim in task custody to the task
-// observation (claimDurableState through taskClaimObservation, and replayTerminal at the boot), but only that
+// observation (claimDurableState through taskClaimCustody, and replayTerminal at the boot), but only that
 // claim's ClaimFailed ends the retro (workflow's endRetroOfFailedClaim). So the failure of such a claim still
 // reaches the workflow, live and at the boot replay, and the retro ends stopped by its agent's going. A claim with no
 // failure time failed before the claims kept one, and its retro ends too. The failure of a claim in task custody that

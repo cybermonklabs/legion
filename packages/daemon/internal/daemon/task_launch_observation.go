@@ -19,17 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervise.ClaimState) bool {
-	exact, err := w.taskClaimCustody(c, state)
-	if err != nil {
-		w.log.Warn("read task custody for the claim's observation", "claim", c.Token, "error", err)
-		return true
-	}
-	return exact
-}
-
-// taskClaimCustody is taskClaimObservation that returns the error of a task custody it could not read, where
-// taskClaimObservation counts such a claim as in custody.
+// taskClaimCustody reads whether the task custody holds the claim, and returns the error of a custody it could not
+// read. When the claim stands in state out of its work, it wakes the task claim's slot, or the outside tasks of the
+// claim's team that the custody does not hold.
 func (w *workflowRuntime) taskClaimCustody(c supervise.Claim, state supervise.ClaimState) (bool, error) {
 	if c.Issue == "" || w.bootStore == nil || w.life == nil {
 		return false, nil
