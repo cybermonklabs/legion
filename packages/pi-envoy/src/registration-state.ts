@@ -313,10 +313,14 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       claim: Omit<SetRoleInput, "clientInstanceID" | "signal">
     ): Promise<SetRoleResult> => {
       const sent = claimEnded.then(async () => {
+        const { role, sessionID } = claim;
         guard();
-        await holds.settleUnanswered(claim.role, claim.sessionID);
+        await holds.settleUnanswered(role, sessionID);
         guard();
-        return await deps.client().setRole({ ...claim, clientInstanceID, signal: givenUp });
+        holds.forgetNumber(role, sessionID);
+        const result = await deps.client().setRole({ ...claim, clientInstanceID, signal: givenUp });
+        if (result.claimed) holds.keepNumber(role, sessionID, result.holderEpoch);
+        return result;
       });
       const ended = (): void => undefined;
       claimEnded = sent.then(ended, ended);
@@ -366,12 +370,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     };
 
     const handBackLeftRole = async (topic: string, role: string, left: string): Promise<void> => {
-      const own =
-        claimed?.id === left && isSameRole(claimed.topic, topic)
-          ? claimed
-          : holds.owed(topic, left);
       try {
-        await holds.handBack({ topic, id: left, epoch: own?.epoch });
+        await holds.handBack({ topic, id: left });
       } catch (error) {
         throw new Error(
           `role ${role} is still held by session ${left}, which this process left, and could not be handed back: ${messageFor(error)}`,
@@ -427,7 +427,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       );
       if (result.claimed) logClaimWarnings(deps.log, role, id, result.warnings);
       if (!live()) {
-        if (result.claimed) holds.recordEndedHold(topic, id, result.holderEpoch);
+        if (result.claimed) holds.recordEndedHold(topic, id);
         refuse(
           `the role move that claimed ${role} for session ${id} was abandoned at its deadline while the claim was in flight`
         );
@@ -439,7 +439,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       }
       if (!deps.sessionOpen(id)) {
         if (result.claimed) {
-          await moveHold({ topic, id, epoch: result.holderEpoch }, previous);
+          await moveHold({ topic, id }, previous);
           refusal.claimAdopted = true;
         }
         refuse(`the session moved on while its claim of role ${role} was in flight`);
@@ -473,7 +473,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         );
         return { claimed: false, holder };
       }
-      await moveHold({ topic, id, epoch: result.holderEpoch }, previous, () =>
+      await moveHold({ topic, id }, previous, () =>
         deps.appendRoleClaimEntry({
           role: roleOf(topic),
           sessionID: id,
@@ -504,7 +504,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       }
       guard();
       if (heldRole() === undefined && isLeft(deps.roleTopics.role()?.role)) endRole();
-      let epoch: number | undefined;
       try {
         if (leftBy === undefined) {
           if (sessionID !== id) return true;
@@ -514,9 +513,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           if (read.holder !== id) return true;
           const result = await sendClaim({ sessionID: id, role, soft: true });
           if (!result.claimed) return result.holder !== id;
-          epoch = result.holderEpoch;
         }
-        await holds.handBack({ topic, id: sessionID, epoch }, leftBy);
+        await holds.handBack({ topic, id: sessionID }, leftBy);
         return true;
       } catch (error) {
         guard();
@@ -566,7 +564,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         );
         return { decided: true, lostTo: result.holder };
       }
-      claimed = { topic, id, epoch: result.holderEpoch };
       logClaimWarnings(deps.log, role, id, result.warnings);
       deps.log.warn("envoy: role re-asserted after the listener lost the claim", {
         role,
@@ -718,12 +715,12 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     },
     endUnwantedRole: (host, recordedRole, lineage) => {
       if (claimed === undefined) return;
-      const { topic, id, epoch } = claimed;
+      const { topic, id } = claimed;
       const carried = id === host || lineage.includes(id);
       const wanted = recordedRole === undefined ? carried : recordedRole === roleOf(topic);
       if (wanted) return;
       endRole();
-      if (id !== "") holds.recordEndedHold(topic, id, epoch);
+      if (id !== "") holds.recordEndedHold(topic, id);
     },
     markRoleBoundSubjects: (subjects, role, isFollowed = () => false) => {
       const marked: string[] = [];
