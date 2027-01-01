@@ -74,7 +74,7 @@ part_tenfold_hold() {
 local HELD_FLAGS HELD_PID bad migrate_image judged_mix=$tmp/mix-held-judged.json judged_legion=$tmp/held-legion-utc.json step_rates=$tmp/held-step-rates.json held_plan=$tmp/held-plan.json i before shipped problems=""
 echo '{"share": 1}' >"$held_plan"
 reset_fake
-export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold FAKE_FAST_SLEEP=$replay_fast_sleep
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_MIGRATE=carries
 export "${pod_dsn_env[@]}"
 held_args
 HELD_FLAGS+=(--layout split --api-replicas 2 --worker-replicas 2)
@@ -87,7 +87,7 @@ pass "tenfold takes a run whose dump did not load down, with no hold"
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold-copy
 migrate_image=ghcr.io/example/envoy@sha256:$(printf 'e%.0s' {1..64})
-FAKE_MIGRATE=carries FAKE_COPY_FULL_FAIL_ONCE=1 held_start --hold-before-window --migrate-image "$migrate_image"
+FAKE_COPY_FULL_FAIL_ONCE=1 held_start --hold-before-window --migrate-image "$migrate_image"
 held_until
 grep -qF 'HOLD: step copy failed with status 1' "$tmp/held-out" || fail "the hold does not name the failed step: $(grep -F HOLD: "$tmp/held-out")"
 [ "$(held_starts copy-multiply)" = 1 ] || fail "tenfold tried the failed multiply again without a command: $(cat "$fake/runner-starts")"
@@ -675,7 +675,7 @@ again=$(job_event poll migrate-again-dispatch "$mark" Complete)
   fail "a start from a snapshot whose migrate Job met the object read's limit did not run --migrate-image and then its own image again (failed ${failed:-none}, fallback ${fallback:-none}, again ${again:-none})"
 grep -qF "dataSource: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: $name}" "$fake/applied.yaml" || fail "the Postgres claim is not made from the snapshot: $(grep -n -A3 storageClassName "$fake/applied.yaml")"
 grep -q '^ *storage: 20Gi$' "$fake/applied.yaml" || fail "the claim has not the snapshot's restore size, 20Gi: $(grep -n 'storage:' "$fake/applied.yaml")"
-{ [ ! -e "$fake/restore-runs" ] && [ "$(held_starts copy-multiply)" = 0 ] && [ "$(held_starts replay-mix-tf)" = 1 ]; } || fail "tenfold --from-snapshot did not run its window alone: $(cat "$fake/runner-starts")"
+{ [ ! -e "$fake/restore-runs" ] && [ "$(held_starts copy-multiply)" = 0 ] && [ "$(held_starts replay-mix-tf)" = 1 ]; } || fail "tenfold --from-snapshot did not run its window alone: $(cat "$fake/restore-runs" 2>/dev/null) $(cat "$fake/runner-starts")"
 role=$(cat "$fake/snapshot-role")
 [[ $role =~ ^alter\ role\ dispatch\ password\ \'([0-9a-f]+)\'\;$ ]] || fail "the snapshot's database was not given the run's password: $role"
 ! grep -qF "${BASH_REMATCH[1]}" "$fake/kubectl.log" || fail "a recorded command line holds the run's Postgres password"

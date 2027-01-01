@@ -60,7 +60,7 @@ made=$(job)
 [ -n "$create" ] || { printf '%s\n' "$made"; exit; }
 
 names=$(K get jobs.batch,statefulsets.apps,deployments.apps,pods,services,configmaps,secrets,persistentvolumeclaims,volumesnapshots.snapshot.storage.k8s.io -o name |
-  { grep -E "^[^/]+/(migrate-|dispatch-copy-|dispatch-copy-prepared-|word-|data-)?$id[^-]" || (($? == 1)); }) || refuse "the namespace could not be listed"
+  { grep -E "^[^/]+/(migrate-|dispatch-copy-|dispatch-copy-prepared-|word-|data-)?${id}[^-]" || (($? == 1)); }) || refuse "the namespace could not be listed"
 [ -z "$names" ] || refuse "$id is the beginning of another name: $(tr '\n' ' ' <<<"$names")"
 K create -f - <<<"$made"
 K wait --for=jsonpath='{.status.ready}'=1 "job/clean-$id" --timeout=600s >/dev/null ||

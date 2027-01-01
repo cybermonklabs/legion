@@ -1266,7 +1266,7 @@ prepare_search_items() {
   note "prepare: counting search_items and the live items of dispatch by kind, before the multiply (loadgen copy-fills -before-multiply)"
   script=$(printf 'DSN_DBNAME=dispatch\n%s\n/work/loadgen copy-fills -before-multiply %s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_TARGET")
   PREPARE_SEARCH_ITEMS=$(runner_exec -t 1800 sh -c "$script" sh) ||
-    die "prepare: search_items on dispatch could not be counted, or holds a kind that the copy does not fill (above; its counts: ${PREPARE_SEARCH_ITEMS:-none}), so nothing was multiplied"
+    die "prepare: search_items on dispatch could not be counted, or holds a kind that the copy does not fill (its message is $(message_place); its counts: ${PREPARE_SEARCH_ITEMS:-none}), so nothing was multiplied"
 }
 
 prepare_drop_meaning_graphs() {
@@ -1545,8 +1545,8 @@ prepare_hnsw_count() {
   [ -z "$output" ] || note "$output"
   ((rc == 0)) && return 0
   [ -z "$compare" ] ||
-    die "prepare: the copy at multiple $multiple is no copy at ten times: loadgen hnsw-count -compare refused it (exit $rc), naming each index above; nothing was frozen"
-  die "prepare: loadgen hnsw-count on $where at multiple $multiple ended with $rc (above)"
+    die "prepare: the copy at multiple $multiple is no copy at ten times: loadgen hnsw-count -compare refused it (exit $rc), naming each index $(message_place); nothing was frozen"
+  die "prepare: loadgen hnsw-count on $where at multiple $multiple ended with $rc; its message is $(message_place)"
 }
 
 neighbour_seed_files() {
