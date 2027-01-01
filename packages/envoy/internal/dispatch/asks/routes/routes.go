@@ -57,6 +57,9 @@ type Kit interface {
 	// has let them name it.
 	ChargeActing(r *http.Request, session string) error
 	UnderReader(r *http.Request) (model.Actor, error)
+	// HeldAsk refuses the ask that the path names where the request may not see it. missing is what the
+	// route answers for an ask that is not there.
+	HeldAsk(r *http.Request, missing error) asking.Held
 	// MayNameSession refuses a session that person names and that acts for somebody else or is a Legion daemon's.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 	// Viewer is what the caller may see, read once for the whole request.

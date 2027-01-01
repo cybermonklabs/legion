@@ -15,7 +15,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/asks/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, SightInSnapshot: true,
 		Read:  s.DeclaredRead("GET /api/v1/asks/{id}"),
 		Judge: &routing.JudgeAdmission{Queries: []url.Values{{}}},
 		Description: "Read one ask, as the lists of asks answer it, with the block position of its anchor. " + conversationkit.AskRowText +

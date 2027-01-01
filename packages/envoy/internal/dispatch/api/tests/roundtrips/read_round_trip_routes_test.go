@@ -166,7 +166,7 @@ func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRoundTri
 							if atCut && live != 0 || !atCut && !holds(live) {
 								t.Fatalf("%s answers %d live routes: %.400s", target, live, body)
 							}
-							runRoundTripRead(t, rig, table, row, label(row, state), apitest.SightGateStages, stages, status, code, target, n, when, names, descriptions, counts)
+							runRoundTripRead(t, rig, table, row, label(row, state), row.gate(when), stages, status, code, target, n, when, names, descriptions, counts)
 						})
 					}
 				})

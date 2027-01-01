@@ -31,6 +31,7 @@ type Reads struct {
 	tx     store.Tx
 	sends  func(ctx context.Context, b *pgx.Batch) error
 	ends   func(ctx context.Context, b *pgx.Batch) error
+	last   func(ctx context.Context, b *pgx.Batch) error
 	Settings
 }
 
@@ -75,6 +76,10 @@ func (r *Reads) InRead(tx store.Tx) *Reads {
 // Tx is the transaction of InRead or of OverSnapshot, or nil.
 func (r *Reads) Tx() store.Tx { return r.tx }
 
+// End runs the last batch of a Judged case that names its asks, and ends the snapshot in the same round trip. It is nil
+// for every other read.
+func (r *Reads) End() func(ctx context.Context, last *store.ReadBatch) error { return r.last }
+
 // OverSnapshot runs read with the reads of a case. Those of a list that is read outside a transaction
 // take two round trips, so they are of one snapshot of the database: a page draws an ask's words
 // beside the Rewrite that wrote them, and both must be of one time. The first batch opens the snapshot
@@ -104,11 +109,17 @@ func (r *Reads) OverSnapshot(ctx context.Context, c Case, more bool, read func(r
 	}
 	end := func(ctx context.Context, b *pgx.Batch) error {
 		ended = true
+		if snapshot == nil {
+			return r.pool.ReadSnapshotInOneTrip(ctx, b)
+		}
 		return snapshot.Commit(ctx, b)
 	}
 	over.ends = end
-	if more || c.ids != nil {
+	if more {
 		over.ends = over.sends
+		if c.ids != nil {
+			over.last = end
+		}
 	}
 	if err := read(over); err != nil || snapshot == nil || ended {
 		return err
@@ -139,6 +150,7 @@ type Pool interface {
 	refs.BatchQueryer
 	InSnapshot(ctx context.Context, read func(pgx.Tx) error) error
 	ReadSnapshot(ctx context.Context, first *pgx.Batch) (*store.ReadSnapshot, error)
+	ReadSnapshotInOneTrip(ctx context.Context, b *pgx.Batch) error
 	SendBatchInOneTrip(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 	SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, b *pgx.Batch) pgx.BatchResults
 }

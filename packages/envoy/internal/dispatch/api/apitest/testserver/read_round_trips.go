@@ -76,6 +76,7 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"sightIssueStatement":                          core.SightIssueStatementForTest,
 		"sightIssueNowStatement":                       core.SightIssueNowStatementForTest,
 		"sightArtifactNowStatement":                    core.SightArtifactNowStatementForTest,
+		"seenAskNowStatement":                          core.SeenAskNowStatementForTest,
 	} {
 		add(name, sql)
 	}

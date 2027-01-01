@@ -64,6 +64,15 @@ func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
 	return caller, nil
 }
 
+func (k AskKit) HeldAsk(r *http.Request, missing error) asking.Held {
+	return func(b *pgx.Batch, seen func(model.Viewer)) error {
+		if access.HidesID(r.Context(), r.PathValue("id")) {
+			return missing
+		}
+		return apiaccess.QueueSeen(r.Context(), b, core.ProjectPathAskForAPI, r, missing, seen)
+	}
+}
+
 func (k AskKit) Person(r *http.Request) (model.Actor, error) { return k.PersonOf(r) }
 
 func (k AskKit) Writer(r *http.Request, supplied *model.Actor) (writer model.Actor, session string, err error) {

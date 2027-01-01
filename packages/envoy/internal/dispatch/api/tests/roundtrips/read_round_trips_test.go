@@ -66,6 +66,8 @@ var (
 
 var (
 	approvalGateStage      = apitest.ReadStage{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"}
+	askInSnapshotStage     = apitest.ReadStage{apitest.BeginSnapshot, "seenAskNowStatement", "asks.One"}
+	lastRepliesStage       = slices.Concat(apitest.ReadReplySides, apitest.ReadStage{apitest.CommitRead})
 	lastDetailsStage       = slices.Concat(apitest.AskDetailsStage, apitest.ReadStage{apitest.CommitRead})
 	readDocumentStage      = apitest.ReadStage{"artifactByIDStatement", "sightArtifactNowStatement"}
 	readCommentStage       = apitest.ReadStage{"commentRowQuery", "commentThreadRepliesQuery"}
@@ -74,12 +76,12 @@ var (
 )
 
 var roundTripRoutes = []roundTripRoute{
-	{http.MethodGet, apitest.SingleAskRoute, "", []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One", "store.LocalSettingSQL"}, apitest.AskDetailsStage, apitest.ReadStage{"store.LocalSettingSQL"}, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
-	{http.MethodGet, v2AskRoute, "", []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One"}, apitest.AskDetailsStage)}},
-	{http.MethodGet, v2AskRoute, "include=thread", []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
+	{http.MethodGet, apitest.SingleAskRoute, "", []apitest.ReadStage{slices.Concat(askInSnapshotStage, apitest.ReadStage{"store.LocalSettingSQL"}, apitest.AskDetailsStage, apitest.ReadStage{"store.LocalSettingSQL"}, apitest.AnsweredThreadStage), lastRepliesStage}},
+	{http.MethodGet, v2AskRoute, "", []apitest.ReadStage{slices.Concat(askInSnapshotStage, lastDetailsStage)}},
+	{http.MethodGet, v2AskRoute, "include=thread", []apitest.ReadStage{slices.Concat(askInSnapshotStage, apitest.AskDetailsStage, apitest.AnsweredThreadStage), lastRepliesStage}},
 	{http.MethodGet, apitest.IssueAsksRoute, "", []apitest.ReadStage{{apitest.BeginSnapshot, "sightIssueNowStatement", "asks.OfIssue"}, lastDetailsStage}},
 	{http.MethodGet, apitest.IssueAsksRoute, "thread=1", []apitest.ReadStage{{apitest.BeginSnapshot, "sightIssueNowStatement", "asks.OfIssue"}, slices.Concat(apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides, {apitest.CommitRead}}},
-	{http.MethodGet, apitest.IssueAsksRoute, activityForm, []apitest.ReadStage{{"asks.ThreadPageStatements"}, slices.Concat(apitest.ReadStage{apitest.BeginSnapshot, "sightIssueNowStatement", "asks.Picked"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides, {apitest.CommitRead}}},
+	{http.MethodGet, apitest.IssueAsksRoute, activityForm, []apitest.ReadStage{{"asks.ThreadPageStatements"}, slices.Concat(apitest.ReadStage{apitest.BeginSnapshot, "sightIssueNowStatement", "asks.Picked"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), lastRepliesStage}},
 	{http.MethodGet, apitest.V2IssueAsksRoute, "", []apitest.ReadStage{{apitest.BeginSnapshot, "sightIssueNowStatement", "asks.OfIssue count", "asks.OfIssue page"}, lastDetailsStage}},
 	{http.MethodGet, apitest.V2IssueAsksRoute, "include=thread", []apitest.ReadStage{{apitest.BeginSnapshot, "sightIssueNowStatement", "asks.OfIssue count", "asks.OfIssue page"}, slices.Concat(apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides, {apitest.CommitRead}}},
 	{http.MethodGet, v2AskThreadsRoute, "include=thread", []apitest.ReadStage{{apitest.BeginSnapshot}, {"access.VisibleProjectsSQL"}, {"sightIssueStatement"}, {"asks.ThreadPageStatements"}, slices.Concat(apitest.ReadStage{"asks.Picked"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides, {apitest.CommitRead}}},
@@ -109,7 +111,7 @@ func (r roundTripRoute) missingRootStages() []apitest.ReadStage {
 	if r.pattern == apitest.V1CommentRoute || r.pattern == apitest.V2CommentRoute {
 		return r.stages[:len(commentGuardStages)+1]
 	}
-	if slices.Contains(r.stages[0], apitest.BeginSnapshot) {
+	if slices.Contains(r.stages[0], apitest.BeginSnapshot) && !slices.Contains(r.stages[0], apitest.CommitRead) {
 		return []apitest.ReadStage{r.stages[0], {apitest.RollbackRead}}
 	}
 	return r.stages[:1]
@@ -313,7 +315,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 		}
 		stages[details] = append(stages[details], askAbsences...)
 	}
-	if r.pattern == apitest.IssueAsksRoute || r.pattern == artifactAsksRoute {
+	if r.pattern == apitest.IssueAsksRoute || r.pattern == artifactAsksRoute || r.pattern == apitest.SingleAskRoute {
 		for i := range stages {
 			stages[i] = slices.DeleteFunc(stages[i], func(statement string) bool {
 				return statement == apitest.BeginSnapshot || statement == apitest.CommitRead
@@ -324,17 +326,21 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 	return http.StatusOK, "", stages
 }
 
+var readsSightInSnapshot = map[string]bool{apitest.V2IssueAsksRoute: true, apitest.SingleAskRoute: true, v2AskRoute: true}
+
+func (r roundTripRoute) gate(string) []apitest.ReadStage { return apitest.SightGateStages }
+
 func (r roundTripRoute) expected(when string) (stages []apitest.ReadStage, status int, code string) {
 	if when == "cut" {
 		status, code, stages = r.atCut()
 		return stages, status, code
 	}
-	return slices.Concat(apitest.SightGateStages, r.stages), http.StatusOK, ""
+	return slices.Concat(r.gate(when), r.stages), http.StatusOK, ""
 }
 
 func (r roundTripRoute) requireStages(t *testing.T, read readMeasurement, when string, status int, stages []apitest.ReadStage) {
 	t.Helper()
-	requireStagesBehind(t, read, when, status, apitest.SightGateStages, stages)
+	requireStagesBehind(t, read, when, status, r.gate(when), stages)
 }
 
 func requireStagesBehind(t *testing.T, read readMeasurement, when string, status int, gate, stages []apitest.ReadStage) {
@@ -449,7 +455,7 @@ func runRoundTripRow(t *testing.T, rig testserver.ReadWireRig, table *strings.Bu
 	when string, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
 	stages, status, code := row.expected(when)
-	runRoundTripRead(t, rig, table, row, row.label(), apitest.SightGateStages, stages, status, code, target, n, when, names, descriptions, counts)
+	runRoundTripRead(t, rig, table, row, row.label(), row.gate(when), stages, status, code, target, n, when, names, descriptions, counts)
 }
 
 func runRoundTripRead(t *testing.T, rig testserver.ReadWireRig, table *strings.Builder, row roundTripRoute, label string,

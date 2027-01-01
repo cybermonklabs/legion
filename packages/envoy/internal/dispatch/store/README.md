@@ -720,6 +720,7 @@ Its savepoints keep those refusals.
 `ImportSnapshotAtOnce` takes only a connection that is free at once.
 `ReadSnapshot` shares its begin and commit round trips with its first and last batches, judging all their items before either batch is sent.
 Its middle batches and rows have the same refusals.
+`ReadSnapshotInOneTrip` sends its begin, one batch and its commit in one exchange.
 Where a request's viewer is resolved in the snapshot, the first batch takes a round trip of its own.
 `Commit` and `Rollback` return the connection.
 `TakeReadSnapshot` takes the checked connection first and `Begin` sends the opening batch; there `Commit` ends only the transaction.

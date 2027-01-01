@@ -124,7 +124,7 @@ func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, 
 		}
 	}
 	if shown.Threads != nil {
-		err = a.completeThreads(ctx, reads.Tx(), Completing{Who: reader.Who, Viewer: viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
+		err = a.completeThreads(ctx, reads.Tx(), Completing{Who: reader.Who, Viewer: viewer, OfOne: c.IsOne(), Trees: show.Trees, End: reads.End()}, shown.Threads, show)
 	}
 	return shown, err
 }
@@ -229,6 +229,8 @@ type Completing struct {
 	OfOne bool
 	// Routed asks for the Routes of the asks' issues.
 	Routed bool
+	// End, where it is not nil, sends the last batch of the read and ends its snapshot.
+	End func(ctx context.Context, last *store.ReadBatch) error
 	// At is the JSON pointer of each reply, by its number in Replies.All, for a read at a past time.
 	At    func(index int) string
 	Trees bool

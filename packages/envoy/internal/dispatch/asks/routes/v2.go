@@ -232,16 +232,23 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if !ok {
 		return
 	}
+	id := r.PathValue("id")
+	held := h.Kit.HeldAsk(r, NoAsk(id))
 	if slices.Contains(query.Include, marked) {
-		if _, held := h.heldAsk(w, r); !held {
-			return
+		if _, err := h.Kit.Person(r); err != nil {
+			if err := h.Asks.Check(r.Context(), held); err != nil {
+				h.Kit.Refuse(w, r, err)
+				return
+			}
 		}
 	}
 	include, ok := h.including(w, r, query.Include)
 	if !ok {
 		return
 	}
-	found, err := h.one(r.Context(), include.reader(caller.Actor), r.PathValue("id"), include.showing())
+	show := include.showing()
+	show.Held = held
+	found, err := h.one(r.Context(), include.reader(caller.Actor), id, show)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -277,11 +284,12 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 	if !ok {
 		return
 	}
-	held := owner.Held
 	if slices.Contains(query.Include, marked) {
-		if err := h.Asks.Check(r.Context(), held); err != nil {
-			h.Kit.Refuse(w, r, err)
-			return
+		if _, err := h.Kit.Person(r); err != nil {
+			if err := h.Asks.Check(r.Context(), owner.Held); err != nil {
+				h.Kit.Refuse(w, r, err)
+				return
+			}
 		}
 	}
 	include, ok := h.including(w, r, query.Include)
@@ -289,7 +297,7 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 		return
 	}
 	show := include.showing()
-	show.Held = held
+	show.Held = owner.Held
 	listed, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor),
 		asks.OfOwner(owner.IssueKey, owner.ArtifactID, query.State, new(asks.Page(query.PageQuery))), show)
 	if err != nil {
