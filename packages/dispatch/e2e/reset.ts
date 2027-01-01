@@ -149,6 +149,7 @@ const tables = [
   "search_upkeep_counts",
   "search_upkeep_issues",
   "search_upkeep_window_ages",
+  "search_item_lengths",
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
