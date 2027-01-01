@@ -499,6 +499,15 @@ const lookups: Record<string, unknown> = {
     answers: [],
     followers: [],
   },
+  // An older server: its route list names no query keys, so no ask write takes the dry run. An
+  // ask's dry run reads the list to learn which checks it can ask the server for.
+  "/api/v2": {
+    items: [
+      { method: "POST", path: "/api/v2/issues/{key}/asks" },
+      { method: "POST", path: "/api/v2/artifacts/{id}/asks" },
+      { method: "PATCH", path: "/api/v2/asks/{id}" },
+    ],
+  },
   "/api/v1/issues/INFRA-6037": {
     key: "INFRA-6037",
     primary_artifact_id: ARTIFACT_ID,
@@ -601,9 +610,11 @@ describe("the command against a server that records every request", () => {
 
   test("prose that mentions a stdin path reaches the server once, in the field of the request that carries it, and the same command with only a stdin path sends nothing, as a separate value and after =", async () => {
     for (const [target, field, argv] of [
+      // A new ask sends its wording as the question an older server stores and as the authored
+      // question a current server keeps apart from what it renders.
       [
         "POST /api/v2/issues/INFRA-6037/asks",
-        "question",
+        "question,authored_question",
         ["ask", "--issue", "INFRA-6037", "--question", prose, "--option", "A", "--option", "B"],
       ],
       [

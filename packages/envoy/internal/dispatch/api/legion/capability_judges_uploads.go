@@ -50,7 +50,7 @@ func (s *Server) judgeUpload(ctx context.Context, q core.Queryer, caller core.Ru
 	if err != nil {
 		return nil, err
 	}
-	destination, err := s.judgeUploadDestination(ctx, q, target, input.Name, kind)
+	destination, err := apidocuments.Of(s.Server).JudgeUploadDestination(ctx, q, target, input.Name, kind, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -82,15 +82,6 @@ func (s *Server) judgeUpload(ctx context.Context, q core.Queryer, caller core.Ru
 	}
 	return core.RuleAtCallOf(apicode.PreconditionRequired,
 		"an upload that names no token replaces only a live document Dispatch can't read, and only the call itself reads it"), nil
-}
-
-func (s *Server) judgeUploadDestination(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name, kind string) (documentkit.UploadDestination, error) {
-	if target.IssueKey != nil {
-		if err := core.OpenOwnerRefusal(ctx, q, core.IssueOwner(*target.IssueKey), core.RefusedWhenClosed); err != nil {
-			return documentkit.UploadDestination{}, err
-		}
-	}
-	return documentkit.Of(s.Server).UploadDestinationOf(ctx, q, target, name, kind)
 }
 
 func judgeUploadReplacing(ctx context.Context, q core.Queryer, writer core.IssueWriter, target core.ArtifactTarget, destination documentkit.UploadDestination, input documentkit.ArtifactUploadInput, kind string) error {
@@ -158,12 +149,7 @@ func (s *Server) fileUploadRefusal(ctx context.Context, q core.Queryer, writer c
 	if err != nil {
 		return err
 	}
-	if kind != "doc" && s.Deps.Files != nil {
-		if err := apidocuments.Of(s.Server).RefuseUploadBeforeItsObject(ctx, q, target, input, kind); err != nil {
-			return err
-		}
-	}
-	destination, err := s.judgeUploadDestination(ctx, q, target, input.Name, kind)
+	destination, err := apidocuments.Of(s.Server).FileUploadDestination(ctx, q, target, input, kind, nil)
 	if err != nil {
 		return err
 	}

@@ -1,3 +1,4 @@
+import type { TextExtent } from "@legion/contracts/code-ranges";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
 import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useState } from "react";
@@ -32,7 +33,6 @@ import {
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
-import type { TextExtent } from "../refs/code-ranges";
 import { useMarkdownHeadline } from "../refs/markdown-engine";
 import {
   type RenderedPlainHeadline,

@@ -306,7 +306,7 @@ func (s *Server) LockUploadDestination(ctx context.Context, tx pgx.Tx, target co
 	if err != nil {
 		return UploadDestination{}, err
 	}
-	destination, err := s.UploadDestinationOf(ctx, tx, target, input.Name, kind)
+	destination, err := s.UploadDestinationOf(ctx, tx, target, input.Name, kind, nil)
 	if err != nil {
 		return UploadDestination{}, err
 	}
@@ -345,8 +345,34 @@ func (destination UploadDestination) Uploaded(target core.ArtifactTarget, kind s
 	return artifact
 }
 
-func (s *Server) UploadDestinationOf(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name, kind string) (UploadDestination, error) {
-	artifact, err := LookupArtifactByNameOrSlug(ctx, q, target, name)
+// PlannedArtifacts holds, by slug, the artifacts that the earlier uploads a dry run plans would
+// store: a later upload of the same request finds them as it would find a stored artifact.
+type PlannedArtifacts map[string]model.Artifact
+
+func (planned PlannedArtifacts) lookup(name string, stored func() (model.Artifact, error)) (model.Artifact, error) {
+	if artifact, ok := planned[name]; ok {
+		return artifact, nil
+	}
+	artifact, err := stored()
+	if err == nil {
+		if later, ok := planned[artifact.Slug]; ok {
+			return later, nil
+		}
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		for _, earlier := range planned {
+			if earlier.Name == name {
+				return earlier, nil
+			}
+		}
+	}
+	return artifact, err
+}
+
+func (s *Server) UploadDestinationOf(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name, kind string, planned PlannedArtifacts) (UploadDestination, error) {
+	artifact, err := planned.lookup(name, func() (model.Artifact, error) {
+		return LookupArtifactByNameOrSlug(ctx, q, target, name)
+	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		if refusal := NewArtifactNameRefusal(name); refusal != nil {
@@ -355,7 +381,7 @@ func (s *Server) UploadDestinationOf(ctx context.Context, q core.Queryer, target
 		if refusal := core.DecisionsAreNodes(target, name); refusal != nil {
 			return UploadDestination{}, refusal
 		}
-		slug, err := s.NextArtifactSlug(ctx, q, target, name)
+		slug, err := s.nextPlannedArtifactSlug(ctx, q, target, name, planned)
 		if err != nil {
 			return UploadDestination{}, err
 		}
@@ -1323,11 +1349,20 @@ func NewArtifactKeyRefusal(target core.ArtifactTarget, slug string) error {
 }
 
 func (s *Server) NextArtifactSlug(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name string) (string, error) {
+	return s.nextPlannedArtifactSlug(ctx, q, target, name, nil)
+}
+
+// nextPlannedArtifactSlug is the slug a new artifact named name gets once the planned uploads of the
+// same request are stored: their slugs are taken as a stored artifact's are.
+func (s *Server) nextPlannedArtifactSlug(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name string, planned PlannedArtifacts) (string, error) {
 	base := model.ArtifactSlug(name)
 	for suffix := 1; ; suffix++ {
 		candidate := base
 		if suffix > 1 {
 			candidate = fmt.Sprintf("%s-%d", base, suffix)
+		}
+		if _, held := planned[candidate]; held {
+			continue
 		}
 		var taken bool
 		if err := q.QueryRow(ctx, `select exists(select 1 from artifacts where ref_key = $1)`, target.RefPrefix()+"/"+candidate).Scan(&taken); err != nil {
