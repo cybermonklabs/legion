@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: core.CallerRule{Kind: core.CallerIssuePlanForAPI, Record: "a plan"}, Versions: core.OnlyV2ForAPI,
 		Sight:      core.SightPathForAPI,
-		OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads},
+		OwnerRules: []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads},
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
 			legionkit.QualifiedNeedText +
