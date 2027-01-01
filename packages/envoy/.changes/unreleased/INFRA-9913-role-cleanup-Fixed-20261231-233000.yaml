@@ -17,9 +17,8 @@ body: |-
   `ENVOY_LISTENER_FINISHED_BODY_LIMIT=1` the listener measures that message with the sender's names too, and refuses
   one that is too large with `413` before it passes it on. A listener that took the hub for one without a role service
   serves no role any more once it reads the record of one of the two groups, until it has read the other, which it
-  then does at once. The answer to an unsubscribe, a claim or a registration does not name the role of a private
-  project's controller that the caller may not know of. And a claim that landed at the role service is answered as
-  held, also where the session's interest record was not written. Before, the answer said that nothing was changed.
+  then does at once. And a claim that landed at the role service is answered as held, also where the session's interest
+  record was not written. Before, the answer said that nothing was changed.
 
   Where the role service cannot read who holds a role, the listener's list of roles leaves the role with the session
   that the last list had for it, so the role does not look free. `DELETE /v1/interests/<session>` also gives back a
@@ -35,10 +34,6 @@ body: |-
   is stored. Before, the listener answered `202` where no session was known to have the message, as it can be for a
   repeat after a lost answer. A Legion daemon does not know that answer to such a send: it repeated the message and
   held back each later one to the same role.
-
-  A kept message in a part of the stream that the server cannot read is no longer passed over in silence where a former
-  leader of the stream still answers. Before, its role's later messages could go out with no `ERROR` line for the part
-  that was left out, and the message was not sent once the part could be read again.
 
   A request that Envoy itself sends to JetStream gives the answer that has come also where the server's receipt for it
   stays away until the caller's time is over. Before, it failed as timed out.
