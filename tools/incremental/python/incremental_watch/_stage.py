@@ -358,7 +358,9 @@ class Seen:
         self.unfound = {
             path
             for path in self.unfound | other.unfound
-            if all(one.found_nothing(path) for one in both if path in one.reads)
+            if all(
+                one.found_nothing(path) for one in both if path in one.reads or path in one.links
+            )
         }
         whole = "reads", "links", "lists", "variables", "before_python", "missed", "unheard", "ways"
         for what in whole:
@@ -567,6 +569,7 @@ class Seen:
 
     def ask(self, path: str) -> None:
         self._looks_at_own(path)
+        self.unfound.discard(path)  # until somebody says what this look found
         self.links[path] = None
         _find_askers(path)
 

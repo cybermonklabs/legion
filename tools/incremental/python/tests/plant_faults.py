@@ -574,7 +574,7 @@ FAULTS = {
         "rename_hands_on_the_old_name",
     ),
     "a look at a file after a change of it is noted once": (
-        'is_made ? "grls" : "wabmrls"',
+        'is_made ? "gruls" : "wabmruls"',
         'is_made ? "g" : "wabm"',
         "look_after_a_change",
     ),

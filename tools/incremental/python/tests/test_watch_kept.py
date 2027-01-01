@@ -346,6 +346,21 @@ def test_what_a_stage_leaves_after_it_took_a_tool_of_the_watch_counts_for_the_ne
     assert "own.txt" in stage(read_own)["files"]
 
 
+@pytest.mark.parametrize("which", ["_new", "_known"])
+def test_what_is_used_between_two_stages_after_a_tool_was_taken_counts_for_each_later_one(
+    which: str, root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """And so does what an earlier one left, since nobody heard which code ran."""
+    tables, work = load(WAYS["a name of the module"]), load(TAKES_A_TOOL, "work")
+    other = load("def use():\n    global text\n    text = open('own.txt').read()\n", "other")
+    assert stage(tables.use)["files"] == ["table.txt"]
+    watch.before_stages(str(root), str(root / ".scratch"))
+    work.takes(getattr(_heard.heard, which), other.use)
+    watch.pause()
+    for _ in range(2):
+        assert stage(lambda: 1)["files"] == ["own.txt", "table.txt"]
+
+
 def test_the_same_answer_of_a_function_from_another_file_is_left_too(
     root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
@@ -2483,6 +2498,25 @@ def test_two_stages_that_saw_another_thing_at_a_place(is_other_way: bool) -> Non
     assert (of_both.since, of_both.untold["c"]) == ({"a": 5}, 2)
     assert of_both.before_python == {"e": None}
     assert missing.got["a"] == _hooks.NOTHING, "and each still says what it saw"
+
+
+@pytest.mark.parametrize("who", ["nobody", "itself", "another"])
+@pytest.mark.parametrize("is_first", [True, False])
+def test_a_look_that_does_not_say_what_it_found_can_have_found_something(
+    is_first: bool, who: str
+) -> None:
+    """A program found nothing there. It can be heard first: one that an earlier stage left running."""
+    heard, another = _stage.Seen(), _stage.Seen()
+    looks = {"itself": heard, "another": another}.get(who)
+    if looks is not None and is_first:
+        looks.ask("a")
+    heard.read_nothing("a")
+    if looks is not None and not is_first:
+        looks.ask("a")
+    both = _stage.Seen()
+    for one in (another, heard) if is_first else (heard, another):
+        both.take_over(one)
+    assert both.found_nothing("a") == (who == "nobody")
 
 
 def test_what_a_cached_function_has_already_is_no_change(

@@ -23,9 +23,10 @@
 //
 //   r w b                  a file opened to read, to write anew, or to change (for both, or to append), after the call,
 //                          and r also what could not be opened to read, if it is no u. A directory that was opened is an
-//                          l (or a y); w only where it worked. w is also the new name of a rename or a link, after the call, where
-//                          it worked. A truncate is w where it cut to nothing, else b
-//   u                      a file that could not be opened to read, since nothing is there (ENOENT, ENOTDIR), after the call
+//                          l (or a y); w only where it worked. w is also the new name of a rename or a link, after the
+//                          call, where it worked. A truncate is w where it cut to nothing, else b
+//   u                      a file that could not be opened to read, since nothing is there (ENOENT, ENOTDIR), after
+//                          the call
 //   h                      the old name of a rename or a link that worked: what is in the file goes on under the new one
 //   H <old>\0<new>         two names of one file, after a link that worked, also where Python announced it
 //   d                      a directory listed, after the call; by fts, as fts_read gives the directory. Also one that a
@@ -486,7 +487,7 @@ static void forget(uint64_t hash) {
 static void forget_the_other_side(uint64_t seed, char kind, const char *whole, size_t size) {
     int is_made = kind == 'w' || kind == 'a' || kind == 'b' || kind == 'm';
     if (!is_made && kind != 'g') return;
-    for (const char *other = is_made ? "grls" : "wabmrls"; *other; other++) forget(hash_of(seed ^ (unsigned char)*other, whole, size));
+    for (const char *other = is_made ? "gruls" : "wabmruls"; *other; other++) forget(hash_of(seed ^ (unsigned char)*other, whole, size));
     while (size > 1 && whole[size - 1] != '/') size--;
     for (const char *other = "dD"; *other; other++) forget(hash_of(seed ^ (unsigned char)*other, whole, size > 1 ? size - 1 : size));
 }

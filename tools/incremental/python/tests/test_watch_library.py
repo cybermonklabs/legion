@@ -695,6 +695,11 @@ def test_a_look_after_a_change_is_noted_again(stage: Stage, tmp_path: pathlib.Pa
     of_it = [kind for kind, path in stage.read()[0] if path == str(tmp_path / "words.txt")]
     assert "".join(of_it) == "lrwlr"
     assert stage.kinds("d").count(str(tmp_path)) == 2
+    look = "read a < gone.txt"
+    lines = f"{look}; {look}; echo x > gone.txt; rm gone.txt; {look}; {look}; true"
+    assert stage.run("bash", "-c", lines, cwd=tmp_path).returncode == 0
+    of_it = [kind for kind, path in stage.read()[0] if path == str(tmp_path / "gone.txt")]
+    assert "".join(kind for kind in of_it if kind in "ruwg") == "uwgu"
 
 
 @pytest.mark.parametrize("function", ["unlink", "unlinkat", "rmdir", "remove"])
@@ -882,7 +887,7 @@ def test_a_relative_name_in_a_removed_directory_is_lost(stage: Stage, programs, 
 def test_a_relative_name_in_the_root(stage: Stage, programs, tmp_path):
     name = f"absent-{tmp_path.name}"
     stage.run(programs["calls"], "open", name, cwd="/")
-    assert f"/{name}" in stage.kinds("r") and f"//{name}" not in stage.kinds("r")
+    assert f"/{name}" in stage.kinds("u") and f"//{name}" not in stage.kinds("u")
 
 
 @uses("old_realpath", "old_posix_spawn", "old_posix_spawnp")
@@ -2102,7 +2107,7 @@ def test_a_library_that_waits_for_one_that_is_loaded_by_its_path_is_no_stranger(
         """
     (notes, lost), said = host(library, tmp_path, stage, itself=True, LD_LIBRARY_PATH=str(tmp_path))
     assert (said, lost) == ("1\n-1\n", 0)
-    assert {("r", str(tmp_path / "inner.so")), ("r", str(tmp_path / "of-inner"))} <= {*notes}
+    assert {("r", str(tmp_path / "inner.so")), ("u", str(tmp_path / "of-inner"))} <= {*notes}
     assert [n for n in notes if n[0] == "U"] == []
 
 
@@ -2113,7 +2118,7 @@ def test_threads_that_load_libraries_at_once(library: str, loads: str, tmp_path:
         shutil.copy(tmp_path / "inner.so", tmp_path / f"many{number}.so")
     (notes, lost), said = host(library, tmp_path, f"{loads}; print(loads.many())", itself=True)
     assert (said, lost) == ("160\n", 0)
-    assert len([n for n in notes if n[0] == "r" and "/of-many" in n[1]]) == 160
+    assert len([n for n in notes if n[0] == "u" and "/of-many" in n[1]]) == 160
     assert [n for n in notes if n[0] == "U"] == []
 
 
@@ -2151,7 +2156,7 @@ print(loads.uses(b"of-inner"))
 """
     (notes, lost), said = host(library, tmp_path, stage, itself=True, LD_LIBRARY_PATH=str(tmp_path))
     assert (said, lost) == ("-1\n", 0)
-    assert ("r", str(tmp_path / "of-inner")) in notes
+    assert ("u", str(tmp_path / "of-inner")) in notes
 
 
 def test_a_function_at_a_small_address_leaves_its_library_no_stranger(
@@ -2170,8 +2175,8 @@ def test_a_function_at_a_small_address_leaves_its_library_no_stranger(
     stage = f"{loads}; loads.begins(b'./asks.so', {how}); print(loads.uses(b'of-asks'))"
     (notes, lost), said = host(library, tmp_path, stage, itself=True)
     assert (said, lost) == ("-1\n", 0)
-    read_by_loader = [text.replace("/./", "/") for kind, text in notes if kind == "r"]
-    assert f"{tmp_path}/asks.so" in read_by_loader and f"{tmp_path}/of-asks" in read_by_loader
+    found = {(kind, text.replace("/./", "/")) for kind, text in notes}
+    assert {("r", f"{tmp_path}/asks.so"), ("u", f"{tmp_path}/of-asks")} <= found
     assert [n for n in notes if n[0] == "U"] == []
 
 
@@ -2305,7 +2310,7 @@ def test_a_library_that_is_half_loaded_is_looked_at_once_it_is_whole(
     assert f"{tmp_path}/libhalf.so" in " ".join(text for kind, text in first if kind == "U")
     notes, lost = read(tmp_path / "second.notes")
     assert lost == 0
-    assert {("r", str(tmp_path / "libhalf.so")), ("r", str(tmp_path / "of-half"))} <= {*notes}
+    assert {("r", str(tmp_path / "libhalf.so")), ("u", str(tmp_path / "of-half"))} <= {*notes}
     assert [n for n in notes if n[0] == "U"] == []
 
 
@@ -2523,7 +2528,7 @@ def test_who_stands_before_the_c_library_gets_each_call(
 def test_200_threads_that_open_files_at_once(stage: Stage, programs, tmp_path: pathlib.Path):
     stage.run(programs["stress"], "threads", tmp_path, "200", timeout=120)
     notes, lost = stage.read()
-    opened = {text for kind, text in notes if kind == "r" and "/thread-" in text}
+    opened = {text for kind, text in notes if kind == "u" and "/thread-" in text}
     assert (len(opened), lost) == (200 * 200, 0)
     assert struct.unpack_from("<Q", stage.notes.read_bytes(), READY)[0] > 1 << 20
 
@@ -2543,7 +2548,7 @@ def closed_all(stage: Stage, programs, place: pathlib.Path, count: int, **keywor
 
 
 def after_close(notes: list[tuple[str, str]]) -> int:
-    return len([1 for kind, text in notes if kind == "r" and "/after-close-" in text])
+    return len([1 for kind, text in notes if kind == "u" and "/after-close-" in text])
 
 
 @uses("open")
@@ -2579,7 +2584,7 @@ def test_a_handler_on_a_small_signal_stack_that_opens_a_file(stage: Stage, progr
     )
     assert without.stdout == "handled\n"
     assert stage.run(programs["stress"], "signal-stack", tmp_path).stdout == "handled\n"
-    assert str(tmp_path / "on-signal-stack") in stage.kinds("r")
+    assert str(tmp_path / "on-signal-stack") in stage.kinds("u")
 
 
 @uses("open", "fopen", "syscall", "execve", "execveat", "posix_spawn")
@@ -2667,7 +2672,7 @@ def test_threads_that_find_the_functions_at_once_do_not_race(stage: Stage, progr
     command = ["env", f"LD_PRELOAD={runtime}:{built}", tmp_path / "stress", "threads", tmp_path]
     found = stage.run(*fixed, *command, "20", check=False)
     assert found.returncode == 0 and "ThreadSanitizer" not in found.stderr, found.stderr[-3000:]
-    assert len([1 for text in stage.kinds("r") if "/thread-" in text]) == 20 * 20
+    assert len([1 for text in stage.kinds("u") if "/thread-" in text]) == 20 * 20
 
 
 @uses("dlopen")
@@ -2826,7 +2831,7 @@ class Limit:
     words: str
 
 
-ANY = "slrbdwamgpXSC"
+ANY = "slrubdwamgpXSC"
 
 
 def asks(path: str) -> Note:
@@ -2907,13 +2912,15 @@ for row in (
     fails(row)
 
 READS = "open open64 openat openat64 openat2 __open_2 __open64_2 __openat_2 __openat64_2 __open __open64 fopen fopen64 freopen"
-READS += " freopen64 syscall-open syscall-openat syscall-openat2 open-path mmap posix_spawn_file_actions_addopen"
+READS += " freopen64 syscall-open syscall-openat syscall-openat2 open-path mmap"
+IN_THE_CHILD = "posix_spawn_file_actions_addopen"
 cell("openat2-in-root syscall-openat2-in-root", "yes", Note("U", "*/cells"))
 cell("openat2-in-root", "no", Note("U", "*/cells"))
-cell(READS, "yes", Note("rb", "file"))
-cell(READS, "no", asks("absent"))
-cell(READS, "error", RIGHTS)
-fails(READS)
+cell(READS, "no", Note("u", "absent"))
+cell(IN_THE_CHILD, "no", asks("absent"))
+cell(f"{READS} {IN_THE_CHILD}", "yes", Note("rb", "file"))
+cell(f"{READS} {IN_THE_CHILD}", "error", RIGHTS)
+fails(f"{READS} {IN_THE_CHILD}")
 cell("open-write creat creat64 syscall-creat fopen-w", "yes", Note("w", "file"))
 cell("open-write creat creat64 syscall-creat fopen-w", "no", asks("absent/new"))
 cell("open-write creat creat64 syscall-creat fopen-w", "error", asks("dir"))
