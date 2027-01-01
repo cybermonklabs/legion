@@ -193,7 +193,7 @@ func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *test
 
 	wrongHome, wrongKey := t.TempDir(), ciphertest.NewSigningKey(t)
 	wrongLogin := ui.DeviceLogin(t, wrongKey, person, "device-login-stand-wrong-code")
-	wrongApproval := logins.approve(t, wrongLogin.UserCode, otherUserCode(wrongLogin.UserCode))
+	wrongApproval := logins.approve(t, wrongLogin.UserCode, wrongLogin.UserCode)
 	wrongToken, wrongRedeemed := ui.DeviceToken(t, wrongKey, wrongLogin)
 	if wrongToken != nil {
 		writeStandLogin(t, wrongHome, brokerURL, wrongKey, wrongToken)
