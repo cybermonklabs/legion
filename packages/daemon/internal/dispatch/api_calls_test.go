@@ -885,6 +885,7 @@ var ownStructs = map[string][]string{
 		"dispatch.roleHoldersWrite",
 		"dispatch.versionBlocksResponse",
 		"unnamed ActorInput",
+		"unnamed AgentChangeInput",
 		"unnamed ArtifactUploadV2WithWriteAdviceOrDocumentWriteAdvice",
 		"unnamed ArtifactV2",
 		"unnamed ArtifactVersionText",
@@ -914,6 +915,7 @@ var ownStructs = map[string][]string{
 		"unnamed WorkflowWait",
 	},
 	besideActor: {
+		"dispatch.HeldMessages",
 		"dispatch.IssueLink",
 		"dispatch.PlanDocument",
 		"dispatch.RoleFailure",
