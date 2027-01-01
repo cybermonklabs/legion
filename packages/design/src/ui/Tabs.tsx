@@ -20,7 +20,7 @@ interface TabsState {
   readonly selected: string;
   readonly select: (value: string) => void;
   readonly stop: string;
-  readonly setStop: (value: string) => void;
+  readonly setStop: (value: string | undefined) => void;
   readonly join: (tab: ListedTab) => () => void;
   readonly tabId: string | undefined;
   readonly setTabId: (id: string | undefined) => void;
@@ -130,12 +130,23 @@ function moveFocus(event: KeyboardEvent<HTMLElement>) {
 
 export type TabListProps = ComponentPropsWithRef<"div"> & { readonly lineBelow?: boolean };
 
-export function TabList({ className, lineBelow = true, onKeyDown, ...props }: TabListProps) {
+export function TabList({
+  className,
+  lineBelow = true,
+  onBlur,
+  onKeyDown,
+  ...props
+}: TabListProps) {
+  const { setStop } = useTabs();
   return (
     <div
       {...props}
       {...usePaletteMark()}
       className={`flex min-w-0 flex-wrap items-center gap-0 ${lineBelow ? "border-b border-border" : ""} md:gap-1 md:any-pointer-coarse:gap-x-2 md:any-pointer-coarse:gap-y-4 ${className ?? ""}`}
+      onBlur={(event) => {
+        onBlur?.(event);
+        if (!event.currentTarget.contains(event.relatedTarget)) setStop(undefined);
+      }}
       onKeyDown={(event) => {
         onKeyDown?.(event);
         moveFocus(event);
