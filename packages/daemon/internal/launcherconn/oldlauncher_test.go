@@ -205,7 +205,7 @@ func TestAStopDuringASavedReportOfALauncherOfV49GetsItsAnswer(t *testing.T) {
 	}
 }
 
-func TestOnlyALauncherThatSendsItsReportsItselfTakesAStartThroughACP(t *testing.T) {
+func TestOnlyALauncherThatSendsItsReportsAndHasTheTaskCommandTakesAStartThroughACP(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		hello string
@@ -213,10 +213,14 @@ func TestOnlyALauncherThatSendsItsReportsItselfTakesAStartThroughACP(t *testing.
 	}{
 		"a launcher of v49.2.0, which gives its reports to the daemon": {v49Hello,
 			map[string]bool{shimwire.AgentProgramClaudeCode: false, shimwire.AgentProgramCodex: false}},
-		"a launcher that sends its reports to Dispatch": {strings.Replace(v49Hello, `"orders"`, `"sendsReports":true,"orders"`, 1),
+		"a launcher of v54.2.0, whose image has no dispatch task start": {strings.Replace(v49Hello, `"orders"`, `"sendsReports":true,"orders"`, 1),
+			map[string]bool{shimwire.AgentProgramClaudeCode: false, shimwire.AgentProgramCodex: false}},
+		"a launcher that has the command and gives its reports to the daemon": {strings.Replace(v49Hello, `"orders"`, `"dispatchTaskStart":true,"orders"`, 1),
+			map[string]bool{shimwire.AgentProgramClaudeCode: false}},
+		"a launcher that sends its reports to Dispatch and has the command": {strings.Replace(v49Hello, `"orders"`, `"sendsReports":true,"dispatchTaskStart":true,"orders"`, 1),
 			map[string]bool{shimwire.AgentProgramClaudeCode: true, shimwire.AgentProgramCodex: true, "another": false}},
 		"a launcher that sends reports and names no program": {
-			`{"type":"launcher_hello","token":"t","sandbox":"s","role":"tester","podUid":"pod","launcherId":"l","sendsReports":true}`,
+			`{"type":"launcher_hello","token":"t","sandbox":"s","role":"tester","podUid":"pod","launcherId":"l","sendsReports":true,"dispatchTaskStart":true}`,
 			map[string]bool{shimwire.AgentProgramClaudeCode: false}},
 	} {
 		frame, err := shimwire.Decode([]byte(tc.hello))

@@ -71,7 +71,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "related",
-    route: "POST /api/v1/projects/{key}/related",
+    route: "POST /api/v2/projects/{key}/related-searches",
     call: (client) => client.related("ACME", { title: "A title" }),
   },
   {

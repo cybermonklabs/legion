@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -704,6 +705,27 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 	t.mu.RUnlock()
 	return held && started.generation == c.Generation && !ends.ended(started.launch) || turnOpen && ends.boundOpen(c) ||
 		ends.boundWaiting(c)
+}
+
+type agentWay struct{ program, oldPod string }
+
+func nextAgentWay(moves func(claim.Role) bool, rt runtime.Runtime, token claim.Token, role claim.Role) agentWay {
+	if moves == nil || !moves(role) {
+		return agentWay{}
+	}
+	if pods, ok := rt.(runtime.IssuePodPrograms); ok {
+		if pod, lacks := pods.PodLacksProgram(token, shimwire.AgentProgramClaudeCode); lacks {
+			return agentWay{oldPod: pod}
+		}
+	}
+	return agentWay{program: shimwire.AgentProgramClaudeCode}
+}
+
+func taskByCommand(moves func(claim.Role) bool, rt runtime.Runtime, runs *taskwayRuns) func(supervise.Claim) bool {
+	return func(c supervise.Claim) bool {
+		way := nextAgentWay(moves, rt, c.Token, c.ServedRole())
+		return supervise.TaskByCommand(c, way.program != "", runs.ordered(c.Token, c.Generation))
+	}
 }
 
 func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) bool {

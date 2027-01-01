@@ -524,6 +524,9 @@
         "packages/envoy/internal/mergestate",
         "packages/envoy/internal/webhook/github.go",
         "packages/envoy/internal/dispatch/githubapp/client.go",
+        "packages/envoy/internal/dispatch/githubapp/graphql.go",
+        "packages/envoy/internal/dispatch/githubapp/installation_tokens.go",
+        "packages/envoy/internal/dispatch/githubapp/installations.go",
         "packages/envoy/cmd/listener/merge_state.go",
         "packages/envoy/cmd/dispatch/merge_state.go",
         "packages/envoy/cmd/dispatch/startup_github_loops.go"
@@ -792,6 +795,7 @@
         "packages/daemon/internal/intake/giveup.go",
         "packages/daemon/internal/workflow/engine_dispatch.go",
         "packages/envoy/internal/dispatch/api/core/status_change.go",
+        "packages/envoy/internal/dispatch/api/core/wirekit/status_change.go",
         "packages/envoy/internal/dispatch/api/issues/issuekit/status_change.go",
         "packages/envoy/internal/dispatch/api/issues/status_change.go"
       ],
