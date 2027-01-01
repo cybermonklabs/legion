@@ -19770,7 +19770,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/lanerepair:lanerepair_test	go	["TestPublishReadSetsNeedOnEachAnswerAndTheListingOutcomeOnTheLast"]	300	-
 //packages/envoy/internal/dispatch/lanerepair:lanerepair_test	go	["TestTheRepairPublisherPublishesEachReadUnderItsOwnID"]	300	-
 //packages/envoy/internal/dispatch/legion/legionbench:legionbench_test	go	["TestLoadWritesThePairsTheEventsHold"]	300	-
-//packages/envoy/internal/dispatch/legion/legiontest:legiontest_test	go	["TestTheKeywordFillReadsEveryEventOfTheSeededHistory"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAChildInAPhaseFromPlanningToAwaitingMergeMakesItsRootWait"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAChildInDesignDoesNotMakeItsRootWaitOnChildren"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAChildMakesItsRootWaitOnlyThroughItsOwnWorkTime"]	300	-
@@ -19873,8 +19872,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTimeInIceboxIsParkedAndOutOfTheWorkTime"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestWorkHoursBeforeTheFirstObservedMarkAreOnThatPhasesBar"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestWorkHoursBeforeTheFirstPhaseMarkAreOnThatPhasesBar"]	300	-
-//packages/envoy/internal/dispatch/legion/statetoken:statetoken_test	go	["TestParseTakesOnlyProjectKeysAndStateURLs"]	300	-
-//packages/envoy/internal/dispatch/legion/statetoken:statetoken_test	go	["TestStateURLRefusesAHostHoldingTheBindingsSeparators"]	300	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestABodyCutShortPastTheCapStopsAtTheCap"]	3600	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestABodyOverTheCapIsAFailedRead"]	3600	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain"]	3600	-

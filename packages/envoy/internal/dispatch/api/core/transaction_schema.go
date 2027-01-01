@@ -2,10 +2,12 @@ package core
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type decodedWriteSchemaKey struct{}
@@ -50,9 +52,13 @@ func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Re
 		if s.DecodedWriteStepped != nil {
 			s.DecodedWriteStepped()
 		}
-		return attempted{answer: answer, value: value, violations: violations}, nil
+		staged := attempted{answer: answer, value: value, violations: violations}
+		if answer.code == apicode.StaleEpoch {
+			return staged, store.ErrFenceRefused
+		}
+		return staged, nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, store.ErrFenceRefused) {
 		s.WriteHandlerError(w, r, err)
 		var zero T
 		return zero

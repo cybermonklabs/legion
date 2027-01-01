@@ -28,6 +28,11 @@ type writeRefusal interface{ EndsWrite() bool }
 // except where the error proves that nothing is stored (store.CommitStoredNothing).
 // A refusal that ends the write itself (an error whose EndsWrite answers true, or an answer that
 // called EndWrite) is final too: another run would ask again what the refusal has already decided.
+// So is an attempt that returns the Legion fence's refusal (store.ErrFenceRefused): the fence only
+// rises, so a second run of the refused write could store nothing and could only answer something
+// else. A failed room can hand that refusal to another write, which then ends with the answer that it
+// gets without an install. A callback that stages that refusal as its answer returns it as its error
+// as well.
 // A repeat keeps the turn of the attempt's write (store.KeepPlaceForRepeat).
 func UnderTransactionSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (T, error) {
 	if transactionSchemaOf(ctx) != nil {
@@ -40,7 +45,7 @@ func UnderTransactionSchema[T any](ctx context.Context, step func(context.Contex
 		state = &transactionSchema{schema: pmdoc.ServedSchema()}
 		made, err := step(context.WithValue(ctx, transactionSchemaKey{}, state))
 		var refusal writeRefusal
-		if errors.As(err, &refusal) && refusal.EndsWrite() {
+		if errors.As(err, &refusal) && refusal.EndsWrite() || errors.Is(err, store.ErrFenceRefused) {
 			state.final = true
 		}
 		if !state.overtaken() {
@@ -137,7 +142,7 @@ func (tx *schemaTransaction) Begin(ctx context.Context) (pgx.Tx, error) {
 func (tx *schemaTransaction) Commit(ctx context.Context) error {
 	beforeTransactionSchemaCheck()
 	if err := tx.state.check(); err != nil {
-		return err
+		return &store.CommitNotSentError{Err: err}
 	}
 	if !tx.root {
 		return tx.Tx.Commit(ctx)

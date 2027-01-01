@@ -265,6 +265,9 @@ func (s *Server) ReadProjectedCloseChecks(
 	read, schema, err := docs.JudgeUnderSchema(ctx, func(pmdoc.Schema) (*CloseCheckRead, error) {
 		return s.readCloseChecksUnderSchema(ctx, key, edit, readOnly, projection)
 	})
+	if refused := FenceRefusal(ctx); refused != nil {
+		return nil, refused
+	}
 	if err != nil || read == nil {
 		return nil, err
 	}
