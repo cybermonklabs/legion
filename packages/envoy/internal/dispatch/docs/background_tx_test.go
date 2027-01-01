@@ -751,11 +751,13 @@ func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.S
 			counts[sql]++
 		}
 		matches := make(map[string][]int)
-		canceled := false
+		// PostgreSQL skips the rest of a pipeline after a statement fails, so a call whose wire
+		// shows a failure can have fewer wire statements than pgx statements.
+		stopped := false
 		for i := call.first; i < call.end; i++ {
 			if sql := statements[i].SQL; counts[sql] != 0 {
 				matches[sql] = append(matches[sql], i)
-				canceled = canceled || (statements[i].Failed && statements[i].Code == "57014")
+				stopped = stopped || statements[i].Failed
 			} else if sql := backgroundSQL(sql); sql == backgroundLiftIn || sql == backgroundLiftOut {
 				if lifts[i] == nil {
 					lifts[i] = make(map[*pgx.Conn]bool)
@@ -765,7 +767,7 @@ func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.S
 		}
 		for sql, count := range counts {
 			indices := matches[sql]
-			if len(indices) != count && (!call.failed || !canceled || len(indices) > count) {
+			if len(indices) != count && (!call.failed || !stopped || len(indices) > count) {
 				t.Errorf("cannot assign %d wire statements to %d pgx statements: %q", len(indices), count, sql)
 				continue
 			}
