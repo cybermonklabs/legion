@@ -68,6 +68,11 @@ func (rig PersonalTokenRig) On(t *testing.T, database *store.Store) http.Handler
 		name := route.Method + " " + route.Pattern
 		request := requests[name]
 		route.Handler = func(w http.ResponseWriter, r *http.Request) { request.Handler(w, seeing(name, r)) }
+		if authorize := request.AuthorizeRequestKey; authorize != nil {
+			route.AuthorizeRequestKey = func(w http.ResponseWriter, r *http.Request) bool {
+				return authorize(w, seeing(name, r))
+			}
+		}
 		if authorize := request.AuthorizeStoredSuccess; authorize != nil {
 			route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
 				return authorize(w, seeing(name, r), stored)

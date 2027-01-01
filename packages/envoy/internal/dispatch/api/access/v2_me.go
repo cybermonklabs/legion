@@ -174,6 +174,10 @@ func (s *Server) tokenRevokeRule(r *http.Request) (store.OwnerRule, agentTokenRe
 }
 
 func (s *Server) authorizeStoredTokenRevokeV2(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	return s.authorizeTokenRevokeKeyV2(w, r)
+}
+
+func (s *Server) authorizeTokenRevokeKeyV2(w http.ResponseWriter, r *http.Request) bool {
 	revoke, ok := s.tokenRevokeV2(w, r)
 	if !ok || revoke.rule == store.OwnerRevokesAnyPersonalToken {
 		return ok

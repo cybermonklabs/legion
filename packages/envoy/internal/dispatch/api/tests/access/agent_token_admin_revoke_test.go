@@ -3,12 +3,15 @@
 package access_test
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -243,6 +246,12 @@ func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 					if !apitest.Replayed(again) {
 						t.Fatal("the administrator's same-key repeat did not replay its saved success")
 					}
+
+					apitest.LoseAnswer(t, f.Database, key)
+					wantSaved(t, "the administrator's repeat after that answer was lost",
+						revokeOn(t, f.Handler, token.ID, key, credential), http.StatusConflict, apicode.KeyCommitted, false)
+					wantSaved(t, "the same person's repeat after that answer was lost, where they are no administrator",
+						revokeOn(t, other, token.ID, key, credential), http.StatusNotFound, apicode.AgentTokenNotFound, false)
 				})
 
 				t.Run(name+"/their own "+strings.TrimPrefix(kind.name, "a ")+", repeated where they are no administrator", func(t *testing.T) {
@@ -425,6 +434,23 @@ func TestATokenRevokesItsPersonsTokensWithinItsReach(t *testing.T) {
 			} {
 				wantSaved(t, step.what, endsUnderAKey(beyond.ID, step.credential), step.status, step.code, step.replayed)
 			}
+
+			within := mint("lists LISTED as well", "LISTED")
+			wantSaved(t, "its person's revoke of a token that the listing token reaches", endsUnderAKey(within.ID, ""), http.StatusNoContent, apicode.Code{}, false)
+			wantSaved(t, "the listing token's repeat of that revoke", endsUnderAKey(within.ID, listing.Token), http.StatusNoContent, apicode.Code{}, true)
+
+			missing := uuid.NewString()
+			wantSaved(t, "its person's revoke of an id that is no token", endsUnderAKey(missing, ""), http.StatusNotFound, apicode.AgentTokenNotFound, false)
+			hidden, absent := endsUnderAKey(beyond.ID, listing.Token), endsUnderAKey(missing, listing.Token)
+			if hidden.Code != absent.Code || strings.ReplaceAll(hidden.Body.String(), beyond.ID, missing) != absent.Body.String() || !maps.EqualFunc(hidden.Header(), absent.Header(), slices.Equal) {
+				t.Errorf("the listing token repeats its person's two revokes, of a token it does not reach: %d %v %s; of an id that is no token: %d %v %s; want one answer",
+					hidden.Code, hidden.Header(), hidden.Body, absent.Code, absent.Header(), absent.Body)
+			}
+
+			later := mint("lists HIDDEN as well", "HIDDEN")
+			wantSaved(t, "the listing token's refused revoke under a key", endsUnderAKey(later.ID, listing.Token), http.StatusNotFound, apicode.AgentTokenNotFound, false)
+			wantSaved(t, "its person's revoke under that key", endsUnderAKey(later.ID, ""), http.StatusNoContent, apicode.Code{}, false)
+			apitest.WantAccess(t, "the token after both", uses(later.Token), http.StatusUnauthorized, apicode.TokenRevoked)
 		})
 	}
 }

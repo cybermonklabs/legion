@@ -20,6 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"which keeps its first revoke. 404 AGENT_TOKEN_NOT_FOUND, in the same words, for an id that is no token and for " +
 			"one that this caller may not revoke, such as an own token that GET leaves out of this request's list.",
 		Handler:                (&Server{Server: s}).revokeTokenV2,
+		AuthorizeRequestKey:    (&Server{Server: s}).authorizeTokenRevokeKeyV2,
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredTokenRevokeV2,
 		Resource:               "tokens", Kind: core.KindItemForAPI, Key: "{id}",
 		Shape:       core.RouteShape{Status: http.StatusNoContent},
