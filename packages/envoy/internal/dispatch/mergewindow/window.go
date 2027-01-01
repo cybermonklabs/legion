@@ -111,8 +111,8 @@ const (
 	ConflictsWithBase
 	// MergeGroup: a merge group's commit, whose queued pull requests land.
 	MergeGroup
-	// Held: its merge would add a conflict to a ready pull request of higher rank or to a
-	// merge-queue entry confirmed at its head on the default branch (queueHolder).
+	// Held: its merge would add a conflict to a ready pull request of higher rank or to a member of
+	// a group that the merge bot tests or merges (inFlight).
 	Held
 	// NotJudged: a fact the verdict needs was not read.
 	NotJudged
@@ -127,13 +127,15 @@ const (
 	WaitsForLayer
 )
 
-// Holder is a ready pull request of higher effective rank on the default branch, or a merge-queue
-// entry confirmed at its head on the default branch, that a pull request's merge would add a
+// Holder is a ready pull request of higher effective rank on the default branch, or a member of a
+// group that the merge bot tests or merges, that a pull request's merge would add a
 // conflict to: Number is the holder, Layer the layer of the landing run whose change conflicts
-// (the pull request itself outside a stack), and Files the files git names.
+// (the pull request itself outside a stack), Files the files git names, and FileCount how many
+// files conflict, which can be more than Files holds (conflicts.Answer.FileCount).
 type Holder struct {
 	Number, Layer int
 	Files         []string
+	FileCount     int
 }
 
 // InformationConflict is a conflict that a pull request's merge would add to a pull request of
@@ -696,16 +698,8 @@ func (w *window) unread(i int) bool {
 		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != ""
 }
 
-func (w *window) queueHolder(i int) bool {
-	return w.queued(i) && w.holder(i)
-}
-
 func (w *window) queueUnread(i int) bool {
 	return !w.prs[i].Draft && w.mayLandOnDefault(i) && (queuePlaceUnread(&w.prs[i]) || w.queued(i) && !w.trunkKnown[i])
-}
-
-func (w *window) queueEntry(q int) bool {
-	return w.queueHolder(q) || w.queueUnread(q)
 }
 
 func (w *window) mayHold(i int) bool {
@@ -802,11 +796,10 @@ func counts(q, x DeliveryRank) bool {
 }
 
 type question struct {
-	x, q      int
-	key       ConflictKey
-	byRank    bool
-	queueHead bool
-	noHead    bool
+	x, q   int
+	key    ConflictKey
+	byRank bool
+	noHead bool
 }
 
 func (w *window) ask(i, x, q int, ranks []int) (byRank, ok bool) {
@@ -822,7 +815,7 @@ func (w *window) ask(i, x, q int, ranks []int) (byRank, ok bool) {
 		return false, false
 	}
 	byRank = !w.inFlight(i) && (w.mayLendRank(q) || w.runningHolder(q)) && w.countsAgainstRun(q, ranks)
-	return byRank, byRank || w.queueEntry(q) || w.inFlight(q)
+	return byRank, byRank || w.inFlight(q)
 }
 
 // mayBeAsked is whether a run may ask about a conflict with pull request q at all: q holds
@@ -834,19 +827,13 @@ func (w *window) mayBeAsked(q int) bool {
 	return w.holder(q) || w.runningHolder(q) || w.holderUnread(q) || w.inFlight(q)
 }
 
-func (w *window) askQueueHead(i, x, q int) bool {
-	p := &w.prs[q]
-	return w.queueUnread(q) && p.QueueHead != "" && p.QueueHead != p.Head && p.QueueHead != w.prs[i].Head && p.QueueHead != w.prs[x].Head
-}
-
 func (w *window) questions(i int) []question {
 	return slices.Collect(w.eachQuestion(i))
 }
 
 // eachQuestion yields the conflict questions of pull request i's run in questions' order: for
-// each layer of its chain, each pull request the layer asks about (ask), with a second question
-// for one whose queue place is at another head (askQueueHead). judgeRun reads them once, so it
-// ranges over them and builds no list.
+// each layer of its chain, each pull request the layer asks about (ask). judgeRun reads them once,
+// so it ranges over them and builds no list.
 func (w *window) eachQuestion(i int) iter.Seq[question] {
 	return func(yield func(question) bool) {
 		if w.queued(i) || !w.trunkKnown[i] || w.chain[i] == nil {
@@ -870,12 +857,6 @@ func (w *window) eachQuestion(i int) iter.Seq[question] {
 				if !yield(question{
 					x: x, q: q, byRank: byRank,
 					key: ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[x].Head, Protected: p.Head},
-				}) {
-					return
-				}
-				if w.askQueueHead(i, x, q) && !yield(question{
-					x: x, q: q, queueHead: true,
-					key: ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[x].Head, Protected: p.QueueHead},
 				}) {
 					return
 				}
@@ -938,7 +919,10 @@ func (w *window) informationWave(from informCursor, known Answers, limit int, mo
 			break
 		}
 		if !more() {
-			return needed, from, false
+			if step == 0 {
+				return needed, from, false
+			}
+			return needed, informCursor{number: w.prs[(start+step)%n].Number}, false
 		}
 		i := (start + step) % n
 		k := -1
@@ -1299,7 +1283,7 @@ func (w *window) addPeerUnread(f *facts, q question) string {
 	fact, cause := w.unreadFact(q.q)
 	p := w.prs[q.q]
 	peer := false
-	if !q.queueHead && !w.queueUnread(q.q) {
+	if !w.queueUnread(q.q) {
 		r := w.readiness[q.q]
 		switch r.Fact {
 		case UnreadState, UnreadChecks, UnreadMergeability:
@@ -1442,7 +1426,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		x, other := w.prs[q.x], w.prs[q.q]
 		ranks := w.layerRanks(q.x, w.runSources[i])
 		mayLand := w.mayHold(q.q) && !w.landsThroughHead(i, q.q) &&
-			(w.queueEntry(q.q) || w.inFlight(q.q) || q.byRank && w.mayOutrank(q.q, ranks))
+			(w.inFlight(q.q) || q.byRank && w.mayOutrank(q.q, ranks))
 		if q.noHead {
 			fact := fmt.Sprintf("the state of #%d", other.Number)
 			unread.add(fact, "", other.Number)
@@ -1455,7 +1439,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		switch {
 		case !ok || !answered(answer):
 			unanswered = unanswered || !staleStack(answer)
-			holds := !q.queueHead && (w.queueHolder(q.q) || w.inFlight(q.q))
+			holds := w.inFlight(q.q)
 			if staleStack(answer) {
 				runUnread = true
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number), "", x.Number)
@@ -1479,9 +1463,9 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 				unanswered = true
 			}
 		case answer.Verdict == conflicts.VerdictConflict:
-			if !q.queueHead && (w.queueHolder(q.q) || w.inFlight(q.q) || (w.holder(q.q) || w.runningHolder(q.q)) && q.byRank && w.outranks(q.q, ranks)) {
+			if w.inFlight(q.q) || (w.holder(q.q) || w.runningHolder(q.q)) && q.byRank && w.outranks(q.q, ranks) {
 				if !w.s.GiveWay {
-					holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files)})
+					holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files), FileCount: max(answer.FileCount, len(answer.Files))})
 				}
 				continue
 			}

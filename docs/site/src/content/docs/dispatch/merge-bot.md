@@ -175,12 +175,14 @@ In every mode but off, the window publishes a verdict for each open pull request
 A draft holds nobody, and the window never admits it.
 If GitHub definitively refuses readiness, the window still posts a verdict but does not add
 the pull request to the group's admission list.
-A pull request holds others by rank only if the bot would take it at its current head. A member
-of a group in flight, or of GitHub's merge queue, holds a conflicting pull request at any rank,
-unless it is a draft. The check's summary names any other conflict with a pull request of higher
-rank as information only, after the pull request's line, and it holds nothing. The line that the
-bot keeps as a group's evidence holds no information. An unread issue result or design gate leaves
-the verdicts it could change not judged.
+A pull request holds others by rank only if the bot would take it at its current head, or GitHub's
+merge queue holds it. A member of a group in flight on the default branch holds a conflicting pull
+request outside its stack at any rank, unless it is a draft. A place in GitHub's merge queue holds
+nobody by itself. The check's summary names other conflicts with pull requests of higher rank as
+information only, after the pull request's line, as far as the conflict worker has answered and
+the summary has room, and they hold nothing. The line that the bot keeps as a group's evidence
+holds no information. An unread issue result or design gate leaves the verdicts it could change
+not judged.
 
 Issue acceptance is a separate fact from the `before_merge` checks. A pull request with a
 Dispatch issue needs its own acceptance, even if the newest plan names no acceptance step.

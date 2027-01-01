@@ -310,7 +310,11 @@ func layerWaitText(below int) string {
 // far as room is left: in full, else in brief, else not at all, so information never pushes a line
 // out. Otherwise it is the lines that fit whole, then how many were left out.
 func summary(verdicts []PullRequestVerdict) string {
-	room := MaxSummaryBytes - len(settlementNotice)
+	return summaryWithin(verdicts, MaxSummaryBytes)
+}
+
+func summaryWithin(verdicts []PullRequestVerdict, limit int) string {
+	room := limit - len(settlementNotice)
 	for k, v := range verdicts {
 		room -= len(v.Line) + min(k, 1)*len("\n\n")
 	}
@@ -339,9 +343,9 @@ func summary(verdicts []PullRequestVerdict) string {
 		}
 		left := len(verdicts) - k
 		note := fmt.Sprintf("\n\nThe lines of %d more pull requests at this head are left out: a summary holds %d bytes at most.", left, MaxSummaryBytes)
-		if b.Len()+len(line) > MaxSummaryBytes-len(note) && k < len(verdicts)-1 || b.Len()+len(line) > MaxSummaryBytes {
+		if b.Len()+len(line) > limit-len(note) && k < len(verdicts)-1 || b.Len()+len(line) > limit {
 			if b.Len() == len(settlementNotice) {
-				head, _ := text.HeadBytes(v.Line, MaxSummaryBytes-b.Len()-len(note))
+				head, _ := text.HeadBytes(v.Line, max(0, limit-b.Len()-len(note)))
 				b.WriteString(head)
 			}
 			b.WriteString(note)
@@ -361,7 +365,8 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 	head := fmt.Sprintf("The merge queue could not be read again, and its last read found %s queued at this commit, with no queue move recorded since. "+
 		"This check keeps the result it was given at this commit until a read of the queue says whether %s is still queued. "+
 		"Judged without that queue place:", who, who)
-	result, _ := text.HeadBytes(settlementNotice+head+"\n\n"+strings.TrimPrefix(v.Summary, settlementNotice), MaxSummaryBytes)
+	lines := strings.TrimPrefix(summaryWithin(v.PullRequests, MaxSummaryBytes-len(head)-len("\n\n")), settlementNotice)
+	result, _ := text.HeadBytes(settlementNotice+head+"\n\n"+lines, MaxSummaryBytes)
 	return result
 }
 
@@ -601,7 +606,7 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 	}
 	holder := w.otherName(q, basis)
 	sentence := fmt.Sprintf("%s. #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.",
-		w.conflictClause(p, h.Layer, filesText(h.Files, len(h.Files)), holder, w.headOfNumber(h.Layer) == p.Head), h.Number, w.s.DefaultBranch)
+		w.conflictClause(p, h.Layer, filesText(h.Files, max(h.FileCount, len(h.Files))), holder, w.headOfNumber(h.Layer) == p.Head), h.Number, w.s.DefaultBranch)
 	if w.runningHolder(q) {
 		sentence += " " + w.runningSentence(q)
 	}
@@ -655,7 +660,12 @@ func (w *window) otherName(q int, basis string) string {
 }
 
 func filesText(files []string, count int) string {
-	if len(files) == 0 {
+	switch {
+	case len(files) == 0 && count == 1:
+		return "1 file that git does not name here"
+	case len(files) == 0 && count > 1:
+		return fmt.Sprintf("%d files that git does not name here", count)
+	case len(files) == 0:
 		return "files git does not name"
 	}
 	var paths strings.Builder

@@ -917,33 +917,45 @@ func (e *Evaluator) inform(ctx context.Context, repo, token string, by time.Time
 	if memo.informed == nil {
 		memo.informed = Answers{}
 	}
+	if e.Worker == nil {
+		return maps.Clone(memo.informed), time.Time{}
+	}
 	now := e.clock().Now()
 	informBy := now.Add(informTimeout)
 	if by.Before(informBy) {
 		informBy = by
 	}
+	if end, ok := ctx.Deadline(); ok && end.Before(informBy) {
+		informBy = end
+	}
 	stop := informBy.Add(-conflicts.DeadlineMargin)
-	more := func() bool { return ctx.Err() == nil && e.clock().Now().Before(stop) }
+	walkStop := now.Add(stop.Sub(now) / 2)
 	retry := func(failed bool) (Answers, time.Time) {
+		wait := passRetryAfter(0)
 		if failed {
+			wait = passRetryAfter(memo.informMisses)
 			memo.informMisses++
 		} else {
 			memo.informMisses = 0
 		}
-		return maps.Clone(memo.informed), e.clock().Now().Add(passRetryAfter(memo.informMisses))
+		return maps.Clone(memo.informed), e.clock().Now().Add(wait)
 	}
-	if e.Worker == nil || token == "" {
-		return maps.Clone(memo.informed), time.Time{}
-	}
-	if !more() {
+	if ctx.Err() != nil || !now.Before(walkStop) {
 		return retry(true)
 	}
-	needed, next, whole := w.informationWave(memo.informFrom, memo.informed, requestsAtOnce*questionsPerRequest, more)
+	needed, next, whole := w.informationWave(memo.informFrom, memo.informed, requestsAtOnce*questionsPerRequest, func() bool {
+		return ctx.Err() == nil && e.clock().Now().Before(walkStop)
+	})
 	switch {
 	case len(needed) == 0 && whole:
 		memo.informMisses = 0
 		return maps.Clone(memo.informed), time.Time{}
-	case len(needed) == 0 || !more():
+	case token == "":
+		return retry(true)
+	case len(needed) == 0:
+		memo.informFrom = next
+		return retry(false)
+	case ctx.Err() != nil || !e.clock().Now().Before(stop):
 		return retry(true)
 	}
 	memo.informFrom = next
@@ -962,7 +974,7 @@ func (e *Evaluator) inform(ctx context.Context, repo, token string, by time.Time
 			mu.Lock()
 			defer mu.Unlock()
 			for k, a := range response.Answers {
-				if k < len(batch) && a.Question == batch[k] && a.Method == conflicts.MethodVersion && answered(a) {
+				if k < len(batch) && a.Question == batch[k] && a.Method == conflicts.MethodVersion && (answered(a) || staleStack(a)) {
 					memo.informed[ConflictKey{Base: s.BaseSHA, Below: a.Question.Below, Head: a.Question.Head, Protected: a.Question.Protected}] = a
 					cost.informed++
 				}

@@ -161,13 +161,13 @@ func (w *window) indexCompletions() completionIndex {
 			for q, p := range w.prs {
 				if !moves && !mutable[q] || q == i || p.Head == "" || p.Head == w.prs[i].Head || p.Head == w.prs[layer].Head ||
 					!w.mayLandOnDefault(q) || w.sameStack(i, q) || w.joinsStack(i, q) ||
-					w.inFlight(i) && !w.queueEntry(q) && !w.inFlight(q) {
+					w.inFlight(i) && !w.inFlight(q) || p.Draft && !slices.Contains(p.Unread, UnreadState) {
 					continue
 				}
 				if !w.peer[q] && w.unreadLayer[q].Unread == "" && !w.stackFact(q) {
 					continue
 				}
-				if !stacksMove && !w.queueEntry(q) && !w.inFlight(q) && !w.couldRankAbove(i, q, stackedOn[q]) {
+				if !stacksMove && !w.inFlight(q) && !w.couldRankAbove(i, q, stackedOn[q]) {
 					continue
 				}
 				key := ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[layer].Head, Protected: p.Head}
