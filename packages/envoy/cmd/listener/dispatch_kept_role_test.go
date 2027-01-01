@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -78,6 +79,29 @@ func outboxEvent(t *testing.T, database *dispatchstore.Store, broker *events.Bro
 		t.Fatalf("commit the event: %v", err)
 	}
 	return appended
+}
+
+func addControllerFeedForTakeover(t *testing.T, database *dispatchstore.Store, broker *events.Broker, title string) model.Event {
+	t.Helper()
+	return outboxEvent(t, database, broker, model.Event{
+		ProjectKey: new("TT"), Project: "TT", Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
+		Payload: model.ControllerFeedEventPayload{
+			Project: "TT",
+			Write:   model.ControllerFeedWrite{EventType: "issue.created", EventID: 42, Actor: model.Actor{Kind: "user", ID: "alice"}},
+			Changes: []model.ControllerFeedChange{{Kind: "created", Issue: "TT-1", Title: title}},
+			Text:    "Created TT-1: " + title,
+		},
+	})
+}
+
+func controllerTakeoverFrame(t *testing.T, recipient *sessionStandIn, event model.Event) relayedFrame {
+	t.Helper()
+	frame := recipient.collect(t, 1, 15*time.Second)[0]
+	if item := frame.item; item.EventID != fmt.Sprintf("dispatch-%d", event.ID) ||
+		item.SourceEventID != fmt.Sprint(event.ID) || item.Topic != subjectnamestest.RoleTopic(custodyFeedRole) {
+		t.Fatalf("relayed frame at %d = %+v, want feed dispatch-%d for %s", frame.seq, item, event.ID, custodyFeedRole)
+	}
+	return frame
 }
 
 func runOutbox(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker) {
@@ -930,6 +954,178 @@ func TestControllerTakeoverSkipsAnIndividuallyAcknowledgedFeedAboveTheFloor(t *t
 	if a, b, c := copiesOf(copies, earlier.item.EventID), copiesOf(copies, later.item.EventID), copiesOf(copies, ambiguous.item.EventID); a != 1 || b != 0 || c != 1 {
 		t.Fatalf("successor has %d copies of unread %s, %d of accepted %s and %d of %s without acceptance evidence, want one, zero and one",
 			a, earlier.item.EventID, b, later.item.EventID, c, ambiguous.item.EventID)
+	}
+}
+
+const receiptsFullHolder = "ses_receipts_full_controller"
+
+// answerControllerFeedsTaken answers as a holder's session does: it takes each controller feed
+// every time the relay sends it, and answers any other frame done.
+func answerControllerFeedsTaken(frame relayedFrame) []string {
+	if frame.msg.Header.Get(bus.ControllerFeedReceiptHeader) != "" {
+		return []string{bus.RelayReplyReceived, bus.ControllerFeedAcceptedReply}
+	}
+	return answerDone(frame)
+}
+
+// provisionFullControllerFeedReceipts provisions the receipt store with a byte limit and
+// DiscardNew, fills it, and requires that it refuses a new receipt at its byte limit.
+func provisionFullControllerFeedReceipts(t *testing.T, client *bus.Client) {
+	t.Helper()
+	if _, err := client.JS().AddStream(&natsgo.StreamConfig{
+		Name: topology.ControllerFeedReceiptsStream, Subjects: []string{topology.ControllerFeedReceiptSubjects},
+		MaxMsgsPerSubject: 1, Storage: natsgo.FileStorage, Replicas: 1, MaxBytes: 64 << 10, Discard: natsgo.DiscardNew,
+	}); err != nil {
+		t.Fatalf("provision the controller feed receipt stream with a byte limit: %v", err)
+	}
+	testnats.FillStream(t, client.JS(), topology.ControllerFeedReceiptsStream, topology.ControllerFeedReceiptPrefix+"fill")
+	probe := bus.ControllerFeedID{Role: custodyFeedRole, Project: "TT", EventID: 1, IssuedAt: 1, Digest: strings.Repeat("0", 64)}
+	err := client.StoreControllerFeedReceipt(testwait.Context(t), probe, bus.ControllerFeedReceipt{Recipient: "ses_receipt_probe", StreamID: "probe", Sequence: 1})
+	var refused *natsgo.APIError
+	if !errors.As(err, &refused) || refused.ErrorCode != 10077 || refused.Description != "maximum bytes exceeded" {
+		t.Fatalf("a receipt written to the filled store answered %v, want the store's refusal at its byte limit (10077, maximum bytes exceeded)", err)
+	}
+}
+
+// A holder takes two controller feeds while the receipt store is full, so the listener stores
+// neither receipt. Here the holder's consumer holds one unacknowledged message at a time, so a
+// taken feed the listener does not acknowledge holds back the next message. No feed is lost, the
+// holder is sent each feed at most once more, and the second feed reaches it while the first
+// feed's receipt is still refused. The one copy more is Dispatch's custody's: it finds no receipt
+// and sends a feed again once the holder's mailbox no longer holds its copy, never while the
+// mailbox holds one.
+func TestAFullReceiptStoreSendsTheControllerFeedHolderAtMostOneMoreCopy(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := migratedDispatchDatabase(t)
+	broker := events.NewBroker()
+	rig := newRelayRigPatient(t, func(relays *sessionRelays) {
+		relays.nakDelay = 20 * time.Millisecond
+		relays.delivery.consumers.SetMaxAckPending(1)
+	})
+	client := rig.harness.client
+	provisionFullControllerFeedReceipts(t, client)
+	holder := startSessionStandIn(t, rig.url, receiptsFullHolder, answerControllerFeedsTaken)
+	registerThrough(t, subscribeHandler(rig.deps, "test-machine", logging.New("test")), receiptsFullHolder, "receipts-full-controller")
+	grantRoleClaim(t, roleSetHandler(rig.deps, "test-machine", logging.New("test")), receiptsFullHolder, custodyFeedRole, "receipts-full-controller", false)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, custodyFeedRole)
+	outboxRoleIssue(t, database, "TT-1", custodyFeedRole)
+	if limit := testwait.Until(t, "the holder's consumer", func() (int, bool) {
+		info, err := rig.consumers.Info(ctx, receiptsFullHolder)
+		if err != nil {
+			return 0, false
+		}
+		return info.Config.MaxAckPending, true
+	}); limit != 1 {
+		t.Fatalf("the holder's consumer holds %d unacknowledged messages at a time, want 1", limit)
+	}
+
+	first := addControllerFeedForTakeover(t, database, broker, "Taken while the receipt store is full")
+	stop := runOutboxWithRoleWake(t, rig.harness, database, broker, client, nil, true)
+	taken := controllerTakeoverFrame(t, holder, first)
+	second := addControllerFeedForTakeover(t, database, broker, "Sent after the refused receipt")
+	next := holder.collect(t, 1, 15*time.Second)[0]
+	if want := fmt.Sprintf("dispatch-%d", second.ID); next.item.EventID != want {
+		t.Fatalf("after the holder took feed %s at %d and the full store refused its receipt, the relay sent %s at %d, want the next feed %s: the listener must neither send the taken feed again nor hold the next one behind it",
+			taken.item.EventID, taken.seq, next.item.EventID, next.seq, want)
+	}
+	awaitAcked(t, rig.consumers, receiptsFullHolder, next.seq)
+	feeds := []relayedFrame{taken, next}
+	for _, feed := range feeds {
+		if accepted, err := bus.AcceptedControllerFeed(ctx, client, bus.ControllerFeedReceiptIDs(feed.item)); err != nil || !accepted.IsZero() {
+			t.Fatalf("the full store holds a receipt of %s from %s (%v), want none", feed.item.EventID, accepted, err)
+		}
+	}
+	testwait.Eventually(t, "Dispatch to record both feeds' publication", func() bool {
+		return publishedEventAt(t, database, first.ID) != nil && publishedEventAt(t, database, second.ID) != nil
+	})
+	stop()
+
+	mailbox := contracts.LegacyAgentSubject(receiptsFullHolder)
+	eventIDs := []int64{first.ID, second.ID}
+	checkCustody := func(when string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `update outbox_controller_feeds set check_at = to_timestamp(1) where event_id = any($1)`, eventIDs); err != nil {
+			t.Fatalf("make both feeds due for Dispatch's custody %s: %v", when, err)
+		}
+		stopCustody := runOutboxWithRoleWake(t, rig.harness, database, broker, client, nil, true)
+		testwait.Eventually(t, "Dispatch's custody to check both feeds "+when, func() bool {
+			var due int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from outbox_controller_feeds where event_id = any($1) and check_at <= now()`, eventIDs).Scan(&due); err != nil {
+				t.Fatalf("read the feeds' custody checks %s: %v", when, err)
+			}
+			return due == 0
+		})
+		stopCustody()
+		held := storedEnvelopes(t, client, mailbox)
+		for _, feed := range feeds {
+			if n := copiesOf(held, feed.item.EventID); n != 1 {
+				t.Fatalf("after Dispatch's custody checked the feeds %s, the holder's mailbox holds %d copies of %s, want one", when, n, feed.item.EventID)
+			}
+		}
+	}
+	checkCustody("while the holder's mailbox holds their copies")
+	holder.none(t, time.Second)
+
+	config, err := client.JS().StreamInfo(bus.Stream, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("read notification stream settings: %v", err)
+	}
+	expiring := config.Config
+	expiring.MaxAge = 100 * time.Millisecond
+	expiring.Duplicates = min(expiring.Duplicates, expiring.MaxAge)
+	testnats.UpdateStream(t, client.JS(), expiring)
+	testwait.Eventually(t, "JetStream MaxAge to remove the holder's copies of both feeds", func() bool {
+		for _, feed := range feeds {
+			if _, err := client.JS().GetMsg(bus.Stream, feed.seq, natsgo.Context(ctx)); !errors.Is(err, natsgo.ErrMsgNotFound) {
+				if err != nil {
+					t.Fatalf("read the holder's copy at %d during expiration: %v", feed.seq, err)
+				}
+				return false
+			}
+		}
+		return true
+	})
+	testnats.UpdateStream(t, client.JS(), config.Config)
+
+	checkCustody("once the holder's mailbox no longer holds their copies")
+	sent := map[string]int{}
+	var last uint64
+	for _, again := range holder.collect(t, 2, 15*time.Second) {
+		sent[again.item.EventID]++
+		last = max(last, again.seq)
+	}
+	for _, feed := range feeds {
+		if sent[feed.item.EventID] != 1 {
+			t.Fatalf("once the holder's copies were gone, Dispatch's custody sent the holder %v, want each feed once more", sent)
+		}
+	}
+	awaitAcked(t, rig.consumers, receiptsFullHolder, last)
+	checkCustody("while the holder's mailbox holds the copies custody sent")
+	holder.none(t, time.Second)
+	t.Logf("the holder took feeds %s and %s twice each: from the outbox while the receipt store was full, then once from custody after their copies left the stream", taken.item.EventID, next.item.EventID)
+}
+
+// Control: a receipt write that fails for another reason than a full store still gives the frame
+// back, so the consumer sends the feed again. With no receipt store at all, the holder is sent the
+// taken feed a second time: the count of copies above sees a copy the listener sends again.
+func TestAControllerFeedReceiptWriteThatFailsForNowSendsTheFeedAgain(t *testing.T) {
+	t.Parallel()
+	const holder = "ses_receipts_absent_controller"
+	rig := newRelayRigPatient(t, func(relays *sessionRelays) { relays.nakDelay = 20 * time.Millisecond })
+	standIn := startSessionStandIn(t, rig.url, holder, answerControllerFeedsTaken)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+	feed := listenerTestEnvelope(contracts.RoleTopicPrefix+custodyFeedRole, "receipts-absent-feed")
+	feed.EventID, feed.SourceEventID, feed.Source, feed.SourceSession = "dispatch-41", "41", "dispatch", ""
+	feed.Payload = `{"id":41,"type":"controller.feed","project":"TT","actor":{"kind":"system","id":"controller-feed"},"payload":{"project":"TT"}}`
+	if _, ok := bus.ControllerFeedOf(feed); !ok {
+		t.Fatalf("the fixture is no controller feed: %+v", feed)
+	}
+	seq := storeOwed(t, rig, holder, feed, nil)
+	for i, frame := range standIn.receive(t, 2) {
+		if frame.item.EventID != feed.EventID || frame.seq != seq {
+			t.Fatalf("delivery %d to the holder is %s at %d, want feed %s at %d sent again", i+1, frame.item.EventID, frame.seq, feed.EventID, seq)
+		}
 	}
 }
 
