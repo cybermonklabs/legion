@@ -30,7 +30,7 @@ func (q *taskIssueQueue) applyRootParent(ctx context.Context, snapshot dispatch.
 	} else {
 		edited, unread := intake.TaskParentChangedAfter(ctx, w.dispatch.EventsPage, hint.Issue, max(hint.Revision, recorded.LastDispatchSeq), snapshot.Revision)
 		if errors.Is(unread, intake.ErrTaskLogUnusable) {
-			w.log.Warn("workflow: the event log of a root cannot be used; the next listing takes an edit of its parent link",
+			w.log.Warn("workflow: the event log of a root cannot be used; a later event of the root takes an edit of its parent link",
 				"issue", hint.Issue, "revision", hint.Revision, "error", unread)
 			return nil
 		}
@@ -43,7 +43,11 @@ func (q *taskIssueQueue) applyRootParent(ctx context.Context, snapshot dispatch.
 	if err != nil {
 		return err
 	}
-	return w.writeRootParent(ctx, *recorded, shown)
+	through := shown.Seq
+	if through == hint.Revision {
+		through--
+	}
+	return w.writeReadableRootParent(ctx, *recorded, shown, through)
 }
 
 func (w *workflowRuntime) recordRootParent(ctx context.Context, listed intake.DispatchIssue) error {
@@ -51,7 +55,31 @@ func (w *workflowRuntime) recordRootParent(ctx context.Context, listed intake.Di
 	if err != nil || recorded == nil || !claim.IsTreeRoot(recorded.Key, recorded.Tree) || intake.ParentKey(recorded.Parent) == listed.Parent {
 		return err
 	}
-	return w.writeRootParent(ctx, *recorded, listed)
+	return w.writeReadableRootParent(ctx, *recorded, listed, listed.Seq)
+}
+
+// A root with a parent recovers what it missed from its log alone, so a root gets its first parent only once its
+// log can be used up to the read that shows it.
+func (w *workflowRuntime) writeReadableRootParent(ctx context.Context, recorded record.Issue, shown intake.DispatchIssue, through int64) error {
+	if recorded.Parent == nil && shown.Parent != "" {
+		if unusable, err := w.rootLogUnusable(ctx, recorded, through); err != nil || unusable {
+			return err
+		}
+	}
+	return w.writeRootParent(ctx, recorded, shown)
+}
+
+func (w *workflowRuntime) rootLogUnusable(ctx context.Context, recorded record.Issue, through int64) (bool, error) {
+	if !recorded.Behind(through) {
+		return false, nil
+	}
+	_, err := intake.TaskParentChangedAfter(ctx, w.dispatch.EventsPage, recorded.Key, recorded.LastDispatchSeq, through)
+	if !errors.Is(err, intake.ErrTaskLogUnusable) {
+		return false, err
+	}
+	w.log.Warn("workflow: the event log of a root cannot be used up to an edit of its parent link",
+		"issue", recorded.Key, "recorded", recorded.LastDispatchSeq, "through", through, "error", err)
+	return true, nil
 }
 
 func (w *workflowRuntime) writeRootParent(ctx context.Context, recorded record.Issue, shown intake.DispatchIssue) error {
