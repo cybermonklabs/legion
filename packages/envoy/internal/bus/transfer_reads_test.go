@@ -24,7 +24,10 @@ func TestAListOfTheRecordsOfMovesIsRefusedWhereItIsShorterThanItsCount(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			_, url := testnats.StartConfig(t, "", nil, true)
-			hub := testnats.Connect(t, url)
+			hub, err := testnats.ConnectSeed(t, url, "")
+			if err != nil {
+				t.Fatal(err)
+			}
 			t.Cleanup(hub.Close)
 			testnats.RespondOn(t, hub, jsAPI("STREAM.INFO", stream), row.answer)
 			client, err := Connect([]string{url})
