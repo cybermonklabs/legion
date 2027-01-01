@@ -24,6 +24,12 @@ func composedTaskAs(id, role string, needs ...string) map[string]any {
 	return task
 }
 
+func composedCheckingTask(id, work string, needs ...string) map[string]any {
+	task := composedTaskAs(id, "tester", append([]string{work}, needs...)...)
+	task["attests"] = []string{work}
+	return task
+}
+
 func composedPlanBody(source, artifact string, version int, tasks ...map[string]any) map[string]any {
 	body := map[string]any{"source": source, "generation": 1, "plan_group": "owner", "tasks": tasks}
 	if artifact != "" {
@@ -233,6 +239,7 @@ func composedChildWaitDefaults(t *testing.T, verified bool) {
 	}
 	markdown := strings.Join([]string{
 		":::plan_task{#preceding}", "Preceding work.", ":::",
+		composedCheckMarkdown(parent.Key, "preceding-check", "preceding"),
 		`:::plan_task{#delegated issue="dispatch://` + child.Key + `"}`, "Use the original child.", ":::",
 		`:::plan_task{#waiting needs="` + composedOutsideRef(parent.Key, "delegated") + `"}`, "Wait for the child result.", ":::",
 		":::plan_task{#independent}", "New independent work.", ":::", "",
@@ -246,8 +253,8 @@ func composedChildWaitDefaults(t *testing.T, verified bool) {
 	if testwait.Holds(time.Second, 25*time.Millisecond, func() bool { return len(f.workerRuntimes[f.home].launchesFor(parent.Key)) != launched }) {
 		t.Fatal("publishing a later plan started a worker before its selection")
 	}
-	f.selectAs("select-later-plan", manager, parent.Key, planID,
-		composedPlanBody("owner", doc, 1, preceding, delegated, waiting, composedTaskAs("independent", "reviewer")), http.StatusOK)
+	f.selectAs("select-later-plan", manager, parent.Key, planID, composedPlanBody("owner", doc, 1,
+		preceding, composedCheckingTask("preceding-check", "preceding"), delegated, waiting, composedTaskAs("independent", "reviewer")), http.StatusOK)
 	independent := f.worker(f.home, parent.Key, claim.RoleReviewer)
 	after := f.workflow("later-independent-started", parent.Key)
 	f.assertStart(independent, parent.Key, after.slot(t, "independent"))

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -63,7 +62,7 @@ type originalTaskPull struct {
 	err  error
 }
 
-func (pulls originalTaskPulls) read(ctx context.Context, s *apiMoveCore.Server, ref report.ResultPullRequest) (delivery.PullRequestHead, error) {
+func (pulls originalTaskPulls) read(ctx context.Context, s *core.Server, ref report.ResultPullRequest) (delivery.PullRequestHead, error) {
 	pull, held := pulls[ref]
 	if !held {
 		pull.head, pull.err = s.Deps.Attributor.ReadOriginalTaskPull(ctx, s.Deps.Store.Pool, s.Deps.GitHub, ref.Repository, ref.Number, s.Clock().Now())
