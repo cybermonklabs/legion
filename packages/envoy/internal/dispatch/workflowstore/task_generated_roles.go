@@ -276,10 +276,6 @@ func (w *TaskWorkflow) ProductionMerge(attempt *TaskAttempt) (pull *TaskPull, me
 	if source == nil {
 		return nil, "", production
 	}
-	if slot := w.Slot(source.TaskKey); w.Plan.MergeMode == ExplicitMerges &&
-		(slot == nil || slot.DeliveryReady == nil || !*slot.DeliveryReady) {
-		return nil, "", production
-	}
 	if pull = w.DeliveryPull(source); pull != nil {
 		merge = w.DeliveryMerge(pull)
 	}
@@ -361,8 +357,11 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		return nil, false
 	}
 	inputs := []AttemptInput{{Attempt: source.ID}}
+	if duty.role == generatedProduction {
+		return inputs, source.Delivered && w.Plan.ProductionCheckRole != ""
+	}
 	merge := w.Plan.mergeOf(*task)
-	if merge != nil && duty.role != generatedProduction {
+	if merge != nil {
 		prerequisites, ready := w.CurrentInputs(*merge)
 		if !ready {
 			return nil, false
@@ -372,14 +371,6 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 				inputs = append(inputs, prerequisite)
 			}
 		}
-	}
-	if duty.role == generatedProduction {
-		if merge != nil {
-			slot := w.Slot(source.TaskKey)
-			return inputs, source.Delivered && slot != nil && slot.DeliveryReady != nil && *slot.DeliveryReady &&
-				w.Plan.ProductionCheckRole != ""
-		}
-		return inputs, source.Delivered && w.Plan.ProductionCheckRole != ""
 	}
 	if source.Delivered {
 		return inputs, duty.role == generatedRetro

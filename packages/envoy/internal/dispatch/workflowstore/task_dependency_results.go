@@ -651,16 +651,6 @@ func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q stor
 		}
 		*slot.DeliveryReady = proof != nil
 	}
-	if w.Plan.MergeMode == ExplicitMerges {
-		for i := range w.Tasks {
-			slot := &w.Tasks[i]
-			if duty, generated := generatedTaskOf(slot.Key); generated && duty.role == generatedProduction {
-				if attempt := w.Attempt(slot.Attempt); attempt != nil {
-					attempt.PassStands = w.attemptPassStands(attempt)
-				}
-			}
-		}
-	}
 	return nil
 }
 
