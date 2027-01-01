@@ -260,6 +260,7 @@ test("with the new page stored, a link to a row of the tree draws today's page w
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     return conversationPage([post]);
   }) as never);
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   api.getInbox = async () => [];
   try {
     renderShellAt(1280, 0, 0, [], treeRowPath(issue.key, row));
@@ -275,6 +276,7 @@ test("with the new page stored, a link to a row of the tree draws today's page w
     expect(screen.queryByRole("complementary", { name: "Review margin" })).not.toBeInTheDocument();
   } finally {
     get.mockRestore();
+    blocks.mockRestore();
     window.localStorage.removeItem(pageKey);
   }
 });

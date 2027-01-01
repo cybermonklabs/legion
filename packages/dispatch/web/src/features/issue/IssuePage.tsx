@@ -340,7 +340,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route));
   const { pathname } = usePageAddress();
   const conversationTree = conversationPage.tree;
-  useInShortReads(issue.data, conversationTree === true);
+  useInShortReads(issue.data, conversationTree === true && activeTab === "conversation");
   const treeViews = conversationPage.views;
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
