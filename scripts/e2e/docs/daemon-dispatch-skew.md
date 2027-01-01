@@ -131,6 +131,9 @@ While the tests run, the script prints go test's result lines, the package's own
 Then it prints a `RESULT <name> FAIL|SKIP|MISSING pass=<p>/<count> fail=<f> skip=<s>` line for each test that did not pass every run, a `SUMMARY` line, and a last line `SKEW PASS` or `SKEW FAIL`.
 A failed or skipped test prevents a passing run.
 So do a test that ran fewer times than `--count`, a nonzero go test exit, and a run in which no test reported a result (`SUMMARY UNKNOWN`).
+In a local run, so does a `.sum` file that go test changed in either worktree, which `git status` finds:
+in a workspace, go adds the sum of a module that no `go.sum` or `go.work.sum` of the build pins to `go.work.sum`, even with `-mod=readonly`, so a changed file means a build read a module that its own commit does not pin.
+The script then prints `go test changed these sums files, so a build read a module that its own commit does not pin:` and the files, and `SKEW FAIL`.
 A group run also fails any enumerated member that never reported a result.
 A local `--run` regex has no expected-name list, so it cannot detect a wholly absent test when other matching tests report results.
 A Job enumerates top-level names even for `--run` and uses `daemon-go-job.sh`'s verdict, including its missing-test and skip rules.

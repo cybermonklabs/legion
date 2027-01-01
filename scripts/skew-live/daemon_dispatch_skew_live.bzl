@@ -10,8 +10,8 @@ _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _PACK_STATE = "@daemon_dispatch_skew_packs//:missing"
 
 # Each pack's Go build reads the modules that its own commit's module files pin (bazel/skew_packs.bzl):
-# the launcher makes GOPROXY these two trees, in place of @go_module_proxy, the go tool's tree of main's
-# modules.
+# the launcher makes GOPROXY these two trees and sets the rest of the Go environment itself. The target
+# takes the Go SDK alone, so @go_module_proxy, the tree of main's modules, is not among its inputs.
 _PACK_MODULES = {
     "SKEW_DAEMON_MODULES": "@daemon_dispatch_skew_packs//:daemon-pack-modules",
     "SKEW_DAEMON_MODULES_COMMIT": "@daemon_dispatch_skew_packs//:modules/daemon-pack/commit",
@@ -33,7 +33,9 @@ def daemon_dispatch_skew_live_test(name):
         )
         return
     images = image_attributes([_IMAGE])
-    tools = tool_attributes(["cc", "git", "go", "jj", "jq", "omp", "postgresql"] + images.tools)
+
+    # go_sdk, not go: the go tool brings @go_module_proxy, which no build here reads.
+    tools = tool_attributes(["cc", "git", "go_sdk", "jj", "jq", "omp", "postgresql"] + images.tools)
     env = pack_env | {
         "LEGION_WRAPPED_TEST": "$(rlocationpath %s)" % _LAUNCHER,
         "SKEW_PG_TAG": IMAGE_TAGS[_IMAGE],

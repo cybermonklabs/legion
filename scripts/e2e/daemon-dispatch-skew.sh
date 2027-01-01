@@ -377,6 +377,16 @@ echo "go test exited ${statuses[0]}"
 echo "finished $(date -u +%Y-%m-%dT%H:%M:%SZ) after $((SECONDS - start_seconds)) s"
 [ "${statuses[1]}" = 0 ] && [ "${statuses[2]}" = 0 ] && [ "$stderr_status" = 0 ] || die 'could not write the test log'
 [ "${statuses[3]}" -le 1 ] || die "the result reader failed (exit ${statuses[3]})"
+# go in workspace mode may add a missing sum to go.work.sum even under -mod=readonly; a sums file that
+# go test changed means a build read a module that its own commit does not pin.
+sums=$(git -C "$daemon_tree" status --porcelain -- '*.sum' && git -C "$dispatch_tree" status --porcelain -- '*.sum') ||
+  die 'could not read the sums files of the two worktrees'
+if [ -n "$sums" ]; then
+  printf 'go test changed these sums files, so a build read a module that its own commit does not pin:\n%s\n' "$sums"
+  verdict_printed=true
+  echo 'SKEW FAIL'
+  exit 1
+fi
 verdict_printed=true
 if [ "${statuses[0]}" = 0 ] && [ "${statuses[3]}" = 0 ]; then
   echo 'SKEW PASS'

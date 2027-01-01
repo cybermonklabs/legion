@@ -155,8 +155,11 @@ record_empty() {
   [[ -z $got ]] || { printf 'the failure record of %s is not empty:\n%s\n' "$name" "$got" >&2; exit 1; }
 }
 missing_mod='github.com/reearth/ygo@v1.49.5 (replaced by github.com/cybermonklabs/ygo@v1.55.1-legion.33): reading file:///proxy/github.com/cybermonklabs/ygo/@v/v1.55.1-legion.33.mod: no such file or directory'
-# Run 3's shape: go could not load the package, so no test ran, and the script log holds no failed test.
-printf 'SUMMARY UNKNOWN: no test reported a result\ngo test exited 1\nSKEW FAIL\n' >"$work/script-setup.log"
+tab=$'\t'
+# Run 3's shape: go could not load the package, so no test ran, and the script log holds no failed test,
+# only go's package output, which the skew script copies there as text.
+printf '# %s\ninternal/leakguard/credentials.go:14:2: %s\nFAIL\t%s [setup failed]\nSUMMARY UNKNOWN: no test reported a result\ngo test exited 1\nSKEW FAIL\n' \
+  "$event_package" "$missing_mod" "$event_package" >"$work/script-setup.log"
 {
   build_output "$dependency" "# $event_package"
   build_output "$dependency" "internal/leakguard/credentials.go:14:2: $missing_mod"
@@ -165,10 +168,13 @@ printf 'SUMMARY UNKNOWN: no test reported a result\ngo test exited 1\nSKEW FAIL\
   output "FAIL\\t$event_package [setup failed]"
   event fail ",\"Elapsed\":0,\"FailedBuild\":\"$dependency\""
 } >"$work/events-setup"
-record_empty setup "$work/no-events"
-tab=$'\t'
-record_has setup "$work/events-setup" "FAIL${tab}$event_package [setup failed]" "$missing_mod" \
-  "=== package $event_package failed, at the build of $dependency" "=== build of $dependency failed"
+# With no events file, go's package summary line in the script log stands in for the events.
+record_has setup "$work/no-events" "FAIL${tab}$event_package [setup failed]"
+setup=$(record_has setup "$work/events-setup" "FAIL${tab}$event_package [setup failed]" "$missing_mod" \
+  "=== package $event_package failed, at the build of $dependency" "=== build of $dependency failed")
+printf '%s\n' "$setup"
+[[ ${setup%%$'\n'*} == "FAILED package $event_package, at the build of $dependency" ]] ||
+  { echo 'the failure record of a setup failure does not start with its one-line summary' >&2; exit 1; }
 cp "$work/script-setup.log" "$work/script-build.log"
 {
   build_output "$event_package [$event_package.test]" "# $event_package [$event_package.test]"
@@ -201,6 +207,15 @@ printf 'SUMMARY PASS: every selected test passed\ngo test exited 0\nSKEW PASS\n'
   event pass ',"Elapsed":4.0'
 } >"$work/events-pass"
 record_empty pass "$work/events-pass"
+# A package that printed lines that start with FAIL and a tab, and then passed, did not fail.
+cp "$work/script-pass.log" "$work/script-pass-lines.log"
+{
+  event start
+  output "FAIL\\tcheckpoint"
+  output "FAIL\\t$event_package\\t0.01s"
+  event pass ',"Elapsed":4.0'
+} >"$work/events-pass-lines"
+record_empty pass-lines "$work/events-pass-lines"
 # A stream that stopped before go's terminal event still keeps the package's FAIL line.
 cp "$work/script-setup.log" "$work/script-cut.log"
 head -n 5 "$work/events-setup" >"$work/events-cut"
@@ -215,6 +230,32 @@ printf '=== output of failed %s\n    skew_test.go:9: wrong version\n=== end of %
 } >"$work/events-test"
 record_has test "$work/events-test" "=== output of failed $event_name" 'skew_test.go:9: wrong version' "RESULT $event_name FAIL" \
   "=== package $event_package failed"
+# Each block keeps the first and the last 30 lines of its body, and the one-line summaries come first.
+{
+  printf '=== output of failed %s\n' "$event_name"
+  for ((line = 1; line <= 100; line++)); do printf '    long test line %s.\n' "$line"; done
+  printf '=== end of %s\nRESULT %s FAIL\n' "$event_name" "$event_name"
+} >"$work/script-long.log"
+{
+  for ((line = 1; line <= 100; line++)); do build_output "$dependency" "long build line $line."; done
+  printf '{"ImportPath":"%s","Action":"build-fail"}\n' "$dependency"
+  event start
+  terminal fail "$event_package" "$event_name"
+  output "FAIL\\t$event_package\\t4.0s"
+  event fail ',"Elapsed":4.0'
+} >"$work/events-long"
+long=$(record_has long "$work/events-long" "RESULT $event_name FAIL" "FAILED package $event_package" \
+  "FAILED build of $dependency" "=== build of $dependency failed" 'long build line 1.' 'long build line 30.' \
+  'long build line 71.' 'long build line 100.' "=== end of build of $dependency" "=== output of failed $event_name" \
+  'long test line 1.' 'long test line 30.' 'long test line 71.' 'long test line 100.' "=== end of $event_name")
+printf '%s\n' "$long"
+for left_out in 'long build line 31.' 'long build line 70.' 'long test line 31.' 'long test line 70.'; do
+  [[ $long != *"$left_out"* ]] || { echo "the failure record kept $left_out, which its block should leave out" >&2; exit 1; }
+done
+[[ $long == *'… 40 lines left out'*'… 40 lines left out'* ]] ||
+  { echo 'the failure record does not say that each long block left out 40 lines' >&2; exit 1; }
+[[ ${long%%$'\n'*} == "RESULT $event_name FAIL" ]] ||
+  { echo 'the failure record does not start with its one-line summaries' >&2; exit 1; }
 
 # Each pack's Go modules: the commit's go.work files and the go.mod and go.sum of each module it uses,
 # fetched by module-proxy.sh with the real go, from a local stand-in for the module proxy.
@@ -275,9 +316,10 @@ awk '$1 == "example.com/skewdep" && $2 == "v1.2.0" {$3 = "h1:AAAAAAAAAAAAAAAAAAA
 cp "$work/go.sum.wrong" "$work/modsrc/app/go.sum"
 git -C "$work/modsrc" commit -qam 'wrong sum'
 wrong_commit=$(git -C "$work/modsrc" rev-parse HEAD)
+wrong_tree=$(git -C "$work/modsrc" rev-parse 'HEAD^{tree}')
 bash "$make_pack" "$work/modsrc" "$wrong_commit" "$work/wrong-sum.pack"
 
-made=$(TMPDIR=$work bash "$module_files" "$work/modules.pack" "$work/modfiles" "$go" "$import_pack")
+made=$(TMPDIR=$work bash "$module_files" "$work/modules.pack" "$mod_commit" "$mod_tree" "$work/modfiles" "$go" "$import_pack")
 [[ $made == "$mod_commit $mod_tree" ]] || { echo "the module files came from '$made', not commit $mod_commit tree $mod_tree" >&2; exit 1; }
 [[ -f $work/modfiles/go.work && -f $work/modfiles/go.work.sum && -f $work/modfiles/app/go.mod && -f $work/modfiles/app/go.sum ]] ||
   { echo 'the module files lack go.work, go.work.sum, app/go.mod or app/go.sum' >&2; exit 1; }
@@ -305,7 +347,7 @@ if skew_build main "file://$work/main-like" 2>"$work/main-build.err"; then
 fi
 grep -F 'example.com/skewdep/@v/v1.2.0.mod: no such file or directory' "$work/main-build.err" ||
   { printf 'the build from the main-like tree failed another way:\n' >&2; cat "$work/main-build.err" >&2; exit 1; }
-TMPDIR=$work bash "$module_files" "$work/wrong-sum.pack" "$work/wrongfiles" "$go" "$import_pack" >/dev/null
+TMPDIR=$work bash "$module_files" "$work/wrong-sum.pack" "$wrong_commit" "$wrong_tree" "$work/wrongfiles" "$go" "$import_pack" >/dev/null
 if TMPDIR=$work bash "$module_proxy" "$work/gowrap/bin/go" "$pinned" "$work/wrongfiles" "$work/wrongtree" 'skew pack fixture' \
   2>"$work/wrong-sum.err"; then
   echo 'module-proxy.sh fetched a module whose download does not match its go.sum' >&2
@@ -313,24 +355,36 @@ if TMPDIR=$work bash "$module_proxy" "$work/gowrap/bin/go" "$pinned" "$work/wron
 fi
 grep -F 'app/go.sum:1: go refused this pin of example.com/skewdep v1.2.0: its download does not match' "$work/wrong-sum.err" ||
   { printf 'module-proxy.sh refused the wrong sum without naming its pin:\n' >&2; cat "$work/wrong-sum.err" >&2; exit 1; }
-if TMPDIR=$work bash "$module_files" "$work/good.pack" "$work/nofiles" "$go" "$import_pack" 2>"$work/no-work.err"; then
+if TMPDIR=$work bash "$module_files" "$work/good.pack" "$commit" "$tree" "$work/nofiles" "$go" "$import_pack" 2>"$work/no-work.err"; then
   echo 'the module files of a commit with no go.work were accepted' >&2
   exit 1
 fi
 grep -F "skew pack modules: $commit has no go.work" "$work/no-work.err"
-if TMPDIR=$work bash "$module_files" "$work/extra-history.pack" "$work/twofiles" "$go" "$import_pack" 2>"$work/two.err"; then
+if TMPDIR=$work bash "$module_files" "$work/extra-history.pack" "$commit" "$tree" "$work/twofiles" "$go" "$import_pack" 2>"$work/two.err"; then
   echo 'the module files of a pack with two commits were accepted' >&2
   exit 1
 fi
 grep -F 'holds 2 commits, not 1' "$work/two.err"
-if TMPDIR=$work bash "$module_files" "$work/missing-blob.pack" "$work/blobfiles" "$go" "$import_pack" 2>"$work/blob.err"; then
+if TMPDIR=$work bash "$module_files" "$work/missing-blob.pack" "$commit" "$tree" "$work/blobfiles" "$go" "$import_pack" 2>"$work/blob.err"; then
   echo 'the module files of a pack that lacks a blob of its commit were accepted' >&2
   exit 1
 fi
 grep -F "missing object ?$blob" "$work/blob.err"
 [[ ! -e $work/blobfiles ]] || { echo 'the module files of an incomplete pack were written' >&2; exit 1; }
+# A complete pack of another commit, or of the pinned commit under another tree, is refused before any download.
+if TMPDIR=$work bash "$module_files" "$work/modules.pack" "$commit" "$tree" "$work/otherfiles" "$go" "$import_pack" 2>"$work/other.err"; then
+  echo 'the module files of a pack of another commit than the pinned one were accepted' >&2
+  exit 1
+fi
+grep -F "holds commit $mod_commit, not the pinned commit $commit" "$work/other.err"
+if TMPDIR=$work bash "$module_files" "$work/modules.pack" "$mod_commit" "$tree" "$work/otherfiles" "$go" "$import_pack" 2>"$work/other-tree.err"; then
+  echo 'the module files of a pack whose commit has another root tree than the pinned one were accepted' >&2
+  exit 1
+fi
+grep -F "wrong root tree for $mod_commit" "$work/other-tree.err"
+[[ ! -e $work/otherfiles ]] || { echo 'the module files of a pack of another commit or tree were written' >&2; exit 1; }
 printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong tree, missing blob, missing blob behind an inherited alternate, extra history, a second pack that relies on the first import, and a directory as output; an inherited GIT_DIR left the import in place\n'
 printf 'skew launcher fixture: refused one missing pack of each kind, both missing, an unreadable pack state, a Docker that is not the Job test Docker, a cgroup that is not the isolated test cgroup, and neither, each before any Docker call or evidence\n'
 printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"
-printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run, kept the FAIL line of a stream cut before its fail event, and printed nothing for the setup failure without its go test events, as in run 3\n'
-printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work, a pack of two commits and a pack that lacks a blob of its commit, before any download\n'
+printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run or for a package that printed FAIL lines and passed, kept the FAIL line of a stream cut before its fail event, kept the FAIL line of the script log of run 3 with no go test events, started each record with one line for each failure, and kept the first and last 30 lines of each long block\n'
+printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work, a pack of two commits, a pack that lacks a blob of its commit, a pack of another commit than the pinned one and a pack whose commit has another tree than the pinned one, before any download\n'

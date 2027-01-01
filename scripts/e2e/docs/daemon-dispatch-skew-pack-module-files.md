@@ -1,16 +1,16 @@
 # daemon-dispatch-skew-pack-module-files.sh
 
 Write the Go module files of the one commit in a skew pack, so that each pack's build reads the modules its own commit pins.
-The repository rule `skew_packs` (`bazel/skew_packs.bzl`) runs it on each pack of `//scripts/skew-live:daemon_dispatch_skew_live_test`, with the host's `git` and the host-compatible Go SDK:
+The repository rule `skew_packs` (`bazel/skew_packs.bzl`) runs it on each pack of `//scripts/skew-live:daemon_dispatch_skew_live_test`, with the commit and root tree that its `SKEW_PACK_PINS` names for the pack, the host's `git` and the host-compatible Go SDK:
 
 ```sh
-scripts/e2e/daemon-dispatch-skew-pack-module-files.sh <pack> <output-directory> <go> <import-daemon-dispatch-skew-pack.sh>
+scripts/e2e/daemon-dispatch-skew-pack-module-files.sh <pack> <commit> <tree> <output-directory> <go> <import-daemon-dispatch-skew-pack.sh>
 ```
 
-`<output-directory>` must not exist.
+`<commit>` and `<tree>` must be 40 hexadecimal digits each, and `<output-directory>` must not exist.
 The script clears each variable that `git rev-parse --local-env-vars` names, sets `GIT_NO_LAZY_FETCH` and `GIT_NO_REPLACE_OBJECTS`, and reads no system or global Git configuration, as [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md) does.
-It indexes the pack in a new bare repository under `TMPDIR`, which it removes at exit, and requires exactly one commit there.
-Before it reads a file, it runs [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md) on the pack with that commit and its root tree, in a scratch repository, so a pack that lacks an object of the commit or holds another object fails before any download.
+It indexes the pack in a new bare repository under `TMPDIR`, which it removes at exit, and requires exactly one commit there, `<commit>`.
+Before it reads a file, it runs [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md) on the pack with `<commit>` and `<tree>`, in a scratch repository, so a pack whose commit has another root tree, or that lacks an object of the commit or holds another object, fails before any download.
 It writes these files of that commit at their paths under `<output-directory>`:
 
 - `go.work`, which it requires, and `go.work.sum`, when the commit has one;
@@ -19,7 +19,7 @@ It writes these files of that commit at their paths under `<output-directory>`:
 
 These are the files that `//:go_work` names on main, so a `go.mod` outside the workspace, such as a fixture under `testdata`, is not among them.
 A `use` path that is absolute, leaves the tree, or holds a `\` or a `"` fails.
-The script prints `<commit> <tree>`, the commit and its root tree.
+The script prints `<commit> <tree>`, and the repository rule fails unless that is the pin it passed.
 A failure prints `skew pack modules:` and the reason, and exits 1.
 
 The repository rule then passes the files to `fetch_go_module_proxy` (`bazel/go/module_proxy.bzl`), which downloads the modules they name with `bazel/go/module-proxy.sh` in its workspace mode and archives them as a `GOPROXY=file://` tree, the target `@daemon_dispatch_skew_packs//:<pack>-modules`.
@@ -47,4 +47,4 @@ It packs the commit with [`make-daemon-dispatch-skew-pack.sh`](make-daemon-dispa
 
 - that module-proxy.sh refuses a second commit whose `app/go.sum` holds a wrong hash for `v1.2.0`, with `app/go.sum:1: go refused this pin of example.com/skewdep v1.2.0: its download does not match`;
 
-- that the script refuses a commit with no `go.work`, a pack of two commits, and a pack that lacks a blob of its commit, and writes no file for the last.
+- that the script refuses a commit with no `go.work`, a pack of two commits, a pack that lacks a blob of its commit, a complete pack of another commit than `<commit>`, and the fixture commit with another `<tree>`, and writes no file for the last three.

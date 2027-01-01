@@ -381,10 +381,17 @@ for source in daemon dispatch; do
 done
 # The daemon's go test and the Dispatch build that its tests run share one environment: go test puts
 # GOROOT/bin first on the tests' PATH and passes its own environment on. So GOPROXY holds both packs'
-# trees, the daemon's first, in place of the go tool's tree of main's modules, and go holds each module
-# it reads to the go.sum and go.work.sum files of the build that reads it.
+# trees, the daemon's first, and no other. go holds each module it reads to the go.sum and go.work.sum
+# files of the build that reads it, and the skew script fails the run when go test changed a sums file.
+# The target takes the Go SDK alone (go_sdk), so this is the whole Go environment, offline. The caches
+# are under TEST_TMPDIR, where with-tools.sh puts them for the go tool, and not in the scratch
+# directory: a test's build with GOFLAGS= leaves read-only module files.
 GOPROXY=$(IFS=,; printf '%s' "${proxies[*]}")
-export GOPROXY GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly"
+go_dirs=${TEST_TMPDIR:?}/go
+mkdir -p "$go_dirs/modcache" "$go_dirs/cache" "$go_dirs/path"
+export GOPROXY GOFLAGS='-modcacherw -mod=readonly' GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
+  GOINSECURE='' GOENV=off GOWORK='' GOTOOLCHAIN=local GOMODCACHE=$go_dirs/modcache GOCACHE=$go_dirs/cache \
+  GOPATH=$go_dirs/path
 printf 'skew pack: GOPROXY is the daemon pack'\''s modules, then the Dispatch pack'\''s; GOFLAGS=%s\n' "$GOFLAGS" |
   tee -a "$evidence/sources.txt"
 mkdir -p "$repo/scripts/e2e"
@@ -439,8 +446,10 @@ arm_error() {
 
 keep_go_output() {
   local log=$1 stderr=$2 kept=$3 events=$4
-  bash "$here/daemon-dispatch-skew-go-failures.sh" "$log" "$events" |
-    sanitize_log | cut -b 1-1000 | tail -n 400 >"$kept/go-failures.txt" || return 1
+  # The record starts with one line for each failure, so it keeps its first 400 lines.
+  bash "$here/daemon-dispatch-skew-go-failures.sh" "$log" "$events" | sanitize_log | cut -b 1-1000 |
+    awk 'NR <= 400 {print} END {if (NR > 400) print "… " NR - 400 " more lines of the failure record left out"}' \
+      >"$kept/go-failures.txt" || return 1
   if [[ -e $stderr ]]; then
     { grep -v '^go: downloading ' "$stderr" || (($? == 1)); } |
       sanitize_log | cut -b 1-1000 | tail -n 200 >"$kept/go-test-stderr.txt" || return 1

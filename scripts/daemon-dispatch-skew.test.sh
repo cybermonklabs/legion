@@ -183,6 +183,8 @@ case $name in
         printf '{"Action":"%s","Test":"%s"}\n' "$action" "$test"
       done
     done
+    # go in a workspace adds the sum of a module that no sums file pins to go.work.sum, -mod=readonly or not.
+    [ "$FIXTURE_MODE" != sums-changed ] || echo 'example.com/unpinned v1.0.0/go.mod h1:fixture=' >>"$LEGION_E2E_REPO_ROOT/go.work.sum"
     case $FIXTURE_MODE in fail | go-error | leak) exit 1 ;; esac ;;
   *) echo "unexpected external command: $name" >&2; exit 1 ;;
 esac
@@ -366,6 +368,16 @@ for mode in missing skip fail short; do
     check "$case_name: includes failed-test output" "$(contains "$output" 'fixture failure details')"
   fi
 done
+mode=pass
+
+mode=sums-changed
+case_name='a go test that added a sum to the Dispatch worktree'
+run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 1
+check "$case_name: says a build read a module that its own commit does not pin" "$(is "$(said 'go test changed these sums files, so a build read a module that its own commit does not pin:')" 1)"
+check "$case_name: names the Dispatch worktree's new go.work.sum" "$(is "$(said '?? go.work.sum')" 1)"
+check "$case_name: prints SKEW FAIL once" "$(is "$(said 'SKEW FAIL')" 1)"
+check "$case_name: prints no SKEW PASS" "$(is "$(said 'SKEW PASS')" 0)"
 mode=pass
 
 mode=leak
