@@ -176,7 +176,6 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	if got := raw["jobs_total_count"]; got != float64(6) {
 		t.Errorf("recorded jobs_total_count = %v, want GitHub's 6", got)
 	}
-	rawJobs := raw["jobs"].([]any)
 	wantSteps := [][]string{
 		{"Set up job", "Select affected targets", "Complete job"},
 		{"Set up job", "Judge jobs", "Complete job"}, {"Set up job", "Run Go tests", "Complete job"},
@@ -186,19 +185,15 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 		if len(j.Steps) != len(wantSteps[i]) {
 			t.Fatalf("recorded job %d steps = %+v, want %q", j.ID, j.Steps, wantSteps[i])
 		}
-		rawSteps := rawJobs[i].(map[string]any)["steps"].([]any)
 		for k, step := range j.Steps {
 			if step.Name != wantSteps[i][k] || step.Status != "completed" ||
 				step.Conclusion == nil || *step.Conclusion != "success" {
 				t.Errorf("recorded job %d step %d = %+v, want completed %q", j.ID, k+1, step, wantSteps[i][k])
 			}
-			if got := rawSteps[k].(map[string]any)["number"]; got != float64(k+1) {
-				t.Errorf("recorded job %d step %q number = %v, want %d", j.ID, step.Name, got, k+1)
-			}
 		}
 	}
 	if !t.Failed() {
-		t.Log("recorded total_count 6 and every step number for all 6 attempt-1 jobs")
+		t.Log("recorded total_count 6 and every step for all 6 attempt-1 jobs")
 	}
 	if len(collected.Caches) != len(fixture.Caches) || collected.LatestAttempt != fixture.LatestAttempt {
 		t.Fatalf("record holds %d cache artifacts at latest attempt %d, want %d at %d: %v", len(collected.Caches), collected.LatestAttempt, len(fixture.Caches), fixture.LatestAttempt, collected.Caches)

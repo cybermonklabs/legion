@@ -557,7 +557,10 @@
               ]
             }
           }
-        ]
+        ],
+        "plan": {
+          "dropped": []
+        }
       },
       "base_files": {
         "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
@@ -821,7 +824,10 @@
               "MODULE.bazel": "bd790a4048e2ed261c4a5c9e5dd25767888cf716e93026d83c643b8cc9457d04"
             }
           }
-        ]
+        ],
+        "plan": {
+          "dropped": []
+        }
       },
       "base_files": {
         "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",

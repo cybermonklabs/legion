@@ -536,7 +536,7 @@ func (c *apiClient) readShadowPush(ctx context.Context, cmd commandRunner, o opt
 		}
 		return read, err
 	}
-	if err := readBuildEvidence(ctx, cmd, o, s.StartedAt, p.Build, evidenceReads{audit: true, exitAndBase: true, testXML: true}, read.Evidence); err != nil {
+	if err := readBuildEvidence(ctx, cmd, o, s.StartedAt, p.Build, evidenceReads{audit: true, exitAndBase: true, testXML: true, plan: true}, read.Evidence); err != nil {
 		return read, err
 	}
 	if read.BaseFiles, err = hashBaseFiles(ctx, cmd, s.BaseSHA, read.Evidence.Parts); err != nil {
@@ -972,7 +972,8 @@ func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p build
 	checkTested(&sub, &buildRunRecord{Staging: &s.buildStaging, Group: g.Evidence, BaseFiles: g.BaseFiles})
 	queried := checkQueryList(&sub, g.QueryRun, g.Query, s.SHA, "no list of //... at its commit was given (--query-dir)")
 	if queried {
-		checkCoverage(out, what, g.Query, attempted(g.Evidence.Parts))
+		checkSuiteLabels(&sub, g.Query)
+		checkCoverage(out, what, g.Query, attempted(g.Evidence.Parts), g.Evidence.Plan)
 	}
 	checkRunEnd(out, what, p.Build, g.Evidence.Parts)
 	for _, part := range g.Evidence.Parts {

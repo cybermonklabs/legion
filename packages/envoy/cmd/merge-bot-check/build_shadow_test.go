@@ -457,6 +457,7 @@ func newShadowLive(t *testing.T, answer func(w http.ResponseWriter, r *http.Requ
 		s := l.fixture.Stagings[slices.IndexFunc(l.fixture.Stagings, func(s shadowStaging) bool { return s.ID == g.Staging })]
 		push := s.Pushes[slices.IndexFunc(s.Pushes, func(p buildPush) bool { return p.N == g.Push })]
 		l.stub.addParts(t, push.Build, g.Evidence.Parts, s.SHA, s.BaseSHA)
+		l.stub.addPlan(t, push.Build, g.Evidence.Plan)
 		audit = append(audit, g.Evidence.Audit)
 		batches[s.SHA] = g.Batches
 		scratch := t.TempDir()
