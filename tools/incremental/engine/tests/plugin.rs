@@ -798,6 +798,33 @@ fn collecting_removes_what_nothing_names_and_no_more() {
     assert_eq!((count("records"), count("objects")), (0, 0));
 }
 
+#[test]
+fn a_collection_alone_takes_at_once_what_nothing_names_and_beside_another_store_waits_a_day() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    for text in 0..18 {
+        scratch.write("in", &text.to_string());
+        scratch.drive(&mut plugin);
+    }
+    let count = |part: &str| names(&scratch.store_dir().join(part)).len();
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+    assert_eq!((count("records"), count("objects")), (18, 36));
+    // Another store open on the directory stands for a run that may be between writing an object and naming it
+    let beside = Store::open(&scratch.store_dir()).unwrap();
+    let collected = scratch.store().collect_alone_by(month, LOOKED_AT, None, &InUse::new()).unwrap();
+    assert!(!collected.alone);
+    assert_eq!((count("records"), count("objects")), (16, 36), "beside another store a new object stays for a day");
+    drop(beside);
+    let collected = scratch.store().collect_alone_by(month, LOOKED_AT, None, &InUse::new()).unwrap();
+    assert!(collected.alone);
+    assert_eq!((count("records"), count("objects")), (16, 32), "alone, what nothing names goes at once");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "what the newest record names stays");
+}
+
 /// Sets the file of each record of `unit` back by `days`, as time would.
 fn age_records(scratch: &Scratch, unit: &str, days: u64) {
     for record in scratch.store().records(unit) {

@@ -2408,6 +2408,9 @@ pub struct Collected {
     pub records: usize,
     /// Files with the content of outputs and of values.
     pub objects: usize,
+    /// Whether no other process had the store open, so that the objects that nothing names went at once
+    /// ([`Store::collect_alone_by`]).
+    pub alone: bool,
 }
 
 /// What [`Store::collect_by`] would remove, as [`Store::would_collect`] tells it.
@@ -2549,7 +2552,31 @@ impl Store {
         keeps: Option<&Keeps>,
         in_use: &InUse,
     ) -> Result<Collected> {
-        let since = since.into();
+        self.collect_with(since.into(), newest, keeps, in_use, false)
+    }
+
+    /// [`Store::collect_by`], where the caller asks to take at once each object that nothing names. That is done only where
+    /// this store is the only one open on its directory now: no other engine runs here, or looks, so nobody is between
+    /// writing an object and naming it in a record, which is what the day of [`Store::collect_by`] waits for. Else the day's
+    /// rule stays. [`Collected::alone`] says which it was.
+    pub fn collect_alone_by(
+        &mut self,
+        since: impl Into<Since>,
+        newest: usize,
+        keeps: Option<&Keeps>,
+        in_use: &InUse,
+    ) -> Result<Collected> {
+        self.collect_with(since.into(), newest, keeps, in_use, true)
+    }
+
+    fn collect_with(
+        &mut self,
+        since: Since,
+        newest: usize,
+        keeps: Option<&Keeps>,
+        in_use: &InUse,
+        _asks_alone: bool,
+    ) -> Result<Collected> {
         let dir = self.dir.join("records");
         // Who takes records out goes by what is there, and nobody else does it meanwhile ([`Store::take_out`]).
         let _lock = fs::File::open(&dir).and_then(|dir| dir.lock().map(|()| dir)).on(dir.display())?;
@@ -2596,9 +2623,10 @@ impl Store {
             remove(&self.dir.join(LEFT))?;
             self.left.clear();
         }
-        let objects = self.sweep_shared("objects", |name, written| !named.contains(name) && written < day)?;
+        let alone = false;
+        let objects = self.sweep_shared("objects", |name, written| !named.contains(name) && (alone || written < day))?;
         self.sweep_shared("scratch", |_, written| written < day)?;
-        Ok(Collected { records, objects })
+        Ok(Collected { records, objects, alone })
     }
 
     /// What [`Store::collect_by`] would remove with these, by the same rule, and nothing is removed or written: as many files
