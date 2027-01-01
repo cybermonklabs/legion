@@ -259,9 +259,12 @@ func (f *filler) fields() []field {
 	if len(f.operation.Body) != 0 && json.Unmarshal(f.operation.Body, &schema) != nil {
 		schema = nil
 	}
-	fields := slices.DeleteFunc(f.bodyFields(schema), func(field field) bool { return field.name == goingapi.TrialMember })
+	fields := slices.DeleteFunc(f.bodyFields(schema), func(field field) bool {
+		_, unfilled := f.operation.Unfilled[field.name]
+		return field.name == goingapi.TrialMember || unfilled
+	})
 	for _, parameter := range f.operation.Query {
-		if parameter.Name == goingapi.TrialMember {
+		if _, unfilled := f.operation.Unfilled[parameter.Name]; parameter.Name == goingapi.TrialMember || unfilled {
 			continue
 		}
 		var member map[string]any

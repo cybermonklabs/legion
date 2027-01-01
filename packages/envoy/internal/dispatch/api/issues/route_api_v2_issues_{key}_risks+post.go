@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -29,6 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers 201 with the risk: its address dispatch://risk/<uuid>, lens, heading, early_warning, prevention, " +
 			"prevented_by (each check's address), author, created_at, state and visibility. Dispatch-Trees: 1 adds " +
 			"heading_tree, early_warning_tree and prevention_tree.",
+		Going:    goingapi.Declared{Row: "Add a risk to", Words: map[string]string{"lens": "pre-mortem lens", "heading": "failure", "early_warning": "early warning", "prevention": "prevention", "prevented_by": "check that prevents it"}, Example: "add a risk to the pre-mortem: the import times out on big boards, slow imports warn of it, smaller imports prevent it"},
 		Handler:  (&Server{Server: s}).writeRiskV2,
 		Resource: "risks", Kind: core.KindCollectionForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: riskInput{}},

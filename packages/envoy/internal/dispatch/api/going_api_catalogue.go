@@ -194,6 +194,7 @@ func goingAPIOperations(
 		Edits:         route.Going.Edits,
 		Evented:       route.Going.Evented,
 		Copied:        goingAPICopied(route.Going.Copied),
+		Unfilled:      route.Going.Unfilled,
 	}
 	if len(route.Body.Arms) == 0 {
 		if len(route.Going.Arms) != 0 {

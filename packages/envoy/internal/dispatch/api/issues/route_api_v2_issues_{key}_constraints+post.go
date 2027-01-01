@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -21,6 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"nothing, and the write appends no event. A requirement points at the constraint through POST " +
 			"/api/v2/issues/{key}/nodes/{id}/pointers (constrained_by). Answers 201 with the constraint as GET " +
 			"/api/v2/issues/{key}/constraints lists it.",
+		Going:    goingapi.Declared{Row: "Add a constraint to", Words: map[string]string{"standard": "standard", "reference": "place in the standard", "measurement": "measurement", "value": "measured value", "taken_where": "place it was measured"}, Example: "note that GDPR article 17 constrains how we delete accounts"},
 		Handler:  (&Server{Server: s}).writeConstraintV2,
 		Resource: "constraints", Kind: core.KindCollectionForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: constraintInput{}},
