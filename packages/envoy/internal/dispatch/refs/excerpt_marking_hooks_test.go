@@ -53,15 +53,15 @@ func TestTheMarkingOwesWhatMainOwesAndReadsNoRefsScan(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	const seqScansOff = "set local enable_seqscan = off"
 	requireRefsReadThroughItsKey(t, "the walk of stale documents, its generic plan", explaintest.GenericPlan(t, ctx, tx,
-		"stale_excerpt_documents", staleExcerptDocumentsQuery, []string{"uuid", "bigint"},
-		[]string{"'" + staleExcerptsWalkStart + "'", strconv.Itoa(staleExcerptsBatch)}, seqScansOff))
+		"stale_excerpt_documents", staleExcerptDocumentsQuery, []string{"uuid", "bigint", "uuid"},
+		[]string{"'" + staleExcerptsWalkStart + "'", strconv.Itoa(staleExcerptsBatch), "'" + lastDocument + "'"}, seqScansOff))
 	requireRefsReadThroughItsKey(t, "a document's marking, its generic plan", explaintest.GenericPlan(t, ctx, tx,
 		"mark_stale_document", markStaleDocumentStatement, []string{"text"}, []string{"'" + behind.id + "'"}, seqScansOff))
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("end the plans' transaction: %v", err)
 	}
 	requireRefsReadThroughItsKey(t, "the walk of stale documents, under bound values", explaintest.AnalyzedPlanUnder(t, ctx, ours.Pool,
-		staleExcerptDocumentsQuery, []string{seqScansOff}, staleExcerptsWalkStart, 2))
+		staleExcerptDocumentsQuery, []string{seqScansOff}, staleExcerptsWalkStart, 2, lastDocument))
 	requireRefsReadThroughItsKey(t, "a document's marking, under bound values", explaintest.AnalyzedPlanUnder(t, ctx, ours.Pool,
 		markStaleDocumentStatement, []string{seqScansOff}, behind.id))
 
