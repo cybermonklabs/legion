@@ -39,6 +39,9 @@ func (s *server) caseFaultsOf(route core.ApiRoute) []string {
 	for _, column := range columnsOfEntries(route.RouteRow) {
 		refuse("it states Cases and %s, which only an entry reads, so there it would hold nobody", column)
 	}
+	if route.Shape.NoETag != "" && !slices.ContainsFunc(route.Entries, func(entry core.CaseEntry) bool { return entry.Route.Shape.NoETag != "" }) {
+		refuse("it states Shape.NoETag, and no entry of it does")
+	}
 	if route.BodyLimit != largestLimit(route) {
 		refuse("it states Cases and BodyLimit, which each entry states for itself")
 	}
@@ -139,7 +142,7 @@ func unlikeTheRoute(route, entry core.RouteRow) []string {
 		name   string
 		unlike bool
 	}{
-		{"Shape.NoETag", route.Shape.NoETag != entry.Shape.NoETag},
+		{"Shape.NoETag", route.Shape.NoETag == "" && entry.Shape.NoETag != ""},
 		{"List", route.List != entry.List},
 		{"NoSession", route.NoSession != entry.NoSession},
 	} {

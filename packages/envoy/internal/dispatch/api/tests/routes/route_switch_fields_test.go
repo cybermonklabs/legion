@@ -179,7 +179,7 @@ func TestATryInAWordThatNothingReadsWritesNothing(t *testing.T) {
 		Query: testserver.WithParameters(upload.Query, "issue"),
 		Cases: core.Cases{"issue": {Entry: upload, Path: map[string]string{"key": "issue"}}},
 	})
-	files := func() int { return apitest.CountRows(t, rig.Database, `select count(*) from artifacts`) }
+	files := func() int { return int(apitest.CountRows(t, rig.Database, `select count(*) from artifacts`)) }
 	send := func(target, word string, form bool) *httptest.ResponseRecorder {
 		t.Helper()
 		contents := map[string]string{"name": "one.md", "content": "# One\n"}
@@ -276,7 +276,7 @@ func TestASwitchTellsAWaitingClientThatItsBodyIsTooLong(t *testing.T) {
 		"/api/v2/issues/" + rig.issue + "/made-up-notes": `{"text":"`,
 		"/api/v2/made-up-posts":                          `{"kind":"note","issue":"` + rig.issue + `","text":"`,
 	} {
-		body := start + strings.Repeat("a", core.MaxJSONRequestBytesForTest) + `"}`
+		body := start + strings.Repeat("a", int(core.MaxJSONRequestBytesForTest)) + `"}`
 		sent := apitest.SendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, target, header, len(body), nil)
 		if told, answer := sent.Answer(); told.StatusCode != http.StatusContinue {
 			t.Errorf("%s: answered %d %s, want 100", target, told.StatusCode, answer)

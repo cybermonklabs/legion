@@ -12,14 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains: a Legion facts write killed
-// between its commit and its drain leaves its change row in the change log's outbox, and the
-// notification its commit sent reached no hub. The row alone wakes nothing: a live Legion board
-// of its project is not recomputed. The boot of the next server drains the outbox before it
-// serves (cmd/dispatch's start calls delivery.ChangeMover.Move), and its drain's notification wakes
-// the hub, which reads the moved change and recomputes the board. A pending row left by a writer killed between its commit and its drain
-// is moved by the next drain of any process, or else by the next process's boot before it serves
-// (delivery.ChangeMover); this test drives the boot's.
+// TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains: a Legion facts write of an
+// earlier release's process, killed between its commit and its drain, leaves its change row in the
+// change log's outbox, and the notification its commit sent reached no hub. The row alone wakes
+// nothing: a live Legion board of its project is not recomputed. The boot of the next server drains
+// the outbox before it serves (cmd/dispatch's start calls delivery.ChangeMover.Move), and its
+// drain's notification wakes the hub, which reads the moved change and recomputes the board. A
+// pending row left by a writer killed between its commit and its drain is moved by the next drain of
+// any process, or else by the next process's boot before it serves (delivery.ChangeMover); this test
+// drives the boot's.
 // If this test fails because it is brittle, delete it.
 func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testing.T) {
 	t.Parallel()
@@ -69,12 +70,12 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 	}
 }
 
-// TestTheHubDrainsBeforeItReadsTheLog: a Legion facts write leaves its change row in
-// delivery_changes_pending until a drain moves it into delivery_changes, and the hub drains the
-// outbox itself before each read of the change log (deliveryHub.catchUpChanges calls
-// delivery.ChangeMover.Move). So a pending issue_facts row whose writer did not drain it still moves
-// into the change log when the hub wakes to read, and marks the subscribed `legion` view of that
-// project, which recomputes, with no drain by hand.
+// TestTheHubDrainsBeforeItReadsTheLog: a write of issue_facts, which only a process of an earlier
+// release makes, leaves its change row in delivery_changes_pending until a drain moves it into
+// delivery_changes, and the hub drains the outbox itself before each read of the change log
+// (deliveryHub.catchUpChanges calls delivery.ChangeMover.Move). So a pending issue_facts row whose
+// writer did not drain it still moves into the change log when the hub wakes to read, and marks the
+// subscribed `legion` view of that project, which recomputes, with no drain by hand.
 //
 // The listener never dials here, so nothing wakes the hub while the row sits in the outbox and the
 // test sees the row still pending before catchUpNow wakes it.

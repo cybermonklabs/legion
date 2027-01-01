@@ -436,7 +436,7 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 		"a rule with no scope": {func(row *core.RouteRowForTest) {
 			row.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: apitest.WidgetBody{}}
 			row.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "owner"}}}
-		}, "names no member or key, or no scope"},
+		}, "names no member or key, or not one of a scope and Anyone"},
 	} {
 		row := testserver.MadeUpRow()
 		broken.change(&row)

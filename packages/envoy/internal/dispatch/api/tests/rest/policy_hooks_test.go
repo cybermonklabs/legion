@@ -46,6 +46,8 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"RefuseKey":              "a keyed hook that takes the server",
 		"KeyedFor":               "a keyed hook of the row",
 		"Successor":              "where the route moves, which the mount decides",
+		"Internal":               "the row's address under /api/internal, which the mount reads and no layer reads",
+		"OfRow":                  "the address that the row declares, which the mount stamps",
 		"StoresNothing":          "computed by routes() across rows",
 		"Columns":                "which kind of declaration mounted the route",
 		"TestHook":               "stamped by testHookRoutes",
@@ -57,6 +59,11 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"AuthorizeBeforeRun":     "a keyed hook bound to the server",
 		"AuthorizeRequestKey":    "a keyed hook bound to the server",
 		"AuthorizeStoredSuccess": "a keyed hook bound to the server",
+		"By":                     "which case of the row a request is, which the switch reads in front of the layers",
+		"Cases":                  "the entries of a row with cases, each of which the table mounts with the policy of its own row",
+		"DryRun":                 "the entries for a try, mounted as those of Cases are",
+		"Entries":                "the mounted entries of Cases and DryRun",
+		"CaseOf":                 "the route and the case of an entry, which the lists of the command bar read and no layer reads",
 	}
 	var undecided []string
 	for _, field := range routeFieldsOf(reflect.TypeFor[core.ApiRouteForTest]()) {
@@ -147,7 +154,7 @@ func routeFromPolicy(method, pattern string, p core.Policy, query any, body core
 	}
 	row.BodyLimit = row.BodyLimitForAPI()
 	version := core.ApiV1
-	if strings.HasPrefix(pattern, core.VersionPrefix(core.ApiV2)+"/") || pattern == core.VersionPrefix(core.ApiV2) {
+	if strings.HasPrefix(pattern+"/", core.VersionPrefix(core.ApiV2)+"/") || strings.HasPrefix(pattern, core.InternalPrefix+"/") {
 		version = core.ApiV2
 	}
 	return core.ApiRoute{RouteRow: row, Version: version}

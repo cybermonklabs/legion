@@ -652,30 +652,18 @@ func TestAttemptCountsWithinTaskStepAndKind(t *testing.T) {
 		t.Errorf("the read answers the records in the order %v, want generation then start: %v", order, wantOrder)
 	}
 
-	runs, err := IssuesSteps(context.Background(), pool, []string{"LEG-1", "LEG-2", "LEG-3"})
+	runs, err := IssuesStepReads(context.Background(), pool, []string{"LEG-1", "LEG-2", "LEG-3"})
 	if err != nil {
 		t.Fatalf("read the steps of three issues: %v", err)
 	}
-	batched := make([]string, 0, len(runs["LEG-1"].Steps))
-	for _, step := range runs["LEG-1"].Steps {
+	batched := make([]string, 0, len(runs["LEG-1"]))
+	for _, step := range runs["LEG-1"] {
 		batched = append(batched, step.ID)
 	}
-	other, never := runs["LEG-2"].Steps, runs["LEG-3"].Steps
+	other, never := runs["LEG-2"], runs["LEG-3"]
 	if !slices.Equal(batched, wantOrder) || len(other) != 1 || other[0].ID != elsewhere.ID || len(never) != 0 {
 		t.Errorf("the read of three issues answers LEG-1 %v, LEG-2 %+v and LEG-3 %+v; want %v, the one run %s, and none",
 			batched, other, never, wantOrder, elsewhere.ID)
-	}
-	for _, issue := range []string{"LEG-1", "LEG-2", "LEG-3"} {
-		revision, err := IssueRunsRevision(context.Background(), pool, issue)
-		if err != nil {
-			t.Fatalf("read the runs' revision of %s: %v", issue, err)
-		}
-		if runs[issue].Tuples != revision {
-			t.Errorf("the read of three issues counts %d tuples of %s's runs, and their revision is %d", runs[issue].Tuples, issue, revision)
-		}
-	}
-	if runs["LEG-1"].Tuples == 0 || runs["LEG-3"].Tuples != 0 {
-		t.Errorf("the read of three issues counts %d tuples of LEG-1's runs and %d of LEG-3's, want some and none", runs["LEG-1"].Tuples, runs["LEG-3"].Tuples)
 	}
 }
 

@@ -5,9 +5,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import queue
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -206,7 +208,7 @@ class DockerTransport:
             if ":" in source:
                 Path(destination).write_text("synthetic-issuer-token\n", encoding="utf-8")
             elif ":" in destination:
-                shutil.copyfile(source, destination.split(":", 1)[1])
+                shutil.copy(source, destination.split(":", 1)[1])
             else:
                 raise AssertionError("Docker copy has no container endpoint")
             return self.result(arguments)
@@ -319,6 +321,32 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.cleanup()
         self.assertIs(self.backend.volumes.get(name), foreign)
 
+    def test_failure_in_a_nested_chain_is_named_when_another_outer_chain_stops_first(self):
+        for neighbour_is_nested in (False, True):
+            with self.subTest(neighbour_is_nested=neighbour_is_nested):
+                neighbours = queue.Queue()
+
+                def wait():
+                    self.proof.until("the other chain", lambda: None)
+
+                def stop_first():
+                    neighbours.put(threading.current_thread())
+                    if neighbour_is_nested:
+                        self.proof.side_by_side((("neighbour", wait),))
+                    else:
+                        wait()
+
+                def stop_after_the_neighbour():
+                    neighbours.get().join()
+                    self.proof.remaining()
+
+                with mock.patch.multiple(
+                    self.proof, prepare_dispatch_inputs=stop_first, prepare_compose=mock.DEFAULT,
+                    create_hub=stop_after_the_neighbour, start_stage=mock.DEFAULT,
+                    start_issuer=mock.Mock(side_effect=LIVE.ProofFailure("the issuer exited with status 1")),
+                ), self.refused("the NATS store chain failed: the issuer chain failed: the issuer exited with status 1"):
+                    self.proof.prepare()
+
     def test_acquired_volumes_are_removed(self):
         self.prepare_until_databases()
         self.assertIn(self.proof.unset.volume, self.backend.volumes)
@@ -355,6 +383,29 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.assertEqual(self.backend.containers, {})
         self.assertEqual(self.backend.volumes, {})
         self.assertFalse(Path(self.proof.stage_path).exists())
+
+    def check_last_cleanup_call_can_use_the_time_left(self, calls, stage_running):
+        self.proof.create_volume(self.proof.nats_volume)
+        self.proof.stage_tokens()
+        self.backend.containers[self.proof.stage]["State"]["Running"] = stage_running
+        clock = self.proof.started + 36
+        timeouts = []
+
+        def run(arguments, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            return self.backend.run(arguments, **kwargs)
+
+        with mock.patch.object(LIVE.time, "monotonic", return_value=clock), \
+                mock.patch.object(LIVE.subprocess, "run", side_effect=run):
+            self.cleanup()
+        self.assertEqual(len(timeouts), calls)
+        self.assertEqual(timeouts[-1], self.proof.final_deadline - clock)
+
+    def test_last_call_of_an_ordinary_cleanup_can_use_the_time_left(self):
+        self.check_last_cleanup_call_can_use_the_time_left(6, stage_running=True)
+
+    def test_last_call_after_a_stage_restart_stays_within_the_final_deadline(self):
+        self.check_last_cleanup_call_can_use_the_time_left(7, stage_running=False)
 
     def test_uncertain_volume_acquisition_reconciles_marker(self):
         self.backend.uncertain_volume.add(self.proof.nats_volume)
