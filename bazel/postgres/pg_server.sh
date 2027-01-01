@@ -111,4 +111,6 @@ exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c max_connections=1255 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
   -c pg_textsearch.compress_segments=off \
   -c backtrace_functions=ResourceOwnerEnlarge -c log_error_verbosity=verbose \
+  -c log_min_duration_statement=50 -c log_parameter_max_length=0 \
+  -c 'log_line_prefix=%m [%p] db=%d ' \
   "$@" >>"$log" 2>&1

@@ -1789,7 +1789,9 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			}
 			written = &namedVersion
 		} else {
+			started := time.Now()
 			snapshot, err := s.Deps.Docs.SnapshotVersion(documentCtx, artifact.ID, actor)
+			s.Log().Info("repeat-insert store", "artifact", artifact.ID, "phase", "snapshot_version", "us", time.Since(started).Microseconds())
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
@@ -1864,7 +1866,10 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		}
 	}
 	s.PublishFirst(r.Context(), ledger, published...)
-	if err := ledger.CommitReading(r.Context(), keep); err != nil {
+	started := time.Now()
+	err = ledger.CommitReading(r.Context(), keep)
+	s.Log().Info("repeat-insert store", "artifact", artifact.ID, "phase", "commit_reading", "us", time.Since(started).Microseconds())
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
