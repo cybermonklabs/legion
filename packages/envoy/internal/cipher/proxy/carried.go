@@ -764,12 +764,19 @@ func (s *Server) settleCarried(call *carriedCall, info connInfo, chosen pair, ch
 	return call.why
 }
 
+func (call *carriedCall) cutReason() *cutCall {
+	if call.why != nil || call.unread == nil {
+		return call.why
+	}
+	return call.unread.why
+}
+
 func (s *Server) startCarriedAnswer(call *carriedCall, command *commandSide) *cutCall {
 	w := s.carried
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if call.why != nil || command == nil {
-		return call.why
+	if why := call.cutReason(); why != nil || command == nil {
+		return why
 	}
 	return command.start()
 }
@@ -778,11 +785,14 @@ func (s *Server) releaseCarried(call *carriedCall, command *commandSide) *cutCal
 	w := s.carried
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if call.why != nil {
-		return call.why
+	if why := call.cutReason(); why != nil {
+		return why
 	}
 	if why := command.release(); why != nil {
 		return why
+	}
+	if call.unread != nil {
+		w.leaveUnreadLocked(call.unread)
 	}
 	w.leaveCallLocked(call)
 	return nil

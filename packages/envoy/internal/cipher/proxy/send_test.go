@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -594,13 +595,15 @@ func (c *stuckConn) Close() error {
 func TestAPlainForwardThePolicyOvertakesIsDecidedAgain(t *testing.T) {
 	const plainHost = "plain.example.net"
 	for _, row := range []struct {
-		name   string
-		next   proxyrules.Rules
-		status int
-		sent   int64
+		name    string
+		next    proxyrules.Rules
+		status  int
+		sent    int64
+		reopens bool
 	}{
-		{"the next policy binds the host", rulesOn(boundHost, plainHost), http.StatusForbidden, 0},
-		{"the next policy leaves the host alone", rulesOn(keptHost), http.StatusOK, 1},
+		{"the next policy binds the host", rulesOn(boundHost, plainHost), http.StatusForbidden, 0, false},
+		{"the next policy leaves the host alone", rulesOn(keptHost), http.StatusOK, 1, false},
+		{"a later policy cannot revive a forward the watcher ended", rulesOn(boundHost, plainHost), http.StatusForbidden, 0, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, Options{})
@@ -612,8 +615,40 @@ func TestAPlainForwardThePolicyOvertakesIsDecidedAgain(t *testing.T) {
 			t.Cleanup(service.Close)
 			r.addresses[plainHost] = []netip.Addr{netip.MustParseAddr("93.184.216.61")}
 			r.dialTo[net.JoinHostPort(plainHost, "80")] = service.Listener.Addr().String()
-			r.atItsDial(func() { r.grants.activate(row.next) })
-			answer, body := r.get(r.client(workerPlaceholder), "http://"+plainHost+"/status")
+			var afterDial func()
+			if row.reopens {
+				writing, write, dial := make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
+				logged := sync.OnceFunc(func() { close(write) })
+				resume := sync.OnceFunc(func() { close(dial) })
+				t.Cleanup(logged)
+				t.Cleanup(resume)
+				r.logs.hold = func(record slog.Record) {
+					if record.Message == unreadEndedMessage {
+						writing <- struct{}{}
+						<-write
+					}
+				}
+				r.atItsDial(func() {
+					r.grants.activate(row.next)
+					<-dial
+				})
+				afterDial = func() {
+					testwait.Receive(t, "the watcher to record its refusal before closing the forward", writing)
+					r.grants.activate(rulesOn(keptHost))
+					resume()
+				}
+			} else {
+				r.atItsDial(func() { r.grants.activate(row.next) })
+			}
+			call := r.callInBackground(r.client(workerPlaceholder), http.MethodGet, "http://"+plainHost+"/status", "")
+			if afterDial != nil {
+				afterDial()
+			}
+			result := testwait.Receive(t, "the overtaken forward to answer", call)
+			if result.err != nil {
+				t.Fatal(result.err)
+			}
+			answer, body := result.answer, result.body
 			if answer.StatusCode != row.status || row.sent == 0 && answer.Header.Get(codeHeader) != codePlainHTTP {
 				t.Errorf("the overtaken forward = %d %s (%s); want %d", answer.StatusCode, answer.Header.Get(codeHeader), body, row.status)
 			}
@@ -621,6 +656,39 @@ func TestAPlainForwardThePolicyOvertakesIsDecidedAgain(t *testing.T) {
 				t.Errorf("the plain service read %d requests; want %d", got, row.sent)
 			}
 		})
+	}
+}
+
+func TestAnOvertakenPlainForwardAfterTheCommandLeavesIsAnUpstreamFailure(t *testing.T) {
+	const plainHost = "plain.example.net"
+	r := newRig(t, Options{Clock: fakeClock()})
+	var sent atomic.Int64
+	service := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		sent.Add(1)
+	}))
+	t.Cleanup(service.Close)
+	r.addresses[plainHost] = []netip.Addr{netip.MustParseAddr("93.184.216.61")}
+	r.dialTo[net.JoinHostPort(plainHost, "80")] = service.Listener.Addr().String()
+	ctx, leave := context.WithCancel(testwait.Context(t))
+	defer leave()
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://"+plainHost+"/status", nil)
+	request.SetBasicAuth("agent", workerPlaceholder)
+	request.Header.Set("Proxy-Authorization", request.Header.Get("Authorization"))
+	request.Header.Del("Authorization")
+	var checked atomic.Bool
+	r.grants.overtakeNext(func() {
+		checked.Store(true)
+		leave()
+		r.grants.commit(rulesOn(keptHost))
+	})
+	answer := httptest.NewRecorder()
+	r.proxy.outer.Handler.ServeHTTP(answer, request)
+	if !checked.Load() || answer.Code != http.StatusBadGateway || answer.Header().Get(codeHeader) != codeUpstream {
+		t.Errorf("the canceled forward = %d %q after a send check: %t; want 502 %s after the check",
+			answer.Code, answer.Header().Get(codeHeader), checked.Load(), codeUpstream)
+	}
+	if got := sent.Load(); got != 0 {
+		t.Errorf("the plain service read %d requests; want 0", got)
 	}
 }
 

@@ -132,6 +132,7 @@ type unreadCall struct {
 	policy *carriedPolicy
 	// over is set once the call was ended or has returned.
 	over bool
+	why  *cutCall
 }
 
 // followLocked is the entry of the policy decided, made with its goroutine where no open call is held
@@ -197,10 +198,14 @@ func (s *Server) watchUnread(confirmed time.Time, call *carriedCall, u *unreadCa
 	return func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		u.over = true
-		delete(u.policy.unread, u)
-		w.unfollowLocked(u.policy)
+		w.leaveUnreadLocked(u)
 	}
+}
+
+func (w *carriedCalls) leaveUnreadLocked(u *unreadCall) {
+	u.over = true
+	delete(u.policy.unread, u)
+	w.unfollowLocked(u.policy)
 }
 
 // holdUnread is holdCallLocked for an unread call, which decided leaves as it is; at is a moment
@@ -473,6 +478,7 @@ func (s *Server) endUnreadLocked(u *unreadCall, why *cutCall) bool {
 		return false
 	}
 	u.over = true
+	u.why = why
 	u.rec.endedBy(why.code)
 	s.answering.begin()
 	return true
