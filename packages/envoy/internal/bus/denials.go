@@ -84,6 +84,12 @@ func publishRefusalOf(err error) (string, bool) {
 	return RefusedPublishSubject(err)
 }
 
+// RefusedSubscriptionSubject returns the subject of the subscription that the NATS server refuses with err.
+func RefusedSubscriptionSubject(err error) (string, bool) {
+	refusal, refused := readSubscriptionRefusal(err)
+	return refusal.subject, refused
+}
+
 // ErrPublishUncertain is the outcome of a send on a connection that other sends share when NATS
 // refused a publish to the send's subject while the send was open, and neither a reply nor the
 // stream's acknowledgement came in. The server's refusal names the subject alone, and nats.go keeps

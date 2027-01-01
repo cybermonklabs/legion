@@ -144,11 +144,7 @@ func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 }
 
 // TestTheTakeoverGrantIsAskedOncePerEpisode: asks inside one episode reach the server once, and an ask
-// after the episode reaches it again, once. nats.go reports each refusal a second time on a callback,
-// and an ask that runs before that callback takes the report for its own refusal and is not sent. The
-// test's episodes end at once, so it asks after more than one. Each count follows a round trip on the
-// refused connection, so it holds every probe that connection sent before it, and once an ask after
-// the episode has reached the server, the server must have refused two probes in all.
+// after the episode reaches it again.
 func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	t.Parallel()
 	server, listenerURL, dispatchURL := grantHub(t)
@@ -186,7 +182,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	if holds, err := dispatch.holdsConsumerGrant(ctx); err != nil || holds {
 		t.Fatalf("the dispatch user's delivery after its episode answered %t, %v; want no grant", holds, err)
 	}
-	if refused := refusedProbes(server); refused != 2 {
+	if refused := refusedProbesOf(t, server, dispatch.consumers); refused != 2 {
 		t.Fatalf("the server refused %d probes in all after the first ask after the episode, want two: that ask reaches the server and sends one probe:\n%s", refused, server.Log())
 	}
 
@@ -197,7 +193,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 			t.Fatalf("the listener user's delivery answered %t, %v; want the grant", holds, err)
 		}
 	}
-	reads := wire.countAfter(func() error { return listener.consumers.Publish(ctx, &natsgo.Msg{Subject: wire.mark}) })
+	reads := wire.countAfter(func() error { return listener.consumers.Publish(ctx, &natsgo.Msg{Subject: wire.mark}, nil) })
 	if reads.consumerLists != 1 || reads.consumers != 0 {
 		t.Fatalf("three asks of the listener user's delivery sent %d consumer lists and %d consumer info reads, want one list and no info: the first answer counts as a call that succeeded", reads.consumerLists, reads.consumers)
 	}
@@ -271,7 +267,7 @@ func readGrantCache(m *sessionDelivery) grantCacheState {
 
 func (w *takeoverWire) countDelivery(m *sessionDelivery) takeoverReads {
 	return w.countAfter(func() error {
-		return m.consumers.Publish(testwait.Context(w.t), &natsgo.Msg{Subject: w.mark})
+		return m.consumers.Publish(testwait.Context(w.t), &natsgo.Msg{Subject: w.mark}, nil)
 	})
 }
 
@@ -366,8 +362,11 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds {
 			t.Fatalf("the refused user's answer at the original backoff boundary = %t, %v", holds, err)
 		}
-		if refused := refusedProbes(server); refused != 2 {
+		if refused := refusedProbesOf(t, server, m.consumers); refused != 2 {
 			t.Fatalf("the server refused %d lists in all after the first ask at the original backoff boundary, want two: that ask reaches the server and sends one probe:\n%s", refused, server.Log())
+		}
+		if extra := server.Log()[logged:]; strings.Contains(extra, "$JS.API.CONSUMER.INFO.") {
+			t.Fatalf("cleanup sent a refused consumer info request:\n%s", extra)
 		}
 	})
 }

@@ -1,4 +1,6 @@
+import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import type { ScheduledProcess } from "@legion/envoy-client/test/harness-scheduler";
+import type { RelayedMail } from "@legion/envoy-client/test/listener-model";
 import type { NatsConnection, Status } from "@nats-io/nats-core";
 
 type MessageHeaders = { readonly get: (name: string) => string };
@@ -12,6 +14,12 @@ type Message = {
 
 interface ProcessSubscription {
   readonly push: (data: string, reply?: string, headers?: Readonly<Record<string, string>>) => void;
+}
+
+export interface RelayedFrame {
+  readonly data: string;
+  readonly reply: string;
+  readonly headers: Readonly<Record<string, string>>;
 }
 
 export interface ProcessNats {
@@ -40,7 +48,17 @@ function waker() {
   };
 }
 
-export function createProcessNats(process: ScheduledProcess): ProcessNats {
+export function pushTo(
+  subscription: ProcessSubscription
+): (frame: RelayedFrame, delivered: number) => void {
+  return ({ data, reply, headers }, delivered) =>
+    subscription.push(data, reply, { ...headers, [RelayHeader.delivered]: String(delivered) });
+}
+
+export function createProcessNats(
+  process: ScheduledProcess,
+  mail: RelayedMail<RelayedFrame>
+): ProcessNats {
   let frozen = false;
   process.onKill(() => {
     frozen = true;
@@ -100,13 +118,15 @@ export function createProcessNats(process: ScheduledProcess): ProcessNats {
       stats: () => ({ inBytes: 0, outBytes: 0, inMsgs: 0, outMsgs: published.length }),
       publish: (subject: string, data?: Uint8Array) => {
         if (frozen) return;
-        published.push({ subject, data: data === undefined ? "" : decoder.decode(data) });
+        const answer = data === undefined ? "" : decoder.decode(data);
+        published.push({ subject, data: answer });
+        mail.answered(subject, answer);
       },
       subscribe: (subject: string) => {
         let active = true;
         const queue: Message[] = [];
         const wakes = waker();
-        subscriptions.set(subject, {
+        const subscription: ProcessSubscription = {
           push: (data, reply = "", headers) =>
             process.frame(subject, `a frame on ${subject}`, () => {
               if (!active) return;
@@ -120,7 +140,9 @@ export function createProcessNats(process: ScheduledProcess): ProcessNats {
               });
               wakes.wake();
             }),
-        });
+        };
+        subscriptions.set(subject, subscription);
+        mail.subscribed(subject, pushTo(subscription));
         return {
           unsubscribe: () => {
             active = false;

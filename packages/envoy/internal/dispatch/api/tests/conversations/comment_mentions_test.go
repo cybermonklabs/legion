@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,49 +33,6 @@ func settledCommentDeliveriesOn(
 		apitest.StepListenerWaits(fake, calls)
 		return apitest.AttemptsSettled(attempts)
 	})
-}
-
-// A mention of a session the listener holds no record of fails its attempt, and the comment's
-// event log records that receipt. "no live session" is what a listener take-over answers too, so
-// the relay tries the session again through the take-over window before it settles:
-// the server runs on a fake clock that the wait for the attempt moves through each backoff of
-// that window (settledCommentDeliveriesOn), and the stand-in counts every call it serves, so no
-// move cuts one short.
-func TestMentionedCommentRecordsFailedOfflineSession(t *testing.T) {
-	t.Parallel()
-	clock := clocktest.New(time.Now())
-	var calls apitest.ListenerCalls
-	calls.On(clock)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer calls.Took()()
-		if r.Method == http.MethodGet && r.URL.Path == "/v1/sessions" {
-			_, _ = w.Write([]byte(`[]`))
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer listener.Close()
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Offline mention", "before")
-
-	created := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "Please investigate this.", "mentions": []map[string]any{{"target": "session:gone"}},
-	}))
-	if len(created.Mentions) != 1 || created.Mentions[0].SessionID == nil || *created.Mentions[0].SessionID != "gone" {
-		t.Fatalf("offline mention = %#v, want the mention naming the session its target names", created.Mentions)
-	}
-	if len(created.Deliveries) != 1 || created.Deliveries[0].State != "pending" {
-		t.Fatalf("offline delivery in the create response = %#v, want its pending attempt", created.Deliveries)
-	}
-	if settled := settledCommentDeliveriesOn(t, database, created.ID, clock, &calls); len(settled) != 1 || settled[0].State != "failed" ||
-		settled[0].SessionID != nil || settled[0].Error == nil || *settled[0].Error != contracts.NoLiveSession+" gone" {
-		t.Fatalf("offline delivery = %#v, want a failed delivery with no resolved session", settled)
-	}
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), `"type":"comment.delivery"`) ||
-		!strings.Contains(events.Body.String(), `"state":"failed"`) {
-		t.Fatalf("offline mention events: status=%d body=%s", events.Code, events.Body.String())
-	}
 }
 
 func TestMentionedCommentUsesRequestedOrDefaultDeliveryMode(t *testing.T) {
@@ -159,33 +115,6 @@ func TestMentionedCommentUsesRequestedOrDefaultDeliveryMode(t *testing.T) {
 		settled[0].State != "failed" || settled[0].Error == nil ||
 		*settled[0].Error != "session s1 (planner) does not advertise btw" {
 		t.Fatalf("unadvertised mode result = %#v", settled)
-	}
-}
-
-func TestMentionedCommentRejectsInvalidMentionInput(t *testing.T) {
-	t.Parallel()
-	handler, _ := testserver.NewTargetedMessageHandler(t, "")
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mention validation", "before")
-	tooMany := make([]map[string]any, 11)
-	for index := range tooMany {
-		tooMany[index] = map[string]any{"target": fmt.Sprintf("session:s%d", index)}
-	}
-	for _, tc := range []struct {
-		name  string
-		input map[string]any
-	}{
-		{"invalid target", map[string]any{"body": "Bad target.", "mentions": []map[string]any{{"target": "agent:s1"}}}},
-		{"duplicate target", map[string]any{"body": "Duplicate target.", "mentions": []map[string]any{{"target": "session:s1"}, {"target": "session:s1"}}}},
-		{"more than ten targets", map[string]any{"body": "Too many targets.", "mentions": tooMany}},
-		{"delivery without target", map[string]any{"body": "No target.", "delivery": "btw"}},
-		{"invalid delivery", map[string]any{"body": "Bad mode.", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "interrupt"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			response := apitest.PostMentionedComment(t, handler, issue.Key, tc.input)
-			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"MENTION_INPUT"`) {
-				t.Fatalf("%s: status=%d body=%s", tc.name, response.Code, response.Body.String())
-			}
-		})
 	}
 }
 

@@ -3,7 +3,11 @@ import { join } from "node:path";
 import type { CommentRead } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
-import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
+import {
+  dispatchCliLive,
+  type UploadedDocument,
+  useDispatchCliDirectories,
+} from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
   dispatchStackEnabled,
@@ -102,6 +106,47 @@ describe.skipIf(!dispatchStackEnabled)(
           reply_to: root,
           body: "main.",
           author: { kind: "session", id: SESSION },
+        },
+      ]);
+    });
+
+    test("--reply-to takes a block of a comment on a document whose name holds #", async () => {
+      const { artifact } = await asPerson<UploadedDocument>(
+        "POST",
+        `/api/v1/projects/${PROJECT}/artifacts`,
+        { name: "C# notes.md", content: "# Notes\n\nKeep the cache small.\n" }
+      );
+      const { id: root } = await asPerson<{ id: string }>(
+        "POST",
+        `/api/v1/artifacts/${artifact.id}/comments`,
+        { body: "How small?\n\nAnd for how long?" }
+      );
+      const reply = (replyTo: string) =>
+        runAs(SESSION, "comment", ["--reply-to", replyTo, "--body", "An hour."]);
+      const thread = `dispatch://${PROJECT}/artifact/C# notes.md/comment/${root}`;
+
+      const taken = await reply(`${thread}#b-b2`);
+      const refused = await Promise.all(
+        [
+          `dispatch://${PROJECT}/artifact/F# notes.md/comment/${root}#b-b2`,
+          `${thread}#b-b9`,
+          `dispatch://${PROJECT}-999/comment/${root}#b-b2`,
+        ].map(reply)
+      );
+
+      expect(taken.code, taken.stdout + taken.stderr).toBe(0);
+      expect(refused.map(({ code, stdout, stderr }) => `${code} ${stdout}${stderr}`)).toEqual([
+        expect.stringMatching(/^1 .*"F# notes\.md" not found/),
+        expect.stringMatching(/^1 INVALID_COMMENT: .*\bb9\b/),
+        expect.stringMatching(/^1 NOT_FOUND: /),
+      ]);
+      const { replies } = await asPerson<CommentRead>("GET", `/api/v1/comments/${root}`);
+      expect(replies).toMatchObject([
+        {
+          artifact_id: artifact.id,
+          reply_to: root,
+          reply_block: { block_id: "b2" },
+          body: "An hour.",
         },
       ]);
     });

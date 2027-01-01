@@ -18,11 +18,9 @@ import (
 // server another text.
 func StartProgram(t testing.TB, program, text string) *Hub {
 	t.Helper()
-	h := newHub(t)
+	h := New(t)
 	h.run = func(m *member, text string) { m.stop = m.process(t, program, text) }
-	for i, name := range Members {
-		h.join(i, name, text, h.hosts)
-	}
+	h.Begin(text)
 	return h
 }
 

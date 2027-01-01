@@ -36,7 +36,7 @@ func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 		return err
 	}
 	defer listener.Close()
-	return runOn(ctx, listener, &Shifts{
+	return RunOn(ctx, listener, &Shifts{
 		Trusted: values.Trusted, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit)},
 		Calls: func() (*nats.Conn, error) {
 			option, _ := natscred.RoleService(values.credential)
@@ -58,7 +58,7 @@ func connect(name string, urls []string, credential nats.Option, inbox string, l
 		}))
 }
 
-func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *slog.Logger) error {
+func RunOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *slog.Logger) error {
 	registry := metrics.New()
 	shifts.Sends = NewSends(registry)
 	shifts.Options.Now, shifts.Options.Logger, shifts.Options.Signals = time.Now, logger, roleservice.NewSignals(registry)

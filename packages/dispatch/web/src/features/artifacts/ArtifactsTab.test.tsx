@@ -190,19 +190,19 @@ test("opening References reads its first page and leaves Referenced by closed", 
     expect(getIssueReferences.mock.calls).toEqual([["CORE-1", { counts: "only" }]]);
     await user.click(summary);
     await screen.findByText("Linked issue 0");
-    expect(getIssueReferences).toHaveBeenLastCalledWith("CORE-1", {
-      direction: "out",
-      limit: 50,
-      offset: 0,
-    });
+    expect(getIssueReferences).toHaveBeenLastCalledWith(
+      "CORE-1",
+      { direction: "out", limit: 50, offset: 0 },
+      expect.any(AbortSignal)
+    );
     await user.click(screen.getByRole("button", { name: "Show more references" }));
     await screen.findByText("Linked issue 50");
     expect(screen.getByText("Linked issue 0")).toBeInTheDocument();
-    expect(getIssueReferences).toHaveBeenLastCalledWith("CORE-1", {
-      direction: "out",
-      limit: 50,
-      offset: 50,
-    });
+    expect(getIssueReferences).toHaveBeenLastCalledWith(
+      "CORE-1",
+      { direction: "out", limit: 50, offset: 50 },
+      expect.any(AbortSignal)
+    );
     expect(getIssueReferences).toHaveBeenCalledTimes(3);
   } finally {
     view.unmount();
