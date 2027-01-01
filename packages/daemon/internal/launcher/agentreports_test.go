@@ -537,7 +537,8 @@ func leaveWait(t *testing.T, m *manager, key string) (body string) {
 func TestAWaitThatTheLastAgentLeftGoesToDispatchAndHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	board := newReportBoard(t)
-	m := managerWithReport(t, board.podWithLogin(t))
+	cfg := board.podWithLogin(t)
+	m := managerWithReport(t, cfg)
 	want := "PUT /api/v2/issues/LEG-7/workflow/waits/w1 w1 " + leaveWait(t, m, "w1")
 	board.answersWith(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/waits/") {
@@ -557,6 +558,32 @@ func TestAWaitThatTheLastAgentLeftGoesToDispatchAndHoldsNoStart(t *testing.T) {
 	}
 	if count, late := m.countReports(); count != (reportCount{}) || len(late) != 0 {
 		t.Errorf("the launcher counts %+v and names %+v as late, want none: a wait holds no pod", count, late)
+	}
+	m.takeReports(nil)
+	answerPath := filepath.Join(m.stateHome(), agentSavedDir, "w1"+launcherwire.SavedAnswerSuffix)
+	if _, err := os.Stat(answerPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the wait whose first answer was lost has an answer on disk: %v", err)
+	}
+	before := len(board.reports())
+	const receipt = `{"task_wait":{"id":"w1","current":true}}`
+	board.answersWith(answers(http.StatusOK, receipt))
+	newSessionRigWith(t, cfg, shimwire.LauncherHelloAck{AgentRuns: true})
+	testwait.Eventually(t, "the restarted launcher to save the wait's receipt", func() bool {
+		data, err := os.ReadFile(answerPath)
+		if errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var answer launcherwire.SavedAnswer
+		if err := json.Unmarshal(data, &answer); err != nil {
+			t.Fatal(err)
+		}
+		return answer.Status == http.StatusOK && answer.Body == receipt
+	})
+	if retried := board.reports()[before:]; !slices.Equal(retried, []string{want}) {
+		t.Fatalf("the restarted launcher sent %q, want the same wait with the same key and bytes once", retried)
 	}
 }
 
