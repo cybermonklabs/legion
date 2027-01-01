@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,9 +13,12 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -26,15 +28,25 @@ import (
 
 const startTaskBudget = 25 * time.Second
 
+const (
+	refusalLastsAfter = 30 * time.Minute
+	lateNoticeBound   = 10 * time.Second
+)
+
 const startTaskUnwired = "The daemon does not decide tasks of this kind yet. Ask again."
 
-var (
-	errTurnEndsUnwired = errors.New("this daemon keeps no end of a turn yet")
-	errReportsUnwired  = errors.New("this daemon sends no saved report yet")
-)
+var errTurnEndsUnwired = errors.New("this daemon keeps no end of a turn yet")
+
+func noticeKeeper(st *store.Store) func(ctx context.Context, issue, key, reason string) error {
+	records := record.NewStore()
+	return func(ctx context.Context, issue, key, reason string) error {
+		return api.KeepReportNotice(ctx, st.Pool(), records, issue, key, reason, time.Now())
+	}
+}
 
 type taskwayRuns struct {
 	telling sync.Mutex
+	late    sync.Map // The keys of the late reports whose notice is saved or on its way.
 
 	mu          sync.RWMutex
 	agents      *taskway.Agents
@@ -42,7 +54,6 @@ type taskwayRuns struct {
 	post        func(claim.Token, supervise.Event) bool
 	log         *slog.Logger
 	recorder    taskwayRunRecorder
-	reports     *savedReports
 	now         func() time.Time
 	launches    taskwayLaunchReader
 	claimOf     func(claim.Token) (supervise.Claim, bool)
@@ -116,7 +127,7 @@ func (r *taskCustodyRefusals) lasts(launch claim.TaskLaunch) bool {
 		r.refusing = make(map[claim.TaskLaunch]refusalSpan)
 	}
 	r.refusing[launch] = span
-	return at.Sub(span.since) >= reportUnansweredAfter
+	return at.Sub(span.since) >= refusalLastsAfter
 }
 
 func (r *taskCustodyRefusals) tellArchitect(ctx context.Context, role claim.Token, launch store.SavedTaskLaunch, refusal *dispatch.Error) error {
@@ -219,12 +230,6 @@ func (t *taskwayRuns) serve(agents *taskway.Agents, runs *taskway.Registry, post
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.agents, t.runs, t.post, t.recorder, t.now, t.log = agents, runs, post, recorder, now, log
-}
-
-func (t *taskwayRuns) sends(reports savedReports) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.reports = &reports
 }
 
 func (t *taskwayRuns) held() (*taskway.Agents, *taskway.Registry, func(claim.Token, supervise.Event) bool) {
@@ -501,28 +506,6 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	return t.lastTry(ctx, token, ended)
 }
 
-// SendReport sends a report that the agent of a claim saved. Until the daemon can send one it says so,
-// and the launcher keeps the report. A report with no final answer holds the run's pod until the
-// launcher sends the end of its turn (Agents.Undelivered), also where the daemon restarted since that
-// turn ended.
-func (t *taskwayRuns) SendReport(ctx context.Context, token claim.Token, file json.RawMessage) (int, string, error) {
-	t.mu.RLock()
-	reports := t.reports
-	t.mu.RUnlock()
-	status, body, err := 0, "", errReportsUnwired
-	if reports != nil {
-		status, body, err = reports.send(ctx, token, file)
-	}
-	if err != nil {
-		if agents, registry, _ := t.held(); agents != nil && registry != nil {
-			if run, ordered := registry.AgentRun(token); ordered {
-				agents.Undelivered(token, run.Generation)
-			}
-		}
-	}
-	return status, body, err
-}
-
 // Ordered writes the run the daemon is about to order, first to the store, which a later daemon
 // reads at its boot, and then to the registry, which this daemon reads now. A run the store does not
 // take is not ordered at all: a launcher would then hold a run that no daemon of a later boot knows.
@@ -627,6 +610,54 @@ func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []sup
 		}
 	}
 	return nil
+}
+
+// ReportsLate tells the architect of the issue once of each report that waits long for its answer. The launcher says it
+// again only when it connects anew, so a notice that cannot be saved is tried until it is.
+func (t *taskwayRuns) ReportsLate(token claim.Token, late []shimwire.LauncherLateReport) {
+	issue, held := token.IssueKey()
+	slot, _ := token.Slot()
+	if !held {
+		return
+	}
+	for _, report := range late {
+		if _, known := t.late.LoadOrStore(report.Key, true); known {
+			continue
+		}
+		reason := fmt.Sprintf("The report for the attempt %s of %s, launch %d, that the %s of %s saved at %s has no final answer yet. "+
+			"It is not lost, and nobody needs to do the work again: Legion sends it until there is an answer. Until then the agent gets no next task. "+
+			"If Dispatch can never take it, cancel the task in a new plan version: Dispatch then keeps this report as history only, "+
+			"Legion stops sending it, and the agent is free. Work that is still needed then needs a new task. The last try: %s",
+			storetext.FarSideError(report.Attempt), storetext.FarSideError(report.Issue), report.Launch, slot, issue,
+			report.SavedAt.UTC().Format(time.RFC3339), storetext.FarSideError(report.Why))
+		go func() {
+			for failures := 1; ; failures++ {
+				err := t.tellArchitect(issue, "unanswered/"+report.Key, reason)
+				if err == nil {
+					return
+				}
+				if log := t.logger(); log != nil {
+					log.Warn("the architect has not heard of a report without a final answer; trying again", "claim", token, "error", err)
+				}
+				time.Sleep(backoff.Wait(time.Second, failures))
+			}
+		}()
+	}
+}
+
+func (t *taskwayRuns) tellArchitect(issue, key, reason string) error {
+	t.mu.RLock()
+	refusals := t.refusals
+	t.mu.RUnlock()
+	refusals.mu.Lock()
+	tell := refusals.tell
+	refusals.mu.Unlock()
+	if tell == nil {
+		return errors.New("the daemon still starts")
+	}
+	ctx, done := context.WithTimeout(context.Background(), lateNoticeBound)
+	defer done()
+	return tell(ctx, issue, key, reason)
 }
 
 func (t *taskwayRuns) ordered(token claim.Token, generation uint64) bool {
