@@ -130,7 +130,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
 	}
 	opened := KeyValue{legacy: kv, streams: js, owner: owner}
-	opened.watch = judgedWrites{KeyValue: watch, streams: js, newestMarker: opened.newestMarkerWithin}
+	opened.watch = &judgedWrites{KeyValue: watch, streams: js, newestMarker: opened.newestMarkerWithin}
 	return opened, nil
 }
 
