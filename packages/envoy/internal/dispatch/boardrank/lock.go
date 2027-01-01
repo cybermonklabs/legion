@@ -22,6 +22,15 @@ func Lock(ctx context.Context, tx pgx.Tx, project string) error {
 	return nil
 }
 
+// LockLast takes the lock of Lock for a write in its turn, after the last lock of an owner that the
+// write takes (store.AdvisoryLock).
+func LockLast(ctx context.Context, tx pgx.Tx, project string) error {
+	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtext('issue-rank:' || $1)`, Arg: project, Last: true}); err != nil {
+		return fmt.Errorf("lock the board rank of project %s: %w", project, err)
+	}
+	return nil
+}
+
 type Contended struct {
 	Project string
 	Key     int64
