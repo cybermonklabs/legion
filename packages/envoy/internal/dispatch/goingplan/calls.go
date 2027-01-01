@@ -252,12 +252,13 @@ func calledMember(ctx context.Context, lookups Lookups, operation goingapi.Opera
 		return ""
 	}
 	named, sent := goingapi.RecordRead(operation.Records[value.Name])
-	lists := slices.SortedStableFunc(slices.Values(lookups.Catalogue.ListsOf(operation.Words[value.Name])), func(a, b goingapi.Operation) int {
-		return strings.Count(a.Pattern, "{") - strings.Count(b.Pattern, "{")
-	})
+	var lists []goingapi.Operation
 	if list, declared := lookups.Catalogue.Named(named); declared {
 		lists = []goingapi.Operation{list}
 	} else if segments := strings.Split(operation.Pattern, "/"); value.In == "path" {
+		lists = slices.SortedStableFunc(slices.Values(lookups.Catalogue.ListsOf(operation.Words[value.Name])), func(a, b goingapi.Operation) int {
+			return strings.Count(a.Pattern, "{") - strings.Count(b.Pattern, "{")
+		})
 		if at := slices.Index(segments, "{"+value.Name+"}"); at > 0 && len(lookups.Catalogue.Lists(strings.Join(segments[:at+1], "/"))) != 0 {
 			lists = lookups.Catalogue.Lists(strings.Join(segments[:at+1], "/"))
 		}
@@ -282,7 +283,7 @@ func calledMember(ctx context.Context, lookups Lookups, operation goingapi.Opera
 		if !known || err != nil {
 			continue
 		}
-		records, places, _, _ := listedRecords(ctx, lookups, list, at, query)
+		records, places, _, _ := listedRecords(ctx, lookups, list, at, query, id)
 		if called := goingapi.RecordNamed(list, records, places, id, issueOf(operation, path)); called != "" {
 			return called
 		}
@@ -291,17 +292,34 @@ func calledMember(ctx context.Context, lookups Lookups, operation goingapi.Opera
 }
 
 const (
-	recordsRead = 50
-	recordPages = 4
+	recordsRead  = 50
+	recordPages  = 4
+	recordsFound = 2
 )
 
-func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation, path string, query url.Values) ([]map[string]any, map[string]goingapi.RecordPlace, bool, error) {
+func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation, path string, query url.Values, id string) ([]map[string]any, map[string]goingapi.RecordPlace, bool, error) {
 	read := func(ctx context.Context, at string, into any) (bool, error) {
 		body, _, err := readTarget(ctx, lookups, at)
 		if err != nil {
 			return false, err
 		}
 		return true, json.Unmarshal(body, into)
+	}
+	if list.After != "" && id != "" {
+		member := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
+		values := url.Values{}
+		maps.Copy(values, query)
+		values.Set("sort", member)
+		record, held, whole, err := question.FindListed(ctx, read, question.PagedList[map[string]any]{
+			Path: path, Values: values, Limit: recordsFound, Pages: recordPages, After: list.After, Key: func(record map[string]any) string {
+				key, _ := record[member].(string)
+				return key
+			},
+		}, id)
+		if !held {
+			return nil, nil, whole, err
+		}
+		return []map[string]any{record}, nil, whole, err
 	}
 	takes := func(name string) bool {
 		return slices.ContainsFunc(list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == name })
@@ -421,14 +439,14 @@ func listedTarget(ctx context.Context, lookups Lookups, list goingapi.Operation,
 	if err != nil {
 		return "", nil, nil
 	}
-	records, _, whole, err := listedRecords(ctx, lookups, list, path, nil)
-	if err != nil {
-		return pattern, nil, err
-	}
 	name := strings.Trim(pattern[strings.LastIndex(pattern, "/")+1:], "{}")
 	id, err := url.PathUnescape(values[name])
 	if err != nil {
 		id = values[name]
+	}
+	records, _, whole, err := listedRecords(ctx, lookups, list, path, nil, id)
+	if err != nil {
+		return pattern, nil, err
 	}
 	record, held := goingapi.RecordOf(list, records, id)
 	switch {

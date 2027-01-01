@@ -31,7 +31,9 @@ import (
 // one of those records ("/artifacts/{id}"), whose last placeholder a record fills from its member of
 // that name, or else from its id or its key, and Noun what such a record is called in a person's
 // words ("document"). The bar reads such a list as the person to find the record a write's path
-// names. Row, on a write, is what the write does in a person's words, with the record its path names
+// names. After, on such a read, is its query key that starts a page above a value of the member
+// that Of's last placeholder names, in byte order, where its sort is that member ("after" with
+// sort=session_id): the bar then finds one record by it and reads the list in that order. Row, on a write, is what the write does in a person's words, with the record its path names
 // left for the row to name after it ("Comment on"); Heading, on a write, is instead the whole head of
 // its row, with each value it names as that value's name in braces ("Message to {target} on {key}"),
 // so the row names those values there and not again after it; Count, on a write, is the verb and the
@@ -69,6 +71,7 @@ type Declared struct {
 	People        []string
 	Label         string
 	Of            string
+	After         string
 	Noun          string
 	Row           string
 	Heading       string
@@ -292,6 +295,7 @@ type Operation struct {
 	People        []string
 	Label         string
 	Of            string
+	After         string
 	Noun          string
 	Row           string
 	Heading       string
@@ -382,6 +386,9 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 				"or takes its body from its answer and also states body members", operation.Name)
 		case (operation.Of != "" || operation.Noun != "") && (operation.Writes() || operation.Noun == "" || !strings.HasSuffix(operation.Of, "}")):
 			return Catalogue{}, fmt.Errorf("%s names the records it lists by %q and %q: a read that lists records names both a path that ends in a placeholder and a noun", operation.Name, operation.Of, operation.Noun)
+		case operation.After != "" && (operation.Of == "" || !slices.ContainsFunc(operation.Query, func(parameter Parameter) bool { return parameter.Name == operation.After }) ||
+			!slices.ContainsFunc(operation.Query, func(parameter Parameter) bool { return parameter.Name == "sort" })):
+			return Catalogue{}, fmt.Errorf("%s pages above a record by %q, and it lists no records by Of or takes no such query key beside sort", operation.Name, operation.After)
 		case operation.Edits != "" && (!operation.Writes() || !slices.Contains([]Edits{EditOps, EditBlocks}, operation.Edits)):
 			return Catalogue{}, fmt.Errorf("%s says it edits a document's text by %q, which is no batch of a write the bar builds", operation.Name, operation.Edits)
 		case slices.ContainsFunc(slices.Collect(maps.Keys(operation.Prefix)), func(member string) bool { return operation.Records[member] == "" }):

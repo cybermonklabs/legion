@@ -50,13 +50,15 @@ func ofAll(counted bool, total int) string {
 type pageReader func(ctx context.Context, label, path string, into any) (Read, bool, error)
 
 // PagedList is a list that a plan reads page by page, as an answer reads one: at Path with Values,
-// Limit rows a page and Pages pages at most, each row known by Key.
+// Limit rows a page and Pages pages at most, each row known by Key. After, where the list takes it, is
+// the query key that starts a page above a Key in byte order, in the order that Values give.
 type PagedList[T any] struct {
 	Path   string
 	Values url.Values
 	Limit  int
 	Pages  int
 	Key    func(T) string
+	After  string
 }
 
 // ReadList reads each page of l through read, and whether it read every row of the list. Each page
@@ -68,11 +70,49 @@ func ReadList[T any](ctx context.Context, read func(ctx context.Context, path st
 	got, err := readPages(ctx, func(ctx context.Context, _, path string, into any) (Read, bool, error) {
 		found, err := read(ctx, path, into)
 		return Read{}, found, err
-	}, pageList[T]{path: l.Path, values: l.Values, key: l.Key, limit: l.Limit, pages: l.Pages}, paged[T]{})
+	}, pageList[T]{path: l.Path, values: l.Values, key: l.Key, after: l.After, limit: l.Limit, pages: l.Pages}, paged[T]{})
 	if err != nil {
 		return nil, false, err
 	}
 	return got.rows, got.whole && !got.moved && !got.unread, nil
+}
+
+// FindListed reads the row of l whose Key is id, in a list that l.After pages: it asks for the rows
+// above id without its last byte, and reads on above the last row of each full page until a row
+// reaches id or a page ends the list, l.Pages pages at most, so rows that share all but their last
+// byte with id cannot hide it. It answers the row, whether the list holds it, and whether it read far
+// enough to know; a page that could not be read is not far enough.
+func FindListed[T any](ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), l PagedList[T], id string) (T, bool, bool, error) {
+	var none T
+	if id == "" || l.After == "" {
+		return none, false, false, nil
+	}
+	above := id[:len(id)-1]
+	for range l.Pages {
+		values := maps.Clone(l.Values)
+		if values == nil {
+			values = url.Values{}
+		}
+		values.Set("limit", strconv.Itoa(l.Limit))
+		values.Set(l.After, above)
+		var page servedPage[T]
+		if found, err := read(ctx, l.Path+"?"+values.Encode(), &page); err != nil || !found {
+			return none, false, false, err
+		}
+		for _, row := range page.Items {
+			switch key := l.Key(row); {
+			case key == id:
+				return row, true, true, nil
+			case key > id:
+				return none, false, true, nil
+			}
+		}
+		if len(page.Items) < l.Limit {
+			return none, false, true, nil
+		}
+		above = l.Key(page.Items[len(page.Items)-1])
+	}
+	return none, false, false, nil
 }
 
 func readPages[T any](ctx context.Context, read pageReader, l pageList[T], from paged[T]) (paged[T], error) {
