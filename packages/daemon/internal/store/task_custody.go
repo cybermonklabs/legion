@@ -500,12 +500,12 @@ func TaskLaunchCanReleaseNotice(ctx context.Context, tx pgx.Tx, sent SavedTaskLa
 }
 
 // ReportedTaskNoticeEnded checks the launches of the exact role and session the notice targeted.
-func ReportedTaskNoticeEnded(ctx context.Context, tx pgx.Tx, issue string, role claim.Token, session string, reported []string) (bool, error) {
+func ReportedTaskNoticeEnded(ctx context.Context, tx pgx.Tx, issue string, role claim.Token, session string, reported []string, requireExecutionEnd bool) (bool, error) {
 	var ended bool
 	err := tx.QueryRow(ctx, `select coalesce(bool_or(attempt::text = any($4::text[]))
-		and bool_and(ended_at is not null or execution_ended_at is not null), false)
+		and bool_and(execution_ended_at is not null or (not $5 and ended_at is not null)), false)
 		from task_agent_launches where issue = $1 and claim_token = $2 and session = $3`,
-		issue, role, session, reported).Scan(&ended)
+		issue, role, session, reported, requireExecutionEnd).Scan(&ended)
 	return ended, err
 }
 

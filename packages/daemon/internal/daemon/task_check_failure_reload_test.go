@@ -2490,8 +2490,8 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	replay := testwait.Receive(t, "the send that settles the row", sends)
 	t.Logf("first send %+v, retry %+v", first, replay)
 	if end {
-		if replay.target != other.session || replay.key == "" || replay.key != first.key || replay.status != http.StatusOK || replay.duplicate {
-			t.Errorf("send after A ended = %+v, want a new accepted copy for B", replay)
+		if replay.target != other.session || replay.key == "" || replay.key == first.key || replay.status != http.StatusOK || replay.duplicate {
+			t.Errorf("send after A ended = %+v, want B's own key and a new accepted copy for B", replay)
 		}
 		requireCIFailureReceiptCount(t, r, sessions, other, 1)
 	} else {

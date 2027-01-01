@@ -86,6 +86,9 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 }
 
 func (s *Postgres) PreparedTaskBrief(ctx context.Context, tx pgx.Tx, binding string) (string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return "", err
+	}
 	var text string
 	err := tx.QueryRow(ctx, `select coalesce(prepared_task_brief->>'text', '') from task_agent_launches where binding_id = $1::uuid`, binding).Scan(&text)
 	return text, err

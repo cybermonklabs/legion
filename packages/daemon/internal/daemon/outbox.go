@@ -196,9 +196,16 @@ func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic,
 	if selected != nil {
 		row.TaskCheckFailure = selected
 	}
-	key, err := r.sendKey(ctx, row)
-	if err != nil {
-		return notify.Published{}, err
+	var key string
+	if row.TaskCheckFailure != nil && (row.FirstPublish == nil ||
+		row.FirstPublish.TaskNoticeTarget.Session == "" && target.Session != "") {
+		key = taskCheckFailureSendKey(row, target.Session, row.Refusals)
+	} else {
+		var err error
+		key, err = r.sendKey(ctx, row)
+		if err != nil {
+			return notify.Published{}, err
+		}
 	}
 	if row.FirstPublish == nil || row.FirstPublish.TaskNoticeTarget.Session == "" {
 		if err := r.heldBack(ctx, topic, key); err != nil {
@@ -264,6 +271,16 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 	default:
 		published, err = r.notices.Publish(ctx, topic, first.Message, payload, first.DedupeKey)
 	}
+	if row.TaskCheckFailure != nil && notify.IsRoleServiceRefusal(err) && row.LeaseToken != "" {
+		next := taskCheckFailureSendKey(row, session, row.Refusals+1)
+		counting, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
+		defer cancel()
+		if countErr := store.Transact(counting, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.CountTaskNoticeRefusal(ctx, tx, row, first.DedupeKey, next)
+		}); countErr != nil {
+			return published, fmt.Errorf("%w; counting the CI notice refusal on row %d did not confirm its commit: %w", err, row.ID, countErr)
+		}
+	}
 	if target.Session != "" && target.Attempt == "" && row.TaskCheckFailure != nil && err != nil &&
 		!refusesMessage(err) && !errors.Is(err, notify.ErrHolderUnresponsive) {
 		return published, undecidedTaskNoticeSend{err}
@@ -275,7 +292,7 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 		r.logger().Warn("outbox message ended: it was kept for its role and no session read it; it is not sent again",
 			"row", row.ID, "kind", row.Kind, "issue", row.Issue, "topic", topic, "reason", ended.Reason)
 	}
-	if session != "" {
+	if session != "" || row.TaskCheckFailure != nil {
 		return published, err
 	}
 	return published, r.noteRefusal(ctx, row, err)
@@ -288,13 +305,16 @@ func unreadEnd(taken notify.Published, published error) (outcome string, over bo
 	return "stored for the role", published == nil && taken.Kept
 }
 
+func taskCheckFailureSendKey(row record.OutboxRow, session string, refusals int) string {
+	check := row.TaskCheckFailure
+	identity := strings.Join([]string{"task-ci-failure", row.Issue, strings.ToLower(check.Repository), check.Head, check.Check, session}, "\x00")
+	key := "task-ci:" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(identity)).String()
+	return record.AfterRefusals(key, refusals)
+}
+
 func (r *outbox) sendKey(ctx context.Context, row record.OutboxRow) (string, error) {
 	if row.FirstPublish != nil {
 		return row.FirstPublish.DedupeKey, nil
-	}
-	if check := row.TaskCheckFailure; check != nil {
-		identity := strings.Join([]string{"task-ci-failure", row.Issue, strings.ToLower(check.Repository), check.Head, check.Check}, "\x00")
-		return "task-ci:" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(identity)).String(), nil
 	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -3090,10 +3110,10 @@ func (r *outbox) releaseReportedTaskNotice(ctx context.Context, row record.Outbo
 	var released bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		undecided, err := r.records.UndecidedBefore(ctx, tx, row.ID)
-		if err != nil || undecided {
+		if err != nil {
 			return err
 		}
-		ended, err := store.ReportedTaskNoticeEnded(ctx, tx, row.Issue, claim.Token(target.Role), target.Session, reported)
+		ended, err := store.ReportedTaskNoticeEnded(ctx, tx, row.Issue, claim.Token(target.Role), target.Session, reported, undecided)
 		if err != nil || !ended {
 			return err
 		}

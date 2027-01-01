@@ -243,12 +243,14 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 				return FirstPublish{}, err
 			}
 			if _, err := tx.Exec(ctx, `update outbox set
-				first_publish = first_publish || jsonb_build_object('task_notice_target', $2::jsonb, 'queued_role', $3::text),
+				first_publish = first_publish || jsonb_build_object('task_notice_target', $2::jsonb,
+					'queued_role', $3::text, 'dedupe_key', $5::text),
 				payload = jsonb_set(payload, '{role}', to_jsonb($4::text))
-				where id = $1`, id, string(target), queuedRole, first.TaskNoticeTarget.Role); err != nil {
+				where id = $1`, id, string(target), queuedRole, first.TaskNoticeTarget.Role, first.DedupeKey); err != nil {
 				return FirstPublish{}, fmt.Errorf("keep the CI notice target for outbox row %d: %w", id, err)
 			}
 			stored.TaskNoticeTarget = first.TaskNoticeTarget
+			stored.DedupeKey = first.DedupeKey
 			stored.QueuedRole = queuedRole
 		}
 		return stored, nil
@@ -295,6 +297,21 @@ func ClearFirstTaskNoticePublish(ctx context.Context, tx pgx.Tx, row OutboxRow) 
 	}
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("clear the first CI notice publish for outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
+// CountTaskNoticeRefusal advances the key of a refused CI notice while keeping the saved recipient and content.
+func CountTaskNoticeRefusal(ctx context.Context, tx pgx.Tx, row OutboxRow, refusedKey, nextKey string) error {
+	tag, err := tx.Exec(ctx, `update outbox set refusals = refusals + 1,
+		first_publish = jsonb_set(first_publish, '{dedupe_key}', to_jsonb($4::text))
+		where id = $1 and `+heldUnder("$2")+` and first_publish->>'dedupe_key' = $3`,
+		row.ID, row.LeaseToken, refusedKey, nextKey)
+	if err != nil {
+		return fmt.Errorf("count the CI notice refusal on row %d: %w", row.ID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("count the CI notice refusal on row %d: %w", row.ID, ErrOutboxLeaseLost)
 	}
 	return nil
 }

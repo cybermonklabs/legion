@@ -14,13 +14,16 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -29,7 +32,7 @@ import (
 )
 
 type ciRolePublisher struct {
-	*notify.HTTPPublisher
+	notify.Roles
 	publish func(context.Context, string, string, any, string) (notify.Published, error)
 }
 
@@ -118,9 +121,219 @@ func TestACIFailureReachesTheRoleOfAReportedProducerOnlyWhileItCanReceive(t *tes
 }
 
 func TestACIFailureRetriesASavedReportedProducer(t *testing.T) {
-	for _, state := range []string{"request never arrived", "accepted reply lost", "producer still running"} {
+	for _, state := range []string{"request never arrived", "accepted reply lost", "execution end not recorded"} {
 		t.Run(state, func(t *testing.T) {
 			testCIFailureChoice(t, ciFailureChoiceCase{reportedProducer: state})
+		})
+	}
+}
+
+func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name                                string
+		successor, fallback, lost, accepted bool
+	}{
+		{name: "the same worker reclaims the named role"},
+		{name: "the next worker claims the named role", successor: true},
+		{name: "the architect reclaims the fallback role", fallback: true},
+		{name: "the same worker reclaims a role vacated before its first send", lost: true},
+		{name: "the worker reclaims the role after an accepted reply was lost", lost: true, accepted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			const project, issue, task = "LEGION", "LEGION-208", "default/check"
+			role := mustClaimToken(t, issue, claim.RoleArchitect)
+			if !tc.fallback {
+				var err error
+				role, err = claim.AgentToken("legion", issue, "named-checker")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			live := newRealServiceRigFor(t, project, nil, string(role))
+			session, epoch := live.claims(t, string(role))
+			conn := live.daemon(t, tokenAccount, true)
+			service, err := notify.NewRoleService(project, func() *nats.Conn { return conn })
+			if err != nil {
+				t.Fatal(err)
+			}
+			pub := notify.BySide(service, notify.New(live.listener.url, live.listener.bearer))
+			st := openOutboxStore(t, isolatedOutboxPool(t))
+			records := record.NewStore()
+			if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+				values ($1, $2, $1, 'Check the pull request', 'testing', 1, 'in_progress', 'A', 1)`, issue, project); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.OpenTreeLifecycle(ctx, project, issue, treelifecycle.AuthorityWorkflow); err != nil {
+				t.Fatal(err)
+			}
+			pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
+			definition := dispatch.WorkflowTask{ID: "check", Role: string(claim.RoleTester), Agent: "named-checker", Repository: liveRepo, PullRequest: pull.Number}
+			board := &ciFailureCommandBoard{snapshot: dispatch.WorkflowSnapshot{
+				Issue: issue, Open: true, Plan: &dispatch.WorkflowPlan{}, PullRequests: []dispatch.WorkflowPull{pull},
+				Checks: []dispatch.WorkflowCheckSet{{Repository: liveRepo, Head: pull.Head, Current: true, Serial: 1,
+					Checks: []dispatch.WorkflowCheck{{ID: reloadFailureCheck, State: "no", Reason: "fail", CI: "failure", Cursor: 1}}}},
+			}}
+			var launch store.SavedTaskLaunch
+			if !tc.fallback {
+				take, err := st.ReserveTaskTake(ctx, issue, task, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+					t.Fatal(err)
+				}
+				id := claim.TaskLaunch{Issue: issue, Task: task, Attempt: custodyTestAttempt, Launch: 1}
+				launch, err = st.ReserveTaskLaunch(ctx, id, take.TeamRun, role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RecordTaskSession(ctx, launch, session); err != nil {
+					t.Fatal(err)
+				}
+				board.snapshot.Plan.Tasks = []dispatch.WorkflowTask{definition}
+				board.snapshot.Tasks = []dispatch.WorkflowTaskSlot{{ID: definition.ID, Key: task, Role: definition.Role, Attempt: id.Attempt}}
+				board.snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: id.Attempt, TaskKey: task, Definition: definition, Current: true}}
+			}
+			now := time.Now().UTC()
+			reopen := func() *outbox {
+				return &outbox{pool: st.Pool(), records: record.NewStore(), dispatch: board, project: "legion", dispatchProject: project,
+					notices: pub, log: quietLogger(), now: func() time.Time { return now }}
+			}
+			first := reopen()
+			work := &workflowRuntime{pool: st.Pool(), records: records, outbox: first, log: quietLogger(), now: first.now}
+			if err := work.tellTaskCheckFailures(ctx, board.snapshot); err != nil {
+				t.Fatal(err)
+			}
+			var id int64
+			if err := st.Pool().QueryRow(ctx, `select id from outbox where issue = $1 and task_check_failure is not null`, issue).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			release := func() {
+				t.Helper()
+				request, err := native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{
+					HeldRole: native.HeldRole{Role: string(role), Project: project, HolderEpoch: epoch}, Mode: native.RoleReleaseModeRelease,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if answer, err := native.DecodeRoleEndAnswer(live.calls(t, session, native.RoleCallVerbRelease, request)); err != nil || answer.Result != native.RoleEndResultDone {
+					t.Fatalf("release %s: %+v (%v)", role, answer, err)
+				}
+			}
+			var firstKey, firstMessage string
+			var firstPayload any
+			first.notices = ciRolePublisher{pub, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+				if topic != notify.RoleTopicPrefix+string(role) || firstKey != "" {
+					t.Fatalf("unexpected first publish to %s with key %q", topic, key)
+				}
+				firstKey, firstMessage, firstPayload = key, message, payload
+				if holder, err := pub.RoleHolder(ctx, string(role)); err != nil || holder.Session != session || holder.State != notify.StateLive {
+					t.Fatalf("role holder before the publish=%+v (%v), want live %s", holder, err, session)
+				}
+				if !tc.lost {
+					release()
+					return pub.Publish(ctx, topic, message, payload, key)
+				}
+				if tc.accepted {
+					if got, err := pub.Publish(ctx, topic, message, payload, key); err != nil || got.Holder != session {
+						t.Fatalf("native first send=%+v (%v), want %s", got, err, session)
+					}
+				}
+				return notify.Published{}, notify.ErrNoAnswer
+			}}
+			row := claimedRow(t, first, id)
+			answer := first.execute(ctx, row)
+			first.settle(ctx, row, answer)
+			summary := "at " + pull.Head + "."
+			if tc.lost {
+				if !errors.Is(answer, notify.ErrNoAnswer) {
+					t.Fatalf("lost first answer=%v", answer)
+				}
+				count := 0
+				if tc.accepted {
+					count = 1
+				}
+				live.wantStored(t, "before the vacancy", summary, 0, count)
+				release()
+				now = now.Add(time.Hour)
+				after := reopen()
+				var replayed bool
+				after.notices = ciRolePublisher{pub, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+					if key != firstKey {
+						t.Fatalf("retry after no answer used key %q, want %q", key, firstKey)
+					}
+					replayed = true
+					return pub.Publish(ctx, topic, message, payload, key)
+				}}
+				row = claimedRow(t, after, id)
+				answer = after.execute(ctx, row)
+				after.settle(ctx, row, answer)
+				if !replayed {
+					t.Fatalf("replayed the key at vacancy=%t, answer=%v", replayed, answer)
+				}
+				t.Logf("replayed %q at vacancy, native mailbox copies=%d, answer=%v", firstKey, count, answer)
+			}
+			if !tc.accepted {
+				if !errors.Is(answer, notify.ErrPublishRefused) || !errors.Is(answer, notify.ErrNoHolder) {
+					t.Fatalf("native send at vacancy=%v, want its definite unclaimed refusal", answer)
+				}
+				live.wantStored(t, "while the role is vacant", summary, 0, 0)
+			}
+			recipient := session
+			if tc.successor {
+				recipient, _ = live.claims(t, string(role))
+				if err := st.EndUnstartedTaskLaunch(ctx, launch); err != nil {
+					t.Fatal(err)
+				}
+				nextID := launch.TaskLaunch
+				nextID.Launch++
+				next, err := st.ReserveTaskLaunch(ctx, nextID, launch.TeamRun, role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RecordTaskSession(ctx, next, recipient); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				live.claimsAs(t, string(role), session)
+			}
+			if !tc.accepted {
+				proof, err := pub.Publish(ctx, notify.RoleTopicPrefix+string(role), firstMessage, firstPayload, firstKey)
+				if !errors.Is(err, notify.ErrNoHolder) || !errors.Is(err, notify.ErrPublishRefused) {
+					t.Fatalf("native replay of the old key after %s took the role = %+v (%v), want the saved unclaimed refusal", recipient, proof, err)
+				}
+				now = now.Add(time.Hour)
+				after := reopen()
+				var retryKey, holder string
+				after.notices = ciRolePublisher{pub, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+					got, err := pub.Publish(ctx, topic, message, payload, key)
+					retryKey, holder = key, got.Holder
+					return got, err
+				}}
+				row = claimedRow(t, after, id)
+				answer = after.execute(ctx, row)
+				after.settle(ctx, row, answer)
+				t.Logf("after restart, the first key %q retried as %q for %s: holder=%q, answer=%v", firstKey, retryKey, recipient, holder, answer)
+				base, counted := strings.CutSuffix(retryKey, ":r1")
+				if !counted || (base != firstKey) != tc.successor || holder != recipient {
+					t.Errorf("the retry must count the refusal, use the key for its session, and reach %s", recipient)
+				}
+			}
+			if _, pending := outboxRowOf(t, st.Pool(), id); pending {
+				t.Error("the notice remained pending")
+			}
+			live.wantStored(t, "after the role has a holder again", summary, 0, 1)
+			restarted := reopen()
+			work.outbox, work.records = restarted, restarted.records
+			if err := work.tellTaskCheckFailures(ctx, board.snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if err := restarted.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			live.wantStored(t, "after reconsidering the same failure from another outbox", summary, 0, 1)
+			t.Log("one native mailbox copy and no listener copies remain after reconsidering the same failure")
 		})
 	}
 }
@@ -601,11 +814,39 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 			Commit: pull.Head, PullRequest: &report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number},
 		}}
 		switch tc.reportedProducer {
-		case "request never arrived", "accepted reply lost", "producer still running":
-			arrived := tc.reportedProducer == "accepted reply lost"
-			running := tc.reportedProducer == "producer still running"
-			interrupted := errors.New(tc.reportedProducer)
-			runner.notices = ciRolePublisher{publisher, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+		case "request never arrived", "accepted reply lost", "execution end not recorded":
+			arrived := tc.reportedProducer != "request never arrived"
+			unprovenEnd := tc.reportedProducer == "execution end not recorded"
+			architect, err := claim.NewToken(project, issue, claim.RoleArchitect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fallback := sessions.startController("ci-fallback-"+randomSuffix(t), true)
+			register(fallback, architect)
+			target, err := url.Parse(sessions.listener.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			forward := httputil.NewSingleHostReverseProxy(target)
+			statuses := make(chan int, 1)
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/publish" {
+					forward.ServeHTTP(w, req)
+					return
+				}
+				status := 0
+				if arrived {
+					reply := httptest.NewRecorder()
+					forward.ServeHTTP(reply, req)
+					status = reply.Code
+				}
+				statuses <- status
+				http.Error(w, "Envoy's reply was lost", http.StatusBadGateway)
+			}))
+			t.Cleanup(proxy.Close)
+			cut := notify.New(proxy.URL, dispatch.DaemonSession("LEGION"))
+			var firstKey string
+			runner.notices = ciRolePublisher{cut, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 				var savedRole, savedSession, savedAttempt string
 				if err := st.Pool().QueryRow(ctx, `select first_publish->'task_notice_target'->>'role',
 					first_publish->'task_notice_target'->>'session', first_publish->'task_notice_target'->>'attempt'
@@ -615,35 +856,54 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 				if savedRole != string(named) || savedSession != namedSession.session || savedAttempt != "" || topic != notify.RoleTopicPrefix+savedRole {
 					return notify.Published{}, fmt.Errorf("the first publication did not save the named producer's role and session")
 				}
-				if arrived {
-					if _, err := publisher.Publish(ctx, topic, message, payload, key); err != nil {
-						return notify.Published{}, err
-					}
-				}
-				return notify.Published{}, interrupted
+				firstKey = key
+				return cut.Publish(ctx, topic, message, payload, key)
 			}}
 			row := claimedRow(t, runner, rowID)
 			answer := runner.execute(ctx, row)
-			if !errors.Is(answer, interrupted) {
-				t.Fatalf("interrupt the first publication: %v", answer)
+			var undecided undecidedTaskNoticeSend
+			if !errors.As(answer, &undecided) {
+				t.Fatalf("the first publish with a lost reply returned %v, want an undecided send", answer)
 			}
-			wantNamed := 0
+			wantStatus, wantNamed := 0, 0
 			if arrived {
-				runner.settle(ctx, row, answer)
-				wantNamed = 1
+				wantStatus, wantNamed = http.StatusOK, 1
 			}
-			receivers := []*idleRigController{genericSession, namedSession}
-			assertCIFailureChoiceReceipts(t, publisher, summary, receivers, []int{0, wantNamed})
+			if got := testwait.Receive(t, "the first publish at the proxy", statuses); got != wantStatus {
+				t.Fatalf("the first publish got status %d from Envoy, want %d", got, wantStatus)
+			}
+			runner.settle(ctx, row, answer)
+			var retained bool
+			if err := st.Pool().QueryRow(ctx, `select coalesce(send_fault ? 'undecided_before', false) and lease_token = ''
+				from outbox where id = $1`, rowID).Scan(&retained); err != nil || !retained {
+				t.Fatalf("the settled retry retained undecided_before and released its lease = %t, error %v", retained, err)
+			}
+			t.Logf("first publish: Envoy status=%d, undecided_before=%t", wantStatus, retained)
+			receivers := []*idleRigController{fallback, namedSession, genericSession}
+			assertCIFailureChoiceReceipts(t, publisher, summary, receivers, []int{0, wantNamed, 0})
+			board.snapshot.Tasks[0].ClosedAt = new(now)
 			releaseCIFailureClaim(t, sessions, namedSession)
-			if !running {
-				tag, err := st.Pool().Exec(ctx, `update task_agent_launches set execution_ended_at = now() where binding_id = $1::uuid`, launch.BindingID)
-				if err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("record the reported producer's execution end: %v (%v)", tag, err)
-				}
+			namedSession.beat(nil)
+			tag, err := st.Pool().Exec(ctx, `update task_agent_launches set ended_at = now(),
+				execution_ended_at = case when $2 then now() end where binding_id = $1::uuid`, launch.BindingID, !unprovenEnd)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("record the reported producer's launch end: %v (%v)", tag, err)
 			}
-			after := &outbox{pool: st.Pool(), records: runner.records, supervisor: r.sup, dispatch: board, project: r.project,
-				dispatchProject: "LEGION", notices: publisher, log: quietLogger(), now: runner.now,
-				readNoticeSession: publisher.ReadSessionRegistration}
+			var namedRetries int
+			reopen := func() *outbox {
+				return &outbox{pool: st.Pool(), records: record.NewStore(), supervisor: r.sup, dispatch: board, project: r.project,
+					dispatchProject: "LEGION", notices: ciRolePublisher{publisher, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+						if unprovenEnd && topic == notify.RoleTopicPrefix+string(named) {
+							if key != firstKey {
+								t.Fatalf("direct HTTP retry used key %q, want %q", key, firstKey)
+							}
+							namedRetries++
+						}
+						return publisher.Publish(ctx, topic, message, payload, key)
+					}}, log: quietLogger(), now: runner.now,
+					readNoticeSession: publisher.ReadSessionRegistration}
+			}
+			after := reopen()
 			now = now.Add(time.Hour)
 			row = claimedRow(t, after, rowID)
 			answer = after.execute(ctx, row)
@@ -653,12 +913,8 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 				t.Fatal(err)
 			}
 			t.Logf("retry against the vacant role: saved publication=%t, answer=%v", saved, answer)
-			if !errors.Is(answer, notify.ErrNoHolder) || !errors.Is(answer, notify.ErrPublishRefused) || saved != (arrived || running) {
-				t.Errorf("the vacancy did not preserve or clear the saved publication as expected: saved=%t, answer=%v", saved, answer)
-			}
-			if running {
-				register(namedSession, named)
-				wantNamed = 1
+			if !errors.Is(answer, notify.ErrNoHolder) || !errors.Is(answer, notify.ErrPublishRefused) || saved != unprovenEnd {
+				t.Errorf("the definite vacancy kept the saved publication=%t, want %t: %v", saved, unprovenEnd, answer)
 			}
 			now = now.Add(time.Hour)
 			row = claimedRow(t, after, rowID)
@@ -666,14 +922,65 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 			after.settle(ctx, row, answer)
 			_, pending := outboxRowOf(t, st.Pool(), rowID)
 			t.Logf("final retry: pending=%t, answer=%v", pending, answer)
-			if pending != arrived {
-				t.Errorf("after retry: pending=%t, want %t", pending, arrived)
+			if pending != unprovenEnd {
+				t.Errorf("after retry: pending=%t, want %t", pending, unprovenEnd)
 			}
-			wantGeneric := 0
-			if !arrived && !running {
-				wantGeneric = 1
+			wantFallback := 1
+			if unprovenEnd {
+				wantFallback = 0
 			}
-			assertCIFailureChoiceReceipts(t, publisher, summary, receivers, []int{wantGeneric, wantNamed})
+			assertCIFailureChoiceReceipts(t, publisher, summary, receivers, []int{wantFallback, wantNamed, 0})
+			if pending {
+				if unprovenEnd {
+					register(namedSession, named)
+					now = now.Add(time.Hour)
+					row = claimedRow(t, after, rowID)
+					after.settle(ctx, row, after.execute(ctx, row))
+					if _, pending := outboxRowOf(t, st.Pool(), rowID); pending {
+						t.Error("the notice did not settle after the producer returned")
+					}
+					if namedRetries < 2 {
+						t.Errorf("made %d retries to the reported role, want retries both while vacant and after the session returned", namedRetries)
+					}
+					t.Logf("direct HTTP reused %q for %d retries and the returning session still has one copy", firstKey, namedRetries)
+					assertCIFailureChoiceReceipts(t, publisher, summary, receivers, []int{0, 1, 0})
+				}
+				return
+			}
+
+			restarted := reopen()
+			w.records, w.outbox = restarted.records, restarted
+			if err := w.tellTaskCheckFailures(ctx, board.snapshot); err != nil {
+				t.Fatal(err)
+			}
+			queued := func() []int64 {
+				t.Helper()
+				var ids []int64
+				if err := st.Pool().QueryRow(ctx, `select array(select id from outbox where issue = $1 and task_check_failure is not null)`, issue).Scan(&ids); err != nil {
+					t.Fatal(err)
+				}
+				return ids
+			}
+			if got := queued(); len(got) != 0 {
+				t.Fatalf("after restarting the outbox, the same failure queued %v, want no rows", got)
+			}
+			assertCIFailureChoiceReceipts(t, publisher, summary, receivers, []int{1, wantNamed, 0})
+			board.snapshot.PullRequests[0].Head = reloadFailureOtherHead
+			board.snapshot.Checks[0].Head = reloadFailureOtherHead
+			if err := w.tellTaskCheckFailures(ctx, board.snapshot); err != nil {
+				t.Fatal(err)
+			}
+			ids := queued()
+			if len(ids) != 1 {
+				t.Fatalf("new failing head queued %v, want one notice", ids)
+			}
+			row = claimedRow(t, restarted, ids[0])
+			answer = restarted.execute(ctx, row)
+			restarted.settle(ctx, row, answer)
+			if _, pending := outboxRowOf(t, st.Pool(), ids[0]); pending || answer != nil {
+				t.Fatalf("new failing head did not settle: pending=%t, answer=%v", pending, answer)
+			}
+			assertCIFailureChoiceReceipts(t, publisher, ciFailureSummary(reloadFailureOtherHead), receivers, []int{1, 0, 0})
 			return
 		}
 		switch tc.reportedProducer {
