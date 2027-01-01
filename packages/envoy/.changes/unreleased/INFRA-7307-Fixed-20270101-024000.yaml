@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When the Legion fence refuses a daemon's close of an issue, the close ends at once. Before, it tried
+  to settle each of the issue's documents up to three times, and each try was refused again.
+time: 2027-01-01T02:40:00Z
+custom:
+  Issue: INFRA-7307
