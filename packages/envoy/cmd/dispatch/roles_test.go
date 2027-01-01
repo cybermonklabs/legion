@@ -46,7 +46,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"compaction sweep", "display tree fill", "version pass", "version words", "HNSW freeze", "edit notices", "block index reconciliation",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
 		"CI verify", "kept backlink counts", "table sizes", "access losses", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
-		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "Legion state intake", "search coverage counts", "search coverage report",
+		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "Legion state intake", "search coverage report",
 		"suggestion outcome sweep", "check states settler", "maintenance sweep", "delivery resume",
 		"registry prune", "event store migrations", "boot repairs", "CI intake", "tester wait notices",
 	}

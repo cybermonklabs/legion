@@ -114,7 +114,7 @@ var writtenAgainBy = map[string]string{
 	"20261231231143_primary_key_stamp_read.up.sql":          "each stamp gives the keys that its first form gave, and only reads a parent by its id",
 	"20270101160000_going_rows_closed.up.sql":               "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
 	"20270101105524_search_text_versions_both_kinds.up.sql": "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
-	"20270101120000_pull_request_repository_names.up.sql":   "the first function judges a pull request under the one name asked, and no row keeps its answer",
+	"20270101195800_pull_request_repository_names.up.sql":   "the first function judges a pull request under the one name asked, and no row keeps its answer",
 	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
 }
 
