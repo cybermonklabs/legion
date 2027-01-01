@@ -1178,8 +1178,8 @@ Its `check_wait` is the check wait configured when the bot stored the push's fir
 The bot waits twice that wait only before it gives up on a listed check that has not reported; it records the same wait when it stores lost work for another reason, such as a GitHub run that ended with no result or a build-service run with no result, so `check_wait` does not say that the bot waited.
 `check_wait` is always present and is null only for lost work that a release before it stored.
 For a staging that holds a pull request the reader does not see, these works and jobs have empty names, as the staging's `cancels` do.
-Each staging gives `tested_at`, the database time at which the bot stored a passed verdict (`merge_bot_stagings.tested_at`), as stored.
-It is null for a staging that did not pass, and for a passed staging that an earlier build ended before it stored this time.
+Each staging gives `tested_at`, the database time at which the bot stored a `passed` or `lands` verdict (`merge_bot_stagings.tested_at`), as stored.
+It is null for a staging with any other verdict, and for a `passed` or `lands` staging that an earlier build ended before it stored this time.
 
 Each staging records the tester that started it, `github` or `build` (`merge_bot_stagings.tester`),
 and a restart tests the same commit under that tester.
