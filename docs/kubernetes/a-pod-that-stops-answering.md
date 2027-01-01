@@ -39,6 +39,7 @@ A start that waits for the mark is not charged to the agent.
 The daemon takes the mark off when it sees a proof that the old pod ended:
 
 - the kubelet reports the end of the container, or
+
 - Kubernetes deletes the pod because its node is gone (the condition `DisruptionTarget` with the reason `DeletionByPodGC`).
 
 The claim's `lastDeathCause` then says that the pod was replaced because its launcher no longer answered.
@@ -52,6 +53,7 @@ When there is none, the notice is a comment on the issue, and the fleet alert `c
 
 - The pod is still there: retire its node.
   When Kubernetes confirms the end of the pod, the new pod starts by itself.
+
 - The pod is gone, for example because a person deleted it by force: make sure that its node is gone, then take the mark off with the command in the notice.
   `kubectl annotate sandboxes.agents.x-k8s.io -n <namespace> <sandbox> legion.dev/frozen-pod-`
 
