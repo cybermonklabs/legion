@@ -90,6 +90,8 @@ func TestANewOwnerBeginsOnlyWithEveryRowAndMark(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	newest, _ := rig.row(behind)
+	rig.put(rig.rowKey(behind), newest)
 	for _, c := range []struct {
 		name     string
 		above    uint64
@@ -114,7 +116,10 @@ func TestANewOwnerBeginsOnlyWithEveryRowAndMark(t *testing.T) {
 			if c.starting {
 				member.Answers(func(ofSubjects bool) bool { return ofSubjects && counts.Add(1) <= 4 })
 			}
-			start := testwait.Receive(t, "the slice to be taken", rig.takingWith(d))
+			start, err := Take(rig.ctx, Config{Slice: rig.slice, RetryEvery: 20 * time.Millisecond}, d)
+			if err != nil {
+				t.Fatalf("the reader left out %s twice, and the takeover ended with %v, want the new owner to begin", c.name, err)
+			}
 			if _, stands := start.Behind[behind]; !stands || len(start.Rows) != 2 {
 				t.Fatalf("the reader left out %s twice, and the new owner begins with %d rows and the mark %t, want both rows and the mark", c.name, len(start.Rows), stands)
 			}

@@ -115,6 +115,7 @@ func (c *core) placeAnswered(p native.FanoutPlace, m *route.Message, answer stat
 		}
 		c.placed, c.placedMessage, c.written, c.placeWritten = p, m, true, time.Now()
 		c.front.committed(p)
+		c.wakes.passed(p)
 		c.r.count.places.Add(1)
 		for len(c.passing) > 0 && c.passing[0] <= p.LogSeq {
 			passed := c.passing[0]
