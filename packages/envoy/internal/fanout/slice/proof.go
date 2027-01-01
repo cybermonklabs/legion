@@ -317,7 +317,7 @@ func (c *core) prove(s *session, entry storedEntry) {
 		}
 	}
 	if entry.found.damaged && !entry.found.tellsOfDamage() {
-		c.tellDamaged(s)
+		c.tellDamaged(s, due{})
 	}
 }
 
@@ -447,7 +447,7 @@ func (c *core) proveDeeper(s *session, above uint64) {
 			}
 			s.settling = false
 			if newest.damaged {
-				c.tellDamaged(s)
+				c.tellDamaged(s, due{})
 			}
 			c.landed(s, newest)
 			c.send(s)
