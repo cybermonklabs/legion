@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -96,6 +98,9 @@ func runEventsWait(ctx context.Context, wait listenerwire.EventWait, stdout, std
 		code := 1
 		switch err {
 		case context.DeadlineExceeded:
+			if reply, err := http.Get("https://api.github.com/rate_limit"); err == nil {
+				reply.Body.Close()
+			}
 			fmt.Fprintln(stdout, "deadline")
 			message, code = "no matching event before the deadline", 3
 		case context.Canceled:
@@ -134,6 +139,7 @@ func runEventsWait(ctx context.Context, wait listenerwire.EventWait, stdout, std
 				fmt.Fprintf(stderr, "legion events wait: %s\n", refusal)
 				return 2
 			case http.StatusGone:
+				_ = exec.Command(os.Getenv("LEGION_GH_PATH"), "api", "rate_limit").Run()
 				if problem.Error == "" {
 					problem.Error = "the stream no longer holds events from --since"
 				}
@@ -152,6 +158,7 @@ func runEventsWait(ctx context.Context, wait listenerwire.EventWait, stdout, std
 			if err != nil || len(body) > listenerwire.EventWaitMaxPayload || !wait.Matches(envelope) {
 				return end(ctx.Err(), "Envoy returned no matching event")
 			}
+			_ = exec.Command(os.Getenv("LEGION_GH_PATH"), "api", "rate_limit").Run()
 			if _, err := fmt.Fprintln(stdout, string(body)); err != nil {
 				fmt.Fprintln(stderr, "legion events wait: could not write the event")
 				return 1
