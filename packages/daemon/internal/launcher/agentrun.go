@@ -92,8 +92,7 @@ func (p *agentProcess) Wait() error {
 // nil only when nothing of the role is left. In a microVM the launcher holds the role's user
 // namespace and sweeps it; outside one role-init is the init of a PID namespace of its own, so its
 // end ends the role with it. With no namespaces at all the launcher ends every process below itself
-// (endScope); as the first process of its container it ends the program's group here, and
-// the rest once the program has ended (cleanExitedGeneration).
+// (endScope), or without Config.ReapOrphans the program's group alone.
 func (p *agentProcess) End(ctx context.Context) error {
 	active := p.active
 	if active.process == nil {
@@ -448,7 +447,8 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 	if state.Conversation == "" {
 		d.active.agentRun = nil
 	} else {
-		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn, WantsTask: state.WantsTask}
+		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn,
+			WantsTask: state.WantsTask, EndsUnsent: state.EndsUnsent}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true

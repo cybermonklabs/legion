@@ -43,6 +43,9 @@
       ],
       "type": "string"
     },
+    "passes_over_version": {
+      "type": "integer"
+    },
     "plan_attempt": {
       "type": "string"
     },

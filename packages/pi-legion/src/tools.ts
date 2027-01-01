@@ -764,10 +764,13 @@ export function createLegionTool(deps: {
         PHASE_OP_SENTENCES.reportDefect +
         PHASE_OP_SENTENCES.readBuild +
         "### Architect operations\n\n" +
-        "- `withdraw_defect (issue, defect, reason)`: Withdraw a defect on an issue you own. Copy the ID from `report_defect`. " +
+        "- `withdraw_defect (issue, defect, reason)`: Withdraw a defect on an issue you own. " +
+        "Copy the ID from `report_defect`. Legion records some reasons itself, such as one for an unmerged task commit, and gives no ID for them: " +
+        "call `withdraw_defect` with an ID the issue does not hold, such as `list`. The `DEFECT_NOT_FOUND` refusal names the ID and kind of each open defect, and changes nothing. " +
         "Give a brief reason without a decision block. On `DEFECT_REASON_TOO_LONG`, shorten the reason and retry. " +
         "For a failed check, change the Verification document and obtain approval instead. " +
-        "If the defect records an unmerged task commit, it needs proof that a merge contains that commit. " +
+        "If the defect records an unmerged task commit, you can withdraw it only when Dispatch shows each pull request of that commit closed without a merge, " +
+        "and shows the commit of each other open or merged pull request of the issue. Otherwise merge that commit. " +
         "An ordinary defect already carried by a merged change cannot be withdrawn. " +
         "Ask the person who requested new work to mark the issue done if that request should end without a pull request. " +
         "A successful withdrawal returns the defect ID and `withdrawn` state.\n" +
@@ -890,9 +893,9 @@ export function createLegionTool(deps: {
         "  - For an administrative close, ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch.\n" +
         "- If the child's open pull request should not merge, remove it from the merge queue first (`dequeuePullRequest` in GraphQL). " +
         "Close it with your own GitHub App (`gh pr close`) before you message the child's architect, or immediately if the child already closed.\n" +
-        "- Cancellation stops the child's local work. On an ordinary or verified close, Legion can keep an open retro and a merged child's production check. " +
-        "Legion keeps their current turns and pods they still need. The notice to a kept worker ends its phase work and tells a retro worker that the retro follows.\n" +
-        "- Say why in a Dispatch comment on the child. Leave children already at `done` unchanged, because a move out of `done` ends an open production check.\n" +
+        "- Cancellation stops the child's local work. On an ordinary or verified close, Legion can keep an open retro, with the current turn and the pod it still needs. " +
+        "The notice to the retro worker ends its phase work and tells it that the retro follows.\n" +
+        "- Say why in a Dispatch comment on the child. Leave children already at `done` unchanged.\n" +
         "- Read the child with `dispatch read --issue <KEY>` to confirm its status. For a recorded child, check `read_record` before you rely on Legion having applied that status. " +
         "For a child Legion never recorded, use Dispatch: `done` and `icebox` stop it holding the parent. `backlog` and `triage` do not. " +
         "If a child cannot finish or take one of these moves, ask a person and wait for the answer before accepting or closing.\n" +
@@ -927,20 +930,18 @@ export function createLegionTool(deps: {
         "- `replace_pod (issue)`: Request replacement of an issue pod in your project. " +
         "Use this instead of deleting the Sandbox, which gives no role time to push. " +
         "Before requesting, read the issue and note `locator.sandbox.podUid`. Give `issue` to `read_state`. Push work you can save. " +
-        "Legion asks affected roles to push and answer `ready_for_update`. " +
-        "The round can proceed early if every role it asks answers, no turn runs and activity reports since the last turns show no running background work. " +
-        "At the bound Legion stops waiting for these conditions. " +
+        "Legion asks no role to answer. The round replaces the pod once nothing holds it, with no time limit: no turn runs, " +
+        "no role has begun a task that is still unfinished, and no role's last activity report names background work that runs. " +
         "What is not on origin when Legion replaces the pod is lost with its disk, unless the disk is a kept volume. Nobody looks for it first. " +
-        "The round asks no role that is queued or failed to start, so make sure that their work is on origin before you request.\n" +
+        "A role that is queued or failed to start holds nothing, so make sure that its work is on origin before you request.\n" +
         "  - Use this response's `reasons`, even if `opened` is false and the round was already open.\n" +
-        "  - An unready repository cache that the replacement needs can hold the round past its bound. " +
+        "  - An unready repository cache that the replacement needs can also hold the round. " +
         "A replacement that reuses a complete checkout of the same repository on its kept volume need not wait for the cache pod to finish cloning. " +
         "Legion still checks the cache resources needed for provisioning. " +
-        "Legion tells the issue's architect once if an open round remains blocked past its bound. " +
         "You get no notice when an automatic round has not opened because its cache is not ready.\n" +
         "  - The result gives `round`, `reasons` and `opened`. If `opened` is false, the request returned an existing round. " +
         "Read the same issue again with `read_state`. While any claim's `updateRound` matches `round`, the round is still open. " +
-        "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry just because the bound passed. " +
+        "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry because the round is still open. " +
         "Once no claim carries that round, compare the current pod UID with the original. An unchanged UID then means the round ended without a replacement. " +
         "A failed read or a record with no current pod UID does not show whether Legion replaced the pod.\n" +
         "  - Wait for resume on `PROJECT_PAUSED` or `POD_HELD_BY_PAUSE`. The latter means the project paused after Legion read it as running. " +
@@ -980,13 +981,13 @@ export function createLegionTool(deps: {
         "- On `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED`, check `read_state` and let the indicated turn, compaction or launch settle. " +
         "A missing or unreadable process record is not proof that the process is gone.\n\n" +
         "\n#### Project controls\n\n" +
-        "- `pause (reason)`: Pause the project without naming an issue. Legion stops admitting issues and retains agents' conversations and pods. " +
-        "Roles other than the controller stop at turn end, or immediately if idle. Their queued tasks, wakes and notices wait for `resume`. " +
-        "`stop` still works during a pause. `fresh_session`, `compact`, `retry` and `replace_pod` are refused. " +
+        "- `pause (reason)`: Pause the project without naming an issue. Legion holds new admissions, starts and task delivery. " +
+        "Running agents keep their processes, conversations and pods. The controller can still receive work during its own pause. " +
+        "`stop` still works during a pause. `fresh_session`, `compact`, `retry` and `replace_pod` are refused for held roles. " +
         "A release in progress can prevent a pause. A second pause does not replace the current one.\n" +
         "- `resume`: End the project's pause, including one the operator started. " +
-        "Legion starts the roles the pause stopped whose issues are still in the workflow and outside `backlog`. " +
-        "Starts follow the configured wake rate, or happen immediately if none is set. Roles on issues in `backlog` stay stopped. " +
+        "Legion releases eligible work. Starts follow the configured wake rate, or happen immediately if none is set. " +
+        "Roles on issues in `backlog` stay stopped. " +
         "The result shows the ended pause and how many items it released. A project without an active pause does not resume.\n" +
         "- `set_p0_bound (bound or unbounded, reason)` and `clear_p0_bound (reason)`: Override or restore the configured limit on P0 slots. Neither takes an issue. " +
         "Change it only on a person's instruction and cite it in `reason`. P0 priority comes from the issue or its nearest ancestor with a priority. " +

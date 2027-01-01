@@ -541,7 +541,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			rig.sup.deps.RoleCommits = func(_ context.Context, _ string, role claim.Role) (bool, error) {
 				return role != claim.RoleRetro, nil
 			}
-			life, err := st.OpenTreeLifecycle(ctx, rig.project, issue, treelifecycle.AuthorityWorkflow)
+			_, err := st.OpenTreeLifecycle(ctx, rig.project, issue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -559,7 +559,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 					t.Fatal(err)
 				}
 				m, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: token, Project: rig.project,
-					Issue: issue, Tree: issue, TreeEpoch: life.Epoch, Role: role, State: supervise.StateQueued})
+					Issue: issue, Tree: issue, Role: role, State: supervise.StateQueued})
 				if err != nil {
 					t.Fatal(err)
 				}

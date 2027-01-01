@@ -38,6 +38,12 @@ Each item below names a function, then what it does.
 
   choose the GitHub route, the key route where `LEGION_E2E_REVIEW_APP_KEY_COMMAND` is given and the proxy route otherwise, read and write that route's `github_apps` block ([`lib/github-apps.sh`](./github-apps.md#libgithub-appssh)), and note each role's App and the proof human's credential in one line
 
+- `make_state_dir`
+
+  makes the daemon's state directory `$state`, mode 0700, whose `secrets` is a link to a private directory of the run in `/dev/shm`:
+  the daemon writes there each pane's GitHub credential, a clone's token and, on the proxy route, the address of the broker's proxy with its password, and a failed run keeps `$state` but never `/dev/shm`;
+  the daemon of an older release tree, which `multi-task-release.sh` can run, keeps a clone's token directly in `$state` while it clones
+
 - `start_listener`, `start_dispatch [VAR=VALUE…]`
 
   the Envoy listener, whose machine id is `deployment_tag` and the shell's pid, and the scratch Dispatch, each on a port the kernel chose and held until it serves, on `rig_path`, so neither finds the proof human's `gh`;

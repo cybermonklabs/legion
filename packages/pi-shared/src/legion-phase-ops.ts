@@ -436,8 +436,7 @@ export function legionToolDescription(host: {
     "Do not use `return_to` in a task-form plan.\n\n" +
     "For a bound production task, send `summary`, the copied `task_report` and `verdict: pass` or `verdict: fail`. " +
     "Set `report` to JSON text with `head` equal to the recorded merge commit named in the brief. " +
-    "Omit `check_opened_at`, `look_id`, `wake_at` and `failed_tasks`. Do not report a verdict without live evidence. " +
-    "If you can name a deadline for another observation, use `declare_wait` with `waiting_on` and `wake_at`.\n\n" +
+    "Omit `check_opened_at`, `look_id`, `wake_at` and `failed_tasks`. Do not report a verdict without live evidence.\n\n" +
     "Dispatch verifies the reporting session against the saved launch. An `accepted` receipt records the report. " +
     "`applied` means the report took effect. `returned` gives the reason the report did not apply. " +
     "A `historical` receipt records old work without advancing the current task. " +
@@ -509,10 +508,7 @@ export function legionToolDescription(host: {
     "Use `look_id` only with `check_opened_at`. " +
     "Use `summary` and a `verdict` of `pass`, `fail` or `pending`. Omit `task_report`, `report`, `return_to` and `failed_tasks`. " +
     "Report `pending` if production is not running the merge or a requirement still needs evidence from production. " +
-    "Give `wake_at` as an RFC 3339 time with seconds for `pending` before the last look. " +
-    "Omit `wake_at` for `pass` or `fail`, or if the task says this is the last look. " +
-    "A last-look `pending` closes the check as not run. " +
-    "A `pass` or `fail` closes the check. These reports complete no phase.\n\n" +
+    "Omit `wake_at`. Each report closes the check, a `pending` one as not run: no look follows it. These reports complete no phase.\n\n" +
     "The daemon first checks the opening time, then the assigned role, then whether `look_id` names the current look. " +
     "Use the current look task to correct the opening time or ID. Only the assigned role can report. " +
     "On `CHECK_LOOK_NOT_SERVED`, use the production-check fields if you serve a look in `verifying`. " +

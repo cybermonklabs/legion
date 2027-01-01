@@ -394,7 +394,6 @@ github_apps:
     app_id: "22"
     private_key: review-key
 linger_hours: 96
-production_check_hours: 48
 hooks:
   - name: back-to-implementing
     on: work_back
@@ -430,8 +429,8 @@ hooks:
 	if cfg.GitHubApps.Review.AppID != "22" || cfg.GitHubApps.Review.PrivateKey != "review-key" {
 		t.Errorf("review app = %#v", cfg.GitHubApps.Review)
 	}
-	if cfg.Linger != 96*time.Hour || cfg.ProductionCheckBound != 48*time.Hour {
-		t.Errorf("Linger=%s ProductionCheckBound=%s, want 96h and 48h", cfg.Linger, cfg.ProductionCheckBound)
+	if cfg.Linger != 96*time.Hour {
+		t.Errorf("Linger=%s, want 96h", cfg.Linger)
 	}
 	if want := []Hook{{
 		Name: "back-to-implementing", On: HookEventWorkBack, Every: 2,
@@ -2346,7 +2345,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "gates", line: "gates: {design: off}", class: modelled},
 		{key: "github_apps", line: "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}}", class: modelled},
 		{key: "linger_hours", line: "linger_hours: 72", class: modelled},
-		{key: "production_check_hours", line: "production_check_hours: 336", class: modelled},
+		{key: "production_check_hours", line: "production_check_hours: 336", class: warned},
 		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
 		{key: "goal_check_interval_minutes", line: "goal_check_interval_minutes: 0.05", class: modelled},
 		{key: "stalled_tree_notice_hours", line: "stalled_tree_notice_hours: 5.5", class: modelled},
@@ -2356,11 +2355,11 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "blocker_merge_ends_wait", line: "blocker_merge_ends_wait: true", class: warned},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
-			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
+			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker anything; remove pod_update_retask_hours from legion.yaml",
 		},
 		{
 			key: "pod_update_notice_hours", line: "pod_update_notice_hours: 4", class: warned,
-			want: "setting pod_update_notice_hours changes nothing: the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+			want: "setting pod_update_notice_hours changes nothing: no update round tells the controller that it is held; remove pod_update_notice_hours from legion.yaml",
 		},
 		{
 			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,

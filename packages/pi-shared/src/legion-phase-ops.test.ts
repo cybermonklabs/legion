@@ -3127,8 +3127,8 @@ test("a rated completion whose record does not say its claim serves a retro take
   }
 });
 
-test("the check's last look asks for no wake: a pending there is posted without one", async () => {
-  const { ops, posted } = closedRuntime(implementer, checkRecord({ last: true }));
+test("a pending check report asks for no wake: it is posted without one", async () => {
+  const { ops, posted } = closedRuntime(implementer, checkRecord());
   await expect(
     executePhaseOp(ops, {
       op: "handoff_complete",

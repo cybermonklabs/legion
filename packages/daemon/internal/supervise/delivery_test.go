@@ -1776,12 +1776,6 @@ func TestASuspensionsTakeBackOfAConfirmationIsOneWriteWithTheClaim(t *testing.T)
 	}
 	wantNoSuspendedConfirmed("the suspension")
 
-	const round = "pod:test-round"
-	h.m.mu.Lock()
-	h.m.claim.UpdateRound = round
-	h.m.mu.Unlock()
-	_, _ = h.m.PodUpdateTold(h.ctx, round)
-	wantNoSuspendedConfirmed("the round's told mark")
 	h.store.fail("PutDelivery", nil)
 	gated.release <- struct{}{}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)

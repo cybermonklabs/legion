@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -83,7 +84,7 @@ func seedSandboxCheckCutover(t *testing.T) *Store {
 func retireSandboxChecksFor(t *testing.T, st *Store, project string) {
 	t.Helper()
 	st.Pool().UseProject(project)
-	if err := st.RetireObsoleteWorkAtBoot(t.Context(), project); err != nil {
+	if err := st.RetireObsoleteWorkAtBoot(t.Context(), project, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -203,8 +204,11 @@ func TestTheSandboxCheckCutoverNeedsBothCloseForms(t *testing.T) {
 		t.Fatalf("the control found %d close-role predicates to remove, want 1", n)
 	}
 	broken := strings.Replace(queueSandboxCheckCloses, rolesPredicate, "", 1)
-	for _, sql := range []string{broken, retireSandboxCheckBundles} {
-		if _, err := st.Pool().Exec(t.Context(), sql, "LEGION"); err != nil {
+	for _, apply := range []struct {
+		sql  string
+		args []any
+	}{{broken, []any{"LEGION", time.Now()}}, {retireSandboxCheckBundles, []any{"LEGION"}}} {
+		if _, err := st.Pool().Exec(t.Context(), apply.sql, apply.args...); err != nil {
 			t.Fatalf("apply the Close-only variant: %v", err)
 		}
 	}
@@ -492,13 +496,13 @@ func TestTheSandboxCheckCutoverLeavesOtherProjectsUntilTheirOwnBoot(t *testing.T
 	}
 	execAll(t, st, `update claims set update_head = 'earlier-daemon-head'
 		where project = 'foreign' and issue = 'FOREIGN-900'`)
-	if err := own.RetireObsoleteWorkAtBoot(ctx, "LEGION"); !errors.Is(err, pg.ErrNoEpoch) {
+	if err := own.RetireObsoleteWorkAtBoot(ctx, "LEGION", time.Now()); !errors.Is(err, pg.ErrNoEpoch) {
 		t.Fatalf("retirement before taking the epoch = %v, want ErrNoEpoch", err)
 	}
 	if _, err := own.PG().TakeEpoch(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := own.RetireObsoleteWorkAtBoot(ctx, "LEGION"); err != nil {
+	if err := own.RetireObsoleteWorkAtBoot(ctx, "LEGION", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := rowsAsText(t, st, legacyHead); !slices.Equal(got, []string{"earlier-daemon-head"}) {
@@ -519,7 +523,7 @@ func TestTheSandboxCheckCutoverLeavesOtherProjectsUntilTheirOwnBoot(t *testing.T
 	if _, err := foreign.PG().TakeEpoch(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := foreign.RetireObsoleteWorkAtBoot(ctx, "FOREIGN"); err != nil {
+	if err := foreign.RetireObsoleteWorkAtBoot(ctx, "FOREIGN", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := rowsAsText(t, st, `select payload->>'reason' from outbox where project = 'FOREIGN' order by id`),

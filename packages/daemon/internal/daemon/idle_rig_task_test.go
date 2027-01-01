@@ -29,21 +29,23 @@ import (
 )
 
 type idleRigTaskWork struct {
-	rig        *idleWakeRig
-	t          *testing.T
-	fail       func(format string, args ...any)
-	publish    func(subject string, data []byte)
-	project    string
-	mu         sync.Mutex
-	held       map[string][]idleRigTaskGiven
-	runs       map[string]string
-	folds      map[string]int
-	launches   map[string][]dispatch.WorkflowLaunch
-	attempts   map[string]string
-	teams      map[string]string
-	slots      map[string]idleRigTaskSlot
-	takes      map[string]idleRigTaskTake
-	executions map[string]idleRigTaskExecution
+	rig         *idleWakeRig
+	t           *testing.T
+	fail        func(format string, args ...any)
+	publish     func(subject string, data []byte)
+	project     string
+	mu          sync.Mutex
+	held        map[string][]idleRigTaskGiven
+	runs        map[string]string
+	folds       map[string]int
+	launches    map[string][]dispatch.WorkflowLaunch
+	attempts    map[string]string
+	teams       map[string]string
+	slots       map[string]idleRigTaskSlot
+	takes       map[string]idleRigTaskTake
+	executions  map[string]idleRigTaskExecution
+	reports     map[string]report.Receipt
+	reportsRead map[string]int
 }
 
 type idleRigTaskGiven struct {
@@ -140,6 +142,41 @@ func (w *idleRigTaskWork) foldsOf(issue, attempt string) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.folds[issue+"/"+attempt]
+}
+
+// reportTask has Dispatch hold an accepted report of the role's current attempt, for the launch the
+// daemon bound last, and announces the change of the issue's task. It returns the attempt, or why it
+// reported nothing: the rig holds no current attempt of the task, or the daemon bound no launch of it.
+func (w *idleRigTaskWork) reportTask(issue string, role claim.Role) (attempt, none string) {
+	w.mu.Lock()
+	at := slices.IndexFunc(w.held[issue], func(given idleRigTaskGiven) bool { return given.key == string(role) })
+	if at < 0 || w.held[issue][at].attempt == "" {
+		w.mu.Unlock()
+		return "", fmt.Sprintf("the rig holds no current attempt of the %s task of %s", role, issue)
+	}
+	attempt = w.held[issue][at].attempt
+	rows := w.launches[issue+"/"+attempt]
+	if len(rows) == 0 {
+		w.mu.Unlock()
+		return "", fmt.Sprintf("the daemon bound no launch of attempt %s of the %s task of %s", attempt, role, issue)
+	}
+	last := rows[len(rows)-1]
+	if w.reports == nil {
+		w.reports, w.reportsRead = map[string]report.Receipt{}, map[string]int{}
+	}
+	w.reports[issue+"/"+attempt] = report.Receipt{ID: "report-" + attempt, Issue: issue, Run: attempt, Launch: last.Number,
+		Session: last.Session, Status: report.Accepted}
+	publish := w.taskChangedLocked(issue, string(role), map[string]string{"kind": "system", "id": "task-workflow"})
+	w.mu.Unlock()
+	publish()
+	return attempt, ""
+}
+
+// reportReadsOf is how many workflow snapshots that hold the report of the attempt Dispatch served.
+func (w *idleRigTaskWork) reportReadsOf(issue, attempt string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.reportsRead[issue+"/"+attempt]
 }
 
 func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
@@ -717,9 +754,14 @@ func (w *idleRigTaskWork) foldTasksLocked(key string, snapshot *dispatch.Workflo
 		}
 		folded = append(folded, task.earlier...)
 		if task.attempt != "" {
-			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
+			current := dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
 				TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.project,
-				PlanID: plan.ID, Current: true, Launches: slices.Clone(w.launches[key+"/"+task.attempt])})
+				PlanID: plan.ID, Current: true, Launches: slices.Clone(w.launches[key+"/"+task.attempt])}
+			if receipt, reported := w.reports[key+"/"+task.attempt]; reported {
+				current.Report = &receipt
+				w.reportsRead[key+"/"+task.attempt]++
+			}
+			snapshot.Attempts = append(snapshot.Attempts, current)
 			folded = append(folded, task.attempt)
 		}
 	}

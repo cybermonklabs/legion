@@ -404,18 +404,6 @@ func spareClaim(spared []claim.Token, agent claim.Token) []claim.Token {
 	return spared
 }
 
-func (e *Engine) retroHoldsCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) (bool, error) {
-	open, err := e.store.OpenRetrosOfIssue(ctx, tx, issue.Key)
-	if err != nil || len(open) == 0 {
-		return false, err
-	}
-	worker, err := checkWorker(ctx, e.store, tx, issue, check)
-	if err != nil {
-		return false, err
-	}
-	return worker != "" && slices.ContainsFunc(open, func(retro record.RunRetro) bool { return retro.Agent == worker }), nil
-}
-
 func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.RetroReport) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -776,10 +764,6 @@ func (e *Engine) endArchitectAfterRetros(ctx context.Context, tx pgx.Tx, root re
 func (e *Engine) closeTreeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, open []record.RunRetro, ended time.Time) error {
 	if len(open) > 0 || root.LingerUntil == nil || e.now().Before(*root.LingerUntil) {
 		return nil
-	}
-	checks, err := e.checksTheLingerWaitsOn(ctx, tx, root.Tree)
-	if err != nil || len(checks) > 0 {
-		return err
 	}
 	expired, err := e.store.Processed(ctx, tx, "outbox", LingerEventID(root.Key, root.Generation))
 	if err != nil || !expired {
