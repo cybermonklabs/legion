@@ -32,6 +32,9 @@ const (
 	windowReadinessCheckBatch    = 20
 	windowReadinessStartRetry    = time.Second
 	windowReadinessStartRetryMax = 5 * time.Minute
+	// windowReadinessConfirmations is how many times a read lists the open pull requests again to
+	// confirm its full read, while pull requests open or close during the list.
+	windowReadinessConfirmations = 3
 )
 
 const windowReadinessPullIDs = `fullDatabaseId repository{fullDatabaseId}`

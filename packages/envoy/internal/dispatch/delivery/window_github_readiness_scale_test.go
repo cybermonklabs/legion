@@ -277,6 +277,65 @@ func TestGitHubReadinessCensusFitsItsBudget(t *testing.T) {
 	}
 }
 
+// TestGitHubReadinessReadOfALargeRepositoryCompletes paces a readiness read whose GitHub time, under
+// its share (windowReadinessSweepShare), takes longer than windowReadinessSweepTimeout. So did each
+// read of theorem-labs/agent-infra, 1,110 open pull requests, on 2027-01-01 (INFRA-8862): every
+// try ended at that bound, the repository never got a completion, and the window gave way on every
+// pull request. A read's bound grows with the open pull requests Dispatch holds of the repository,
+// so this read of 400 completes.
+func TestGitHubReadinessReadOfALargeRepositoryCompletes(t *testing.T) {
+	t.Parallel()
+	const pulls = 400
+	const repo = "acme/widgets"
+	ctx := t.Context()
+	clock := censusPacingClock{clocktest.New(windowTestStart)}
+	r, fake := newReadinessTestReconcileWithClock(t, clock)
+	fake.pulls = make([]map[string]any, 0, pulls)
+	bases := make([]string, 0, pulls)
+	for n := 1; n <= pulls; n++ {
+		p := windowTestPull(n, "main")
+		p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
+		p["reviewDecision"], p["mergeable"] = "REVIEW_REQUIRED", "MERGEABLE"
+		bases = append(bases, "main")
+		fake.pulls = append(fake.pulls, p)
+	}
+	seedCensusHeads(t, r, repo, bases)
+	seedWindowRepository(t, ctx, r.pool)
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha)
+		select repo, number, head_sha from pull_request_heads where repo = $1`, repo); err != nil {
+		t.Fatal(err)
+	}
+	clearReadinessCoverage(t, r)
+	var full, confirmations atomic.Int32
+	fake.readinessQueryTime = func(_, query string) {
+		switch {
+		case strings.Contains(query, "pullRequests(states:OPEN") && strings.Contains(query, "potentialMergeCommit"):
+			full.Add(1)
+			clock.Advance(24 * time.Second)
+		case strings.Contains(query, "pullRequests(states:OPEN"):
+			confirmations.Add(1)
+			clock.Advance(12 * time.Second)
+		default:
+			clock.Advance(200 * time.Millisecond)
+		}
+	}
+	start := clock.Now()
+	err := r.sweepGitHubReadiness(ctx)
+	elapsed := clock.Now().Sub(start)
+	if elapsed <= windowReadinessSweepTimeout {
+		t.Fatalf("the read took %v, not longer than %v, so it shows nothing about a read past that bound", elapsed, windowReadinessSweepTimeout)
+	}
+	if err != nil {
+		t.Fatalf("the read of %d open pull requests, %v under its share, did not complete: %v", pulls, elapsed, err)
+	}
+	if full.Load() != pulls/100 || confirmations.Load() != pulls/100 {
+		t.Errorf("the read listed %d full and %d confirming pages, want %d of each", full.Load(), confirmations.Load(), pulls/100)
+	}
+	if readinessCoverage(t, r) == nil {
+		t.Fatalf("the complete read of %d open pull requests recorded no readiness completion", pulls)
+	}
+}
+
 func TestGitHubReadinessCensusReadsNonTrunkRulesOnlyForExactTaskHead(t *testing.T) {
 	t.Parallel()
 	const repo, branch = "acme/widgets", "release"
