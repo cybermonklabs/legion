@@ -2,10 +2,11 @@
 
 BunFlagTableTest holds the tables to the pinned Bun's help, but the help shows `=<val>` after a flag
 of VALUE_FLAGS and after one of EQUALS_FLAGS alike. So this test runs the pinned Bun on a tree of
-three test files, once for each flag: a flag of VALUE_FLAGS takes the word after it as its value,
-and one of EQUALS_FLAGS or PLAIN_FLAGS leaves that word a filter. A new pinned Bun that moves a flag
-between those tables fails here, and the move belongs in both readers (bun_timeouts.py and
-bazel/bun/case-timeout.sh).
+three test files, once or twice for each flag: a flag of VALUE_FLAGS takes the word after it as its
+value, whatever that word is, a word that starts with `-` too; and one of EQUALS_FLAGS or
+PLAIN_FLAGS leaves that word a filter. A new pinned Bun that moves a flag between those tables, or
+whose flag of VALUE_FLAGS leaves a word that starts with `-` to be read as a flag, fails here, and
+the change belongs in both readers (bun_timeouts.py and bazel/bun/case-timeout.sh).
 """
 
 import json
@@ -31,12 +32,27 @@ UNPROBED = {
     "--watch": "runs again on each change and never exits",
 }
 # A value for each flag of VALUE_FLAGS that FilesRunTest.VALUE_WORDS leaves out: the preloads take a
-# file to load, and --shard and --cwd take values with which Bun still runs every test file here.
+# file to load, --shard a value with which Bun still runs every test file here, and --cwd a
+# directory that holds one of them.
 OTHER_VALUES = {
     **{flag: ["./setup.ts"] for flag in PRELOAD_FLAGS},
     "--shard": ["1/1"],
-    "--cwd": ["."],
+    "--cwd": ["sub"],
 }
+# A word that starts with `-`. Read as a flag, it keeps Bun out of pkg/sub2, and Bun loads
+# a.test.ts and sub/b.test.ts alone. Where a flag of VALUE_FLAGS takes it, Bun loads every test file,
+# so the one run shows that the flag takes the next word, a word that starts with `-` too.
+DASH = "--path-ignore-patterns=sub2"
+# The flags of VALUE_FLAGS whose value Bun checks (a number, a choice, a file or directory that
+# exists, a shard, or a test name pattern that a test must match): Bun exits with an error where one
+# takes DASH as its value. So each also runs with a value of its kind, and its run with DASH fails only
+# where Bun reads DASH as a flag and goes on.
+CHECKED_VALUES = frozenset((
+    "--console-depth", "--coverage-reporter", "--cwd", "--import", "--install", "--jsx-runtime", "--loader",
+    "--max-concurrency", "--max-http-header-size", "--parallel-delay", "--port", "--preload", "--reporter",
+    "--require", "--rerun-each", "--retry", "--seed", "--shard", "--test-name-pattern", "--timeout",
+    "--unhandled-rejections", "-l", "-r", "-t",
+))
 # The words a flag of EQUALS_FLAGS or PLAIN_FLAGS needs before it to run: --update-timings writes
 # the --timings file. (--check type checks the files first, which `// @ts-nocheck` lets pass.)
 NEEDS = {"--update-timings": ["--timings=t.json"]}
@@ -82,37 +98,47 @@ def loaded_files(bun, words):
 
 class BunFlagProbeTest(TestCase):
     def cases(self):
-        """(name, words, the files Bun loads where the tables are right) for each probed flag."""
+        """(name, words, the files Bun loads where the tables are right, and whether an error exit is
+        right too) for each probed flag."""
         values = {**reader_tests.FilesRunTest.VALUE_WORDS, **OTHER_VALUES}
         self.assertEqual(set(values), VALUE_FLAGS)
+        self.assertLessEqual(CHECKED_VALUES, VALUE_FLAGS)
         cases = []
         for flag in sorted(VALUE_FLAGS):
             *before, value = values[flag]
-            # The value names no file, so Bun runs every test file where the flag takes it.
-            want = TESTS | {SETUP} if flag in PRELOAD_FLAGS else TESTS
-            cases.append((f"{flag} takes the next word", [*before, flag, value], want))
+            # Where the flag takes its value, Bun loads every test file (and a preload its setup
+            # file); --cwd's value names pkg/sub, where Bun runs sub/b.test.ts alone.
+            every = TESTS | {SETUP} if flag in PRELOAD_FLAGS else TESTS
+            if flag in CHECKED_VALUES:
+                want = {"pkg/sub/b.test.ts"} if flag == "--cwd" else every
+                cases.append((f"{flag} takes the next word", [*before, flag, value], want, False))
+            dash = "reads no next word that starts with - as a flag" if flag in CHECKED_VALUES else (
+                "takes a next word that starts with -")
+            cases.append((f"{flag} {dash}", [*before, flag, DASH], every, flag in CHECKED_VALUES))
         self.assertLessEqual(UNPROBED.keys(), EQUALS_FLAGS | PLAIN_FLAGS)
         self.assertEqual(UNPROBED.keys() & UNREAD_FLAGS, set())
         self.assertLessEqual(NEEDS.keys(), EQUALS_FLAGS | PLAIN_FLAGS)
         for flag in sorted((EQUALS_FLAGS | PLAIN_FLAGS) - UNREAD_FLAGS - UNPROBED.keys()):
-            # `sub2` stays a filter, which only sub2/f.test.ts holds.
-            cases.append((f"{flag} leaves the next word", [*NEEDS.get(flag, []), flag, "sub2"],
-                          {"pkg/sub2/f.test.ts"}))
+            # `2` stays a filter, which only sub2/f.test.ts holds; a number, as a flag that took a
+            # number alone would take it.
+            cases.append((f"{flag} leaves the next word", [*NEEDS.get(flag, []), flag, "2"],
+                          {"pkg/sub2/f.test.ts"}, False))
         return cases
 
     def test_each_flag_takes_the_next_word_as_its_table_says(self):
         bun = bun_binary(self)
         cases = self.cases()
-        self.assertEqual(len(cases), len(VALUE_FLAGS | EQUALS_FLAGS | PLAIN_FLAGS)
+        self.assertEqual(len(cases), len(VALUE_FLAGS) + len(CHECKED_VALUES) + len(EQUALS_FLAGS | PLAIN_FLAGS)
                          - len((EQUALS_FLAGS | PLAIN_FLAGS) & UNREAD_FLAGS) - len(UNPROBED))
         with ThreadPoolExecutor(max_workers=4) as pool:
             runs = list(pool.map(lambda case: loaded_files(bun, case[1]), cases))
         wrong = [f"{name}: `bun test {' '.join(words)}` exited {code} and loaded {sorted(loaded)}, "
-                 f"where the tables say it loads {sorted(want)}"
-                 for (name, words, want), (code, loaded) in zip(cases, runs, strict=True)
-                 if code != 0 or loaded != want]
-        self.assertEqual(wrong, [], "move each flag to the table the pinned Bun reads it as, in "
-                         "bazel/casecap/bun_timeouts.py and bazel/bun/case-timeout.sh")
+                 f"where the tables say it {'exits with an error or ' if error else ''}loads {sorted(want)}"
+                 for (name, words, want, error), (code, loaded) in zip(cases, runs, strict=True)
+                 if not (code == 0 and loaded == want or error and code not in (0, "timeout"))]
+        self.assertEqual(wrong, [], "move each flag to the table the pinned Bun reads it as, or change how "
+                         "both readers take a word that starts with -, in bazel/casecap/bun_timeouts.py and "
+                         "bazel/bun/case-timeout.sh")
 
 
 if __name__ == "__main__":

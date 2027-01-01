@@ -130,6 +130,8 @@ tool_harness_test(
         "//bazel:bazel_patterns.py",
         "//bazel:ratchet_moves.py",
     ],
+    # The test runs four Bun runs at a time.
+    tags = ["cpu:4"],
     tools = ["bun"],
 )
 
