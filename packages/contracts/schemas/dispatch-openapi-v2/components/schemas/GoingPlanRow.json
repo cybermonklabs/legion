@@ -27,14 +27,11 @@
     "created": {
       "type": "string"
     },
-    "delivery_state": {
-      "enum": [
-        "pending",
-        "sent",
-        "queued",
-        "failed"
-      ],
-      "type": "string"
+    "delivered": {
+      "items": {
+        "$ref": "#/components/schemas/GoingPlanDelivered"
+      },
+      "type": "array"
     },
     "editable": {
       "items": {

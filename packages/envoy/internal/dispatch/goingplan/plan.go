@@ -60,9 +60,9 @@ type Observation struct {
 // key of the issue a done row filed, Reason says in words why a row failed or was skipped,
 // Unchanged says a done row's write found its change already made and changed nothing, and Retry
 // says a failed row's refusal may pass when the person asks for the change again; only a read of
-// the plan fills them, from what the rows' landings recorded. Delivery is the state of the latest
-// delivery attempt of the message a done row sent (pending, sent, queued or failed), read from the
-// message's deliveries on each read of the plan. A row that Carry carried from the
+// the plan fills them, from what the rows' landings recorded. Delivered says what became of the
+// message a done row sent, or of each recipient's message of a broadcast it sent, read from their
+// delivery attempts on each read of the plan. A row that Carry carried from the
 // plan of the run its run continues says what became of it there: OutcomeUnknown that its call was
 // sent there with no outcome kept, so the change may have been made, and ChangedSinceApproval that
 // its item no longer holds what its person approved there.
@@ -77,7 +77,7 @@ type Row struct {
 	Reason               string                `json:"reason,omitempty"`
 	Unchanged            bool                  `json:"unchanged,omitempty"`
 	Retry                bool                  `json:"retry,omitempty"`
-	Delivery             string                `json:"delivery_state,omitempty" enum:"pending,sent,queued,failed"`
+	Delivered            []Delivered           `json:"delivered,omitempty"`
 	OutcomeUnknown       bool                  `json:"outcome_unknown,omitempty"`
 	ChangedSinceApproval bool                  `json:"changed_since_approval,omitempty"`
 	Review               *RowReview            `json:"review,omitempty"`
@@ -98,6 +98,26 @@ type RowReview struct {
 	Reason   string `json:"reason" enum:"asked,not_asked,unsure,needs,always_waits,agent_session,text,another_holder"`
 	NeedsRow *int   `json:"needs_row,omitempty"`
 }
+
+// Delivered is how many of the messages a done row sent stand at Outcome: one message, or one for
+// each recipient of a broadcast. A message stands sent where any attempt of it was sent, else
+// queued where any was queued, for the listener took it then and a later failure does not take it
+// back, else pending where any attempt is still pending, else failed. A message with no attempt is
+// posted where it names no target, so no delivery was tried, and unknown where it names one.
+type Delivered struct {
+	Outcome string `json:"outcome" enum:"sent,queued,pending,failed,unknown,posted"`
+	Count   int    `json:"count"`
+}
+
+// The outcomes of Delivered, in the order a plan read gives them.
+const (
+	DeliveredSent    = "sent"
+	DeliveredQueued  = "queued"
+	DeliveredPending = "pending"
+	DeliveredFailed  = "failed"
+	DeliveredUnknown = "unknown"
+	DeliveredPosted  = "posted"
+)
 
 // Plan is the persisted, person-visible review and execution state of one proposal.
 type Plan struct {
