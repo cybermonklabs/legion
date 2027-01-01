@@ -707,6 +707,58 @@ func TestReplayAsksAndClaim(t *testing.T) {
 	}
 }
 
+func TestReplayWithdrawsTheAnswerAtItsReplayedRevision(t *testing.T) {
+	recorded, replayed := rpAt.Add(time.Second), rpAt.Add(time.Minute)
+	p := rpPlan(t, rpOptions(), []string{
+		rpEvent(1, "ask.opened", "ACME-1", rpUser, 2*time.Second, map[string]any{
+			"id": "A1", "question": "Ship it?", "state": "open",
+			"withdrawn_answer": map[string]any{"user": rpUser.ID, "at": recorded, "selected": []string{"Yes"}},
+		}),
+	}, nil)
+	if len(p.Actions) != 1 {
+		t.Fatalf("the withdrawal planned %d actions, want one", len(p.Actions))
+	}
+	act := p.Actions[0]
+	var mu sync.Mutex
+	var seen []string
+	var body struct {
+		State string    `json:"state"`
+		At    time.Time `json:"expected_answer_at"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/v2/asks/local-ask":
+			_ = json.NewEncoder(w).Encode(map[string]any{"answer": map[string]any{"at": replayed}})
+		case r.Method == "PUT" && r.URL.Path == "/api/v2/asks/local-ask/state":
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("read the take-back request: %v", err)
+			}
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	rr := &replayRun{
+		setup:   &replaySetup{plan: p, opt: rpOptions()},
+		ids:     map[[2]string]string{{idIssue, "ACME-1"}: "ACME-1", {idAsk, "A1"}: "local-ask"},
+		writes:  map[string]*replayWriteCount{act.Kind: {}},
+		skipped: map[string]int{},
+	}
+	rr.do(t.Context(), srv.URL, "tok", act, time.Now(), newCollector[reqRec](2))
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"GET /api/v2/asks/local-ask", "PUT /api/v2/asks/local-ask/state"}; !slices.Equal(seen, want) {
+		t.Fatalf("replaying a withdrawal sent %v, want %v", seen, want)
+	}
+	if body.State != "open" || !body.At.Equal(replayed) {
+		t.Errorf("take-back body = %+v, want state open and replayed answer at %s", body, replayed)
+	}
+}
+
 func TestReplayDerivedNotSent(t *testing.T) {
 	p := rpPlan(t, rpOptions(), []string{
 		rpEvent(1, "child.status", "ACME-1", rpSession, time.Second, map[string]any{}),

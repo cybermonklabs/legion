@@ -30,3 +30,23 @@ func TestARoleIsInATurnByItsInTurnAndByAnOlderDaemonsWorking(t *testing.T) {
 		t.Errorf("the turn stretches are %v, want hour 0 to hour 2 alone", stretches)
 	}
 }
+
+func TestAWithdrawalStartsAnotherWaitForTheOriginalAsker(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	at := func(n int) time.Time { return start.Add(time.Duration(n) * time.Minute) }
+	p := &population{window: Window{To: at(5)}}
+	p.takeAskTurns([]eventRow{
+		{key: "INFRA-2", ask: "question", kind: "ask.opened", actorKind: "session", session: "asker", at: at(0)},
+		{key: "INFRA-2", ask: "question", kind: "ask.answered", actorKind: "user", session: "alice", at: at(1)},
+		{key: "INFRA-2", ask: "question", kind: "ask.opened", actorKind: "user", session: "alice", at: at(2)},
+		{key: "INFRA-2", ask: "question", kind: "ask.answered", actorKind: "user", session: "alice", at: at(3)},
+	}, map[string]string{"asker": "Legion implementer · INFRA-1"})
+	want := []askTurn{
+		{on: "INFRA-2", by: "INFRA-1", stretch: span{from: at(0), to: at(1)}},
+		{on: "INFRA-2", by: "INFRA-1", stretch: span{from: at(2), to: at(3)}},
+	}
+	if !slices.Equal(p.asks, want) {
+		t.Errorf("the ask's waits are %+v, want %+v", p.asks, want)
+	}
+}
