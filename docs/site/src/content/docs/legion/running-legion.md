@@ -921,6 +921,10 @@ What each part is for:
   `owner-alone`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` normally runs the project's `default_steps`.
+  Arrange `default_steps` so a later task checks each implementation in the generated plan.
+  `legion config check` reports a missing check.
+  At startup Legion logs the same warning and continues work on plans it has already selected.
+  It tells an issue's architect why it cannot select an unchecked default plan.
   An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance.
   One opened from a pull request gets only its owner's acceptance, which merges that pull request.
   Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can
@@ -1377,7 +1381,7 @@ What each part is for:
   with its queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
   `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`), the
   turns it waited (`turnsWaited`) and its let-out moment (`letOutAt`). A paced supervisor release
-  also names its original join time (`joinedAt`). A restored launch also names `KeptPlace`.
+  also names its original join time (`joinedAt`). A restored launch also names `keptPlace`.
   A wake the first queue let out names its current `reason` (`sign-off`, `message` or `death`) when
   one stands; a restored first-queue position whose old reason cleared names none.
 
