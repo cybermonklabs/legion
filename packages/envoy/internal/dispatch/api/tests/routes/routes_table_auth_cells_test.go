@@ -145,6 +145,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	worker.Session, worker.Projects = "ses_route_auth_work01", []string{"AUTH"}
 	broker.Says(provenWorker.brokerToken, worker)
 	policyPath := strings.NewReplacer("{key}", issue, "{run}", "00000000-0000-0000-0000-000000000002", "{task}", "missing-task")
+	rows := core.RoutesAndEntries(api.ServerRoutesForTest(served))
 	sendProbe := func(t *testing.T, route core.ApiRouteForTest, caller authProbe, target, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
@@ -157,8 +158,12 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		}
 		serving := handler
 		if route.Ref.Entry {
+			// The table of the subtests is of a server with no store, and a row's handler uses its own server.
+			own := slices.IndexFunc(rows, func(row core.ApiRouteForTest) bool {
+				return row.Ref.Entry && row.Method == route.Method && row.Pattern == route.Pattern
+			})
 			alone := http.NewServeMux()
-			alone.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
+			alone.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, rows[own]))
 			serving = alone
 		}
 		answered := make(chan *httptest.ResponseRecorder, 1)
