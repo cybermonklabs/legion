@@ -132,7 +132,7 @@ import {
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
-import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
+const KNOWN_SESSIONS_MAX = 1000;
 import {
   type AgentStateRow,
   type AnswerAskStateInput,
