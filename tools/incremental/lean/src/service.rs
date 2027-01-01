@@ -706,12 +706,14 @@ impl Compiler for Service {
         let count = if said.cached { &self.steps_cached } else { &self.steps_made };
         count.fetch_add(1, Ordering::Relaxed);
         locked(&self.has).insert(digest.clone());
-        let outputs = there::takes(project, step, digest)?;
+        let mut taken = there::takes(project, step, digest)?;
         let part = step.made.names().0.to_owned();
         project.known.made(&there::there_file(&step.output), [(part, digest.clone())], true);
-        let missing = if self.there.is_fixed { Vec::new() } else { vec![self.may_change()] };
+        if !self.there.is_fixed {
+            taken.missing.push(self.may_change());
+        }
         let asked = given.into_iter().map(|of| of.asked).collect();
-        Ok(Linked { outputs, asked, missing, took_ms: millis(start), ..Linked::default() })
+        Ok(Linked { asked, took_ms: millis(start), ..taken })
     }
 
     fn bring(&self, project: &Project, graph: &Graph, unit: &str) -> Result<std::result::Result<usize, String>> {
