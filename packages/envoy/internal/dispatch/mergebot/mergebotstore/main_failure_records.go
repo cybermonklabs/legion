@@ -28,12 +28,18 @@ func (s *Store) RecordMainFailures(ctx context.Context, staging mergebot.Staging
 
 const outsideFailureAction = `a.confirmed_at is null and a.action='failure_posted' and a.refused_kind='merged_outside_landing'`
 
+// allFailureLayersObserved holds where each member of staging s that did not leave its landing
+// (landingDeparted) has a merge, confirmed or made outside the landing.
 const allFailureLayersObserved = `not exists (select 1 from jsonb_array_elements(s.members) m
-	where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+	where not (` + landingDeparted + `) and not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
 		where (a.repo,a.staging)=(s.repo,s.id) and l->>'commit'<>''
 		and l->>'number'=m->>'number' and l->>'head'=m->>'head'
 		and (a.confirmed_at is not null or (` + outsideFailureAction + ` and l->>'parent'<>'' and l->>'tree'<>''))))`
 
+// groupMainFailureFrom finds, for each failed group run, the last squash of its landing (the merge
+// of lastLandingMember) where that squash holds the tested tree. A landing that a member left alone
+// (landingDeparted) may hold another tree: there the group's failures are not main's, and only the
+// full run on main records them.
 const groupMainFailureFrom = `from merge_bot_build_journal j
 	join merge_bot_stagings s on (s.repo,s.id)=(j.repo,j.staging)
 	join lateral (
@@ -45,9 +51,9 @@ const groupMainFailureFrom = `from merge_bot_build_journal j
 		select last_layer->>'commit' as commit
 		from merge_bot_merges a cross join lateral (select a.layers->(-1) as last_layer) tail
 		where (a.repo,a.staging)=(s.repo,s.id)
-			and last_layer->>'number'=s.members->(-1)->>'number' and last_layer->>'head'=s.members->(-1)->>'head'
+			and (last_layer->>'number', last_layer->>'head') = ` + lastLandingMember + `
 			and ((a.confirmed_at is not null and s.discarded_at is null and s.landing_failure=''
-				and s.verdict in ('passed','lands') and ` + allStagingMembersConfirmed + `)
+				and s.verdict in ('passed','lands') and last_layer->>'tree'=s.tree and ` + allStagingMembersConfirmed + `)
 				or (s.landing_failure<>'' and last_layer->>'tree'=s.tree and last_layer->>'commit'<>'' and last_layer->>'parent'<>''
 				and ` + outsideFailureAction + ` and ` + allFailureLayersObserved + `))
 		order by a.id desc limit 1
