@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The command bar's answer links each time that it takes from what the run read as a
+  `dispatch-time:` link. The bar shows such a time as the issue page does, for example
+  "2 days ago", counted from the moment the person reads it, with the full date and its zone on
+  hover. Where the question asks when something happened, the answer keeps the exact time in its
+  words. The answer also leaves out an issue's title written right after that issue's chip,
+  since the chip already shows it.
+time: 2027-01-01T01:20:17Z
+custom:
+    Issue: INFRA-1588

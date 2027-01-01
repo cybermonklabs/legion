@@ -58,6 +58,12 @@ function linesAskedFor(bar: Bar, words: string): readonly unknown[] {
   return bar.linesAsked.filter((asked) => asked.words === words).map((asked) => asked.context);
 }
 
+async function workEnds(bar: Bar): Promise<void> {
+  bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+  await give(bar, "run-1", "end", { offers: [], state: "done" });
+  await flush();
+}
+
 function lineNeverComes(bar: Bar): void {
   bar.lineAnswer.current = () => new Promise(() => undefined);
 }
@@ -117,12 +123,14 @@ test("the answer to the planner's own question stays Do without asking the line"
   }
 });
 
-test("words that correct a change still at work stay Do without asking the line", async () => {
+test("words that correct a change still at work wait for its end, then stay Do without asking the line", async () => {
   const bar = openBar();
   try {
     await startRun(bar);
     lineIs(bar, "search");
     await follow(bar, "and DEMO-16 too");
+    expect(writes(bar, "POST", "/api/v2/going-runs")).toHaveLength(1);
+    await workEnds(bar);
     expect(linesAskedFor(bar, "and DEMO-16 too")).toEqual([]);
     expect(lastStarted(bar)).toEqual(
       expect.objectContaining({ continues: "run-1", line: "do", words: "and DEMO-16 too" })
@@ -132,7 +140,7 @@ test("words that correct a change still at work stay Do without asking the line"
   }
 });
 
-test("a follow-up while an answer is still at work starts with no line", async () => {
+test("a follow-up while an answer is still at work starts with no line once the answer ends", async () => {
   const bar = openBar();
   const starts = bar.answers.get("POST /api/v2/going-runs");
   if (starts === undefined) throw new Error("nothing starts a run in the fixture");
@@ -146,6 +154,8 @@ test("a follow-up while an answer is still at work starts with no line", async (
     await give(bar, "run-1", "text", { text: "CRDT stands for" });
     lineIs(bar, "do");
     await follow(bar, FOLLOW);
+    expect(writes(bar, "POST", "/api/v2/going-runs")).toHaveLength(1);
+    await workEnds(bar);
     expect(linesAskedFor(bar, FOLLOW)).toEqual([]);
     const started = lastStarted(bar);
     expect(started).toEqual(expect.objectContaining({ continues: "run-1", words: FOLLOW }));

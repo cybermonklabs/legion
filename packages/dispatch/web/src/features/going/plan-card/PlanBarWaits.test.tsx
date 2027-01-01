@@ -172,7 +172,7 @@ test("Escape while a follow-up waits for the run's stop closes the card, never s
   const stop = stopLine(bar);
   const held = Promise.withResolvers<void>();
   try {
-    await startRun(bar);
+    await planSeen(bar);
     stop.hold = held.promise;
     await send(bar, WAITING);
     await bar.user.keyboard("{Escape}");
@@ -207,12 +207,15 @@ test("closing the bar while a follow-up waits for the run's stop never sends the
   }
 });
 
-test("Stop while a follow-up waits for the run's stop sends no follow-up and gives its words back to the box", async () => {
+test("Stop while a follow-up waits for the stop a failed Stop owes sends no follow-up and gives its words back to the box", async () => {
   const bar = openBar();
   const stop = stopLine(bar);
   const held = Promise.withResolvers<void>();
   try {
     await startRun(bar);
+    stop.down = true;
+    await press("Stop");
+    stop.down = false;
     stop.hold = held.promise;
     await send(bar, WAITING);
     await press("Stop");
@@ -310,7 +313,7 @@ test("a follow-up that Dispatch refuses as not the latest is not sent again once
     throw new ApiError(409, { code: "GOING_RUN_NOT_LATEST", error: "A later run follows it." });
   });
   try {
-    await startRun(bar);
+    await planSeen(bar);
     await send(bar, WAITING);
     await tick(300, 50);
     expect(started(bar)).toEqual([ASKED, WAITING]);
@@ -486,7 +489,7 @@ test("Escape while a Start over waits for a stop the card owes gives back the wo
   const bar = openBar();
   const held = Promise.withResolvers<void>();
   try {
-    await startRun(bar);
+    await planSeen(bar);
     await send(bar, WAITING);
     await tick(300, 50);
     expect(started(bar)).toEqual([ASKED, WAITING]);
