@@ -1,6 +1,8 @@
 """The client's two routes: through a stand-in `dispatch proxy` socket with no bearer, and with a
 bearer to a stand-in Dispatch on loopback, each stand-in recording what it was sent."""
 
+import http.client
+import io
 import json
 import os
 import re
@@ -8,6 +10,7 @@ import socketserver
 import tempfile
 import threading
 import unittest
+import urllib.error
 from pathlib import Path
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,7 +19,7 @@ from urllib.parse import quote
 
 from dispatch_read import (SEARCH_USER_AGENT, _CLI_RETRY_CODES, _CLI_STATUSES, AnswerMalformed, DispatchRefused,
                            _cli_code, DispatchUnanswered, ReadOnlyDispatch, pmap, program_wrong, read_items)
-from stand_in_dispatch import _ROUTES, problem
+from stand_in_dispatch import _ROUTES, V2Reads, problem
 
 
 DISPATCH_URL = "https://dispatch.example.invalid"
@@ -195,6 +198,85 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         self.assertEqual(len(self.proxy.requests), 3)
         self.assertEqual(self.sleep.call_args_list, [call(3.0), call(1.0), call(2.0)])
 
+    def test_an_error_body_cut_short_is_tried_again_in_turn_and_every_error_body_is_closed(self):
+        now, sent, bodies = [100.0], [], []
+        self.sleep.side_effect = lambda seconds: now.__setitem__(0, now[0] + seconds)
+
+        class CutShort(io.BytesIO):
+            def read(self, *size):
+                raise http.client.IncompleteRead(b"bu", 2)
+
+        def send(path, headers, decode):
+            sent.append(path)
+            if len(sent) in (2, 4):
+                bodies.append(CutShort() if len(sent) == 2 else io.BytesIO(b'{"code": "ISSUE_NOT_FOUND"}'))
+                raise urllib.error.HTTPError(path, 503 if len(sent) == 2 else 404, "", {}, bodies[-1])
+            return decode(io.BytesIO(ISSUE_BODY))
+
+        with self.environment(), patch("dispatch_read.time.monotonic", lambda: now[0]):
+            client = ReadOnlyDispatch(pace=3.0)
+            client._send_proxied = send
+            self.assertEqual(client.get(ISSUE_PATH), ISSUE)
+            self.assertEqual(client.get(ISSUE_PATH), ISSUE)
+            with self.assertRaises(DispatchRefused) as refused:
+                client.get(ISSUE_PATH)
+        self.assertEqual((refused.exception.status, refused.exception.code), (404, "ISSUE_NOT_FOUND"))
+        self.assertEqual(len(sent), 4)
+        self.assertEqual(self.sleep.call_args_list, [call(3.0), call(1.0), call(2.0), call(3.0)])
+        self.assertEqual([body.closed for body in bodies], [True, True])
+
+    def test_a_paced_client_sends_one_try_at_a_time_from_several_threads_error_bodies_included(self):
+        for pace in (3.0, 0.0):
+            with self.subTest(pace=pace):
+                now, guard, overlap, flight = [100.0], threading.Lock(), threading.Event(), {"active": 0, "most": 0}
+                answers = []
+                self.sleep.side_effect = lambda seconds: now.__setitem__(0, now[0] + seconds)
+
+                def enter():
+                    with guard:
+                        flight["active"] += 1
+                        flight["most"] = max(flight["most"], flight["active"])
+                        if flight["active"] > 1:
+                            overlap.set()
+
+                def leave():
+                    overlap.wait(0.2)
+                    with guard:
+                        flight["active"] -= 1
+
+                class SlowBody(io.BytesIO):
+                    def read(self, *size):
+                        leave()
+                        return b'{"code": "ISSUE_NOT_FOUND"}'
+
+                def send(path, headers, decode):
+                    enter()
+                    if path == "/api/v2/issues/ACME-404":
+                        raise urllib.error.HTTPError(path, 404, "Not Found", {}, SlowBody())
+                    leave()
+                    return decode(io.BytesIO(ISSUE_BODY))
+
+                def read(client, path):
+                    try:
+                        answers.append(client.get(path))
+                    except DispatchRefused as error:
+                        answers.append(error.status)
+
+                with self.environment(), patch("dispatch_read.time.monotonic", lambda: now[0]):
+                    client = ReadOnlyDispatch(pace=pace)
+                    client._send_proxied = send
+                    threads = [threading.Thread(target=read, args=(client, path))
+                               for path in ("/api/v2/issues/ACME-404", ISSUE_PATH, ISSUE_PATH, ISSUE_PATH)]
+                    for thread in threads:
+                        thread.start()
+                    for thread in threads:
+                        thread.join()
+                self.assertCountEqual(answers, [404, ISSUE, ISSUE, ISSUE])
+                if pace:
+                    self.assertEqual(flight["most"], 1)
+                else:
+                    self.assertGreater(flight["most"], 1)
+
     def test_five_5xx_answers_leave_the_read_unanswered(self):
         self.proxy.answers = [(503, b"busy")] * 5
         with self.environment(), self.assertRaises(DispatchUnanswered) as unanswered:
@@ -282,10 +364,44 @@ class StandInTest(unittest.TestCase):
                 self.assertLessEqual(route.keys, declared.keys())
                 if route.include:
                     self.assertLessEqual(route.include.keys(), set(declared["include"]["schema"]["items"]["enum"]))
+                if route.exclude:
+                    self.assertLessEqual(route.exclude.keys(), set(declared["exclude"]["schema"]["items"]["enum"]))
                 if "limit" in route.keys:
                     self.assertEqual(route.most, read["x-list"]["max_limit"])
                 if route.missing != "NO_ROUTE":
                     self.assertEqual(read["x-refusal-codes"][route.missing], 404)
+
+    def test_an_issue_read_without_its_artifacts_answers_every_member_the_item_reads_use(self):
+        """The item reads take an issue's status, title, created_at and primary_artifact_id, and the
+        server answers each of them on every read of an issue; exclude=artifacts leaves out the
+        artifacts alone, which the server's schema does not hold to be answered and no step takes
+        from an issue answer."""
+        read = json.loads((beside("packages/contracts/schemas/dispatch-openapi-v2/paths")
+                           / f"{quote('/api/v2/issues/{key}', safe='')}.json").read_text())["get"]
+        excluded = next(parameter for parameter in read["parameters"] if parameter["name"] == "exclude")
+        self.assertIn("artifacts", excluded["schema"]["items"]["enum"])
+        issue = json.loads((beside("packages/contracts/schemas/dispatch-openapi-v2/components/schemas")
+                            / "IssueReadV2.json").read_text())
+        self.assertLessEqual({"status", "title", "created_at", "primary_artifact_id"}, set(issue["required"]))
+        self.assertIn("artifacts", issue["properties"])
+        self.assertNotIn("artifacts", issue["required"])
+
+    def test_an_include_or_an_exclude_is_taken_and_refused_as_the_server_does(self):
+        """The server joins the members of a key given twice, and refuses an empty member or one the
+        route does not declare before it looks for the item."""
+        document = {"id": "a", "markdown": "The spec.", "version": 1, "blocks": []}
+        client = V2Reads({ISSUE_PATH: ISSUE | {"artifacts": []}, "/api/v2/artifacts/a": document})
+        for query in ("exclude=", "exclude=artifacts,", "exclude=artifact", "exclude=children&exclude=artifacts",
+                      "include=&exclude=artifacts"):
+            for path in (ISSUE_PATH, "/api/v2/issues/ACME-404"):
+                with self.subTest(query=query, path=path):
+                    with self.assertRaises(DispatchRefused) as refused:
+                        client.get(f"{path}?{query}")
+                    self.assertEqual((refused.exception.status, refused.exception.code), (400, "INVALID_QUERY"))
+        for query in ("exclude=artifacts", "exclude=artifacts&exclude=artifacts", "exclude=artifacts,artifacts"):
+            with self.subTest(query=query):
+                self.assertEqual(client.get(f"{ISSUE_PATH}?{query}"), ISSUE)
+        self.assertEqual(client.get("/api/v2/artifacts/a?include=text&include=blocks"), document)
 
 
 class TheLocalCommandRoute(unittest.TestCase):
@@ -821,8 +937,9 @@ class TheLocalCommandRoute(unittest.TestCase):
                 slept.assert_not_called()
                 self.assertNotIn("person", str(refused.exception))
 
-    def test_a_query_of_an_include_or_a_page_goes_through_the_command(self):
-        for path in ("/api/v2/artifacts/a?include=text,blocks", ISSUE_PATH + "/artifacts?limit=200&offset=0"):
+    def test_a_query_of_an_include_an_exclude_or_a_page_goes_through_the_command(self):
+        for path in ("/api/v2/artifacts/a?include=text,blocks", ISSUE_PATH + "/artifacts?limit=200&offset=0",
+                     ISSUE_PATH + "?exclude=artifacts", ISSUE_PATH + "?include=children&exclude=artifacts"):
             with self.subTest(path=path), self.environment():
                 client = ReadOnlyDispatch()
                 with patch("dispatch_read.subprocess.run") as run:

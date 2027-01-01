@@ -1,0 +1,14 @@
+# nats-loss-note-without-a-limit: the route that takes the losses has no limit of its own, so Dispatch gives up before the broker says that its database does not answer.
+# package: ./internal/cipher/api/
+# must fail: TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp/a_note_of_lost_access_whose_store_does_not_answer
+--- a/packages/envoy/internal/cipher/api/routes_table.go
++++ b/packages/envoy/internal/cipher/api/routes_table.go
+@@ -796,7 +796,7 @@
+ 		// yes to every loss of the request, and any other answer to none, so the caller tells all of
+ 		// them again. It works for at most 15 seconds (wire.LossesDeadline), less than the 20
+ 		// Dispatch waits.
+-		{http.MethodPost, "/v1/access-losses", bounded(wire.LossesDeadline, accountAuth(relaysDecisions, (*server).tellLosses))},
++		{http.MethodPost, "/v1/access-losses", accountAuth(relaysDecisions, (*server).tellLosses)},
+ 		// Read the broker's grant log for one closed period, for a quarterly access review:
+ 		// every audit row between ?since and ?until (RFC 3339, half-open), oldest first, each
+ 		// naming the session that wrote it, that session's person, the service the broker

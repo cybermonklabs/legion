@@ -27,9 +27,8 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, bo
 		slog.Error(lines.sizeFailed, "error", err)
 		return true
 	}
-	forceBackground := boot.forcesSearchIndexBackground()
-	if limit := database.LargeTableBytes(); forceBackground || size > limit {
-		slog.Info(lines.background, "search_items_bytes", size, "limit_bytes", limit, "test_hook", forceBackground)
+	if limit := database.LargeTableBytes(); boot.forcesSearchIndexBackground() || size > limit {
+		slog.Info(lines.background, "search_items_bytes", size, "limit_bytes", limit)
 		return true
 	}
 	started := time.Now()

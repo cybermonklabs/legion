@@ -10,7 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -35,7 +36,7 @@ var checksVersionsQuery = `
 	select i.key, coalesce(a.id::text, ''), ` + inboxsql.VerificationInputVersion + `, ` + verificationInputEdit + `
 	from unnest($1::text[]) owed(key) join issues i on i.key = owed.key join projects p on p.key = i.project_key
 	left join lateral (select artifacts.id` +
-	core.RoleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, "i.key", model.ArtifactRoleVerification) + core.RoleHolderFirst + `) a on true
+	documentkit.RoleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, "i.key", model.ArtifactRoleVerification) + documentkit.RoleHolderFirst + `) a on true
 	left join lateral (` + inboxsql.VerificationApprovalSQL + `) approved on true
 	where not exists (select 1 from workflow_task_slots s where s.issue_key = i.key)`
 
@@ -77,8 +78,8 @@ func (c *checkStatesSettler) versionOffCI(ctx context.Context, at checksVersion)
 	if at.version == 0 {
 		return at.artifact == "", nil
 	}
-	checks, err := core.ApprovedCheckBlocks(ctx, c.pool, at.artifact, at.version, "", nil)
-	if unreadable := (*core.UnreadableCheckVersion)(nil); errors.As(err, &unreadable) {
+	checks, err := checkkit.ApprovedCheckBlocks(ctx, c.pool, at.artifact, at.version, "", nil)
+	if unreadable := (*checkkit.UnreadableCheckVersion)(nil); errors.As(err, &unreadable) {
 		return false, nil
 	}
 	return err == nil && !slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {

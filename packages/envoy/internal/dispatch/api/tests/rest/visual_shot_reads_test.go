@@ -187,9 +187,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/artifacts/{id}/subscribers":          "/api/v1/artifacts/" + c.runbook + "/subscribers",
 		"/api/v1/artifacts/{id}/text":                 "/api/v1/artifacts/" + c.spec + "/text",
 		"/api/v1/asks/{id}":                           "/api/v1/asks/" + c.ask,
-		"/api/v1/credential-grants":                   "/api/v1/credential-grants?approver=me",
 		"/api/v1/credential-requests":                 "/api/v1/credential-requests?approver=me",
-		"/api/v1/credentials/capabilities":            "/api/v1/credentials/capabilities",
 		"/api/v1/inbox":                               "/api/v1/inbox",
 		"/api/v1/issues":                              "/api/v1/issues",
 		"/api/v1/issues/{key}":                        "/api/v1/issues/" + c.issue,
@@ -223,6 +221,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/whoami":                              "/api/v1/whoami",
 		"/api/v2/broadcasts":                          "/api/v2/broadcasts",
 		"/api/v2/broadcasts/{id}":                     "/api/v2/broadcasts/" + c.broadcast,
+		"/api/v2/credential-grants":                   "/api/v2/credential-grants?limit=200&offset=0",
 		"/api/v2/me":                                  "/api/v2/me",
 		"/api/v2/me/agent-tokens":                     "/api/v2/me/agent-tokens?limit=200&offset=0",
 		"/api/v2/me/inbox":                            "/api/v2/me/inbox",
@@ -233,6 +232,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v2/priorities/{id}/acts":                "/api/v2/priorities/" + c.priority + "/acts?limit=200&offset=0&sort=at",
 		"/api/v2/projects":                            "/api/v2/projects?include=default_assignee&limit=200&offset=0",
 		"/api/v2/projects/{key}/artifacts":            "/api/v2/projects/" + c.project + "/artifacts?issue=none&limit=200&offset=0",
+		"/api/v2/settings/credential-broker":          "/api/v2/settings/credential-broker",
 		"/api/v2/settings/delivery":                   "/api/v2/settings/delivery",
 	}
 }

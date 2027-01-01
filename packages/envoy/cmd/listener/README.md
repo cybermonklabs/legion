@@ -4,7 +4,8 @@ The listener takes webhooks in, serves the `/v1` API, and delivers the events of
 Any number of listener processes may run for one machine id, in Kubernetes as pods of one Deployment:
 one of them, the active pod, delivers what the machine's durable consumer `listener-<machine id>` carries;
 every other is a standby that serves everything else and takes over delivery when the active pod stops or is lost.
-A production Deployment keeps one replica per machine id until its image meets the conditions of `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "Replicas and graceful shutdown".
+A production Deployment keeps one replica per machine id until a released image, the Deployment's settings and the hub's NATS grants meet the conditions of `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "Replicas and graceful shutdown".
+A staging Deployment may run two pods on an image with the delivery lease (#2404), to measure the hand-over and the take-over (dispatch://INFRA-4808/comment/9e1be2f5-6e82-4558-8b4e-9a49f6042943).
 This file holds how those pods share one machine id.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
@@ -75,6 +76,8 @@ A poll whose read fails or finds a record, and one made while the pod's receive 
 A new pod with no earlier record or bucket-loss evidence takes an absent record at once, including an empty remade bucket while an older holder is still valid.
 Without earlier subscription evidence, it waits for the old push binding, receives nothing and owns no session relays until the old holder unsubscribes.
 The old term gives up relay ownership before unsubscribing.
+An overlap between leased pods can last a few seconds after the lease's bucket was deleted: a new pod took the absent record while the old holder was still valid, and the old holder's receive link drops and comes back.
+Both then handle the durable's messages, and both relay.
 Every lease-backed receiving start also checks the durable's outstanding messages and settles when it finds messages this term did not receive, after the binding wait.
 Messages delayed for unread copies stay outstanding, so a take-over waits the full settle cap before deciding other messages.
 A take whose answer is lost or whose read-back lags keeps an unresolved ownership obligation.
@@ -237,7 +240,9 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   A pod that merely waited for an old build never invents that evidence after a lapse, receive loss or bucket loss.
   A holder that finds the durable not push-bound clears `stale_binding`.
   The first graceful release keeps the flags and stays before the drain, so the successor may subscribe beside the draining holder without a delivery gap.
-  After the drain completes, a second write at that release's revision always clears `subscribed` and clears `stale_binding` if one durable read proves it unbound.
+  After the drain completes, a second write at that release's revision always clears `subscribed` and clears `stale_binding` if a durable read proves it unbound.
+  The server can count the drained subscription for a moment longer, so where the released record carries `stale_binding` the stop reads again every 20 ms (`handBackReadEvery`), for 250 ms at most (`handBackReadWait`).
+  Elsewhere the answer clears nothing, and the stop reads once.
   A conflict leaves the newer holder alone.
   An unfinished drain or exhausted stop budget leaves the flags unchanged.
   `unsettled` remains until the outstanding-message hold ends, so a stop during that hold hands the debt on.
@@ -305,7 +310,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    A no-record delivery still decides whether to return the message or store its wake report, at any delivery count.
    A message on the broker's lane or the notice lane is read again first: if that read fails once the handling is cancelled, the message goes back.
    Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order; the session relays then stop and wait up to 250 ms (`handBackRelayWritesWait`, inside `handBackMax`) for in-flight answer writes and owed role receipts before the lease is marked released and `unsettled` (2 s at most), and the subscription drains (2 s at most):
-   the stop budget bounds the pre-release relay write wait, the release, the post-drain durable read (250 ms at most) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
+   the stop budget bounds the pre-release relay write wait, the release, the post-drain durable reads (250 ms at most together) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
    The budget also bounds how long the shutdown waits for the receive stop.
    Past it the shutdown goes on to the relays, the HTTP stop and the kept reports with no time left, then to the NATS drains and the exit, while the hand-back may still be running.
    The listener's own shutdown, not the runtime's kill, cuts that hand-back off:
@@ -322,7 +327,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 7. the NATS client drains while the lease's own connection closes, and the stop waits for a delivery, a request or a report of one that still runs.
    All of these share 13 s.
-   At their end each report that is still open logs its line and is counted (`docs/architecture.md`, "Kept reports");
+   At their end each report that is still open logs its line and is counted;
 
 8. the listener writes its stopping record, and then the event lines still queued, until the stop's 28 s have passed.
    No report's line begins once it writes that queue.
@@ -405,7 +410,7 @@ An answer to the CI copies stream's identity read from a copy that is not the st
 That answer supplies no epoch; the start waits for the leader's answer.
 
 Meanwhile the pod is live (`/livez` 204) and not ready (`/healthz` `503 starting`, or `503 unhealthy` naming the refusal while a connect waits out a refused credential), `/v1` stays closed, and a SIGTERM or SIGINT ends it at once.
-The start installs no handler for either before the listener can keep a report; from then on it names each report that it still keeps and exits 1 (`docs/architecture.md`, "Kept reports").
+The start installs no handler for either before the listener can keep a report; from then on it names each report that it still keeps and exits 1.
 `host:Listener` waits at most 90 s for its health check unless `waitForHealthy: false`, so `pulumi up` fails when the listener takes longer to become ready.
 ECS replaces an `aws:WebhookListener` task whose health check keeps failing: that check reads `/healthz` until it has passed once with a status other than `starting`, and `/livez` from then on.
 
@@ -558,7 +563,7 @@ A listener without the delivery lease's bucket, an edge listener among them, kee
 The listener delivers a stored message to a session through that session's own consumer, relayed as a frame, and the consumer's ack floor is what says the session has it.
 Every restart of a session's consumer (`bus.SessionConsumers.RestartAtFloor`) sends again every message that awaits an ack.
 Most restarts keep the consumer and have the server put those messages back (`keepAtFloor`).
-A few delete it and create it again after its ack floor; `docs/architecture.md` names them.
+A few delete it and create it again after its ack floor: the doc comments of `bus.SessionConsumers.RestartAtFloor` and its two variants name when, and `sessionRelays.restart` chooses the variant.
 Such a restart also sends again a frame the session answered `done` out of order above one it is still holding:
 the server cannot move the floor past a frame still unacked, so the frames acked after it are above the floor and come again.
 Every repeat carries the message's own event id, and the client's dedupe writes it once
@@ -655,7 +660,7 @@ The session drops the repeat by its id.
 The two-build check still requires every durable message once, every session message present and first arrivals in stream order; an allowed same-id repeat can arrive after a later message.
 
 A relay restart that is cut between its delete and its create leaves the session with no consumer, and so without messages, until its next registration, up to 90 s.
-Before that delete this build stores where the consumer stopped (`docs/architecture.md`), so the registration creates the consumer no later than there, whatever resume point it sends, and the messages stored meanwhile arrive late.
+Before that delete this build stores where the consumer stopped, so the registration creates the consumer no later than there, whatever resume point it sends, and the messages stored meanwhile arrive late.
 An older build stores nothing before the delete of a restart, so the registration creates the consumer after the session's resume point: a session that registers without one can lose those messages, and a message below the resume point that never reached the session is lost.
 In the first roll, an old build whose link returns relays beside the active pod until its self-health check finds the durable no longer bound to its own subscription, up to 30 s later.
 Each of its relay restarts deletes a session's consumer and makes it again.
@@ -678,8 +683,8 @@ A rollback that stops every pod of this build before starting the old one avoids
 ## Without the grant: no-lease mode
 
 The listener's NATS user needs the `envoy_listener` bucket in its grant (`infra/core` `ListenerPermissions`, `DispatchPermissions` and `HostPermissions`, and the NATS auth service's answer to a listener or Dispatch connection, carry it).
-That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*`, `delivery.listener-<machine id>.*.*` and `renewal.listener-<machine id>.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key.
-The hand-back and ledger keys are reserved:
+That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*`, `standby.listener-<machine id>.*`, `delivery.listener-<machine id>.*.*` and `renewal.listener-<machine id>.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key.
+The hand-back, standby and ledger keys are reserved:
 this build writes and reads the lease key and the renewal keys ("State the pods share" says what the renewal keys hold).
 The listener's other calls on the bucket are the bucket stream's info, create and update, which the open and the raises send (`natsgrant.ListenerState` names the call behind each subject);
 that is a subject's reach.
