@@ -479,7 +479,7 @@ func TestARecordThatFailsLeavesItsWholeGroupToBeSentAgainUnderTheSameIDs(t *test
 	if _, err := group.database.Pool.Exec(t.Context(), fmt.Sprintf(`
 		create function refuse_one_mark() returns trigger language plpgsql as $$
 		begin
-			if new.id = %d and new.published_at is not null then raise exception 'the record fails' using errcode = '55000'; end if;
+			if new.id = %d and new.published_at is not null then raise exception 'the record fails' using errcode = 'object_not_in_prerequisite_state'; end if;
 			return new;
 		end $$;
 		create trigger refuse_one_mark before update on event_delivery_state for each row execute function refuse_one_mark();
