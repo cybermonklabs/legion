@@ -563,6 +563,32 @@ test("a comment edit keeps its request through two reloads and through a reload 
   }
 });
 
+for (const status of [400, 428]) {
+  test(`a comment edit refused ${status} for its missing ETag is saved again at a reload`, async () => {
+    const tab = keptTab();
+    const saveCommentBody = spyOn(api, "saveCommentBody").mockRejectedValueOnce(
+      new ApiError(status, { code: "PRECONDITION_REQUIRED", error: "name the ETag" })
+    );
+    try {
+      const before = heldOf(tab).held;
+      before.send(editKey, editSend);
+      await waitFor(() => expect(before.get(editKey)?.status).toBe("refused"));
+      saveCommentBody.mockReturnValue(Promise.withResolvers<never>().promise);
+
+      const { held: after, writes } = heldOf(tab);
+      writes.resume("alice");
+      await settle();
+      expect({
+        saves: saveCommentBody.mock.calls.map(([made]) => made),
+        status: after.get(editKey)?.status,
+      }).toEqual({ saves: [editPut, editPut], status: "sending" });
+    } finally {
+      saveCommentBody.mockRestore();
+      tab.close();
+    }
+  });
+}
+
 test("a held statement keeps its row across a reload, and a record with a malformed statement is dropped", async () => {
   const tab = keptTab();
   const createComment = spyOn(api, "createComment").mockReturnValue(

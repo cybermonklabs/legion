@@ -36,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.OutageNotYet, Code: apicode.OutageNotReady},
 			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
-			{Condition: apicode.OutageEffectReused, Code: apicode.KeyReused},
+			{Condition: apicode.RequestKeyReused, Code: apicode.KeyReused},
 			{Condition: apicode.OutageCallerProvesNoSession, Code: apicode.ActorKind},
 			issues.ParentStatusConflictRefusal,
 			{Condition: apicode.OutageIssueWithoutGrant, Code: apicode.IssueCreateScopeRequired},
