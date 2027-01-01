@@ -340,7 +340,7 @@
     "content_type": "application/json",
     "headers": {
       "Link": [
-        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
       ]
     },
     "body": "{\"code\":\"DATABASE_UNAVAILABLE\",\"error\":\"the secrets broker could not reach its database, so nothing was decided: ask again in a minute\"}\n",
@@ -737,6 +737,20 @@
       ]
     },
     "body": "{\"code\":\"SCOPE_NOT_CONSENTABLE\",\"error\":\"the decision names a scope that cannot be consented to\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
+  },
+  "v1/broker-fixed/SERVICE_ENDED": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"SERVICE_ENDED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: an operator has ended this pod of Dispatch or its account\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247
@@ -1856,6 +1870,16 @@
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scope_not_consentable\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the decision names a scope that cannot be consented to\",\"code\":\"SCOPE_NOT_CONSENTABLE\",\"error\":\"the decision names a scope that cannot be consented to\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
+  },
+  "v2/broker-fixed/SERVICE_ENDED": {
+    "status": 502,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#service_ended\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker refused Dispatch's own ServiceAccount token: an operator has ended this pod of Dispatch or its account\",\"code\":\"SERVICE_ENDED\",\"error\":\"the secrets broker refused Dispatch's own ServiceAccount token: an operator has ended this pod of Dispatch or its account\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247
