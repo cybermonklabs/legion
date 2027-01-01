@@ -414,11 +414,7 @@ export function ArtifactHeader({
             {inMenu || comparison === undefined ? null : (
               <div className={`flex flex-wrap items-center gap-3 ${pressClearance}`}>
                 {downloadUrl === undefined ? null : (
-                  <ButtonLink
-                    download=""
-                    href={downloadUrl}
-                    title={downloadName}
-                  >
+                  <ButtonLink download="" href={downloadUrl} title={downloadName}>
                     Download
                   </ButtonLink>
                 )}
