@@ -558,7 +558,7 @@ const longWork = 5 * time.Minute
 func kept(t *testing.T, end func(*agentruntest.Turn) agentruntest.Outcome) (r *rig, broken *atomic.Bool) {
 	t.Helper()
 	r, broken = newRig(t), new(atomic.Bool)
-	r.agent.Steering, r.agent.Unshown, r.agent.Commands = true, true, []string{"compact", "usage"}
+	r.agent.Steering, r.agent.Unshown, r.agent.Keeps, r.agent.Commands = true, true, true, []string{"compact", "usage"}
 	r.settings.NewTries = 0
 	r.wrap = func(program agentrun.Program) agentrun.Program { return keeps{unreadable{program, broken}} }
 	r.launch()
