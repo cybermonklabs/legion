@@ -521,7 +521,9 @@ kill -0 "$broker_pid" 2>/dev/null || fail "the broker exited during the run; see
 kill -0 "$nats_pid" 2>/dev/null || fail "natsd exited during the run; see $work/logs/nats.log"
 case "$status" in
   0) ;;
-  1) fail "a case failed (above)" ;;
+  1)
+    for l in dispatch listener dispatch_listener broker role-service; do echo "=== DIAG $l"; grep -v 'dispatch: request\|ci intake\|CIStreamInfo\|CIConsumerInfo' "$work/logs/$l.log" | tail -n 90 | cut -c1-900; done
+    fail "a case failed (above)" ;;
   *) fail "the driver stopped before its cases (status $status)" ;;
 esac
 pass
