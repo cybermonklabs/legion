@@ -8,9 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
-	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -334,66 +332,4 @@ func TestARestartWhoseConsumerIsGoneMakesItsOwnOverAnotherListeners(t *testing.T
 			})
 		}
 	}
-}
-
-func TestARestartWhoseFirstUpdateFindsTheConsumerGoneSendsNoSecond(t *testing.T) {
-	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t)
-	ctx := testwait.Context(t)
-	const session = "ses_gone_at_the_first_update"
-	filters := []string{contracts.LegacyAgentSubject(session)}
-	if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
-		t.Fatalf("ensure: %v", err)
-	}
-	held := holdOneUnderAWaitingPull(t, owner, consumers, session, filters[0])
-	name := fixedName(t, session)
-	sniffer := owner.Connection()
-	var requests []*nats.Subscription
-	for _, subject := range []string{"$JS.API.CONSUMER.CREATE." + Stream + "." + name, "$JS.API.CONSUMER.CREATE." + Stream + "." + name + ".>"} {
-		sub, err := sniffer.SubscribeSync(subject)
-		if err != nil {
-			t.Fatalf("read the updates: %v", err)
-		}
-		t.Cleanup(func() { _ = sub.Unsubscribe() })
-		requests = append(requests, sub)
-	}
-	if err := sniffer.Flush(); err != nil {
-		t.Fatalf("flush the request reader: %v", err)
-	}
-	consumers.SetRequeueFault(func() bool {
-		if err := owner.JS().DeleteConsumer(Stream, name); err != nil {
-			t.Errorf("delete the session's consumer: %v", err)
-		}
-		return false
-	})
-	start, err := consumers.RestartAtFloor(ctx, session, filters)
-	consumers.SetRequeueFault(nil)
-	if err != nil || !start.Created {
-		t.Fatalf("the restart = %+v, %v; want the consumer made again", start, err)
-	}
-	if err := sniffer.Flush(); err != nil {
-		t.Fatalf("flush the request reader: %v", err)
-	}
-	updates := 0
-	for _, sub := range requests {
-		for {
-			msg, err := sub.NextMsg(50 * time.Millisecond)
-			if err != nil {
-				break
-			}
-			var request struct {
-				Action string `json:"action"`
-			}
-			if err := json.Unmarshal(msg.Data, &request); err != nil {
-				t.Fatalf("read a request: %v", err)
-			}
-			if request.Action == "update" {
-				updates++
-			}
-		}
-	}
-	if updates != 1 {
-		t.Fatalf("the restart sent %d updates; want 1, the first, which found the consumer gone", updates)
-	}
-	requireNext(t, pullSession(t, consumers, session), held, "the message the session has not confirmed")
 }
