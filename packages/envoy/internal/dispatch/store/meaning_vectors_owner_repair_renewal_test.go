@@ -136,7 +136,7 @@ func TestAnEntryGoesLastWhenItsTurnEnds(t *testing.T) {
 				_, err := meaningVectorOwnerRepairs{pool: one, clock: clock.Real(), hold: time.Nanosecond, turn: time.Nanosecond, pass: time.Minute}.run(pass, 10)
 				ended <- err
 			}()
-			if err, early := awaitBlockedBy(t, db, holder.Conn().PgConn().PID(), pid, ended); early {
+			if err, early := awaitBlockedBy(t, db, BackendPID(holder), pid, ended); early {
 				t.Fatalf("the pass answers %v before it stands in the second owner's turn", err)
 			}
 			if cancels {
