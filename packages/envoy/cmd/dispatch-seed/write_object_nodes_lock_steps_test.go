@@ -79,7 +79,7 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 			lower:     nodes[1],
 			firstRow:  "insert into asks (",
 			rowLabel:  "the asks row of " + first.ID,
-			holdRow:   `insert into asks (id, issue_key, author, question, options, multiple, urgency, state, created_at, kind) values ($1::uuid, $2, $3::jsonb, 'held', '[]'::jsonb, false, 'med', 'open', $4, 'question')`,
+			holdRow:   `insert into asks (id, issue_key, author, question, options, multiple, urgency, state, created_at, kind, node_kind) values ($1::uuid, $2, $3::jsonb, 'held', '[]'::jsonb, false, 'med', 'open', $4, 'question', null)`,
 			rowArgs:   []any{first.ID, seedLockIssue, seedActor, first.CreatedAt},
 			write:     f.run.writeAsks,
 			keyColumn: "id",
@@ -148,8 +148,8 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	owner := lockstep.HoldOwner(t, f.database, ownerHold, batch.owner.owner)
 	node := func(held graphstore.Node) *lockstep.Hold {
 		hold := &lockstep.Hold{
-			Name: "the node row of " + held.Kind + "/" + held.ID, Step: lockstep.StepNode, Taken: true,
-			Kind: held.Kind, ID: held.ID, Statement: seedNodeWrite,
+			Name: "the node row of " + held.Type.Kind() + "/" + held.ID, Step: lockstep.StepNode, Taken: true,
+			Kind: held.Type.Kind(), ID: held.ID, Statement: seedNodeWrite,
 			Unlocked: []string{"graph_tuples", batch.table},
 		}
 		lockstep.Begin(t, f.database, hold)
@@ -196,7 +196,7 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 			select 1 from graph_tuples t
 			where t.from_kind = $2 and t.from_id = r.%[2]s::text
 			  and t.kind = $4 and t.to_kind = $5 and t.to_id = $3)
-	`, batch.table, batch.keyColumn), ids, batch.upper.Kind, seedLockProject,
+	`, batch.table, batch.keyColumn), ids, batch.upper.Type.Kind(), seedLockProject,
 		graphstore.AttributeProject, graphstore.KindValue).Scan(&written); err != nil {
 		t.Fatalf("read back what %s wrote: %v", batch.run, err)
 	}

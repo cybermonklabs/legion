@@ -50,6 +50,7 @@ done
 exit "$status"
 STUB
 chmod +x "$stub"
+migration_linter=$stub
 
 store=packages/envoy/internal/dispatch/store/migrations
 cipher=packages/envoy/internal/cipher/store/migrations
@@ -83,7 +84,7 @@ again() {
   shift 2
   : >"$work/calls"
   set +e
-  out=$(cd "$from" && CALLS="$work/calls" SQUAWK="$stub" "$dir/packages/envoy/scripts/squawk-migrations.sh" "$@" 2>&1)
+  out=$(cd "$from" && CALLS="$work/calls" SQUAWK="$migration_linter" "$dir/packages/envoy/scripts/squawk-migrations.sh" "$@" 2>&1)
   status=$?
   set -e
   calls=$(cat "$work/calls")
@@ -115,6 +116,12 @@ check "it exits 1" "$(is "$status" 1)"
 check "it prints Squawk's report" "$(contains "$out" 'stub-finding')"
 check "it lints the added file alone, assuming a transaction" \
   "$(is "$calls" "transaction $store/20261231000001_plain_index.up.sql")"
+
+migration_linter=$work/no-such-squawk
+again "$dir" "$dir" "$base/state"
+check "a Squawk that cannot run fails the lint" "$(is "$status" 1)"
+check "it shows the failed executable" "$(contains "$out" 'no-such-squawk')"
+migration_linter=$stub
 
 echo "case: an added migration with a non-ASCII filename is linted"
 dir=$(repo non-ascii)

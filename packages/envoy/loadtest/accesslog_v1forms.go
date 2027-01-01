@@ -59,6 +59,7 @@ type v1FormsReport struct {
 	notes              []string
 	cores              postgresCores
 	coresWhy           string
+	sharedPool         int
 }
 
 type summaryReads struct {
@@ -155,7 +156,9 @@ func v1FormsReportOf(lines []accessLine, mix *routeMix, sent map[string]summaryR
 	var last []accessLine
 	for _, rt := range mix.Routes {
 		if rt.form == nil || !rt.form.whole {
-			return rep, fmt.Errorf("route mix %s: %s names no %s, and -v1-forms judges reads of the /api/v1 issue list to their last byte alone", mix.Source, rt.Name, wholeWord)
+			return rep, fmt.Errorf("route mix %s: %s names no %s. -v1-forms requires %s rows with %s or %s before %s."+
+				" The load test checks response keys and records the issue count",
+				mix.Source, rt.Name, wholeWord, issueListV1Route, encodingIdentity, encodingGzip, wholeWord)
 		}
 		issues, counted := counts[rt.Caller]
 		if !counted {
@@ -324,7 +327,7 @@ func (rep *v1FormsReport) write(w io.Writer) error {
 	}
 
 	md.line("\n## The streams' cost\n")
-	md.line("The shared pool has %d connections.\n", dispatchSharedPool)
+	md.line("The shared pool has %s.\n", sharedPoolText(rep.sharedPool))
 	md.header("reads", "most streamed lists under way at one time", "most holding a connection at one time", "longest `stream_hold_ms`")
 	for _, row := range []struct {
 		name  string

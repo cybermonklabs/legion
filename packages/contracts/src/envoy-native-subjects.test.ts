@@ -2,13 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { utf8Bytes } from "./dispatch-text-rules";
-import {
-  legacyPositionKeySubject,
-  nativePositionDirectGetSubject,
-  nativePositionKeySubject,
-  predecessorProgressKeySubject,
-  presenceKeySubject,
-} from "./envoy-native-records";
+import { presenceKeySubject } from "./envoy-native-records";
 import {
   AGENT_INPUT_CUT_SUBJECT,
   agentInputSubject,
@@ -19,14 +13,15 @@ import {
   daemonReplyPrefix,
   deadLetterSubject,
   dispatchAgentSubject,
+  dispatchEndpointSubject,
   ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
+  ENVOY_CONTEXT_SYNC_SUBJECT,
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
-  ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_ROLE_CHAIN_CALLERS,
   ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES,
@@ -35,7 +30,6 @@ import {
   ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_TRANSFERS_BUCKET,
   envoyNativeFamilies,
-  isLegacySessionId,
   isNativeSessionId,
   mailboxFenceSubject,
   mergeStateSubject,
@@ -47,6 +41,7 @@ import {
   type RoleCallVerb,
   readNativeOrigin,
   repositoryAuthoritySubject,
+  retirementRequestSubject,
   roleCallSubject,
   roleChainReplyPrefix,
   roleChainSubject,
@@ -91,7 +86,7 @@ const subjects = vectors<{
   builders: { fn: string; args: Args; want: string }[];
   refused: { fn: string; args: Args }[];
   parsers: { fn: string; subject: string; want: string[] | null }[];
-  sessionIds: { sid: string; native: boolean; legacy: boolean }[];
+  sessionIds: { sid: string; native: boolean }[];
   merge_state_bound: { fill: string; repeat: number; bytes: number; valid: boolean }[];
   wakes: { project: string; private: boolean; want?: string; refused?: boolean }[];
   session_id_bound: {
@@ -103,7 +98,6 @@ const subjects = vectors<{
     subscription_id_max_digits: number;
     fill: string;
     native: BoundCase[];
-    legacy: BoundCase[];
     parsers: { fn: string; subject: string; want: string[] }[];
   };
   role_chain: {
@@ -144,12 +138,15 @@ const builders: Record<string, (args: Args) => string> = {
   sessionLiveSubject: (a) => sessionLiveSubject(text(a, 0), text(a, 1)),
   repositoryAuthoritySubject: (a) => repositoryAuthoritySubject(text(a, 0), text(a, 1)),
   contextSubject: (a) => contextSubject(text(a, 0), text(a, 1)),
+  contextSyncSubject: () => ENVOY_CONTEXT_SYNC_SUBJECT,
+  retirementRequestSubject: (a) => retirementRequestSubject(a[0] as number),
   sessionServiceSubject: (a) => sessionServiceSubject(text(a, 0), text(a, 1), text(a, 2)),
   roleCallSubject: (a) => roleCallSubject(text(a, 0) as RoleCallVerb, text(a, 1), text(a, 2)),
   roleHoldersSubject: (a) => roleHoldersSubject(text(a, 0)),
   sessionServiceReplyPrefix: (a) => sessionServiceReplyPrefix(text(a, 0), text(a, 1)),
   roleChainSubject: (a) => roleChainSubject(text(a, 0), text(a, 1)),
   roleChainReplyPrefix: (a) => roleChainReplyPrefix(text(a, 0), text(a, 1)),
+  dispatchEndpointSubject: (a) => dispatchEndpointSubject(text(a, 0), text(a, 1)),
   sessionReplyPrefix: (a) => sessionReplyPrefix(text(a, 0), text(a, 1)),
   copyFenceSubject: (a) => copyFenceSubject(a[0] as number),
   mailboxFenceSubject: (a) => mailboxFenceSubject(a[0] as number),
@@ -166,24 +163,19 @@ const builders: Record<string, (args: Args) => string> = {
   brokerWakeSubject: (a) => brokerWakeSubject(text(a, 0)),
   noticeSubject: (a) => noticeSubject(text(a, 0), text(a, 1)),
   presenceKeySubject: (a) => presenceKeySubject(text(a, 0), text(a, 1)),
-  legacyPositionKeySubject: (a) => legacyPositionKeySubject(text(a, 0)),
-  nativePositionKeySubject: (a) => nativePositionKeySubject(text(a, 0), text(a, 1)),
-  nativePositionDirectGetSubject: (a) => nativePositionDirectGetSubject(text(a, 0), text(a, 1)),
-  predecessorProgressKeySubject: (a) =>
-    predecessorProgressKeySubject(text(a, 0), text(a, 1), text(a, 2)),
   agentInputSubject: (a) => agentInputSubject(text(a, 0), text(a, 1), text(a, 2)),
   mergeStateSubject: (a) => mergeStateSubject(text(a, 0), text(a, 1), text(a, 2), text(a, 3)),
   dispatchAgentSubject: (a) => dispatchAgentSubject(text(a, 0), text(a, 1)),
 };
 
 test("the shared vectors hold every section", () => {
-  expect(subjects.builders.length).toBeGreaterThanOrEqual(56);
-  expect(subjects.refused.length).toBeGreaterThanOrEqual(81);
+  expect(subjects.builders.length).toBeGreaterThanOrEqual(59);
+  expect(subjects.refused.length).toBeGreaterThanOrEqual(84);
   expect(subjects.parsers.length).toBeGreaterThanOrEqual(48);
   expect(subjects.sessionIds.length).toBeGreaterThanOrEqual(29);
   expect(subjects.merge_state_bound.length).toBeGreaterThanOrEqual(4);
-  expect(subjects.session_id_bound.native.length).toBeGreaterThanOrEqual(20);
-  expect(subjects.wakes.length).toBeGreaterThanOrEqual(7);
+  expect(subjects.session_id_bound.native.length).toBeGreaterThanOrEqual(17);
+  expect(subjects.wakes.length).toBeGreaterThanOrEqual(8);
   expect(agentInput.build.length).toBeGreaterThanOrEqual(10);
   expect(agentInput.parse.length).toBeGreaterThanOrEqual(22);
   expect(agentInput.origin.length).toBeGreaterThanOrEqual(11);
@@ -234,10 +226,7 @@ test("each native family has a row of subjectProject, and each native subject na
         project: NO_PROJECT,
         ok: true,
       });
-    } else if (
-      want.startsWith(`$KV.${ENVOY_PRESENCE_BUCKET}.`) ||
-      want.startsWith(`$KV.${ENVOY_POSITIONS_BUCKET}.`)
-    ) {
+    } else if (want.startsWith(`$KV.${ENVOY_PRESENCE_BUCKET}.`)) {
       expect({ want, read }).toEqual({ want, read: { project: "", repo: "", ok: false } });
     } else if (want.startsWith("$KV.")) {
       throw new Error(
@@ -349,13 +338,9 @@ describe("TestAuthorityIndexSubjectVectors", () => {
   });
 });
 
-test(`a session id is one subject token of at most ${ENVOY_NATIVE_SESSION_ID_MAX_BYTES} bytes on the native path and ${ENVOY_SESSION_ID_MAX_BYTES} on the legacy path`, () => {
-  for (const { sid, native, legacy } of subjects.sessionIds) {
-    expect({ sid, native: isNativeSessionId(sid), legacy: isLegacySessionId(sid) }).toEqual({
-      sid,
-      native,
-      legacy,
-    });
+test(`a session id is one subject token of at most ${ENVOY_NATIVE_SESSION_ID_MAX_BYTES} bytes on the native path`, () => {
+  for (const { sid, native } of subjects.sessionIds) {
+    expect({ sid, native: isNativeSessionId(sid) }).toEqual({ sid, native });
   }
 });
 
@@ -370,12 +355,8 @@ const SESSION_ID_BUILDERS = [
   "sessionServiceReplyPrefix",
   "transferKeySubject",
   "presenceKeySubject",
-  "nativePositionKeySubject",
-  "nativePositionDirectGetSubject",
-  "predecessorProgressKeySubject",
   "agentInputSubject",
   "agentSubject",
-  "legacyPositionKeySubject",
   "brokerWakeSubject",
   "noticeSubject",
   "mergeStateSubject",
@@ -414,7 +395,7 @@ test("the session-id bound vectors name every builder that takes a session id, w
     controlLine: 4096,
     replySuffix: 66,
   });
-  expect([...new Set([...bound.native, ...bound.legacy].map((row) => row.fn))].sort()).toEqual(
+  expect([...new Set(bound.native.map((row) => row.fn))].sort()).toEqual(
     [...SESSION_ID_BUILDERS].sort()
   );
 });
@@ -563,12 +544,6 @@ test("each native builder takes a session id up to the native bound and refuses 
       ).toThrow();
     }
   }
-  for (const row of bound.legacy) {
-    expect(buildAt(row, ENVOY_SESSION_ID_MAX_BYTES)).toBe(
-      (row.want ?? "").replaceAll("{sid}", bound.fill.repeat(ENVOY_SESSION_ID_MAX_BYTES))
-    );
-    expect(() => buildAt(row, ENVOY_SESSION_ID_MAX_BYTES + 1), row.fn).toThrow();
-  }
 });
 
 const chain = subjects.role_chain;
@@ -705,7 +680,7 @@ test("the chain identity bound is derived from both limits: at it every subject 
   });
 });
 
-test("a project's wake goes through legionProjectToken, and a private one keeps its prefix", () => {
+test("a public project's wake goes through legionProjectToken, and a private one is the shared wake behind the project's prefix", () => {
   for (const row of subjects.wakes) {
     const wake = () => projectWakeSubject(row.project, row.private);
     if (row.refused) {
@@ -717,6 +692,12 @@ test("a project's wake goes through legionProjectToken, and a private one keeps 
       });
     }
   }
+});
+
+test("a private project's wake subject takes the longest key that fits and refuses one byte more", () => {
+  const longest = "A".repeat(SUBJECT_MAX_BYTES - projectWakeSubject("A", true).length + 1);
+  expect(projectWakeSubject(longest, true)).toHaveLength(SUBJECT_MAX_BYTES);
+  expect(() => projectWakeSubject(`${longest}A`, true)).toThrow("longer than");
 });
 
 test("parseMergeStateSubject reads back mergeStateSubject's tokens and refuses every other subject", () => {

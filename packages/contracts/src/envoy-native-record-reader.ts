@@ -3,6 +3,8 @@ import { utf8Bytes } from "./dispatch-text-rules";
 import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
 import { isNativeSessionId } from "./envoy-native-subjects";
 import {
+  compareUtf8,
+  isRandomId,
   isWellFormedText,
   isWholeNumber,
   type NativeJsonSource,
@@ -42,20 +44,11 @@ export function readBody(
   }
 }
 
-function precedesInUtf8(a: string, b: string): boolean {
-  for (let at = 0; at < a.length && at < b.length; ) {
-    const x = a.codePointAt(at) as number;
-    const y = b.codePointAt(at) as number;
-    if (x !== y) return x < y;
-    at += x > 0xffff ? 2 : 1;
-  }
-  return a.length < b.length;
-}
-
 export class RecordReader {
   private constructor(
     readonly what: string,
-    private readonly fields: Fields
+    private readonly fields: Fields,
+    private readonly ignoreUnknown: boolean
   ) {}
 
   static parse(
@@ -67,11 +60,11 @@ export class RecordReader {
     return RecordReader.of(what, readBody(what, body, maxBytes, sources));
   }
 
-  static of(what: string, value: unknown): RecordReader {
+  static of(what: string, value: unknown, ignoreUnknown = false): RecordReader {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
       throw new Error(`${what}: not a JSON object`);
     }
-    return new RecordReader(what, value as Fields);
+    return new RecordReader(what, value as Fields, ignoreUnknown);
   }
 
   fail(reason: string): never {
@@ -82,9 +75,9 @@ export class RecordReader {
     let unknown: string | undefined;
     for (const key of Object.keys(this.fields)) {
       if (required.includes(key) || optional.includes(key)) continue;
-      if (unknown === undefined || precedesInUtf8(key, unknown)) unknown = key;
+      if (unknown === undefined || compareUtf8(key, unknown) < 0) unknown = key;
     }
-    if (unknown !== undefined) this.fail(`unknown field ${unknown}`);
+    if (unknown !== undefined && !this.ignoreUnknown) this.fail(`unknown field ${unknown}`);
     return this.required(required);
   }
 
@@ -93,6 +86,11 @@ export class RecordReader {
       if (!(key in this.fields)) this.fail(`missing field ${key}`);
     }
     return this;
+  }
+
+  /** The names of the fields, in the order of their bytes. */
+  names(): readonly string[] {
+    return Object.keys(this.fields).sort(compareUtf8);
   }
 
   has(key: string): boolean {
@@ -169,6 +167,12 @@ export class RecordReader {
     return value;
   }
 
+  flag(key: string): boolean {
+    if (!this.has(key)) return false;
+    if (!this.boolean(key)) this.fail(`${key} is false, which its absence says`);
+    return true;
+  }
+
   time(key: string): string {
     return this.matching(
       key,
@@ -184,8 +188,13 @@ export class RecordReader {
   }
 
   object(key: string): RecordReader {
-    return RecordReader.of(`${this.what} ${key}`, this.fields[key]);
+    return RecordReader.of(`${this.what} ${key}`, this.fields[key], this.ignoreUnknown);
   }
+}
+
+/** The id of a request, which its answer names, in a heartbeat and in the calls of a session. */
+export function requestId(reader: RecordReader): string {
+  return reader.matching("request_id", isRandomId, "32 lowercase hexadecimal characters");
 }
 
 export function oneForm<T extends string>(r: RecordReader, forms: readonly T[], what: string): T {

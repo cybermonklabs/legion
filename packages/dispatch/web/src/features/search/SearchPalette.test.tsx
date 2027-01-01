@@ -1,12 +1,19 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
+import type { DisplayTree, IssueReferenceSummary, Project } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
 } from "@legion/contracts/dispatch-api-constants";
+import type {
+  SearchOpenedHit,
+  SearchOpenedHitInput,
+  SearchResult,
+  SearchResultsV2,
+} from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   focusManager,
@@ -20,31 +27,18 @@ import type { UserEvent } from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { snippetTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
-import {
-  COMPOSING,
-  KEY_CODE_229,
-  pressAsInputMethod,
-  pressInputMethodKey,
-} from "../../__tests__/input-method-keys";
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  DisplayTree,
-  IssueReferenceSummary,
-  Project,
-  SearchResponse,
-  SearchResult,
-} from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
@@ -52,8 +46,8 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import { ShellSearch } from "../shell/ShellDialogs";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
-import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
 import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
@@ -172,7 +166,7 @@ function renderPalette({
         <KeymapProvider>
           <CurrentRoute />
           {control}
-          <SearchPalette onClose={onClose} open />
+          <ShellSearch onClose={onClose} open />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -793,7 +787,7 @@ test("Tab inside an IME composition moves no chip, where a plain Tab would", asy
   }
 });
 
-test("keys that end an IME composition in Safari, at keyCode 229, move no highlight, open no row and take no author, and the Author box's Enter marked composing takes none either", async () => {
+test("keys that end an IME composition in Safari, at keyCode 229, move no highlight and open no row", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const view = renderPalette();
@@ -812,26 +806,6 @@ test("keys that end an IME composition in Safari, at keyCode 229, move no highli
     expect(screen.getByTestId("current-route").textContent).toBe("/");
     await user.keyboard("{ArrowDown}");
     expect(box).toHaveAttribute("aria-activedescendant", second.id);
-
-    await openFilters(user);
-    const author = screen.getByRole("searchbox", { name: "Author" });
-    await user.click(author);
-    await user.paste("alice");
-    pressInputMethodKey(author, "Enter", COMPOSING);
-    expect(
-      screen.queryAllByRole("button", { name: "Remove Author alice filter" }),
-      "an Enter marked composing took the author"
-    ).toEqual([]);
-    pressInputMethodKey(author, "Enter", KEY_CODE_229);
-    expect(
-      screen.queryAllByRole("button", { name: "Remove Author alice filter" }),
-      "an Enter at keyCode 229 took the author"
-    ).toEqual([]);
-
-    await user.keyboard("{Enter}");
-    expect(
-      await screen.findAllByRole("button", { name: "Remove Author alice filter" })
-    ).toHaveLength(2);
   } finally {
     search.mockRestore();
     view.unmount();
@@ -877,7 +851,7 @@ test("a refetch that re-ranks the hits leaves the highlight on the hit the reade
 function bothTiers(
   words: SearchResult[],
   fused: SearchResult[]
-): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResponse> {
+): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResultsV2> {
   return (_query, options = {}) =>
     Promise.resolve(searchAnswer(options.keywords_only === true ? words : fused));
 }
@@ -974,7 +948,7 @@ test("a background refresh that fails keeps the hits the query has, and the high
 
 function PaletteHost(): ReactNode {
   const [open, setOpen] = useState(true);
-  return <SearchPalette onClose={() => setOpen(false)} open={open} />;
+  return <ShellSearch onClose={() => setOpen(false)} open={open} />;
 }
 
 function renderPaletteHost(): { queryClient: QueryClient; unmount: () => void } {
@@ -1043,7 +1017,7 @@ test("while the search is in flight no action found inside its label is highligh
   const ran: string[] = [];
   const unregister = registerClose(ran);
   const hit = issueHit("LEGION-3");
-  const answer = Promise.withResolvers<SearchResponse>();
+  const answer = Promise.withResolvers<SearchResultsV2>();
   const search = spyOn(api, "search").mockReturnValue(answer.promise);
   const view = renderPaletteHost();
 
@@ -1106,7 +1080,7 @@ test("an arrow pressed before the search answers reaches no action found inside 
   const ran: string[] = [];
   const unregister = registerClose(ran);
   const hit = issueHit("LEGION-3");
-  const answer = Promise.withResolvers<SearchResponse>();
+  const answer = Promise.withResolvers<SearchResultsV2>();
   const search = spyOn(api, "search").mockReturnValue(answer.promise);
   const view = renderPaletteHost();
 
@@ -1193,7 +1167,7 @@ test("while the search is out the arrows walk only the actions the query starts,
     },
   ]);
   const hit = issueHit("LEGION-3");
-  const answer = Promise.withResolvers<SearchResponse>();
+  const answer = Promise.withResolvers<SearchResultsV2>();
   const search = spyOn(api, "search").mockReturnValue(answer.promise);
   const view = renderPaletteHost();
   const [report, triage] = [
@@ -1280,7 +1254,7 @@ test("a background refetch keeps the actions the query starts and the hits walka
   const view = renderPaletteHost();
   const report = "search-option-action-global-report";
   const refetchHeld = async (calls: number) => {
-    const answer = Promise.withResolvers<SearchResponse>();
+    const answer = Promise.withResolvers<SearchResultsV2>();
     search.mockReturnValue(answer.promise);
     act(() => {
       void view.queryClient.refetchQueries();
@@ -1399,7 +1373,7 @@ test("closes the palette when navigation changes", async () => {
   });
 
   try {
-    await user.click(screen.getByRole("button", { name: "Navigate elsewhere" }));
+    await user.click(screen.getByText("Navigate elsewhere"));
     await waitFor(() => expect(closed).toBe(1));
   } finally {
     view.unmount();
@@ -1419,7 +1393,7 @@ test("leaves the palette open when the route settles itself with a replace", asy
   });
 
   try {
-    await user.click(screen.getByRole("button", { name: "Settle the route" }));
+    await user.click(screen.getByText("Settle the route"));
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/projects/LEGION/issues")
     );
@@ -1444,7 +1418,7 @@ test("closes the palette when the reader goes back", async () => {
   });
 
   try {
-    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await user.click(screen.getByText("Go back"));
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/projects/LEGION")
     );
@@ -1467,7 +1441,7 @@ test("closes the palette when a link points at the address already shown", async
   });
 
   try {
-    await user.click(screen.getByRole("link", { name: "Open the issue" }));
+    await user.click(screen.getByText("Open the issue"));
     await waitFor(() => expect(closed).toBe(1));
     expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1");
   } finally {
@@ -1497,10 +1471,10 @@ test("shows a retryable failure when the search request fails", async () => {
 });
 
 function scriptedTiers(
-  words: (sent: number) => Promise<SearchResponse>,
-  fused: (sent: number) => Promise<SearchResponse>
+  words: (sent: number) => Promise<SearchResultsV2>,
+  fused: (sent: number) => Promise<SearchResultsV2>
 ): {
-  answer: (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResponse>;
+  answer: (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResultsV2>;
   sent: { fused: number; words: number };
 } {
   const sent = { fused: 0, words: 0 };
@@ -1517,7 +1491,7 @@ function scriptedTiers(
   };
 }
 
-function searchTimedOut(): Promise<SearchResponse> {
+function searchTimedOut(): Promise<SearchResultsV2> {
   return Promise.reject(
     new ApiError(503, {
       code: "SEARCH_TIMEOUT",
@@ -1527,7 +1501,7 @@ function searchTimedOut(): Promise<SearchResponse> {
   );
 }
 
-function searchRefusedBusy(): Promise<SearchResponse> {
+function searchRefusedBusy(): Promise<SearchResultsV2> {
   return Promise.reject(
     new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" }, 1_000)
   );
@@ -1562,7 +1536,7 @@ function ReopenablePalette(): ReactNode {
       <button onClick={() => setOpen(true)} type="button">
         Open search
       </button>
-      <SearchPalette onClose={() => setOpen(false)} open={open} />
+      <ShellSearch onClose={() => setOpen(false)} open={open} />
     </>
   );
 }
@@ -1585,7 +1559,7 @@ function renderReopenablePalette(queryClient: QueryClient): {
 
 test("a keystroke's search answered 503 SEARCH_TIMEOUT is sent once, and the bar shows Search failed. with Retry", async () => {
   const user = userOnFakeClock();
-  const tiers = scriptedTiers(searchTimedOut, () => new Promise<SearchResponse>(() => {}));
+  const tiers = scriptedTiers(searchTimedOut, () => new Promise<SearchResultsV2>(() => {}));
   const search = spyOn(api, "search").mockImplementation(tiers.answer);
   const view = renderPalette({ queryClient: appQueryClient() });
 
@@ -1684,7 +1658,7 @@ test("a search whose refetch answered 503 SEARCH_TIMEOUT over its hits is sent a
   const answer = (
     query: string,
     options: { keywords_only?: boolean } = {}
-  ): Promise<SearchResponse> => {
+  ): Promise<SearchResultsV2> => {
     const counts = sent[query] ?? { fused: 0, words: 0 };
     sent[query] = counts;
     const tier = options.keywords_only === true ? "words" : "fused";
@@ -1874,6 +1848,31 @@ test("a broadened answer marks no form in use and says no item met them", async 
   }
 });
 
+test("an answer whose keyword half left words out says how many, and one that used every word says nothing", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    query: { broadened: false, operators: [], words_left_out: 50 },
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "brass astrolabe");
+    const line = await screen.findByTestId("search-words-left-out");
+    expect(line.textContent).toBe(
+      "This search has too many different words, so 50 words were left out of the keyword search. Items that match only what was left out can be missing from the results and the count."
+    );
+    expect(screen.queryByTestId("search-degraded")).toBeNull();
+    search.mockResolvedValue(searchAnswer(results));
+    await searchFor(user, "brass quillfeather");
+    await waitFor(() => expect(screen.queryByTestId("search-words-left-out")).toBeNull());
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 test.each([
   [SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE, "is not running"],
   [SEARCH_DEGRADED_MEANING_TIMEOUT, "timed out"],
@@ -1915,6 +1914,30 @@ test("shows hits with a notice while the search indexes are still being built", 
     expect(line.textContent).toBe(
       "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
     );
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("shows hits with a notice when meaning search left part of its search out", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    degraded: SEARCH_DEGRADED_MEANING_PARTIAL,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const line = await screen.findByTestId("search-degraded");
+
+    expect(line.textContent).toBe(
+      "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing."
+    );
+    expect(line.textContent).not.toContain("not running");
     expect(screen.getAllByRole("option")).toHaveLength(3);
   } finally {
     search.mockRestore();
@@ -2044,7 +2067,7 @@ test("a project picked in the panel narrows the search and reads back as its chi
     await waitFor(() =>
       expect(search).toHaveBeenLastCalledWith(
         "astrolabe",
-        { keywords_only: true, project: "INFRA" },
+        { keywords_only: true, project: ["INFRA"] },
         aborts
       )
     );
@@ -2183,150 +2206,46 @@ test("after Shift+Tab out of the Project list, Escape closes the panel, and the 
   }
 });
 
-test("an author typed in the panel is taken on Enter, narrows the search, and comes off again", async () => {
+test("the author is one of the people, or a typed text, and comes off again", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+    { login: "alice@example.com" },
+    { login: "bob@example.com" },
+  ]);
   const view = renderPalette();
 
   try {
     await searchFor(user, "astrolabe");
-    await openFilters(user);
-    const author = screen.getByRole("searchbox", { name: "Author" });
-    await user.click(author);
-    await user.paste("ali");
-    expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
+    for (const [typed, row, author] of [
+      ["ali", "alice@example.com", "alice@example.com"],
+      ["Session-01A", "Use Session-01A", "Session-01A"],
+    ] as const) {
+      await openFilters(user);
+      expect(screen.queryByRole("searchbox", { name: "Author" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Author" }));
+      await screen.findByRole("option", { name: "alice@example.com" });
+      await user.click(screen.getByRole("combobox", { name: "Search people" }));
+      await user.paste(typed);
+      expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
+      await user.click(screen.getByRole("option", { name: row }));
+      await waitFor(() =>
+        expect(search).toHaveBeenLastCalledWith(
+          "astrolabe",
+          { author, keywords_only: true },
+          aborts
+        )
+      );
 
-    await user.paste("ce");
-    await user.keyboard("{Enter}");
-    await waitFor(() =>
-      expect(search).toHaveBeenLastCalledWith(
-        "astrolabe",
-        { author: "alice", keywords_only: true },
-        aborts
-      )
-    );
-
-    const chip = within(bar()).getByRole("button", { name: "Remove Author alice filter" });
-    expect(chip.textContent).toContain("Author alice");
-
-    await user.click(chip);
-    await waitFor(() =>
-      expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts)
-    );
+      const chip = within(bar()).getByRole("button", { name: `Remove Author ${author} filter` });
+      expect(chip.textContent).toContain(`Author ${author}`);
+      await user.click(chip);
+      await waitFor(() =>
+        expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts)
+      );
+    }
   } finally {
-    search.mockRestore();
-    view.unmount();
-    view.queryClient.clear();
-  }
-});
-
-test("an author left in the box is taken when the panel shuts", async () => {
-  const user = userOnFakeClock();
-  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
-  const view = renderPalette();
-
-  try {
-    const input = await searchFor(user, "astrolabe");
-    await openFilters(user);
-    await user.click(screen.getByRole("searchbox", { name: "Author" }));
-    await user.paste("alice");
-
-    await user.click(input);
-    await waitFor(() =>
-      expect(search).toHaveBeenLastCalledWith(
-        "astrolabe",
-        { author: "alice", keywords_only: true },
-        aborts
-      )
-    );
-    expect(
-      within(bar()).getByRole("button", { name: "Remove Author alice filter" })
-    ).not.toBeNull();
-  } finally {
-    search.mockRestore();
-    view.unmount();
-    view.queryClient.clear();
-  }
-});
-
-test("Escape in the Author box drops the typed author, and Enter takes one", async () => {
-  const user = userOnFakeClock();
-  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
-  const view = renderPalette();
-
-  try {
-    await searchFor(user, "astrolabe");
-    await openFilters(user);
-    await user.click(screen.getByRole("searchbox", { name: "Author" }));
-    await user.paste("ali");
-
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Remove Author ali filter" }),
-      "Escape took the author"
-    ).toBeNull();
-    expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
-
-    await openFilters(user);
-    const author = screen.getByRole("searchbox", { name: "Author" });
-    expect(author).toHaveValue("");
-
-    await user.click(author);
-    await user.paste("alice");
-    await user.keyboard("{Enter}");
-    await waitFor(() =>
-      expect(search).toHaveBeenLastCalledWith(
-        "astrolabe",
-        { author: "alice", keywords_only: true },
-        aborts
-      )
-    );
-    expect(
-      within(bar()).getByRole("button", { name: "Remove Author alice filter" })
-    ).not.toBeNull();
-  } finally {
-    search.mockRestore();
-    view.unmount();
-    view.queryClient.clear();
-  }
-});
-
-test("an input method's Escape in the Author box keeps the typed author and the panel, and a plain Escape drops both", async () => {
-  const user = userOnFakeClock();
-  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
-  const view = renderPalette();
-
-  try {
-    await searchFor(user, "astrolabe");
-    await openFilters(user);
-    const author = screen.getByRole("searchbox", { name: "Author" });
-    await user.click(author);
-    await user.paste("ali");
-
-    pressAsInputMethod(author, "Escape", {
-      beforePlain: () => {
-        expect(author, "an input method's Escape dropped the typed author").toHaveValue("ali");
-        expect(
-          screen.queryByRole("dialog", { name: "Filter" }),
-          "an input method's Escape shut the panel"
-        ).not.toBeNull();
-      },
-    });
-    expect(
-      screen.queryByRole("dialog", { name: "Filter" }),
-      "a plain Escape left the panel open"
-    ).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Remove Author ali filter" }),
-      "a plain Escape took the author"
-    ).toBeNull();
-    await openFilters(user);
-    expect(
-      screen.getByRole("searchbox", { name: "Author" }),
-      "a plain Escape left the typed author in the box"
-    ).toHaveValue("");
-  } finally {
+    listUsers.mockRestore();
     search.mockRestore();
     view.unmount();
     view.queryClient.clear();
@@ -2371,7 +2290,7 @@ const [specHit, researchHit, discussionHit] = results;
 function recordedTiers(
   words: SearchResult[],
   fused: SearchResult[]
-): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResponse> {
+): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResultsV2> {
   return (_query, options = {}) => {
     const keystroke = options.keywords_only === true;
     return Promise.resolve({
@@ -2649,6 +2568,7 @@ async function askAfterAPause(answerCard: boolean) {
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
+    can_change: false,
     model_configured: false,
   });
   const view = renderPalette({ queryClient: signedInClient() });
@@ -2687,6 +2607,7 @@ async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): P
   if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
+    can_change: false,
     model_configured: false,
   });
   try {
@@ -2699,7 +2620,6 @@ async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): P
 
 interface EnterAfterMeaning {
   readonly activeDescendant: string | null;
-  readonly drawnHighlight: boolean;
   readonly route: string | null;
   readonly selected: string | null;
 }
@@ -2720,7 +2640,6 @@ function enterAfterAnEmptyKeywordAnswer(answerCard: boolean): Promise<EnterAfter
         activeDescendant: screen
           .getByRole("combobox", { name: "Search" })
           .getAttribute("aria-activedescendant"),
-        drawnHighlight: option.querySelector(":scope > div.pointer-events-none") !== null,
         selected: option.getAttribute("aria-selected"),
       };
       await user.keyboard("{Enter}");
@@ -2736,7 +2655,6 @@ function enterAfterAnEmptyKeywordAnswer(answerCard: boolean): Promise<EnterAfter
 test("with the answer card preview off, a hit that only the meaning search finds after an empty keyword answer is not highlighted, as on main", async () => {
   expect(await enterAfterAnEmptyKeywordAnswer(false)).toEqual({
     activeDescendant: null,
-    drawnHighlight: false,
     route: "/",
     selected: "false",
   });
@@ -2745,7 +2663,6 @@ test("with the answer card preview off, a hit that only the meaning search finds
 test("with the answer card preview on, a hit that only the meaning search finds after an empty keyword answer takes the highlight and Enter opens it", async () => {
   expect(await enterAfterAnEmptyKeywordAnswer(true)).toEqual({
     activeDescendant: optionId(issueHit("LEGION-3")),
-    drawnHighlight: true,
     route: "/issues/LEGION-3",
     selected: "true",
   });

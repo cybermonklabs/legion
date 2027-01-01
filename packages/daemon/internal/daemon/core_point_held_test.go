@@ -3,16 +3,22 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -64,18 +70,27 @@ func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, k
 	}
 }
 
-func corePointLane(t *testing.T, pool *store.Pool, issue string) string {
+func corePointRuntime(t *testing.T, pool *store.Pool) *workflowRuntime {
 	t.Helper()
-	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	out := coreRuntime(t, pool, engine).newOutbox(nil, nil, nil, nil, false)
+	return coreRuntime(t, pool, engine)
+}
+
+func corePointLane(t *testing.T, w *workflowRuntime, issue string) string {
+	t.Helper()
+	out := w.newOutbox(nil, nil, nil, nil, false)
 	var logged bytes.Buffer
 	out.log = slog.New(slog.NewTextHandler(&logged, nil))
+	drainCorePointLane(t, out, issue)
+	return logged.String()
+}
+
+func drainCorePointLane(t *testing.T, out *outbox, issue string) {
+	t.Helper()
 	if drained, _ := out.drain(t.Context(), issue, record.LaneKinds(record.LaneCorePoint)); !drained {
 		t.Fatalf("the core-point lane of %s did not drain", issue)
 	}
-	return logged.String()
 }
 
 func dueUntilPoint(t *testing.T, pool *store.Pool, records *record.Postgres, issue string) {
@@ -101,15 +116,18 @@ func TestADuePointIsDeliveredAndAPointNoRunnerTakesIsAFailure(t *testing.T) {
 	t.Parallel()
 	t.Run("a due point of an open obligation is delivered", func(t *testing.T) {
 		t.Parallel()
-		pool := isolatedOutboxPool(t)
+		st := storeBeforeTheLegacyWaitConversion(t)
+		pool := st.Pool()
 		const key = "LEGION-209"
 		records := record.NewStore()
-		seedWaitingPlan(t, pool, records, key)
-		if err := applyLegacyAgentWaits(t, pool); err != nil {
+		seedLegacyAgentWait(t, pool, key)
+		if err := applyLegacyAgentWaits(t, st); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
 		dueUntilPoint(t, pool, records, key)
-		logged := corePointLane(t, pool, key)
+		w := corePointRuntime(t, pool)
+		nativeCorePointReader(t, w, key, nil, nil)
+		logged := corePointLane(t, w, key)
 		if strings.Contains(logged, "outbox row failed") || strings.Contains(logged, "outbox row waits") {
 			t.Fatalf("the lane of %s logged %q, want its points delivered with neither line", key, logged)
 		}
@@ -123,7 +141,7 @@ func TestADuePointIsDeliveredAndAPointNoRunnerTakesIsAFailure(t *testing.T) {
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, key, record.CorePoint{Core: "another", Project: "LEGION", ID: 1,
 			Due: time.Now().Add(-time.Hour).UnixMilli(), Obligation: record.ObligationRef{Kind: "step", Subject: key + "/x/1/tester", Episode: 1},
 			Point: "until"}, time.Now().Add(-time.Hour)))
-		logged := corePointLane(t, pool, key)
+		logged := corePointLane(t, corePointRuntime(t, pool), key)
 		if !strings.Contains(logged, "outbox row failed") {
 			t.Fatalf("the lane of a point no runner of this daemon takes logged %q, want it as a failure: the control", logged)
 		}
@@ -131,4 +149,85 @@ func TestADuePointIsDeliveredAndAPointNoRunnerTakesIsAFailure(t *testing.T) {
 			t.Errorf("the failure says %q, want it to name the core the point is not the %s core's", logged, workflowcore.Name)
 		}
 	})
+}
+
+func TestAnImportedStartPointUsesTheNativeTaskRead(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	ctx := t.Context()
+	st := storeBeforeTheLegacyWaitConversion(t)
+	pool, records := st.Pool(), record.NewStore()
+	seedLegacyAgentWait(t, pool, issue)
+	if err := applyLegacyAgentWaits(t, st); err != nil {
+		t.Fatal(err)
+	}
+	stage, err := store.ReadTaskWorkflowImport(ctx, pool, issue)
+	if err != nil || stage.ID == "" {
+		t.Fatalf("read the migrated import of %s: %+v, %v", issue, stage, err)
+	}
+	dueUntilPoint(t, pool, records, issue)
+	w := corePointRuntime(t, pool)
+	var unavailable atomic.Bool
+	unavailable.Store(true)
+	observed := make(chan dispatch.WorkflowSnapshot, 1)
+	nativeCorePointReader(t, w, issue, &unavailable, observed)
+	out := w.newOutbox(nil, nil, nil, nil, false)
+
+	out.drain(ctx, issue, record.LaneKinds(record.LaneCorePoint))
+	var retryAt time.Time
+	var attempts int
+	if err := pool.QueryRow(ctx, `select next_at, attempts from outbox where issue = $1 and kind = $2 and payload->>'id' = '1000000'`,
+		issue, record.OutboxKindCorePoint).Scan(&retryAt, &attempts); err != nil || attempts != 1 {
+		t.Fatalf("read the retry of the same start point: %d failed attempts, %v", attempts, err)
+	}
+	var recorded bool
+	if err := pool.QueryRow(ctx, `select exists (select 1 from core_events where core = $1 and subject = $2 and key = $3)`,
+		workflowcore.Name, issue, "point:LEGION:1000000").Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("the migrated start point was not recorded: %t, %v", recorded, err)
+	}
+
+	unavailable.Store(false)
+	out.coreNow = func() time.Time { return retryAt.Add(time.Millisecond) }
+	drainCorePointLane(t, out, issue)
+	var queued bool
+	if err := pool.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2 and payload->>'id' = '1000000')`,
+		issue, record.OutboxKindCorePoint).Scan(&queued); err != nil || queued {
+		t.Fatalf("the recovered start point still has an outbox row: %t, %v", queued, err)
+	}
+
+	select {
+	case snapshot := <-observed:
+		if snapshot.Issue != issue || snapshot.Revision != 9 {
+			t.Fatalf("the retained point read %+v, want the native workflow of %s at revision 9", snapshot, issue)
+		}
+	default:
+		t.Fatal("the retained start point drained without reading the native task workflow")
+	}
+}
+
+func nativeCorePointReader(t *testing.T, w *workflowRuntime, issue string, unavailable *atomic.Bool, observed chan<- dispatch.WorkflowSnapshot) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+issue+"/workflow" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if unavailable != nil && unavailable.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Revision: 9})
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		if observed != nil {
+			observed <- snapshot
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.dispatch, w.taskIssues = client, queue
 }

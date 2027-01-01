@@ -76,7 +76,7 @@ func TestAKeepTooLargeOnceItsCopyHasEndedIsRefusedWithBothFacts(t *testing.T) {
 				deps.delivery.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
 					keeps++
 					if keeps == 1 {
-						return bus.StoredAck{Duplicate: true, Resent: row.resent}, nil
+						return bus.StoredAck{Duplicate: true, Sequence: 1 << 40, Resent: row.resent}, nil
 					}
 					return bus.StoredAck{}, row.err
 				}
@@ -104,7 +104,7 @@ func TestAKeepTheStreamKnowsIsNotRefusedWhileItsCopyOrCursorCannotBeRead(t *test
 			kind    bustest.ReadKind
 			subject func(role string) string
 		}{
-			{"copy", bustest.NextRead, func(string) string { return bus.KeptTopicPrefix + ">" }},
+			{"copy", bustest.SequenceRead, func(string) string { return "" }},
 			{"cursor", bustest.LastRead, bus.KeptRoleCursorSubject},
 		} {
 			t.Run(route.name+"/"+unread.name, func(t *testing.T) {

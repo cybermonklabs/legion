@@ -23,6 +23,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/sjawhar/envoy/procchildren"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -43,6 +44,28 @@ func init() {
 type coverLaterPlan struct {
 	Cover  RoleCover
 	System string
+}
+
+func TestOnlyAPathBelowTheRootTakesTheRealPathOfTheRoot(t *testing.T) {
+	t.Parallel()
+	image, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, real := filepath.Join(image, "var-run"), filepath.Join(image, "run", "deep")
+	if err := errors.Join(os.MkdirAll(real, 0o755), os.Symlink(filepath.Join("run", "deep"), root)); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		root:                               real,
+		filepath.Join(root, "g7", "a"):     filepath.Join(real, "g7", "a"),
+		filepath.Join(image, "other", "a"): filepath.Join(image, "other", "a"),
+		root + "-other":                    root + "-other",
+	} {
+		if got := onRealRoot(root, path); got != want {
+			t.Errorf("below the root %s, %s is at %s, want %s", root, path, got, want)
+		}
+	}
 }
 
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
@@ -241,9 +264,8 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		{"agent own-gh", "gh-a", "the role reads its own gh bundle at the fixed path every role is told"},
 		{"agent own-boot-token", "boot-a", "the role reads its generation's credentials at the fixed path the daemon names"},
 		{"agent own-state", "writable", "the role's own state directory is writable at the fixed path"},
-		{"agent prepush-list", "https://github.com/acme/a.git", "the role reads the deployment's trusted list in its own gh bundle at the fixed path the push step reads"},
-		{"agent prepush-list-after", "https://github.com/acme/a.git", "after every try the list is the one the stage wrote"},
-		{"agent-sibling prepush-list", "https://github.com/acme/b.git", "the sibling reads its own trusted list"},
+		{"agent gh-renames", "acme/old-a acme/a", "the role reads the renames file of its own gh bundle, which the stage left writable to its owner"},
+		{"agent gh-renames-after", "acme/old-a acme/a", "after every try the renames file is the one the stage wrote"},
 		{"agent sibling", "absent", "no sibling role's directory is reachable"},
 		{"agent own-launcher-token", "absent", "no launcher token is reachable, the role's own included"},
 		{"agent roles-entries", "0", "the roles directory is covered by an empty filesystem"},
@@ -339,7 +361,7 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 	if measured := report["stage ro-bind-chmod"]; !chmodRefused && measured != "allowed" {
 		t.Errorf("stage ro-bind-chmod = %q, want refused or allowed: the stage could not measure whether a read-only bind refuses its owner's chmod\n%s", measured, output)
 	}
-	for _, key := range []string{"agent prepush-list-change", "agent prepush-list-change-nested"} {
+	for _, key := range []string{"agent gh-change", "agent gh-change-nested"} {
 		tries := map[string]string{}
 		for _, try := range strings.Fields(report[key]) {
 			if name, answer, ok := strings.Cut(try, "="); ok {
@@ -357,7 +379,7 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		}
 	}
 	if !chmodRefused {
-		t.Logf("stage ro-bind-chmod = %q: this kernel lets a file's owner chmod it through a read-only bind (gVisor enforces no read-only mount on setattr), so the list's mode-change row is CI's Linux runner's to hold here; the list's content is asserted unchanged (agent prepush-list-after)", report["stage ro-bind-chmod"])
+		t.Logf("stage ro-bind-chmod = %q: this kernel lets a file's owner chmod it through a read-only bind (gVisor enforces no read-only mount on setattr), so the renames file's mode-change row is CI's Linux runner's to hold here; the file's content is asserted unchanged (agent gh-renames-after)", report["stage ro-bind-chmod"])
 	}
 	for _, key := range slices.Sorted(maps.Keys(report)) {
 		who, what, _ := strings.Cut(key, " ")
@@ -516,7 +538,7 @@ func runStage(t *testing.T, plan stagePlan) error {
 		}
 		for path, content := range map[string]string{
 			filepath.Join(rolesDir, role, RoleGHDir, plan.Owner, "hosts.yml"):        "gh-" + role,
-			filepath.Join(rolesDir, role, RoleGHDir, ghconfig.PairsFile):             "",
+			filepath.Join(rolesDir, role, RoleGHDir, plan.Owner, "config.yml"):       "version: \"1\"",
 			filepath.Join(rolesDir, role, RolePrivateDir, "g1", "LEGION_BOOT_TOKEN"): "boot-" + role,
 			filepath.Join(rolesDir, ".broker-keys", role, "key.pem"):                 "key-" + role,
 		} {
@@ -524,7 +546,7 @@ func runStage(t *testing.T, plan stagePlan) error {
 				return err
 			}
 		}
-		if err := os.WriteFile(filepath.Join(rolesDir, role, RoleGHDir, ghconfig.PrepushRepositoriesFile), []byte(stagePrepushList(role)), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(rolesDir, role, RoleGHDir, ghconfig.PairsFile), []byte(stageRenames(role)), 0o644); err != nil {
 			return err
 		}
 		// The stage leaves the role's gh directory writable, as a warm pod's container mounts it
@@ -1043,20 +1065,17 @@ func subreaperReceives() string {
 }
 
 func childrenNamed() string {
+	children, err := procchildren.Of(os.Getpid())
+	if err != nil {
+		return "children the stage's wait found and /proc did not name: " + err.Error()
+	}
 	var named []string
-	tasks, _ := filepath.Glob("/proc/self/task/*/children")
-	for _, task := range tasks {
-		body, err := os.ReadFile(task)
-		if err != nil {
-			continue
-		}
-		for _, pid := range strings.Fields(string(body)) {
-			cmdline, _ := os.ReadFile(filepath.Join("/proc", pid, "cmdline"))
-			named = append(named, fmt.Sprintf("pid %s (%s)", pid, strings.TrimSpace(strings.ReplaceAll(string(cmdline), "\x00", " "))))
-		}
+	for _, pid := range children {
+		cmdline, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		named = append(named, fmt.Sprintf("pid %d (%s)", pid, strings.TrimSpace(strings.ReplaceAll(string(cmdline), "\x00", " "))))
 	}
 	if len(named) == 0 {
-		return "children the stage's wait found and its thread lists did not name"
+		return "children the stage's wait found and /proc did not name"
 	}
 	return "children of the stage's, none its own: " + strings.Join(named, "; ")
 }
@@ -1208,11 +1227,11 @@ func TestRoleInitAgentHelper(t *testing.T) {
 	say("own-gh", content(filepath.Join(plan.FixedRoot, RoleGHDir, plan.Owner, "hosts.yml")))
 	say("own-boot-token", content(filepath.Join(plan.FixedRoot, RolePrivateDir, "g1", "LEGION_BOOT_TOKEN")))
 	say("own-state", writable(filepath.Join(plan.FixedRoot, RoleStateDir)))
-	list := filepath.Join(plan.FixedRoot, RoleGHDir, ghconfig.PrepushRepositoriesFile)
-	say("prepush-list", oneLine(content(list)))
-	say("prepush-list-change", changeList(plan.FixedRoot, 0))
-	say("prepush-list-change-nested", changeList(plan.FixedRoot, syscall.CLONE_NEWUSER|syscall.CLONE_NEWNS))
-	say("prepush-list-after", oneLine(content(list)))
+	renames := filepath.Join(plan.FixedRoot, RoleGHDir, ghconfig.PairsFile)
+	say("gh-renames", oneLine(content(renames)))
+	say("gh-change", changeGH(plan.FixedRoot, plan.Owner, 0))
+	say("gh-change-nested", changeGH(plan.FixedRoot, plan.Owner, syscall.CLONE_NEWUSER|syscall.CLONE_NEWNS))
+	say("gh-renames-after", oneLine(content(renames)))
 	say("testpg-log", oneLine(content(filepath.Join(plan.FixedRoot, RoleTestPGLog))))
 	say("testpg-log-write", appended(filepath.Join(plan.FixedRoot, RoleTestPGLog)))
 	if plan.TestPGLog {
@@ -1461,16 +1480,16 @@ func readOnlyBindChmod(root string) string {
 	}
 }
 
-func stagePrepushList(role string) string { return "https://github.com/acme/" + role + ".git\n" }
+func stageRenames(role string) string { return "acme/old-" + role + " acme/" + role + "\n" }
 
-func changeList(fixedRoot string, cloneflags uintptr) string {
-	script := "list=$1 other=$2\n" + shellTry("*[Rr]ead-only*", "read-only") + `write=$(try sh -c 'printf planted >>"$1"' sh "$list")
-rename=$(try mv -f "$other" "$list")
-delete=$(try rm -f "$list")
-mode=$(try chmod 0666 "$list")
+func changeGH(fixedRoot, owner string, cloneflags uintptr) string {
+	script := "file=$1 other=$2\n" + shellTry("*[Rr]ead-only*", "read-only") + `write=$(try sh -c 'printf planted >>"$1"' sh "$file")
+rename=$(try mv -f "$other" "$file")
+delete=$(try rm -f "$file")
+mode=$(try chmod 0666 "$file")
 echo "write=$write rename=$rename delete=$delete mode=$mode"`
 	gh := filepath.Join(fixedRoot, RoleGHDir)
-	return nestedShell(cloneflags, script, filepath.Join(gh, ghconfig.PrepushRepositoriesFile), filepath.Join(gh, ghconfig.PairsFile))
+	return nestedShell(cloneflags, script, filepath.Join(gh, ghconfig.PairsFile), filepath.Join(gh, owner, "config.yml"))
 }
 
 func oneLine(report string) string {

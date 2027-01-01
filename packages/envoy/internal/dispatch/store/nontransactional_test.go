@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -75,7 +77,7 @@ func migrationKeyLocks(t *testing.T, store *Store) int {
 }
 
 // migrationKeyWaitingRunners counts the runners that have said they are waiting for
-// migrationLockKey. lockMigrations writes one record the first time its try for the key is
+// migrationLockKey. pollSessionKey writes one record the first time its try for the key is
 // refused, and none at all for a runner granted the key straight away, so one such record is one
 // runner that is in the poll rather than still on its way to its first try. They are read by the
 // "key" attribute every record this runner writes about the key carries, the way
@@ -84,7 +86,7 @@ func migrationKeyLocks(t *testing.T, store *Store) int {
 //
 // The log is all a waiting runner leaves behind here. A poll holds nothing open between two
 // tries, so a runner waiting for the key shows in no catalog of the server at all: pg_locks has
-// an ungranted advisory row only for the blocking wait lockMigrations refuses.
+// an ungranted advisory row only for the blocking wait pollSessionKey refuses.
 func migrationKeyWaitingRunners(records []slog.Record) int {
 	waiting := 0
 	for _, record := range records {
@@ -164,8 +166,8 @@ func TestMigrateConcurrentIndexHoldsMigrationLockAndRetriesAnUnrecordedBuild(t *
 		t.Fatalf("retry rebuilt the index or failed to record version: oid %d -> %d, version %d", oid, retriedOID, schemaVersion(t, store))
 	}
 	// Every connection that took the key gives it back, the failed attempt's included: the two
-	// transactional sites unlock before they release, and the concurrent build's owned connection
-	// unlocks before it closes (freeKeyThenClose), so the key is free the moment migrate returns.
+	// transactional sites unlock before they release, and the concurrent build's connection unlocks
+	// before its reset (unlockSessionKey), so the key is free the moment migrate returns.
 	if held := migrationKeyLocks(t, store); held != 0 {
 		t.Fatalf("migration lock leaked: %d advisory locks on the key after migrate returned", held)
 	}
@@ -190,122 +192,6 @@ func TestMigrateTransactionalFailureStillRollsBackTheWholeMigration(t *testing.T
 	// connection handed back to the pool while it still holds the key shows up.
 	if held := migrationKeyLocks(t, store); held != 0 {
 		t.Errorf("migration lock leaked: %d advisory locks on the key after a failed migration", held)
-	}
-}
-
-//nolint:paralleltest // captureLogs replaces the process's default logger.
-func TestCoveringIndexMigrationKeepsItsBuildWhileItReportsAnOldSnapshot(t *testing.T) {
-	ctx := testwait.Context(t)
-	store, _ := migratedToOne(t)
-	fake := underLocking(store, 0)
-	logs := captureLogs(t)
-	// Refuse a build whose own lock_timeout could discard the index and change its
-	// snapshot cutoff. This probes the migration connection, not the observer.
-	if _, err := store.Pool.Exec(ctx, `
-		create function require_one_build() returns event_trigger language plpgsql as $$
-		begin
-			if current_setting('lock_timeout') <> '0' then
-				raise exception 'startup build can time out and lose its snapshot cutoff';
-			end if;
-		end $$;
-		create event trigger require_one_build on ddl_command_start when tag in ('CREATE INDEX')
-			execute function require_one_build();
-	`); err != nil {
-		t.Fatal(err)
-	}
-	holder := connectForTest(t, ctx, store)
-	tx, err := holder.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, `select pg_current_snapshot(), 'private text of the snapshot holder'`); err != nil {
-		t.Fatal(err)
-	}
-	holderPID := holder.PgConn().PID()
-	set := fstest.MapFS{
-		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
-		"migrations/20261221100612_user_threads_unread_covering.up.sql": {Data: []byte(
-			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);")},
-	}
-	buildCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	var result error
-	go func() {
-		defer close(done)
-		result = store.migrate(buildCtx, set)
-	}()
-	defer func() { cancel(); <-done }()
-	oid := testwait.Until(t, "build waiting for this old snapshot", func() (uint32, bool) {
-		select {
-		case <-done:
-			t.Fatalf("migration returned before the holder released its snapshot: %v", result)
-		default:
-		}
-		var id uint32
-		err := store.Pool.QueryRow(ctx, `select index_relid from pg_stat_progress_create_index
-			where datname = current_database() and phase = 'waiting for old snapshots' and current_locker_pid = $1`, holderPID).Scan(&id)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			t.Fatal(err)
-		}
-		return id, id != 0
-	})
-	armed := fake.AwaitArmed(t, "the build's watch tick", 1)
-	fake.Set(armed[0])
-	observed := testwait.Until(t, "the live holder diagnosis", func() (string, bool) {
-		out := logs.String()
-		return out, strings.Contains(out, fmt.Sprintf("pid %d", holderPID)) &&
-			strings.Contains(out, "transaction open") && strings.Contains(out, "pg_current_snapshot")
-	})
-	if strings.Contains(observed, "private text of the snapshot holder") {
-		t.Fatal("the live holder diagnosis exposed the statement's literal")
-	}
-	if acquired := store.Pool.Stat().AcquiredConns(); acquired != 2 {
-		t.Fatalf("the build and its lock watch must both use pooled connections; acquired %d, want 2", acquired)
-	}
-	if version := schemaVersion(t, store); version != 1 {
-		t.Fatalf("migration recorded version %d while the build was still blocked", version)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	<-done
-	if result != nil {
-		t.Fatal(result)
-	}
-	if built, valid, found := indexValidity(t, store, "things_kind"); !found || !valid || oid != built {
-		t.Fatalf("build did not keep index oid %d: got %d, valid %t, found %t", oid, built, valid, found)
-	}
-	if version := schemaVersion(t, store); version != 20261221100612 {
-		t.Fatalf("completed build recorded version %d, want 20261221100612", version)
-	}
-}
-
-func TestDeferredIndexesBuildTheSecondIndexAfterTheFirstFails(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	store := openEmptyTestStore(t)
-	// This table has everything the dismissed index needs but no unread column.
-	if _, err := store.Pool.Exec(ctx, `create table user_threads (
-		login text, replied_at timestamptz, dismissed_at timestamptz, thread_id text,
-		project_key text, issue_key text, artifact_id text);
-		create table legion_current (value jsonb, field text)`); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.MigrateDeferredIndexes(ctx); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
-		t.Fatalf("deferred migrations returned %v, want the unread index's missing column error", err)
-	}
-	if _, valid, found := indexValidity(t, store, "user_threads_dismissed_covering"); !found || !valid {
-		t.Fatal("failure of the unread build skipped the dismissed index")
-	}
-	var unread, dismissed bool
-	if err := store.Pool.QueryRow(ctx, `select
-		exists (select from schema_migrations where version = 20261221100612),
-		exists (select from schema_migrations where version = 20261221120305)`).Scan(&unread, &dismissed); err != nil {
-		t.Fatal(err)
-	}
-	if unread || !dismissed {
-		t.Fatalf("recorded unread=%t dismissed=%t; want only dismissed", unread, dismissed)
 	}
 }
 
@@ -393,118 +279,58 @@ func TestMigrateReportsAUniqueConcurrentBuildOverADuplicateKey(t *testing.T) {
 	}
 }
 
-// A runner frees the migration key before it returns, whatever its last step: a set whose last
-// migration is transactional or a concurrent build, a concurrent build that gives up at its lock
-// timeout on every attempt, and a migration that fails, transactional or a concurrent build. Each
-// step frees the key with pg_advisory_unlock before it returns (unlockSessionKey,
-// freeKeyThenClose). A close alone frees it only once Postgres has ended the connection's backend,
-// which pgx's Close does not wait for. Where a build frees the key by its close alone, the
-// concurrent-build row finds the key still held at migrate's return in 13 of 300 runs in the pod
-// (-count=300, no -race), so one green run does not show that the unlock is there.
-//
-// Each row reads pg_locks on a connection of its own, opened before migrate starts, the moment
-// migrate returns, and fails naming each session that still holds the key, beside the sessions the
-// row's concurrent builds ran on. The give-up row is the timed-out build of
-// TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild with a writer that stays, so each
-// attempt's connection ends on an error path. It also reads pg_locks each time the runner has armed
-// its pause between two attempts, which the runner arms once the attempt's step has returned, and it
-// runs on a fake clock, which the test moves past each pause, under shortLockTimeout and
-// threeAttempts' budget, since no verdict reads how long an attempt waited. Its builds wait under
-// shortLockTimeout too (IndexBuildTimeout), so each attempt times out behind the writer within this
-// test, where pgmigrate.IndexBuildLockTimeout's five minutes would wait the writer out.
-func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
+func TestAFailedIndexBuildIsRepairedByAnEditOfItsFile(t *testing.T) {
 	t.Parallel()
-	const build = "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);"
-	for _, row := range []struct {
-		name string
-		// last is the set's 0002, after thingsBase's 0001, which the database already records.
-		last string
-		// failBuild fails the concurrent build once its statement has returned
-		// (afterNonTransactionalStatement), before its version is recorded.
-		failBuild bool
-		// giveUp holds a write open on things through every attempt, which the build must see out,
-		// so each attempt gives up at its lock timeout.
-		giveUp bool
-		// wantErr is a text migrate's error must hold, empty where migrate must succeed.
-		wantErr string
+	const name = "0002_index.up.sql"
+	const marker = "-- pgmigrate:non-transactional\n"
+	for _, tc := range []struct {
+		name, first   string
+		leavesInvalid bool
 	}{
-		{name: "a set ending in a transactional migration", last: "alter table things add column note text"},
-		{name: "a set ending in a concurrent build", last: build},
-		{name: "a concurrent build that gives up at its lock timeout", last: build, giveUp: true, wantErr: fmt.Sprintf("after %d attempts", threeAttemptCount)},
-		{name: "a transactional migration that fails", last: "alter table things add column note text; select 1 / 0", wantErr: "division by zero"},
-		{name: "a concurrent build that fails", last: build, failBuild: true, wantErr: "the build failed after its statement"},
+		{name: "a concurrent build that leaves an invalid index", first: marker + "create unique index concurrently if not exists things_kind on things (kind);\n", leavesInvalid: true},
+		{name: "a build that fails in its transaction", first: "create unique index things_kind on things (kind);\n"},
 	} {
-		t.Run(row.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := context.Background()
-			store, _ := migratedToOne(t)
-			set := fstest.MapFS{
-				"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
-				"migrations/0002_last.up.sql":   {Data: []byte(row.last)},
-			}
-			var buildsMu sync.Mutex
-			var builds []uint32
-			store.afterNonTransactionalStatement = func(_ context.Context, conn *pgx.Conn) error {
-				buildsMu.Lock()
-				builds = append(builds, conn.PgConn().PID())
-				buildsMu.Unlock()
-				if row.failBuild {
-					return errors.New("the build failed after its statement")
+			ctx := t.Context()
+			store := openEmptyTestStore(t)
+			edited := marker + "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(tc.first)) + "\ncreate index concurrently if not exists things_kind on things (kind);\n"
+			start := func(text string) error {
+				set := fstest.MapFS{
+					"0001_things.up.sql": {Data: []byte("create table things (kind text); insert into things values ('same'), ('same')")},
+					name:                 {Data: []byte(text)},
 				}
-				return nil
+				_, err := store.MigrateVersions(ctx, set, nil)
+				return err
 			}
-			watcher := connectForTest(t, ctx, store)
-			keyFree := func(when string) {
-				t.Helper()
-				// One round trip, with no statement to prepare first, so the reading lands as soon
-				// after migrate's return as the test can send it.
-				rows, err := watcher.Query(ctx, "select pid "+migrationKeyRows+" and granted order by pid", pgx.QueryExecModeExec, migrationLockKey)
-				if err != nil {
-					t.Fatalf("read the sessions holding the migration key: %v", err)
-				}
-				holders, err := pgx.CollectRows(rows, pgx.RowTo[int32])
-				if err != nil {
-					t.Fatalf("read the sessions holding the migration key: %v", err)
-				}
-				if len(holders) > 0 {
-					buildsMu.Lock()
-					ran := slices.Clone(builds)
-					buildsMu.Unlock()
-					t.Errorf("%s, sessions %v still held the migration key %d (the row's concurrent builds ran on %v): the runner left the key held after the step that took it had returned", when, holders, migrationLockKey, ran)
-				}
+
+			if err := start(tc.first); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+				t.Fatalf("the first text's start = %v, want the unique violation of its build", err)
 			}
-			var fake *clocktest.Fake
-			if row.giveUp {
-				store.locking.RetryBudget = threeAttempts
-				store.locking.IndexBuildTimeout = shortLockTimeout
-				fake = underLocking(store, shortLockTimeout)
-				holdWrite(t, store)
+			if _, valid, found := indexValidity(t, store, "things_kind"); found != tc.leavesInvalid || valid {
+				t.Fatalf("the failed build left things_kind found %t and valid %t, want an invalid index %t", found, valid, tc.leavesInvalid)
+			} else {
+				t.Logf("the failed build left things_kind: found %t, indisvalid %t", found, valid)
 			}
-			// A runner left in a pause by a failure of this row returns once the row ends.
-			running, stop := context.WithCancel(ctx)
-			t.Cleanup(stop)
-			migrated := make(chan error, 1)
-			go func() { migrated <- store.migrate(running, set) }()
-			if row.giveUp {
-				for attempt := 1; attempt < threeAttemptCount; attempt++ {
-					awaitThePause(t, fake, attempt)
-					keyFree(fmt.Sprintf("once attempt %d had given up and the runner had armed its pause", attempt))
-					fake.Advance(retryPause(attempt))
-				}
+			if got := schemaVersion(t, store); got != 1 {
+				t.Fatalf("schema version after the failed build = %d, want 1", got)
 			}
-			err := testwait.Receive(t, "migrate to return", migrated)
-			keyFree(fmt.Sprintf("the moment migrate returned %v", err))
-			switch {
-			case row.wantErr == "" && err != nil:
-				t.Errorf("migrate = %v, want nil", err)
-			case row.wantErr != "" && (err == nil || !strings.Contains(err.Error(), row.wantErr)):
-				t.Errorf("migrate = %v, want an error holding %q", err, row.wantErr)
-			case err != nil && strings.Contains(err.Error(), "was not freed"):
-				t.Errorf("migrate = %v: the runner's unlock did not free the key it held", err)
+
+			if err := start(edited); err != nil {
+				t.Fatalf("the edited text's start = %v, want its index built", err)
 			}
-			var lockTimeout *pgmigrate.LockTimeoutError
-			if row.giveUp && !errors.As(err, &lockTimeout) {
-				t.Errorf("migrate = %v, want a *pgmigrate.LockTimeoutError from the build that gave up", err)
+			var valid, unique bool
+			if err := store.Pool.QueryRow(ctx, `select indisvalid, indisunique from pg_index where indexrelid = 'things_kind'::regclass`).Scan(&valid, &unique); err != nil {
+				t.Fatal(err)
+			}
+			if !valid || unique {
+				t.Errorf("things_kind is valid %t and unique %t, want the edited text's valid index that is not unique", valid, unique)
+			}
+			if got := schemaVersion(t, store); got != 2 {
+				t.Errorf("schema version after the repair = %d, want 2", got)
+			}
+			if err := start(tc.first); err != nil {
+				t.Errorf("the start of a release that holds only the first text = %v, want it accepted", err)
 			}
 		})
 	}
@@ -530,7 +356,7 @@ func TestACancelledMigrationEndsTheKeyWithItsSessionAndLogsNoError(t *testing.T)
 	set := fstest.MapFS{"migrations/0001_slow.up.sql": {Data: []byte("create table slow (id integer); select pg_sleep(30);")}}
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, set) }()
-	waitForRunningStatement(t, store, "pg_sleep(30)")
+	waitForSleepingBackend(t, store)
 	cancel()
 	if err := testwait.Receive(t, "the cancelled migration to return", migrated); !errors.Is(err, context.Canceled) {
 		t.Fatalf("migrate = %v, want the cancellation", err)
@@ -602,10 +428,8 @@ func waitForGoneBackend(t *testing.T, store *Store, pid int32, stayed string) {
 	})
 }
 
-// waitForPollingBackend waits for the backend lockMigrations is polling the key on and returns
-// its pid. It reads that backend's last statement rather than a running one (waitForRunningStatement),
-// because a poll refused the key is idle between two tries and that is most of the time it
-// waits. Its one bound is the test binary's deadline less testwait's margin (testwait.Until).
+// waitForPollingBackend waits for the backend pollSessionKey is polling the key on and returns
+// its pid. Its one bound is the test binary's deadline less testwait's margin (testwait.Until).
 //
 // The statement it looks for is spelled in two halves on purpose: this query's own text reaches
 // pg_stat_activity as well, and a pooled connection that has just run it must not be mistaken
@@ -697,13 +521,13 @@ func TestAnUnlockThatDoesNotLandLogsAtErrorAndEndsItsConnection(t *testing.T) {
 	waitForGoneBackend(t, store, pid, "the connection whose unlock answered false went back to the pool instead of being closed out of it")
 }
 
-// inMigrationLockTx's failed-lock path, the one no test reached: lockMigrations fails where the
+// inMigrationLockTx's failed-lock path, the one no test reached: pollSessionKey fails where the
 // key may already have been granted, so the connection's lock state is unknown and it is closed
 // out of the pool rather than unlocked or released. A boot cancelled inside the poll is the
 // ordinary way in - the pod stopped while queued behind another runner's migration.
 //
 // The test's own session holds the key throughout, so the boot can only ever be inside
-// lockMigrations, and the cancel lands there. What the path promises is what this asserts: the
+// pollSessionKey, and the cancel lands there. What the path promises is what this asserts: the
 // cancellation reaches the caller, the boot leaves no lock on the key behind (the test's holder
 // keeps the only one), and the connection it may have been granted the key on serves nobody
 // else, which is its session ending. Nothing is logged at ERROR about the key here: this path
@@ -756,60 +580,18 @@ func TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool(t *testin
 	}
 }
 
-// waitForRunningStatement waits for a backend of this database other than the caller's to be
-// running a statement that holds substring, which is how a test reaches into a migration while
-// it is still open. Its one bound is the test binary's deadline less testwait's margin
-// (testwait.Until).
-func waitForRunningStatement(t *testing.T, store *Store, substring string) {
+func waitForSleepingBackend(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := context.Background()
-	testwait.Until(t, fmt.Sprintf("a backend of this database to run %s", substring), func() (int, bool) {
-		var running int
+	testwait.Until(t, "a backend of this database to be in a pg_sleep", func() (int, bool) {
+		var sleeping int
 		if err := store.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
 			where datname = current_database() and pid <> pg_backend_pid()
-			and state = 'active' and query like '%' || $1 || '%'`, substring).Scan(&running); err != nil {
-			t.Fatalf("look for a backend running %s: %v", substring, err)
+			and state = 'active' and wait_event = 'PgSleep'`).Scan(&sleeping); err != nil {
+			t.Fatalf("look for a backend in a pg_sleep: %v", err)
 		}
-		return running, running > 0
+		return sleeping, sleeping > 0
 	})
-}
-
-func TestWindowOwnerMigrationKeepsAnExistingValidPartialIndex(t *testing.T) {
-	t.Parallel()
-	store := openMigratedTestStore(t, 20261102233625)
-	ctx := context.Background()
-	// This is the index already present where the original form of 20261102233625 ran.
-	if _, err := store.Pool.Exec(ctx, `create index embeddings_window_owner on embeddings
-		(kind, split_part(id, '#', 1)) where kind in ('document_block', 'comment_block', 'message_block', 'ask_part')`); err != nil {
-		t.Fatal(err)
-	}
-	var before uint32
-	if err := store.Pool.QueryRow(ctx, "select 'embeddings_window_owner'::regclass::oid").Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	migrateAbove(t, store, 20261102233625, 20261102233630)
-	var after uint32
-	var valid, partial bool
-	if err := store.Pool.QueryRow(ctx, `select indexrelid, indisvalid, indpred is not null
-		from pg_index where indexrelid = 'embeddings_window_owner'::regclass`).Scan(&after, &valid, &partial); err != nil {
-		t.Fatal(err)
-	}
-	if after != before || !valid || !partial {
-		t.Fatalf("existing index changed: oid %d -> %d, valid %v, partial %v", before, after, valid, partial)
-	}
-}
-
-func TestWindowOwnerMigrationBuildsAValidPartialIndex(t *testing.T) {
-	t.Parallel()
-	store := openMigratedTestStore(t, 20261102233630)
-	var valid, partial bool
-	if err := store.Pool.QueryRow(context.Background(), `select indisvalid, indpred is not null
-		from pg_index where indexrelid = 'embeddings_window_owner'::regclass`).Scan(&valid, &partial); err != nil {
-		t.Fatal(err)
-	}
-	if !valid || !partial {
-		t.Fatalf("new owner index must be valid and partial over window kinds: valid %v, partial %v", valid, partial)
-	}
 }
 
 // INFRA-1973's own sequence at the layer that records a version: a concurrent build cancelled at
@@ -833,11 +615,12 @@ func TestWindowOwnerMigrationBuildsAValidPartialIndex(t *testing.T) {
 // snapshot the build waits for until the runner has paused after the first attempt, which is the
 // fact the test waits for (awaitThePause), so the attempt gives up at the server's lock_timeout
 // however slowly the server runs. The writer commits in that pause. The runner frees the key on
-// the first attempt's connection before it closes it (freeKeyThenClose); where that unlock fails,
-// the key goes only once Postgres has ended the closed session, which can come after the runner
-// has armed its pause (awaitTheMigrationKeyFree), so the test waits until no session holds the key
-// before it moves the store's clock past the pause: the retry's try for the key is then granted,
-// and it arms no pause of lockMigrations that the test would not move.
+// the first attempt's connection before it resets it (unlockSessionKey); where that unlock or the
+// reset fails, the runner closes the connection, and the key goes only once Postgres has ended the
+// closed session, which can come after the runner has armed its pause (awaitTheMigrationKeyFree),
+// so the test waits until no session holds the key before it moves the store's clock past the
+// pause: the retry's try for the key is then granted, and it arms no pause of pollSessionKey that
+// the test would not move.
 //
 //nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the runner's attempt and INVALID-index lines.
 func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
@@ -905,196 +688,11 @@ func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 	}
 }
 
-// leaveInvalidWindowOwner seeds two window rows under one owner key and fails a UNIQUE
-// concurrent build of embeddings_window_owner over them, which leaves exactly the INVALID index
-// a killed or timed-out build of 20261102233630 leaves behind, and returns that leftover's oid
-// (as pgmigrate's leaveInvalidIndex does for its own table). Both window-owner tests start from
-// this one fixture, so a correction to it reaches both.
-func leaveInvalidWindowOwner(t *testing.T, store *Store) uint32 {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := store.Pool.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash) values
-		('document_block', 'owner#0', 'first block', 'hash-first'),
-		('document_block', 'owner#1', 'second block', 'hash-second')`); err != nil {
-		t.Fatalf("seed two window rows of one owner: %v", err)
-	}
-	if _, err := store.Pool.Exec(ctx, `create unique index concurrently embeddings_window_owner on embeddings
-		(kind, split_part(id, '#', 1)) where kind in ('document_block', 'comment_block', 'message_block', 'ask_part')`); err == nil {
-		t.Fatal("the unique build over two rows of one owner succeeded; it must fail and leave an INVALID index")
-	}
-	var leftover uint32
-	var valid bool
-	if err := store.Pool.QueryRow(ctx, `select indexrelid, indisvalid from pg_index
-		where indexrelid = 'embeddings_window_owner'::regclass`).Scan(&leftover, &valid); err != nil {
-		t.Fatalf("read the leftover embeddings_window_owner from pg_index: %v", err)
-	}
-	if valid {
-		t.Fatal("the fixture left a VALID embeddings_window_owner: the migration would have nothing to recover from")
-	}
-	return leftover
-}
-
-// checkRebuiltWindowOwner is what 20261102233630 must leave behind once it has recovered from
-// leaveInvalidWindowOwner's leftover: a VALID partial index of that name on embeddings, and a
-// different index from the leftover, since recovering means dropping that one and building
-// again. Both window-owner tests check the rebuild through here.
-func checkRebuiltWindowOwner(t *testing.T, store *Store, leftover uint32) {
-	t.Helper()
-	var rebuilt uint32
-	var valid, partial, onEmbeddings bool
-	if err := store.Pool.QueryRow(context.Background(), `select indexrelid, indisvalid, indpred is not null, indrelid = 'embeddings'::regclass
-		from pg_index where indexrelid = 'embeddings_window_owner'::regclass`).Scan(&rebuilt, &valid, &partial, &onEmbeddings); err != nil {
-		t.Fatalf("read embeddings_window_owner from pg_index: %v", err)
-	}
-	if !valid || !partial || !onEmbeddings {
-		t.Errorf("rebuilt owner index: valid %v, partial %v, on embeddings %v", valid, partial, onEmbeddings)
-	}
-	if rebuilt == leftover {
-		t.Errorf("embeddings_window_owner kept the leftover's oid %d: the INVALID index was not dropped and built again", leftover)
-	}
-}
-
-// The production case INFRA-1973 reports, against the real migration set: a killed boot left an
-// INVALID embeddings_window_owner behind, and 20261102233630 must drop it, build the index again
-// and record its version instead of refusing on every later boot.
-func TestWindowOwnerMigrationDropsAnInvalidLeftoverAndRebuilds(t *testing.T) {
-	t.Parallel()
-	store := openMigratedTestStore(t, 20261102233625)
-	leftover := leaveInvalidWindowOwner(t, store)
-	migrateAbove(t, store, 20261102233625, 20261102233630)
-	checkRebuiltWindowOwner(t, store, leftover)
-	if got := schemaVersion(t, store); got != 20261102233630 {
-		t.Errorf("schema version = %d, want 20261102233630", got)
-	}
-}
-
-// Each race uses its own database. Run them one at a time: concurrent races would add load
-// to the server, and other tests need a step to land inside production's five-second
-// lock_timeout (the callers of watchReadsTheWait in lock_discipline_test.go).
-const bootRaces = 20
-
-// Two Dispatch processes booting at once over the INVALID leftover INFRA-1973 reports. One of
-// them holds the migration advisory key while 20261102233630 drops that leftover and builds
-// embeddings_window_owner again, both CONCURRENTLY; the other waits for the key.
-//
-// A runner that waited for the key inside Postgres - pg_advisory_xact_lock in a transaction, or a
-// blocking pg_advisory_lock on a session - would keep the snapshot its blocked statement took,
-// and a concurrent index build waits for every older snapshot, so the holder would wait for the
-// waiter and the waiter for the holder: PostgreSQL 18.6 answers that cycle with "deadlock
-// detected" (SQLSTATE 40P01), which ends one of the two attempts. Polling for the key
-// (lockMigrations) leaves nothing open between two tries, so both boots finish.
-//
-// The second runner is a Store of its own on the same database, not a goroutine on the first
-// one's pool, because two booting processes are what this is about.
-//
-// Both boots' stores wait for the key on one fake clock (Store.locking), and the test moves it past
-// each pause a boot arms between two tries for the key while no session holds the key
-// (receiveEveryRunnerMovingPastTheKeyPauses), so no boot waits a pause out on the wall clock.
-func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
-	t.Parallel()
-	started := time.Now()
-	t.Cleanup(func() { t.Logf("%d boot races took %s", bootRaces, time.Since(started).Round(time.Millisecond)) })
-	const ownerMigration = 20261102233630
-	for attempt := 1; attempt <= bootRaces; attempt++ {
-		t.Run(fmt.Sprintf("boot-race-%d", attempt), func(t *testing.T) {
-			ctx := context.Background()
-			first := openMigratedTestStore(t, 20261102233625)
-			leftover := leaveInvalidWindowOwner(t, first)
-			opened, err := Open(ctx, first.Pool.Config().ConnString())
-			if err != nil {
-				t.Fatalf("open the second booting process's store: %v", err)
-			}
-			second := withTestDeadline(t, opened)
-			// A boot of second's that never returns keeps a connection of its pool, and the
-			// pool's Close waits for every connection to come back, so the close is a wait.
-			t.Cleanup(func() {
-				testwait.Returns(t, "the second booting process's pool to close once every connection has come back", second.Pool.Close)
-			})
-			fake := clocktest.New(time.Unix(0, 0).UTC())
-			first.locking.Clock = fake
-			second.locking.Clock = fake
-			// A boot the test stops moving the fake for, as a failure does, waits in its pause
-			// with a connection of its pool. Its context ends before the pools close (cleanups
-			// run last registered first), so the pause ends with it and the connection comes back.
-			running, stop := context.WithCancel(ctx)
-			t.Cleanup(stop)
-			var gate *pgx.Conn
-			if attempt != 1 {
-				// Before letting either boot build the index, make both contend for the key.
-				// A plain race can let both reach the rebuild without ever waiting in
-				// the transactional path.
-				gate = connectForTest(t, ctx, first)
-				if _, err := gate.Exec(ctx, "select pg_advisory_lock($1)", migrationLockKey); err != nil {
-					t.Fatalf("hold the migration key before both boots: %v", err)
-				}
-			}
-			// Each boot sends its result on a channel of its own, so the wait for it names
-			// the boot that has not returned.
-			release := make(chan struct{})
-			var boots []keyRunner
-			for _, boot := range []struct {
-				name    string
-				booting *Store
-			}{{"the first booting process", first}, {"the second booting process", second}} {
-				booted := make(chan error, 1)
-				boots = append(boots, keyRunner{name: boot.name, returned: booted})
-				go func() {
-					<-release
-					if attempt == 1 {
-						booted <- boot.booting.Migrate(running)
-					} else {
-						booted <- boot.booting.MigrateThrough(running, ownerMigration)
-					}
-				}()
-			}
-			close(release)
-			if gate != nil {
-				testwait.Until(t, "both boots to poll for the migration key while the test holds it", func() (int, bool) {
-					for _, boot := range boots {
-						select {
-						case err := <-boot.returned:
-							t.Fatalf("%s returned while the test held the migration key: %v", boot.name, err)
-						default:
-						}
-					}
-					var blocked int
-					if err := gate.QueryRow(ctx, "select count(*) "+migrationKeyRows+" and not granted", migrationLockKey).Scan(&blocked); err != nil {
-						t.Fatalf("read the migration key waiters: %v", err)
-					}
-					if blocked != 0 {
-						t.Fatalf("%d boot(s) waited for the migration key inside PostgreSQL, keeping a snapshot that can deadlock a concurrent index build", blocked)
-					}
-					armed := len(fake.Armed())
-					return armed, armed == 2
-				})
-				if err := gate.Close(ctx); err != nil {
-					t.Fatalf("release the migration key for both boots: %v", err)
-				}
-			}
-			receiveEveryRunnerMovingPastTheKeyPauses(t, first, fake, "both boots' migrate to return", boots)
-			checkRebuiltWindowOwner(t, first, leftover)
-			var records int
-			if err := first.Pool.QueryRow(ctx, "select count(*) from schema_migrations where version = $1", ownerMigration).Scan(&records); err != nil {
-				t.Fatalf("count the owner migration's version records: %v", err)
-			}
-			if records != 1 {
-				t.Errorf("schema_migrations holds %d records of %d, want 1", records, ownerMigration)
-			}
-			// Both boots have returned, so neither session may still hold the key.
-			if held := migrationKeyLocks(t, first); held != 0 {
-				t.Errorf("migration lock leaked: %d advisory locks on the key after two boots", held)
-			}
-		})
-	}
-}
-
 // A boot already blocked on the migration key when the concurrent build starts. That order is
-// the one a runner waiting for the key inside Postgres deadlocks on, and it is the one
-// TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock does not reach at this site: in a plain
-// race the two boots arrive at the concurrent migration together, so the loser's wait begins
-// after the winner's build has taken the snapshot it waits for older transactions out of, and
-// the build never waits for the loser. With applyNonTransactionalMigration's wait made blocking
-// again, forty of those races passed.
+// the one a runner waiting for the key inside Postgres deadlocks on, and a plain race of two
+// boots does not reach it at this site: the two arrive at the concurrent migration together, so
+// the loser's wait begins after the winner's build has taken the snapshot it waits for older
+// transactions out of, and the build never waits for the loser.
 //
 // A third session of the test's own holds the key first, so both runners are queued for it
 // before either can build. When that session lets go, the winner starts CREATE INDEX
@@ -1102,18 +700,18 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 // whose snapshot is older than the build's phase, which the build must therefore see out, while
 // the loser waits for the key the builder holds. PostgreSQL 18.6 ends that cycle with "deadlock
 // detected" (SQLSTATE 40P01), which ends the attempt that gets it. Polling for the key
-// (lockMigrations) keeps no snapshot between two tries, so both runners finish.
+// (pollSessionKey) keeps no snapshot between two tries, so both runners finish.
 //
 // The two runners call applyMigration rather than migrate because migrate's first wait for the
-// key is prepareVersionTable's: with a third session holding the key both boots would queue
+// key is prepareVersionTableWith's: with a third session holding the key both boots would queue
 // there instead, and the winner would then hold the key from that wait right through its build,
 // so the loser could never be waiting at the site this test is about.
 //
 // Both runners wait for the key on one fake clock (Store.locking), on which each arms its pause
-// between two tries (lockMigrations), so the test, not the machine, sets the order: both runners
+// between two tries (pollSessionKey), so the test, not the machine, sets the order: both runners
 // have armed their first pause when the key comes free, one move fires both, and the loser's next
 // pause is moved past only once the winner has returned, so the build runs while the loser waits
-// in the poll. That order holds whatever lockMigrations' pauses are: no length of
+// in the poll. That order holds whatever pollSessionKey's pauses are: no length of
 // KeyPollMaxPause lets the key come free on fewer than two runners in the poll, and no
 // runner waits a pause out on the wall clock.
 //
@@ -1240,4 +838,221 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 	if versionRecords != 1 {
 		t.Errorf("schema_migrations holds %d records of version %d, want 1", versionRecords, pending.Version)
 	}
+}
+
+const leakKey = 0x4C45414B
+
+type leakedSession struct {
+	searchPath, lockTimeout, workMem string
+	tempTable                        bool
+	advisoryLocks                    int
+	pid                              int32
+}
+
+const leakedSessionRead = `select current_setting('search_path'), current_setting('lock_timeout'), current_setting('work_mem'),
+	to_regclass('pg_temp.leak_temp') is not null,
+	(select count(*) from pg_catalog.pg_locks where locktype = 'advisory' and pid = pg_backend_pid())::int, pg_backend_pid()`
+
+func scanLeakedSession(row pgx.Row) (leakedSession, error) {
+	var s leakedSession
+	err := row.Scan(&s.searchPath, &s.lockTimeout, &s.workMem, &s.tempTable, &s.advisoryLocks, &s.pid)
+	return s, err
+}
+
+func readLeakedSession(t *testing.T, ctx context.Context, queryRow func(context.Context, string, ...any) pgx.Row) leakedSession {
+	t.Helper()
+	s, err := scanLeakedSession(queryRow(ctx, leakedSessionRead))
+	if err != nil {
+		t.Fatalf("read the session: %v", err)
+	}
+	return s
+}
+
+type buildWatch struct {
+	mu    sync.Mutex
+	build int32
+	given []leakedSession
+	err   error
+}
+
+func (w *buildWatch) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "create index concurrently") && strings.Contains(data.SQL, "leak_things_id") {
+		w.mu.Lock()
+		w.build = int32(conn.PgConn().PID())
+		w.mu.Unlock()
+	}
+	return ctx
+}
+
+func (w *buildWatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (w *buildWatch) watch(config *pgxpool.Config) {
+	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, w)
+	prepare := config.PrepareConn
+	config.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
+		w.mu.Lock()
+		built := w.build != 0
+		w.mu.Unlock()
+		if built {
+			s, err := scanLeakedSession(conn.QueryRow(ctx, leakedSessionRead, pgx.QueryExecModeExec))
+			w.mu.Lock()
+			if err != nil {
+				w.err = errors.Join(w.err, err)
+			} else {
+				w.given = append(w.given, s)
+			}
+			w.mu.Unlock()
+		}
+		if prepare == nil {
+			return true, nil
+		}
+		return prepare(ctx, conn)
+	}
+}
+
+func openLeakingStore(t *testing.T, ctx context.Context, configure func(*pgxpool.Config)) (store *Store, schema string) {
+	t.Helper()
+	store = openIsolatedStoreWithPool(t, configure)
+	schema = "leak_" + randomDatabaseSuffix(t)
+	if _, err := store.Pool.Exec(ctx, `create schema `+schema+`;
+		create table public.leak_builds (pid integer not null);
+		create function public.leak_session() returns void language plpgsql as $$ begin
+			perform set_config('search_path', '`+schema+`, public', false);
+			perform set_config('lock_timeout', '7s', false);
+			perform set_config('work_mem', '7777kB', false);
+			create temporary table leak_temp (id integer);
+			perform pg_advisory_lock(`+fmt.Sprint(leakKey)+`);
+			insert into public.leak_builds values (pg_backend_pid());
+		end $$;
+		create function public.leak_on_build() returns event_trigger language plpgsql as $$ begin
+			if tg_tag = 'CREATE INDEX' and current_query() like '%leak_things_id%' then
+				perform public.leak_session();
+			end if;
+		end $$;
+		create event trigger leak_on_build on ddl_command_start execute function public.leak_on_build()`); err != nil {
+		t.Fatalf("create the stored code that leaves state on a session: %v", err)
+	}
+	return store, schema
+}
+
+// TestANonTransactionalMigrationsConnectionGoesBackToThePoolReset is the reset the runner gives
+// the connection of a non-transactional migration before it goes back to the pool
+// (unlockSessionKey, resetLent): stored code, here an event trigger at the build's
+// ddl_command_start, leaves on the build's session a search_path, a lock_timeout and a work_mem of
+// its own, a temporary table and a session advisory lock. Each time the pool gives the build's
+// session out after the build, before its taker sends anything on it (buildWatch, at
+// PrepareConn), the session reads as a fresh connection does: the runner's later steps reset each
+// connection they use, so a read once migrate has returned could not see what the build's own
+// release left. Once migrate returns, the pool's transactions still run on the build's session,
+// which a connection given back still marked as lent would not, and no session holds the lock. The
+// control gives a session that the same stored code changed back to the pool with no reset, and
+// reads each of those on it, so each read can see what it looks for.
+func TestANonTransactionalMigrationsConnectionGoesBackToThePoolReset(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	t.Run("control: a session given back with no reset", func(t *testing.T) {
+		t.Parallel()
+		store, schema := openLeakingStore(t, ctx, poolOf(1))
+		leaked, err := store.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := leaked.Exec(ctx, "select public.leak_session()"); err != nil {
+			t.Fatalf("leave the stored code's state on a pooled session: %v", err)
+		}
+		var pid int32
+		if err := leaked.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		leaked.Release()
+		again, err := store.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer again.Release()
+		got := readLeakedSession(t, ctx, again.QueryRow)
+		if got.pid != pid {
+			t.Fatalf("the pool of one gave session %d, then %d; want the same session twice", pid, got.pid)
+		}
+		if !strings.HasPrefix(got.searchPath, schema) || got.lockTimeout != "7s" || got.workMem != "7777kB" || !got.tempTable || got.advisoryLocks != 1 {
+			t.Errorf("a session given back with no reset reads %+v; want search_path %s, public, lock_timeout 7s, work_mem 7777kB, leak_temp and one advisory lock", got, schema)
+		}
+	})
+	t.Run("the runner's reset", func(t *testing.T) {
+		t.Parallel()
+		const poolSize = 4
+		watch := &buildWatch{}
+		store, schema := openLeakingStore(t, ctx, func(config *pgxpool.Config) {
+			config.MaxConns = poolSize
+			watch.watch(config)
+		})
+		set := fstest.MapFS{
+			"migrations/0001_things.up.sql":    {Data: []byte("create table leak_things (id integer); insert into leak_things select generate_series(1, 10)")},
+			"migrations/0002_things_id.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists leak_things_id on leak_things (id);")},
+		}
+		if err := store.migrate(ctx, set); err != nil {
+			t.Fatalf("migrate: %v", err)
+		}
+		var builds []int32
+		rows, err := store.Pool.Query(ctx, "select pid from public.leak_builds")
+		if err == nil {
+			builds, err = pgx.CollectRows(rows, pgx.RowTo[int32])
+		}
+		if err != nil || len(builds) != 1 {
+			t.Fatalf("the stored code ran on %v (%v); want the build's session alone: what follows proves nothing", builds, err)
+		}
+		watch.mu.Lock()
+		watched := watch.build
+		watch.mu.Unlock()
+		if watched != builds[0] {
+			t.Fatalf("the watch saw the build begin on session %d, and the stored code ran on %d: what follows proves nothing", watched, builds[0])
+		}
+		fresh := connectForTest(t, ctx, store)
+		want := readLeakedSession(t, ctx, fresh.QueryRow)
+		if strings.HasPrefix(want.searchPath, schema) || want.lockTimeout == "7s" || want.workMem == "7777kB" || want.tempTable || want.advisoryLocks != 0 {
+			t.Fatalf("a fresh connection already reads %+v, which the stored code sets: what follows proves nothing", want)
+		}
+		kept := func() bool {
+			var pids []int32
+			for range poolSize {
+				tx, err := store.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback(context.Background()) }()
+				var pid int32
+				if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+					t.Fatal(err)
+				}
+				pids = append(pids, pid)
+			}
+			return slices.Contains(pids, builds[0])
+		}()
+		if !kept {
+			t.Errorf("no transaction of the pool runs on the build's session, %d: the runner closed the build's connection, or gave it back still marked as lent, rather than reset it", builds[0])
+		}
+		watch.mu.Lock()
+		given, watchErr := slices.Clone(watch.given), watch.err
+		watch.mu.Unlock()
+		if watchErr != nil {
+			t.Fatalf("read a session as the pool gave it: %v", watchErr)
+		}
+		gaveBuild := 0
+		for _, got := range given {
+			if got.pid != builds[0] {
+				continue
+			}
+			gaveBuild++
+			if got.searchPath != want.searchPath || got.lockTimeout != want.lockTimeout || got.workMem != want.workMem || got.tempTable || got.advisoryLocks != 0 {
+				t.Errorf("the pool gave out the build's session %d reading %+v; want what a fresh connection reads, %+v: the build's session state leaked", got.pid, got, want)
+			}
+		}
+		if gaveBuild == 0 {
+			t.Errorf("the pool never gave out the build's session %d after the build, so no read of it shows what its release left", builds[0])
+		}
+		var free bool
+		if err := fresh.QueryRow(ctx, "select pg_try_advisory_lock($1)", int64(leakKey)).Scan(&free); err != nil || !free {
+			t.Errorf("a fresh session takes the stored code's advisory lock %v (%v); want it free, held by no session", free, err)
+		}
+	})
 }

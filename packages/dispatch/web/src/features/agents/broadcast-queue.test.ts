@@ -1,27 +1,28 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
-import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import {
   keptTab,
   keyMinted,
   memoryFiles,
   pressedLongAgo,
 } from "../../__tests__/kept-sends-harness";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import type {
   BroadcastCreated,
-  CreateBroadcastInput,
+  CreateBroadcastV2Input,
   Message,
   MessageDelivery,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { FIRST_BACKOFF_MS, SendExpiredError } from "../writes/keyed-write";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS, SendExpiredError } from "../writes/keyed-write";
 import { Writes } from "../writes/write-store";
 import { BroadcastSends } from "./BroadcastSends";
 import {
@@ -44,7 +45,7 @@ function press(body: string, key: string): BroadcastSend {
   };
 }
 
-function recipient(input: CreateBroadcastInput, state: MessageDelivery["state"]) {
+function recipient(input: CreateBroadcastV2Input, state: MessageDelivery["state"]) {
   return {
     message: {
       author: { id: "alice", kind: "user" },
@@ -74,7 +75,7 @@ function recipient(input: CreateBroadcastInput, state: MessageDelivery["state"])
 }
 
 function created(
-  input: CreateBroadcastInput,
+  input: CreateBroadcastV2Input,
   state: MessageDelivery["state"] = "sent"
 ): BroadcastCreated {
   return {
@@ -99,7 +100,7 @@ test("broadcasts go in press order, survive a reload, and a made one is kept no 
   const first = Promise.withResolvers<BroadcastCreated>();
   const createBroadcast = spyOn(api, "createBroadcast").mockReturnValueOnce(first.promise);
   const send = spyOn(api, "send").mockImplementation(async (request) => {
-    const input = request.body as CreateBroadcastInput;
+    const input = request.body as CreateBroadcastV2Input;
     return created(input) as never;
   });
   const before = new Writes(signedIn(), tab.page(), memoryFiles());
@@ -146,7 +147,7 @@ test("a broadcast answered KEY_COMMITTED leaves the strip as made", async () => 
   }
 });
 
-test("a broadcast answered 201 with a recipient still delivering is made and delivering, then delivered", async () => {
+test("a broadcast answered 201 with a recipient still delivering is made and delivering, then sent", async () => {
   const input = press("Ship it.", "key-1").input;
   const client = signedIn();
   const createBroadcast = spyOn(api, "createBroadcast").mockResolvedValueOnce(
@@ -184,8 +185,7 @@ test("a broadcast answered 201 with a recipient still delivering is made and del
       await act(async () => {
         await client.invalidateQueries({ queryKey: ["broadcast"] });
       });
-      await waitFor(() => expect(screen.getByRole("status").textContent).toContain("delivered"));
-      expect(screen.getByRole("status").textContent).not.toContain("delivering");
+      await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Sent to 1 agent"));
     } finally {
       view.unmount();
     }
@@ -285,7 +285,7 @@ test("a broadcast whose key has run out says so, with Retry and Discard", async 
   await onFakeClock(async () => {
     const client = signedIn();
     const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
-      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
       return Promise.reject(
         new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
       );
@@ -335,7 +335,7 @@ test("unknown outcome: a broadcast a reload took up after its request went out o
   await onFakeClock(async () => {
     const tab = keptTab();
     const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
-      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
       return Promise.withResolvers<never>().promise;
     });
     const client = signedIn();
@@ -390,6 +390,329 @@ test("unknown outcome: a broadcast a reload took up after its request went out o
   });
 });
 
+function shownStatus(
+  client: QueryClient,
+  writes: Writes
+): { readonly discard: boolean; readonly status: string | null } {
+  const view = render(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(
+        MemoryRouter,
+        null,
+        createElement(BroadcastSends, {
+          onDiscard: () => {},
+          onRestore: () => {},
+          onRetry: () => {},
+          onStop: () => {},
+          restoreRefusal: null,
+          rows: broadcastRows(writes.rows()),
+        })
+      )
+    )
+  );
+  try {
+    expect(screen.getByText("Ship it.")).toBeTruthy();
+    return {
+      discard: screen.queryByRole("button", { name: "Discard" }) !== null,
+      status: screen.getByRole("status").textContent,
+    };
+  } finally {
+    view.unmount();
+  }
+}
+
+test("a broadcast that an earlier build saved at /api/v1 goes to /api/v2 under its key, and says that it may be delivered when its key is used", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+      return Promise.withResolvers<never>().promise;
+    });
+    const send = spyOn(api, "send").mockRejectedValue(
+      new ApiError(422, { code: IDEMPOTENCY_KEY_REUSED, error: "the key is another request's" })
+    );
+    const client = signedIn();
+    try {
+      const { input, ...pressed } = press("Ship it.", "key-1");
+      enqueueBroadcast(new Writes(signedIn(), tab.page(), memoryFiles()), { input, ...pressed });
+      await settle();
+
+      const after = new Writes(client, tab.page(), memoryFiles());
+      after.resume("alice");
+      await settle();
+      expect(send.mock.calls.map(([request, { key }]) => ({ key, request }))).toEqual([
+        { key: "key-1", request: { body: input, method: "POST", path: "/api/v2/broadcasts" } },
+      ]);
+      expect(shownStatus(client, after)).toEqual({
+        discard: true,
+        status:
+          "Sending to 1 agent ended: Dispatch has not confirmed your message: it may have been " +
+          "delivered. Dispatch's last answer: \"the key is another request's\". With a Retry, it can be delivered twice.",
+      });
+    } finally {
+      send.mockRestore();
+      createBroadcast.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+test("a used key that an earlier build saved as a plain refusal says that the broadcast may be delivered, and its Retry keeps that", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const { input, key, picked, selected } = press("Ship it.", "key-1");
+    tab.storage.setItem(
+      `dispatch.write:${key}`,
+      JSON.stringify({
+        carried: "POST",
+        detail: { input, picked, pressed: 1, selected },
+        key,
+        keyed: true,
+        kind: "broadcast",
+        label: "Broadcast to 1",
+        login: "alice",
+        made: "delivered",
+        presentation: "composer",
+        pressedAt: Date.now(),
+        request: { body: input, method: "POST", path: "/api/v1/broadcasts" },
+        sent: true,
+        state: {
+          refusal: {
+            code: "KEY_REUSED",
+            kind: "api",
+            message: "the key is another request's",
+            status: 422,
+          },
+          status: "refused",
+        },
+        target: "broadcast",
+        version: 1,
+      })
+    );
+    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+    const client = signedIn();
+    try {
+      const after = new Writes(client, tab.page(), memoryFiles());
+      after.resume("alice");
+      await settle();
+      expect(send).not.toHaveBeenCalled();
+      expect(shownStatus(client, after)).toEqual({
+        discard: true,
+        status:
+          "Sending to 1 agent ended: Dispatch has not confirmed your message: it may have been " +
+          "delivered. Dispatch's last answer: \"the key is another request's\". With a Retry, it can be delivered twice.",
+      });
+
+      after.retry(after.rows()[0]?.id ?? 0);
+      await settle();
+      const retried = after.rows()[0]?.key ?? "";
+      expect(retried).not.toBe("key-1");
+      expect(send.mock.calls.map(([{ path }, bounds]) => ({ key: bounds.key, path }))).toEqual([
+        { key: retried, path: "/api/v2/broadcasts" },
+      ]);
+      expect(tab.kept(retried)).toMatchObject({ unseen: "elsewhere" });
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+test("after a used key, a Retry that is late or stopped says that the broadcast can be delivered twice", async () => {
+  await onFakeClock(async () => {
+    let answer = new ApiError(422, {
+      code: IDEMPOTENCY_KEY_REUSED,
+      error: "the key is another request's",
+    });
+    const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
+      return Promise.reject(answer);
+    });
+    const client = signedIn();
+    const writes = new Writes(client, keptTab().page(), memoryFiles());
+    try {
+      enqueueBroadcast(writes, press("Ship it.", "key-1"));
+      await settle();
+      answer = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+      writes.retry(writes.rows()[0]?.id ?? 0);
+      await tick(SEND_DEADLINE_MS);
+      expect(shownStatus(client, writes)).toEqual({
+        discard: false,
+        status:
+          "Still sending to 1 agent — Dispatch has not confirmed it yet. It keeps trying. " +
+          "The broadcast can be delivered a second time if the first try was.",
+      });
+
+      writes.stop(writes.rows()[0]?.id ?? 0);
+      await settle();
+      expect(shownStatus(client, writes)).toEqual({
+        discard: true,
+        status:
+          "Stopped sending to 1 agent: Dispatch has not confirmed your message: it may have been " +
+          "delivered. With a Retry, it can be delivered twice.",
+      });
+    } finally {
+      createBroadcast.mockRestore();
+    }
+  });
+});
+
+const nobody = () =>
+  new ApiError(400, { code: "BROADCAST_EMPTY", error: "the broadcast reaches nobody" });
+
+test.each([
+  { answer: nobody, name: "refused", takenUp: 0 },
+  {
+    answer: () => new ApiError(429, { code: "RATE_LIMITED", error: "slow down" }, 60_000),
+    name: "told to wait",
+    takenUp: 1,
+  },
+])(
+  "a broadcast that Dispatch $name in an earlier build is not said to be delivered after the update",
+  async ({ answer, takenUp }) => {
+    await onFakeClock(async () => {
+      const tab = keptTab();
+      const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+        bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+        return Promise.reject(answer());
+      });
+      const send = spyOn(api, "send").mockImplementation(() => Promise.reject(nobody()));
+      const client = signedIn();
+      try {
+        const { input, ...pressed } = press("Ship it.", "key-1");
+        enqueueBroadcast(new Writes(client, tab.page(), memoryFiles()), { input, ...pressed });
+        await settle();
+
+        const after = new Writes(client, tab.page(), memoryFiles());
+        after.resume("alice");
+        await settle();
+        expect(send).toHaveBeenCalledTimes(takenUp);
+        expect(shownStatus(client, after)).toEqual({
+          discard: false,
+          status: "Could not send to 1 agent: the broadcast reaches nobody",
+        });
+
+        after.retry(after.rows()[0]?.id ?? 0);
+        await settle();
+        expect(send.mock.calls.map(([request]) => request.path)).toEqual(
+          Array(takenUp + 1).fill("/api/v2/broadcasts")
+        );
+      } finally {
+        send.mockRestore();
+        createBroadcast.mockRestore();
+        tab.close();
+      }
+    });
+  }
+);
+
+const endedAddress = "Dispatch was updated and no longer takes this request";
+
+test.each([
+  {
+    discard: false,
+    lost: false,
+    name: "at once",
+    status: `Could not send to 1 agent: ${endedAddress}`,
+  },
+  {
+    discard: true,
+    lost: true,
+    name: "after a first answer that was lost",
+    status:
+      "Sending to 1 agent ended: Dispatch has not confirmed your message: it may have been " +
+      `delivered. Dispatch's last answer: "${endedAddress}". With a Retry, it can be delivered twice.`,
+  },
+])(
+  "a broadcast that an earlier build sends to its ended address stops there with its text, refused $name, and its Retry after the update goes to /api/v2",
+  async ({ discard, lost, status }) => {
+    await onFakeClock(async () => {
+      const tab = keptTab();
+      const answers: Error[] = lost
+        ? [new NetworkError("/api/v1/broadcasts", new TypeError("Failed to fetch"))]
+        : [];
+      const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+        bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+        return Promise.reject(
+          answers.shift() ??
+            new ApiError(
+              410,
+              { code: "API_V1_ENDED", error: endedAddress },
+              undefined,
+              undefined,
+              true
+            )
+        );
+      });
+      const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+      const client = signedIn();
+      try {
+        const pressed = press("Ship it.", "key-1");
+        const before = new Writes(client, tab.page(), memoryFiles());
+        enqueueBroadcast(before, pressed);
+        await tick(SEND_DEADLINE_MS);
+        expect(createBroadcast.mock.calls.map(([, { key }]) => key)).toEqual(
+          Array(lost ? 2 : 1).fill("key-1")
+        );
+
+        const after = new Writes(client, tab.page(), memoryFiles());
+        after.resume("alice");
+        await tick(SEND_DEADLINE_MS);
+        expect(send).not.toHaveBeenCalled();
+        for (const writes of [before, after]) {
+          expect(shownStatus(client, writes)).toEqual({ discard, status });
+        }
+
+        after.retry(after.rows()[0]?.id ?? 0);
+        await settle();
+        const retried = after.rows()[0]?.key ?? "";
+        expect(retried).not.toBe("key-1");
+        expect(send.mock.calls.map(([{ body, path }, { key }]) => ({ body, key, path }))).toEqual([
+          { body: pressed.input, key: retried, path: "/api/v2/broadcasts" },
+        ]);
+      } finally {
+        send.mockRestore();
+        createBroadcast.mockRestore();
+        tab.close();
+      }
+    });
+  }
+);
+
+test("a restored draft whose key the address before /api/v2 took says that it may be delivered, also after a reload", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
+      return Promise.reject(
+        new ApiError(422, { code: IDEMPOTENCY_KEY_REUSED, error: "the key is another request's" })
+      );
+    });
+    const client = signedIn();
+    try {
+      const before = new Writes(client, tab.page(), memoryFiles());
+      enqueueBroadcast(before, press("Ship it.", "key-1"));
+      await settle();
+      const after = new Writes(client, tab.page(), memoryFiles());
+      after.resume("alice");
+      await settle();
+      for (const writes of [before, after]) {
+        expect(shownStatus(client, writes)).toEqual({
+          discard: true,
+          status:
+            "Sending to 1 agent ended: Dispatch has not confirmed your message: it may have been " +
+            "delivered. Dispatch's last answer: \"the key is another request's\". With a Retry, it can be delivered twice.",
+        });
+      }
+    } finally {
+      createBroadcast.mockRestore();
+      tab.close();
+    }
+  });
+});
+
 test("a broadcast whose Retry under a new key a reload stopped says that another Retry can deliver it twice, and gives it no age", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
@@ -400,7 +723,7 @@ test("a broadcast whose Retry under a new key a reload stopped says that another
     const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
       const answer = answers.shift();
       if (answer === undefined) return Promise.withResolvers<never>().promise;
-      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
       return Promise.reject(answer);
     });
     const client = signedIn();

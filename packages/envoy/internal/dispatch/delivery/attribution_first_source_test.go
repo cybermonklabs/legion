@@ -38,6 +38,9 @@ type firstSourcePull struct {
 	headRepo            string
 	baseRepo            string
 	forkDeleted         bool
+	// noRepositoryID answers 0 as GitHub's id of the pull request's repository, which a read takes
+	// as unknown. It is not left out: the fake fills a missing id (fillPullIDs).
+	noRepositoryID bool
 }
 
 func (pull firstSourcePull) headRepository() string {
@@ -97,6 +100,9 @@ func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 		"base": map[string]any{"ref": "main", "repo": map[string]any{
 			"id": testRepositoryID("acme/gadgets"), "full_name": pull.baseRepository(),
 		}},
+	}
+	if pull.noRepositoryID {
+		answer["base"].(map[string]any)["repo"].(map[string]any)["id"] = 0
 	}
 	if pull.merged {
 		answer["state"], answer["merged_at"] = "closed", firstSourceUpdated
@@ -623,9 +629,9 @@ func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMention
 			NewReconcile(pool, fake.newTestClient(), broker, NewAttributor()).runOnce(ctx)
 
 			head := readHead(t, ctx, pool, "acme/gadgets", number)
-			if head.IssueKey != nil || head.AttributionSource != string(sourceNone) || head.attributionRule != AttributionRuleVersion {
+			if head.IssueKey != nil || head.AttributionSource != string(sourceNone) || head.attributionRule != attributionRuleUncredited {
 				t.Fatalf("the %s row after a pass = %s from %q under rule %d, want nobody from %q under rule %d",
-					state, creditedTo(head.IssueKey), head.AttributionSource, head.attributionRule, sourceNone, AttributionRuleVersion)
+					state, creditedTo(head.IssueKey), head.AttributionSource, head.attributionRule, sourceNone, attributionRuleUncredited)
 			}
 			if headSetHolds(t, ctx, pool, issues.bystander, number) {
 				t.Fatalf("%s's head set still holds #4028 after the pass", issues.bystander)

@@ -79,6 +79,26 @@ func TestMailNoWalkReadIsToldOnlyAsTheStreamsFrontTellsIt(t *testing.T) {
 	}
 }
 
+func TestAWalkNotesOnlyWhatItCanVouchFor(t *testing.T) {
+	t.Parallel()
+	held := session.ExpiryWalk{StreamID: "stream-a", KnownFrom: 21, Through: 40, NotedFrom: 30}
+	ofAnOlderBuild := held
+	ofAnOlderBuild.NotedFrom = 0
+	for _, row := range []struct {
+		name        string
+		held        session.ExpiryWalk
+		first, want uint64
+	}{
+		{"a place of a walker that notes", held, 35, 30},
+		{"a place of an older build", ofAnOlderBuild, 35, 41},
+		{"a place that the front has passed", held, 61, 61},
+	} {
+		if walk := placeExpiryWalk(row.held, true, bus.ExpiryStreamState{StreamID: "stream-a", First: row.first, Last: 90}, time.Now()); walk.NotedFrom != row.want {
+			t.Errorf("%s: with the front at %d the walk has noted from %d on, want %d", row.name, row.first, walk.NotedFrom, row.want)
+		}
+	}
+}
+
 func TestKnownFromPassesEverySequenceTheWalkCannotVouchFor(t *testing.T) {
 	t.Parallel()
 	const stream = "stream-a"
@@ -122,7 +142,7 @@ func TestKnownFromPassesEverySequenceTheWalkCannotVouchFor(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			want := session.ExpiryWalk{StreamID: row.stream.StreamID, KnownFrom: row.knownFrom, KnownFromMovedAt: moved,
-				Through: row.through, EarlyDrop: row.stream.EarlyDrop}
+				Through: row.through, EarlyDrop: row.stream.EarlyDrop, NotedFrom: max(row.knownFrom, row.through+1)}
 			if row.moves {
 				want.KnownFromMovedAt = now.UnixMilli()
 			}
@@ -136,8 +156,8 @@ func TestKnownFromPassesEverySequenceTheWalkCannotVouchFor(t *testing.T) {
 func TestOneSessionsUnreadableAccessHoldsNoOtherSessionsNotice(t *testing.T) {
 	t.Parallel()
 	clock := &edgeClock{}
-	access := newPrivateRigWith(t, privateRigOptions{now: clock.now, clock: newAheadClock()})
-	access.relays.setOwned(false)
+	access := newPrivateRigWith(t, privateRigOptions{now: clock.now, url: expiryURL(t), clock: newAheadClock()})
+	access.relays.clearOwned(nil)
 	sender := func(sessionID string) func(*testing.T, string) *httptest.ResponseRecorder {
 		token := access.namedToken(sessionID, "INFRA")
 		return func(t *testing.T, body string) *httptest.ResponseRecorder {

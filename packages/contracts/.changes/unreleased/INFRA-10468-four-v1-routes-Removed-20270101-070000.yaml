@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The Dispatch OpenAPI document of `/api/v1` no longer has these four routes, which answer `410 API_V1_ENDED`: `GET /api/v1/issues/{key}/legion`, `GET /api/v1/issues/{key}/attestations`, `POST /api/v1/issues/{key}/lenses` and `POST /api/v1/priorities`. The `/api/v2` document has the successor of each.
+  - The schemas `CreatePriorityInput`, `IssueAttestations`, `LensInvocationInput` and `LensInvoked` are in the `/api/v2` document alone.
+time: 2027-01-01T07:00:00Z
+custom:
+  Issue: INFRA-10468

@@ -127,9 +127,8 @@ func TestTheLoaderRefusesABaselineItsFilesRefuse(t *testing.T) {
 		files map[string]string
 		want  []string
 	}{
-		"control": {files: withFile(craftedOrdinary(), "0004_baseline.up.sql", good)},
-		"a covered file the set lacks": {files: withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", good), "0003_c.up.sql", ""),
-			want: []string{"baseline 0004_baseline.up.sql line 6 covers 0003_c.up.sql, and the set holds no file of version 3"}},
+		"control":                               {files: withFile(craftedOrdinary(), "0004_baseline.up.sql", good)},
+		"control: a covered file the set lacks": {files: withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", good), "0003_c.up.sql", "")},
 		"a covered identity the file is not and does not replace": {files: withFile(craftedOrdinary(), "0004_baseline.up.sql", replace(good, covers[0].Line(), otherIdentity.Line())),
 			want: []string{"baseline 0004_baseline.up.sql line 4 pins the identity 0001_a.up.sql sha256:" + otherIdentity.Identity.Checksum}},
 		"a covered applied text the file does not accept": {files: withFile(craftedOrdinary(), "0004_baseline.up.sql", replace(good, covers[2].Line(), otherApplied.Line())),
@@ -226,7 +225,7 @@ func TestABaselineManifestSurvivesAPermittedEditOfACoveredFile(t *testing.T) {
 	covers := coveredRecords(ordinary, 1, 2, 3)
 	baseline := baselineText(covers, "select 1;\n")
 	edited := craftedC + "\n-- a comment\n-- replaces: 0003_c.up.sql sha256:" + sha256Hex(craftedC) + "\n"
-	checkEdits(t, StatementRule, withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), "0003_c.up.sql", edited), 3, 1)
+	checkEdits(t, withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), "0003_c.up.sql", edited), 3, 1)
 	set := loadSet(t, withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), "0003_c.up.sql", edited))
 	if got := set[len(set)-1].Baseline.Covers[2]; got != covers[2] {
 		t.Errorf("the baseline's record of 0003_c = %+v, want the pinned %+v", got, covers[2])
@@ -447,15 +446,6 @@ func TestRecordBaselineWritesThePinnedRecords(t *testing.T) {
 	}
 	if !reflect.DeepEqual(recorded, wantVersions) {
 		t.Errorf("RecordBaseline answered %v, want the versions it recorded, %v", recorded, wantVersions)
-	}
-	if missing, err := UnrecordedCovers(ctx, conn, table, newest); err != nil || len(missing) != 0 {
-		t.Errorf("UnrecordedCovers = %v, %v; want none", missing, err)
-	}
-	if _, err := conn.Exec(ctx, "delete from "+table+" where version = 2"); err != nil {
-		t.Fatal(err)
-	}
-	if missing, err := UnrecordedCovers(ctx, conn, table, newest); err != nil || !slices.Equal(missing, []int{2}) {
-		t.Errorf("UnrecordedCovers after the delete = %v, %v; want [2]", missing, err)
 	}
 }
 

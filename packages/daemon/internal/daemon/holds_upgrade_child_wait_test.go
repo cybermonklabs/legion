@@ -10,10 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -24,25 +26,41 @@ func TestAWorkerWhoseStepStillStandsRelaunchesAfterDeath(t *testing.T) {
 	const session = "ses-active-implementer"
 	r := newLeftRig(t)
 	r.implementingRecord()
-	token := r.launch(leftRoot, leftRoot, claim.RoleImplementer)
+	const text = "Keep implementing the change."
+	token := r.token(leftRoot, claim.RoleImplementer)
+	setPhaseTaskDeps(r.st, r.sup)
+	task := newPhaseTaskFixture(t, r.st, r.runner, leftRoot, dispatch.WorkflowTask{
+		ID: "build", Role: "implementer", Agent: "implementer", Type: "implementation", Repository: "acme/widgets", Text: text})
 	r.bringUp(token, session)
-	r.runStarts(leftRoot, claim.RoleImplementer)
+	first := task.give(1, session)
 	machine := r.machine(token)
-	task := machine.Claim().Pending
-	if task == nil || task.Phase != phase.Implementing {
-		t.Fatalf("implementer has %+v, want its implementing delivery", task)
+	r.must(token, supervise.StreamTurnStart{Claim: token, DeliveryID: first.BindingID})
+	if got := machine.Claim(); got.State != supervise.StateWorking {
+		t.Fatalf("implementer is %s, want it in the task's turn before its death", got.State)
 	}
-	r.must(token, supervise.StreamTurnStart{Claim: token, DeliveryID: task.ID})
 
 	calls := len(r.rt.Calls())
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	r.must(token, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: time.Now()}})
+	if p := machine.Claim().Pending; p == nil || p.ID != first.BindingID || !p.Interrupted {
+		t.Fatalf("after death the worker holds %+v, want its interrupted delivery %s until reconciliation", p, first.BindingID)
+	}
+	task.relaunch(first)
+	r.bringUp(token, session)
+	notice := task.retireRelaunchNotice()
+	second := task.give(2, session)
+	task.reconcile()
 	if launched := launchesSince(r.rt, token, calls); len(launched) != 1 || launched[0].Method != "Resume" ||
-		launched[0].Spec.ResumeSessionFile != leftSessionFile(session) {
+		launched[0].Spec.ResumeSessionID != session || launched[0].Spec.ResumeSessionFile != leftSessionFile(session) {
 		t.Fatalf("the active implementer launched %+v, want one resume of %s", launched, session)
 	}
-	if got := machine.Claim().Pending; got == nil || got.ID != task.ID {
-		t.Fatalf("the active implementer holds %+v, want its original delivery %s", got, task.ID)
+	if second.Attempt != first.Attempt || second.Task != first.Task || second.BindingID == first.BindingID {
+		t.Fatalf("after death launch %+v replaced %+v, want a new delivery for the same task attempt", second, first)
+	}
+	wantPhaseTaskPrompts(t, r.conns[token].Conn, text, notice, first, second)
+	if rows := startRowsOf(t, r.pool, leftRoot); len(rows) != 0 {
+		t.Errorf("the returning implementer's issue has legacy starts: %v", rows)
 	}
 }
 
@@ -93,7 +111,7 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 	}
 	markAt, holdAt := run.StartedAt.Add(time.Second), run.StartedAt.Add(2*time.Second)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := seedLegacyBootIssue(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a held terminal place",
+		if err := seedLegacyBootIssue(ctx, tx, heldPredecessorRecords{records}, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a held terminal place",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
 			Status: status, DispatchStatus: status, HandedOver: true, Phase: phase.Admitted}); err != nil {
 			return err
@@ -192,13 +210,16 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
 		t.Fatalf("after the migration, %s has %d ordinary queued starts, the first %+v; want none before its agent is handed on", key, len(starts), starts[0].request)
 	}
+	requireImportKeepsAgentWait(t, pool, key, task, subject, episode)
 	bootAndHandOnAgents(t, pool, key, time.Now().UTC())
-	starts := entryStartRows(t, pool, key)
-	if len(starts) != 1 {
-		t.Fatalf("after the boot and the hand-on of its free agent, %s has %d ordinary queued starts; want one start of its %s", key, len(starts), kind)
+	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
+		t.Fatalf("after the boot and the hand-on of its free agent, %s has %d ordinary queued starts, the first %+v; want none: Dispatch starts the agents of an issue its import holds",
+			key, len(starts), starts[0].request)
 	}
-	if start := starts[0].request; start.Role != role || start.PlanTask != task || start.Phase != at {
-		t.Fatalf("the queued start is %+v; want the %s's start of task %s's %s", start, role, task, kind)
+	_, _, _, wait, issuePhase, _, since, effect, _ = read()
+	if wait != "agent" || effect != episode || !since.Equal(holdAt) || issuePhase != string(at) {
+		t.Fatalf("after the boot and the hand-on, task %s waits for %q since %v with mark %d and %s stands %s; want the captured wait for its agent since %v at episode %d and %s where it stood",
+			task, wait, since, effect, key, issuePhase, holdAt, episode, at)
 	}
 }
 
@@ -252,7 +273,7 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 		held = "b"
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := seedLegacyBootIssue(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a wait beside a hold",
+		if err := seedLegacyBootIssue(ctx, tx, heldPredecessorRecords{records}, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a wait beside a hold",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
 			Status: "in_progress", HandedOver: true, Phase: phase.Admitted}); err != nil {
 			return err

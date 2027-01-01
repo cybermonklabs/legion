@@ -33,7 +33,9 @@ def query_lines(text, output="label", flags=(), *, startup_flags=()):
     in Bazel's order, streaming stdout so large formats (`streamed_jsonproto`) are not buffered
     whole. The text is passed in a --query_file, so no command line limits how long it is (a query
     of thousands of labels); flags go on the command line before it. Startup flags go before
-    `query`, for callers that need a batch invocation rather than a persistent Bazel server."""
+    `query`, for callers that need a batch invocation rather than a persistent Bazel server. Where
+    an exception stops the read (a signal handler's SystemExit, a reader that stops early), the
+    query gets SIGTERM before the wait: a signal that reached only the caller does not reach it."""
     bazel = os.environ.get("BAZEL", "bazel")
     with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
         handle.write(text + "\n")
@@ -51,6 +53,9 @@ def query_lines(text, output="label", flags=(), *, startup_flags=()):
                     stripped = line.strip()
                     if stripped:
                         yield stripped
+            except BaseException:
+                process.terminate()
+                raise
             finally:
                 process.stdout.close()
                 rc = process.wait()
@@ -320,7 +325,8 @@ class RuleGraph:
 
     QUERY = "//..."
     ATTRIBUTES = ("srcs", "tags", "target_compatible_with", "env", "env_inherit", "args", "data", "size", "timeout",
-                  "test", "service", "services", "race", "binaries", "gotags", "shard_count", "embed")
+                  "test", "service", "services", "race", "gotags", "gc_goopts", "x_defs", "importpath",
+                  "embedsrcs", "shard_count", "embed")
     FLAGS = ("--noproto:locations", "--proto:rule_inputs_and_outputs", "--proto:flatten_selects",
              f"--proto:output_rule_attrs={','.join(ATTRIBUTES)}")
 

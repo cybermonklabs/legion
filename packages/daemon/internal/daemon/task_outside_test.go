@@ -14,10 +14,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -252,11 +254,11 @@ func outsideTaskQueueFixture(t *testing.T, r *busRig, team, run, project string,
 		}
 		var body any
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues":
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues":
 			if req.URL.Query().Get("project") != r.cfg.Project {
 				t.Errorf("issue listing was not scoped to %s: %s", r.cfg.Project, req.URL)
 			}
-			body = []any{}
+			body = dispatchtest.Page(req.URL.Query(), []any{})
 		case outsideTaskRosterRequest(req, r.cfg.Project):
 			body = map[string]any{"grants": grants}
 		case cutoverSnapshot(req, source):
@@ -294,7 +296,7 @@ func outsideTaskQueueFixture(t *testing.T, r *busRig, team, run, project string,
 	w := &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, dispatch: client, dispatchProject: r.cfg.Project,
 		projectID: r.project, log: log, now: time.Now, life: t.Context(),
 		engine: workflow.New(records, engineConfig(r.cfg, "", nil), log, workflowtest.Core)}
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		select {
 		case applied <- snapshot:
 			return nil
@@ -357,7 +359,7 @@ func TestScopedTeamWakeDiscoversACommittedOutsideGrant(t *testing.T) {
 	if queue.tracksOutsideIssue("SOURCE-102") {
 		t.Fatal("the foreign source event alone taught the executing daemon the grant")
 	}
-	wake := report.TaskDependencyWake{ID: r.freshID(), IssueKey: team, Project: r.cfg.Project, Type: report.TaskDependencyChangedEvent}
+	wake := report.NewTaskDependencyWake(r.freshID(), team, r.cfg.Project)
 	raw, err := json.Marshal(wake)
 	if err != nil {
 		t.Fatal(err)
@@ -449,5 +451,168 @@ func TestOutsideTaskTakesReadyReplacementInsteadOfObservingTheOldGrant(t *testin
 	got, err := queue.takeOutsideTask(ctx, team, run, "session-authenticated-architect", source, slot.Key, check, ctx.Err)
 	if err != nil || got.Attempt != nextAttempt || got.TeamRun != run {
 		t.Fatalf("ready replacement returned %+v, %v", got, err)
+	}
+}
+
+func TestATaskOfAnotherIssueStartsAtItsPacedTurn(t *testing.T) {
+	t.Parallel()
+	for _, order := range [][]string{{firstReservationSource, custodyTestIssue}, {custodyTestIssue, firstReservationSource}} {
+		t.Run(order[0]+" first", func(t *testing.T) {
+			t.Parallel()
+			const ownAttempt = "5e0c2a4b-7d1f-4c55-9a1e-6b0d3f8a2c71"
+			st, take := newOutsideBeforeReservation(t)
+			source := outsideBeforeReservationSnapshot(take, true)
+			source.Repository = new(pacedLaunchRepo)
+			held, err := st.ReserveTaskTake(t.Context(), custodyTestIssue, "build", 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(t.Context(), held, ownAttempt); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Pool().Exec(t.Context(), "update issues set last_dispatch_seq = $2 where key = $1", custodyTestIssue, pacedLaunchRevision); err != nil {
+				t.Fatal(err)
+			}
+			build := dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: pacedLaunchRepo}
+			p := runPacedLaunchRig(t, st, &source, take.Task, func(ctx context.Context, p *pacedLaunchRig, read dispatch.WorkflowSnapshot) error {
+				return p.w.runSelectedTask(ctx, p.dispatch, read, read.Tasks[0], read.Attempts[0])
+			})
+			p.dispatch.own = &dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Status: "in_progress", Labeled: true, Revision: pacedLaunchRevision,
+				Attempts: []dispatch.WorkflowAttempt{{ID: ownAttempt, TaskKey: build.ID, TeamRun: held.TeamRun, Definition: build, Current: true}},
+				Tasks: []dispatch.WorkflowTaskSlot{{ID: build.ID, Key: build.ID, Role: build.Role, TeamRun: held.TeamRun, Attempt: ownAttempt,
+					LaunchReady: true, ReadinessRevision: pacedLaunchRevision}}}
+			clock := &heldClock{at: time.Now().UTC()}
+			p.sup.deps.Clock, p.sup.deps.WakePace, p.sup.deps.TaskStartDue = clock, parkedFor(clock, time.Minute), p.w.taskStartDue
+			p.w.life = t.Context()
+
+			machines := make(map[string]*supervise.Machine)
+			for _, issue := range order {
+				p.issue = issue
+				p.deliverSettled()
+				task, attempt := take.Task, custodyTestAttempt
+				if issue == custodyTestIssue {
+					task, attempt = build.ID, ownAttempt
+				}
+				launch, found, err := st.LatestTaskLaunch(t.Context(), issue, task, attempt)
+				if err != nil || !found {
+					t.Fatalf("read the launch of %s: found %t, %v", issue, found, err)
+				}
+				machine, unpin, found, err := p.sup.MachineOf(t.Context(), launch.Claim)
+				if err != nil || !found {
+					t.Fatalf("the claim of %s: found %t, %v", issue, found, err)
+				}
+				t.Cleanup(unpin)
+				machines[issue] = machine
+			}
+			if spawned := len(p.rt.CallsOf("Spawn")); spawned != 0 {
+				t.Fatalf("%d processes started before their turn, want none", spawned)
+			}
+			for turn, issue := range order {
+				waiting := machines[issue].View().WakeWaiting
+				if waiting == nil {
+					t.Fatalf("before turn %d the task of %s waits for no turn", turn+1, issue)
+				}
+				clock.advance(waiting.At.Sub(clock.Now()))
+				if fired := clock.fireAt(waiting.At); fired != 1 {
+					t.Fatalf("turn %d fired %d timers, want one", turn+1, fired)
+				}
+				testwait.Eventually(t, fmt.Sprintf("the task of %s to start at turn %d", issue, turn+1), func() bool {
+					return len(p.rt.CallsOf("Spawn")) > turn
+				})
+				testwait.Receive(t, "the turn to read the team's own issue", p.applied)
+				if issue != custodyTestIssue {
+					testwait.Receive(t, "the turn to read the issue of the waiting task", p.applied)
+				}
+				calls := p.rt.CallsOf("Spawn")
+				if len(calls) != turn+1 || calls[turn].Spec.Claim != machines[issue].Claim().Token {
+					t.Fatalf("after turn %d of %v the runtime started %+v, want one process for each turn, the last for the task of %s", turn+1, order, calls, issue)
+				}
+			}
+		})
+	}
+}
+
+// A Dispatch that does not send take_repository names no repository for a generated duty. The daemon then
+// checks no repository, reserves no Take and asks Dispatch for none, as before the field existed. Where Dispatch
+// names the repository, the daemon checks that repository and sends it as the Take's capability.
+func TestOutsideGeneratedDutyTakesOnlyTheRepositoryDispatchNames(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	team, run := seedOutsideTaskQueueTeam(t, r)
+	const source, duty, granted = "SOURCE-102", "generated/merger/1/needed", "0c6f1b7e-3d2a-4f6b-9e51-2b7a8c4d9f10"
+	var named atomic.Value
+	named.Store("")
+	takes := make(chan dispatch.TaskTake, 2)
+	queue, _ := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, false, func(w http.ResponseWriter, req *http.Request) bool {
+		switch {
+		case cutoverSnapshot(req, source):
+			slot := map[string]any{"id": duty, "key": duty, "role": "merger", "ready": true, "readiness_revision": 9, "cancelled": false}
+			if repository := named.Load().(string); repository != "" {
+				slot["take_repository"] = repository
+			}
+			writeOutsideTaskTestJSON(t, w, map[string]any{
+				"issue": source, "project": "SOURCE", "revision": 9, "repository": liveRepo, "open": true,
+				"plan": map[string]any{"id": "selected", "generation": 1, "source": "plan", "tasks": []map[string]any{
+					{"id": "needed", "role": "implementer", "needs": []string{}, "merges": true},
+				}},
+				"tasks": []any{slot}, "attempts": []any{}, "checks": []any{}, "failure_rounds": []any{},
+				"pull_requests": []any{}, "defects": []any{}, "ci_failures": []any{},
+			})
+			return true
+		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+source+"/tasks/"+duty+"/take":
+			var take dispatch.TaskTake
+			if err := json.NewDecoder(req.Body).Decode(&take); err != nil {
+				t.Errorf("decode the Take: %v", err)
+			}
+			takes <- take
+			writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: duty, Attempt: granted, TeamRun: take.TeamRun})
+			return true
+		}
+		return false
+	})
+	ctx := t.Context()
+	var checked []string
+	check := func(_ context.Context, _ string, task dispatch.WorkflowTask, repo ghrepo.Repository) error {
+		checked = append(checked, task.Role+" "+repo.String())
+		return nil
+	}
+	reserved := func() int {
+		t.Helper()
+		var n int
+		if err := r.st.Pool().QueryRow(ctx, `select count(*) from task_take_requests where issue = $1 and task_key = $2`, source, duty).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	older, err := queue.client.WorkflowSnapshot(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(older.Tasks) != 1 || older.Tasks[0].TakeRepository != "" {
+		t.Fatalf("the older Dispatch's answer = %+v, want one generated slot and no take repository", older.Tasks)
+	}
+	if _, err := queue.takeOutsideTask(ctx, team, run, "session-authenticated-architect", older, duty, check, ctx.Err); !errors.Is(err, store.ErrTaskCustodyChanged) {
+		t.Fatalf("the Take of a generated duty without take_repository = %v, want the custody refusal of a task the daemon cannot find", err)
+	}
+	if len(checked) != 0 || len(takes) != 0 || reserved() != 0 {
+		t.Fatalf("without take_repository the daemon checked %q, sent %d Takes and reserved %d, want none", checked, len(takes), reserved())
+	}
+
+	named.Store("acme/generated")
+	newer, err := queue.client.WorkflowSnapshot(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := queue.takeOutsideTask(ctx, team, run, "session-authenticated-architect", newer, duty, check, ctx.Err)
+	if err != nil || grant.Attempt != granted {
+		t.Fatalf("the Take of a generated duty with take_repository = %+v, %v, want attempt %s", grant, err, granted)
+	}
+	if len(checked) != 1 || checked[0] != "merger acme/generated" {
+		t.Fatalf("the daemon checked %q, want the merger role on acme/generated", checked)
+	}
+	take := <-takes
+	if take.Capability == nil || take.Capability.Repository != "acme/generated" || take.Capability.Role != "merger" {
+		t.Fatalf("the Take's capability = %+v, want the merger role on acme/generated", take.Capability)
 	}
 }

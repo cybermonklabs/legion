@@ -85,10 +85,6 @@ func readVersionRows(ctx context.Context, databaseURL string, columns []string) 
 	return read, rows.Err()
 }
 
-// compareColumns reads the columns of the version table of the database databaseURL names,
-// labelled label, against olderColumns, those of olderLabel's: it logs each that olderColumns
-// lacks, a later runner's, which its own tests hold, and no comparison's, and finds each of
-// olderColumns that it lacks.
 func compareColumns(ctx context.Context, log io.Writer, label, databaseURL, olderLabel string, olderColumns []string) ([]finding, error) {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
@@ -113,9 +109,6 @@ func compareColumns(ctx context.Context, log io.Writer, label, databaseURL, olde
 	return findings, nil
 }
 
-// compareHistoryVersions holds B's version table to A1's: the baseline's own row is
-// pgmigrate.Record's row of the baseline file, each covered row is its pinned record, and every
-// other row equals A1's on each of A1's columns but applied_at.
 func compareHistoryVersions(ctx context.Context, log io.Writer, a1, b string, baseline pgmigrate.Migration) ([]finding, error) {
 	aRows, err := readVersionRows(ctx, a1, nil)
 	if err != nil {
@@ -167,9 +160,6 @@ func compareHistoryVersions(ctx context.Context, log io.Writer, a1, b string, ba
 	return findings, nil
 }
 
-// compareUpgradeVersions holds C's version table to C0's, the rows the release recorded: each C0
-// row stays on C0's columns, applied_at among them, but for the identity Reconcile fills into a
-// row that records no name; and C's new rows are exactly the versions of head C0 lacked.
 func compareUpgradeVersions(ctx context.Context, log io.Writer, c string, c0 versionRows, head []pgmigrate.Migration) ([]finding, error) {
 	if lacked, err := compareColumns(ctx, log, "C", c, "C0", c0.columns); err != nil || len(lacked) > 0 {
 		return lacked, err
@@ -236,6 +226,9 @@ func checkNothingOwed(ctx context.Context, label, databaseURL string, head []pgm
 	var findings []finding
 	if len(check.Pending) > 0 {
 		findings = append(findings, finding{"pending", fmt.Sprintf("%s owes %s", label, strings.Join(check.Pending, ", "))})
+	}
+	if len(check.Missing) > 0 {
+		findings = append(findings, finding{"pending", fmt.Sprintf("%s lacks versions that the newest baseline covers and of which the set holds no file (%d, the first %d)", label, len(check.Missing), check.Missing[0])})
 	}
 	for _, refusal := range check.Refusals {
 		findings = append(findings, finding{"pending", fmt.Sprintf("%s: the runner refuses %v", label, refusal)})

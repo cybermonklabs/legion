@@ -377,6 +377,22 @@ func TestTheListenerEndsWithItsContext(t *testing.T) {
 	}
 }
 
+func TestClosedClosesWhenTheListenerShutsDownAndNotWhenItNarrows(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	h.listener.Narrow(func(claim.Token) bool { return false })
+	select {
+	case <-h.listener.Closed():
+		t.Fatal("Closed closed when the listener narrowed, while launchers can still connect")
+	default:
+	}
+	h.stop()
+	select {
+	case <-h.listener.Closed():
+	default:
+		t.Fatal("Closed stayed open after the listener shut down")
+	}
+}
+
 func TestAUnixSocketLeftByADeadListenerIsTakenOver(t *testing.T) {
 	path := shortSocketPath(t)
 	dead, err := net.Listen("unix", path)
@@ -500,7 +516,7 @@ func TestALauncherHelloReachesTheLauncherAcceptorAlone(t *testing.T) {
 	case <-time.After(wait):
 		t.Fatal("the accepted launcher's frames never reached its handler")
 	}
-	if got != hello {
+	if !reflect.DeepEqual(got, hello) {
 		t.Fatalf("the acceptor saw %+v, want %+v", got, hello)
 	}
 	if _, ok := h.listener.Conn(testClaim); ok {

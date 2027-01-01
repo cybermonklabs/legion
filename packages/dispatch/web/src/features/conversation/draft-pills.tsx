@@ -1,7 +1,7 @@
 import type { ReferenceReading } from "@legion/contracts";
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useState } from "react";
 
-import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
+import { type HeldPress, useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { useSettled } from "../../hooks/useSettled";
 import {
   badgeMed,
@@ -13,7 +13,7 @@ import { DraftNaming } from "../refs/agent-registry";
 import { draftReading, useLoadedEngine } from "../refs/parsed-references";
 import { inLinkWords } from "../refs/party-references";
 import { RefLink } from "../refs/RefLink";
-import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-target";
+import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-queries";
 import { RecordIssue } from "../refs/role-holders";
 import { type DispatchReferenceRoute, referenceHref } from "../refs/routes";
 import { documentSourceOf, readTextReferences, type TextSource } from "../refs/text-references";
@@ -143,7 +143,7 @@ export function DraftPills({
   holdOn,
   pills,
 }: {
-  holdOn: RefObject<(() => void) | undefined>;
+  holdOn: RefObject<((press: HeldPress) => void) | undefined>;
   pills: readonly ReferencePill[];
 }): ReactNode {
   const { drawn, holdThroughPress } = useHeldThroughPress(pills);

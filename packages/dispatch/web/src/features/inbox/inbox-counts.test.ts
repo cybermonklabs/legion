@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import type { CredentialPendingRow, InboxRow, SessionAskCount } from "../../api/types";
+import type { CredentialPendingRow, InboxRow, SessionAskCount } from "@legion/contracts";
 import { sessionIssueKeys } from "../agents/agent-search";
 import { tallyBySession } from "../agents/ask-tally";
 import { needsYou, waitingOnYou } from "./BlockedOnYou";
@@ -55,7 +55,9 @@ for (const row of INBOX_COUNT_CASES) {
       expect(needsYou(asks, row.credential_requests, row.viewer).count + row.unread).toBe(
         row.sidebar
       );
-      expect(inboxNumber(row.waiting_count, row.credential_requests, row.unread)).toBe(row.sidebar);
+      expect(inboxNumber(row.waiting_count + row.unread, row.credential_requests)).toBe(
+        row.sidebar
+      );
 
       const waitingOnYouBySession = tallyBySession(waitingOnYou(asks, row.viewer));
       const waitingOnAgentBySession = tallyBySession(asks, (ask) => ask.waiting_on === "agent");

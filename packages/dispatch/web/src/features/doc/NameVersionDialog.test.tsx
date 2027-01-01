@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-
 import { pressHeld } from "../../__tests__/held-press";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
+import { lateEndings } from "../../__tests__/late-endings";
 import { pressIsArmedOwn } from "../../components/focus-place";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { NameVersionDialog } from "./NameVersionDialog";
 
 test("renders nothing when closed", () => {
@@ -55,11 +55,12 @@ test("Save is held and says why until the input is non-empty", async () => {
     await user.paste("   ");
     expect(save).toHaveAttribute("aria-disabled", "true");
     await user.tab();
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
     await user.tab();
-    expect(save).toHaveFocus();
-    await user.keyboard("{Enter}");
+    expect(save).not.toHaveFocus();
     await user.click(save);
     expect(save).toHaveFocus();
+    await user.keyboard("{Enter}");
     expect(saved).toEqual([]);
 
     await user.clear(input);
@@ -68,6 +69,9 @@ test("Save is held and says why until the input is non-empty", async () => {
     expect(save).not.toHaveAttribute("aria-disabled");
     expect(save).not.toHaveAttribute("title");
     expect(save).toHaveAccessibleDescription("");
+    await user.tab();
+    await user.tab();
+    expect(save).toHaveFocus();
     await user.click(save);
     expect(saved).toEqual([{ armed: true, summary: "Tightened the intro" }]);
   } finally {
@@ -216,35 +220,37 @@ test("a failed save keeps the dialog and the typed summary and shows the error i
     />
   );
   try {
-    expect(within(view.container).getByRole("alert")).toHaveTextContent(
-      "Could not name this version"
-    );
-    expect(within(view.container).getByRole("button", { name: "Save" })).toHaveAttribute(
-      "aria-disabled",
-      "true"
-    );
+    expect(
+      within(screen.getByRole("dialog", { name: "Name this version" })).getByRole("alert")
+    ).toHaveTextContent("Could not name this version");
+    expect(
+      within(screen.getByRole("dialog", { name: "Name this version" })).getByRole("button", {
+        name: "Save",
+      })
+    ).toHaveAttribute("aria-disabled", "true");
   } finally {
     view.unmount();
   }
 });
 
-test("a version the reader stopped says it may have been named, not that it failed", () => {
-  const view = render(
-    <NameVersionDialog
-      error={new SendStoppedError()}
-      onClose={() => {}}
-      onSave={() => {}}
-      open
-      saving={false}
-    />
-  );
-  try {
-    expect(within(view.container).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the new version", "made", {
-        anew: "Saving it again names a new version.",
-      })
+test.each(lateEndings)(
+  "a version %s says it may have been named, not that it failed",
+  (_ending, { stopped }) => {
+    const view = render(
+      <NameVersionDialog error={stopped} onClose={() => {}} onSave={() => {}} open saving={false} />
     );
-  } finally {
-    view.unmount();
+    try {
+      expect(
+        within(screen.getByRole("dialog", { name: "Name this version" })).getByRole("alert")
+          .textContent
+      ).toBe(
+        stoppedWriteNote("the new version", "made", {
+          anew: "Saving it again names a new version.",
+          stopped,
+        })
+      );
+    } finally {
+      view.unmount();
+    }
   }
-});
+);

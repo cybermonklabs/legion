@@ -4,74 +4,41 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
-// Route is one route a module of package api serves, as the composition of the modules reads it:
-// the module whose registry declares it, its method and the pattern it is served at, its policy
-// with the module's defaults, whether it has a handler, and the key a module's handler is bound
-// to it by.
-type Route struct {
-	route    apiRoute
-	module   string
-	defaults Policy
+// Bindings is the routes module api serves on a server built with deps: its rows at each version
+// they are served at and, with Deps.TestHooks on, its test hooks.
+func Bindings(deps core.Deps) []core.Route {
+	return registryRoutes(deps, core.PackageRegistries(), core.ModuleAPI)
 }
 
-// Module is the module whose registry declares the route.
-func (r Route) Module() string { return r.module }
-
-// Method is the route's HTTP method.
-func (r Route) Method() string { return r.route.Method }
-
-// Pattern is the whole pattern the route is served at.
-func (r Route) Pattern() string { return r.route.Pattern }
-
-// Ref is the reference of the declaration the route was mounted from.
-func (r Route) Ref() RouteRef { return r.route.ref }
-
-// Policy is the route's policy, each field its declaration leaves at its zero value taken from its
-// module's defaults.
-func (r Route) Policy() Policy { return r.route.policy().WithDefaults(r.defaults) }
-
-// Handled reports whether the route has a handler.
-func (r Route) Handled() bool { return r.route.Handler != nil }
-
-// HandlerKey is the key that names the route's handler where a module serves it.
-func (r Route) HandlerKey() HandlerKey { return r.route.handlerKey }
-
-// Bindings is the routes module api serves on a server built with deps: its rows at each version
-// they are served at and, with Deps.TestHooksEnabled, its test hooks.
-func Bindings(deps Deps) []Route { return registryRoutes(deps, moduleAPI) }
-
 // V1LegacyBindings is the routes module v1legacy serves: the frozen /api/v1 route files.
-func V1LegacyBindings(deps Deps) []Route { return registryRoutes(deps, moduleV1Legacy) }
+func V1LegacyBindings(deps core.Deps) []core.Route {
+	return registryRoutes(deps, core.PackageRegistries(), core.ModuleV1Legacy)
+}
 
-func registryRoutes(deps Deps, module string) []Route {
-	served := &server{deps: deps}
-	defaults := served.registries().of(module).defaults
-	var routes []Route
+func registryRoutes(deps core.Deps, registries core.RouteRegistries, module string) []core.Route {
+	served := &server{Server: &core.Server{Deps: deps, ServerRouteState: core.ServerRouteState{RouteRegistries: registries}}}
+	defaults := registries.Of(module).Defaults
+	var routes []core.Route
 	for _, route := range served.routes() {
-		if route.ref.module == module {
-			routes = append(routes, Route{route: route, module: module, defaults: defaults})
+		if route.Ref.Module == module {
+			routes = append(routes, core.Route{Route: route, ModuleForAPI: module, Defaults: defaults})
 		}
 	}
 	return routes
 }
 
-func (route apiRoute) policy() Policy {
-	policy := route.routeRow.policy()
-	policy.ResultsScope = route.ResultsScope
-	policy.ApproveOnly, policy.ApproveApprovalAsks = route.ApproveOnly, route.ApproveApprovalAsks
-	policy.Delegation, policy.DelegationState = route.Delegation, route.DelegationState
-	return policy
-}
-
-func composedRoutes(composed []Route, table []apiRoute) []apiRoute {
+func composedRoutes(composed []core.Route, table []core.ApiRoute) []core.ApiRoute {
 	if composed == nil {
 		return table
 	}
-	routes := make([]apiRoute, len(composed))
+	routes := make([]core.ApiRoute, len(composed))
 	for index, route := range composed {
-		routes[index] = route.route
+		routes[index] = route.Route
 	}
 	return routes
 }
@@ -80,13 +47,13 @@ func composedRoutes(composed []Route, table []apiRoute) []apiRoute {
 // composed routes of a server without test hooks: version 1 is GET /api/v1's, version 2 GET
 // /api/v2's, and any other is refused. `envoy-dispatch routes` prints it, and the docs site's API
 // reference is generated from that output.
-func WriteRouteIndexOf(w io.Writer, version int, routes []Route) error {
+func WriteRouteIndexOf(w io.Writer, version int, routes []core.Route) error {
 	composed := composedRoutes(routes, nil)
-	switch apiVersion(version) {
-	case apiV1:
-		return json.NewEncoder(w).Encode(routeIndexBody(routeIndexEntries(servedAt(apiV1, composed))))
-	case apiV2:
-		return json.NewEncoder(w).Encode(routeIndexV2Body(routeIndexV2Entries(servedAt(apiV2, composed)), pageQuery{}))
+	switch core.ApiVersion(version) {
+	case core.ApiV1:
+		return json.NewEncoder(w).Encode(routeIndexBody(routeIndexEntries(requestkit.ServedAt(core.ApiV1, composed))))
+	case core.ApiV2:
+		return json.NewEncoder(w).Encode(requestkit.RouteIndexV2Body(requestkit.RouteIndexV2Entries(requestkit.ServedAt(core.ApiV2, composed)), core.PageQuery{}))
 	}
 	return fmt.Errorf("the API has no version %d: its versions are 1 and 2", version)
 }

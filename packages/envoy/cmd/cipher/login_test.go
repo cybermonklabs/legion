@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -327,6 +328,172 @@ func TestASignInWhoseLeaseLapsedRegistersItselfAgain(t *testing.T) {
 	}
 }
 
+func TestAnOlderEnrollmentCannotReplaceANewerLogin(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
+	const person = "ada@example.com"
+	entered, resume := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+	broker := newLoginBroker(t, loginTokenAnswer(nil), func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		select {
+		case <-resume:
+			loginTokenAnswer(nil)(w, r)
+		case <-r.Context().Done():
+		}
+	}, loginTokenAnswer(nil))
+	issuer := loginIssuer(t, person)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(cipherclient.SignInDirVar, filepath.Join(t.TempDir(), "signins"))
+	t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
+	forceMetadataMachine(t)
+	ctx := testwait.Context(t)
+	forSignIn := func() cipherclient.SignInRecord {
+		t.Helper()
+		if err := login(ctx, io.Discard, &approvingWriter{t: t, issuer: issuer}, false); err != nil {
+			t.Fatal("inert device login failed")
+		}
+		record, err := cipherclient.SignIns(os.Getenv).Choose(person)
+		if err != nil {
+			t.Fatal("the completed device login did not leave a selected record")
+		}
+		return record
+	}
+	first := forSignIn()
+	key, err := first.Key()
+	if err != nil {
+		t.Fatal("the earlier synthetic sign-in did not have a usable key")
+	}
+	finished := make(chan error, 1)
+	go func() {
+		_, err := registerSignInSession(ctx, brokerBaseURL(), cipherclient.SignIns(homeGetenv), first, key, false)
+		finished <- err
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("the earlier enrollment never reached the paused exchange")
+	}
+	newer := forSignIn()
+	if newer.BoxKey == first.BoxKey || newer.EnrollmentID == first.EnrollmentID {
+		t.Fatal("the newer login did not commit a distinct key and enrollment")
+	}
+	unblock()
+	select {
+	case err := <-finished:
+		if err == nil {
+			t.Error("the enrollment captured before the newer login reported success")
+		}
+	case <-ctx.Done():
+		t.Fatal("the earlier enrollment did not finish after its exchange was released")
+	}
+	kept, err := cipherclient.SignIns(os.Getenv).Choose(person)
+	if err != nil || kept.BoxKey != newer.BoxKey || kept.EnrollmentID != newer.EnrollmentID {
+		t.Error("the newer login's exact key and enrollment did not survive")
+	}
+}
+
+func TestAnIdentityBindingRejectsChangedBrokerOrSignInBeforeTheGrant(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
+	const person = "ada@example.com"
+	var calls, grants atomic.Int64
+	var changeEnrollment atomic.Bool
+	store := cipherclient.SignInStore{Dir: filepath.Join(t.TempDir(), "signins")}
+	refuse := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/enrollments/self" {
+			if changeEnrollment.Swap(false) {
+				current, err := store.Choose(person)
+				if err == nil {
+					_, err = store.UpdateEnrollment(current, "enrollment-from-another-command")
+				}
+				if err != nil {
+					t.Errorf("replace the enrollment during the liveness read: %v", err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+			}
+			fmt.Fprint(w, `{}`)
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/requests" {
+			grants.Add(1)
+		}
+		http.Error(w, "this test refuses every request", http.StatusForbidden)
+	})
+	first, second := httptest.NewServer(refuse), httptest.NewServer(refuse)
+	t.Cleanup(first.Close)
+	t.Cleanup(second.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AGENT_SECRETS_KEY_DIR", t.TempDir())
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
+	t.Setenv(cipherclient.BrokerURLVar, first.URL)
+	t.Setenv(cipherclient.PersonVar, person)
+	t.Setenv(cipherclient.SignInDirVar, store.Dir)
+	t.Setenv(cipherclient.SignInClientIDVar, "")
+	t.Setenv(cipherclient.SignInClientSecretFileVar, "")
+	t.Cleanup(func() { clientConfig = nil })
+	write := func(enrollment string) {
+		t.Helper()
+		key, err := proof.NewKey()
+		if err != nil {
+			t.Fatal("could not make a synthetic box key")
+		}
+		if err := store.Write(cipherclient.SignInRecord{
+			Person: person, BoxKey: string(keyPEM(key)), RefreshToken: "synthetic", EnrollmentID: enrollment,
+		}); err != nil {
+			t.Fatal("could not store the synthetic sign-in")
+		}
+	}
+	write("first-enrollment")
+	selectedBinding := func() string {
+		t.Helper()
+		var out bytes.Buffer
+		if code := run([]string{"identity", "--source", "--binding"}, &out, io.Discard); code != 0 {
+			t.Fatalf("identity binding exited %d", code)
+		}
+		var report identityBindingReport
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil || report.Source != "sign-in" || report.SignIn == nil {
+			t.Fatal("identity did not report the selected sign-in")
+		}
+		return strings.Join([]string{report.Broker, report.Source, report.SignIn.Revision}, ":")
+	}
+	binding := selectedBinding()
+	if got := calls.Load(); got != 1 || grants.Load() != 0 {
+		t.Fatalf("bound discovery did not make exactly one liveness read and zero grants: calls %d, grants %d", got, grants.Load())
+	}
+	refuseBound := func(reason string) {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		before := calls.Load()
+		code := run([]string{"FIXTURE", "--identity-binding", binding, "--", os.Args[0]}, &out, &stderr)
+		if code == 0 || out.Len() != 0 || calls.Load() != before || !strings.Contains(stderr.String(), reason) {
+			t.Fatalf("changed identity refusal for reason %q: exit %d, additional calls %d, stderr %q", reason, code, calls.Load()-before, stderr.String())
+		}
+	}
+	const changedSignIn = "agent-secrets: the selected sign-in changed\n"
+	t.Setenv(cipherclient.BrokerURLVar, second.URL)
+	refuseBound("the selected broker changed before the broker request")
+	t.Setenv(cipherclient.BrokerURLVar, first.URL)
+	write("second-enrollment")
+	refuseBound(changedSignIn)
+	var out bytes.Buffer
+	code := run([]string{"FIXTURE", "--identity-binding", selectedBinding(), "--", os.Args[0]}, &out, io.Discard)
+	if code == 0 || out.Len() != 0 || grants.Load() != 1 {
+		t.Fatalf("the current binding did not reach the broker and return its refusal: exit %d, grants %d", code, grants.Load())
+	}
+
+	binding = selectedBinding()
+	changeEnrollment.Store(true)
+	before := calls.Load()
+	var stderr bytes.Buffer
+	code = run([]string{"FIXTURE", "--identity-binding", binding, "--", os.Args[0]}, &out, &stderr)
+	if code == 0 || out.Len() != 0 || calls.Load() != before+1 || grants.Load() != 1 ||
+		!strings.Contains(stderr.String(), changedSignIn) {
+		t.Fatalf("an enrollment replaced during liveness checking was not refused as expected: exit %d, additional calls %d, stderr %q", code, calls.Load()-before, stderr.String())
+	}
+}
+
 func TestASignInRegisteredAgainOnTheWaySaysItCannotBeKeptRenewed(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process.
 	const person = "ada@example.com"
@@ -517,7 +684,15 @@ func signInForTest(t *testing.T, issuer *oidctest.Issuer) {
 		RefreshToken: token.RefreshToken, BoxKey: string(keyPEM(key)), Thumbprint: thumbprint,
 		SignedInAt: time.Now().UTC(),
 	}
-	if _, err := registerSignInSession(ctx, record, key); err != nil {
+	store := cipherclient.SignIns(os.Getenv)
+	if err := store.Write(record); err != nil {
+		t.Fatalf("store the test sign-in: %v", err)
+	}
+	record, err = store.Choose(record.Person)
+	if err != nil {
+		t.Fatalf("select the test sign-in: %v", err)
+	}
+	if _, err := registerSignInSession(ctx, brokerBaseURL(), store, record, key, false); err != nil {
 		t.Fatalf("register the sign-in session: %v", err)
 	}
 }
@@ -555,7 +730,7 @@ func TestASignInsFailedTradeNamesOnlyTheCureOfItsClass(t *testing.T) {
 		logins int
 	}{
 		{"a sign-in the broker revoked", http.StatusBadRequest, map[string]any{"error": "invalid_grant",
-			"error_description": "ada@example.com revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`."}, 1},
+			"error_description": "ada@example.com's sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`."}, 1},
 		{"a machine the deployment does not list", http.StatusBadRequest, map[string]any{"error": "invalid_request",
 			"error_description": "The subject token was refused: no entry lists the Google account box@fleet.iam.gserviceaccount.com, which the actor token names as the machine."}, 0},
 		{"a person Dispatch holds", http.StatusBadRequest, map[string]any{"error": "membership_held", "error_description": held}, 0},
@@ -680,7 +855,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 		noVerificationURI            bool
 		wantDecisionDeadline         bool
 		ordinary, older, googleFails bool
-		earlier                      bool
+		earlierSignIns               [][]string
 	}{
 		{
 			name: "opening", polls: []loginTrade{
@@ -718,7 +893,10 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 		{name: "an older broker", older: true, exit: 1, stderr: "the broker opened no approve request. The sign-in holds person alone."},
 		{name: "the page from the answer", polls: []loginTrade{approved}, page: answerPage},
 		{name: "no page known", polls: []loginTrade{approved}, page: "Dispatch's machine-login page (/credentials/machine)", noVerificationURI: true},
-		{name: "an earlier sign-in on this machine", polls: []loginTrade{approved}, page: answerPage, earlier: true},
+		{name: "an earlier sign-in on this machine", polls: []loginTrade{approved}, page: answerPage, earlierSignIns: [][]string{{""}}},
+		{name: "an earlier sign-in in a renamed file", polls: []loginTrade{approved}, page: answerPage, earlierSignIns: [][]string{{"record.json"}}},
+		{name: "earlier sign-ins with a duplicate key", polls: []loginTrade{approved}, page: answerPage,
+			earlierSignIns: [][]string{{"", "duplicate.json"}, {"other-prior.json"}}},
 		{name: "Google never approves", googleFails: true, exit: 1, stderr: "expired_token"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -757,20 +935,36 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			issuer := loginIssuer(t, person)
 
 			store := cipherclient.SignIns(os.Getenv)
-			var earlierKey string
-			if row.earlier {
+			var earlierKeys []string
+			if len(row.earlierSignIns) > 0 {
+				if err := os.MkdirAll(store.Dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, filenames := range row.earlierSignIns {
 				key, err := proof.NewKey()
 				if err != nil {
 					t.Fatal(err)
 				}
-				earlierKey, err = proof.Thumbprint(&key.PublicKey)
+				earlierKey, err := proof.Thumbprint(&key.PublicKey)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := store.Write(cipherclient.SignInRecord{
+				earlierKeys = append(earlierKeys, earlierKey)
+				body, err := json.Marshal(cipherclient.SignInRecord{
 					Person: person, RefreshToken: "not-a-secret-refresh-token", BoxKey: string(keyPEM(key)), Thumbprint: earlierKey,
-				}); err != nil {
+				})
+				if err != nil {
 					t.Fatal(err)
+				}
+				for _, filename := range filenames {
+					path := store.Path(person)
+					if filename != "" {
+						path = filepath.Join(store.Dir, filename)
+					}
+					if err := os.WriteFile(path, body, 0o600); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 
@@ -786,8 +980,8 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			}
 			observe := loginPromptObserver(func(text string) {
 				if strings.Contains(text, printedCode) {
-					record, err := store.Read(store.Path(person))
-					sawRecordAtPrompt = err == nil && record.EnrollmentID == "enrollment-1" && record.Thumbprint != earlierKey
+					record, err := store.Choose(person)
+					sawRecordAtPrompt = err == nil && record.EnrollmentID == "enrollment-1" && !slices.Contains(earlierKeys, record.Thumbprint)
 				}
 			})
 			var google io.Writer = &approvingWriter{t: t, issuer: issuer}
@@ -814,7 +1008,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			if row.googleFails {
 				return
 			}
-			record, err := store.Read(store.Path(person))
+			record, err := store.Choose(person)
 			if err != nil || record.EnrollmentID != "enrollment-1" || len(record.Thumbprint) != 43 {
 				t.Fatalf("login did not keep its sign-in and enrollment: %v", err)
 			}
@@ -878,11 +1072,17 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			if row.wantDecisionDeadline && !strings.Contains(text, "until "+expiresAt) {
 				t.Errorf("stderr = %q, want the decision deadline %s", text, expiresAt)
 			}
-			if row.earlier {
+			if len(earlierKeys) > 0 {
 				notice, _, _ := strings.Cut(text, row.page)
-				for _, want := range []string{"earlier sign-in", "key " + earlierKey[:12] + "…", "stays live", "Dispatch's Settings"} {
-					if !strings.Contains(notice, want) {
-						t.Errorf("stderr before the approval page = %q, want %q", notice, want)
+				for _, want := range []string{"earlier sign-in", "stays live", "Dispatch's Settings"} {
+					if strings.Count(notice, want) != len(earlierKeys) {
+						t.Errorf("stderr before the approval page = %q, want %d occurrences of %q", notice, len(earlierKeys), want)
+					}
+				}
+				for _, key := range earlierKeys {
+					want := "key " + key[:12] + "…"
+					if strings.Count(notice, want) != 1 {
+						t.Errorf("stderr before the approval page = %q, want one notice for %q", notice, want)
 					}
 				}
 			}

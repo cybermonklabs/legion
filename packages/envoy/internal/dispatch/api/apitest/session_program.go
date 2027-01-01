@@ -13,17 +13,17 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenertest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/relaywire"
 )
 
-// UnsubscribeRequest is an open request as Dispatch names it to the program, in a message or in its
-// answer.
-type UnsubscribeRequest struct {
+// OpenRequest is an open unsubscribe request as Dispatch names it to the program, in a message or
+// in its answer.
+type OpenRequest struct {
 	EventID string   `json:"event_id"`
 	Topics  []string `json:"topics"`
 }
@@ -101,7 +101,7 @@ func (p *SessionProgram) Follows(topic string) bool { return slices.Contains(p.S
 // RecordHolds says whether the listener's record of the session holds topic.
 func (p *SessionProgram) RecordHolds(t testing.TB, topic string) bool {
 	t.Helper()
-	answer := sendUnsubscribe(t, http.MethodGet, p.Listener+"/v1/interests/"+url.PathEscape(p.Session), nil, nil)
+	answer := send(t, http.MethodGet, p.Listener+"/v1/interests/"+url.PathEscape(p.Session), nil, nil)
 	if answer.Status == http.StatusNotFound {
 		return false
 	}
@@ -111,17 +111,17 @@ func (p *SessionProgram) RecordHolds(t testing.TB, topic string) bool {
 }
 
 // Ask is one question: every page of Dispatch's answer, and whether Dispatch answered.
-func (p *SessionProgram) Ask(t testing.TB) ([]UnsubscribeRequest, bool) {
+func (p *SessionProgram) Ask(t testing.TB) ([]OpenRequest, bool) {
 	t.Helper()
-	var requests []UnsubscribeRequest
+	var requests []OpenRequest
 	for {
 		answer := p.AskPage(t, len(requests))
 		if answer.Status != http.StatusOK {
 			return nil, false
 		}
 		var page struct {
-			Items []UnsubscribeRequest `json:"items"`
-			Total int                  `json:"total"`
+			Items []OpenRequest `json:"items"`
+			Total int           `json:"total"`
 		}
 		answer.decode(t, http.StatusOK, &page)
 		requests = append(requests, page.Items...)
@@ -134,12 +134,12 @@ func (p *SessionProgram) Ask(t testing.TB) ([]UnsubscribeRequest, bool) {
 // AskPage asks for the page of open requests that starts at offset.
 func (p *SessionProgram) AskPage(t testing.TB, offset int) UnsubscribeAnswer {
 	t.Helper()
-	return sendUnsubscribe(t, http.MethodGet, fmt.Sprintf("%s?offset=%d", p.requestsURL(), offset), p.Credential, nil)
+	return send(t, http.MethodGet, fmt.Sprintf("%s?offset=%d", p.requestsURL(), offset), p.Credential, nil)
 }
 
 // CarryOut ends the follows that each request names, once for one request, and then reports it. A
 // request that Dispatch still names after the program carried it out is reported again.
-func (p *SessionProgram) CarryOut(t testing.TB, requests ...UnsubscribeRequest) {
+func (p *SessionProgram) CarryOut(t testing.TB, requests ...OpenRequest) {
 	t.Helper()
 	for _, request := range requests {
 		if !p.carriedOut(request) {
@@ -179,7 +179,7 @@ func (p *SessionProgram) Report(t testing.TB, eventID string) UnsubscribeAnswer 
 	if p.ProvesNoSession {
 		body = map[string]any{"actor": map[string]string{"kind": "session", "id": p.Session}}
 	}
-	return sendUnsubscribe(t, http.MethodPut, p.requestsURL()+"/"+eventID+"/report", p.Credential, body)
+	return send(t, http.MethodPut, p.requestsURL()+"/"+eventID+"/report", p.Credential, body)
 }
 
 // SessionProgramMessage is one message of the session's own durable consumer: the envelope, and the
@@ -193,7 +193,7 @@ type SessionProgramMessage struct {
 func (p *SessionProgram) Take(t testing.TB) SessionProgramMessage {
 	t.Helper()
 	frame := p.messages.Next(t).Msg
-	message := SessionProgramMessage{Subject: frame.Header.Get(bus.RelayHeaderSubject)}
+	message := SessionProgramMessage{Subject: frame.Header.Get(relaywire.HeaderSubject)}
 	if err := json.Unmarshal(frame.Data, &message.Envelope); err != nil {
 		t.Fatalf("decode %s's message on %s: %v: %s", p.Session, message.Subject, err, frame.Data)
 	}
@@ -202,7 +202,7 @@ func (p *SessionProgram) Take(t testing.TB) SessionProgramMessage {
 
 // TakeRequest takes messages until one on the session's own agent subject asks it to end a follow,
 // acts on it and returns it. A request that the program carried out before changes nothing.
-func (p *SessionProgram) TakeRequest(t testing.TB) UnsubscribeRequest {
+func (p *SessionProgram) TakeRequest(t testing.TB) OpenRequest {
 	t.Helper()
 	for {
 		message := p.Take(t)
@@ -227,7 +227,7 @@ func (p *SessionProgram) TakesRequest(t testing.TB, eventID string) {
 	}
 }
 
-func (p *SessionProgram) unsubscribe(message SessionProgramMessage) (UnsubscribeRequest, bool) {
+func (p *SessionProgram) unsubscribe(message SessionProgramMessage) (OpenRequest, bool) {
 	var event struct {
 		Type    string `json:"type"`
 		Payload struct {
@@ -236,13 +236,13 @@ func (p *SessionProgram) unsubscribe(message SessionProgramMessage) (Unsubscribe
 		} `json:"payload"`
 	}
 	if json.Unmarshal([]byte(message.Envelope.Payload), &event) != nil {
-		return UnsubscribeRequest{}, false
+		return OpenRequest{}, false
 	}
-	return UnsubscribeRequest{EventID: message.Envelope.EventID, Topics: event.Payload.Topics},
+	return OpenRequest{EventID: message.Envelope.EventID, Topics: event.Payload.Topics},
 		event.Type == "subscription.removed" && event.Payload.SessionID == p.Session
 }
 
-func (p *SessionProgram) carriedOut(request UnsubscribeRequest) bool {
+func (p *SessionProgram) carriedOut(request OpenRequest) bool {
 	return slices.Contains(p.Saved.CarriedOut, request.EventID)
 }
 
@@ -255,10 +255,16 @@ func (p *SessionProgram) register(t testing.TB) {
 	if p.messages == nil {
 		p.messages, p.epoch = listenertest.StartStandIn(t, p.NATS, p.Session, listenertest.Done), id.New()
 	}
-	p.listener(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
+	const path = "/v1/interests/subscribe"
+	registration := listenerwire.SubscribeRequest{
 		SessionID: p.Session, Dir: "/", Title: p.Session, Topics: slices.Concat([]string{}, p.Saved.Follows),
-		Capabilities: []string{}, Plugin: "unsubscribetest", Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: p.epoch},
+		Capabilities: []string{}, Plugin: "session-program", Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: p.epoch},
+	}
+	answer := testwait.Until(t, "the message bus to answer the registration of "+p.Session, func() (UnsubscribeAnswer, bool) {
+		answer := send(t, http.MethodPost, p.Listener+path, nil, registration)
+		return answer, answer.Status != http.StatusServiceUnavailable || answer.Code() != listenerwire.CodeBusUnanswered
 	})
+	p.requireOK(t, http.MethodPost, path, answer)
 }
 
 func (p *SessionProgram) requestsURL() string {
@@ -267,7 +273,12 @@ func (p *SessionProgram) requestsURL() string {
 
 func (p *SessionProgram) listener(t testing.TB, method, path string, body any) {
 	t.Helper()
-	if answer := sendUnsubscribe(t, method, p.Listener+path, nil, body); answer.Status != http.StatusOK {
+	p.requireOK(t, method, path, send(t, method, p.Listener+path, nil, body))
+}
+
+func (p *SessionProgram) requireOK(t testing.TB, method, path string, answer UnsubscribeAnswer) {
+	t.Helper()
+	if answer.Status != http.StatusOK {
 		t.Fatalf("the listener answered %s %s of %s with %s", method, path, p.Session, answer)
 	}
 }
@@ -303,16 +314,16 @@ func (a UnsubscribeAnswer) decode(t testing.TB, status int, into any) {
 
 var unsubscribeClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 
-func sendUnsubscribe(t testing.TB, method, address string, credential func(*http.Request), body any) UnsubscribeAnswer {
+func send(t testing.TB, method, address string, credential func(*http.Request), body any) UnsubscribeAnswer {
 	t.Helper()
-	answer, err := trySendUnsubscribe(t, method, address, credential, body)
+	answer, err := trySend(t, method, address, credential, body)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, address, err)
 	}
 	return answer
 }
 
-func trySendUnsubscribe(t testing.TB, method, address string, credential func(*http.Request), body any) (UnsubscribeAnswer, error) {
+func trySend(t testing.TB, method, address string, credential func(*http.Request), body any) (UnsubscribeAnswer, error) {
 	t.Helper()
 	var encoded []byte
 	if body != nil {

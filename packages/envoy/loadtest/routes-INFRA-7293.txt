@@ -1,7 +1,7 @@
 # The route mix of dispatch://INFRA-7293's read limits (c-limits): every route of the issue, each at
 # its rate a second, the larger of ten times its mean over production's baseline day and 1 a second
 # (the plan's table "Each route of this issue (R3)", decision D3). A route's lines add up to its
-# rate, so a step run with --requests 297.4, the sum of every weight here, drives each route at it.
+# rate, so a step run with --requests 508.8, the sum of every weight here, drives each route at it.
 #
 # Source: the plan's rate table, from the counts of production's access log of 2026-11-30T04:00Z to
 # 2026-12-01T04:00Z (Cloud Logging, the requests view). A route's split over its shapes is
@@ -10,83 +10,47 @@
 # the floor D3 gives a read of its own. The big issue and the big document are the list seed's
 # (listseed.BigIssue; listseed.ID("document", 1)), and LS-1's anchored comments are in its
 # document listseed.ID("anchor-document", 1). A document comment list reads an unlinked document,
-# since GET /api/v1/artifacts/{id}/comments refuses one linked to an issue: the big document,
-# and listseed.ID("document", 2), the list seed's small one. An issue's spec filter is the spec's
-# own id ({artifact_id}), since the filter matches the anchor's artifact id.
+# since GET /api/v2/artifacts/{id}/comments refuses one linked to an issue: the big document,
+# and listseed.ID("document", 2), the list seed's small one. An issue's comments of its spec name
+# the spec's own id ({artifact_id}), since the filter matches the anchor's artifact id.
 #
-# Format, one route per line (README.md, "Route mix"):
-#   <weight> <caller> <identity: person|agent|token> GET <path template> [trees]
+# The table counted reads of the old addresses, each answered with a whole list. A line of a list
+# is one page, of 200 rows where its caller reads the whole list, so such a list takes the read's
+# rate times its pages. A list that fits one page has one line: the lists of {key}, the small
+# document's. A longer one has a line for its first, its middle and its last page, a third of the
+# rate each: LS-1's 10,000 comments (50 pages) and the 7,200 of its anchor document (36), the big
+# document's 10,000 (50), person-1's marks on 10,000 sessions and person-0's on 10,000 issues (50
+# each). The roster is the exception. Its 22,890 sessions, 115 pages, are padded to ten times
+# production's, where a whole read takes 12 pages (2,271 to 2,330 live sessions,
+# listener-census-2026-12-03.json). So its rate is 12 pages a read, 151.2 a second and not 1,449,
+# over the first, the middle and the last page of the padded list.
+# The lines that the table counted at /api/v2 keep the page they named, 50 rows where they name none.
+#
+# Format, one route per line (README.md, "Run a step"):
+#   <weight> <caller> <identity: person|person:<login>|agent|token> GET <path template> [trees]
 # person sends X-Dispatch-User: person-<0..6>; agent the stack's shared bearer; token one of those
 # people's own agent tokens (tokens.json, which loadgen seed-lists mints). {event_head} is the
 # event log's newest id when the run began. trees sends Dispatch-Trees: 1, the web app's ask for
 # display trees. Each route that builds them is split evenly between lines with and without it, the
 # lines with it under a caller label of their own, since the server keeps the two answers apart.
 
-# GET /api/v1/issues/{key}/comments: 184.0
-30.5 pod agent GET /api/v1/issues/{key}/comments
-30.5 pod-trees agent GET /api/v1/issues/{key}/comments trees
-30.5 pod agent GET /api/v1/issues/{key}/comments?artifact={artifact_id}
-30.5 pod-trees agent GET /api/v1/issues/{key}/comments?artifact={artifact_id} trees
-30.5 pod agent GET /api/v1/issues/{key}/comments?order=activity&limit=20
-30.5 pod-trees agent GET /api/v1/issues/{key}/comments?order=activity&limit=20 trees
-0.2 pod agent GET /api/v1/issues/LS-1/comments
-0.2 pod-trees agent GET /api/v1/issues/LS-1/comments trees
-0.15 pod agent GET /api/v1/issues/LS-1/comments?artifact=70794c5c-87a5-6c48-0414-b80cce845d37
-0.15 pod-trees agent GET /api/v1/issues/LS-1/comments?artifact=70794c5c-87a5-6c48-0414-b80cce845d37 trees
-0.15 pod agent GET /api/v1/issues/LS-1/comments?order=activity&limit=20
-0.15 pod-trees agent GET /api/v1/issues/LS-1/comments?order=activity&limit=20 trees
-
-# GET /api/v1/issues/{key}/events: 44.5
-10.875 cli agent GET /api/v1/issues/{key}/events?after=0&limit=200
-10.875 cli-trees agent GET /api/v1/issues/{key}/events?after=0&limit=200 trees
-10.875 cli agent GET /api/v1/issues/{key}/events?order=desc&limit=1
-10.875 cli-trees agent GET /api/v1/issues/{key}/events?order=desc&limit=1 trees
-0.25 cli agent GET /api/v1/issues/LS-1/events?after=0&limit=200
-0.25 cli-trees agent GET /api/v1/issues/LS-1/events?after=0&limit=200 trees
-0.25 cli agent GET /api/v1/issues/LS-1/events?order=desc&limit=1
-0.25 cli-trees agent GET /api/v1/issues/LS-1/events?order=desc&limit=1 trees
-
-# GET /api/v1/whoami: 33.3, the shared token and a personal token
-16.65 pod agent GET /api/v1/whoami
-16.65 cli token GET /api/v1/whoami
-
-# GET /api/v1/agents: 12.6, the roster of 22,890 sessions the front answers
-12.6 browser person GET /api/v1/agents
-
-# GET /auth/whoami: 10.4, a signed-in person
-10.4 browser person GET /auth/whoami
-
-# GET /api/v1/events/log: 2.0
-1 pod agent GET /api/v1/events/log?after={event_head}&limit=1000
-1 pod-trees agent GET /api/v1/events/log?after={event_head}&limit=1000 trees
-
-# GET /api/v1/me/agents/state: 1.6, person-0 to person-6
-1.6 browser person GET /api/v1/me/agents/state
-
-# GET /api/v1/me/state: 1.0, person-0 to person-6
-1 browser person GET /api/v1/me/state
-
-# GET /api/v1/artifacts/{id}/comments: 1.0, the big document and a small one
-0.25 pod agent GET /api/v1/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments
-0.25 pod-trees agent GET /api/v1/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments trees
-0.25 pod agent GET /api/v1/artifacts/640f0a95-16f8-02d7-93df-597761621bad/comments
-0.25 pod-trees agent GET /api/v1/artifacts/640f0a95-16f8-02d7-93df-597761621bad/comments trees
-
-# GET /api/v2/agents: 1.0, limit=200 at the head and after two time-only positions.
-# {roster_middle} is the request's time less 45 s. {roster_end} is less 414.695 s,
-# including the fixture's 324.695 s lag and the 90 s heartbeat cycle.
-# Over a stored roster's five-second age, the latter is a terminal band, not an
-# exact final page: it can be empty. See README.md, "Route mix".
-0.34 browser person GET /api/v2/agents?limit=200
-0.33 browser person GET /api/v2/agents?limit=200&after={roster_middle}
-0.33 browser person GET /api/v2/agents?limit=200&after={roster_end}
-
-# GET /api/v2/me/marks: 1.0, no kind, kind=agent and kind=issue
-0.34 browser person GET /api/v2/me/marks
-0.33 browser person GET /api/v2/me/marks?kind=agent
-0.33 browser person GET /api/v2/me/marks?kind=issue
-
-# GET /api/v2/issues/{key}/comments: 1.0, the big issue at its first and last page and at 5000
+# GET /api/v2/issues/{key}/comments: 153.8
+30.5 pod agent GET /api/v2/issues/{key}/comments?limit=200
+30.5 pod-trees agent GET /api/v2/issues/{key}/comments?limit=200 trees
+30.5 pod agent GET /api/v2/issues/{key}/comments?artifact={artifact_id}&limit=200
+30.5 pod-trees agent GET /api/v2/issues/{key}/comments?artifact={artifact_id}&limit=200 trees
+3.34 pod agent GET /api/v2/issues/LS-1/comments?limit=200&offset=0
+3.34 pod-trees agent GET /api/v2/issues/LS-1/comments?limit=200&offset=0 trees
+3.33 pod agent GET /api/v2/issues/LS-1/comments?limit=200&offset=4800
+3.33 pod-trees agent GET /api/v2/issues/LS-1/comments?limit=200&offset=4800 trees
+3.33 pod agent GET /api/v2/issues/LS-1/comments?limit=200&offset=9800
+3.33 pod-trees agent GET /api/v2/issues/LS-1/comments?limit=200&offset=9800 trees
+1.8 pod agent GET /api/v2/issues/LS-1/comments?artifact=70794c5c-87a5-6c48-0414-b80cce845d37&limit=200&offset=0
+1.8 pod-trees agent GET /api/v2/issues/LS-1/comments?artifact=70794c5c-87a5-6c48-0414-b80cce845d37&limit=200&offset=0 trees
+1.8 pod agent GET /api/v2/issues/LS-1/comments?artifact=70794c5c-87a5-6c48-0414-b80cce845d37&limit=200&offset=3400
+1.8 pod-trees agent GET /api/v2/issues/LS-1/comments?artifact=70794c5c-87a5-6c48-0414-b80cce845d37&limit=200&offset=3400 trees
+1.8 pod agent GET /api/v2/issues/LS-1/comments?artifact=70794c5c-87a5-6c48-0414-b80cce845d37&limit=200&offset=7000
+1.8 pod-trees agent GET /api/v2/issues/LS-1/comments?artifact=70794c5c-87a5-6c48-0414-b80cce845d37&limit=200&offset=7000 trees
 0.16 cli token GET /api/v2/issues/LS-1/comments?offset=0
 0.16 cli-trees token GET /api/v2/issues/LS-1/comments?offset=0 trees
 0.17 cli token GET /api/v2/issues/LS-1/comments?offset=5000
@@ -94,21 +58,76 @@
 0.17 cli token GET /api/v2/issues/LS-1/comments?offset=9950
 0.17 cli-trees token GET /api/v2/issues/LS-1/comments?offset=9950 trees
 
-# GET /api/v2/artifacts/{id}/comments: 1.0, the big document at its first page and at 5000
+# GET /api/v2/issues/{key}/comment-threads: 61.3, the newest page alone
+30.5 pod agent GET /api/v2/issues/{key}/comment-threads?limit=20
+30.5 pod-trees agent GET /api/v2/issues/{key}/comment-threads?limit=20 trees
+0.15 pod agent GET /api/v2/issues/LS-1/comment-threads?limit=20
+0.15 pod-trees agent GET /api/v2/issues/LS-1/comment-threads?limit=20 trees
+
+# GET /api/v2/issues/{key}/events: 45.5, one page a read
+10.875 cli agent GET /api/v2/issues/{key}/events?after=0&limit=200
+10.875 cli-trees agent GET /api/v2/issues/{key}/events?after=0&limit=200 trees
+10.875 cli agent GET /api/v2/issues/{key}/events?sort=-seq&limit=1
+10.875 cli-trees agent GET /api/v2/issues/{key}/events?sort=-seq&limit=1 trees
+0.25 cli agent GET /api/v2/issues/LS-1/events?after=0&limit=200
+0.25 cli-trees agent GET /api/v2/issues/LS-1/events?after=0&limit=200 trees
+0.25 cli agent GET /api/v2/issues/LS-1/events?sort=-seq&limit=1
+0.25 cli-trees agent GET /api/v2/issues/LS-1/events?sort=-seq&limit=1 trees
+0.5 cli token GET /api/v2/issues/LS-1/events
+0.5 cli-trees token GET /api/v2/issues/LS-1/events trees
+
+# GET /api/v2/me: 34.3, the shared token, a personal token and a signed-in person
+16.98 pod agent GET /api/v2/me
+16.98 cli token GET /api/v2/me
+0.34 browser person GET /api/v2/me
+
+# GET /api/v2/agents: 152.2, the roster of 22,890 sessions that the front answers: 151.2 over the
+# first, the middle and the last page of a whole read, and 1 for the line that the table counted at
+# /api/v2, over the same three pages of the default order. A whole read goes by session_id, and each
+# next page names the last id it was answered. ses-list-<n> is session n of the padded roster, which
+# holds the step's own 1,000 sessions too, so its last one is ses-list-21889.
+50.4 browser person GET /api/v2/agents?limit=200&sort=session_id
+50.4 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-10944
+50.4 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-21689
+0.34 browser person GET /api/v2/agents?limit=200
+0.33 browser person GET /api/v2/agents?limit=200&offset=11400
+0.33 browser person GET /api/v2/agents?limit=200&offset=22800
+
+# GET /auth/whoami: 10.4, a signed-in person
+10.4 browser person GET /auth/whoami
+
+# GET /api/v2/events: 3.0
+1 pod agent GET /api/v2/events?after={event_head}&limit=1000
+1 pod-trees agent GET /api/v2/events?after={event_head}&limit=1000 trees
+0.5 cli token GET /api/v2/events?limit=200
+0.5 cli-trees token GET /api/v2/events?limit=200 trees
+
+# GET /api/v2/me/marks: 21.8. person-0 to person-6 read their agent marks at 1.6 and their issue
+# marks at 1, a first page each. person-1 and person-0, a seventh of those readers, read on to page
+# 50, so their own lines add the other 49 pages. The last three lines take no kind, kind=agent and
+# kind=issue.
+1.6 browser person GET /api/v2/me/marks?kind=agent&limit=200
+3.581 browser person:person-1 GET /api/v2/me/marks?kind=agent&limit=200&offset=0
+3.81 browser person:person-1 GET /api/v2/me/marks?kind=agent&limit=200&offset=4800
+3.809 browser person:person-1 GET /api/v2/me/marks?kind=agent&limit=200&offset=9800
+1 browser person GET /api/v2/me/marks?kind=issue&limit=200
+2.238 browser person:person-0 GET /api/v2/me/marks?kind=issue&limit=200&offset=0
+2.381 browser person:person-0 GET /api/v2/me/marks?kind=issue&limit=200&offset=4800
+2.381 browser person:person-0 GET /api/v2/me/marks?kind=issue&limit=200&offset=9800
+0.34 browser person GET /api/v2/me/marks
+0.33 browser person GET /api/v2/me/marks?kind=agent
+0.33 browser person GET /api/v2/me/marks?kind=issue
+
+# GET /api/v2/artifacts/{id}/comments: 26.5, the big document and a small one
+4.17 pod agent GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments?limit=200&offset=0
+4.17 pod-trees agent GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments?limit=200&offset=0 trees
+4.17 pod agent GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments?limit=200&offset=4800
+4.17 pod-trees agent GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments?limit=200&offset=4800 trees
+4.16 pod agent GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments?limit=200&offset=9800
+4.16 pod-trees agent GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments?limit=200&offset=9800 trees
+0.25 pod agent GET /api/v2/artifacts/640f0a95-16f8-02d7-93df-597761621bad/comments?limit=200
+0.25 pod-trees agent GET /api/v2/artifacts/640f0a95-16f8-02d7-93df-597761621bad/comments?limit=200 trees
 0.25 cli token GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments
 0.25 cli-trees token GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments trees
 0.25 cli token GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments?offset=5000
 0.25 cli-trees token GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments?offset=5000 trees
-
-# GET /api/v2/issues/{key}/events: 1.0, the big issue
-0.5 cli token GET /api/v2/issues/LS-1/events
-0.5 cli-trees token GET /api/v2/issues/LS-1/events trees
-
-# GET /api/v2/events: 1.0
-0.5 cli token GET /api/v2/events?limit=200
-0.5 cli-trees token GET /api/v2/events?limit=200 trees
-
-# GET /api/v2/me: 1.0, each credential kind
-0.34 browser person GET /api/v2/me
-0.33 pod agent GET /api/v2/me
-0.33 cli token GET /api/v2/me

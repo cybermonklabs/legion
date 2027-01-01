@@ -1,19 +1,18 @@
+import type { Ask, InboxRow } from "@legion/contracts";
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useMemo } from "react";
-
-import { askHandOnRequest, type WriteMethod } from "../../api/client";
-import { inboxQuery, myAsksKey, whoAmIQuery } from "../../api/queries";
+import { askHandOnRequest } from "../../api/client";
+import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
-import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import type { KeptNote } from "../writes/KeptWriteNotice";
+import { type EndedWrite, type WriteFailure, writeFailure } from "../writes/keyed-write";
 import {
   type KeptSurfaceWrite,
   type KeyedWriteOptions,
   keptNote,
   type SubjectWrites,
-  stoppedNote,
   useKeyedWrite,
 } from "../writes/useKeyedWrite";
 import {
@@ -31,7 +30,7 @@ export interface AskHandOnWrite {
   failed: boolean;
   kept: KeptNote | undefined;
   pending: boolean;
-  retry: () => void;
+  retry: (() => void) | undefined;
   submit: (askedOf: string) => void;
 }
 
@@ -40,7 +39,7 @@ export const HAND_ON_STOPPED_WORDS = {
   what: "the hand-on of this question",
 } as const;
 
-function handOnSubject(askId: string): string {
+export function handOnSubject(askId: string): string {
   return `hand-on:${askId}`;
 }
 
@@ -59,8 +58,6 @@ interface HandOnPress extends AskPress {
   readonly askedOf: string;
 }
 
-const HAND_ON_METHOD: WriteMethod = "PUT";
-
 function handOnWrite(
   queryClient: QueryClient,
   holdThrough: (read: Promise<unknown>, press: WritePress) => Promise<void>
@@ -69,10 +66,13 @@ function handOnWrite(
   HandOnPress,
   { focusPress: WritePress; previous: [QueryKey, InboxRow[] | undefined][] }
 > {
-  const inboxKey = inboxQuery().queryKey;
   return {
-    holds: (press) => ({ endsOn: askWritten(press.ask.id, ["ask.asked_of"]), keys: [inboxKey] }),
+    holds: (press) => ({
+      endsOn: askWritten(press.ask.id, ["ask.asked_of"]),
+      keys: inboxAsksKeys(queryClient),
+    }),
     inline: true,
+    replacesRefused: () => true,
     label: ({ askedOf }) => `Ask handed to ${askedOf}`,
     made: HAND_ON_STOPPED_WORDS.made,
     onMutate: async (press) => {
@@ -105,6 +105,7 @@ function handOnWrite(
       const ownerRead = invalidateOwnerReads(queryClient, press.ask);
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      void queryClient.invalidateQueries({ queryKey: myInboxKey });
       if (error === null) return holdThrough(ownerRead, context?.focusPress ?? null);
     },
     request: (press) => askHandOnRequest(press.ask.id, press.askedOf),
@@ -113,20 +114,28 @@ function handOnWrite(
   };
 }
 
+function handOnFailure(
+  error: Error | null,
+  { method, repeatActsAgain }: Pick<EndedWrite, "method" | "repeatActsAgain">
+): WriteFailure | undefined {
+  if (error === null) return undefined;
+  const { made, what } = HAND_ON_STOPPED_WORDS;
+  return writeFailure({ error, method, repeatActsAgain }, what, made, error.message);
+}
+
 export function useAskHandOn(ask: Ask, drawn = true): AskHandOnWrite {
   const [, holdThrough] = useReadBound(["asks", ask.issue_key]);
   const mutation = useKeyedWrite({
     ...handOnWrite(useQueryClient(), holdThrough),
     drawnFor: drawn ? handOnSubject(ask.id) : undefined,
   });
+  const failure = handOnFailure(mutation.error, mutation);
   return {
-    error:
-      stoppedNote(mutation, HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made) ??
-      mutation.error?.message,
+    error: failure?.message,
     failed: mutation.isError,
     kept: keptHandOn(mutation.kept),
     pending: mutation.isPending || mutation.keptPending,
-    retry: mutation.retry,
+    retry: failure?.retryable === false ? undefined : mutation.retry,
     submit: (askedOf) => mutation.mutate({ ask, askedOf }),
   };
 }
@@ -143,25 +152,22 @@ export interface AskHandOnWrites {
 }
 
 export function useAskHandOnWrites(): AskHandOnWrites {
-  const [, holdThrough] = useReadBound(inboxQuery().queryKey);
+  const [, holdThrough] = useReadBound(inboxKey);
   const writes = useAskWrites(pressAsk, handOnWrite(useQueryClient(), holdThrough));
   return useMemo(
     () => ({
       live: writes.live,
       of: (ask: Ask): AskHandOnShown => {
         const entry = writes.newest.get(ask.id);
+        const failure =
+          entry?.state === "failed"
+            ? handOnFailure(entry.failure, askHandOnRequest(ask.id, entry.press.askedOf))
+            : undefined;
         return {
-          error:
-            entry?.state !== "failed"
-              ? undefined
-              : (stoppedNote(
-                  { error: entry.failure, method: HAND_ON_METHOD },
-                  HAND_ON_STOPPED_WORDS.what,
-                  HAND_ON_STOPPED_WORDS.made
-                ) ?? entry.failure.message),
+          error: failure?.message,
           failed: entry?.state === "failed",
           pending: entry?.state === "out",
-          retry: () => writes.retry(ask.id),
+          retry: failure?.retryable === false ? undefined : () => writes.retry(ask.id),
           submit: (askedOf) => writes.press({ ask, askedOf }),
         };
       },

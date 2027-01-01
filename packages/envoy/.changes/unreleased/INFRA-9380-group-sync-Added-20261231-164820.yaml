@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The secrets broker takes every group's members at `PUT /v1/groups`, the whole set at once, from the new caller `group-sync` of `BROKER_API_ACCOUNTS`, which may do nothing else, and keeps the set in its database (migration `0079_group_members`). A set not read after the one it holds is refused `409 GROUPS_OUTDATED`, whose `held_as_of` names the held set's `as_of`, and changes nothing. Each broker process loads the set at start, follows every write and exports its age as `broker_group_members_age_seconds`, but no decision reads the set yet: who is a member of a group is still what the broker reads from Google Workspace, so sending the set changes nobody's access.
+  Before deploying this release, allow one more Postgres connection for each broker process: each process follows the set on a `LISTEN` connection of its own, beside the one the reread fan-out holds.
+time: 2026-12-31T16:48:20Z
+custom:
+  Issue: INFRA-9380

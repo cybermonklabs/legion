@@ -19,11 +19,13 @@ import {
   versionControlNames,
 } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   findHandoffReport,
   findPushedBranchHead,
   type HandoffReport,
   type JjRunner,
+  jjWithin,
   pathJj,
   type StepCopy,
   stepCopy,
@@ -43,6 +45,46 @@ const body = (head?: unknown) =>
 const REPORT = body(HEAD);
 
 const env = { LEGION_WORKSPACE: "/workspaces/LEGION-208", LEGION_ISSUE: ISSUE };
+
+const standinJjDir = temporaryDirectories("legion-handoff-standin-jj");
+
+test("a jj that does not end is stopped at its limit, and the error names it", async () => {
+  const bin = standinJjDir();
+  await writeFile(path.join(bin, "jj"), "#!/bin/sh\nexec sleep 600\n", { mode: 0o700 });
+  process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ""}`;
+  await expect(settled("the stopped jj", jjWithin(200)(["log", "-r", "@-"], bin))).rejects.toThrow(
+    `jj log -r @- in ${bin} did not end within 0.2 seconds and was stopped.`
+  );
+});
+
+test("a jj that fails without a word is reported with how it ended", async () => {
+  const bin = standinJjDir();
+  process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ""}`;
+  for (const [script, ended] of [
+    ["exit 3", "(exit code 3)"],
+    ["kill -9 $$", "(SIGKILL)"],
+  ]) {
+    await writeFile(path.join(bin, "jj"), `#!/bin/sh\n${script}\n`, { mode: 0o700 });
+    await expect(jjWithin(10_000)(["log", "-r", "@-"], bin)).rejects.toThrow(
+      `jj log -r @- failed: Command failed: jj -R ${bin} log -r @- ${ended}`
+    );
+  }
+});
+
+test("a report whose task's working copy was never made names it and the command that makes it", async () => {
+  const workspace = path.join(standinJjDir(), "legion-208.a");
+  await expect(
+    findHandoffReport({
+      ...IMPLEMENTING,
+      step: { workspace, bookmark: "legion/LEGION-208.a", phase: "implementing" },
+      env,
+      jj: jjWithin(10_000),
+      report: PUSHED,
+    })
+  ).rejects.toThrow(
+    `jj log -r @- --no-graph -T commit_id failed: the directory ${workspace} does not exist. It is the working copy of your task's branch, legion/LEGION-208.a: run the \`legion working-copy --branch legion/LEGION-208.a\` command of your brief, which makes it and prints its path, commit and push your work there, then send this call again`
+  );
+});
 
 function daemonFixture(name: string): Record<string, unknown> {
   return JSON.parse(
@@ -232,6 +274,23 @@ test("every file-backed role sends its report and the head it names", async () =
     ).resolves.toEqual({ commit: HEAD, report: REPORT });
     expect(calls).toEqual([]);
   }
+});
+
+test("an implementation role assigned a check reports its exact revision without pushing", async () => {
+  const { jj, calls } = fakeJj();
+  const phase = "reviewing";
+  await expect(
+    findHandoffReport({
+      phase,
+      completionPhase: phase,
+      role: "implementer",
+      env,
+      step: taskReportStepCopy(env, phase, undefined, undefined),
+      jj,
+      report: REPORT,
+    })
+  ).resolves.toEqual({ commit: HEAD, report: REPORT });
+  expect(calls).toEqual([]);
 });
 
 test("a report naming no head, or one of another shape, leaves those three without a commit", async () => {

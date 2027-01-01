@@ -14,6 +14,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -44,6 +47,24 @@ type issueBranchAfterMergeLive struct {
 
 type priorMerge struct {
 	head, mergeSHA, base string
+}
+
+type clientOutcome struct {
+	OK      bool              `json:"ok"`
+	Answer  json.RawMessage   `json:"answer"`
+	Error   string            `json:"error"`
+	Status  int               `json:"status"`
+	Code    string            `json:"code"`
+	Message string            `json:"message"`
+	Methods []string          `json:"methods"`
+	Told    []json.RawMessage `json:"told"`
+}
+
+func (o clientOutcome) String() string {
+	if o.OK {
+		return "answered " + string(o.Answer)
+	}
+	return fmt.Sprintf("threw %s %d %s: %s", o.Error, o.Status, o.Code, o.Message)
 }
 
 type afterMergeOutcome struct {
@@ -223,7 +244,7 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 }
 
 func branchPreparationOffer(prompt, branch string) string {
-	command := "legion working-copy --branch " + branch
+	command := "\"$(which legion)\" working-copy --branch " + branch
 	for _, line := range strings.Split(prompt, "\n") {
 		if strings.Contains(line, command+" --from ") || strings.Contains(line, command+" --base ") {
 			return line
@@ -240,7 +261,7 @@ func (l *issueBranchAfterMergeLive) nextChange() {
 	l.note("before the boot: %s's pull request #%d squash-merged into %s at head %s as %s, %s deleted on origin; the record holds %s at generation 2, its next change open there, starting from #%d merged into %s at %s, the merge snapshot naming that merge, and no pull request row",
 		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, issue.key, issue.number, merged.base, merged.head)
 	_, prompt := l.startTask()
-	start := fmt.Sprintf("legion working-copy --branch %s --base %s --merged-head %s", branch, merged.base, merged.head)
+	start := fmt.Sprintf("\"$(which legion)\" working-copy --branch %s --base %s --merged-head %s", branch, merged.base, merged.head)
 	if !strings.Contains(prompt.Message, start) {
 		t.Fatalf("%s's next-change task is %q, want the working-copy start `%s`", issue.key, prompt.Message, start)
 	}
@@ -266,8 +287,9 @@ func (l *issueBranchAfterMergeLive) nextChange() {
 	create := func(repo, ref, commit string) (bool, error) {
 		return false, roleGitHub.Post(ctx, "/repos/"+repo+"/git/refs", map[string]string{"ref": ref, "sha": commit}, nil)
 	}
-	preparation := workspace.WorkingCopyStart{Branch: branch, Base: merged.base, MergedHead: merged.head}
-	started, err := preparation.Prepare(run, create, "git", "jj", ws.Dir)
+	preparation := workspace.WorkingCopyStart{Branch: branch, Base: merged.base, MergedHead: merged.head,
+		Clock: clock.Real(), Log: func(line string) { t.Log(line) }, Deadline: began.Add(time.Minute)}
+	started, err := preparation.Prepare(ctx, run, create, "git", "jj", ws.Dir)
 	if head := l.standing(ws.Dir); err != nil || !started.Moved || started.At != base || head != base {
 		t.Fatalf("the agent's next-change checkout = %+v, %v; its parent is %s, want %s's head %s", started, err, head, merged.base, base)
 	}
@@ -383,10 +405,10 @@ func reportsAt(outcome afterMergeOutcome, head, report string) error {
 
 func (l *issueBranchAfterMergeLive) phaseAfterWait(key string, want phase.Phase) phase.Phase {
 	var stands phase.Phase
-	testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		stands = l.d.state().Issues[key].Phase
+	testwait.Holds(stepRecordsWait, 100*time.Millisecond, l.d.stateMeets(func(s api.State) bool {
+		stands = s.Issues[key].Phase
 		return stands == want
-	})
+	}))
 	return stands
 }
 

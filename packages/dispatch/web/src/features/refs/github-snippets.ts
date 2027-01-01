@@ -1,4 +1,5 @@
 import type { GitHubAccountStatus, GitHubSnippetLines } from "@legion/contracts";
+import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { LinkPreviewDrawer } from "@legion/proof-editor";
 
@@ -10,7 +11,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { drawCodeHighlights } from "./code-highlighting";
-import { codeLanguage } from "./code-languages";
+import { fileLanguage } from "./code-languages";
 import { drawnSources } from "./drawn-sources";
 import { decorationWouldInterrupt } from "./idle-decoration";
 import { decodedSegment } from "./page-routes";
@@ -25,7 +26,6 @@ export interface GitHubLineLink {
 }
 
 const LINE_ANCHOR = /^#L([1-9][0-9]{0,8})(?:-L([1-9][0-9]{0,8}))?$/;
-const COMMIT = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
 const PLAIN_SOURCE_QUERY = `?${new URLSearchParams({ plain: "1" })}`;
 
 function nameOf(segment: string): string | undefined {
@@ -97,7 +97,9 @@ function loneAnchor(
     if (blank(node)) continue;
     if (found !== undefined) return undefined;
     if (node.nodeName === "A") {
-      found = { anchor: node as HTMLAnchorElement, outer: node as HTMLElement };
+      const anchor = node as HTMLAnchorElement;
+      if (anchor.querySelector("img, [data-dispatch-picture]") !== null) return undefined;
+      found = { anchor, outer: anchor };
     } else if (EMPHASIS.has(node.nodeName)) {
       const inner = loneAnchor(node.childNodes);
       if (inner === undefined) return undefined;
@@ -160,28 +162,6 @@ export function gitHubSnippetHeader(
   };
 }
 
-const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
-  cc: "cpp",
-  cjs: "javascript",
-  cxx: "cpp",
-  h: "c",
-  hh: "cpp",
-  hpp: "cpp",
-  jsx: "javascript",
-  mjs: "javascript",
-  mts: "typescript",
-  tsx: "typescript",
-};
-
-export function fileLanguage(path: string): string {
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  const dot = name.lastIndexOf(".");
-  if (dot <= 0) return "";
-  const extension = name.slice(dot + 1).toLowerCase();
-  const language = EXTENSION_LANGUAGES[extension] ?? extension;
-  return codeLanguage(language) === undefined ? "" : language;
-}
-
 export function gitHubSnippetFigure(
   link: GitHubLineLink,
   href: string,
@@ -193,7 +173,7 @@ export function gitHubSnippetFigure(
   figure.dataset.githubSnippet = "";
   figure.className = `my-3 overflow-hidden rounded-lg border ${borderDefault}`;
   const caption = document.createElement("figcaption");
-  caption.className = `px-3 py-1.5 text-xs ${surfaceMutedBg}`;
+  caption.className = `px-3 py-2 text-xs ${surfaceMutedBg}`;
   const anchor = document.createElement("a");
   anchor.href = href;
   anchor.target = "_blank";
@@ -218,10 +198,10 @@ export function gitHubSnippetFigure(
   caption.append(anchor);
   const pre = document.createElement("pre");
   const language = fileLanguage(snippet.path);
-  if (language !== "") pre.dataset.language = language;
+  if (language !== undefined) pre.dataset.language = language;
   pre.className = "m-0 rounded-none";
   const code = document.createElement("code");
-  if (language !== "") code.dataset.language = language;
+  if (language !== undefined) code.dataset.language = language;
   code.textContent = snippet.lines.join("\n");
   pre.append(code);
   figure.append(caption, pre);
@@ -344,7 +324,9 @@ function startSnippet(drawing: SnippetDraw): void {
             metadata !== undefined &&
             Date.now() < metadata.deadline &&
             !invalidated;
-          const atACommit = COMMIT.test(link.blob.slice(0, link.blob.indexOf("/")));
+          const atACommit = COMMIT_ID_PATTERN.test(
+            link.blob.slice(0, link.blob.indexOf("/")).toLowerCase()
+          );
           const deadline =
             snippet === null
               ? requestStart + BRANCH_ANSWER_MS

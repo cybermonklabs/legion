@@ -4,15 +4,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import { realClock } from "../../__tests__/fake-clock";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { projectIssuesQueryKey } from "../../api/queries";
@@ -51,7 +50,18 @@ const issue: IssueDetails = {
       ref_key: "CORE-1/spec",
       session_id: null,
       slug: "spec",
-      versions: [],
+      versions: [
+        {
+          authors: [{ id: "alice", kind: "user" }],
+          created_at: "2026-09-09T00:00:00Z",
+          mime: "text/markdown",
+          named: false,
+          number: 1,
+          sha256: "spec-sha",
+          size: 10,
+          summary: null,
+        },
+      ],
     },
   ],
   children: [],
@@ -118,7 +128,7 @@ function stubIssueApi() {
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
@@ -153,14 +163,14 @@ function stubIssueApi() {
   };
 }
 
-async function openTitleEditor(): Promise<HTMLInputElement> {
+async function openTitleEditor(): Promise<HTMLTextAreaElement> {
   const existing = screen.queryByLabelText("Issue title");
-  if (existing instanceof HTMLInputElement) {
+  if (existing instanceof HTMLTextAreaElement) {
     return existing;
   }
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "Edit title" }));
-  return (await screen.findByLabelText("Issue title")) as HTMLInputElement;
+  return (await screen.findByLabelText("Issue title")) as HTMLTextAreaElement;
 }
 
 afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
@@ -308,10 +318,11 @@ test("IssuePage keeps the document and a route draft across a save response", as
     await user.clear(route);
 
     await waitFor(() =>
-      expect(
-        (screen.getByRole("button", { name: "Save route" }) as HTMLButtonElement).disabled
-      ).toBe(false)
+      expect(screen.getByRole("button", { name: "Save route" })).not.toHaveAttribute(
+        "aria-disabled"
+      )
     );
+    expect(screen.getByRole("button", { name: "Save route" })).toBeEnabled();
     expect(
       screen.queryByText("Could not load this issue's primary document.")
     ).not.toBeInTheDocument();
@@ -382,7 +393,7 @@ test("IssuePage keeps an unsaved title draft when a stale refetch arrives", asyn
     await user.click(
       await screen.findByRole("button", { description: "Review the spec", name: "Edit title" })
     );
-    let title = (await screen.findByLabelText("Issue title")) as HTMLInputElement;
+    let title = (await screen.findByLabelText("Issue title")) as HTMLTextAreaElement;
     await user.clear(title);
     await user.click(title);
     await user.paste("A");
@@ -393,7 +404,7 @@ test("IssuePage keeps an unsaved title draft when a stale refetch arrives", asyn
     );
 
     await user.click(await screen.findByRole("button", { description: "A", name: "Edit title" }));
-    title = (await screen.findByLabelText("Issue title")) as HTMLInputElement;
+    title = (await screen.findByLabelText("Issue title")) as HTMLTextAreaElement;
     await user.clear(title);
     await user.click(title);
     await user.paste("Edited locally");
@@ -859,7 +870,7 @@ test("IssuePage retries an unchanged failed title draft", async () => {
     await user.click(
       await screen.findByRole("button", { description: "Review the spec", name: "Edit title" })
     );
-    const title = (await screen.findByLabelText("Issue title")) as HTMLInputElement;
+    const title = (await screen.findByLabelText("Issue title")) as HTMLTextAreaElement;
     await user.clear(title);
     await user.click(title);
     await user.paste("a");
@@ -1758,7 +1769,10 @@ test("IssuePage clears the parent with an empty editor save", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, parent: "CORE-9" });
-  const { unmount } = renderIssuePage();
+  const { queryClient, unmount } = renderIssuePage(childrenTab);
+  act(() => {
+    queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  });
 
   try {
     await openIssueDetails(user);
@@ -1813,66 +1827,78 @@ const unreachable = new NetworkError("/api/v1/issues/CORE-1", new TypeError("Fai
 const childrenTab = "/issues/CORE-1/children";
 
 // If this test fails because it is brittle, delete it.
-test("IssuePage says what Retry does after a title save the reader stopped", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { patchIssue, restore } = stubIssueApi();
-  patchIssue.mockRejectedValue(unreachable);
-  const { queryClient, unmount } = renderIssuePage(childrenTab);
-  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+test.each(lateEndings)(
+  "IssuePage says what Retry does after a title save %s",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { patchIssue, restore } = stubIssueApi();
+    patchIssue.mockRejectedValue(unreachable);
+    const { queryClient, unmount } = renderIssuePage(childrenTab);
+    act(() => {
+      queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    });
 
-  try {
-    await user.click(
-      await screen.findByRole("button", { description: "Review the spec", name: "Edit title" })
-    );
-    const title = (await screen.findByLabelText("Issue title")) as HTMLInputElement;
-    await user.clear(title);
-    await user.click(title);
-    await user.paste("Renamed");
-    // Blur has no user-event form; it is what the title editor saves on.
-    fireEvent.blur(title);
-    await stopTheLateWrite(queryClient);
+    try {
+      await user.click(
+        await screen.findByRole("button", { description: "Review the spec", name: "Edit title" })
+      );
+      const title = (await screen.findByLabelText("Issue title")) as HTMLTextAreaElement;
+      await user.clear(title);
+      await user.click(title);
+      await user.paste("Renamed");
+      // Blur has no user-event form; it is what the title editor saves on.
+      fireEvent.blur(title);
+      await end(queryClient, patchIssue);
 
-    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("this change to the issue", "saved", {
-        anew: "Retry sends what the field holds now as a new write.",
-      })
-    );
-  } finally {
-    unmount();
-    restore();
-    realClock();
+      expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
+        stoppedWriteNote("this change to the issue", "saved", {
+          anew: "Retry sends what the field holds now as a new write.",
+          stopped,
+        })
+      );
+    } finally {
+      unmount();
+      restore();
+      realClock();
+    }
   }
-});
+);
 
 // If this test fails because it is brittle, delete it.
-test("IssuePage says what saving the parent again does after a save the reader stopped", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { patchIssue, restore } = stubIssueApi();
-  patchIssue.mockRejectedValue(unreachable);
-  const { queryClient, unmount } = renderIssuePage(childrenTab);
-  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+test.each(lateEndings)(
+  "IssuePage says what saving the parent again does after a save %s",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { patchIssue, restore } = stubIssueApi();
+    patchIssue.mockRejectedValue(unreachable);
+    const { queryClient, unmount } = renderIssuePage(childrenTab);
+    act(() => {
+      queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    });
 
-  try {
-    await openIssueDetails(user);
-    await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
-    await user.click(await screen.findByLabelText("Parent"));
-    await user.paste("CORE-9");
-    await user.click(screen.getByRole("button", { name: "Save parent" }));
-    await stopTheLateWrite(queryClient);
+    try {
+      await openIssueDetails(user);
+      await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
+      await user.click(await screen.findByLabelText("Parent"));
+      await user.paste("CORE-9");
+      await user.click(screen.getByRole("button", { name: "Save parent" }));
+      await end(queryClient, patchIssue);
 
-    expect(document.getElementById("issue-parent-error")?.textContent).toBe(
-      stoppedWriteNote("the new parent", "saved", {
-        anew: "Saving it again sends it as a new write.",
-      })
-    );
-  } finally {
-    unmount();
-    restore();
-    realClock();
+      expect(document.getElementById("issue-parent-error")?.textContent).toBe(
+        stoppedWriteNote("the new parent", "saved", {
+          anew: "Saving it again sends it as a new write.",
+          stopped,
+        })
+      );
+    } finally {
+      unmount();
+      restore();
+      realClock();
+    }
   }
-});
+);
 
 test("a board move then a header status change land in press order after an outage", async () => {
   const user = userEvent.setup();

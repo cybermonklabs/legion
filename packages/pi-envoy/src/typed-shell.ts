@@ -5,6 +5,7 @@ import {
   SHELL_COMMAND_REPORT_TEXT,
   SHELL_OUTPUT_MAX,
 } from "@legion/contracts/agent-stream";
+import { cutText } from "@legion/contracts/text-cut";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import { killGroup, spawnWatched } from "@legion/envoy-client/process-group";
@@ -161,7 +162,7 @@ export async function runShellCommand(
   const cut = output.length > SHELL_OUTPUT_MAX;
   return {
     cut,
-    output: output.slice(0, SHELL_OUTPUT_MAX).trimEnd(),
+    output: cutText(output, SHELL_OUTPUT_MAX).trimEnd(),
     status: statusOf(child, ended, options.limitMs),
     keptBytes: printed.bytes,
   };
@@ -224,5 +225,6 @@ export function shellCommandMovedReport(line: string): string {
   return shellCommandRefusal(line, MOVED_SESSION_REASON);
 }
 
-export const SHELL_COMMAND_LATE_REPLY =
-  "The command was not run: it did not return to this session before the 60-second deadline.";
+export function shellCommandStoppedReport(line: string): string {
+  return shellCommandRefusal(line, "the session was stopped before the command started.");
+}

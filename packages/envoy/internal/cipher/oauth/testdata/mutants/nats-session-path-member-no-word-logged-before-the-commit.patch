@@ -1,0 +1,23 @@
+# nats-session-path-member-no-word-logged-before-the-commit: the line that a token gets no word is written before the trade is decided, so it also stands for a trade that is refused.
+# package: ./internal/cipher/oauth/
+# must fail: TestARequestThatGetsNoWordIsLoggedWithTheReason/actor
+# must fail: TestARequestThatGetsNoWordIsLoggedWithTheReason/machine-under-the-name-of-a-machine-that-is-listed-no-more
+# must fail: TestARequestThatGetsNoWordIsLoggedWithTheReason/no-dispatch-and-no-domain
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -426,6 +426,7 @@
+ 			p.writeError(ctx, w, request, err)
+ 			return
+ 		}
++		logNoWord(ctx, decided.Session, noWord)
+ 	}
+ 	limited, err := p.limitedSignIn(ctx, subjectTokenType, decided)
+ 	if err != nil {
+@@ -571,7 +572,6 @@
+ 	}
+ 	committed = true
+ 	logSessionClaim(decided.Session, session.Principal, session.Registrar, decided.SandboxUID, taken, fixed)
+-	logNoWord(ctx, decided.Session, noWord)
+ 	if placeholderTrade {
+ 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
+ 		return

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 )
 
 type dbFlags struct {
@@ -25,7 +26,7 @@ type dbFlags struct {
 
 func (f *dbFlags) register(fs *flag.FlagSet) {
 	f.ef.register(fs)
-	f.db = fs.String("db", "", "database name, overriding the Postgres URL's")
+	f.db = fs.String("db", "", "database name, taken in place of the Postgres URL's (required)")
 }
 
 func (f *dbFlags) url() (endpoints, string, error) {
@@ -57,15 +58,47 @@ func connectWithoutStatementTimeout(ctx context.Context, url string) (*pgx.Conn,
 	return pgx.ConnectConfig(ctx, config)
 }
 
-func versionForm(ctx context.Context, q versions.Querier) (versions.Form, error) {
-	return versions.ReadFormIn(ctx, q, "public")
+func versionForm(ctx context.Context, db interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}) (versions.Form, error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return versions.Form{}, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, "set local search_path = public"); err != nil {
+		return versions.Form{}, err
+	}
+	form, err := versionstest.ReadForm(ctx, tx)
+	return form.Form, err
 }
 
+const replayCheckSeedHelp = `Prints each difference, and writes the result to -out as JSON:
+  documents                     the bundle's documents that were checked
+  differences                   the mismatches, of which one document can have several: no local
+                                document, or another version, number of open anchored items, text or
+                                answer of a typed ask block (each block counts) than the bundle's
+  version_size_mismatches       versions whose change in size is neither the expected one nor its
+                                negative. Expected is production's change, plus the difference in
+                                length between the seeded and the logged times of the answers in that
+                                version. A change with a size missing from the bundle is skipped
+  sign_flipped                  versions whose change in size is the negative of the expected one
+  anchors_outside_logged_block  anchored comments and asks with no recorded rule or no stored quote,
+                                or whose quote, in the span of the text that its rule chose, is
+                                neither at its recorded place nor the only one in the text
+  anchor_rules                  the anchors placed by logged_quote, in_logged_block and
+                                nearest_surviving_block
+  anchor_rules_all              the anchors by every rule
+  difference_list, version_size_mismatch_list, anchors_outside_list
+                                the items of the three counts
+  passed                        differences, version_size_mismatches and
+                                anchors_outside_logged_block are all 0`
+
 func runReplayCheckSeed(args []string) error {
-	fs := flag.NewFlagSet("replay-check-seed", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-check-seed", flag.ContinueOnError)
 	var df dbFlags
 	df.register(fs)
-	bundleDir := fs.String("bundle", "", "replay bundle directory")
+	bundleDir := fs.String("bundle", "", "replay bundle directory (required)")
 	keysFile := fs.String("keys-file", "", "the keys file the seed was given")
 	out := fs.String("out", "", "write the results as JSON to this file")
 	if err := parseArgs(fs, args); err != nil {
@@ -204,7 +237,7 @@ func checkSizesAndAnchors(ctx context.Context, conn *pgx.Conn, form versions.For
 	if err != nil {
 		return r, err
 	}
-	sizesOfVersions := `select ` + form.SizeOf("") + ` from public.artifact_versions where artifact_id = $1 order by number`
+	sizesOfVersions := `select ` + sizeOf(form) + ` from public.artifact_versions where artifact_id = $1 order by number`
 	for _, p := range plans {
 		if p.placeholder() {
 			continue
@@ -492,7 +525,7 @@ func checkSeed(ctx context.Context, conn *pgx.Conn, form versions.Form, b *repla
 }
 
 func runReplayChecksum(args []string) error {
-	fs := flag.NewFlagSet("replay-checksum", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-checksum", flag.ContinueOnError)
 	var df dbFlags
 	df.register(fs)
 	if err := parseArgs(fs, args); err != nil {
@@ -574,4 +607,11 @@ func replayChecksum(ctx context.Context, conn *pgx.Conn) (replaySum, error) {
 	}
 	s.MD5 = hex.EncodeToString(h.Sum(nil))
 	return s, nil
+}
+
+func sizeOf(form versions.Form) string {
+	if form.HasTextForm() {
+		return versions.SizeOf("")
+	}
+	return "coalesce(size, octet_length(markdown))"
 }

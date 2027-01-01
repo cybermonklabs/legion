@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,12 +15,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/pprof/profile"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var profilePaths = []string{
@@ -107,10 +110,11 @@ func listeningPorts(t *testing.T, process *cmdtest.Process) []int {
 }
 
 // ENVOY_PROFILE_PORT serves heap and CPU profiles that go tool pprof reads, and the index,
-// cmdline, symbol and trace beside them, on the listener's host and a port of its own, on a mux
-// that holds those routes alone. The API port answers 404 to every profile path: the routes are on
-// no mux it serves, and importing net/http/pprof registered them on http.DefaultServeMux, which
-// nothing in the listener serves.
+// cmdline and trace beside them, on the listener's host and a port of its own, on a mux that holds
+// those routes alone. It answers 404 to symbol, whose handler in net/http/pprof reads a request of
+// any size and holds its whole answer in memory. The API port answers 404 to every profile path:
+// the routes are on no mux it serves, and importing net/http/pprof registered them, symbol among
+// them, on http.DefaultServeMux, which nothing in the listener serves.
 func TestTheProfilePortServesHeapAndCPUAndTheAPIPortServesNone(t *testing.T) {
 	t.Parallel()
 	started := listenertest.Start(t, listenertest.Options{
@@ -130,14 +134,18 @@ func TestTheProfilePortServesHeapAndCPUAndTheAPIPortServesNone(t *testing.T) {
 		}
 		requireProfile(t, read.what, body, read.sampleType)
 	}
-	for _, path := range []string{"/debug/pprof/", "/debug/pprof/cmdline", "/debug/pprof/symbol", "/debug/pprof/trace?seconds=0.1"} {
+	for _, path := range []string{"/debug/pprof/", "/debug/pprof/cmdline", "/debug/pprof/trace?seconds=0.1"} {
 		if status, body := callListener(t, profiled, http.MethodGet, path, ""); status != http.StatusOK {
 			t.Errorf("the profile port answered %s with %d, want 200: %s", path, status, body)
 		}
 	}
-	for _, path := range []string{"/metrics", "/healthz"} {
-		if status, _ := callListener(t, profiled, http.MethodGet, path, ""); status != http.StatusNotFound {
-			t.Errorf("the profile port answered %s with %d, want 404", path, status)
+	for _, refused := range []struct{ method, path, body string }{
+		{http.MethodGet, "/metrics", ""},
+		{http.MethodGet, "/healthz", ""},
+		{http.MethodPost, "/debug/pprof/symbol", "0x1+0x2"},
+	} {
+		if status, _ := callListener(t, profiled, refused.method, refused.path, refused.body); status != http.StatusNotFound {
+			t.Errorf("the profile port answered %s %s with %d, want 404", refused.method, refused.path, status)
 		}
 	}
 	for _, path := range profilePaths {
@@ -147,8 +155,27 @@ func TestTheProfilePortServesHeapAndCPUAndTheAPIPortServesNone(t *testing.T) {
 	}
 }
 
+// Each handler of net/http/pprof that samples reads the form of its request, and a multipart form
+// stays in memory until the answer ends, an hour later for heap?seconds=3600. So the profile server
+// stops reading a body at its limit, and answers the profile all the same.
+func TestTheProfileServerStopsReadingALargeRequestBody(t *testing.T) {
+	t.Parallel()
+	form := strings.NewReader("--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n" + strings.Repeat("a", 1<<20) + "\r\n--b--\r\n")
+	request := httptest.NewRequest(http.MethodPost, "/debug/pprof/heap", form)
+	request.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	answer := httptest.NewRecorder()
+	profileHandler().ServeHTTP(answer, request)
+	if read := form.Size() - int64(form.Len()); read > profileBodyLimit+1 {
+		t.Errorf("the profile server read %d bytes of a form of %d, want no more than the limit of %d and the byte past it", read, form.Size(), profileBodyLimit)
+	}
+	if answer.Code != http.StatusOK {
+		t.Fatalf("the profile server answered the heap profile with %d, want 200: %.200s", answer.Code, answer.Body)
+	}
+	requireProfile(t, "heap", answer.Body.String(), "inuse_space")
+}
+
 // ENVOY_PROXY_PORT serves the API's mux behind its PROXY header, and so answers 404 to every
-// profile path, while the same process serves them on its profile port. The proxy port's answer
+// profile path, while the same process serves profiles on its profile port. The proxy port's answer
 // of /healthz is the control: a request this test sends there reaches the API's routes.
 func TestTheProxyPortServesNoProfile(t *testing.T) {
 	t.Parallel()
@@ -170,7 +197,12 @@ func TestTheProxyPortServesNoProfile(t *testing.T) {
 		}
 		return readProxyTestResponse(t, conn)
 	}
-	if status, body := viaProxy("/healthz"); status != http.StatusOK {
+	var status int
+	var body string
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		status, body = viaProxy("/healthz")
+		return status == http.StatusOK
+	}) {
 		t.Fatalf("control: the PROXY port answered /healthz with %d, want the API's 200: %s", status, body)
 	}
 	if status, body := callListener(t, profiled, http.MethodGet, "/debug/pprof/heap", ""); status != http.StatusOK {

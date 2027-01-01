@@ -62,6 +62,7 @@ type Manifest struct {
 	PatchesBase   string            `json:"patches_base,omitempty"`
 	BazelFormat   bool              `json:"bazel_format,omitempty"`
 	BazelRenames  map[string]string `json:"bazel_renames,omitempty"`
+	BiomeFormat   bool              `json:"biome_format,omitempty"`
 	Registry      string            `json:"-"`
 }
 
@@ -199,7 +200,7 @@ func Under(p, dir string) bool {
 }
 
 func CheckPath(p string) error {
-	if p == "" || p == "." || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
+	if p == "" || p == "." || strings.Contains(p, "\x00") || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
 		return fmt.Errorf("%s is not a clean repository-relative path", refuse.Path(p))
 	}
 	return nil
@@ -391,5 +392,22 @@ func Select(ctx context.Context, r *gitx.Repo, patterns, paths []string) (map[st
 	if len(patterns) == 0 || len(paths) == 0 {
 		return nil, nil
 	}
-	return r.SelectPaths(ctx, Pathspecs(patterns), paths)
+	return r.SelectPaths(ctx, Pathspecs(patterns), mayMatch(patterns, paths))
+}
+
+func mayMatch(patterns, paths []string) []string {
+	prefixes := make([]string, len(patterns))
+	for i, p := range patterns {
+		if IsGlob(p) {
+			p = p[:strings.IndexAny(p, `*?[\`)]
+		}
+		prefixes[i] = p
+	}
+	var kept []string
+	for _, p := range paths {
+		if slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(p, prefix) }) {
+			kept = append(kept, p)
+		}
+	}
+	return kept
 }

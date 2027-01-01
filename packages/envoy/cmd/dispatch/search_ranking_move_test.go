@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -74,11 +75,6 @@ func (p *dispatchProcess) seedMovingItems(t *testing.T, databaseURL string) []ra
 		rankedText{"message", lanterns(4, "was lit at dusk.")}, rankedText{"comment", lanterns(2, strings.Repeat("A long entry of the harbor log. ", 160))})
 }
 
-func writePreviousReleasesRankingRecord(t *testing.T, conn *pgx.Conn) {
-	t.Helper()
-	execForTest(t, conn, "insert into search_builtin_ranking default values")
-}
-
 func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 4)
@@ -98,7 +94,6 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 	first.waitHealthy(t)
 	items := first.seedMovingItems(t, databaseURL)
 	builtin := first.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items)
-	writePreviousReleasesRankingRecord(t, connectEventStoreDatabase(t, databaseURL))
 	server.stop(t)
 	mayNotCreate, stepOn := server.copy(t), server.copy(t)
 
@@ -163,7 +158,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 			holdKey(t, session, store.SearchIndexLockKey)
 			second := startDispatchProcessWith(t, databaseURL, moving)
 			second.waitHealthy(t)
-			second.awaitLog(t, `msg="`+searchRanksBM25Line+`" pg_textsearch=`)
+			second.awaitLoggedLine(t, searchRanksBM25Want)
 			second.requireNoBuiltinRanking(t)
 			var installed bool
 			if err := session.QueryRow(testwait.Context(t), `select exists (select from pg_extension where extname = 'pg_textsearch')`).Scan(&installed); err != nil || !installed {
@@ -179,17 +174,19 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 			if _, err := session.Exec(testwait.Context(t), "select pg_advisory_unlock($1)", store.SearchIndexLockKey); err != nil {
 				t.Fatalf("let the build's key go: %v", err)
 			}
-			second.awaitLog(t, `msg="dispatch: built the search indexes in the background`)
+			second.awaitLoggedLine(t, logLineStarting("dispatch: built the search indexes in the background"))
 			for _, index := range store.SearchIndexes() {
 				var valid bool
 				if err := session.QueryRow(testwait.Context(t), `select coalesce((select indisvalid from pg_index where indexrelid = to_regclass($1)), false)`, index.Name).Scan(&valid); err != nil || !valid {
 					t.Errorf("after the move, %s is a valid index: %t, %v; want true", index.Name, valid, err)
 				}
-				if strings.Contains(index.Statement, "using bm25") && !second.logged(`msg="dispatch: building a search index" index=`+index.Name+" ") {
+				if strings.Contains(index.Statement, "USING bm25") && !second.loggedLine(logLine("dispatch: building a search index", "index", index.Name)) {
 					t.Errorf("the boot logged no build of %s:\n%s", index.Name, second.Output)
 				}
 			}
-			if !second.logged("until search_items is repacked") {
+			if !second.loggedLine(logLineStarting("").where("until search_items is repacked", func(line dispatchlog.Line) bool {
+				return strings.Contains(line.Message, "until search_items is repacked")
+			})) {
 				t.Errorf("the build over rows named no repack:\n%s", second.Output)
 			}
 			ranked := second.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items)

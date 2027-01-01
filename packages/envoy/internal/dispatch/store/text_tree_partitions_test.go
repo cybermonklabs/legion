@@ -108,7 +108,7 @@ func leaveDetachPending(t *testing.T, store *Store, name string) {
 	}
 	_, err = detacher.Exec(ctx, `alter table public.text_trees detach partition `+pgx.Identifier{"public", name}.Sanitize()+` concurrently`)
 	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-		t.Fatalf("the detach of %s beside a holder of text_trees answered %v, want its statement timeout 57014", name, err)
+		t.Fatalf("the detach of %s beside a holder of text_trees answered %v, want its statement timeout %s", name, err, pgerrcode.QueryCanceled)
 	}
 	if err := held.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -128,7 +128,7 @@ func TestARowNoPartitionCoversIsToldFromACheckViolationByItsFields(t *testing.T)
 	}
 	_, checkErr := store.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('check'), 9, 12, '\x7b7d')`)
 	if !ReadSQLState(checkErr).Is(pgerrcode.CheckViolation) {
-		t.Fatalf("control: an insert that breaks the CHECK constraint answered %v, want 23514", checkErr)
+		t.Fatalf("control: an insert that breaks the CHECK constraint answered %v, want %s", checkErr, pgerrcode.CheckViolation)
 	}
 	if isNoTextTreePartition(checkErr) {
 		t.Errorf("a CHECK violation (%v) was taken for a row no partition covers", checkErr)
@@ -239,7 +239,7 @@ func TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice(t *testing.T) {
 		}
 	}()
 	if err := EnsureTextTreePartition(ctx, store.Pool, version+1); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Fatalf("control: a full ensure of version %d beside the key's holder answered %v, want 55P03", version+1, err)
+		t.Fatalf("control: a full ensure of version %d beside the key's holder answered %v, want %s", version+1, err, pgerrcode.LockNotAvailable)
 	}
 	for _, ensured := range []struct {
 		name string
@@ -430,7 +430,7 @@ func TestAConcurrentDetachBehindAReaderPastItsLockTimeoutEndsWithIt(t *testing.T
 	err = detachTextTreePartition(ctx, otherProcessPool(t, store, 1), "text_trees_v9", detachConcurrently)
 	took := time.Since(began)
 	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Errorf("the detach beside a reader that outlasts it answered %v after %s, want its lock timeout (55P03)", err, took)
+		t.Errorf("the detach beside a reader that outlasts it answered %v after %s, want its lock timeout (%s)", err, took, pgerrcode.LockNotAvailable)
 	}
 	if took < textTreeDetachLockTimeout {
 		t.Errorf("the detach ended after %s, before its lock timeout %s", took, textTreeDetachLockTimeout)
@@ -517,29 +517,22 @@ func TestADetachLeavesItsConnectionAtThePoolsStatementTimeout(t *testing.T) {
 	}
 }
 
-func backendIO(t *testing.T, store *Store, pid uint32) int64 {
+func databaseIO(t *testing.T, store *Store, pools ...*Pool) int64 {
 	t.Helper()
+	for _, pool := range append(pools, store.Pool) {
+		flushTableStats(t, pool)
+	}
 	var blocks int64
-	if err := store.Pool.QueryRow(context.Background(), `select coalesce(sum(coalesce(reads, 0) + coalesce(hits, 0)), 0)::bigint
-		from pg_stat_get_backend_io($1) where object = 'relation'`, int32(pid)).Scan(&blocks); err != nil {
-		t.Fatalf("read backend %d's I/O: %v", pid, err)
+	if err := store.Pool.QueryRow(context.Background(), `select blks_read + blks_hit from pg_stat_database where datname = current_database()`).Scan(&blocks); err != nil {
+		t.Fatalf("read the database's block counts: %v", err)
 	}
 	return blocks
-}
-
-func singleBackend(t *testing.T, pool *Pool) uint32 {
-	t.Helper()
-	var pid uint32
-	if err := pool.QueryRow(context.Background(), `select pg_backend_pid()::oid`).Scan(&pid); err != nil {
-		t.Fatal(err)
-	}
-	return pid
 }
 
 func fillLargeTrees(t *testing.T, store *Store, version, count int) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := store.Pool.Exec(ctx, fmt.Sprintf(`alter table public.text_trees_v%d alter column tree set storage external`, version)); err != nil {
+	if _, err := store.Pool.Exec(ctx, fmt.Sprintf(`alter table public.text_trees_v%d alter column tree set storage external, set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`, version)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Pool.Exec(ctx, `
@@ -572,7 +565,6 @@ func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.
 	}
 	insertTextTrees(t, store, 11, 2, "seed")
 	retention := otherProcessPool(t, store, 1)
-	pid := singleBackend(t, retention)
 	tableOID := func(name string) uint32 {
 		t.Helper()
 		var oid uint32
@@ -583,20 +575,15 @@ func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.
 	}
 	pass := func(bound int, want []string) int64 {
 		t.Helper()
-		flushTableStats(t, retention)
-		before := backendIO(t, store, pid)
+		before := databaseIO(t, store, retention)
 		dropped, skipped, err := DropTextTreePartitionsBelow(ctx, retention, bound)
 		if err != nil {
 			t.Fatalf("drop the partitions below %d: %v", bound, err)
 		}
-		flushTableStats(t, retention)
-		if after := singleBackend(t, retention); after != pid {
-			t.Fatalf("the retention's pool changed backends from %d to %d, so its I/O was read from the wrong one", pid, after)
-		}
 		if !slices.Equal(dropped, want) || len(skipped) > 0 {
 			t.Errorf("the pass below %d dropped %v and skipped %v, want %v dropped", bound, dropped, skipped, want)
 		}
-		return backendIO(t, store, pid) - before
+		return databaseIO(t, store, retention) - before
 	}
 
 	if err := detachTextTreePartition(ctx, retention, "text_trees_v3", detachConcurrently); err != nil {
@@ -606,17 +593,17 @@ func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.
 	empty := pass(6, []string{"text_trees_v3", "text_trees_v4", "text_trees_legacy", "text_trees_v5"})
 
 	v10, v10Blocks := tableOID("text_trees_v10"), relationBlocks(t, store, "text_trees_v10")
-	beforeControl, ioBeforeControl := readTableReads(t, store.Pool, v10), backendIO(t, store, pid)
+	beforeControl, ioBeforeControl := readTableReads(t, store.Pool, v10), databaseIO(t, store, retention)
 	if _, err := retention.Exec(ctx, `select count(distinct md5(tree)) from text_trees where version = 10`); err != nil {
 		t.Fatal(err)
 	}
 	flushTableStats(t, retention)
-	afterControl, ioAfterControl := readTableReads(t, store.Pool, v10), backendIO(t, store, pid)
+	afterControl, ioAfterControl := readTableReads(t, store.Pool, v10), databaseIO(t, store, retention)
 	if afterControl.ToastBlocks-beforeControl.ToastBlocks < rows {
 		t.Fatalf("control: a read of every row of version 10 moved its TOAST counters from %+v to %+v, want by at least %d", beforeControl, afterControl, rows)
 	}
 	if ioAfterControl-ioBeforeControl < v10Blocks/2 {
-		t.Fatalf("control: a read of every row of version 10 (%d blocks) moved the backend's relation I/O by %d", v10Blocks, ioAfterControl-ioBeforeControl)
+		t.Fatalf("control: a read of every row of version 10 (%d blocks) moved the database's block counts by %d", v10Blocks, ioAfterControl-ioBeforeControl)
 	}
 
 	v7 := tableOID("text_trees_v7")
@@ -632,9 +619,9 @@ func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.
 
 	droppedBlocks := relationBlocks(t, store, "text_trees_v7") + relationBlocks(t, store, "text_trees_v9")
 	full := pass(10, []string{"text_trees_v7", "text_trees_v8", "text_trees_v9"})
-	t.Logf("the pass over empty tables cost its backend %d relation blocks, the pass over %d blocks of rows %d", empty, droppedBlocks, full)
+	t.Logf("the pass over empty tables cost the database %d blocks, the pass over %d blocks of rows %d", empty, droppedBlocks, full)
 	if full > empty+droppedBlocks/4 {
-		t.Errorf("the pass that dropped %d blocks of rows cost its backend %d relation blocks, the pass over the same shapes empty %d: it read rows", droppedBlocks, full, empty)
+		t.Errorf("the pass that dropped %d blocks of rows cost the database %d blocks, the pass over the same shapes empty %d: it read rows", droppedBlocks, full, empty)
 	}
 	for _, name := range []string{"text_trees_v7", "text_trees_v8", "text_trees_v9", "text_trees_legacy"} {
 		if tableExists(t, store, name) {
@@ -714,7 +701,7 @@ func TestAGuardedDropFindsTheNameAttachedAgainAndSkipsItHoldingNoLockOnTheParent
 		t.Fatal(err)
 	}
 	if _, err := probeTx.Exec(ctx, `lock table only public.text_trees in access share mode`); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Fatalf("control: a lock of text_trees beside the holder answered %v, want 55P03", err)
+		t.Fatalf("control: a lock of text_trees beside the holder answered %v, want %s", err, pgerrcode.LockNotAvailable)
 	}
 	_ = probeTx.Rollback(ctx)
 
@@ -737,4 +724,65 @@ func TestAGuardedDropFindsTheNameAttachedAgainAndSkipsItHoldingNoLockOnTheParent
 	if errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("the guarded drop ran past its context")
 	}
+}
+
+// countAtVersion is how many rows a read of text_trees at version answers.
+func countAtVersion(t *testing.T, store *Store, version int) int {
+	t.Helper()
+	var count int
+	if err := store.Pool.QueryRow(context.Background(), `select count(*)::int from text_trees where version = $1`, version).Scan(&count); err != nil {
+		t.Fatalf("count the trees at version %d: %v", version, err)
+	}
+	return count
+}
+
+// flushTableStats makes every idle connection of pool flush the statistics its backend holds
+// pending (pg_stat_force_next_flush: a backend flushes them as it goes idle, at most once a second
+// unless told), so a read of pg_stat_user_tables after it counts what those backends did.
+func flushTableStats(t *testing.T, pool *Pool) {
+	t.Helper()
+	ctx := context.Background()
+	for _, conn := range pool.pool.AcquireAllIdle(ctx) {
+		_, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`)
+		conn.Release()
+		if err != nil {
+			t.Fatalf("flush a backend's table statistics: %v", err)
+		}
+	}
+}
+
+// insertTextTrees writes count rows of text_trees at version through q, each with a sum of its
+// own that from makes distinct from every other call's, as a store of that version writes them.
+func insertTextTrees(t *testing.T, store *Store, version, count int, from string) {
+	t.Helper()
+	if _, err := store.Pool.Exec(context.Background(), `
+		insert into text_trees (sum, mode, version, tree)
+		select sha256(convert_to($3 || '/' || $1::integer || '/' || n, 'UTF8')), 0, $1::integer, '\x7b7d'::bytea
+		  from generate_series(1, $2) n`, version, count, from); err != nil {
+		t.Fatalf("insert %d trees at version %d: %v", count, version, err)
+	}
+}
+
+// readTableReads flushes the pending statistics of pool's idle backends (flushTableStats) and reads
+// the counts of the table whose oid is relid.
+func readTableReads(t *testing.T, pool *Pool, relid uint32) tableReads {
+	t.Helper()
+	flushTableStats(t, pool)
+	var reads tableReads
+	if err := pool.QueryRow(context.Background(), `
+		select s.seq_scan,
+		       coalesce(io.heap_blks_read, 0) + coalesce(io.heap_blks_hit, 0),
+		       coalesce(io.toast_blks_read, 0) + coalesce(io.toast_blks_hit, 0),
+		       coalesce(io.idx_blks_read, 0) + coalesce(io.idx_blks_hit, 0)
+		  from pg_stat_user_tables s join pg_statio_user_tables io using (relid)
+		 where s.relid = $1`, relid).Scan(&reads.SeqScans, &reads.HeapBlocks, &reads.ToastBlocks, &reads.IndexBlocks); err != nil {
+		t.Fatalf("read the statistics of table %d: %v", relid, err)
+	}
+	return reads
+}
+
+// tableReads is what the statistics views count of one table, by its oid: its sequential scans,
+// and the blocks of its heap, its TOAST table and its indexes read or found in shared buffers.
+type tableReads struct {
+	SeqScans, HeapBlocks, ToastBlocks, IndexBlocks int64
 }

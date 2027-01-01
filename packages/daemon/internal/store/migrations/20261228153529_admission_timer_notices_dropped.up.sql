@@ -10,6 +10,26 @@
 -- again. The rows this deleted and the lists it took off queued ticks do not come back. Each statement runs again
 -- with no error.
 --
+-- A rollback that goes below the release that reminds architects of an overdue design gate owes
+-- one more step, because that release writes the notices this file deletes. Earlier daemons cannot
+-- decode a design-gate-overdue notice. One of these rows on retry backoff makes the earlier
+-- daemon's GET /legion/v1/state fail for the whole project: the state read decodes every waiting
+-- architect notice, not just the notices it displays. So with every daemon stopped,
+-- before the ways back,
+-- with <PROJECT> the project key from
+-- legion.yaml, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, run:
+--   delete from outbox
+--   where project = '<PROJECT>'
+--     and kind = 'notice'
+--     and payload->>'kind' = 'design-gate-overdue';
+-- The outbox deletes finished rows. This statement discards only the reminders still queued for
+-- that project; it leaves other notices and design-gate registrations intact. Keep the remaining
+-- slow-before-gate marks in architect_stalled_notices. The daemon clears a mark when it drops the
+-- last queued reminder because the root left admitted in the same run. This rollback does not
+-- clear marks for the rows it deletes. The earlier daemon still shows the stall in state. It does
+-- not send a controller notice for a marked run, even if the rollback discarded that run's
+-- reminder.
+--
 -- begin;
 -- delete from schema_version where version = 20261228153529;
 -- commit;

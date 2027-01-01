@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 func newPauseScopeRig(t *testing.T) *pauseDaemonRig {
@@ -143,7 +144,7 @@ func TestAPauseStopOwesItsWorkerALaunchOnlyForAHeldLaunchAChargedDeathOrAnUnconf
 				pause = r.pauseProject().ID
 			}
 			before := len(r.rt.launchesOf(worker.Token))
-			r.awaitState(worker.Token, supervise.StateQueued, "the pause ends the worker's session")
+			r.runLegacyPauseStop(pause, worker.Token)
 			if owed := r.stoppedByThePause(pause, worker.Token); owed != tc.owed {
 				t.Fatalf("pause %d's stop of %s owes a launch: %t, want %t", pause, worker.Token, owed, tc.owed)
 			}
@@ -193,10 +194,15 @@ func TestTheResumeLaunchesAWorkerItsPauseOwesWhoseIssueHadNoRecordInTheResumesTr
 		t.Fatal(err)
 	}
 	sup, rt := r.supervisor()
+	onTheClaimsStore(sup, r.st, false)
 	r.pauses.supervisor = sup
-	worker := supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleImplementer), Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1, State: supervise.StateQueued, Session: "ses-implementer"}
-	if _, err := r.st.PutClaim(r.ctx, worker); err != nil {
+	if _, err := r.st.OpenTreeLifecycle(r.ctx, "legion", issue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the unrecorded issue's tree: %v", err)
+	}
+	worker, err := r.st.AdmitClaim(r.ctx, supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleImplementer),
+		Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
+		Generation: 1, ServingGeneration: 1, State: supervise.StateQueued, Session: "ses-implementer"})
+	if err != nil {
 		t.Fatalf("seed the worker's claim: %v", err)
 	}
 	if _, _, err := createPinnedForTest(t, sup, r.ctx, worker); err != nil {
@@ -215,6 +221,23 @@ func TestTheResumeLaunchesAWorkerItsPauseOwesWhoseIssueHadNoRecordInTheResumesTr
 	if got := r.count(`select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`, issue); got != 0 || starts() != 1 {
 		t.Fatalf("the resume queued %d start rows of %s and the runtime started the worker %d times, want no row and one start: the resume's own read had no record of the issue",
 			got, issue, starts())
+	}
+}
+
+func TestATaskThatHoldsADecisionIsWrittenWithTheLaunchAPauseOwes(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t)
+	architect, confirm, owed := taskThatHoldsADecision(t, r.st, "LEGION-301")
+	held := r.pauseLegion()
+	if err := r.pauses.launchOwed(r.ctx, architect, held.ID, confirm); err != nil {
+		t.Fatalf("write the confirmation with the launch that pause %d owes: %v", held.ID, err)
+	}
+	var launches int
+	if err := r.pool.QueryRow(r.ctx, "select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and launch_owed", held.ID, string(architect.Token)).Scan(&launches); err != nil {
+		t.Fatal(err)
+	}
+	if owed() != 0 || launches != 1 {
+		t.Fatalf("the daemon still owes %d decisions and the pause %d launches, want no decision and one launch", owed(), launches)
 	}
 }
 
@@ -242,6 +265,7 @@ func TestAPauseStopWhoseEndCannotWriteTheClaimLeavesNoStopOwingALaunchOverALiveC
 	refused := func() int {
 		return r.count(`select case when is_called then last_value::int else 0 end from end_writes_refused`)
 	}
+	_ = r.machine(worker.Token).Handle(r.ctx, r.openLegacyPauseStop(pause, worker.Token))
 	r.eventually("the end's claim write to be refused", func() bool { return refused() >= 1 })
 	again := func() {
 		r.t.Helper()

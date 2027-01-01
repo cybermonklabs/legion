@@ -2,18 +2,26 @@ package kubeclient_test
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestExplicitKubeconfigNeverFallsBackToAmbientCredentials(t *testing.T) {
@@ -69,4 +77,67 @@ func TestExplicitKubeconfigNeverFallsBackToAmbientCredentials(t *testing.T) {
 	require.NotNil(t, config.ExecProvider)
 	require.Equal(t, "fixture-exec-auth", config.ExecProvider.Command)
 	require.Equal(t, []string{"explicit-argument"}, config.ExecProvider.Args)
+}
+
+func TestAServerAddressWithUserInformationIsRefusedAndNotPrinted(t *testing.T) {
+	for _, server := range []string{"https://CANARY@127.0.0.1:1", "https://user:CANARY@127.0.0.1:1", "CANARY@127.0.0.1:1"} {
+		kubeconfig := fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: example\ncontexts:\n- name: example\n  context: {cluster: example, user: example}\nclusters:\n- name: example\n  cluster: {server: %q}\nusers:\n- name: example\n  user: {token: example-token}\n", server)
+		_, err := kubeclient.Open(kubeconfig)
+		require.ErrorContains(t, err, "user information", server)
+		require.NotContains(t, err.Error(), "CANARY")
+		_, err = kubeclient.Config(kubeconfig)
+		require.ErrorContains(t, err, "user information", server)
+	}
+	for _, server := range []string{"https://127.0.0.1:1", "127.0.0.1:1", "https://hub.example/path"} {
+		_, err := kubeclient.Config(fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: example\ncontexts:\n- name: example\n  context: {cluster: example, user: example}\nclusters:\n- name: example\n  cluster: {server: %q}\nusers:\n- name: example\n  user: {token: example-token}\n", server))
+		require.NoError(t, err, server)
+	}
+}
+
+// A request got no whole answer where its connection fails before the answer or within it. A refusal is an
+// answer.
+func TestARequestWithoutAWholeAnswerIsUnanswered(t *testing.T) {
+	t.Parallel()
+	answer := func(code int, body io.Reader) roundtrip.Func {
+		return func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(body)}, nil
+		}
+	}
+	for name, row := range map[string]struct {
+		transport  roundtrip.Func
+		unanswered bool
+	}{
+		"connection refused":        {func(*http.Request) (*http.Response, error) { return nil, syscall.ECONNREFUSED }, true},
+		"connection lost within it": {answer(http.StatusOK, iotest.ErrReader(io.ErrUnexpectedEOF)), true},
+		"forbidden":                 {answer(http.StatusForbidden, strings.NewReader("{}")), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, err := kubernetes.NewForConfig(&rest.Config{Host: "http://hub.example", Transport: row.transport})
+			require.NoError(t, err)
+			_, err = kubeclient.StatefulSet(t.Context(), client, "hub", "example")
+			require.Error(t, err)
+			require.Equal(t, row.unanswered, kubeclient.Unanswered(err), err)
+		})
+	}
+	require.NoError(t, kubeclient.WithoutAddress(nil))
+}
+
+// client-go sends a read again after a reset, and gives the next error in a wrapper of its own.
+func TestAReadThatWasSentAgainDoesNotPrintTheAddress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		faults := []error{syscall.ECONNRESET, syscall.ECONNREFUSED}
+		client, err := kubernetes.NewForConfig(&rest.Config{Host: "http://hub.example/CANARY", Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
+			fault := faults[0]
+			faults = faults[1:]
+			return nil, fault
+		})})
+		require.NoError(t, err)
+		_, err = client.CoreV1().ConfigMaps("hub").Get(t.Context(), "example", metav1.GetOptions{})
+		require.Empty(t, faults)
+		require.ErrorContains(t, err, "CANARY")
+		bare := kubeclient.WithoutAddress(err)
+		require.ErrorIs(t, bare, syscall.ECONNREFUSED)
+		require.NotContains(t, bare.Error(), "CANARY")
+	})
 }

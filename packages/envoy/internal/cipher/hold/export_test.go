@@ -28,5 +28,5 @@ func (g *Gate) CheckUntil(ctx context.Context, person string) (time.Time, error)
 }
 
 func (g *Gate) HeldWords(person string) string {
-	return Verdict{Person: person, requireDeadline: g != nil && g.requireDeadline}.HeldWords()
+	return Verdict{Person: person, requireDeadline: g != nil && g.access.RequireDeadline}.HeldWords()
 }

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cireconcile
 
 import (
@@ -9,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
@@ -46,9 +48,7 @@ func (s *verifySim) verifyLoops() []*verifyLoop {
 	s.t.Helper()
 	loops := make([]*verifyLoop, len(s.processes))
 	for process, r := range s.processes {
-		if _, _, err := r.GitHub.RepositoryTokenWithStatuses(s.h.ctx, gitHubOwner, gitHubName); err != nil {
-			s.t.Fatalf("mint the installation token process %d's answers share: %v", process, err)
-		}
+		s.h.mintToken(r)
 		loop := &verifyLoop{r: r, clock: clocktest.New(s.clock.Now()), returned: make(chan struct{}, 1)}
 		loop.run = dutytest.RunWoken(s.t, dutytest.Loop{
 			Name: fmt.Sprintf("process %d's CI verify loop", process),
@@ -279,7 +279,7 @@ type slowThenFailedStop struct {
 }
 
 func (w slowThenFailedStop) RetireVerify(context.Context, contracts.CIVerifyRequest) (retirementOutcome, uint64, error) {
-	return cistore.RetirementRefused, 0, w.slow.fail()
+	return cirecord.RetirementRefused, 0, w.slow.fail()
 }
 
 type leasedPass struct {
@@ -376,7 +376,23 @@ func TestAVerifyPassKeepsItsCadenceWhereItAnsweredMoreThanFailedOrNothingFailed(
 	t.Parallel()
 	for _, pass := range []leasedPass{
 		{name: "one read hangs beside one answer and one held answer", hung: 1, answered: 1, held: 1},
-		{name: "the request an earlier answer left is deleted", stamped: 1},
+		{name: "the request an earlier answer left is deleted", stamped: 1, arrange: func(t *testing.T, s *verifySim) {
+			r := s.processes[0]
+			opened := r.Open
+			r.Open = func() (Writer, error) {
+				writer, err := opened()
+				if err != nil {
+					return nil, err
+				}
+				return &proofWriter{Writer: writer, deleteRequest: func(ctx context.Context, request contracts.CIVerifyRequest) error {
+					if reads := s.h.github.sincePath(0, runsOf(head(stampedHeads))); len(reads) != 0 {
+						t.Errorf("deleting the answered request repeated its check-run GET: %+v", reads)
+					}
+					s.clock.Advance(time.Second)
+					return writer.DoneVerifying(ctx, request)
+				}}, nil
+			}
+		}},
 		{name: "GitHub's rate limit stops the only read", answered: 1, arrange: func(_ *testing.T, s *verifySim) {
 			s.h.github.rateLimitNext(runsOf(head(answeredHeads)))
 		}},

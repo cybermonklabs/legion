@@ -46,8 +46,9 @@ if ! cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || [[ ! -d packages/envoy ]]; 
 fi
 read -r -a squawk <<<"${SQUAWK:-squawk}"
 
-tree=$(mktemp) || exit 2
-trap 'rm -f "$tree"' EXIT
+work=$(mktemp -d) || exit 2
+tree=$work/migrations
+trap 'rm -f -- "$tree"; rmdir -- "$work"' EXIT
 if ! find packages/envoy -name '*.up.sql' ! -type d -print0 | LC_ALL=C sort -z >"$tree"; then
   echo "::error::squawk-migrations: could not list the tree's migrations under packages/envoy" >&2
   exit 2

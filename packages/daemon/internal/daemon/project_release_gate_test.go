@@ -294,7 +294,6 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
-	const ownRound = "release:7"
 	type row struct {
 		name    string
 		payload record.OutboxPayload
@@ -316,7 +315,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"the retirement of an ended look's task", record.SuperviseRequest{Op: "retire_look"}, false},
 		},
 		record.OutboxKindUpdateAsk: {
-			{"the release's own ask", record.UpdateAsk{Round: ownRound}, false},
+			{"an ask under a release's round, which no release writes", record.UpdateAsk{Round: "release:7"}, true},
 			{"a pod update round's ask", record.UpdateAsk{Round: "update:3"}, true},
 			{"the ask of the round the controller's pod update opened", record.UpdateAsk{Round: "pod:0f1e2d3c"}, true},
 		},
@@ -326,8 +325,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		},
 		record.OutboxKindControllerNotice: {
 			{"a controller notice", record.ControllerNotice{}, true},
-			{"a project-paused notice", record.ControllerNotice{Kind: record.ProjectPausedNotice}, true},
-			{"a project-resumed notice", record.ControllerNotice{Kind: record.ProjectResumedNotice}, true},
 			{"an architect's escalation", record.ControllerNotice{Kind: record.ArchitectEscalationNotice}, true},
 			{"the alert of a stalled worker", record.ControllerNotice{Kind: "worker-stalled"}, false},
 			{"the alert of a stall watch that stopped", record.ControllerNotice{Kind: record.StallStoppedNotice}, false},
@@ -355,6 +352,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindPlanRecord:               {{"a plan record's write", record.PlanRecord{}, false}},
 		record.OutboxKindAttestationRecord:        {{"a verdict written to Dispatch", record.AttestationRecord{}, false}},
 		record.OutboxKindTaskLaunchExecution:      {{"a task launch's observed model and process end, which starts no role", record.TaskLaunchExecution{}, false}},
+		record.OutboxKindRoleFailure:              {{"a failed start or lost process written to Dispatch, which starts no role", record.RoleFailure{}, false}},
 		record.OutboxKindIssueSuspend:             {{"a closed issue's pod deleted", record.IssueSuspend{}, false}},
 		record.OutboxKindLingerClose:              {{"a linger's close", record.LingerClose{}, false}},
 		record.OutboxKindWorkspaceRemove:          {{"a workspace's removal", record.WorkspaceRemove{}, false}},
@@ -370,7 +368,11 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindCoreOutage:               {{"the open or close of the project's outage issue", record.CoreOutage{}, false}},
 		record.OutboxKindCorePoint:                {{"a point of an obligation the workflow core keeps", record.CorePoint{}, false}},
 		record.OutboxKindGatewayClass:             {{"a gateway-class mark that starts no role", record.GatewayClass{}, false}},
-		record.OutboxKindGoalCheckDue:             {{"a goal check's time, whose notice the release holds", record.GoalCheckDue{}, false}},
+		record.OutboxKindOutstandingDeliveryCheckRead: {
+			{"a read of a delivery's outstanding checks, whose notice the release holds", record.OutstandingDeliveryCheckRead{}, false},
+		},
+		record.OutboxKindGoalCheckDue:         {{"a goal check's time, whose notice the release holds", record.GoalCheckDue{}, false}},
+		record.OutboxKindSelectedClaimRefresh: {{"the time to refresh a selected worker, which starts no role", record.SelectedClaimRefresh{}, false}},
 	}
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
@@ -384,7 +386,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 					if tc.payload.OutboxKind() != kind {
 						t.Fatalf("the case's payload is of kind %q, want %q", tc.payload.OutboxKind(), kind)
 					}
-					if got := record.HeldByProjectRelease(tc.payload, ownRound); got != tc.held {
+					if got := record.HeldByProjectRelease(tc.payload); got != tc.held {
 						t.Fatalf("held = %t, want %t", got, tc.held)
 					}
 				})
@@ -402,29 +404,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			t.Errorf("the row %q carries the supervise op %q, which no supervise row may carry", tc.name, op)
 		}
 	}
-	t.Run("every ask while the release's record has not committed", func(t *testing.T) {
-		if !record.HeldByProjectRelease(record.UpdateAsk{Round: ownRound}, "") {
-			t.Fatal("an ask was let through before the release's record named its round")
-		}
-	})
-	t.Run("the mark names the release's own round once its record commits", func(t *testing.T) {
-		release := releasedMark(t)
-		if round := release.askRound(); round != "" {
-			t.Fatalf("the round before the record = %q, want none", round)
-		}
-		release.recorded(releaseAskHook{id: 7})
-		if round := release.askRound(); round != ownRound {
-			t.Fatalf("the round once release 7 is recorded = %q, want %q", round, ownRound)
-		}
-		release.finish()
-		if ask, own := release.askRound(), release.ownRound(); ask != "" || own != ownRound || !release.held() {
-			t.Fatalf("once release 7 finished the ask round is %q and its own %q, held %t; want none, %q and the mark held",
-				ask, own, release.held(), ownRound)
-		}
-		if record.HeldByProjectRelease(record.UpdateAsk{Round: ownRound}, release.ownRound()) {
-			t.Fatal("an ask of the finished release is held, want it run to meet the claim-round read")
-		}
-	})
 }
 
 func outboxRowState(t *testing.T, pool *store.Pool, issue string) (attempts int, lastError string, present bool) {

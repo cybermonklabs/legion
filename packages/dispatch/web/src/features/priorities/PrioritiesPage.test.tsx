@@ -13,10 +13,12 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { BrowserRouter, MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
-import { controlBar } from "../../__tests__/chips-line";
+import { controlBar, layOutBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import {
   answerPriorityPatches,
   PRIORITY_DESCRIPTION_CHANGED,
@@ -25,13 +27,13 @@ import {
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
-import type { IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
+import type { IssueSummary, PrioritiesV2, Priority, PriorityRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { PrioritiesPage } from "./PrioritiesPage";
 
 beforeAll(async () => {
@@ -59,13 +61,8 @@ function priority(id: string, overrides: Partial<PriorityRow> = {}): PriorityRow
   };
 }
 
-function body(overrides: Partial<Priorities> = {}): Priorities {
-  return {
-    priorities: [],
-    work_under_no_priority: { by_project: null, count: 0, issues: null },
-    priority_work_parked: { by_priority: null, count: 0, issues: null },
-    ...overrides,
-  };
+function body({ items, ...overrides }: Partial<PrioritiesV2> = {}): PrioritiesV2 {
+  return { ...prioritiesAnswer(items ?? []), ...overrides };
 }
 
 function issue(
@@ -127,7 +124,12 @@ afterEach(() => {
 });
 
 function answerListing(issues: readonly IssueSummary[]) {
-  return async (options: Parameters<typeof api.listIssues>[0] = {}) =>
+  return async (
+    options: Pick<
+      NonNullable<Parameters<typeof api.listIssues>[0]>,
+      "advances" | "status" | "open" | "moved"
+    > = {}
+  ) =>
     issues
       .filter((row) => {
         const ids = (row.advances ?? []).map((relation) => relation.id);
@@ -157,7 +159,7 @@ function Address() {
 }
 
 function page(
-  answer: Priorities,
+  answer: PrioritiesV2,
   issues: IssueSummary[] = [],
   writer = true,
   {
@@ -231,9 +233,7 @@ function page(
   const writtenElsewhere = (id: string, overrides: Partial<PriorityRow>) => {
     const written = {
       ...answer,
-      priorities: (answer.priorities ?? []).map((row) =>
-        row.id === id ? { ...row, ...overrides } : row
-      ),
+      items: (answer.items ?? []).map((row) => (row.id === id ? { ...row, ...overrides } : row)),
     };
     priorities.mockResolvedValue(written);
     act(() => client.setQueryData(prioritiesQuery().queryKey, written));
@@ -255,7 +255,7 @@ function page(
 }
 
 const FIFTEEN = body({
-  priorities: [
+  items: [
     priority("legion-first", {
       title: "Legion works reliably first",
       description: "The first line.\nThe rest of it, which the row shows when it is open.",
@@ -287,7 +287,6 @@ const R6_COLUMNS = ["Key", "Title", "Status", "Claimed by", "Updated", "Project"
 const OTHER_COLUMNS = [
   "Priority",
   "Queue",
-  "Epic",
   "Assignee",
   "Created by",
   "Labels",
@@ -300,8 +299,8 @@ test("the page opens on the priorities, and each fault is a tab of its own the a
   page(
     body({
       ...FIFTEEN,
-      work_under_no_priority: { by_project: { CORE: 1 }, count: 1, issues: null },
-      priority_work_parked: { by_priority: { "linkage-closure": 1 }, count: 1, issues: null },
+      work_under_no_priority: { count: 1 },
+      priority_work_parked: { count: 1 },
     }),
     [issue("CORE-1"), issue("CORE-9", ["linkage-closure"], { status: "backlog" })]
   );
@@ -644,11 +643,11 @@ async function addFromEmptyPage(user: UserEvent, title: string): Promise<void> {
 
 interface PageReads {
   readonly client: QueryClient;
-  readonly priorities: { mockResolvedValue(answer: Priorities): unknown };
+  readonly priorities: { mockResolvedValue(answer: PrioritiesV2): unknown };
 }
 
 async function firstWrittenElsewhere({ client, priorities }: PageReads): Promise<void> {
-  priorities.mockResolvedValue(body({ priorities: [priority("theirs", { title: "Theirs" })] }));
+  priorities.mockResolvedValue(body({ items: [priority("theirs", { title: "Theirs" })] }));
   await act(() => client.invalidateQueries({ queryKey: prioritiesQuery().queryKey }));
   await screen.findByRole("row", { name: "#1 Theirs" });
 }
@@ -657,7 +656,7 @@ async function landFirst(
   { priorities }: Pick<PageReads, "priorities">,
   held: { resolve(created: Priority): void }
 ): Promise<void> {
-  priorities.mockResolvedValue(body({ priorities: [priority("first", { title: "First" })] }));
+  priorities.mockResolvedValue(body({ items: [priority("first", { title: "First" })] }));
   await act(async () => held.resolve(saved("first")));
   await screen.findByRole("row", { name: "#1 First" });
 }
@@ -666,7 +665,7 @@ test("the first priority added from the empty page leaves the keyboard focus on 
   const user = userEvent.setup();
   const { create, priorities } = page(body({ empty: "No priority has been written yet." }));
   create.mockImplementation(async () => {
-    priorities.mockResolvedValue(body({ priorities: [priority("first", { title: "First" })] }));
+    priorities.mockResolvedValue(body({ items: [priority("first", { title: "First" })] }));
     return saved("first");
   });
   await screen.findByText("No priority has been written yet.");
@@ -680,12 +679,34 @@ test("the first priority added from the empty page leaves the keyboard focus on 
   expect(document.activeElement).toBe(tableNewPriority());
 });
 
+test("the first priority added from the empty page leaves the keyboard focus on More where the table's bar is narrower than 640 px", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const restore = layOutBar({ width: 342 });
+  try {
+    const view = page(EMPTY);
+    await screen.findByText(EMPTY_SAID);
+    const held = Promise.withResolvers<Priority>();
+    view.create.mockImplementation(() => held.promise);
+    await addFromEmptyPage(user, "First");
+    await landFirst(view, held);
+    const bar = controlBar(
+      "the priorities table",
+      screen.getByRole("region", { name: "Priorities" })
+    );
+    await waitFor(() => expect(within(bar).getByRole("button", { name: "More" })).toHaveFocus());
+  } finally {
+    restore();
+    sizes.restore();
+  }
+});
+
 test("a first priority whose Add the reader stopped, read made after it, leaves the keyboard focus on the table's New priority", async () => {
   await onFakeClock(async () => {
     const user = userOnFakeClock();
     const view = page(EMPTY);
     const { client, create, priorities } = view;
-    create.mockRejectedValue(new NetworkError("/api/v1/priorities", new TypeError("Failed")));
+    create.mockRejectedValue(new NetworkError("/api/v2/priorities", new TypeError("Failed")));
     await tick(100);
     act(() => emptyNewPriority().focus());
     await user.keyboard("{Enter}");
@@ -695,7 +716,7 @@ test("a first priority whose Add the reader stopped, read made after it, leaves 
     expect(create).toHaveBeenCalled();
     expect(document.activeElement).toBe(emptyNewPriority());
     await tick(SEND_DEADLINE_MS + 1_000);
-    const read = Promise.withResolvers<Priorities>();
+    const read = Promise.withResolvers<PrioritiesV2>();
     priorities.mockImplementation(() => read.promise);
     const [late] = writesOf(client).rows();
     expect(late?.status).toBe("late");
@@ -704,9 +725,7 @@ test("a first priority whose Add the reader stopped, read made after it, leaves 
     });
     await tick(2_000);
     expect(writesOf(client).rows()[0]?.status).toBe("refused");
-    await act(async () =>
-      read.resolve(body({ priorities: [priority("first", { title: "First" })] }))
-    );
+    await act(async () => read.resolve(body({ items: [priority("first", { title: "First" })] })));
     await tick(1_000);
     await onRealTurns(
       () => screen.queryByRole("row", { name: "#1 First" }) !== null,
@@ -822,20 +841,19 @@ test("a row counts the work in flight, waiting and in backlog or icebox, shows i
       edge: words.parentElement?.className.split(" ").includes("justify-end"),
       name,
       width: header.style.width,
-      words: words.className,
+      words: words.className.split(" ").includes("text-right"),
     }).toEqual({
       cell: ["block", "text-right"],
       edge: true,
       name,
       width: "76px",
-      words: "flex min-w-0 items-center gap-1 text-right",
+      words: true,
     });
   }
   const newest = screen.getByRole("columnheader", { name: /^Newest event/ });
-  expect([
-    newest.style.width,
-    within(newest).getByRole("button", { name: "Newest event" }).className,
-  ]).toEqual(["104px", "flex min-w-0 items-center gap-1 text-left"]);
+  expect(newest.style.width).toBe("104px");
+  expect(within(newest).getByRole("button", { name: "Newest event" })).toHaveClass("text-left");
+  expect(within(newest).getByText("Newest event")).not.toHaveClass("truncate");
 
   await user.click(
     within(screen.getByRole("region", { name: "Priorities" })).getByRole("button", {
@@ -872,13 +890,13 @@ test("a row's chevron says whether the row is open, and keeps the focus as it op
   await screen.findByRole("row", { name: "#1 Legion works reliably first" });
   const chevron = screen.getByRole("button", { name: "Open #1 Legion works reliably first" });
   expect(chevron).toHaveAttribute("aria-expanded", "false");
-  expect(chevron.querySelector("[data-icon]")).toHaveAttribute("data-icon", "chevron-right");
+  expect(chevron.querySelector("[data-icon]")).toHaveAttribute("data-icon", "triangle-right");
 
   await user.click(chevron);
   await editors.named("Description of #1");
   expect(chevron).toHaveAccessibleName("Close #1 Legion works reliably first");
   expect(chevron).toHaveAttribute("aria-expanded", "true");
-  expect(chevron.querySelector("[data-icon]")).toHaveAttribute("data-icon", "chevron-down");
+  expect(chevron.querySelector("[data-icon]")).toHaveAttribute("data-icon", "triangle-down");
   expect(chevron).toHaveFocus();
 
   await user.keyboard("{Enter}");
@@ -898,7 +916,7 @@ test("a closed row runs a description's paragraphs together, a reference read as
   });
   page(
     body({
-      priorities: [
+      items: [
         priority("local-testing", {
           description:
             "Start with dispatch://CORE-1.\n\nEvery reader of **this** deployment reaches the same corpus.",
@@ -921,7 +939,7 @@ test("a closed row draws its description's excerpt from the tree the priorities 
   restores.push(parses.restore);
   page(
     body({
-      priorities: [
+      items: [
         priority("legion-first", {
           description: "The **opening** line.\n\nThe rest of it.",
           description_tree: tree,
@@ -950,7 +968,7 @@ test("a closed row's excerpt names its references from the priorities read and r
   const alice = { id: "alice", kind: "user" as const };
   page(
     body({
-      priorities: [
+      items: [
         priority("cites", {
           description:
             "The method is dispatch://CORE-1/ask/ask-1, as dispatch://CORE-1/comment/c-1 says, after CORE-2.",
@@ -1084,9 +1102,10 @@ test("a blank title keeps the New priority form open and the focus in its title 
   const submits = mock();
   form.addEventListener("submit", submits);
   await user.tab();
+  expect(within(form).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  await user.click(add);
   expect(add).toHaveFocus();
   await user.keyboard("{Enter}");
-  await user.click(add);
   expect(submits).not.toHaveBeenCalled();
   expect(screen.getByRole("form", { name: "New priority" })).toBe(form);
   expect(create).not.toHaveBeenCalled();
@@ -1095,6 +1114,8 @@ test("a blank title keeps the New priority form open and the focus in its title 
   expect(add).not.toHaveAttribute("aria-disabled");
   expect(add).toHaveAccessibleDescription("");
   expect(add).not.toHaveAttribute("title");
+  await user.tab();
+  expect(add).toHaveFocus();
   await user.click(add);
   expect(submits).toHaveBeenCalledTimes(1);
 });
@@ -1364,11 +1385,11 @@ test("a grouped table counts each group in the plural its rows are called by", a
   const user = userEvent.setup();
   page(
     body({
-      priorities: [
+      items: [
         priority("legion-first", { title: "Legion works reliably first" }),
         priority("oss-verify", { title: "OSS Verify" }),
       ],
-      work_under_no_priority: { by_project: { CORE: 2 }, count: 2, issues: null },
+      work_under_no_priority: { count: 2 },
     }),
     [issue("CORE-1"), issue("CORE-2")]
   );
@@ -1402,7 +1423,7 @@ test("j and k walk the table of the tab chosen from anywhere on the page", async
   page(
     body({
       ...FIFTEEN,
-      work_under_no_priority: { by_project: { CORE: 2 }, count: 2, issues: null },
+      work_under_no_priority: { count: 2 },
     }),
     [issue("CORE-1"), issue("CORE-2")]
   );

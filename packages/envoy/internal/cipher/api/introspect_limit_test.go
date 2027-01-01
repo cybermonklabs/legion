@@ -41,14 +41,14 @@ func bucketIsolationRows() []bucketIsolationRow {
 		{method: "GET", pattern: "/v1/person-signins", query: "?person=" + testApprover},
 		{method: "POST", pattern: "/v1/person-signins/{id}/revoke", body: `{"person":"` + testApprover + `"}`},
 		{method: "POST", pattern: "/v1/person-subjects/revoke", body: `{"person":"` + testApprover + `","issuer":"https://accounts.google.com","subject":"1","holder_subject":"1"}`},
+		{method: "POST", pattern: "/v1/access-losses", body: `{}`},
 		{method: "GET", pattern: "/v1/grant-log", query: "?since=2026-01-01T00:00:00Z&until=2026-01-02T00:00:00Z"},
-		{method: "POST", pattern: "/v1/oauth/exchange/actor-bindings", body: `{}`},
-		{method: "POST", pattern: "/v1/oauth/exchange/actor-bindings/end", body: `{}`},
 		{method: "POST", pattern: "/v1/oauth/exchange/pod-sessions", body: `{}`},
 		{method: "POST", pattern: "/v1/oauth/exchange/pod-sessions/release", body: `{}`},
 		{method: "GET", pattern: "/v1/project-repositories", query: "?project=PRIV"},
 		{method: "POST", pattern: "/v1/github/app-operations", body: `{}`},
 		{method: "GET", pattern: "/v1/nats-hold"},
+		{method: "PUT", pattern: "/v1/groups", body: `{}`},
 		{method: "PUT", pattern: "/v1/nats-hold", body: `{}`},
 		{method: "POST", pattern: "/v1/nats-hold/restore", body: `{}`},
 		{method: "PUT", pattern: "/v1/nats-hold/records", body: `{}`},
@@ -56,6 +56,7 @@ func bucketIsolationRows() []bucketIsolationRow {
 		{method: "DELETE", pattern: "/v1/nats-hold/records"},
 		{method: "PUT", pattern: "/v1/nats-hold/cutover", body: `{}`},
 		{method: "GET", pattern: "/v1/nats-hold/cutover"},
+		{method: "POST", pattern: "/v1/nats/ends", body: `{}`},
 		{method: "GET", pattern: "/v1/nats/sessions/{session}/path"},
 		{method: "PUT", pattern: "/v1/nats/sessions/{session}/path", body: `{}`},
 		{method: "GET", pattern: "/v1/nats/sessions"},
@@ -74,8 +75,7 @@ func (row bucketIsolationRow) call(t *testing.T, ts *testServer, client *http.Cl
 	switch row.pattern {
 	case "/v1/grant-log":
 		bearer = ts.accountToken(t, reviewAccount, "", time.Hour)
-	case "/v1/oauth/exchange/actor-bindings", "/v1/oauth/exchange/actor-bindings/end",
-		"/v1/oauth/exchange/pod-sessions", "/v1/oauth/exchange/pod-sessions/release":
+	case "/v1/oauth/exchange/pod-sessions", "/v1/oauth/exchange/pod-sessions/release":
 		bearer = ts.accountToken(t, daemonAccount, "", time.Hour)
 	}
 	contentType := row.contentType

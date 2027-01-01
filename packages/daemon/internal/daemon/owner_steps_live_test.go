@@ -340,17 +340,8 @@ func (l *ownerStepsLive) waitNews(c *stepClaimant, id string) api.WaitNewsRespon
 	return answer
 }
 
-func (l *ownerStepsRig) holdsNoSlot(key string) error {
-	l.t.Helper()
-	if active := l.d.state().Admission.Active; slices.Contains(active, key) {
-		return fmt.Errorf("the issues holding an admission slot are %v, and %s is among them", active, key)
-	}
-	return nil
-}
-
-func (l *ownerStepsRig) standingWait(key string) *api.WaitView {
-	l.t.Helper()
-	for _, wait := range l.d.state().Issues[key].Waits {
+func standingWait(s api.State, key string) *api.WaitView {
+	for _, wait := range s.Issues[key].Waits {
 		if wait != nil {
 			return wait
 		}
@@ -361,18 +352,18 @@ func (l *ownerStepsRig) standingWait(key string) *api.WaitView {
 func (l *ownerStepsRig) awaitNoSlot(key string, declared api.WaitView) {
 	t := l.t
 	t.Helper()
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+" to give its admission slot back for its worker's declared wait "+declared.ID, func() bool {
-		stands := l.standingWait(key)
-		return l.holdsNoSlot(key) == nil && stands != nil && stands.ID == declared.ID
-	})
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+" to give its admission slot back for its worker's declared wait "+declared.ID, l.d.stateMeets(func(s api.State) bool {
+		stands := standingWait(s, key)
+		return !slices.Contains(s.Admission.Active, key) && stands != nil && stands.ID == declared.ID
+	}))
 }
 
 func (l *ownerStepsRig) awaitSlot(key string) {
 	t := l.t
 	t.Helper()
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+" to take its admission slot back once its worker's wait ended", func() bool {
-		return l.holdsNoSlot(key) != nil && l.standingWait(key) == nil
-	})
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+" to take its admission slot back once its worker's wait ended", l.d.stateMeets(func(s api.State) bool {
+		return slices.Contains(s.Admission.Active, key) && standingWait(s, key) == nil
+	}))
 }
 
 func (l *ownerStepsRig) settlementTold(c *stepClaimant, number int) []listenerPublish {

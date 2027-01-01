@@ -1,7 +1,11 @@
 package cievents
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -10,13 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Reader reads Dispatch's CI record of one head (Read): the one read of CI evidence the results
-// routes, the check states settler and the merge bot gate make.
+// Reader reads Dispatch's CI record of one head (Read).
 type Reader interface {
 	Read(ctx context.Context, repo, sha string) (Head, error)
 }
 
-// StoreReader is the Reader of the record in a database.
+// HeadsReader also reads the record of many heads in one pass (ReadHeads), as an issue's results do.
+type HeadsReader interface {
+	Reader
+	ReadHeads(ctx context.Context, refs []HeadRef) ([]Head, error)
+}
+
+// StoreReader is the HeadsReader of the record in a database.
 type StoreReader struct {
 	Queryer store.Queryer
 }
@@ -26,8 +35,13 @@ func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
 	return Read(ctx, r.Queryer, repo, sha)
 }
 
-// Checks is h as the check selection reads it (SelectionInput): a commit status proves no check
-// (INFRA-7179 spec v28), so the view holds no commit status, no gap a commit status alone holds
+// ReadHeads is the record of each of refs in r's database (ReadHeads).
+func (r StoreReader) ReadHeads(ctx context.Context, refs []HeadRef) ([]Head, error) {
+	return ReadHeads(ctx, r.Queryer, refs)
+}
+
+// Checks is h as the check selection reads it (SelectionInput): a commit status proves no check,
+// so the view holds no commit status, no gap a commit status alone holds
 // (Gap.FromStatus) and, where the record holds only statuses of the head (StatusOnly), no row of it.
 // It is the one view of the record the results routes, the merge gate's choice of a check's CI and
 // the check states settler read; the merge window and the backfill read h whole, statuses and their
@@ -73,6 +87,7 @@ func (h Head) statusContexts() map[string]bool {
 // its answer says a run Dispatch writes proves no check. The caller sets the CI checks map, whether
 // the head is an open pull request's current head, and the words that name the head.
 func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writtenOnly []string) {
+	h = selectionFacts(h, dispatch)
 	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites)), RunsWhole: true}
 	written, kept := map[string]bool{}, map[string]bool{}
 	read := h.Checks()
@@ -153,6 +168,81 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 		return "", false
 	}
 	return input, writtenOnly
+}
+
+func selectionFacts(h Head, dispatch DispatchChecks) Head {
+	facts := Head{Known: h.Known, StatusOnly: h.StatusOnly, Missing: slices.Clone(h.Missing)}
+	var written []cievidence.CheckRun
+	for _, run := range h.Runs {
+		if dispatch.Written(run) {
+			written = append(written, cievidence.CheckRun{Name: run.Name, AppID: run.AppID, CheckSuiteID: run.CheckSuiteID})
+			continue
+		}
+		facts.Runs = append(facts.Runs, cievidence.CheckRun{ID: run.ID, AppID: run.AppID, AppSlug: run.AppSlug, Name: run.Name,
+			Status: run.Status, Conclusion: run.Conclusion, StartedAt: run.StartedAt, CompletedAt: run.CompletedAt, URL: run.URL,
+			CheckSuiteID: run.CheckSuiteID})
+	}
+	slices.SortFunc(written, func(a, b cievidence.CheckRun) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.AppID, b.AppID), cmp.Compare(a.CheckSuiteID, b.CheckSuiteID))
+	})
+	facts.Runs = append(facts.Runs, slices.Compact(written)...)
+	for _, suite := range h.Suites {
+		kept := Suite{ID: suite.ID, AppID: suite.AppID}
+		if suite.Workflow != nil {
+			workflow := Workflow{Path: suite.Workflow.Path, Event: suite.Workflow.Event, RunID: suite.Workflow.RunID}
+			for _, attempt := range suite.Workflow.Attempts {
+				workflow.Attempts = append(workflow.Attempts, Attempt{Number: attempt.Number, StartedAt: attempt.StartedAt})
+			}
+			kept.Workflow = &workflow
+		}
+		facts.Suites = append(facts.Suites, kept)
+	}
+	for _, status := range h.Statuses {
+		facts.Statuses = append(facts.Statuses, cievidence.Status{Context: status.Context})
+	}
+	return facts
+}
+
+// SelectionRevision is a digest of what SelectionInput reads of h (selectionFacts) to answer a
+// check that is not one Dispatch writes: a change of it can change such a check's answer, and no
+// other change of h can. The runs of the merge window and the merge bot (DispatchChecks.Written)
+// count only through the App of their suite, which decides whether a gap of that suite touches a
+// check, so each gap carries that App and a post of the bot's own check moves nothing else. Of
+// the suites, only a GitHub Actions suite's workflow is read beyond its App. The verdict App's
+// own run counts here as any run.
+func SelectionRevision(h Head) (string, error) {
+	facts := selectionFacts(h, DispatchChecks{})
+	apps := make(map[int64]int64, len(facts.Runs)+len(facts.Suites))
+	for _, run := range facts.Runs {
+		if run.CheckSuiteID != 0 && run.AppID != 0 {
+			apps[run.CheckSuiteID] = run.AppID
+		}
+	}
+	for _, suite := range facts.Suites {
+		if suite.AppID != 0 {
+			apps[suite.ID] = suite.AppID
+		}
+	}
+	type suiteGap struct {
+		Gap
+		App int64
+	}
+	gaps := make([]suiteGap, len(facts.Missing))
+	for i, gap := range facts.Missing {
+		gaps[i] = suiteGap{gap, apps[gap.SuiteID]}
+	}
+	facts.Missing = nil
+	facts.Runs = slices.DeleteFunc(facts.Runs, func(run cievidence.CheckRun) bool { return DispatchChecks{}.Written(run) })
+	facts.Suites = slices.DeleteFunc(facts.Suites, func(suite Suite) bool { return suite.Workflow == nil })
+	encoded, err := json.Marshal(struct {
+		Facts Head
+		Gaps  []suiteGap
+	}{facts, gaps})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func (g Gap) words() string {

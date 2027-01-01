@@ -3,16 +3,21 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
@@ -39,7 +44,7 @@ func (socket *relaySocket) frameVerdict(shown string, msg *nats.Msg) (frameVerdi
 	if relayNoticeClaimed(msg.Data) {
 		return socket.noticeVerdict(msg, subject)
 	}
-	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, subject, origin, msg.Data)), nil
+	return socket.judge(subject, origin, msg.Data), nil
 }
 
 func relayFrameCopy(shown string, header nats.Header) (subject, origin string, ok bool) {
@@ -67,10 +72,22 @@ func relayHeaderVariant(header nats.Header, names ...string) (string, string, bo
 	return "", "", false
 }
 
+func (socket *relaySocket) judge(subject, origin string, data []byte) frameVerdict {
+	checked, refusal := copyrules.ReadStoredFrame(subject, data)
+	if refusal != "" {
+		return frameEnds(refusal)
+	}
+	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, checkedCopyScope(socket.session, origin, checked))
+}
+
 func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVerdict, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), relaySocketNoticeCheckWait)
 	defer cancel()
 	subject, seq, streamID, err := relayNoticeIdentity(msg.Header)
+	if err != nil {
+		return noticeHold(withheldNoticeUnread), err
+	}
+	registered, err := relayNoticeProjects(msg.Header)
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
 	}
@@ -84,39 +101,68 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
 	}
-	if reason := bus.LaneMessageRefusal(original); reason != "" {
+	checked, refusal := copyrules.ReadStoredFrame(original.Subject, original.Data)
+	if refusal != "" {
+		return frameVerdict{action: frameEnd, reason: refusal, storedSubject: original.Subject}, nil
+	}
+	if reason := copyrules.LaneMessageRefusal(original.Subject, original.HeaderBlock); reason != "" {
 		return frameVerdict{action: frameEnd, reason: reason, storedSubject: original.Subject}, nil
 	}
-	if bytes.Equal(msg.Data, original.Data) {
+	if registered == nil && bytes.Equal(msg.Data, original.Data) {
 		socket.endNoticeHolds()
-		return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, original.Subject, original.Keep.Origin, msg.Data)), nil
+		return socket.judge(original.Subject, original.Keep.Origin, msg.Data), nil
 	}
-	verdict := edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, original.Subject, original.Keep.Origin, original.Data))
+	basis := original.Data
+	if registered != nil {
+		relayed := cutForProjects(checkedCopyScope(socket.session, original.Keep.Origin, checked), registered)
+		if relayed.action != framePass {
+			return noticeHold(withheldNoticeNotCanonical), fmt.Errorf("the message at stream sequence %d cannot be cut for the projects %q that the frame names", original.Sequence, registered)
+		}
+		basis = relayed.data(original.Data)
+	}
+	verdict := socket.judge(original.Subject, original.Keep.Origin, basis)
 	if verdict.action != framePass {
 		return verdict, nil
 	}
-	original.Data = verdict.data(original.Data)
-	if err := socket.canonicalNotice(msg, subject, original, streamID); err != nil {
+	cut := verdict.data(basis)
+	verdict.projected = nil
+	if registered == nil {
+		basis = cut
+	}
+	notice, err := socket.readNotice(msg, subject, streamID, original.Sequence)
+	if err != nil {
 		return noticeHold(withheldNoticeNotCanonical), err
 	}
+	epochless, err := notice.canonical(basis)
+	if err != nil {
+		return noticeHold(withheldNoticeNotCanonical), err
+	}
+	if registered != nil {
+		shown, _, err := frameprojects.WithoutListenerFields(cut)
+		if err != nil {
+			return frameUnread(err), err
+		}
+		if verdict.projected, err = notice.replacement(shown, epochless); err != nil {
+			return noticeHold(withheldNoticeNotCanonical), err
+		}
+	}
 	socket.endNoticeHolds()
-	verdict.projected = nil
 	return verdict, nil
 }
 
 func (socket *relaySocket) noticeOriginal(ctx context.Context, shown, stored string, seq uint64) (bus.StoredMessage, error) {
-	original, err := storedMessageOn(ctx, socket.sockets.client, stored, seq)
-	if err == nil || stored == shown {
-		return original, err
+	original, err := readStoredAt(ctx, socket.sockets.client, stored, seq)
+	switch {
+	case err != nil:
+		return bus.StoredMessage{}, err
+	case original.Subject == stored:
+		return original, nil
+	case original.Subject != shown:
+		return bus.StoredMessage{}, fmt.Errorf("the message at sequence %d is on neither %s nor %s", seq, stored, shown)
+	case original.Keep.Origin != stored:
+		return bus.StoredMessage{}, fmt.Errorf("the message at sequence %d of %s was first published on %s, not %s", seq, shown, original.Keep.Origin, stored)
 	}
-	copied, copiedErr := storedMessageOn(ctx, socket.sockets.client, shown, seq)
-	if copiedErr == nil && copied.Keep.Origin != stored {
-		copiedErr = fmt.Errorf("the message at sequence %d of %s was first published on %s, not %s", seq, shown, copied.Keep.Origin, stored)
-	}
-	if copiedErr != nil {
-		return bus.StoredMessage{}, errors.Join(err, copiedErr)
-	}
-	return copied, nil
+	return original, nil
 }
 
 func relayNoticeIdentity(header nats.Header) (subject string, seq uint64, streamID string, err error) {
@@ -136,38 +182,92 @@ func relayNoticeIdentity(header nats.Header) (subject string, seq uint64, stream
 	return header[bus.RelayHeaderSubject][0], seq, header[bus.RelayHeaderStreamID][0], nil
 }
 
-func (socket *relaySocket) canonicalNotice(msg *nats.Msg, subject string, original bus.StoredMessage, streamID string) error {
-	limit := socket.sockets.client.PayloadLimit()
-	headerBytes := int64(bus.MessageBytes(msg) - len(msg.Data))
-	frameSize := int64(len(original.Data)) + headerBytes
+func relayNoticeProjects(header nats.Header) ([]string, error) {
+	const name = bus.RelayHeaderProjects
+	if _, key, varied := relayHeaderVariant(header, name); varied {
+		return nil, fmt.Errorf("the frame names %s as %q", name, key)
+	}
+	values, named := header[name]
 	switch {
-	case limit <= 0:
-		return fmt.Errorf("the socket's connection knows no max payload, so the message at stream sequence %d is none too large to relay", original.Sequence)
-	case frameSize <= limit:
-		return fmt.Errorf("the message at stream sequence %d reaches the session in a frame of %d bytes, which the max payload of %d takes: it is relayed as itself, never as a notice", original.Sequence, frameSize, limit)
+	case !named:
+		return nil, nil
+	case len(values) != 1:
+		return nil, fmt.Errorf("the frame names %s %d times, want once", name, len(values))
+	}
+	projects := strings.Split(values[0], " ")
+	if err := oauthwire.ValidProjects(projects); err != nil {
+		return nil, fmt.Errorf("read %s: %w", name, err)
+	}
+	return projects, nil
+}
+
+type claimedNotice struct {
+	data                                       []byte
+	event                                      bus.SessionMessage
+	streamID                                   string
+	limit, eventHeader, noticeHeader, issuedAt int64
+}
+
+func (socket *relaySocket) readNotice(msg *nats.Msg, subject, streamID string, seq uint64) (claimedNotice, error) {
+	limit := socket.sockets.client.PayloadLimit()
+	if limit <= 0 {
+		return claimedNotice{}, fmt.Errorf("the socket's connection knows no max payload, so the message at stream sequence %d is none too large to relay", seq)
 	}
 	raw, named, err := roleframe.JSONField(roleframe.TrimBOM(msg.Data), "issued_at")
 	if err != nil || !named {
-		return fmt.Errorf("the notice names no single issued_at: %v", err)
+		return claimedNotice{}, fmt.Errorf("the notice names no single issued_at: %v", err)
 	}
 	issuedAt, err := strconv.ParseInt(string(raw), 10, 64)
 	if err != nil {
-		return fmt.Errorf("the notice's issued_at %.40s is no time in milliseconds", raw)
+		return claimedNotice{}, errors.New("the notice's issued_at is no time in milliseconds")
 	}
-	message := newTooLargeMessage(bus.SessionMessage{StreamSeq: original.Sequence, Subject: subject, Data: original.Data},
-		streamID, frameSize, limit, issuedAt)
+	header := maps.Clone(msg.Header)
+	delete(header, bus.RelayHeaderProjects)
+	return claimedNotice{
+		data: msg.Data, event: bus.SessionMessage{StreamSeq: seq, Subject: subject}, streamID: streamID, limit: limit, issuedAt: issuedAt,
+		eventHeader: int64(bus.MessageBytes(&nats.Msg{Header: header})), noticeHeader: int64(bus.MessageBytes(msg) - len(msg.Data)),
+	}, nil
+}
+
+func (n claimedNotice) fitting(data []byte, header int64, epochless bool) ([]byte, error) {
+	event := n.event
+	event.Data = data
+	message := newTooLargeMessage(event, n.streamID, int64(len(data))+header, n.limit, n.issuedAt)
+	if epochless {
+		message = message.beforeHolderEpoch()
+	}
+	notice, _, err := message.fitting(n.limit - header)
+	return notice, err
+}
+
+func (n claimedNotice) canonical(data []byte) (epochless bool, err error) {
+	if frameSize := int64(len(data)) + n.eventHeader; frameSize <= n.limit {
+		return false, fmt.Errorf("the message at stream sequence %d reaches the session in a frame of %d bytes, which the max payload of %d takes: it is relayed as itself, never as a notice", n.event.StreamSeq, frameSize, n.limit)
+	}
 	var unbuilt error
-	for _, form := range []tooLargeMessage{message, message.beforeHolderEpoch()} {
-		notice, _, err := form.fitting(limit - headerBytes)
-		if err == nil && bytes.Equal(msg.Data, notice) {
-			return nil
+	for _, epochless := range []bool{false, true} {
+		notice, err := n.fitting(data, n.noticeHeader, epochless)
+		if err == nil && bytes.Equal(n.data, notice) {
+			return epochless, nil
 		}
 		unbuilt = errors.Join(unbuilt, err)
 	}
 	if unbuilt != nil {
-		return fmt.Errorf("build the notice of the message at stream sequence %d: %w", original.Sequence, unbuilt)
+		return false, fmt.Errorf("build the notice of the message at stream sequence %d: %w", n.event.StreamSeq, unbuilt)
 	}
-	return fmt.Errorf("the frame is not a notice the relay sends of the message at stream sequence %d", original.Sequence)
+	return false, fmt.Errorf("the frame is not a notice the relay sends of the message at stream sequence %d", n.event.StreamSeq)
+}
+
+func (n claimedNotice) replacement(data []byte, epochless bool) (*json.RawMessage, error) {
+	if int64(len(data))+n.eventHeader > n.limit {
+		notice, err := n.fitting(data, n.eventHeader, epochless)
+		if err != nil {
+			return nil, err
+		}
+		data = notice
+	}
+	replaced := json.RawMessage(data)
+	return &replaced, nil
 }
 
 func (socket *relaySocket) logNoticeHold(msg *nats.Msg, subject, reason, answer string, cause error) {

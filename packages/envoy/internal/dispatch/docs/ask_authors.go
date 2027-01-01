@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -34,38 +35,43 @@ func openAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	return ids
 }
 
-func askBlockOrder(tree *pmdoc.Node) []string {
-	var ids []string
-	pmdoc.WalkCreditedBlocks(tree, func(id string) { ids = append(ids, id) })
-	return ids
-}
-
 type stampedAsk struct {
 	previous, minted string
 	copied           bool
 }
 
-func stampedAskBlocks(before, after []string) []stampedAsk {
-	var held map[string]struct{}
-	var stamped []stampedAsk
-	for index, previous := range before {
-		if after[index] == previous {
-			continue
-		}
-		if held == nil {
-			held = make(map[string]struct{}, len(after))
-			for _, id := range after {
-				held[id] = struct{}{}
-			}
-		}
-		_, copied := held[previous]
-		stamped = append(stamped, stampedAsk{previous: previous, minted: after[index], copied: copied})
-	}
+func stampAskBlockIDs(tree *pmdoc.Node) []stampedAsk {
+	_, stamped := stampAskBlockIDsWith(tree, nil)
 	return stamped
 }
 
-func (state *roomState) recordStampedAskBlocks(stamped []stampedAsk) map[string]model.Actor {
-	var carried map[string]model.Actor
+func stampAskBlockIDsWith(tree *pmdoc.Node, mint func() string) (int, []stampedAsk) {
+	blocks := pmdoc.CreditedBlocks(tree)
+	before := make([]string, len(blocks))
+	for index, block := range blocks {
+		before[index] = block.ID()
+	}
+	minted := pmdoc.EnsureBlockIDsWith(tree, mint)
+	var held map[string]struct{}
+	var stamped []stampedAsk
+	for index, previous := range before {
+		id := blocks[index].ID()
+		if id == previous {
+			continue
+		}
+		if held == nil {
+			held = make(map[string]struct{}, len(blocks))
+			for _, block := range blocks {
+				held[block.ID()] = struct{}{}
+			}
+		}
+		_, copied := held[previous]
+		stamped = append(stamped, stampedAsk{previous: previous, minted: id, copied: copied})
+	}
+	return minted, stamped
+}
+
+func (state *roomState) recordStampedAskBlocks(stamped []stampedAsk) {
 	for _, ask := range stamped {
 		if state.askBlocks != nil {
 			state.askBlocks[ask.minted] = struct{}{}
@@ -83,12 +89,7 @@ func (state *roomState) recordStampedAskBlocks(stamped []stampedAsk) map[string]
 			state.pendingAskAuthors = make(map[string]model.Actor)
 		}
 		state.pendingAskAuthors[ask.minted] = author
-		if carried == nil {
-			carried = make(map[string]model.Actor, len(stamped))
-		}
-		carried[ask.minted] = author
 	}
-	return carried
 }
 
 func (state *roomState) registerPendingAskAuthor(id string, actor model.Actor) {
@@ -105,21 +106,6 @@ func (state *roomState) registerAskAuthors(ids map[string]struct{}, actor model.
 	for id := range ids {
 		state.registerPendingAskAuthor(id, actor)
 	}
-}
-
-func (state *roomState) carriedAskAuthors(stamped []stampedAsk) map[string]model.Actor {
-	var carried map[string]model.Actor
-	for _, ask := range stamped {
-		author, recorded := state.askAuthors[ask.previous]
-		if !recorded || ask.copied {
-			continue
-		}
-		if carried == nil {
-			carried = make(map[string]model.Actor, len(stamped))
-		}
-		carried[ask.minted] = author
-	}
-	return carried
 }
 
 func (state *roomState) registerCarriedAskAuthors(authors map[string]model.Actor) {
@@ -168,6 +154,15 @@ func (state *roomState) observeAskBlocks(ids map[string]struct{}, author *model.
 	return attributed
 }
 
+func (state *roomState) observeMoreAskBlocks(ids map[string]struct{}, author *model.Actor) map[string]model.Actor {
+	if state.askBlocks == nil {
+		return nil
+	}
+	known := maps.Clone(state.askBlocks)
+	maps.Copy(known, ids)
+	return state.observeAskBlocks(known, author)
+}
+
 type askBlockSources struct {
 	observed map[string]struct{}
 	authors  map[string]model.Actor
@@ -175,7 +170,28 @@ type askBlockSources struct {
 }
 
 func (state *roomState) askSources() askBlockSources {
-	return askBlockSources{observed: maps.Clone(state.askBlocks), authors: maps.Clone(state.askAuthors)}
+	return askBlockSources{observed: maps.Clone(state.askBlocks), authors: state.unstoredAskAuthors()}
+}
+
+func (state *roomState) unstoredAskAuthors() map[string]model.Actor {
+	return state.unstoredAskAuthorsOf(func(*inflightCredit) bool { return true })
+}
+
+func (state *roomState) unstoredAskAuthorsOf(read func(*inflightCredit) bool) map[string]model.Actor {
+	unstored := make(map[string]model.Actor)
+	for _, held := range []map[string]model.Actor{state.askAuthors, state.pendingAskAuthors} {
+		for id, author := range held {
+			if !storableID(id) {
+				unstored[id] = author
+			}
+		}
+	}
+	for _, seq := range slices.Sorted(maps.Keys(state.inflight)) {
+		if record := state.inflight[seq]; read(record) {
+			maps.Copy(unstored, record.askAuthors)
+		}
+	}
+	return unstored
 }
 
 func (sources askBlockSources) author(id string, fallback model.Actor) (model.Actor, bool) {
@@ -193,20 +209,25 @@ func (sources askBlockSources) author(id string, fallback model.Actor) (model.Ac
 	return fallback, true
 }
 
-func storableAskBlockID(id string) bool {
+func storableID(id string) bool {
 	return id != "" && strings.IndexByte(id, 0) < 0
 }
 
-const askAuthorsStatement = `
+const insertAskAuthors = `
 	insert into doc_ask_block_authors (artifact_id, block_id, actor)
 	select $1::uuid, block, actor from unnest($2::text[], $3::jsonb[]) as author(block, actor)
-	on conflict (artifact_id, block_id_key(block_id)) do nothing`
+	on conflict (artifact_id, block_id_key(block_id)) do `
+
+const (
+	askAuthorsStatement       = insertAskAuthors + `nothing`
+	chosenAskAuthorsStatement = insertAskAuthors + `update set actor = excluded.actor`
+)
 
 func askAuthorsArgs(room string, authors map[string]model.Actor) ([]any, []string, error) {
 	blocks := make([]string, 0, len(authors))
 	encoded := make([]string, 0, len(authors))
 	for block, actor := range authors {
-		if !storableAskBlockID(block) {
+		if !storableID(block) {
 			continue
 		}
 		raw, err := json.Marshal(actor)
@@ -222,12 +243,16 @@ func askAuthorsArgs(room string, authors map[string]model.Actor) ([]any, []strin
 	return []any{room, blocks, encoded}, blocks, nil
 }
 
-func queueAskAuthors(ctx context.Context, tx pgx.Tx, plan *appendPlan, room string, authors map[string]model.Actor) error {
+func queueAskAuthors(ctx context.Context, tx pgx.Tx, plan *appendPlan, room string, authors map[string]model.Actor, replaces bool) error {
 	args, blocks, err := askAuthorsArgs(room, authors)
 	if err != nil || args == nil {
 		return err
 	}
-	plan.queue("record the document's ask block authors", askAuthorsStatement, args...)
+	statement := askAuthorsStatement
+	if replaces {
+		statement = chosenAskAuthorsStatement
+	}
+	plan.queue("record the document's ask block authors", statement, args...)
 	ledger := queueFor(ctx, tx)
 	if ledger == nil {
 		return nil
@@ -236,44 +261,55 @@ func queueAskAuthors(ctx context.Context, tx pgx.Tx, plan *appendPlan, room stri
 	for _, block := range blocks {
 		queued[block] = authors[block]
 	}
-	ledger.queuedAskAuthors(room, queued)
+	ledger.queuedAskAuthors(room, queued, replaces)
 	return nil
 }
 
 func recordAskAuthors(ctx context.Context, tx pgx.Tx, room string, authors map[string]model.Actor) error {
+	return writeAskAuthors(ctx, tx, room, authors, false)
+}
+
+func recordChosenAskAuthors(ctx context.Context, tx pgx.Tx, room string, chosen map[string]model.Actor) error {
+	return writeAskAuthors(ctx, tx, room, chosen, true)
+}
+
+func writeAskAuthors(ctx context.Context, tx pgx.Tx, room string, authors map[string]model.Actor, replaces bool) error {
 	var plan appendPlan
-	if err := queueAskAuthors(ctx, tx, &plan, room, authors); err != nil {
+	if err := queueAskAuthors(ctx, tx, &plan, room, authors, replaces); err != nil {
 		return err
 	}
 	return plan.send(ctx, tx)
 }
 
-func recordStampedAskAuthors(ctx context.Context, tx pgx.Tx, room string, stamped []stampedAsk, carried map[string]model.Actor) error {
-	renames := make([]stampedAsk, 0, len(stamped))
+func recordStampedAskAuthors(ctx context.Context, tx pgx.Tx, room string, stamped []stampedAsk, unstored map[string]model.Actor) error {
+	carried, err := carriedAskAuthors(ctx, tx, room, stamped, unstored)
+	if err != nil {
+		return err
+	}
+	return recordAskAuthors(ctx, tx, room, carried)
+}
+
+func carriedAskAuthors(ctx context.Context, tx pgx.Tx, room string, stamped []stampedAsk, unstored map[string]model.Actor) (map[string]model.Actor, error) {
+	var carried, recorded map[string]model.Actor
 	for _, ask := range stamped {
-		if ask.copied || !storableAskBlockID(ask.previous) || !storableAskBlockID(ask.minted) {
+		if ask.copied {
 			continue
 		}
-		renames = append(renames, ask)
-	}
-	authors := maps.Clone(carried)
-	if len(renames) > 0 {
-		recorded, err := transactionRecordedAskAuthors(ctx, tx, room)
-		if err != nil {
-			return err
+		author, held := unstored[ask.previous]
+		if !held && storableID(ask.previous) {
+			if recorded == nil {
+				var err error
+				if recorded, err = transactionRecordedAskAuthors(ctx, tx, room); err != nil {
+					return nil, err
+				}
+			}
+			author, held = recorded[ask.previous]
 		}
-		for _, ask := range renames {
-			author, replaced := recorded[ask.previous]
-			if _, held := authors[ask.minted]; held || !replaced {
-				continue
-			}
-			if authors == nil {
-				authors = make(map[string]model.Actor, len(renames))
-			}
-			authors[ask.minted] = author
+		if held {
+			mergeInto(&carried, map[string]model.Actor{ask.minted: author})
 		}
 	}
-	return recordAskAuthors(ctx, tx, room, authors)
+	return carried, nil
 }
 
 func transactionRecordedAskAuthors(ctx context.Context, tx pgx.Tx, room string) (map[string]model.Actor, error) {
@@ -282,9 +318,9 @@ func transactionRecordedAskAuthors(ctx context.Context, tx pgx.Tx, room string) 
 		return nil, err
 	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
-		for block, actor := range ledger.askAuthors[room] {
-			if _, held := recorded[block]; !held {
-				recorded[block] = actor
+		for block, queued := range ledger.askAuthors[room] {
+			if _, held := recorded[block]; queued.replaces || !held {
+				recorded[block] = queued.actor
 			}
 		}
 	}
@@ -322,7 +358,7 @@ func deleteSettledAskAuthors(ctx context.Context, tx pgx.Tx, room string, indexe
 	}
 	kept := make([]string, 0, len(held))
 	for block := range held {
-		if storableAskBlockID(block) {
+		if storableID(block) {
 			kept = append(kept, block)
 		}
 	}

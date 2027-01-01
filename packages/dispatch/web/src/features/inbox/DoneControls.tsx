@@ -1,24 +1,26 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from "react";
-
+import type { MyAnswerRow, MyAnswerToken } from "@legion/contracts";
+import { Button, ToolbarButton } from "@legion/design/ui";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
-import { myAgreementsKey } from "../../api/queries";
-import type { MyAnswerRow, MyAnswerToken } from "../../api/types";
-import { controlPadding } from "../../components/control-names";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import {
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  surfaceMutedBg,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AgentName } from "../refs/AgentName";
-import { refusedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { doubtedNote } from "../writes/keyed-write";
+import { refusedNote, useDrawn, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
+import { useWrites } from "../writes/useWrites";
+import { type AgreePress, agreeWrite } from "./agree-write";
 import {
   answeredThroughApproveToken,
   handledWord,
@@ -29,8 +31,6 @@ import {
 import { DONE_WORDS } from "./done-words";
 import type { AnsweredAsk } from "./list-row";
 import type { DoneMarks } from "./useInboxThreadRows";
-
-const ACT_CONTROL = `shrink-0 rounded-lg border text-sm font-medium ${controlPadding.compact} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
 
 export const DONE_AGREE_SELECTOR = "[data-done-agree]";
 const DONE_CARD_SELECTOR = "[data-done-card]";
@@ -84,61 +84,105 @@ export function useDoneView(
 
 export function DoneControl({ done, onPress }: { done: boolean; onPress: () => void }): ReactNode {
   return (
-    <button
+    <ToolbarButton
       aria-pressed={done}
-      className={`shrink-0 rounded-lg text-sm font-medium ${controlPadding.compact} ${secondaryButtonText} flex items-center gap-2 whitespace-nowrap ${done ? surfaceMutedBg : ""}`}
       data-done-control=""
+      glyph="check-box"
+      label={DONE_WORDS.name}
       onClick={onPress}
-      type="button"
-    >
-      <span aria-hidden="true">☑</span>
-      {DONE_WORDS.name}
-    </button>
+      tone={done ? "pressed" : "quiet"}
+    />
   );
 }
 
-interface AgreePress {
-  readonly agreed: boolean;
-  readonly askId: string;
-  readonly eventId: number;
+function useClaimedRefusal(
+  owns: (key: string) => boolean,
+  standing: "here" | "left" | "saved"
+): (how: "settle" | "unclaim") => void {
+  const writes = useWrites();
+  const end = useCallback(
+    (how: "settle" | "unclaim"): void => {
+      for (const row of writes.rows()) {
+        if (row.status === "refused" && row.claimed && owns(row.pressedKey)) writes[how](row.id);
+      }
+    },
+    [owns, writes]
+  );
+  useLayoutEffect(() => {
+    if (standing === "left") end("unclaim");
+    if (standing === "saved") end("settle");
+  }, [end, standing]);
+  useLayoutEffect(() => () => end("unclaim"), [end]);
+  return end;
 }
 
 function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }): ReactNode {
   const view = useContext(DoneViewContext);
-  const queryClient = useQueryClient();
-  const write = useKeyedWrite<Result<"/api/v1/asks/{id}/agreement", "put">, AgreePress>({
-    inline: true,
+  const drawn = useDrawn(true);
+  const write = useKeyedWrite<
+    Result<"/api/v1/asks/{id}/agreement", "put">,
+    AgreePress,
+    unknown,
+    AgreePress,
+    AgreePress
+  >({
+    ...agreeWrite,
+    inline: () => drawn.current === true && "claim",
     label: (press) => (press.agreed ? "Answer agreed" : "Agree taken off"),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: myAgreementsKey }),
     request: (press) =>
       agreementRequest(press.askId, { agreed: press.agreed, answer_event_id: press.eventId }),
-    target: (press) => `agreement:${press.askId}`,
   });
   const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
-  const agreed = write.isPending && write.variables !== undefined ? write.variables.agreed : stood;
-  const press = heldPress(write.isPending || view?.marks.known === false, () =>
-    write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id })
+  const pressedHere = (sent: AgreePress) => sent.eventId === answer.event_id;
+  const standingOf = (sent: AgreePress) => {
+    if (!pressedHere(sent)) return "left";
+    if (view?.marks.known !== true) return "here";
+    const saved = sent.agreed ? stood : !view.marks.byEvent.has(sent.eventId);
+    return saved ? "saved" : "here";
+  };
+  const endClaim = useClaimedRefusal(
+    write.owns,
+    write.isError && write.variables !== undefined ? standingOf(write.variables) : "here"
   );
+  const refused = useRefusalOfSubject(write, (sent) => standingOf(sent) === "here");
+  const out = write.isPending ? write.variables : undefined;
+  const agreed = out !== undefined && pressedHere(out) ? out.agreed : stood;
+  const earlierOut = out !== undefined && !pressedHere(out);
+  const waitingId = useId();
+  const held = write.isPending || view?.marks.known === false;
+  const press = heldPress(held, () => {
+    endClaim("settle");
+    write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id });
+  });
   return (
     <>
-      <button
-        aria-disabled={press["aria-disabled"]}
+      <Button
+        aria-describedby={earlierOut ? waitingId : undefined}
         aria-pressed={agreed}
-        className={`${ACT_CONTROL} flex items-center gap-1 ${agreed ? surfaceMutedBg : ""}`}
         data-done-agree={answer.event_id}
+        icon={agreed ? "check" : undefined}
         onClick={press.onClick}
-        type="button"
+        pending={held}
       >
-        {agreed ? (
-          <span aria-hidden="true" className={linkText}>
-            ✓
-          </span>
-        ) : null}
         {agreed ? DONE_WORDS.agreed : DONE_WORDS.agree}
-      </button>
-      {write.isError ? (
+      </Button>
+      {earlierOut ? (
+        <span className={`text-xs ${textSecondaryOnCanvas}`} id={waitingId}>
+          {DONE_WORDS.agreeWaiting}
+        </span>
+      ) : null}
+      {refused ? (
         <div className="basis-full">
-          <QueryError message={refusedNote("change the Agree mark", write.error)} />
+          <QueryError
+            message={
+              doubtedNote(
+                write.error,
+                "the Agree mark",
+                "saved",
+                "Pressing it again sends a new mark."
+              ) ?? refusedNote("change the Agree mark", write.error)
+            }
+          />
         </div>
       ) : null}
     </>
@@ -168,20 +212,21 @@ export function DoneActLine({
     );
   } else if (change) {
     changeSlot = (
-      <button
-        className={ACT_CONTROL}
+      <Button
         data-done-change={answered.id}
         onClick={(event) => view?.changeAnswer(answered, event.currentTarget)}
-        type="button"
       >
         {DONE_WORDS.change}
-      </button>
+      </Button>
     );
   }
   return (
-    <div className={`flex flex-wrap items-center gap-2 ${className}`} data-done-act-line="">
+    <div
+      className={`flex flex-wrap items-center gap-2 xl:any-pointer-coarse:min-h-11 ${className}`}
+      data-done-act-line=""
+    >
       {answer.current && eventId !== undefined ? (
-        <AgreeControl answer={{ ...answer, event_id: eventId }} />
+        <AgreeControl answer={{ ...answer, event_id: eventId }} key={answer.ask_id} />
       ) : null}
       {changeSlot}
     </div>

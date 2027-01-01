@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -50,6 +51,7 @@ func TestNoticeDeliveryModelReplay(t *testing.T) {
 		{"lostReplySettlesOnce", "notice_delivery_lost_reply_replay", "receipted", 64, 8, replayNoticeLostReply},
 	} {
 		t.Run(row.witness, func(t *testing.T) {
+			t.Parallel()
 			options := modelreplay.RunOptions{Main: noticeReplayModel, Module: row.module, Seed: "0x3570", Traces: 1, Samples: row.samples, Steps: row.steps}
 			traces := runner.Run(t, options)
 			if len(traces) != options.Traces {
@@ -396,6 +398,7 @@ func replayNoticeTakeover(t *testing.T, rig *copiesRig, eventID string, keep tim
 
 func replayNoticeAtKeepEnd(t *testing.T, rig *copiesRig, eventID string, keep time.Duration) uint64 {
 	t.Helper()
+	awaitKeptHandoversIdle(t, rig.deps.delivery, noticeReplayRole)
 	rig.sweepPass()
 	lane := keptLane{role: noticeReplayRole, keepFor: keep}
 	head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, lane)
@@ -413,7 +416,7 @@ func replayNoticeDrop(t *testing.T, rig *copiesRig, eventID string, keep time.Du
 	rig.sweepPass()
 	lane := keptLane{role: noticeReplayRole, keepFor: keep}
 	head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, lane)
-	if err != nil || head.left || head.cursor != (bus.KeptRoleCursor{Kept: sequence}) {
+	if err != nil || head.left || !reflect.DeepEqual(head.cursor, bus.KeptRoleCursor{Kept: sequence}) {
 		t.Fatalf("after expiry %s has lane head %+v (%v), want no deliverable copy and the cursor through sequence %d", eventID, head, err, sequence)
 	}
 	actual := reportsOn(t, rig.harness.client, receiptReports)

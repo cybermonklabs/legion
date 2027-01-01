@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -82,20 +84,20 @@ func statesRequirement(id string) string {
 func indexStatesVersion(t *testing.T, database *store.Store, document preStoreDocument, version int, markdown string, ids []string) {
 	t.Helper()
 	ctx := context.Background()
-	blocks := make([]model.ArtifactBlock, len(ids))
+	blocks := make([]pmdoc.BlockOffset, len(ids))
 	for index, id := range ids {
 		from := strings.Index(markdown, statesRequirement(id))
 		if from < 0 {
 			t.Fatalf("version %d of %s holds no block %s", version, document.refKey, id)
 		}
-		blocks[index] = model.ArtifactBlock{ID: id, Type: "requirement", From: from, To: from + len(statesRequirement(id))}
+		blocks[index] = pmdoc.BlockOffset{ID: id, Type: "requirement", From: from, To: from + len(statesRequirement(id))}
 	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the index of version %d: %v", version, err)
 	}
 	defer tx.Rollback(ctx)
-	_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, document.artifactID, version, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+	_, won, written, err := refsindex.IndexBlocks(ctx, tx, versions.HeadForm, document.artifactID, version, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version %d of %s: %v", version, document.refKey, err)
 	}
@@ -119,7 +121,7 @@ func moveStates(t *testing.T, database *store.Store, document preStoreDocument, 
 	nodes := make([]graphstore.Node, len(moves))
 	for index, move := range moves {
 		nodes[index] = graphstore.Node{
-			Kind: refs.BlockNodeKind, ID: document.refKey + "#" + move.id, Supertag: refs.BlockSupertag,
+			Type: graphstore.TypeBlock, ID: document.refKey + "#" + move.id,
 			Visibility: graphstore.VisibilityProject, State: move.state, Project: "CORE",
 			MadeAt: at, MadeBy: censusWriter, SourceEvent: graphstore.NoEvent,
 		}
@@ -146,7 +148,7 @@ func requireStatesHeld(t *testing.T, database *store.Store, document preStoreDoc
 		if err != nil {
 			t.Fatalf("read the node of %s: %v", address, err)
 		}
-		stated, asserted, err := graphstore.CurrentValue(ctx, database.Pool, refs.BlockNodeKind, address, graphstore.AttributeState)
+		stated, asserted, err := graphstoretest.CurrentValue(ctx, database.Pool, refs.BlockNodeKind, address, graphstore.AttributeState)
 		if err != nil {
 			t.Fatalf("read the state of %s: %v", address, err)
 		}

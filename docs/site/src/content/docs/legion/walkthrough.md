@@ -1,6 +1,6 @@
 ---
 title: Walkthrough
-description: One issue going through Legion from handover to its merge, the production check your project's production_check setting opens after it, and the close when its checks pass, as you see it in Dispatch, and an example Legion daemon in the operator's terminal.
+description: One issue going through Legion from handover to merge and verified close in Dispatch, with an example daemon in the operator's terminal.
 sidebar:
   order: 6
 ---
@@ -34,12 +34,12 @@ the architect claims it, so the issue shows it as claimed by Legion's session.
 
 The architect grows the spec into a design and writes each open question as an ask block, which
 reaches the assignee's Inbox. Once every block is answered, it asks for approval with a summary.
-The Inbox opens the request in its reading column: the spec as the version to approve, with
-**Approve** and **Request changes** above it.
+The Inbox opens the request in its reading column as one card: the spec as the version to
+approve, with **Approve** and **Request changes** in the card's foot, held at the column's bottom.
 
 ![The spec's design with an open ask block: the architect's question, its recommendation, and two options to answer.](/legion/media/legion/decision-block.png)
 
-![The architect's request to approve the spec, selected in the Inbox's reading column: Approve and Request changes at the head of the column, and the version it asks about below them.](/legion/media/legion/spec-approval.png)
+![The architect's request to approve the spec, selected in the Inbox's reading column: the version it asks about, with Approve and Request changes in the card's foot at the bottom of the column.](/legion/media/legion/spec-approval.png)
 
 ## 4. The tasks run
 
@@ -51,10 +51,10 @@ The tester and reviewer can start together on the reported revision.
 
 ## 5. The pull request
 
-The pull request's body follows Legion's template: the outcome, why, the change, how it was
-proven, what is not proven, and after the merge the production check your project asks for. Legion's reviewer approves it
-as the review App. In Dispatch, the issue's Details, which the Details button on its header opens,
-links the pull request.
+The pull request's body states the outcome, the reason, the change, the evidence and what remains to be proven.
+Its `Checks:` line points to the Verification results, including checks due after the merge.
+Legion's reviewer approves it as the review App.
+Open the issue's Details panel in Dispatch to find the pull request.
 
 ![The issue header with its Details open, and the pull request Legion opened linked there as #42.](/legion/media/legion/pull-request.png)
 
@@ -73,21 +73,13 @@ which joins every commit message of the branch, puts none of Legion's internal t
 default branch. The merge lands under the repository's own rules, the checks it requires among
 them. Dispatch records delivery and waits for the other planned deliveries and applicable checks before verified close.
 
-## 8. The production check and the close
+## 8. Checks after the merge and verified close
 
-Where the project configures `production_check`, the tester receives a check for the actual merge, in its existing session when available or a fresh one.
-When production does not carry the merge yet, or
-carries it with a requirement only the deploy can show still unobserved, it reports `pending` with
-`wake_at`, the time it wants to look again, and the daemon brings it back at that time. On the
-check's last look, such a requirement still unobserved is `pending`, which closes the check as not
-run and leaves the issue open. A requirement observed as not met is a `fail`, which Dispatch
-records as a defect for the architect to plan a new task of the issue. Nothing else starts a look of an open check. Between looks a
-message to the checking role still reaches its saved session, and it starts no look. The look that
-finds the merge in production drives the change and records a result of each check of the issue
-that runs after the merge (for a check with `subject` `production` or `graph`, at the commit
-`dispatch results` names as its program's deploy, which holds the merge), naming what woke the
-look. Dispatch keeps those results: the pull request's one `Checks:` line names
-`dispatch results --issue <KEY>`, which shows them, and the pull request's full head commit.
+When the approved Verification requires `after_merge` or `default_branch` checks, Dispatch keeps the issue open until those checks pass at each applicable delivering merge.
+Legion sends the close refusal to the architect, who can run and record missing checks or assign them to a task in the plan.
+For checks with `subject` set to `production` or `graph`, use `dispatch results --issue <KEY>` to confirm that the program's deployment runs the required revision.
+The pull request's `Checks:` line gives the command for this issue and the full pull request head.
+A requirement observed as unmet is a `fail`, which Dispatch records as a defect for the architect to address in a new task on the same issue.
 
 When the required deliveries and checks stand, each child is closed and no defect or request remains open, Dispatch sets the issue to `done`.
 

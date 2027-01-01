@@ -11,11 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -39,6 +41,7 @@ func TestTheIntakeAcknowledgesOnlyAfterTheCommit(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
 	r := newCIRig(t, writingRegistry(calls, nil), ciRigOptions{})
+	r.tuning.fetchWait = ciFetchWait
 	r.rowsTable()
 	for i := range 3 {
 		r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-%d", i), `{}`)
@@ -58,11 +61,6 @@ func TestTheIntakeAcknowledgesOnlyAfterTheCommit(t *testing.T) {
 	rows := r.rows()
 	if len(rows) != 3 {
 		t.Fatalf("the batch stored %d rows after its failed commit and its redelivery, want 3 (each once): %+v", len(rows), rows)
-	}
-	for _, row := range rows {
-		if row.txid != rows[0].txid {
-			t.Errorf("the rows were stored by transactions %d and %d, want the one commit of the redelivered batch", rows[0].txid, row.txid)
-		}
 	}
 }
 
@@ -117,6 +115,7 @@ func poisonKeysTable(t *testing.T, r *ciRig, taken string) {
 
 func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 	t.Parallel()
+	var failedApply atomic.Int64
 	for _, row := range []struct {
 		name       string
 		answer     func(context.Context, pgx.Tx, cievents.Message) error
@@ -134,27 +133,30 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 				}
 				return nil
 			}},
-		{name: "a unique violation", keys: true, wantParked: true, wantError: "23505",
+		{name: "a unique violation", keys: true, wantParked: true, wantError: pgerrcode.UniqueViolation,
 			answer: func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 				_, err := tx.Exec(ctx, `insert into ci_rig_keys (key) values ($1)`, msg.ID)
 				return err
 			}},
 		{name: "a serialization failure once", wantParked: false,
-			answer: func() func(context.Context, pgx.Tx, cievents.Message) error {
-				var failed atomic.Bool
-				return func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
-					if msg.ID == "delivery-50" && failed.CompareAndSwap(false, true) {
-						_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected serialization failure' using errcode = '40001'; end $$`)
-						return err
-					}
+			answer: func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+				if msg.ID != "delivery-50" || failedApply.Load() != 0 {
 					return nil
 				}
-			}()},
+				var txid int64
+				if err := tx.QueryRow(ctx, `select txid_current()`).Scan(&txid); err != nil {
+					return err
+				}
+				failedApply.Store(txid)
+				_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected serialization failure' using errcode = 'serialization_failure'; end $$`)
+				return err
+			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			calls := &recordingCI{}
 			r := newCIRig(t, writingRegistry(calls, row.answer), ciRigOptions{})
+			r.tuning.fetchWait = ciFetchWait
 			r.rowsTable()
 			if row.keys {
 				poisonKeysTable(t, r, "delivery-50")
@@ -173,8 +175,12 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 				t.Errorf("after a transient failure %d rows are parked and %d stored, want none parked and 100 stored once each", r.parkedCount(""), len(rows))
 			}
 			for _, stored := range rows {
-				if stored.txid != rows[0].txid {
+				if row.wantParked && stored.txid != rows[0].txid {
 					t.Errorf("rows were stored by transactions %d and %d, want the batch's one commit", rows[0].txid, stored.txid)
+					break
+				}
+				if !row.wantParked && stored.txid == failedApply.Load() {
+					t.Errorf("row %s was stored by transaction %d, whose apply had failed", stored.delivery, stored.txid)
 					break
 				}
 			}
@@ -189,7 +195,7 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyErrorButALockConf
 		if msg.ID != "delivery-7" {
 			return nil
 		}
-		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected failure'; end $$`)
+		_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected failure'; end $$`)
 		return err
 	}), ciRigOptions{})
 	r.rowsTable()
@@ -229,7 +235,7 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyErrorButALockConf
 func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies(t *testing.T) {
 	t.Parallel()
 	const conflicts, firstAlone = 6, 5
-	for _, code := range []string{"40P01", "40001", "55P03", "57014"} {
+	for _, code := range []string{pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure, pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled} {
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()
 			var mu sync.Mutex
@@ -267,7 +273,7 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 				if try > conflicts {
 					return nil
 				}
-				_, err := tx.Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
+				_, err := storetest.ConnOf(tx).Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
 				return err
 			})
 			handler.Lock = func(ctx context.Context, tx pgx.Tx, msgs []cievents.Message) error {
@@ -288,7 +294,7 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 			r := newCIRig(t, cievents.NewRegistry(handler), ciRigOptions{})
 			r.rowsTable()
 			naks := make(chan *natsgo.Msg, 1024)
-			sub, err := r.admin.ChanSubscribe("$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED."+testnatsstream.NotificationsStream+"."+ciRigDurable, naks)
+			sub, err := r.admin.ChanSubscribe("$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED."+ciRigStream+"."+ciRigDurable, naks)
 			if err != nil {
 				t.Fatalf("subscribe to the durable's hand-back advisories: %v", err)
 			}
@@ -303,7 +309,7 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 			case <-testwait.Context(t).Done():
 				t.Fatalf("the message SQLSTATE %s ended %d times never reached an apply after them", code, conflicts)
 			}
-			if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, 7); err != nil {
+			if _, err := r.js.GetMsg(ciRigStream, 7); err != nil {
 				t.Errorf("while its first successful apply waits before its commit, the broker holds no message 7 (%v), want it unacknowledged", err)
 			}
 			if info := r.consumer(); info.AckFloor.Stream >= 7 {
@@ -389,19 +395,23 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 // it an hour old, its next apply alone that the deadlock ends parks it lock_conflict, or the one
 // after where that apply read the clock before the hour, and the broker no longer holds it; when
 // the deadlock stops, the replayer applies it once, and every other message is applied once. The
-// hour is the test's own, not read from the intake. Mutants: the intake never sets
+// hour is the test's own, not read from the intake. The test ends the deadlock once a replay of the
+// row has failed on it, and moves the clock on by the replay's pause once the fetch under way then
+// has ended, so every replay the deadlock failed has set its next try before the move. Mutants: the
+// intake never sets
 // ParkLockConflict (message 7 is handed back three times at the hour; fails); the intake sets it
 // from a message's fifth delivery whatever its age (message 7 is parked at the stream's own time;
 // fails); the intake sets it from 30 deliveries (message 7, delivered about ten times before the
 // hour, is handed back three times at the hour; fails); the replayer reads no_handler rows alone
-// (the lock_conflict row is never applied; fails).
+// (the lock_conflict row is never applied; fails); a failed replay tries again only after ten
+// times its pause (the row is not applied once the clock has moved on by one pause; fails).
 func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourOld(t *testing.T) {
 	t.Parallel()
 	const parkAge = time.Hour
 	var conflicting atomic.Bool
 	conflicting.Store(true)
 	var mu sync.Mutex
-	var offsets []int64
+	var offsets []time.Duration
 	var r *ciRig
 	calls := &recordingCI{}
 	r = newCIRig(t, writingRegistry(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
@@ -409,9 +419,9 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 			return nil
 		}
 		mu.Lock()
-		offsets = append(offsets, r.tuning.offset.Load())
+		offsets = append(offsets, clockOffset(r.tuning))
 		mu.Unlock()
-		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
+		_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = 'deadlock_detected'; end $$`)
 		return err
 	}), ciRigOptions{})
 	r.rowsTable()
@@ -420,7 +430,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		defer mu.Unlock()
 		n := 0
 		for _, at := range offsets {
-			if at == int64(offset) {
+			if at == offset {
 				n++
 			}
 		}
@@ -437,7 +447,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		{"at the stream's own time, past its fifth delivery", 0, 7},
 		{"at 59 minutes", parkAge - time.Minute, 3},
 	} {
-		r.tuning.offset.Store(int64(step.offset))
+		setClockOffset(t, r.tuning, step.offset)
 		testwait.Until(t, fmt.Sprintf("%d failed applies of message 7 %s", step.applies, step.name), func() (int, bool) {
 			if _, ok := r.parked(epoch, 7); ok {
 				return 0, true
@@ -451,11 +461,11 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		if info := r.consumer(); info.AckFloor.Stream >= 7 {
 			t.Fatalf("%s, the durable's ack floor is %d, want below 7: message 7 is still unacknowledged", step.name, info.AckFloor.Stream)
 		}
-		if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, 7); err != nil {
+		if _, err := r.js.GetMsg(ciRigStream, 7); err != nil {
 			t.Fatalf("%s, the broker holds no message 7 (%v), want it unacknowledged", step.name, err)
 		}
 	}
-	r.tuning.offset.Store(int64(parkAge))
+	setClockOffset(t, r.tuning, parkAge)
 	testwait.Until(t, "message 7 to be parked, or handed back three times, an hour after the stream stored it", func() (int, bool) {
 		if _, ok := r.parked(epoch, 7); ok {
 			return 0, true
@@ -472,9 +482,19 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		t.Errorf("message 7 is parked as %+v, want reason %s with the deadlock's text", parked, cievents.ParkedLockConflict)
 	}
 	r.awaitAckFloor(last)
+	testwait.Until(t, "a replay of message 7's lock_conflict row that the deadlock fails", func() (int, bool) {
+		failed := 0
+		for _, line := range r.logged("dispatch ci intake: replay parked rows") {
+			if text, _ := line["error"].(string); strings.Contains(text, "the injected 40P01") {
+				failed++
+			}
+		}
+		return failed, failed > 0
+	})
 	conflicting.Store(false)
 	// A replay that failed while the conflict lasted tries again no sooner than its pause.
-	r.tuning.offset.Add(int64(ciReplayRetryPause))
+	r.awaitFetches(1)
+	setClockOffset(t, r.tuning, parkAge+ciReplayRetryPause)
 	testwait.Until(t, "the replayer to apply message 7's lock_conflict row", func() (ciParked, bool) {
 		row, ok := r.parked(epoch, 7)
 		return row, !ok
@@ -526,10 +546,11 @@ func suiteRepair(readAt time.Time) contracts.Envelope {
 func TestAParkedRepairIsStoredUnderItsPayloadsKind(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.NewRegistry(), ciRigOptions{})
+	stop := r.startRepairLane()
 	seq := r.publish(suiteRepair(time.Now().UTC()))
-	_, stop := r.start()
-	r.awaitAckFloor(seq)
-	parked, ok := r.parked(r.streamEpoch(), seq)
+	r.awaitRepairFloor(seq)
+	epoch := r.epochOf(testnatsstream.NotificationsStream)
+	parked, ok := r.parked(epoch, seq)
 	if !ok || parked.kind != "check_suite" || parked.reason != cievents.ParkedNoHandler {
 		t.Fatalf("the check_suite repair is parked as %+v (held %t), want no_handler under check_suite", parked, ok)
 	}
@@ -545,7 +566,7 @@ func TestAParkedRepairIsStoredUnderItsPayloadsKind(t *testing.T) {
 		t.Errorf("the replayed row reached the handler as %+v, want the check_suite repair answer of suite 7", msg)
 	}
 	testwait.Until(t, "the replayed row to be deleted", func() (bool, bool) {
-		_, held := r.parked(r.streamEpoch(), seq)
+		_, held := r.parked(epoch, seq)
 		return held, !held
 	})
 }
@@ -623,18 +644,19 @@ func (r *ciRig) readRun(id int64) storedRun {
 func TestARepeatedRepairAnswerIsAppliedOnce(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{duplicates: time.Second})
-	first := r.publishDelivery(contracts.GithubCheckRun, "delivery-run", checkRunBody(901, "success"))
-	answer := runRepair(901, "success", time.Now().UTC(), r.streamEpoch(), first)
-	r.publish(answer)
-	newer := r.publishDelivery(contracts.GithubCheckRun, "delivery-run-newer", checkRunBody(901, "failure"))
 	r.start()
-	r.awaitAckFloor(newer)
+	r.startRepairLane()
+	first := r.publishDelivery(contracts.GithubCheckRun, "delivery-run", checkRunBody(901, "success"))
+	r.awaitAckFloor(first)
+	answer := runRepair(901, "success", time.Now().UTC(), r.streamEpoch(), first)
+	r.awaitRepairFloor(r.publish(answer))
+	r.awaitAckFloor(r.publishDelivery(contracts.GithubCheckRun, "delivery-run-newer", checkRunBody(901, "failure")))
 	before := r.readRun(901)
 	if !before.unresolved || before.unresolvedAt == nil {
 		t.Fatalf("after a differing delivery newer than the answer the run is unresolved %t at %v, want unresolved", before.unresolved, before.unresolvedAt)
 	}
 	second := r.republish(answer)
-	r.awaitAckFloor(second)
+	r.awaitRepairFloor(second)
 	if after := r.readRun(901); after.unresolvedAt == nil || !after.unresolvedAt.Equal(*before.unresolvedAt) ||
 		after.streamSeq != before.streamSeq || after.delivery != before.delivery {
 		t.Errorf("the answer's copy beyond the duplicate window moved the run from %+v to %+v; want it unchanged", before, after)
@@ -644,15 +666,15 @@ func TestARepeatedRepairAnswerIsAppliedOnce(t *testing.T) {
 func TestAnEqualRepairAnswerStillRecordsItsRead(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
-	r.publishDelivery(contracts.GithubCheckRun, "delivery-run", checkRunBody(902, "success"))
+	r.start()
+	r.startRepairLane()
+	r.awaitAckFloor(r.publishDelivery(contracts.GithubCheckRun, "delivery-run", checkRunBody(902, "success")))
 	firstRead := time.Now().UTC().Truncate(time.Microsecond)
 	secondRead := firstRead.Add(time.Minute)
-	r.publish(runRepair(902, "success", firstRead, r.streamEpoch(), 1))
-	r.start()
-	r.awaitApplied(2)
+	r.awaitRepairFloor(r.publish(runRepair(902, "success", firstRead, r.streamEpoch(), 1)))
 	before := r.readRun(902)
 	last := r.publish(runRepair(902, "success", secondRead, r.streamEpoch(), 2))
-	r.awaitAckFloor(last)
+	r.awaitRepairFloor(last)
 	after := r.readRun(902)
 	if after.readAt == nil || !after.readAt.Equal(secondRead) || after.readStatus == nil || *after.readStatus != 200 {
 		t.Errorf("after the second equal answer the run reads read_at %v, read_status %v; want %s and 200", after.readAt, after.readStatus, secondRead)
@@ -740,8 +762,8 @@ func TestABindThatCannotBindTheDurableMarksNothing(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store octo-org/octo-repo#43 at %s: %v", head, err)
 	}
-	if err := r.js.DeleteStream(testnatsstream.NotificationsStream); err != nil {
-		t.Fatalf("delete %s, so no bind can read it: %v", testnatsstream.NotificationsStream, err)
+	if err := r.js.DeleteStream(ciRigStream); err != nil {
+		t.Fatalf("delete %s, so no bind can read it: %v", ciRigStream, err)
 	}
 	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
 		t.Fatalf("clear the marks the head's own write made: %v", err)

@@ -19,6 +19,10 @@ type keptLane struct {
 	keepFor time.Duration
 }
 
+func (l keptLane) unreadCursor() error {
+	return &bus.UnreadableSubjectError{Stream: bus.Stream, Subject: l.cursorSubject()}
+}
+
 func keptLaneOf(subject string) (keptLane, bool) {
 	role, keepFor, ok := bus.ParseKeptRoleSubject(subject)
 	return keptLane{role: role, keepFor: keepFor}, ok
@@ -54,6 +58,10 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 		}
 	}
 	cancel()
+	return keptLanesOf(role, subjects), err
+}
+
+func keptLanesOf(role string, subjects map[string]uint64) []keptLane {
 	lanes := make([]keptLane, 1, 1+len(subjects))
 	lanes[0].role = role
 	for subject, count := range subjects {
@@ -63,25 +71,25 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 		}
 	}
 	slices.SortFunc(lanes[1:], func(a, b keptLane) int { return cmp.Compare(a.keepFor, b.keepFor) })
-	return lanes, err
+	return lanes
 }
 
-func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time, guard *keptRoleGuard) error {
+func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time, guard *keptRoleGuard) ([]keptLaneOutcome, error) {
 	ctx = bus.WithLockHeld(ctx)
 	lanes, err := keptRoleLanes(ctx, cfg, role, guard)
 	if !guard.held {
-		return err
+		return nil, err
 	}
-	_, walkErr := handOverKeptLanes(ctx, cfg, lanes, now, guard)
+	outcomes, walkErr := handOverKeptLanes(ctx, cfg, lanes, now, guard)
 	if err == nil || ctx.Err() != nil {
-		return walkErr
+		return outcomes, walkErr
 	}
 	var failure *keptRoleDrainError
 	if !errors.As(walkErr, &failure) {
 		failure = &keptRoleDrainError{}
 	}
 	failure.discovery = err
-	return failure
+	return outcomes, failure
 }
 
 func handOverKeptLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, lanes []keptLane, now func() time.Time, guard *keptRoleGuard) ([]keptLaneOutcome, error) {
@@ -89,13 +97,18 @@ func handOverKeptLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 	walks := make([]keptLaneHandover, len(lanes))
 	outcomes := make([]keptLaneOutcome, 0, len(lanes))
 	for i, lane := range lanes {
-		walks[i] = keptLaneHandover{lane: lane, cfg: &cfg, now: now, guard: guard}
+		walks[i] = keptLaneHandover{lane: lane, cfg: &cfg, now: now, guard: guard, searched: cfg.roleKeepDrains.takeSearch(lane)}
 	}
 	clk := cfg.clk()
 rounds:
 	for {
 		var earliest time.Time
 		var ready bool
+		var news <-chan struct{}
+		awaits := func(walk *keptLaneHandover) {
+			ready = ready || news != nil && news != walk.awaited.news
+			news = walk.awaited.news
+		}
 		for i := range walks {
 			walk := &walks[i]
 			if walk.done {
@@ -103,6 +116,15 @@ rounds:
 			}
 			if ctx.Err() != nil {
 				break rounds
+			}
+			if walk.awaited != nil {
+				select {
+				case <-walk.awaited.news:
+					walk.awaited = nil
+				default:
+					awaits(walk)
+					continue
+				}
 			}
 			if walk.due.IsZero() || !clk.Now().Before(walk.due) {
 				walk.done = walk.pass(ctx)
@@ -118,6 +140,10 @@ rounds:
 					walk.due = clk.Now().Add(walk.pause)
 				}
 			}
+			if walk.awaited != nil {
+				awaits(walk)
+				continue
+			}
 			if walk.due.IsZero() {
 				ready = true
 			} else if earliest.IsZero() || walk.due.Before(earliest) {
@@ -127,10 +153,10 @@ rounds:
 		if ready {
 			continue
 		}
-		if earliest.IsZero() {
+		if earliest.IsZero() && news == nil {
 			break
 		}
-		if wait := earliest.Sub(clk.Now()); wait > 0 && clk.Sleep(ctx, wait) != nil {
+		if !awaitKeptLane(ctx, clk, earliest, news) {
 			break
 		}
 	}
@@ -138,11 +164,17 @@ rounds:
 	failure := endedKeptRoleDrain(ctx)
 	for i := range walks {
 		walk := &walks[i]
+		if walk.awaited != nil && failure.windowEnded {
+			walk.err = walk.awaited
+		}
 		if !walk.done {
 			outcomes = append(outcomes, keptLaneOutcome{lane: walk.lane, handover: walk.outcome})
 		}
 		if lane := walk.failure(); lane.err != nil {
 			failure.lanes = append(failure.lanes, lane)
+			if lane.unread {
+				cfg.roleKeepDrains.keepSearch(walk.lane, walk.searched)
+			}
 		}
 	}
 	if len(failure.lanes) == 0 {
@@ -151,14 +183,38 @@ rounds:
 	return outcomes, failure
 }
 
+func awaitKeptLane(ctx context.Context, clk clock.Clock, due time.Time, news <-chan struct{}) bool {
+	if news == nil {
+		wait := due.Sub(clk.Now())
+		return wait <= 0 || clk.Sleep(ctx, wait) == nil
+	}
+	var paused <-chan time.Time
+	if !due.IsZero() {
+		timer := clk.NewTimer(due.Sub(clk.Now()))
+		defer timer.Stop()
+		paused = timer.C()
+	}
+	select {
+	case <-paused:
+		return true
+	case <-news:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 type keptLaneOutcome struct {
 	lane     keptLane
 	handover keptRoleHandover
 }
 
 type keptRoleHandover struct {
-	resolved roles.State
-	waiting  uint64
+	resolved       roles.State
+	waiting        uint64
+	cursor         bus.KeptRoleCursor
+	unsettled      bool
+	unconfirmedGap bool
 }
 
 type keptRoleDrainError struct {
@@ -168,9 +224,9 @@ type keptRoleDrainError struct {
 }
 
 type keptLaneFailure struct {
-	failed      string
-	err         error
-	unconfirmed bool
+	failed              string
+	err                 error
+	unconfirmed, unread bool
 }
 
 const keptLaneWalkFailed = "listener kept role drain could not walk the role's kept lane"
@@ -192,6 +248,26 @@ func (e *keptRoleDrainError) Unwrap() []error {
 	return errs
 }
 
+func unreadLanes(err error) (unread []keptLaneFailure, others error) {
+	var failure *keptRoleDrainError
+	if !errors.As(err, &failure) {
+		return nil, err
+	}
+	left := *failure
+	left.lanes = nil
+	for _, lane := range failure.lanes {
+		if lane.unread {
+			unread = append(unread, lane)
+		} else {
+			left.lanes = append(left.lanes, lane)
+		}
+	}
+	if left.discovery == nil && len(left.lanes) == 0 {
+		return unread, nil
+	}
+	return unread, &left
+}
+
 type keptLaneHandover struct {
 	lane           keptLane
 	cfg            *listenerDeliveryHandlerConfig
@@ -202,17 +278,19 @@ type keptLaneHandover struct {
 	read           string
 	idle           int
 	backoff, pause time.Duration
+	searched       bus.KeptSearch
+	awaited        *keptWalkAwaited
 	outcome        keptRoleHandover
 	due            time.Time
 	done           bool
-	searched       bus.KeptSearch
 }
 
 func (s *keptLaneHandover) failure() keptLaneFailure {
+	unread := errors.Is(s.err, bus.ErrUnreadableSubject) || errors.Is(s.readErr, bus.ErrUnreadableSubject)
 	if s.err != nil {
-		return keptLaneFailure{failed: keptLaneWalkFailed, err: s.err, unconfirmed: s.unconfirmed}
+		return keptLaneFailure{failed: keptLaneWalkFailed, err: s.err, unconfirmed: s.unconfirmed, unread: unread}
 	}
-	return keptLaneFailure{failed: s.read, err: s.readErr}
+	return keptLaneFailure{failed: s.read, err: s.readErr, unread: unread}
 }
 
 func (s *keptLaneHandover) waitOut() {
@@ -258,6 +336,9 @@ func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Du
 	}
 	if claimErr == nil && claimed != "" {
 		s.readErr, s.read = cause, line
+		if errors.Is(cause, bus.ErrUnreadableSubject) {
+			return false
+		}
 		s.waitOut()
 		return true
 	}
@@ -267,6 +348,7 @@ func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Du
 		slog.Duration("bound", bound),
 		slog.String("error", cause.Error()),
 		slog.Bool("claim_read_failed", claimErr != nil))
+	s.outcome.unsettled = claimErr != nil
 	return false
 }
 
@@ -276,6 +358,15 @@ func (s *keptLaneHandover) outlasts(ctx context.Context, err error) bool {
 	}
 	s.guard.awaitReconnect(ctx, *s.cfg, err)
 	return s.guard.held
+}
+
+func (s *keptLaneHandover) awaitsWalk(awaited *keptWalkAwaited) (done bool) {
+	if s.cfg.sweeping {
+		return true
+	}
+	s.cfg.roleKeepDrains.walks.ask(awaited)
+	s.awaited, s.pause = awaited, 0
+	return false
 }
 
 func (s *keptLaneHandover) pass(ctx context.Context) bool {
@@ -288,7 +379,13 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	readHead := func() (keptLaneHead, error) {
 		headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
 		defer cancelHead()
-		return readKeptLaneHead(headCtx, cfg.client, s.lane)
+		headCtx = bus.WithUnreadableUnreported(headCtx)
+		head, err := readKeptLaneHead(headCtx, cfg.client, s.lane)
+		cfg.roleKeepDrains.settleNote(headCtx, *cfg, s.lane)
+		if head.cursorUnread {
+			return goPastUnreadCursor(headCtx, *cfg, s.lane, head, err)
+		}
+		return head, err
 	}
 	head, headErr := readHead()
 	for lostConnection(headErr) != nil {
@@ -302,13 +399,16 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		}
 		head, headErr = readHead()
 	}
-	if headErr != nil {
-		return !s.retry(ctx, laneRead, keptLaneHeadReadBound(), headErr)
+	if awaited, waits := errors.AsType[*keptWalkAwaited](headErr); waits {
+		return s.awaitsWalk(awaited)
+	}
+	if headErr != nil && !head.newestUnread {
+		return !s.retry(ctx, laneRead, keptLaneHeadReadBound(), cfg.roleKeepDrains.walks.recordUnread(s.lane, headErr))
 	}
 	if !s.unconfirmed {
 		s.err = nil
 	}
-	if !head.left {
+	if !head.left && !head.newestUnread && len(head.cursor.Gaps) == 0 {
 		return true
 	}
 	resolve := func() (roles.Resolution, error) {
@@ -316,7 +416,11 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		defer cancelHolder()
 		return roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
 	}
-	resolved, holderErr := resolve()
+	var resolved roles.Resolution
+	var holderErr error
+	if cfg.sides.of(role).listener() {
+		resolved, holderErr = resolve()
+	}
 	for lostConnection(holderErr) != nil {
 		back := s.guard.awaitReconnect(ctx, *cfg, holderErr)
 		if !s.guard.held {
@@ -342,8 +446,14 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now, s.guard.owe)
 	s.searched = result.searched
 	failure := walkFailure(err)
+	if head.newestUnread && newestKeptUnread(failure, s.lane) {
+		if result.forwarded > 0 || result.ended > 0 {
+			s.err, s.unconfirmed = nil, false
+		}
+		return !s.retry(ctx, laneRead, keptLaneHeadReadBound(), headErr)
+	}
 	s.err, s.unconfirmed = failure, result.unconfirmed
-	s.outcome.waiting = result.waiting
+	s.outcome.waiting, s.outcome.cursor, s.outcome.unconfirmedGap = result.waiting, result.cursor, result.unconfirmedGap
 	if failure != nil && !result.unconfirmed && handoverShutDown(ctx) {
 		if shutdownOwnFailure(failure) {
 			s.err = nil
@@ -379,11 +489,26 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	switch result.end {
 	case roleKeepLaneDrained, roleKeepCopyWaits:
 		return true
+	case roleKeepAwaitsWalk:
+		return s.awaitsWalk(result.awaited)
 	case roleKeepDrainFailed:
+		if errors.Is(failure, bus.ErrUnreadableSubject) {
+			return true
+		}
 		s.waitOut()
 		return false
 	case roleKeepLaneBusy:
-		s.pause = bus.KeptRoleClaimWindow
+		if result.deferredFor > 0 {
+			s.pause = min(result.deferredFor, bus.KeptRoleClaimWindow)
+		} else {
+			s.waitOut()
+		}
+		if faults := cfg.takeoverFaults.faults(); faults.laneBusyPause > 0 {
+			s.pause = faults.laneBusyPause
+		}
+		if head.cursor.ClaimOutstanding(head.written, s.now) {
+			return false
+		}
 	case roleKeepWorkLeft, roleKeepHolderMoved:
 		s.pause = 0
 	}
@@ -395,6 +520,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 			slog.String("role", role),
 			slog.String("session_id", holder),
 			slog.Int("idle_walks", s.idle))
+		s.outcome.unsettled = true
 		return true
 	}
 	return false

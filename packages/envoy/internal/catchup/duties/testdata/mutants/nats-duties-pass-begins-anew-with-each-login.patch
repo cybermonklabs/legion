@@ -1,0 +1,14 @@
+# nats-duties-pass-begins-anew-with-each-login: a pass that a new login cuts begins with the first session again.
+# package: ./internal/catchup/duties/
+# must fail: TestAPassGoesOnWithTheNextLogin
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -52,7 +52,7 @@
+ 	var left, replacing []string
+ 	var log logTries
+ 	return func(ctx context.Context, open func() (*stores.Store, error), held *Held) error {
+-		if held != of {
++		if held != of || len(left) > 0 {
+ 			of, next, left = held, c.Now(), nil
+ 		}
+ 		for {

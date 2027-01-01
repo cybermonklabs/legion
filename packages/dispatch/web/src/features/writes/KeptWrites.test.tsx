@@ -6,13 +6,16 @@ import type { ReactNode } from "react";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keptLongAgo, keyMinted } from "../../__tests__/kept-sends-harness";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { enqueueBroadcast } from "../agents/broadcast-queue";
 import { heldSends } from "../conversation/held-sends";
 import { agentKey, agentSend, request } from "../conversation/held-sends-fixture";
 import { KeptWrites } from "./KeptWrites";
-import { SEND_DEADLINE_MS } from "./keyed-write";
-import { plainWrite, type Writes, writesOf } from "./write-store";
+import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
+import { writesOf } from "./useWrites";
+import { defineWriteKind, plainWrite } from "./write-kind";
+import type { Writes } from "./write-store";
 
 function mountKept(): { client: QueryClient; unmount: () => void } {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
@@ -141,7 +144,7 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
     return down();
   });
   const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
-    bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+    bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
     return down();
   });
   try {
@@ -240,7 +243,10 @@ async function refusedWhileSignedOut(labels: readonly string[]): Promise<{
         label,
         method: "PATCH",
         presentation: "indicator",
-        write: () => Promise.reject(new ApiError(422, { code: "ISSUE_INPUT", error: "refused" })),
+        write: (bounds) => {
+          bounds.sent?.({ method: "PATCH", path: "/api/v1/issues/CORE-1" });
+          return Promise.reject(new ApiError(422, { code: "ISSUE_INPUT", error: "refused" }));
+        },
       })
       .catch((error: unknown) => error);
   }
@@ -279,6 +285,141 @@ test("Discard on the last row of the sign-in page's kept list moves focus to the
     ).toHaveFocus();
   } finally {
     view.unmount();
+  }
+});
+
+test("a second Enter on Discard drops no other change that the sign-in page keeps", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { client, writes } = await refusedWhileSignedOut([
+    "CORE-1 set to done",
+    "CORE-2 set to done",
+  ]);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <KeptWrites />
+    </QueryClientProvider>
+  );
+  try {
+    act(() => screen.getAllByRole("button", { name: "Discard" })[0]?.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Discard" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(writes.rows().map(({ label }) => label)).toEqual(["CORE-2 set to done"]);
+  } finally {
+    view.unmount();
+    realClock();
+  }
+});
+
+test("Discard on the last row of the not-kept list moves focus to the kept list's Discard", async () => {
+  const user = userEvent.setup();
+  const { client, writes } = await refusedWhileSignedOut(["CORE-1 set to done"]);
+  writes.signedIn("alice");
+  await writes
+    .run({
+      detail: null,
+      kind: plainWrite,
+      label: "Approval of a machine login",
+      method: "POST",
+      presentation: "indicator",
+      stored: false,
+      write: () => Promise.reject(new ApiError(422, { code: "RECORD", error: "refused" })),
+    })
+    .catch((error: unknown) => error);
+  writes.signedIn(undefined);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <KeptWrites />
+    </QueryClientProvider>
+  );
+  try {
+    const dropped = screen.getByRole("region", { name: "Changes not kept" });
+    act(() => within(dropped).getByRole("button", { name: "Discard" }).focus());
+    await user.keyboard("{Enter}");
+    expect(dropped).not.toBeInTheDocument();
+    const kept = screen.getByRole("region", { name: "Kept changes" });
+    expect(within(kept).getByRole("button", { name: "Discard" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+const discardIn = (row: Element) =>
+  within(row as HTMLElement).getByRole("button", { name: "Discard" });
+
+test("a change that leaves the sign-in page by itself hands the focus on its Discard to the next one, and the last to the sign-in link", async () => {
+  const { client, writes } = await refusedWhileSignedOut([
+    "CORE-1 set to done",
+    "CORE-2 set to todo",
+  ]);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <main>
+        <a href="/auth/start">Sign in with Google</a>
+        <KeptWrites />
+      </main>
+    </QueryClientProvider>
+  );
+  const goes = (row: Element | undefined) =>
+    act(() => {
+      writes.discard(Number(row?.getAttribute("data-kept-write")));
+    });
+  try {
+    const [first, second] = screen.getAllByRole("listitem");
+    if (first === undefined || second === undefined) throw new Error("two changes are not listed");
+    act(() => discardIn(first).focus());
+    goes(first);
+    expect(first).not.toBeInTheDocument();
+    expect(discardIn(second)).toHaveFocus();
+    goes(second);
+    expect(second).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign in with Google" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a stopped change that a later one replaces on the sign-in page moves to the other list with the focus on its Discard", async () => {
+  const numbered = defineWriteKind<number>({
+    kept: (value): value is number => typeof value === "number",
+    name: "kept-writes-numbered",
+    outdates: ({ detail: later }, { detail: earlier }) => earlier < later,
+  });
+  const { client, unmount } = mountKept();
+  const writes = writesOf(client);
+  const change = (detail: number, write: () => Promise<unknown>) =>
+    act(async () => {
+      void writes
+        .run({
+          detail,
+          kind: numbered,
+          label: `Change ${detail}`,
+          presentation: "indicator",
+          request: { body: { detail }, method: "PATCH", path: "/api/v1/issues/CORE-1" },
+          write,
+        })
+        .catch(() => undefined);
+    });
+  const later = Promise.withResolvers<unknown>();
+  try {
+    await change(1, () => Promise.reject(new SendStoppedError()));
+    await settle();
+    await change(2, () => later.promise);
+    await settle();
+    lapse(client);
+    const kept = screen.getByRole("region", { name: "Kept changes" });
+    const discard = within(kept).getByRole("button", { name: "Discard" });
+    act(() => discard.focus());
+
+    await act(async () => later.resolve({}));
+    await settle();
+    const notKept = screen.getByRole("region", { name: "Changes not kept" });
+    expect(within(notKept).getByRole("listitem")).toHaveTextContent("Change 1");
+    expect(discard).not.toBeInTheDocument();
+    expect(discardIn(notKept)).toHaveFocus();
+  } finally {
+    unmount();
   }
 });
 

@@ -1,4 +1,5 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import type { InboxRow } from "@legion/contracts";
+import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import {
   type Context,
   createContext,
@@ -10,21 +11,26 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { api, type WriteBounds, type WriteMethod, type WriteRequest } from "../../api/client";
+import {
+  api,
+  isSpecFormRefusal,
+  type WriteBounds,
+  type WriteMethod,
+  type WriteRequest,
+} from "../../api/client";
 import { useKeyedMutationState } from "../../api/pending-writes";
-import { inboxQuery, myAsksKey } from "../../api/queries";
-import type { InboxRow } from "../../api/types";
+import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey } from "../../api/queries";
 import { askWritten } from "../../api/write-events";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { SendStoppedError } from "../writes/keyed-write";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import {
   type KeyedPress,
   type KeyedWriteOptions,
+  type SubjectWriteOptions,
   type SubjectWrites,
+  useDrawn,
   useKeyedWrite,
 } from "../writes/useKeyedWrite";
-import type { Write } from "../writes/write-store";
 import {
   type AskPress,
   type AskRetryRefusals,
@@ -36,7 +42,9 @@ import {
 
 const OUTSTANDING_ANSWER_KEY = ["outstanding-answer"];
 
-type InboxRowsBefore = { readonly rows: InboxRow[] | undefined; landedAt?: number } | undefined;
+type InboxRowsBefore =
+  | { readonly lists: readonly [QueryKey, InboxRow[] | undefined][]; landedAt?: number }
+  | undefined;
 
 interface AnswerAttempt {
   readonly before: InboxRowsBefore;
@@ -51,7 +59,10 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly request: (variables: TVariables) => WriteRequest<TData>;
   readonly write?: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
   readonly subject?: (variables: TVariables) => string;
+  readonly about?: (variables: TVariables) => string | undefined;
+  readonly versions?: string;
   readonly keepsRefusal?: boolean;
+  readonly replacesRefused?: (refused: unknown) => boolean;
   readonly removesRow?: (variables: TVariables) => boolean;
   readonly takesRow?: (variables: TVariables) => boolean;
   readonly onPress?: (variables: TVariables) => void;
@@ -62,9 +73,8 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
     before: InboxRowsBefore,
     focus: WritePress
   ) => void;
-  // biome-ignore lint/suspicious/noConfusingVoidType: a surface that keeps no refusal in a store of its own hands a callback that answers nothing, which stays valid and reads as no `true`
-  readonly onKeptError?: (error: Error, write: Write) => boolean | void;
-  readonly onKeptSuccess?: (data: TData | null, write: Write, body?: unknown) => void;
+  readonly onKeptRefusal?: (refusal: Error, id: number) => void;
+  readonly onKeptSuccess?: SubjectWriteOptions<TData>["onKeptSuccess"];
   readonly onSettled?: () => void;
   readonly onSuccess?: (data: TData | null, variables: TVariables, focus: WritePress) => void;
 }
@@ -84,19 +94,23 @@ export interface OutstandingAnswerWrite<TVariables> extends SubjectWrites {
 
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   queryClient: QueryClient,
-  surfaceOf: (press: TVariables) => OutstandingAnswerWriteOptions<TData, TVariables>
+  surfaceOf: (press: TVariables) => OutstandingAnswerWriteOptions<TData, TVariables>,
+  drawn: (press: TVariables) => boolean
 ): KeyedWriteOptions<TData, TVariables, AnswerAttempt> {
   const removes = (press: TVariables) => surfaceOf(press).removesRow?.(press) ?? true;
   return {
+    about: (press) => surfaceOf(press).about?.(press),
     holds: (press) => ({
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
-      keys: removes(press) ? [inboxQuery().queryKey] : [],
+      keys: removes(press) ? inboxAsksKeys(queryClient) : [],
     }),
-    inline: (press) => surfaceOf(press).keepsRefusal !== true,
+    inline: (press, refusal) =>
+      surfaceOf(press).keepsRefusal !== true && (!isSpecFormRefusal(refusal) || drawn(press)),
     mutationKey: OUTSTANDING_ANSWER_KEY,
     label: (press) => surfaceOf(press).label(press),
     made: (press) => surfaceOf(press).made,
     refreshesUnanswered: (press) => surfaceOf(press).refreshesUnanswered?.(press) ?? false,
+    replacesRefused: (press, refused) => surfaceOf(press).replacesRefused?.(refused) === true,
     request: (press) => surfaceOf(press).request(press),
     subject: (press) => surfaceOf(press).subject?.(press),
     target: () => undefined,
@@ -110,23 +124,24 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
       const focus = pressOfWrite();
       surfaceOf(press).onPress?.(press);
       if (!removes(press)) return { before: undefined, focus };
-      await queryClient.cancelQueries({ queryKey: inboxQuery().queryKey });
-      const rows = queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey);
-      queryClient.setQueryData<InboxRow[]>(inboxQuery().queryKey, (current) =>
+      await queryClient.cancelQueries({ queryKey: inboxKey });
+      const lists = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
+      queryClient.setQueriesData<InboxRow[]>({ queryKey: inboxKey }, (current) =>
         current?.filter((row) => row.id !== press.ask.id)
       );
-      return { before: { rows }, focus };
+      return { before: { lists }, focus };
     },
     onError: (error, press, attempt) => {
       const before = attempt?.before;
       if (before !== undefined) {
-        queryClient.setQueryData(inboxQuery().queryKey, before.rows);
-        void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
+        for (const [key, rows] of before.lists) queryClient.setQueryData(key, rows);
+        void queryClient.invalidateQueries({ queryKey: inboxKey });
       }
       surfaceOf(press).onError?.(error, press, before, attempt?.focus ?? null);
     },
     onSettled: (_data, _error, press) => {
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      void queryClient.invalidateQueries({ queryKey: myInboxKey });
       surfaceOf(press).onSettled?.();
     },
     onSuccess: (data, press, attempt) => {
@@ -142,6 +157,7 @@ export type OutstandingAnswerShown = Omit<
   OutstandingAnswerWrite<AskPress>,
   "mutate" | "reset" | "retry" | keyof SubjectWrites
 > & {
+  readonly about: string | undefined;
   readonly scope: string | undefined;
   readonly order: number | undefined;
 };
@@ -178,8 +194,13 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
     }
     return options;
   };
-  const writes = useAskWrites(pressAsk, outstandingAnswerWrite(queryClient, surfaceOf), (askId) =>
-    drawn.has(askId)
+  const writes = useAskWrites(
+    pressAsk,
+    outstandingAnswerWrite(queryClient, surfaceOf, (press) => {
+      const { about, versions } = surfaceOf(press);
+      return drawn.has(press.ask.id) && about?.(press) === versions;
+    }),
+    (askId) => drawn.has(askId)
   );
   const { forgetLanded } = writes;
   const draw = useCallback(
@@ -202,16 +223,18 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
       of: (askId: string): OutstandingAnswerShown => {
         const entry = writes.newest.get(askId);
         const failure = entry?.state === "failed" ? entry.failure : undefined;
+        const maker = entry === undefined ? undefined : made.get(entry.press)?.current;
         return {
+          about: entry === undefined ? undefined : maker?.about?.(entry.press),
           error: failure ?? null,
           isError: failure !== undefined,
           isPending: entry?.state === "out",
           isSuccess: entry?.state === "landed",
           method:
-            failure instanceof SendStoppedError && entry !== undefined
-              ? made.get(entry.press)?.current.request(entry.press).method
+            endedWithoutVerdict(failure) && entry !== undefined
+              ? maker?.request(entry.press).method
               : undefined,
-          scope: entry === undefined ? undefined : made.get(entry.press)?.current.scope,
+          scope: maker?.scope,
           order: entry?.order,
           submittedAt: entry?.at ?? 0,
           variables: entry?.press,
@@ -292,6 +315,47 @@ export function useAsksTakenOut(): AskTakenOut {
   }, [presses]);
 }
 
+export interface AnswerSent {
+  readonly askId: string;
+  readonly at: number;
+  readonly landed: boolean;
+  readonly selected: readonly string[];
+  readonly text: string;
+}
+
+function answerInputOf(press: AskPress): { selected: readonly string[]; text?: string } | null {
+  const input: unknown = (press as AskPress & { readonly input?: unknown }).input;
+  return typeof input === "object" &&
+    input !== null &&
+    "selected" in input &&
+    Array.isArray(input.selected)
+    ? (input as { selected: readonly string[]; text?: string })
+    : null;
+}
+
+export function useAnswersSent(): readonly AnswerSent[] {
+  const sent = useKeyedMutationState({
+    filters: {
+      exact: true,
+      mutationKey: OUTSTANDING_ANSWER_KEY,
+      predicate: ({ state }) => state.status === "pending" || state.status === "success",
+    },
+    select: ({ state }): AnswerSent | undefined => {
+      const press = (state.variables as KeyedPress<AskPress> | undefined)?.variables;
+      const input = press === undefined ? null : answerInputOf(press);
+      if (press === undefined || input === null) return undefined;
+      return {
+        askId: press.ask.id,
+        at: state.submittedAt,
+        landed: state.status === "success",
+        selected: input.selected,
+        text: input.text ?? "",
+      };
+    },
+  });
+  return useMemo(() => sent.filter((answer) => answer !== undefined), [sent]);
+}
+
 export const AskAnswerWritesContext = createContext<OutstandingAnswerWrites | undefined>(undefined);
 
 export const AskDeclineWritesContext = createContext<OutstandingAnswerWrites | undefined>(
@@ -307,10 +371,19 @@ export const AskReplyWritesContext = createContext<OutstandingAnswerWrites | und
 export function useOwnAnswerWrite<TData, TVariables extends AskPress>(
   options: OutstandingAnswerWriteOptions<TData, TVariables>
 ): OutstandingAnswerWrite<TVariables> {
+  const drawn = useDrawn(options.drawnFor);
+  const versions = useDrawn(options.versions);
   return useKeyedWrite({
-    ...outstandingAnswerWrite(useQueryClient(), () => options),
+    ...outstandingAnswerWrite(
+      useQueryClient(),
+      () => options,
+      (press) =>
+        drawn.current !== undefined &&
+        drawn.current === options.subject?.(press) &&
+        versions.current === options.about?.(press)
+    ),
     drawnFor: options.drawnFor,
-    onKeptError: options.onKeptError,
+    onKeptRefusal: options.onKeptRefusal,
     onKeptSuccess: options.onKeptSuccess,
   });
 }
@@ -332,7 +405,7 @@ export function useInboxAnswerWrite<TData, TVariables extends AskPress>(
     askId,
     {
       drawnFor: inbox === undefined ? undefined : options.drawnFor,
-      onKeptError: options.onKeptError,
+      onKeptRefusal: options.onKeptRefusal,
       onKeptSuccess: options.onKeptSuccess,
     },
     inbox?.pressedBy(askId, surface) ?? false

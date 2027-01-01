@@ -1,15 +1,28 @@
+import type { StepRecord } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useMemo } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useLocation } from "react-router-dom";
-
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueStepsQuery } from "../../../api/queries";
+import { newestRun, planRuns } from "../../plan/plan-runs";
 import { standsFailed } from "../../refs/reference-target";
+import { StepHistory, TaskSection } from "../../steps/StepsTab";
 import { useStepsCatchUp } from "../../steps/steps-catch-up";
 import { useAddressTarget } from "../address-target";
-import { useOutlineEditing } from "../IssuePresetPanels";
+import { drawnLine, firstLineOf } from "../first-line";
+import { IssuePresetPanels, useOutlineEditing } from "../IssuePresetPanels";
+import { landOnRow } from "../IssueTree";
 import { issueAddress } from "../issue-address";
-import { artifactsBySlug } from "../issue-artifacts";
+import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
+import { nodeWords } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
@@ -27,11 +40,12 @@ export function ViewPlanSlot({
   onAddressDrawn,
   route,
 }: SlotProps & Partial<Pick<ViewSlotProps, "acts" | "onAddressDrawn">>): ReactNode {
-  const { hash, search } = useLocation();
+  const { hash, key: arrival, search, state } = useLocation();
   const spec = primarySpec(issue);
   const address = issueAddress(route, search, hash, spec?.slug);
   const { failed: refusedLines, names, published, readsSettled, root } = useOutlineReads(issue);
-  const planId = roleDocument(issue, "plan")?.id;
+  const artifact = roleDocument(issue, "plan");
+  const planId = artifact?.id;
   const planBlocks = useQuery({ ...artifactBlocksQuery(planId ?? ""), enabled: false });
   const specId = spec?.id;
   const specBlocks = useQuery({ ...artifactBlocksQuery(specId ?? ""), enabled: false });
@@ -80,13 +94,52 @@ export function ViewPlanSlot({
         id !== undefined && query.data === undefined && (query.isFetching || !standsFailed(query))
     ) ||
     (stepsRead.data === undefined && (stepsRead.isFetching || !standsFailed(stepsRead)));
+  const runsAgain =
+    documentsAnswered &&
+    stepsRead.data === undefined &&
+    stepsRead.isFetched &&
+    !standsFailed(stepsRead);
   const reads: PlanReads =
     failed.length > 0
       ? { failed, held: documentsAnswered, out, state: "failed" }
       : answered
         ? { state: "answered" }
-        : { state: "waiting" };
-  const found = useAddressTarget(root, address).reveal;
+        : runsAgain
+          ? { state: "runs-again" }
+          : { state: "waiting" };
+  const savedSteps = state?.fromSteps === true;
+  const fromSteps = savedSteps && address.task === undefined;
+  const [latest, setLatest] = useState<{ arrival: string; run: StepRecord | undefined }>();
+  if (fromSteps && latest?.arrival !== arrival && stepsRead.data !== undefined) {
+    setLatest({ arrival, run: newestRun(stepsRead.data) });
+  }
+  const legacy = fromSteps && latest?.arrival === arrival ? latest : undefined;
+  const legacyRun = legacy?.run;
+  const taskIds = useMemo(
+    () =>
+      new Set(
+        (planBlocks.data ?? []).flatMap((block) => (block.type === "plan_task" ? [block.id] : []))
+      ),
+    [planBlocks.data]
+  );
+  const { cardRuns, otherTasks } = useMemo(
+    () => planRuns(stepsRead.data, artifact, taskIds),
+    [artifact, stepsRead.data, taskIds]
+  );
+  const task =
+    legacy === undefined ? address.task : (legacyRun?.task ?? taskIds.values().next().value);
+  const cardRows = task === undefined ? undefined : cardRuns.get(task)?.rows;
+  const opensOther =
+    legacyRun === undefined
+      ? (cardRows?.length ?? 0) === 0
+      : !cardRows?.some((row) => row.id === legacyRun.id);
+  const otherTask = opensOther ? otherTasks.find((rows) => rows.task === task) : undefined;
+  const found = useAddressTarget(root, {
+    target:
+      task !== undefined && artifact !== undefined
+        ? { document: artifact.slug, id: task, kind: "block" }
+        : address.target,
+  }).reveal;
   const reveal = useMemo(() => (found?.at(-1)?.type === "plan_task" ? found : undefined), [found]);
   const named = useMemo(() => {
     const node = reveal?.at(-1);
@@ -101,8 +154,8 @@ export function ViewPlanSlot({
   const outlineTells = useTellsAddressDrawn(refusedLines, readsSettled, own, onAddressDrawn);
   const tells = outlineTells && (stepsRead.data !== undefined || standsFailed(stepsRead));
   useLayoutEffect(() => {
-    if (tells) onAddressDrawn?.(view.root.children.some(({ id }) => named.has(id)));
-  }, [named, onAddressDrawn, tells, view.root]);
+    if (tells) onAddressDrawn?.(fromSteps || view.root.children.some(({ id }) => named.has(id)));
+  }, [fromSteps, named, onAddressDrawn, tells, view.root]);
   const plan = whole.root.children;
   const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
   const request = useOutlineRequest();
@@ -130,13 +183,147 @@ export function ViewPlanSlot({
           published={published}
           reads={reads}
           {...(request === undefined ? {} : { request })}
-          reveal={reveal}
+          reveal={savedSteps || address.task !== undefined ? undefined : reveal}
           root={view.root}
           rootRow={view.rootRow}
           stepsRead={stepsRead.data}
-        />
+        >
+          {(steps) => {
+            if (!answered || (!steps && task === undefined && !fromSteps)) return null;
+            const cards = view.root.children.flatMap((node) => {
+              const document = documentOfNode(node.id, artifacts);
+              if (document === undefined || document.artifact.id !== planId) return [];
+              const id = document.blockId;
+              const rows = cardRuns.get(id);
+              const addressed = task === id && otherTask === undefined;
+              if (!addressed && (!steps || rows === undefined)) return [];
+              return (
+                <RunDetails
+                  arrival={addressed ? arrival : undefined}
+                  key={node.id}
+                  label="Steps and runs"
+                  replaced={id === task && otherTask !== undefined}
+                  task={{ id, words: drawnLine(firstLineOf(nodeWords(node))) || id }}
+                >
+                  <AddressedRuns acts={acts} arrival={addressed ? arrival : undefined}>
+                    <TaskSection task={rows ?? { needs: null, planned: [], rows: [], task: id }} />
+                  </AddressedRuns>
+                </RunDetails>
+              );
+            });
+            const bareEmpty = fromSteps && task === undefined;
+            const addressedOther = otherTask !== undefined || bareEmpty;
+            const showOther = addressedOther || (address.filter === "" && otherTasks.length > 0);
+            if (cards.length === 0 && !showOther) return null;
+            return (
+              <div className="mt-2 min-w-0 space-y-2">
+                {cards}
+                {showOther ? (
+                  <RunDetails
+                    arrival={addressedOther ? arrival : undefined}
+                    label="Other task runs"
+                    replaced={task !== undefined && taskIds.has(task) && !addressedOther}
+                  >
+                    {otherTasks.length === 0 ? (
+                      <StepHistory hasPlan={artifact !== undefined} tasks={otherTasks} />
+                    ) : (
+                      <div className="min-w-0 space-y-4">
+                        {otherTasks.map((rows) => (
+                          <AddressedRuns
+                            acts={acts}
+                            arrival={rows === otherTask ? arrival : undefined}
+                            key={rows.task}
+                          >
+                            <TaskSection standalone task={rows} />
+                          </AddressedRuns>
+                        ))}
+                      </div>
+                    )}
+                  </RunDetails>
+                ) : null}
+              </div>
+            );
+          }}
+        </PlanFilterBody>
       </div>
-      {panels}
+      <IssuePresetPanels {...panels} />
     </NoTooltips>
+  );
+}
+
+function RunDetails({
+  arrival,
+  children,
+  label,
+  replaced,
+  task,
+}: {
+  arrival: string | undefined;
+  children: ReactNode;
+  label: string;
+  replaced: boolean;
+  task?: { id: string; words: string };
+}): ReactNode {
+  const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(
+    arrival === undefined ? null : "address"
+  );
+  useEffect(() => {
+    if (arrival !== undefined) setOpenedBy((source) => source ?? "address");
+    else if (replaced) setOpenedBy((source) => (source === "address" ? null : source));
+  }, [arrival, replaced]);
+  const open = openedBy !== null && !(openedBy === "address" && replaced);
+  return (
+    <details
+      className="min-w-0 space-y-2"
+      data-plan-task={task?.id}
+      onToggle={({ currentTarget }) => {
+        if (currentTarget.open) {
+          setOpenedBy((source) => source ?? (arrival === undefined ? "reader" : "address"));
+        } else {
+          setOpenedBy(null);
+        }
+      }}
+      open={open}
+    >
+      <summary className="w-fit cursor-pointer break-words text-sm font-medium">
+        {task === undefined ? (
+          label
+        ) : (
+          <>
+            <span>{label}</span> · {task.words}
+          </>
+        )}
+      </summary>
+      {open ? children : null}
+    </details>
+  );
+}
+
+function AddressedRuns({
+  acts,
+  arrival,
+  children,
+}: {
+  acts: RefObject<AbortController | undefined> | undefined;
+  arrival: string | undefined;
+  children: ReactNode;
+}): ReactNode {
+  const section = useRef<HTMLDivElement>(null);
+  const held = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    const row = section.current;
+    if (arrival === undefined || row === null) return;
+    const following = acts?.current?.signal;
+    if (following?.aborted === true) return;
+    const frame = requestAnimationFrame(() => landOnRow(row, held, undefined, following));
+    return () => {
+      cancelAnimationFrame(frame);
+      held.current?.abort();
+    };
+  }, [acts, arrival]);
+  return (
+    <div ref={section} tabIndex={-1}>
+      {children}
+    </div>
   );
 }

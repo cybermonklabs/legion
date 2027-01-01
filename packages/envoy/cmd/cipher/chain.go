@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -35,15 +37,21 @@ func passedOver(format string, args ...any) error {
 	return &sourceAbsent{reason: fmt.Sprintf(format, args...), told: true}
 }
 
+type sourceDescription struct {
+	detail   string
+	revision string
+	signIn   *cipherclient.SignInBinding
+}
+
 type signerSource struct {
 	name     string
 	build    func(ctx context.Context) (enrollmentID string, signer Signer, err error)
-	describe func(ctx context.Context) (string, error)
+	describe func(ctx context.Context) (sourceDescription, error)
 	held     func() (proofSigner, error)
 }
 
-func signerChain(dir string, passOver bool, stderr io.Writer) []signerSource {
-	return []signerSource{keyDirSource(dir), signInSource(passOver, stderr), helperSource(), machineChainSource()}
+func signerChain(base cipheraddr.Address, dir string, passOver bool, stderr io.Writer, revision string) []signerSource {
+	return []signerSource{keyDirSource(dir), signInSource(base, passOver, stderr, revision), helperSource(revision), machineChainSource(revision)}
 }
 
 func selectSigner(dir string, stderr io.Writer, passOver bool) (string, Signer, error) {
@@ -54,24 +62,24 @@ func selectSigner(dir string, stderr io.Writer, passOver bool) (string, Signer, 
 		id     string
 		signer Signer
 	}
-	_, got, err := walkChain(signerChain(dir, passOver, stderr), stderr, func(source signerSource) (built, error) {
+	_, got, err := walkChain(signerChain(brokerBaseURL(), dir, passOver, stderr, ""), stderr, func(source signerSource) (built, error) {
 		id, signer, err := source.build(context.Background())
 		return built{id, signer}, err
 	})
 	return got.id, got.signer, err
 }
 
-func describeSource(dir string, stderr io.Writer) (name, detail string, err error) {
+func describeSource(base cipheraddr.Address, dir string, stderr io.Writer) (string, sourceDescription, error) {
 	if err := migrateKeyDirMachineSession(dir); err != nil {
-		return "", "", err
+		return "", sourceDescription{}, err
 	}
-	return walkChain(signerChain(dir, true, stderr), stderr, func(source signerSource) (string, error) {
+	return walkChain(signerChain(base, dir, true, stderr, ""), stderr, func(source signerSource) (sourceDescription, error) {
 		return source.describe(context.Background())
 	})
 }
 
 func heldSigner() (proofSigner, error) {
-	name, signer, err := walkChain(signerChain(keyDir(), true, nil), nil, func(source signerSource) (proofSigner, error) {
+	name, signer, err := walkChain(signerChain(brokerBaseURL(), keyDir(), true, nil, ""), nil, func(source signerSource) (proofSigner, error) {
 		return source.held()
 	})
 	if err != nil && !errors.Is(err, errNoBrokerIdentity) {
@@ -143,15 +151,37 @@ func keyDirSource(dir string) signerSource {
 		}
 		return id, &fileSigner{key: key, enrollmentID: id}, nil
 	}
-	return signerSource{name: "key-dir", build: build, describe: func(ctx context.Context) (string, error) {
-		if _, _, err := build(ctx); err != nil {
-			return "", err
+	return signerSource{name: "key-dir", build: build, describe: func(ctx context.Context) (sourceDescription, error) {
+		_, signer, err := build(ctx)
+		if err != nil {
+			return sourceDescription{}, err
 		}
-		return keyDirName(), nil
+		revision, err := fileSignerRevision(dir, signer)
+		return sourceDescription{detail: keyDirName(), revision: revision}, err
 	}, held: func() (proofSigner, error) {
 		_, signer, err := build(context.Background())
 		return signer, err
 	}}
+}
+
+func fileSignerRevision(dir string, signer Signer) (string, error) {
+	loaded, ok := signer.(*fileSigner)
+	if !ok {
+		return "", errors.New("the selected source did not provide a file signer")
+	}
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("locate the selected signer's directory: %w", redact.File(err))
+	}
+	target, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return "", fmt.Errorf("resolve the selected signer's directory: %w", redact.File(err))
+	}
+	thumbprint, err := proof.Thumbprint(&loaded.key.PublicKey)
+	if err != nil {
+		return "", fmt.Errorf("identify the selected signer's key: %w", err)
+	}
+	return identityDigest(fmt.Sprintf("%q:%q:%q:%q", absolute, target, thumbprint, loaded.enrollmentID)), nil
 }
 
 func unfinishedEnrollment(dir string) (string, error) {
@@ -187,27 +217,28 @@ func readEnrollment(path, file string) (string, error) {
 	return id, nil
 }
 
-func signInSource(passOver bool, stderr io.Writer) signerSource {
-	var keep func(person string)
+var errSignInSelectionChanged = errors.New("the selected sign-in changed")
+
+func signInSource(base cipheraddr.Address, passOver bool, stderr io.Writer, revision string) signerSource {
+	store := cipherclient.SignIns(homeGetenv)
+	var keep func(keptSignIn)
 	if passOver {
-		keep = func(person string) {
-			if err := keepSignIn(person); err != nil && stderr != nil {
-				fmt.Fprintf(stderr, "agent-secrets: %s\n", notKept(person, err))
+		keep = func(renewal keptSignIn) {
+			if err := keepSignIn(renewal); err != nil && stderr != nil {
+				fmt.Fprintf(stderr, "agent-secrets: %s\n", notKept(renewal.person, err))
 			}
 		}
 	}
 	find := func(ctx context.Context) (cipherclient.SignInRecord, *ecdsa.PrivateKey, error) {
-		store := cipherclient.SignIns(homeGetenv)
-		records, err := store.List()
-		if err != nil {
-			return cipherclient.SignInRecord{}, nil, err
-		}
-		if len(records) == 0 {
+		record, err := store.Choose(os.Getenv(cipherclient.PersonVar))
+		if errors.Is(err, cipherclient.ErrNoSignIn) {
 			return cipherclient.SignInRecord{}, nil, absent("nobody has signed in on this machine with `%s` (%s holds no sign-in)", cipherclient.SignInCommand, cipherclient.SignInStoreName)
 		}
-		record, err := store.Choose(os.Getenv(cipherclient.PersonVar))
 		if err != nil {
 			return cipherclient.SignInRecord{}, nil, err
+		}
+		if revision != "" && record.Binding().Revision != revision {
+			return cipherclient.SignInRecord{}, nil, errSignInSelectionChanged
 		}
 		key, err := record.Key()
 		if err != nil {
@@ -216,14 +247,14 @@ func signInSource(passOver bool, stderr io.Writer) signerSource {
 		if !passOver {
 			return record, key, nil
 		}
-		return record, key, signInPassedOver(ctx, record, key)
+		return record, key, signInPassedOver(ctx, base, record, key)
 	}
 	build := func(ctx context.Context) (string, Signer, error) {
 		record, key, err := find(ctx)
 		if err != nil {
 			return "", nil, err
 		}
-		signer, err := signInSigner(record, key, keep)
+		signer, err := signInSigner(base, store, record, key, keep, revision != "")
 		if err != nil {
 			return "", nil, err
 		}
@@ -233,9 +264,13 @@ func signInSource(passOver bool, stderr io.Writer) signerSource {
 	return signerSource{
 		name:  "sign-in",
 		build: build,
-		describe: func(ctx context.Context) (string, error) {
+		describe: func(ctx context.Context) (sourceDescription, error) {
 			record, _, err := find(ctx)
-			return record.Person, err
+			if err != nil {
+				return sourceDescription{}, err
+			}
+			binding := record.Binding()
+			return sourceDescription{detail: record.Person, signIn: &binding}, nil
 		},
 		held: func() (proofSigner, error) {
 			_, signer, err := build(context.Background())
@@ -244,14 +279,13 @@ func signInSource(passOver bool, stderr io.Writer) signerSource {
 	}
 }
 
-func signInPassedOver(ctx context.Context, record cipherclient.SignInRecord, key *ecdsa.PrivateKey) error {
+func signInPassedOver(ctx context.Context, base cipheraddr.Address, record cipherclient.SignInRecord, key *ecdsa.PrivateKey) error {
 	_, renewal := signInRenewal(record)
 	var unrenewable *unrenewableSignIn
 	if !errors.As(renewal, &unrenewable) {
 		return nil
 	}
 	if record.EnrollmentID != "" {
-		base := brokerBaseURL()
 		if base.Empty() {
 			return nil
 		}
@@ -267,40 +301,58 @@ func signInPassedOver(ctx context.Context, record cipherclient.SignInRecord, key
 	return passedOver("%s's sign-in holds no live enrollment, and this machine cannot renew it: %s", record.Person, unrenewable.why)
 }
 
-func helperSource() signerSource {
-	find := func() (string, error) {
+func helperSource(revision string) signerSource {
+	find := func() (helperAnswer, error) {
 		answer := probeHelper(clock.Real())
 		switch {
 		case !answer.there:
 			if _, named := helperSocket(); named {
-				return "", helperFailure(answer.sock, errors.New("the socket AGENT_SECRETS_HELPER_SOCK names is absent, so the helper is stopped; start it, or unset AGENT_SECRETS_HELPER_SOCK for a process in none of its sessions"), false)
+				return answer, helperFailure(answer.sock, errors.New("the socket AGENT_SECRETS_HELPER_SOCK names is absent, so the helper is stopped; start it, or unset AGENT_SECRETS_HELPER_SOCK for a process in none of its sessions"), false)
 			}
 			if helperInstalled() {
-				return "", helperFailure(answer.sock, fmt.Errorf("the socket is absent and the helper is installed (%s), so the helper is stopped; start it: systemctl --user start %s", helper.UnitPath(homeGetenv), helper.UnitName), false)
+				return answer, helperFailure(answer.sock, fmt.Errorf("the socket is absent and the helper is installed (%s), so the helper is stopped; start it: systemctl --user start %s", helper.UnitPath(homeGetenv), helper.UnitName), false)
 			}
-			return "", absent("the helper socket %s is absent and no helper is installed here (AGENT_SECRETS_HELPER_SOCK; `agent-secrets register` starts a session the helper signs for)", answer.sock)
+			return answer, absent("the helper socket %s is absent and no helper is installed here (AGENT_SECRETS_HELPER_SOCK; `agent-secrets register` starts a session the helper signs for)", answer.sock)
 		case answer.err != nil:
-			return "", helperFailure(answer.sock, answer.err, false)
+			return answer, helperFailure(answer.sock, answer.err, false)
 		case answer.resp.OK, answer.resp.Code == helper.CodeNotEnrolled:
-			return answer.sock, nil
+			return answer, nil
 		case answer.resp.Code == helper.CodeNotASession:
-			return "", absent("this process is in no session the helper at %s registered", answer.sock)
+			return answer, absent("this process is in no session the helper at %s registered", answer.sock)
 		default:
-			return "", helperFailure(answer.sock, helperRefusal(answer.resp), true)
+			return answer, helperFailure(answer.sock, helperRefusal(answer.resp), true)
 		}
 	}
 	build := func(context.Context) (string, Signer, error) {
-		sock, err := find()
+		answer, err := find()
 		if err != nil {
 			return "", nil, err
 		}
-		return "", &helperSigner{sock: sock}, nil
+		signer := &helperSigner{sock: answer.sock}
+		if revision != "" {
+			actual, err := answer.revision()
+			if err != nil {
+				return "", nil, err
+			}
+			if revision != actual {
+				return "", nil, errHelperSelectionChanged
+			}
+			signer.binding = answer.resp.SignerBinding
+		}
+		return "", signer, nil
 	}
 
 	return signerSource{
-		name:     "helper",
-		build:    build,
-		describe: func(context.Context) (string, error) { return find() },
+		name:  "helper",
+		build: build,
+		describe: func(context.Context) (sourceDescription, error) {
+			answer, err := find()
+			if err != nil {
+				return sourceDescription{}, err
+			}
+			revision, err := answer.revision()
+			return sourceDescription{detail: answer.sock, revision: revision}, err
+		},
 		held: func() (proofSigner, error) {
 			_, signer, err := build(context.Background())
 			return signer, err
@@ -308,12 +360,31 @@ func helperSource() signerSource {
 	}
 }
 
-func machineChainSource() signerSource {
+var errMachineSelectionChanged = errors.New("the selected machine enrollment changed before the broker request")
+
+func machineChainSource(revision string) signerSource {
 	return signerSource{
 		name: "machine",
 		build: func(ctx context.Context) (string, Signer, error) {
 			signer, err := readMachineCache()
-			if err == nil && signer == nil {
+			if err != nil {
+				return "", nil, err
+			}
+			if revision != "" {
+				if signer == nil {
+					return "", nil, errMachineSelectionChanged
+				}
+				actual, err := fileSignerRevision(machineCacheDir(), signer)
+				if err != nil {
+					return "", nil, err
+				}
+				if revision != actual {
+					return "", nil, errMachineSelectionChanged
+				}
+				signer.register = func(context.Context, string) (*ecdsa.PrivateKey, string, error) {
+					return nil, "", errors.New("the selected machine enrollment is no longer live, run `agent-secrets self` before retrying")
+				}
+			} else if signer == nil {
 				signer, err = registerMachine(ctx, "")
 			}
 			if err != nil {
@@ -321,22 +392,23 @@ func machineChainSource() signerSource {
 			}
 			return signer.enrollmentID, signer, nil
 		},
-		describe: func(ctx context.Context) (string, error) {
+		describe: func(ctx context.Context) (sourceDescription, error) {
 			cached, err := readMachineCache()
 			if err != nil {
-				return "", err
+				return sourceDescription{}, err
 			}
 			if cached != nil {
-				return "the cached enrollment in " + machineCacheName, nil
+				revision, err := fileSignerRevision(machineCacheDir(), cached)
+				return sourceDescription{detail: "the cached enrollment in " + machineCacheName, revision: revision}, err
 			}
 			identity, skipped, err := machineSource(ctx, false)
 			if err != nil {
-				return "", err
+				return sourceDescription{}, err
 			}
 			if identity == nil {
-				return "", absent("%s", joinSkipped(skipped))
+				return sourceDescription{}, absent("%s", joinSkipped(skipped))
 			}
-			return identity.Describe(), nil
+			return sourceDescription{detail: identity.Describe()}, nil
 		},
 		held: func() (proofSigner, error) {
 			signer, err := readMachineCacheNow()
@@ -350,10 +422,15 @@ func machineChainSource() signerSource {
 
 var noLauncherCredential = map[string]string{
 	cipherclient.IdentityKubernetes:    "a Kubernetes identity",
+	cipherclient.IdentityOIDC:          "an OIDC token",
 	cipherclient.IdentityGitHubActions: "a GitHub Actions run",
 }
 
 func machineSource(ctx context.Context, keep bool) (cipherclient.Source, []cipherclient.Skipped, error) {
+	return machineSourceAt(ctx, brokerBaseURL(), keep)
+}
+
+func machineSourceAt(ctx context.Context, base cipheraddr.Address, keep bool) (cipherclient.Source, []cipherclient.Skipped, error) {
 	if kind := strings.TrimSpace(clientGetenv(cipherclient.IdentityVar)); kind != "" {
 		if what, refused := noLauncherCredential[kind]; refused {
 			return nil, nil, &settingError{fmt.Errorf("%s=%s is not one agent-secrets takes: the broker mints no launcher credential for %s, so no session could be registered under it; set %s or %s, or unset it to find this machine's identity from the broker's settings",
@@ -362,7 +439,6 @@ func machineSource(ctx context.Context, keep bool) (cipherclient.Source, []ciphe
 		identity, err := cipherclient.MachineIdentity(clientGetenv)
 		return identity, nil, err
 	}
-	base := brokerBaseURL()
 	if base.Empty() {
 		return nil, []cipherclient.Skipped{{Source: "broker settings", Reason: brokerURLVar + " names no broker to read the exchange audience from"}}, nil
 	}

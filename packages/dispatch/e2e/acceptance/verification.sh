@@ -47,7 +47,6 @@ readonly session
 
 work_dir
 cli_env
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 written=()
 closed=()
@@ -67,7 +66,7 @@ cleanup() {
     [[ "${closed[$index]}" == 1 ]] || close_written "$issue"
   done
   if [[ "$set_default" == 1 ]]; then
-    person_send PUT "/api/v1/projects/$project/default-repository" '{"repo": null}'
+    person_send PATCH "/api/v2/projects/$project" '{"default_repository": null}'
     [[ "$status" == 2?? ]] ||
       printf 'verification.sh: could not clear the default repository of %s: HTTP %s: %s\n' \
         "$project" "$status" "$(body)" >&2
@@ -91,11 +90,11 @@ request() {
   if [[ "$1" == person ]]; then
     auth=(-b "$work/jar" -H "Origin: $origin")
   else
-    auth=(-H "@$work/auth")
+    auth=(-H @-)
   fi
   [[ $# -lt 4 ]] || data=(-H 'Content-Type: application/json' --data-binary "$4")
   status="$(curl -sS -X "$2" -o "$work/body" -w '%{http_code}' "${auth[@]}" "${data[@]}" \
-    "$base$3" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+    "$base$3" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
 }
 
 send() { request agent "$@"; }
@@ -511,11 +510,11 @@ pass result "a check nobody has run says no result is recorded for it"
 
 refused_result result "a check id no Verification document in reach holds" "$root" \
   "$(jq -cn --arg s "$session" --arg c "$commit_one" \
-    '{actor: {kind: "session", id: $s}, check: "no-such-check", role: "tester", verdict: "pass", commit: $c}')" \
+    '{actor: {kind: "session", id: $s}, check: "no-such-check", verdict: "pass", commit: $c}')" \
   UNKNOWN_CHECK 400
 refused_result result "a pass counting a skipped case" "$root" \
   "$(jq -cn --arg s "$session" --arg c "$commit_one" \
-    '{actor: {kind: "session", id: $s}, check: "c1", role: "tester", verdict: "pass", commit: $c, skipped: 1}')" \
+    '{actor: {kind: "session", id: $s}, check: "c1", verdict: "pass", commit: $c, skipped: 1}')" \
   RESULT_CONTRADICTS 400
 
 
@@ -527,7 +526,7 @@ record closed "record a pass for the after-merge check on the closed $child" "$c
   --negative-control "Stopped the production route and the check failed."
 refused_result closed "a result for a before-merge check on a closed issue" "$child" \
   "$(jq -cn --arg s "$session" --arg c "$commit_two" \
-    '{actor: {kind: "session", id: $s}, check: "cbefore", role: "tester", verdict: "pass", commit: $c}')" \
+    '{actor: {kind: "session", id: $s}, check: "cbefore", verdict: "pass", commit: $c}')" \
   ISSUE_CLOSED 409
 
 printf 'A note the closed issue must refuse.\n' >"$work/note.md"
@@ -674,8 +673,8 @@ elif [[ -z "$default_repo" && -z "$dev_login" ]]; then
   skip reading "a result at the pull request's head: PROJECT has no default repository, and setting one is a write of a setting, which needs the settings scope: DEV_SIGNIN_LOGIN is unset, so no person who holds it is signed in"
 else
   if [[ -z "$default_repo" ]]; then
-    person_send PUT "/api/v1/projects/$project/default-repository" \
-      "$(jq -cn --arg r "$driven_repo" '{repo: $r}')"
+    person_send PATCH "/api/v2/projects/$project" \
+      "$(jq -cn --arg r "$driven_repo" '{default_repository: $r}')"
     want_status 200 reading "set $driven_repo as $project's default repository"
     set_default=1
     pass reading "set $driven_repo as $project's default repository"
@@ -718,7 +717,7 @@ else
 
   refused_result reading "a result at a commit $driven_repo does not hold" "$root" \
     "$(jq -cn --arg s "$session" --arg c "$commit_unknown" \
-      '{actor: {kind: "session", id: $s}, check: "c1", role: "tester", verdict: "pass", commit: $c}')" \
+      '{actor: {kind: "session", id: $s}, check: "c1", verdict: "pass", commit: $c}')" \
     RESULT_COMMIT_UNKNOWN 400
 fi
 

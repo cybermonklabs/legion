@@ -44,6 +44,7 @@ import { processStarted } from "../src/codex/codex-process-reads"
 import { cleanEndedSharedRegistrations, sharedToolCall } from "../src/codex/codex-server"
 import {
   markSharedCodexThreadEnded,
+  noteSharedCodexNative,
   readCodexSessionRecord,
   readSharedCodexState,
   reclaimEndedSharedCodexRecords,
@@ -513,7 +514,7 @@ describe("a shared owner's standby startup failures", () => {
       generation,
       session_id: thread,
       source: "startup",
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     }
     await writeSharedCodexRecord(threadFile, record)
     const hub = new FakeNatsServer({ host: loopbackHost() })
@@ -1159,7 +1160,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       generation,
       session_id: thread,
       source: "startup",
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     })
     const instance = "d".repeat(32)
     await recordSharedCodexRegistration(threadFile, generation, instance)
@@ -1448,7 +1449,7 @@ describe("cleanup of ended shared registrations", () => {
       generation: "g1",
       session_id: thread,
       source: "startup",
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     }
     await writeSharedCodexRecord(threadFile, record)
     await markSharedCodexThreadEnded(threadFile, record.generation)
@@ -1542,6 +1543,19 @@ describe("cleanup of ended shared registrations", () => {
     run.time(60_000)
     await run.scan()
     await run.collect()
+    expect(existsSync(registration)).toBe(false)
+    expect(existsSync(run.threadFile)).toBe(false)
+  })
+
+  test("a thread that took its mail from the native path keeps its session at Envoy after its end", async () => {
+    const run = await cleanupFixture("cleanup-native")
+    const instance = "f".repeat(32)
+    const registration = await run.leave(instance)
+    await noteSharedCodexNative(run.threadFile, instance)
+    run.recover()
+    await run.scan()
+    await run.collect()
+    expect(run.attempts).toEqual([])
     expect(existsSync(registration)).toBe(false)
     expect(existsSync(run.threadFile)).toBe(false)
   })

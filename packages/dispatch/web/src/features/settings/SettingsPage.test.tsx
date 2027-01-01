@@ -1,17 +1,22 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
+import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressInputMethodKey } from "../../__tests__/input-method-keys";
+import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { stubUnrelatedQueries } from "../../__tests__/settings-page-queries";
 import { api } from "../../api/client";
 import type { CredentialPendingResponse } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
-import * as push from "../push/browser-push";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SendStoppedError } from "../writes/keyed-write";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "./ArchitectureSourcesSection";
 import { SettingsPage } from "./SettingsPage";
 
@@ -31,47 +36,31 @@ function renderPage(
   );
 }
 
-function stubUnrelatedQueries(admin = false) {
-  const deviceQuery = push.pushDeviceQuery;
-  return {
-    getMe: spyOn(api, "getMe").mockResolvedValue({
-      admin,
-      kind: "user",
-      person: "alice",
-      member_kind: "full",
-      scopes: [],
-      cut: null,
-      project: null,
-      project_scope: null,
-      service: null,
-      session: null,
-      sign_in_required: false,
-    }),
-    getCredentialCapabilities: spyOn(api, "getCredentialCapabilities").mockResolvedValue({
-      dispatch_sign_in: false,
-      machine_code_page: false,
-    }),
-    getDeliverySettings: spyOn(api, "getDeliverySettings").mockResolvedValue(null),
-    getLegionDaemon: spyOn(api, "getLegionDaemon").mockResolvedValue(null),
-    getPushPublicKey: spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null }),
-    pushDeviceQuery: spyOn(push, "pushDeviceQuery").mockImplementation((login) => ({
-      ...deviceQuery(login),
-      queryFn: async () => ({ subscription: null, on: false }),
-    })),
-    getSignIns: spyOn(api, "getSignIns").mockResolvedValue({ signins: [] }),
-    listAgentTokens: spyOn(api, "listAgentTokens").mockResolvedValue([]),
-    listArchitectureSources: spyOn(api, "listArchitectureSources").mockResolvedValue([]),
-    listProjectDefaultAssignees: spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]),
-    listProjects: spyOn(api, "listProjects").mockResolvedValue([]),
-    whoAmI: spyOn(api, "whoAmI").mockResolvedValue({
-      event_head: "0",
-      kind: "user",
-      login: "alice",
-    }),
-  };
+const MEMBER = "member@example.com";
+
+function answerOneMember() {
+  const member = { kind: "full" };
+  const writes: unknown[] = [];
+  answerRequests(
+    http.get("/api/v2/members", () =>
+      Response.json({
+        items: [{ email: MEMBER, member_kind: member.kind }],
+        limit: 100,
+        offset: 0,
+        total: 1,
+      })
+    ),
+    http.put("/api/v2/members/:email", async ({ request }) => {
+      const input = (await request.json()) as { member_kind: string };
+      writes.push(input);
+      member.kind = input.member_kind;
+      return Response.json({ email: MEMBER, member_kind: member.kind });
+    })
+  );
+  return { member, writes };
 }
 
-test("Settings requests members only for an administrator", async () => {
+test("Settings tells a person who is not an administrator nothing about members, and requests none", async () => {
   const unrelated = stubUnrelatedQueries();
   const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
   let memberReads = 0;
@@ -88,8 +77,13 @@ test("Settings requests members only for an administrator", async () => {
   try {
     renderPage(queryClient);
     await waitFor(() => expect(queryClient.getQueryData(["me"])).toBeDefined());
+    await import("./MembersSection");
+    await afterFrameAndTasks();
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(memberReads).toBe(0);
+    expect(screen.queryByText(/member/i)).toBeNull();
+    expect(screen.queryByText(/loading/i)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   } finally {
     cleanup();
     credentials.mockRestore();
@@ -98,11 +92,11 @@ test("Settings requests members only for an administrator", async () => {
 });
 
 test.each([
-  { start: "full", target: "restricted", refused: true },
-  { start: "restricted", target: "full", refused: false },
+  { start: "full", target: "restricted", picked: "Limited member", refused: true },
+  { start: "restricted", target: "full", picked: "Full member", refused: false },
 ])(
   "an administrator changes a member from $start to $target",
-  async ({ start, target, refused }) => {
+  async ({ start, target, picked, refused }) => {
     const user = userEvent.setup();
     const unrelated = stubUnrelatedQueries(true);
     const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
@@ -132,15 +126,200 @@ test.each([
     try {
       renderPage();
       const kind = await screen.findByRole("combobox", { name: `Member kind for ${email}` });
-      expect(kind).toHaveValue(start);
-      await user.selectOptions(kind, target);
+      expect(kind).toHaveTextContent(start === "full" ? /^Full member$/ : /^Limited member$/);
+      await pickIn(user, () => kind, picked);
       if (refused) {
         expect(await screen.findByRole("alert")).toHaveTextContent(
           `Limited members are not available yet. ${email} is still a full member.`
         );
       }
-      await waitFor(() => expect(kind).toHaveValue("full"));
+      await waitFor(() => expect(kind).toHaveTextContent(/^Full member$/));
       expect(writes).toEqual([[email, { member_kind: target }]]);
+    } finally {
+      cleanup();
+      credentials.mockRestore();
+      for (const spy of Object.values(unrelated)) spy.mockRestore();
+    }
+  }
+);
+
+test("while a member's kind is saved every member's list opens and a pick in it writes nothing", async () => {
+  const user = userEvent.setup();
+  const unrelated = stubUnrelatedQueries(true);
+  const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const [first, second] = ["first@example.com", "second@example.com"];
+  const kinds: Record<string, string> = { [first]: "full", [second]: "full" };
+  const saved = Promise.withResolvers<void>();
+  const writes: unknown[] = [];
+  answerRequests(
+    http.get("/api/v2/members", () =>
+      Response.json({
+        items: Object.entries(kinds).map(([email, member_kind]) => ({ email, member_kind })),
+        limit: 100,
+        offset: 0,
+        total: 2,
+      })
+    ),
+    http.put("/api/v2/members/:email", async ({ params, request }) => {
+      const input = (await request.json()) as { member_kind: string };
+      writes.push([params.email, input.member_kind]);
+      await saved.promise;
+      kinds[String(params.email)] = input.member_kind;
+      return Response.json({ email: params.email, member_kind: input.member_kind });
+    })
+  );
+  try {
+    renderPage();
+    const kindOf = (email: string) =>
+      screen.getByRole("combobox", { name: `Member kind for ${email}` });
+    await screen.findByRole("combobox", { name: `Member kind for ${first}` });
+    await pickIn(user, () => kindOf(first), "Limited member");
+    await waitFor(() => expect(writes).toEqual([[first, "restricted"]]));
+    for (const email of [first, second]) {
+      expect(kindOf(email)).toHaveAttribute("aria-disabled", "true");
+      await pickIn(user, () => kindOf(email), "Limited member");
+      expect(kindOf(email)).toHaveAttribute("aria-expanded", "true");
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(kindOf(email)).toHaveAttribute("aria-expanded", "false"));
+      expect(kindOf(email)).toHaveTextContent(/^Full member$/);
+    }
+
+    saved.resolve();
+    await waitFor(() => expect(kindOf(first)).toHaveTextContent(/^Limited member$/));
+    await waitFor(() => expect(kindOf(second)).not.toHaveAttribute("aria-disabled"));
+    expect(writes).toHaveLength(1);
+    await pickIn(user, () => kindOf(second), "Limited member");
+    await waitFor(() => expect(writes).toHaveLength(2));
+  } finally {
+    saved.resolve();
+    cleanup();
+    credentials.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
+  }
+});
+
+test.each([
+  ["with a kept answer", () => Response.json({ email: MEMBER, member_kind: "restricted" })],
+  [
+    "that it was made",
+    () => Response.json({ code: "KEY_COMMITTED", error: "made" }, { status: 409 }),
+  ],
+] as const)(
+  "a member's kind that somebody changed since shows once a save is answered %s",
+  async (_answered, answer) => {
+    const user = userEvent.setup();
+    const unrelated = stubUnrelatedQueries(true);
+    const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let reads = 0;
+    answerRequests(
+      http.get("/api/v2/members", () => {
+        reads += 1;
+        const items = [{ email: MEMBER, member_kind: "full" }];
+        return Response.json({ items, limit: 100, offset: 0, total: 1 });
+      }),
+      http.put("/api/v2/members/:email", () => answer())
+    );
+    try {
+      renderPage(queryClient);
+      const kind = await screen.findByRole("combobox", { name: `Member kind for ${MEMBER}` });
+      const before = reads;
+      await pickIn(user, () => kind, "Limited member");
+      await waitFor(() => expect(reads).toBeGreaterThan(before));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(kind).toHaveTextContent(/^Full member$/);
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      cleanup();
+      credentials.mockRestore();
+      for (const spy of Object.values(unrelated)) spy.mockRestore();
+    }
+  }
+);
+
+test("a member's kind that nobody confirmed says so, and its Retry sends the same change under the same key", async () => {
+  const user = userEvent.setup();
+  const unrelated = stubUnrelatedQueries(true);
+  const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const sent: { readonly key: string; readonly kind: string }[] = [];
+  const save = spyOn(api, "putMember").mockImplementation((email, input, { key, sent: told }) => {
+    told?.({ body: input, method: "PUT", path: `/api/v2/members/${encodeURIComponent(email)}` });
+    sent.push({ key, kind: input.member_kind });
+    return sent.length === 1
+      ? Promise.reject(new SendStoppedError())
+      : Promise.resolve({ email, member_kind: input.member_kind });
+  });
+  answerOneMember();
+  try {
+    renderPage();
+    const kind = await screen.findByRole("combobox", { name: `Member kind for ${MEMBER}` });
+    await pickIn(user, () => kind, "Limited member");
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(
+      "Dispatch has not confirmed the member change: it may have been saved. Retry sends it " +
+        "again. If you retry within 24 hours of the first try, Dispatch makes this change only " +
+        "once. After 24 hours, a Retry is a new write, so check first that nobody has made a " +
+        "newer change."
+    );
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    const [first] = sent;
+    expect(first?.kind).toBe("restricted");
+    expect(sent).toEqual([first, first]);
+  } finally {
+    cleanup();
+    save.mockRestore();
+    credentials.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
+  }
+});
+
+test("a letter typed over a member's closed kind picks the kind that starts with it at once, and a later read of another kind writes nothing", async () => {
+  const user = userEvent.setup();
+  const unrelated = stubUnrelatedQueries(true);
+  const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { member, writes } = answerOneMember();
+  try {
+    renderPage(queryClient);
+    const kind = await screen.findByRole("combobox", { name: `Member kind for ${MEMBER}` });
+    act(() => kind.focus());
+    await user.keyboard("l");
+    await waitFor(() => expect(writes).toEqual([{ member_kind: "restricted" }]));
+    await waitFor(() => expect(kind).toHaveTextContent(/^Limited member$/));
+    expect(kind).toHaveAttribute("aria-expanded", "false");
+
+    member.kind = "full";
+    await act(() => queryClient.invalidateQueries({ queryKey: ["members"] }));
+    await waitFor(() => expect(kind).toHaveTextContent(/^Full member$/));
+    expect(writes).toHaveLength(1);
+  } finally {
+    cleanup();
+    credentials.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
+  }
+});
+
+test.each(COMPOSITION_MARKS)(
+  "a letter that an input method takes, marked by %s, writes nothing over a member's closed kind; the same letter alone does",
+  async (_mark, form) => {
+    const user = userEvent.setup();
+    const unrelated = stubUnrelatedQueries(true);
+    const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+    const { writes } = answerOneMember();
+    try {
+      renderPage();
+      const kind = await screen.findByRole("combobox", { name: `Member kind for ${MEMBER}` });
+      act(() => kind.focus());
+      await afterFrameAndTasks();
+      pressInputMethodKey(kind, "l", form);
+      expect(kind, "a change of the kind is on its way").not.toHaveAttribute("aria-disabled");
+      await afterFrameAndTasks();
+      expect(writes).toEqual([]);
+
+      await user.keyboard("l");
+      await waitFor(() => expect(writes).toEqual([{ member_kind: "restricted" }]));
+      await waitFor(() => expect(kind).toHaveTextContent(/^Limited member$/));
     } finally {
       cleanup();
       credentials.mockRestore();
@@ -191,28 +370,32 @@ test("the Members pager keeps focus while loading an unread page", async () => {
   }
 });
 
-test("a Members pager whose page could not be read again says so on both its steps until Retry reads it", async () => {
+test("a Members pager whose page could not be read again says so on both its steps, offers no Retry while Dispatch refuses, and Retry reads it", async () => {
   const user = userEvent.setup();
   const unrelated = stubUnrelatedQueries(true);
   const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
   let member = { email: "first@example.com", member_kind: "full" };
-  let broken = false;
+  let broken: 400 | 503 | undefined;
   answerRequests(
     http.get("/api/v2/members", () =>
-      broken
-        ? Response.json({ code: "INVALID", error: "the members are out of reach" }, { status: 400 })
+      broken !== undefined
+        ? Response.json(
+            { code: "UNAVAILABLE", error: "the members are out of reach" },
+            { status: broken }
+          )
         : Response.json({ items: [member], total: 101, offset: 0, limit: 100 })
     ),
     http.put("/api/v2/members/:email", () => {
-      broken = true;
+      broken = 400;
       member = { ...member, member_kind: "restricted" };
       return Response.json(member);
     })
   );
   try {
-    renderPage();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPage(queryClient);
     const kind = await screen.findByRole("combobox", { name: `Member kind for ${member.email}` });
-    await user.selectOptions(kind, "restricted");
+    await pickIn(user, () => kind, "Limited member");
     const words = "the members are out of reach";
     expect(await screen.findByRole("alert")).toHaveTextContent(words);
     const steps = ["Previous members", "Next members"].map((name) =>
@@ -224,8 +407,12 @@ test("a Members pager whose page could not be read again says so on both its ste
       expect(step).toHaveAccessibleDescription(words);
     }
 
-    broken = false;
-    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    broken = 503;
+    await act(() => queryClient.refetchQueries({ queryKey: ["members"] }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    broken = undefined;
+    await user.click(retry);
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(steps[0]).toHaveAccessibleDescription("This is the first page.");
     expect(steps[1]).not.toHaveAttribute("aria-disabled");
@@ -328,7 +515,7 @@ test("Settings scrolls to the section again once the broker's read has drawn the
   const getCredentialPending = spyOn(api, "getCredentialPending").mockImplementation(
     () => pending.promise
   );
-  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({ grants: [] });
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([]);
   const layout = installPageLayout();
   try {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -374,7 +561,7 @@ test.each([
     const getCredentialPending = spyOn(api, "getCredentialPending").mockImplementation(
       () => pending.promise
     );
-    const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({ grants: [] });
+    const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([]);
     const layout = installPageLayout();
     try {
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -437,26 +624,24 @@ test("lists live grants once credential requests are configured, and Revoke is o
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
     pending: [],
   });
-  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({
-    grants: [
-      {
-        approver: "sami@example.com",
-        created_at: "2026-09-30T00:00:00Z",
-        decided_by: "sami@example.com",
-        enrollment: {
-          kind: "session",
-          operator: "sami@example.com",
-          runtime_id: "box-1",
-          slot: null,
-        },
-        expires_at: "2026-09-30T01:00:00Z",
-        grant_id: "grant-1",
-        granted: "approval",
-        names: ["DEEL_API_KEY"],
-        record_id: "rec-1",
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([
+    {
+      approver: "sami@example.com",
+      created_at: "2026-09-30T00:00:00Z",
+      decided_by: "sami@example.com",
+      enrollment: {
+        kind: "session",
+        operator: "sami@example.com",
+        runtime_id: "box-1",
+        slot: null,
       },
-    ],
-  });
+      expires_at: "2026-09-30T01:00:00Z",
+      grant_id: "grant-1",
+      granted: "approval",
+      names: ["DEEL_API_KEY"],
+      record_id: "rec-1",
+    },
+  ]);
   const revokeCredentialGrant = spyOn(api, "revokeCredentialGrant").mockResolvedValue(undefined);
 
   try {
@@ -489,32 +674,30 @@ test("names how each grant was granted: automatically, or approved by whom", asy
     runtime_id: "example-host-devbox:4242:1",
     slot: null,
   };
-  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({
-    grants: [
-      {
-        approver: "mallory@example.com",
-        created_at: "2026-09-30T00:00:00Z",
-        decided_by: "mallory@example.com",
-        enrollment,
-        expires_at: "2026-09-30T01:00:00Z",
-        grant_id: "grant-1",
-        granted: "approval",
-        names: ["DEEL_API_KEY"],
-        record_id: "rec-1",
-      },
-      {
-        approver: null,
-        created_at: "2026-09-30T00:00:00Z",
-        decided_by: null,
-        enrollment,
-        expires_at: "2026-09-30T01:00:00Z",
-        grant_id: "grant-2",
-        granted: "automatic",
-        names: ["GWS_READ_TOKEN"],
-        record_id: null,
-      },
-    ],
-  });
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([
+    {
+      approver: "mallory@example.com",
+      created_at: "2026-09-30T00:00:00Z",
+      decided_by: "mallory@example.com",
+      enrollment,
+      expires_at: "2026-09-30T01:00:00Z",
+      grant_id: "grant-1",
+      granted: "approval",
+      names: ["DEEL_API_KEY"],
+      record_id: "rec-1",
+    },
+    {
+      approver: null,
+      created_at: "2026-09-30T00:00:00Z",
+      decided_by: null,
+      enrollment,
+      expires_at: "2026-09-30T01:00:00Z",
+      grant_id: "grant-2",
+      granted: "automatic",
+      names: ["GWS_READ_TOKEN"],
+      record_id: null,
+    },
+  ]);
 
   try {
     renderPage();
@@ -549,13 +732,11 @@ test("two grants on one pod read apart by their slots", async () => {
     names: ["DEEL_API_KEY"],
     record_id: `rec-${grantId}`,
   });
-  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({
-    grants: [
-      grant("grant-1", "implementer-g1"),
-      grant("grant-2", "reviewer-g1"),
-      grant("grant-3", null),
-    ],
-  });
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([
+    grant("grant-1", "implementer-g1"),
+    grant("grant-2", "reviewer-g1"),
+    grant("grant-3", null),
+  ]);
 
   try {
     renderPage();
@@ -590,9 +771,10 @@ test("a grant with no expiry says it ends when its session ends", async () => {
     names: [grantId === "grant-1" ? "DEEL_API_KEY" : "GWS_READ_TOKEN"],
     record_id: null,
   });
-  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({
-    grants: [grant("grant-1", null), grant("grant-2", "2026-09-30T01:00:00Z")],
-  });
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([
+    grant("grant-1", null),
+    grant("grant-2", "2026-09-30T01:00:00Z"),
+  ]);
 
   try {
     renderPage();

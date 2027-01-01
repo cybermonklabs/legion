@@ -1,22 +1,25 @@
 import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
+import { DisclosureButton, Icon } from "@legion/design/ui";
 import { type ReactNode, useId, useState } from "react";
 
-import { ChevronIcon } from "../../components/DisclosureToggle";
 import { successText } from "../../theme/classes";
-import {
-  dangerText,
-  disclosureButtonText,
-  focusVisibleRing,
-  linkText,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { dangerText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { WHOLE_TEXT } from "../refs/task-comments";
+import { FOLD_LINE } from "./fold-line";
 
 const JOB_STATUS = {
   cancelled: { label: "Cancelled", tone: textSecondaryOnCanvas },
-  completed: { label: "Completed", mark: "✓", tone: successText },
+  completed: {
+    label: "Completed",
+    mark: (
+      <span className="inline-flex align-text-bottom">
+        <Icon name="check" />
+      </span>
+    ),
+    tone: successText,
+  },
   failed: { label: "Failed", mark: "×", tone: dangerText },
   result: { label: "Result", tone: textSecondaryOnCanvas },
 };
@@ -91,7 +94,6 @@ function JobSummary({
   );
 }
 
-/** The jobs and provenance label, then the disclosure chevron. */
 export function BackgroundResult({
   body,
   jobs,
@@ -118,32 +120,29 @@ export function BackgroundResult({
   ].join(" ");
   return (
     <>
-      {/* biome-ignore lint/plugin/native-control: the design's buttons take only a string child, so none can draw this row of job summaries as one control */}
-      <button
-        aria-controls={bodyId}
-        aria-expanded={expanded}
-        aria-labelledby={`${nameId} ${sourceId}`}
-        className={`flex min-h-11 w-full min-w-0 items-center justify-between gap-2 rounded-md py-1 text-left text-xs focus-visible:outline-none focus-visible:ring-2 md:min-h-6 md:items-start ${focusVisibleRing}`}
-        data-testid="agent-event-toggle"
-        onClick={() => setExpanded((open) => !open)}
-        type="button"
-      >
-        <span aria-hidden="true" className="min-w-0 flex-1">
-          {summaries.map((job, index) => (
-            <JobSummary job={job} key={job.jobId ?? index} showSource={index === 0} />
-          ))}
-        </span>
-        <span className="sr-only" id={nameId}>
-          <span className="md:hidden">{phoneName}</span>
-          <span className="hidden md:inline">{desktopName}</span>
-        </span>
-        <span className="sr-only" data-testid="agent-event-source" id={sourceId}>
-          {source}
-        </span>
-        <span className={disclosureButtonText}>
-          <ChevronIcon expanded={expanded} />
-        </span>
-      </button>
+      <div className={FOLD_LINE}>
+        <DisclosureButton
+          aria-controls={bodyId}
+          aria-labelledby={`${nameId} ${sourceId}`}
+          data-testid="agent-event-toggle"
+          dense
+          onClick={() => setExpanded((open) => !open)}
+          open={expanded}
+        >
+          <span aria-hidden="true" className="min-w-0">
+            {summaries.map((job, index) => (
+              <JobSummary job={job} key={job.jobId ?? index} showSource={index === 0} />
+            ))}
+          </span>
+          <span className="sr-only" id={nameId}>
+            <span className="md:hidden">{phoneName}</span>
+            <span className="hidden md:inline">{desktopName}</span>
+          </span>
+          <span className="sr-only" data-testid="agent-event-source" id={sourceId}>
+            {source}
+          </span>
+        </DisclosureButton>
+      </div>
       <div hidden={!expanded} id={bodyId}>
         <div
           className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]"

@@ -1,4 +1,8 @@
 import { readFileSync } from "node:fs";
+import type { HostRecord } from "../../../packages/envoy-client/src/host/records";
+import { isTargetedPost } from "../../../packages/pi-shared/src/dispatch-user-turn";
+
+export const HOST_RECORD_ENTRY = "envoy-host-record";
 
 export interface Entry {
   readonly type?: string;
@@ -8,9 +12,7 @@ export interface Entry {
   readonly role?: string;
   readonly data?: {
     readonly message_id?: string;
-    readonly turnId?: string;
-    readonly messageIds?: readonly string[];
-    readonly at?: number;
+    readonly records?: readonly HostRecord[];
     readonly route?: string;
     readonly patches?: readonly {
       readonly entryId?: string;
@@ -77,9 +79,21 @@ export const cards = (all: readonly Entry[], needle: string) =>
       entry.customType === "envoy-message" &&
       text(entry.content).includes(needle)
   );
-export const handledAttempts = (all: readonly Entry[]) =>
+export const hostRecords = (all: readonly Entry[]): HostRecord[] =>
   all.flatMap((entry) =>
+    entry.type === "custom" && entry.customType === HOST_RECORD_ENTRY
+      ? (entry.data?.records ?? [])
+      : []
+  );
+export const handledAttempts = (all: readonly Entry[]): string[] => [
+  ...all.flatMap((entry) =>
     entry.type === "custom" && entry.customType === "envoy-dispatch-handled-attempt"
       ? [entry.data?.message_id ?? ""]
       : []
-  );
+  ),
+  ...hostRecords(all).flatMap((record) => {
+    if (record.kind !== "completion") return [];
+    const { person } = record.payload.identity;
+    return isTargetedPost(person) ? [person.id] : [];
+  }),
+];

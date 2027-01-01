@@ -69,7 +69,10 @@ const visitSegmentsQuery = "SELECT stage, visit, segment, seconds, visit_seconds
 // project is private, and when its pull request's repository is private.
 func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 	store := migratedStore(t)
-	holdTimelineRefreshes(t, store)
+	if !store.HoldsViews() {
+		t.Fatal("the stage segments fixture must hold its refreshable views at startup")
+	}
+	needViews(t, store, timelineRefresh, ciRefresh, segmentsRefresh)
 	f, inserts := visitSegmentsFixture(t)
 	f.send(store)
 	admin := store.Client(telemetrytest.Admin)
@@ -79,8 +82,8 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 		}
 	}
 	refreshTimeline(t, store)
-	refreshCI(t, store)
-	refreshSegments(t, store)
+	refreshView(t, store, ciRefresh)
+	refreshView(t, store, segmentsRefresh)
 
 	want := strings.Join([]string{
 		"implementer\t1\tci\t2400\t7200\t['10:10-10:40','11:00-11:10']",
@@ -243,7 +246,7 @@ FROM numbers(8000)`
 	const query = "SELECT segment, seconds, visit_seconds, length(spans) FROM events.stage_visit_segments(project = 'TL', issue_key = 'TL-87') " +
 		"ORDER BY indexOf(['ci', 'merge_queue', 'spec_lock', 'other'], segment)"
 	want := "ci\t16000\t18000\t1\nmerge_queue\t0\t18000\t0\nspec_lock\t0\t18000\t0\nother\t2000\t18000\t1"
-	if got := timelineRows(t, store, query); got != want {
+	if got := store.Query(t, telemetrytest.DispatchReader, query); got != want {
 		t.Errorf("TL-87's segments under the reader's limits:\ngot  %q\nwant %q", got, want)
 	}
 }

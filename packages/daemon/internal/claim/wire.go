@@ -16,7 +16,7 @@ import (
 type RegisterRequest struct {
 	BootToken      string `json:"bootToken"`
 	SessionID      string `json:"sessionId"`
-	OmpSessionFile string `json:"ompSessionFile"`
+	OmpSessionFile string `json:"ompSessionFile,omitempty"`
 	AgentID        string `json:"agentId"`
 	PluginContract int    `json:"pluginContract"`
 }
@@ -87,6 +87,9 @@ type AgentCaller struct {
 type BootCaller struct {
 	BootToken string `json:"bootToken,omitempty"`
 }
+
+// RetroTaskPrefix starts the key of each retro that is a task in Dispatch.
+const RetroTaskPrefix = "generated/retro/"
 
 type TaskLaunch struct {
 	Issue   string `json:"issue"`

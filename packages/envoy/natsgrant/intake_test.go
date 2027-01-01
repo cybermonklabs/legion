@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -73,7 +72,6 @@ func deliveryStoreReaches(grant natsgrant.Permissions) []string {
 	return found
 }
 
-// If this test fails because it is brittle, delete it.
 func TestNoSessionOrDaemonGrantReadsTheDeliveryStore(t *testing.T) {
 	grants := grantTable(t)
 	require.NotEmpty(t, grants, "the grant table lists no grant, so the walk read nothing")
@@ -111,10 +109,7 @@ func TestNoSessionOrDaemonGrantReadsTheDeliveryStore(t *testing.T) {
 	t.Run("control: a deny entry over a carrier refuses it", func(t *testing.T) {
 		denied := natsgrant.Permissions{Subscribe: []string{bus.IntakeDeliverySubjects + ".>"}, SubscribeDeny: []string{bus.IntakeDeliverySubjects + ".>"}}
 		require.Empty(t, deliveryStoreReaches(denied))
-		d := delivery.Delivery{Route: delivery.GitHub, SenderID: "72d3162e-cc78-11e3-81ab-4c9367dc0958", Digest: strings.Repeat("a", 64)}
-		identity, err := d.Identity()
-		require.NoError(t, err)
-		attempt := delivery.Subject(identity, "attempt-1")
+		const attempt = "envoy.intake.deliveries.github.1234567890abcdef1234567890abcdef.attempt-1"
 		require.NotEmpty(t, deliveryStoreReaches(natsgrant.Permissions{Subscribe: []string{attempt}}), "a subscribe of %s", attempt)
 	})
 }

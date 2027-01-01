@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -183,6 +185,37 @@ func TestBigQueryRejectsNonfiniteSpend(t *testing.T) {
 	}
 }
 
+func TestBigQueryRequestKeepsItsWireForm(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		ids    []string
+		values string
+	}{
+		{"null input", nil, "[]"},
+		{"empty input", []string{}, "[]"},
+		{"ids", []string{"session-a", "<session>&"}, `[{"value":"session-a"},{"value":"\u003csession\u003e\u0026"}]`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				want := `{"maxResults":10000,"parameterMode":"NAMED","query":"SELECT \u003cids\u003e","queryParameters":[{"name":"ids","parameterType":{"arrayType":{"type":"STRING"},"type":"ARRAY"},"parameterValue":{"arrayValues":` + row.values + `}}],"timeoutMs":10000,"useLegacySql":false}`
+				if string(body) != want {
+					t.Errorf("BigQuery request = %s, want %s", body, want)
+				}
+				_, _ = io.WriteString(w, `{"jobComplete":true,"jobReference":{"jobId":"job"},"schema":{}}`)
+			}))
+			defer server.Close()
+			reader := &Reader{cfg: Config{BigQueryAPI: server.URL}, client: server.Client()}
+			if _, err := reader.bigQuery(t.Context(), "example-project", "SELECT <ids>", row.ids); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestAReadJoinsEachSessionsPodSeriesSpendAndLastTurn(t *testing.T) {
 	var seriesCalls, queries atomic.Int32
 	prometheus := fakePrometheus(t, map[string][]map[string]any{
@@ -295,6 +328,52 @@ func TestAnAnswerWithNoSchemaLeavesTheValuesUnread(t *testing.T) {
 	if got := queries.Load(); got != 2 {
 		t.Fatalf("BigQuery queries = %d, want 2: no read starts again within its ttl of a failed one", got)
 	}
+}
+
+func TestStoredReadingsAreThoseOfAFinishedReadAlone(t *testing.T) {
+	var seriesCalls, queries atomic.Int32
+	prometheus := fakePrometheus(t, map[string][]map[string]any{}, &seriesCalls)
+	defer prometheus.Close()
+	bigQuery := fakeBigQuery(t, &queries, true)
+	defer bigQuery.Close()
+	now := time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC)
+	cfg := Config{Project: "example-project", Locations: exampleLocations, MonitoringAPI: prometheus.URL, BigQueryAPI: bigQuery.URL}
+	reader := New(t.Context(), cfg, prometheus.Client(), func() time.Time { return now }, nil)
+	a, b := boundSession("session-a", podA), boundSession("session-b", podB)
+	stored := func(reader *Reader, when string, want bool, sessions ...Session) []Reading {
+		t.Helper()
+		before := seriesCalls.Load()
+		readings, got := reader.StoredReadings(sessions)
+		if got != want {
+			t.Errorf("%s the readings are from memory: %t, want %t", when, got, want)
+		}
+		if asked := seriesCalls.Load() - before; asked != 0 {
+			t.Errorf("%s the stored readings asked Monitoring %d times, want never", when, asked)
+		}
+		return readings
+	}
+	stored(reader, "before the first read", false, a)
+	read, err := reader.Read(t.Context(), []Session{a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept := stored(reader, "after a read", true, a); !reflect.DeepEqual(kept, read) {
+		t.Errorf("the stored readings are %+v, want those of the read: %+v", kept, read)
+	}
+	stored(reader, "with a pod that is not read yet,", false, a, b)
+	reader.seriesMu.Lock()
+	stored(reader, "behind a lock", false, a)
+	reader.seriesMu.Unlock()
+	now = now.Add(SeriesTTL)
+	stored(reader, "once they are too old,", false, a)
+
+	cfg.SpendTable = "example-project.spend.why"
+	spends := New(t.Context(), cfg, prometheus.Client(), func() time.Time { return now }, storetest.Open(t).Pool)
+	if _, err := spends.Read(t.Context(), []Session{a}); err != nil {
+		t.Fatal(err)
+	}
+	<-spends.metrics.refreshes.DoChan(spendMetric, func() (any, error) { return nil, nil })
+	stored(spends, "with the spend in the database", false, a)
 }
 
 func TestAPodsStateIsItsEndBeforeItsPhase(t *testing.T) {
@@ -424,7 +503,7 @@ func TestTheOOMKillCounterNamesThePodByItsContainersID(t *testing.T) {
 		mu    sync.Mutex
 		asked []string
 	)
-	recording := &http.Client{Transport: roundTrip(func(request *http.Request) (*http.Response, error) {
+	recording := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(request.Body)
 		if err != nil {
 			return nil, err
@@ -467,7 +546,7 @@ func TestTheDiskIsTheNamedVolumesClaim(t *testing.T) {
 		mu    sync.Mutex
 		asked []string
 	)
-	recording := &http.Client{Transport: roundTrip(func(request *http.Request) (*http.Response, error) {
+	recording := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(request.Body)
 		if err != nil {
 			return nil, err
@@ -529,7 +608,7 @@ func TestBindingsUseOnlyTheProtectedExporterAndWholeLocation(t *testing.T) {
 		},
 	}, &calls)
 	defer prometheus.Close()
-	client := &http.Client{Transport: roundTrip(func(request *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		body, err := request.GetBody()
 		if err != nil {
 			return nil, err
@@ -619,10 +698,6 @@ func TestAReaderWithNoLocationsReadsNoPod(t *testing.T) {
 		t.Fatalf("series queries = %d, want none", got)
 	}
 }
-
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
 // Refusals names each field a query cannot hold, so the boot can name each setting.
 func TestRefusalsNameEachFieldAQueryCannotHold(t *testing.T) {

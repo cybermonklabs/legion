@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/check"
@@ -72,7 +73,7 @@ func readDeclared(t *testing.T, path string) declaredComparison {
 }
 
 const (
-	registryTestTarget   = "//tools/moves/registry:registry_test"
+	registryTestTarget   = "//tools/moves/registry:registry_test_shard_1"
 	registryFoldTarget   = "//tools/moves/registry:registry_fold_test"
 	registryFormatTarget = "//tools/moves/registry:registry_format_test"
 )
@@ -125,7 +126,7 @@ func checkDeclared(t *testing.T) {
 			modules = runfile(t, "LEGION_REGISTRY_MODULES")
 		}
 		setupMoveTools(t, modules)
-		ctx = withDeclaredTypeScript(t)
+		ctx = withGoPrograms(t, withDeclaredTypeScript(t))
 	}
 	report, err := compareDeclared(ctx, r, data.Entries, target)
 	if err != nil {
@@ -180,32 +181,54 @@ func addedMoves(ctx context.Context, r *gitx.Repo, entry comparison) ([]manifest
 	return moves, nil
 }
 
-func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison, target string) (check.Report, error) {
-	var report check.Report
+const mapsAtOnce = 4
+
+func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison, target string) (report check.Report, err error) {
+	var checks sync.WaitGroup
+	slots := make(chan struct{}, mapsAtOnce)
+	if target == registryFormatTarget {
+		slots = make(chan struct{}, 1)
+	}
+	var found []*error
+	defer func() {
+		checks.Wait()
+		for _, problem := range found {
+			if *problem != nil {
+				report.Problems = append(report.Problems, *problem)
+			}
+		}
+	}()
 	for _, entry := range entries {
 		moves, err := addedMoves(ctx, r, entry)
 		if err != nil {
 			return report, err
 		}
 		for _, move := range moves {
-			if tested := registryTargetOf(move.Manifest); !slices.Contains(registryTargets, tested) {
-				report.Problems = append(report.Problems, fmt.Errorf("map %s is tested by none of %s", move.ID, strings.Join(registryTargets, ", ")))
+			tested := registryTargetOf(move.Manifest)
+			if !slices.Contains(registryTargets, tested) {
+				problem := fmt.Errorf("map %s is tested by none of %s", move.ID, strings.Join(registryTargets, ", "))
+				found = append(found, &problem)
 				continue
 			}
-			if target != "" && registryTargetOf(move.Manifest) != target {
+			if target != "" && tested != target {
 				continue
 			}
 			report.Moves = append(report.Moves, move.ID)
-			if err := check.CheckRegeneratesTrees(ctx, r, entry.HeadTree, entry.BaseTree, move); err != nil {
-				report.Problems = append(report.Problems, fmt.Errorf("registry entry %s against %s: %w", entry.Head, entry.Base, err))
-			}
+			problem := new(error)
+			found = append(found, problem)
+			checks.Go(func() {
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				if err := check.CheckRegeneratesTrees(ctx, r, entry.HeadTree, entry.BaseTree, move); err != nil {
+					*problem = fmt.Errorf("registry entry %s against %s: %w", entry.Head, entry.Base, err)
+				}
+			})
 		}
 		if target != "" && target != registryTestTarget {
 			continue
 		}
-		if err := check.CheckUneditedPaths(entry.Head, entry.Main, splitPaths(entry.MainIDs), splitPaths(entry.HeadIDs), splitPaths(entry.Changed)); err != nil {
-			report.Problems = append(report.Problems, err)
-		}
+		edited := check.CheckUneditedPaths(entry.Head, entry.Main, splitPaths(entry.MainIDs), splitPaths(entry.HeadIDs), splitPaths(entry.Changed))
+		found = append(found, &edited)
 	}
 	return report, nil
 }
@@ -217,7 +240,12 @@ func setupMoveTools(t *testing.T, modules string) {
 		t.Fatal(err)
 	}
 	bun := runfile(t, "LEGION_REGISTRY_BUN")
-	t.Setenv("PATH", strings.Join([]string{filepath.Dir(bun), filepath.Dir(goBin), os.Getenv("PATH")}, string(os.PathListSeparator)))
+	biome := runfile(t, "LEGION_REGISTRY_BIOME")
+	biomeDir := t.TempDir()
+	if err := os.Symlink(biome, filepath.Join(biomeDir, "biome")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", strings.Join([]string{biomeDir, filepath.Dir(bun), filepath.Dir(goBin), os.Getenv("PATH")}, string(os.PathListSeparator)))
 	t.Setenv("GOROOT", filepath.Dir(filepath.Dir(goBin)))
 	declaredGo(t, modules)
 }

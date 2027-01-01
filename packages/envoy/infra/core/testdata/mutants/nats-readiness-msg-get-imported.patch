@@ -1,16 +1,16 @@
 # nats-readiness-msg-get-imported: ROLE also imports the stored-message get of envoy_fanout.
 # package: ./infra/core/
-# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/first-hold/role/msg-get
-# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/role/msg-get
+# must fail: TestTheReadinessGetAnswersOnceInClientsAlone/first-hold/role/msg-get
+# must fail: TestTheReadinessGetAnswersOnceInClientsAlone/containment/role/msg-get
 # package: ./natslayout/verify/
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -354,6 +354,7 @@
- 
- 	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
- 	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
-+	b.service(holder(fanoutStream), RoleAccount, jsAPI+"STREAM.MSG.GET."+fanoutStream, Response{})
+@@ -403,6 +403,7 @@
+ 		b.service(holder(bus.Stream), RoleAccount, subject, Response{})
+ 	}
+ 	b.stream(holder(kvStream+bus.RoleLeasesBucket), RoleAccount, natsgrant.RoleStorageInbox+".>")
++	b.service(holder(kvStream+native.FanoutBucket), RoleAccount, jsAPI+"STREAM.MSG.GET."+kvStream+native.FanoutBucket, Response{})
  
  	targets := catchupTargets()
  	for _, c := range in.CatchupStorageCalls {

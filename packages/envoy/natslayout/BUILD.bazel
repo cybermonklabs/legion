@@ -7,14 +7,18 @@ go_library(
     srcs = [
         "catchup.go",
         "declared.go",
+        "file_entry.go",
         "graph_digest.go",
         "layout.go",
+        "native.go",
         "prepare_conf.go",
         "step.go",
     ],
     importpath = "github.com/sjawhar/envoy/natslayout",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/acprelay",
+        "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
@@ -33,9 +37,11 @@ go_test(
     name = "natslayout_test",
     size = "small",
     srcs = [
+        "file_entry_test.go",
         "graph_digest_test.go",
         "launcher_conforacle_linux_test.go",
         "layout_test.go",
+        "native_test.go",
         "prepare_conf_test.go",
         "prepare_conforacle_linux_test.go",
         "step_test.go",
@@ -51,13 +57,14 @@ go_test(
         "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",  # keep
     ],
     embed = [":natslayout"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/topology",
-        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//conf",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",

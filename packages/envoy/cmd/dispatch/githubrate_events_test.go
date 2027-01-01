@@ -25,7 +25,8 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -47,7 +48,7 @@ func githubRateHub(t *testing.T, duplicates time.Duration) (*envoybustest.Client
 
 func githubRateHubAt(t *testing.T, url string, duplicates time.Duration) (*envoybustest.Client, natsgo.JetStreamContext) {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}
@@ -196,7 +197,9 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 		Process: "dispatch-60a4923-7d9f8c6b5-x2x9q/1", StartedAt: start.Add(-time.Hour)}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go githubRatePass(busGitHubRate(client), busGitHubRateReady(client), counter, scopes, identity, publications, fake, nil, slog.New(slog.DiscardHandler)).Run(ctx)
+	config := githubRateConfig(busGitHubRate(client), busGitHubRateReady(client), counter, scopes, identity, publications, nil, slog.New(slog.DiscardHandler))
+	config.Clock = fake
+	go githubrateevents.NewPass(config).Run(ctx)
 
 	tick := func(minute int, want int) {
 		t.Helper()
@@ -221,7 +224,7 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 		if minute == 1 {
 			callIn(t, githubrate.WithApp(githubrate.WithCaller(t.Context(), string(githubreads.WebhookRedelivery)), "4242"),
 				counter, github, "/app/hook/deliveries", "an-app-jwt")
-			callAs(t, counter, github, "/user", "a-persons-token", api.GitHubCaller)
+			callAs(t, counter, github, "/user", "a-persons-token", core.GitHubCaller)
 			counter.Refused(githubrate.WithCaller(t.Context(), "ci_reconcile"), "Bearer ghs_acme", githubrate.Core)
 		}
 		if minute == 2 {
@@ -365,8 +368,10 @@ func TestGithubRatePublicationsAreCountedApart(t *testing.T) {
 	counter := githubrate.NewCounter()
 	counter.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	identity := githubrateevents.Identity{Program: githubrateevents.ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: time.Now()}
-	pass := githubRatePass(busGitHubRate(client), busGitHubRateReady(client), counter, newGitHubRateScopes(4242), identity, publications,
-		clocktest.New(time.Now()), nil, slog.New(slog.DiscardHandler))
+	config := githubRateConfig(busGitHubRate(client), busGitHubRateReady(client), counter, newGitHubRateScopes(4242), identity, publications,
+		nil, slog.New(slog.DiscardHandler))
+	config.Clock = clocktest.New(time.Now())
+	pass := githubrateevents.NewPass(config)
 	pass.Once(t.Context(), time.Now())
 	envelope, err := githubrateevents.Envelope(identity, githubrateevents.AppScope(4242), 1, time.Now(), nil, false, nil, nil, nil)
 	if err != nil {
@@ -406,8 +411,10 @@ func TestDispatchPublishesOnceClickHousesDurableReadsTheLane(t *testing.T) {
 	counter := githubrate.NewCounter()
 	counter.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	identity := githubrateevents.Identity{Program: githubrateevents.ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: time.Now()}
-	pass := githubRatePass(busGitHubRate(client), busGitHubRateReady(client), counter, newGitHubRateScopes(4242), identity, newGitHubRatePublications(metrics.New()),
-		clocktest.New(time.Now()), nil, slog.New(slog.DiscardHandler))
+	config := githubRateConfig(busGitHubRate(client), busGitHubRateReady(client), counter, newGitHubRateScopes(4242), identity, newGitHubRatePublications(metrics.New()),
+		nil, slog.New(slog.DiscardHandler))
+	config.Clock = clocktest.New(time.Now())
+	pass := githubrateevents.NewPass(config)
 	pass.Once(t.Context(), time.Now())
 	if held := storedGitHubRates(t, js); len(held) != 0 {
 		t.Fatalf("a pass published %d message(s) while ClickHouse's durable did not read the lane, want none", len(held))

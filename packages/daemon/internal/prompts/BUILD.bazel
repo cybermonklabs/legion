@@ -10,6 +10,7 @@ go_library(
         "roles/architect-operations.md",
         "roles/architect-root.md",
         "roles/architect.md",
+        "roles/checker.md",
         "roles/implementer.md",
         "roles/merger.md",
         "roles/planner.md",
@@ -39,10 +40,12 @@ go_test(
     size = "small",
     srcs = [
         "composition_test.go",
+        "controller_role_duties_test.go",
         "profile_test.go",
         "prompts_test.go",
         "repository_role_test.go",
         "roles_test.go",
+        "task_by_command_test.go",
     ],
     data = [
         "//packages/pi-legion:tree",  # keep

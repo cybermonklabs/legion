@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -732,6 +733,9 @@ func (s *shimmedConn) Prompt(ctx context.Context, send runtime.Send, message str
 	forward, replies := s.dedupe.DaemonFrame(shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message})
 	if forward {
 		err := s.Conn.Prompt(ctx, send, message)
+		if errors.Is(err, runtime.ErrPromptUnanswered) {
+			return err
+		}
 		response := shimwire.Response{ID: send.ID, Command: shimwire.TypePrompt, Success: err == nil}
 		if err == nil && local {
 			response.Data = []byte(`{"agentInvoked":false}`)
@@ -743,7 +747,7 @@ func (s *shimmedConn) Prompt(ctx context.Context, send runtime.Send, message str
 		return err
 	}
 	if len(replies) == 0 {
-		return errors.New("the shim holds the send until Oh My Pi answers the first one")
+		return fmt.Errorf("the shim holds the send until Oh My Pi answers the first one: %w", runtime.ErrPromptUnanswered)
 	}
 	s.mu.Lock()
 	s.replayed = append(s.replayed, replies[1:]...)
@@ -870,6 +874,77 @@ func TestTheShimsAnswerToASendAfterTheWaitRanOutChargesTheSlowStartOnce(t *testi
 	h.must(StreamTurnStart{Claim: testToken})
 	if p := h.pending(); p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending once the slow turn starts = %+v, want the task confirmed by it", p)
+	}
+}
+
+func TestATaskHeldBehindTheAgentsOwnRunIsPromptedOnceAndChargedNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		start bool
+		sends int
+	}{
+		{name: "the run's start is read while the send waits", start: true, sends: 2},
+		{name: "the run's start is never read", sends: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateReady)
+			shim := &gatedShimmedConn{shimmedConn: &shimmedConn{Conn: fake.NewConn()}, holds: 1,
+				entered: make(chan string, 1), release: make(chan struct{})}
+			shim.FailPrompt(unansweredPrompt)
+			shim.agent(shimwire.AgentStart{})
+			h.conns.Register(testToken, shim)
+			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task", Generation: 7}); err != nil {
+				t.Fatal(err)
+			}
+			task := waitFor(t, "the send", shim.entered)
+			if tc.start {
+				if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			close(shim.release)
+			h.settle(h.m)
+			if !tc.start {
+				h.observe(runtime.Alive)
+			}
+			h.wantBudgets(Budgets{})
+
+			shim.FailPrompt(nil)
+			shim.agent(shimwire.AgentEnd{})
+			shim.agent(shimwire.Response{ID: shim.sendID(1), Command: shimwire.TypePrompt, Success: true})
+			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			if tc.start {
+				h.advance(testRPC)
+			}
+			if sends := shim.daemonSends(); sends != tc.sends {
+				t.Fatalf("the daemon sent the task %d times, want %d", sends, tc.sends)
+			}
+			for n := 1; n <= tc.sends; n++ {
+				if delivery := runtime.SendDelivery(shim.sendID(n)); delivery != task {
+					t.Fatalf("send %d names the delivery %s, want the task's %s", n, delivery, task)
+				}
+			}
+
+			shim.agent(shimwire.AgentStart{})
+			h.must(StreamTurnStart{Claim: testToken})
+			if run := h.claim().ServingRun(); run != 7 {
+				t.Fatalf("during the task's turn the claim serves run %d, want the task's 7", run)
+			}
+			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			h.must(StreamPromptResult{Claim: testToken, DeliveryID: task, SendID: shim.sendID(1), AgentInvoked: true,
+				Status: shimwire.PromptStatusCompleted, Generation: h.generation()})
+			if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+				t.Fatalf("after the task's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
+			}
+			if reached := shim.Prompts(); len(reached) != 1 {
+				t.Fatalf("Oh My Pi was prompted with %+v, want the task once", reached)
+			}
+			h.wantBudgets(Budgets{})
+			h.wantCalls("Stop", 0)
+		})
 	}
 }
 
@@ -1701,12 +1776,6 @@ func TestASuspensionsTakeBackOfAConfirmationIsOneWriteWithTheClaim(t *testing.T)
 	}
 	wantNoSuspendedConfirmed("the suspension")
 
-	const round = "pod:test-round"
-	h.m.mu.Lock()
-	h.m.claim.UpdateRound = round
-	h.m.mu.Unlock()
-	_, _ = h.m.PodUpdateTold(h.ctx, round)
-	wantNoSuspendedConfirmed("the round's told mark")
 	h.store.fail("PutDelivery", nil)
 	gated.release <- struct{}{}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)

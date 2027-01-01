@@ -51,7 +51,7 @@ func join(input []byte, rows []row, shared, local string) ([]byte, []string) {
 			continue
 		}
 		name := path.Base(e.path)
-		p, more := readPart(e.path, e.content, file.Name.Name, local)
+		p, more := readPart(e.path, e.content, partHeader(buildConstraint(file), file.Name.Name), local)
 		problems = append(problems, more...)
 		parts[name] = p
 		names = append(names, name)
@@ -194,32 +194,32 @@ type partFile struct {
 	specs   []spec
 }
 
-func readPart(p, content, pkg, local string) (*partFile, []string) {
+func readPart(p, content, header, local string) (*partFile, []string) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, p, content, parser.ParseComments)
 	if err != nil {
 		return nil, []string{fmt.Sprintf("part %s is no whole Go file: %v", p, err)}
 	}
-	lines := splitLines(content)
-	switch {
-	case lines[0] != "package "+pkg+"\n":
-		return nil, []string{fmt.Sprintf("part %s: line 1 is not %q", p, "package "+pkg)}
-	case len(lines) < 2 || lines[1] != "\n":
-		return nil, []string{fmt.Sprintf("part %s: line 2 is not the blank line after its package clause", p)}
+	lines, wanted := splitLines(content), splitLines(header)
+	for i, l := range wanted {
+		if i >= len(lines) || lines[i] != l {
+			return nil, []string{fmt.Sprintf("part %s: line %d is not %q", p, i+1, strings.TrimSuffix(l, "\n"))}
+		}
 	}
-	_, end := importLines(fset, file)
+	pkg, end := importLines(fset, file)
+	if len(lines) <= pkg || lines[pkg] != "\n" {
+		return nil, []string{fmt.Sprintf("part %s: line %d is not the blank line after its package clause", p, pkg+1)}
+	}
 	specs := specsOf(fset, file, []byte(content))
-	if diff := importDifference(lines[1:end], 2, importRegion(specs, local)); diff != "" {
+	if diff := importDifference(lines[pkg:end], pkg+1, importRegion(specs, local)); diff != "" {
 		return nil, []string{fmt.Sprintf("part %s: the import declaration is not the canonical one (-local %q): %s", p, local, diff)}
 	}
-	body := end
-	if end > 1 {
+	body := pkg + 1
+	if end > pkg {
 		if end >= len(lines) || lines[end] != "\n" {
 			return nil, []string{fmt.Sprintf("part %s: line %d is not the blank line after its import declaration", p, end+1)}
 		}
 		body = end + 1
-	} else {
-		body = 2
 	}
 	var decls []ast.Decl
 	for _, d := range file.Decls {
@@ -288,7 +288,7 @@ func cutRuns(p *partFile, rows []row, holds func(row) bool, kinds map[token.Toke
 		i, named := rowOf[d]
 		g, _ := d.(*ast.GenDecl)
 		switch {
-		case g != nil && g.Lparen.IsValid() && g.Doc == nil && kinds[g.Tok]:
+		case isBlock(d) && g.Doc == nil && kinds[g.Tok]:
 			begins = append(begins, begin{p.line(g.Pos()), g})
 			afterBlock = true
 		case afterBlock || named && (prev < 0 || slices.ContainsFunc(rows[min(prev, i)+1:max(prev, i)], func(r row) bool {

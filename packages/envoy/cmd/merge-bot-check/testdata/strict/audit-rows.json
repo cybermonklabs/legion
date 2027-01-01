@@ -1,6 +1,6 @@
 {
   "cluster": "theorem-multikueue",
-  "project": "theorem-agent-infra",
+  "project": "example-project",
   "namespace": "builds",
   "entries": [
     {
@@ -14,7 +14,7 @@
         "methodName": "io.k8s.batch.v1.jobs.create",
         "resourceName": "batch/v1/namespaces/builds/jobs/mbb-019b0000-1-k9x0qa-plan-q7x2k",
         "authenticationInfo": {
-          "principalEmail": "build-manager@theorem-agent-infra.iam.gserviceaccount.com"
+          "principalEmail": "build-manager@example-project.iam.gserviceaccount.com"
         },
         "status": {
           "code": 0
@@ -34,7 +34,7 @@
         "methodName": "io.k8s.batch.v1.jobs.create",
         "resourceName": "batch/v1/namespaces/builds/jobs/other-principal-job",
         "authenticationInfo": {
-          "principalEmail": "someone-else@theorem-agent-infra.iam.gserviceaccount.com"
+          "principalEmail": "someone-else@example-project.iam.gserviceaccount.com"
         }
       }
     }

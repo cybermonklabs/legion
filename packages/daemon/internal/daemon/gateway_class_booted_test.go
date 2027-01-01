@@ -88,6 +88,9 @@ type markBoot struct {
 func newMarkBoot(t *testing.T) *markBoot {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
+	proof.board.mu.Lock()
+	proof.board.numberedHistory = true
+	proof.board.mu.Unlock()
 	proof.cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
 	r := &markBoot{liveProof: proof, rt: &timedMarks{Runtime: fake.NewRuntime()}, logs: &syncBuffer{}}
 	r.rt.InPod = true
@@ -171,7 +174,17 @@ func (r *markBoot) event(key string, seq int, priority *liveDispatchPriority, ch
 func (r *markBoot) publishIssueEvent(key string, seq int, payload map[string]any, at string) {
 	r.t.Helper()
 	r.board.sequence(key, "U", int64(seq))
-	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", issueUpdatedEvent(r.cfg.Project, key, seq, payload, at))
+	r.publishLogged(key, issueUpdatedEvent(r.cfg.Project, key, seq, payload, at))
+}
+
+// publishLogged publishes event and keeps it in key's event log too: the issue worker reads that log from the
+// revision it records through the one it is shown, and takes a gap in it as an unread history.
+func (r *markBoot) publishLogged(key string, event map[string]any) (stored json.RawMessage, eventID string) {
+	r.t.Helper()
+	stored, eventID = r.board.storeNext(event)
+	r.board.logEvents(key, stored)
+	r.publishEnvelope("notifications.dispatch.issue."+key+".issue.updated", "dispatch", eventID, string(stored))
+	return stored, eventID
 }
 
 func issueUpdatedEvent(project, key string, seq int, payload map[string]any, at string) map[string]any {
@@ -211,34 +224,10 @@ func (r *markBoot) handOver(key string, priority *liveDispatchPriority) {
 
 func (r *markBoot) waitRecorded(key string) {
 	r.t.Helper()
-	testwait.Eventually(r.t, "the state records "+key, func() bool {
-		state, read := r.readState()
-		_, recorded := state.Issues[key]
-		return read && recorded
-	})
-}
-
-const stateChangedWhileReading = `{"error":"state changed while reading"}`
-
-func (r *markBoot) readState() (api.State, bool) {
-	r.t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status == http.StatusServiceUnavailable && strings.TrimSpace(string(body)) == stateChangedWhileReading {
-		return api.State{}, false
-	}
-	if status != http.StatusOK {
-		r.t.Fatalf("GET the state = %d; body %s", status, body)
-	}
-	var state api.State
-	if err := json.Unmarshal(body, &state); err != nil {
-		r.t.Fatalf("decode the state %s: %v", body, err)
-	}
-	return state, true
-}
-
-func (r *markBoot) state() api.State {
-	r.t.Helper()
-	return testwait.Until(r.t, "a read of the state that no change cut short", r.readState)
+	testwait.Eventually(r.t, "the state records "+key, r.d.stateMeets(func(s api.State) bool {
+		_, recorded := s.Issues[key]
+		return recorded
+	}))
 }
 
 func (r *markBoot) pinnedWrites(what, key string, since time.Time) int {
@@ -272,11 +261,10 @@ func (r *markBoot) pinnedWrites(what, key string, since time.Time) int {
 
 func (r *markBoot) requireResolved(key, own, resolved string) {
 	r.t.Helper()
-	testwait.Eventually(r.t, fmt.Sprintf("the state gives %s own %s and resolved %s", key, own, resolved), func() bool {
-		state, read := r.readState()
-		issue := state.Issues[key]
-		return read && priorityText(issue.Priority) == own && priorityText(issue.ResolvedPriority) == resolved
-	})
+	testwait.Eventually(r.t, fmt.Sprintf("the state gives %s own %s and resolved %s", key, own, resolved), r.d.stateMeets(func(s api.State) bool {
+		issue := s.Issues[key]
+		return priorityText(issue.Priority) == own && priorityText(issue.ResolvedPriority) == resolved
+	}))
 }
 
 func TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds(t *testing.T) {
@@ -452,8 +440,7 @@ func TestAnOlderPriorityEventDeliveredAgainLeavesTheNewerPriority(t *testing.T) 
 	subject := "notifications.dispatch.issue." + running + ".issue.updated"
 	payload, at := priorityPayload(r.board, running, 2, &liveDispatchPriority{own: new(0), resolved: new(0)}, "priority", "resolved_priority")
 	r.board.sequence(running, "U", 2)
-	older, eventID := r.board.storeNext(issueUpdatedEvent(r.cfg.Project, running, 2, payload, at))
-	r.publishEnvelope(subject, "dispatch", eventID, string(older))
+	stored, eventID := r.publishLogged(running, issueUpdatedEvent(r.cfg.Project, running, 2, payload, at))
 	r.requireResolved(running, "P0", "P0")
 	r.event(running, 3, &liveDispatchPriority{own: new(2), resolved: new(2)}, "priority", "resolved_priority")
 	r.requireResolved(running, "P2", "P2")
@@ -462,15 +449,15 @@ func TestAnOlderPriorityEventDeliveredAgainLeavesTheNewerPriority(t *testing.T) 
 		t.Fatalf("the stored event %s names no number: %v", eventID, err)
 	}
 	reads := len(r.board.idReadsOf(id))
-	r.publishEnvelope(subject, "dispatch", eventID, string(older))
+	r.publishEnvelope(subject, "dispatch", eventID, string(stored))
 	testwait.Eventually(t, "the daemon to read the older event "+eventID+" again", func() bool {
 		return len(r.board.idReadsOf(id)) > reads
 	})
-	testwait.Holds(liveSettle, testwait.Poll, func() bool {
-		state, read := r.readState()
-		return read && priorityText(state.Issues[running].Priority) != "P2"
-	})
-	if issue := r.state().Issues[running]; priorityText(issue.Priority) != "P2" || priorityText(issue.ResolvedPriority) != "P2" {
+	var issue api.Issue
+	if testwait.Holds(liveSettle, testwait.Poll, func() bool {
+		issue = r.d.state().Issues[running]
+		return priorityText(issue.Priority) != "P2" || priorityText(issue.ResolvedPriority) != "P2"
+	}) {
 		t.Fatalf("the state gives %s own %s and resolved %s after its older event came again, want the newer P2",
 			running, priorityText(issue.Priority), priorityText(issue.ResolvedPriority))
 	}
@@ -547,7 +534,7 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 			since := time.Now()
 			r.board.prioritize(child, tc.board)
 			r.board.sequence(child, "U", int64(events[i]["seq"].(float64)))
-			r.publishDispatch("notifications.dispatch.issue."+child+".issue.updated", events[i])
+			r.publishLogged(child, events[i])
 			r.requireResolved(child, "none", tc.want)
 			r.pinnedWrites("resolved-only update "+fmt.Sprint(i+1), child, since)
 		}
@@ -591,8 +578,11 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 		first := r.bootIDs()[0]
 		r.d.stop()
 		r.board.lists = true
-		r.board.prioritize(own, liveDispatchPriority{own: new(0), resolved: new(0)})
+		// The change the daemon missed while it was down is in the issue's log at the revision the listing shows.
+		payload, at := priorityPayload(r.board, own, 5, &liveDispatchPriority{own: new(0), resolved: new(0)}, "priority", "resolved_priority")
 		r.board.sequence(own, "U", 5)
+		missed, _ := r.board.storeNext(issueUpdatedEvent(r.cfg.Project, own, 5, payload, at))
+		r.board.logEvents(own, missed)
 		r.rt.ScriptGatewayClassDifferences([]runtime.GatewayClassTarget{{Controller: true, SandboxUID: "uid-controller-2"}}, nil)
 		before := len(r.rt.writesOf(own, false))
 		rebindHeldPorts(t, &r.cfg)
@@ -628,14 +618,14 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 		}) {
 			controller, pinned := landed()
 			t.Fatalf("the restart's writes did not all come by %s, two minutes after its first /readyz 200 at %s: the controller's at its boot id %t, %s's pinned write %t; the state gives %s %s",
-				bound, ready, controller, own, pinned, own, priorityText(r.state().Issues[own].Priority))
+				bound, ready, controller, own, pinned, own, priorityText(r.d.state().Issues[own].Priority))
 		}
 		r.requireResolved(own, "P0", "P0")
 		for _, write := range r.rt.writesOf(own, false)[before:] {
 			r.note("restart: %s's write %+v asked %s after the restart began, %s from its first /readyz 200", own, write.target,
 				write.at.Sub(since), write.at.Sub(ready))
 		}
-		state := r.state()
+		state := r.d.state()
 		if issue := state.Issues[own]; priorityText(issue.Priority) != "P0" {
 			t.Fatalf("the state gives %s %s after the restart, want P0", own, priorityText(issue.Priority))
 		}

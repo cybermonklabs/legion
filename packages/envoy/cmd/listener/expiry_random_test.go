@@ -261,7 +261,7 @@ func newRandomListener(t *testing.T, url string, at func(time.Time) time.Time) *
 	relay.relays.clock = l.clock
 	read := time.Now()
 	l.access = newPrivateRigWith(t, privateRigOptions{relay: relay, now: func() time.Time { return read }})
-	l.access.relays.setOwned(false)
+	l.access.relays.clearOwned(nil)
 	l.rig = unwalkedExpiryRigOn(t, l.access.relayRig)
 	l.open(t)
 	l.rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
@@ -277,6 +277,7 @@ func (l *randomListener) open(t *testing.T) {
 	l.rig.serve(openKnownSessionsOn(t, l.rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(l.probe.wrap)))
 	l.rig.relays.expiry.revision, l.rig.relays.expiry.stopped, l.rig.relays.expiry.floors = 0, session.ExpiryKey{}, nil
 	l.rig.relays.expiry.marks.Store(nil)
+	l.rig.elsewhere = activeElsewhere(l.rig.relays)
 }
 
 func (s *randomSchedule) listener() *randomListener { return s.listeners[s.rng.IntN(len(s.listeners))] }
@@ -332,7 +333,7 @@ func (s *randomSchedule) store() {
 		}
 		data := marshalListenerEnvelope(s.t, listenerTestEnvelope(subject, fmt.Sprintf("expiry-random-%d", len(s.steps))))
 		if project != "" {
-			data = routed(s.t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), subject, "")
+			data = dispatchComment(s.t, project, "a comment", subject, "")
 		}
 		ack, err := s.js.Publish(subject, data)
 		if err != nil {
@@ -709,7 +710,7 @@ func (s *randomSchedule) read(listener *randomListener) {
 	s.wind(listener)
 	s.logf("read at listener %d, finishing %v", slices.Index(s.listeners, listener), finishes)
 	began := time.Now()
-	listener.rig.relays.setOwned(true)
+	listener.rig.relays.setOwned(endlessTerm())
 	for _, host := range live {
 		s.repeats(host)
 		notices := host.notices
@@ -743,11 +744,12 @@ func (s *randomSchedule) read(listener *randomListener) {
 		if len(waiting) > 0 {
 			s.awaitRead(listener, host, waiting[len(waiting)-1].sequence, unfinished)
 			s.requireHeld(listener, host, began, finishes[host.id])
+			s.judge(listener, host)
 		}
 		host.resume = max(host.resume, finishes[host.id])
 		host.told = host.told && (finishes[host.id] == 0 || host.notices > notices)
 	}
-	listener.rig.relays.setOwned(false)
+	listener.rig.relays.clearOwned(nil)
 	testwait.Eventually(s.t, "the listener's relays to end", func() bool {
 		listener.rig.relays.runs.mu.Lock()
 		defer listener.rig.relays.runs.mu.Unlock()
@@ -757,6 +759,21 @@ func (s *randomSchedule) read(listener *randomListener) {
 		standIns[host.id].close()
 		s.register(listener, host, true, false)
 	}
+}
+
+// judge is what the next cycle of the listener that runs host does with host's record. The listener that leads the walk
+// runs none of the hosts, so its cycles leave each record as the session's answers left it.
+func (s *randomSchedule) judge(listener *randomListener, host *randomHost) {
+	s.t.Helper()
+	relays := listener.rig.relays
+	if record, _ := listener.rig.deps.known.Get(host.id); !record.Expiry.Unsettled() {
+		return
+	}
+	look, err := relays.lookAtOneExpiry(testwait.Context(s.t), host.id)
+	if err == nil {
+		err = relays.reconcileExpiry(testwait.Context(s.t), host.id, relays.expiryReadOf(host.id, look))
+	}
+	s.logf("  listener %d judges the record of %s by its consumer (%v)", slices.Index(s.listeners, listener), host.id, err)
 }
 
 // awaitRead waits until host's consumer has handed out the mail through last and waits for unfinished answers only. The

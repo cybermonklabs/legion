@@ -120,6 +120,45 @@ function recordingHost() {
 const keys = (notices: readonly KeyedNotice[]) => notices.map((notice) => notice.key);
 
 describe("keyed gaps", () => {
+  for (const [scenario, loss, start, expected] of [
+    ["same loss", FIRST, 200, 300],
+    ["new loss", LOWER, 200, 199],
+    ["changed start", FIRST, 150, 149],
+    ["no key", undefined, 200, 199],
+  ] as const) {
+    test(`an interrupted confirmation restores the processed position for the same loss only: ${scenario}`, async () => {
+      const { rows, durableGap } = recordingHost();
+      const before = setup(durableGap);
+      before.registration();
+      before.delivery.answered(answer(true, FIRST));
+      await turn();
+      before.delivery.receive(frame(300, false));
+      await turn();
+      expect(before.handed).toHaveLength(1);
+      before.handed[0]?.done();
+      expect(before.registration().confirmed_gap).toEqual(FIRST);
+      const saved = before.delivery.snapshot();
+      expect(saved.resume).toEqual({ stream_id: STREAM, seq: 300 });
+      expect(saved.gap_keys).toBeUndefined();
+      before.delivery.close();
+
+      const after = setup(durableGap);
+      after.delivery.restore(saved);
+      const initial = after.registration();
+      expect(initial.resume).toEqual({ stream_id: STREAM, seq: 300 });
+      expect(initial.confirmed_gap).toBeUndefined();
+      after.delivery.answered({ ...answer(true, loss), consumer_start: start });
+      await turn();
+      const next = after.registration();
+      expect(next.confirmed_gap).toEqual(loss);
+      expect(rows).toHaveLength(loss === LOWER ? 2 : 1);
+      expect(next.resume).toEqual({ stream_id: STREAM, seq: expected });
+      after.delivery.answered(answer(false));
+      expect(after.registration().confirmed_gap).toBeUndefined();
+      expect(after.delivery.snapshot().gap_notice_id).toBeUndefined();
+    });
+  }
+
   test("a second loss on the frame after an answer's loss is told too", () => {
     const { delivery, told } = setup();
     delivery.registration();
@@ -163,11 +202,24 @@ describe("keyed gaps", () => {
       await turn();
       expect(registration().confirmed_gap).toEqual(FIRST);
       expect(persisted.slice(writes)).toEqual([
-        { resume: { stream_id: STREAM, seq: 199 }, follows: {} },
+        {
+          resume: { stream_id: STREAM, seq: 199 },
+          follows: {},
+          gap_notice_id: "199:stream-gap:101",
+        },
       ]);
       expect(started).toHaveLength(1);
     });
   }
+
+  test("the key of a relay's own start goes back exactly as the listener sent it", async () => {
+    const sent = '{"stream_id":"front:start:stream-gap","sequence":1798696800123456}';
+    const { delivery, registration } = setup(async () => {});
+    registration();
+    delivery.receive(frame(200, true, JSON.parse(sent)));
+    await turn();
+    expect(JSON.stringify(registration().confirmed_gap)).toBe(sent);
+  });
 
   test("a pending gap does not block first handling, ordered admission or frame progress", async () => {
     const writing = Promise.withResolvers<void>();
@@ -451,7 +503,11 @@ describe("keyed gaps", () => {
   test("a plain host whose async gap display rejects retries on the next delivery", async () => {
     let calls = 0;
     const told: ConsumerGapNotice[] = [];
-    const resolvers: Array<{ promise: Promise<void>; resolve: () => void; reject: (reason?: unknown) => void }> = [];
+    const resolvers: Array<{
+      promise: Promise<void>;
+      resolve: () => void;
+      reject: (reason?: unknown) => void;
+    }> = [];
     const delivery = createConsumerDelivery({
       sessionID: SESSION,
       host: {
@@ -487,7 +543,11 @@ describe("keyed gaps", () => {
 
   test("a plain host with a pending keyed write suppresses the same key until resolved", async () => {
     const told: ConsumerGapNotice[] = [];
-    const resolvers: Array<{ promise: Promise<void>; resolve: () => void; reject: (reason?: unknown) => void }> = [];
+    const resolvers: Array<{
+      promise: Promise<void>;
+      resolve: () => void;
+      reject: (reason?: unknown) => void;
+    }> = [];
     const delivery = createConsumerDelivery({
       sessionID: SESSION,
       host: {
@@ -696,10 +756,7 @@ describe("keyed gaps", () => {
     delivery.gapDisplayed();
     const bothSnap = delivery.snapshot();
     expect(bothSnap.gap_keys).toEqual(
-      expect.arrayContaining([
-        `${STREAM}:${FIRST.sequence}`,
-        `${STREAM}:${SECOND.sequence}`,
-      ]),
+      expect.arrayContaining([`${STREAM}:${FIRST.sequence}`, `${STREAM}:${SECOND.sequence}`])
     );
   });
 
@@ -715,7 +772,6 @@ describe("keyed gaps", () => {
     const snap = before.delivery.snapshot();
     expect(snap.gap_keys).toBeUndefined();
 
-    // gapDisplayed does NOT add gap_keys for a durable host.
     before.delivery.gapDisplayed();
     const afterDisplay = before.delivery.snapshot();
     expect(afterDisplay.gap_keys).toBeUndefined();

@@ -81,6 +81,7 @@ web_modules/
 
 *.tsbuildinfo
 packages/dispatch/.tsbuild/
+packages/dispatch/**/*.generated.ts
 
 .npm
 
@@ -123,8 +124,12 @@ packages/*/dist/
 packages/claude-envoy/legion/
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
+packages/contracts/src/dispatch-api-internal.generated.ts
+packages/contracts/src/dispatch-api-test-hooks.generated.ts
 packages/contracts/schemas/dispatch-openapi.json
 packages/contracts/schemas/dispatch-openapi-v2.json
+packages/contracts/schemas/dispatch-openapi-internal.json
+packages/contracts/schemas/dispatch-openapi-test-hooks.json
 
 .cache/
 
