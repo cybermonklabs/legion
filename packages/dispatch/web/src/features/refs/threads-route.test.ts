@@ -118,8 +118,8 @@ test("a Threads route the shell knows keeps its issue's search scope and project
   const path = `/issues/ACME-1/threads/${RECORD}`;
   expect(routeHasMargin(path, "?threads=1")).toBe(false);
   expect(issueOfPage(path, "", false)).toBe("ACME-1");
-  expect(scopeOfPage(path, "", undefined, [], false)).toEqual({ lead: "", name: "ACME-1" });
-  expect(scopeOfProject(path, false)).toEqual({ lead: "the project ", name: "ACME" });
+  expect(scopeOfPage(path, "", undefined, [], false)).toBe("ACME-1");
+  expect(scopeOfProject(path, false)).toBe("the project ACME");
   expect(issueOfPage(path, "?threads=1", true)).toBeUndefined();
   expect(scopeOfPage(path, "?threads=1", undefined, [], true)).toBeUndefined();
   expect(scopeOfProject(path, true)).toBeUndefined();

@@ -74,19 +74,21 @@ function WaitingSearch({
   say: SayEarly;
   words: EarlyWords;
 }): ReactNode {
-  const scope = useBarScope(openedAt);
+  const { header } = useBarScope("", openedAt);
   return (
     <EarlyDialog
-      bar={{ scope: scope.chip }}
+      bar
       field="Search"
       name="Search"
       onClose={onClose}
       onEnter={() => say({ entered: true })}
-      placeholder="Search or ask…"
+      placeholder="Search Dispatch"
       say={say}
       type="search"
       words={words}
-    />
+    >
+      {header}
+    </EarlyDialog>
   );
 }
 

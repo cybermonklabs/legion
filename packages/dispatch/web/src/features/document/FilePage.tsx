@@ -38,17 +38,14 @@ export function FilePage({
   artifact,
   children,
   comparison,
-  lead,
   toolbar,
   version,
 }: FileProps & {
   readonly children: ReactNode;
-  readonly lead?: ReactNode;
   readonly toolbar?: DocumentToolbar | undefined;
 }): ReactNode {
   return (
     <section className="space-y-6">
-      {lead}
       <ArtifactHeader
         artifact={artifact}
         comparison={comparison}

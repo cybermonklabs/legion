@@ -44,7 +44,6 @@ import {
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { PlanDrawingPage, PlannedNewIssues } from "../refs/Planned";
 import {
   buildProjectPath,
   type ProjectTab,
@@ -396,22 +395,19 @@ function ProjectPageContent({
         role="tabpanel"
       >
         {activeTab === "issues" ? (
-          <PlanDrawingPage>
-            <PlannedNewIssues project={route.project} />
-            {issueView === "list" ? (
-              <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
-                <IssuesTable key={route.project} listing={{ project: route.project }} />
-              </Suspense>
-            ) : (
-              <IssueBoard
-                key={route.project}
-                lanes={lanes}
-                openedBy={boardPress}
-                project={route.project}
-                showEdges={showEdges}
-              />
-            )}
-          </PlanDrawingPage>
+          issueView === "list" ? (
+            <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
+              <IssuesTable key={route.project} listing={{ project: route.project }} />
+            </Suspense>
+          ) : (
+            <IssueBoard
+              key={route.project}
+              lanes={lanes}
+              openedBy={boardPress}
+              project={route.project}
+              showEdges={showEdges}
+            />
+          )
         ) : null}
       </div>
       <div

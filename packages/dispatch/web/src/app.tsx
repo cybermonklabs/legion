@@ -52,19 +52,6 @@ import { lineSavesAnswered, unsentLines } from "./features/conversation-tree/kep
 import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
 import { TextAskBlockCard } from "./features/doc/TextAskBlockCard";
-import { HISTORY_PATH } from "./features/going/history/history-route";
-import { openGoingRun } from "./features/going/open-ask";
-import { resetFiling } from "./features/going/page/filing-store";
-import { GoingOnPage } from "./features/going/page/GoingOnPage";
-import { usePanelCovers } from "./features/going/panel/panel-covers";
-import { resetPanel } from "./features/going/panel/panel-store";
-import {
-  LazySidePanel,
-  PANEL_DOCKED_WIDTH,
-  preloadSidePanel,
-  usePanelDocks,
-  usePanelOpen,
-} from "./features/going/panel/side-panel-loader";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
@@ -112,7 +99,6 @@ import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { PageReadTogether, usePageReadsPending } from "./features/refs/reference-reads-together";
 import { StandaloneParagraphClassifier } from "./features/refs/standalone-paragraphs";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
-import { forgetHeldSelection } from "./features/search/bar-scope";
 import { useRecordRecents } from "./features/search/recents";
 import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
@@ -132,7 +118,6 @@ import {
   type OpenNavigation,
   type ShellNavigation,
   ShellNavigationContext,
-  type ShellSearchOpening,
 } from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
@@ -590,13 +575,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const closeInboxDrawer = useCallback(() => setInboxDrawer("closed"), []);
   useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
   const [barOpen, setBarOpen] = useState(false);
-  const shellSearch = useMemo<ShellSearchOpening>(
-    () => ({ onOpen: () => setBarOpen(true), open: barOpen }),
-    [barOpen]
-  );
-  useEffect(() => {
-    if (barOpen) void preloadSidePanel().catch(() => undefined);
-  }, [barOpen]);
   useRecordRecents();
   useOpenedDocumentAsks();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
@@ -622,12 +600,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const [agentColumnHidden, setAgentColumnHidden] = useState(false);
   const [agentColumnWidth, setAgentColumnWidth] = useState<number>(DEFAULT_COLUMN_WIDTH);
   const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
-  const panelDocks = usePanelDocks() && !isCompactViewport;
-  const [marginBesidePanel, setMarginBesidePanel] = useState(false);
-  if (!panelDocks && marginBesidePanel) setMarginBesidePanel(false);
-  const marginFolded = panelDocks ? !marginBesidePanel : marginHidden;
-  const foldMargin = (folded: boolean) =>
-    panelDocks ? setMarginBesidePanel(!folded) : setMarginHidden(folded);
   const workspace = useAgentWorkspace(user.login, isCompactViewport);
   useWorkspaceDocumentLinks(workspace.navigation);
   const [agentSheetOpen, setAgentSheetOpen] = useState(false);
@@ -649,10 +621,10 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     location.search,
     conversationHere.tree && !issueFrame
   );
-  const marginRailShown = hasMargin && marginFolded;
+  const marginRailShown = hasMargin && marginHidden;
   const agentColumnShown = workspace.shown && !agentColumnHidden;
   const rightRailShown = marginRailShown || (workspace.shown && agentColumnHidden);
-  const marginColumnShown = hasMargin && !marginFolded;
+  const marginColumnShown = hasMargin && !marginHidden;
   const fullWidth = sidebarHidden && !marginColumnShown && !agentColumnShown;
   const mainLayoutClass =
     sidebarHidden && rightRailShown
@@ -745,14 +717,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       window.localStorage.removeItem(key);
     })();
   }, [user.login, writePin]);
-  const panelOpen = usePanelOpen();
-  const panelCovers = usePanelCovers();
-  const panelInset =
-    iconRailShown || (!isCompactViewport && sidebarHidden)
-      ? "3.5rem"
-      : isCompactViewport
-        ? "0px"
-        : "20rem";
   const connection = useLiveSocketPill();
 
   const mainRef = useRef<HTMLElement | null>(null);
@@ -797,10 +761,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       inEditable: true,
       keys: "$mod+k",
       label: "Search and actions",
-      run: () => {
-        openGoingRun();
-        setBarOpen(true);
-      },
+      run: () => setBarOpen(true),
     },
     {
       effect: "moves the reader",
@@ -844,13 +805,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       keys: "g s",
       label: "Go to Settings",
       run: () => goTo("/settings"),
-    },
-    {
-      effect: "moves the reader",
-      id: "go-command-bar",
-      keys: "g h",
-      label: "Go to the command bar's History",
-      run: () => goTo(HISTORY_PATH),
     },
     {
       effect: "moves the reader",
@@ -907,7 +861,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           label: "Toggle margin",
           run: () => {
             armBarFor(document.activeElement);
-            foldMargin(!marginFolded);
+            setMarginHidden(!marginHidden);
           },
           when: () => !isCompactViewport && hasMargin,
         }
@@ -1134,7 +1088,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             navigationOpen={navigationOpen}
             onOpenNavigation={openNavigation}
             project={routeProject}
-            search={shellSearch}
             user={user}
           />
         ) : issueFrame ? null : isCompactViewport ? (
@@ -1189,7 +1142,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             {...(!issueFrame && !fillsViewport ? { [DOCUMENT_SCROLL_ATTRIBUTE]: "" } : {})}
             data-testid="main-content"
             id="main-content"
-            inert={panelCovers}
             ref={mainRef}
             tabIndex={-1}
           >
@@ -1221,31 +1173,14 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           </main>
           <ErrorBoundary region="the margin" resetKey={location.pathname}>
             <MarginColumn
-              collapsed={marginFolded}
-              onCollapsedChange={foldMargin}
-              railRight={panelDocks ? PANEL_DOCKED_WIDTH : undefined}
+              collapsed={marginHidden}
+              onCollapsedChange={setMarginHidden}
               onWidthChange={setMarginWidth}
               width={marginWidth}
             />
           </ErrorBoundary>
         </PageReadTogether>
         <ShellSearch onClose={() => setBarOpen(false)} open={barOpen} />
-        {panelOpen ? (
-          <ErrorBoundary region="the side panel" resetKey={location.pathname}>
-            <Suspense fallback={null}>
-              <LazySidePanel inset={panelInset} />
-            </Suspense>
-          </ErrorBoundary>
-        ) : null}
-        <div className="pointer-events-none fixed inset-x-0 bottom-3 z-40 flex flex-col items-center gap-2 px-4">
-          <ErrorBoundary region="the command bar's page parts" resetKey={location.pathname}>
-            <GoingOnPage
-              barOpen={barOpen}
-              corner={statusCornerRef}
-              onOpen={() => setBarOpen(true)}
-            />
-          </ErrorBoundary>
-        </div>
         {inboxDrawer !== "unopened" ? (
           <ErrorBoundary region="the Inbox drawer" resetKey={location.pathname}>
             <Suspense fallback={null}>
@@ -1361,12 +1296,6 @@ function followingSignIns(queryClient: QueryClient): (login: string | null) => v
   };
 }
 
-function forgetBarPlaces(): void {
-  resetPanel();
-  resetFiling();
-  forgetHeldSelection();
-}
-
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
@@ -1376,7 +1305,6 @@ export function AuthGate(): ReactNode {
     if (!signedOut) return;
     setGitHubSnippetReader("");
     removeReaderReads(queryClient);
-    forgetBarPlaces();
   }, [queryClient, signedOut]);
   useEffect(
     () =>
@@ -1401,7 +1329,6 @@ export function AuthGate(): ReactNode {
     if (!known) return;
     if (login !== undefined && readsFor.current !== undefined && login !== readsFor.current) {
       removeReaderReads(queryClient);
-      forgetBarPlaces();
     }
     readsFor.current = login;
     writesOf(queryClient).signedIn(login);

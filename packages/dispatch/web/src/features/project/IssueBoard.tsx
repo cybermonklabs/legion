@@ -36,7 +36,6 @@ import { useFocusLossOwner } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
 import { IssueCard } from "../../components/list/IssueCard";
-import { issuePriority } from "../../components/list/issue-priority";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
@@ -59,6 +58,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
+import { issuePriority } from "../issue/issue-priority";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { closeRefPreview } from "../refs/RefPreview";
 import { buildDispatchReference } from "../refs/routes";

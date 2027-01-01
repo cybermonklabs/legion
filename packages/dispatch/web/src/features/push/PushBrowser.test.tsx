@@ -50,13 +50,7 @@ test("a count that stays at one still closes the ask that stopped waiting", asyn
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const device = pushDeviceQuery("alice").queryKey;
   const count = myInboxCountQuery().queryKey;
-  const waitingOne = {
-    asks_waiting: 1,
-    by_type: {},
-    needs_you: 1,
-    plans_waiting: 0,
-    threads_unread: 0,
-  };
+  const waitingOne = { asks_waiting: 1, by_type: {}, needs_you: 1, threads_unread: 0 };
   client.setQueryData(device, { registration, on: false, subscription: null });
   client.setQueryData(count, waitingOne, { updatedAt: 1 });
   const inbox = spyOn(api, "getInbox").mockResolvedValue([first]);
@@ -100,7 +94,6 @@ test("an Inbox read cannot close a notification shown after that read started", 
     asks_waiting: 0,
     by_type: {},
     needs_you: 0,
-    plans_waiting: 0,
     threads_unread: 0,
   });
   const answer = Promise.withResolvers<InboxRow[]>();

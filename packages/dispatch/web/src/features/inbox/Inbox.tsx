@@ -17,7 +17,6 @@ import { flushSync } from "react-dom";
 import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
 import { askThreadQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
-import { waitingPlansQuery } from "../../api/waiting-plans";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
@@ -57,7 +56,6 @@ import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { focusListStop, SelectionBar, type SelectionOverflow } from "../../components/SelectionBar";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
-import { isHuman } from "../../hooks/useIsHuman";
 import { useNearScreen } from "../../hooks/useQueriesOnScreen";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
 import {
@@ -82,7 +80,6 @@ import { pickPressesOf } from "../issue/useIssueFieldWrite";
 import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { InboxPlansSection } from "../refs/InboxPlansSection";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import { IndependentReadTogether } from "../refs/reference-reads-together";
@@ -777,7 +774,6 @@ function emptyStateMessage({
   failed,
   fields,
   more,
-  plans,
   selection,
   show,
   viewer,
@@ -792,8 +788,6 @@ function emptyStateMessage({
   fields: boolean;
   /** Whether another page of the rows drawn is still to read (`InboxThreadRows.rowsRead`). */
   more: boolean;
-  /** The command bar's plans that wait for the reader, undefined until their read answers. */
-  plans: readonly unknown[] | undefined;
   /** Who the list is filtered to, as `?assignee=` reads: empty is the cleared filter. */
   selection: readonly string[];
   show: InboxShow;
@@ -819,7 +813,6 @@ function emptyStateMessage({
   if (credentials.status !== "listed" || credentials.requests.some(awaitsDecision)) {
     return undefined;
   }
-  if (plans === undefined || plans.length > 0) return undefined;
   return selection.length === 0 ? "Nothing needs anyone" : "Nothing needs you";
 }
 
@@ -1116,15 +1109,6 @@ function InboxBody({
   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
   // control and the empty state all read this one answer.
   const credentials = useCredentialRequests();
-  // The command bar's plans that wait for the reader: the section above the list draws them, and
-  // the Blocked on you control and the empty state count them as they count credential requests.
-  // Done and an agent's narrowing draw none of the three, so they do not read the plans.
-  const human = isHuman(whoAmI.data);
-  const waitingPlans = useQuery({
-    ...waitingPlansQuery(),
-    enabled: human && !done && filter.agent === undefined,
-  });
-  const plansWaiting = human ? waitingPlans.data : [];
   // The person reading is the default when neither the address nor saved view names an assignee.
   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
   const sort = filter.sort ?? "newest";
@@ -2592,7 +2576,6 @@ function InboxBody({
     credentials,
     list: adoptedInbox ?? [],
     ownAsks: ownAsks ?? [],
-    plans: plansWaiting ?? [],
     viewer,
     waitingOn,
   });
@@ -2989,7 +2972,6 @@ function InboxBody({
         <div hidden={list.phonePage && bulkBarShown}>{listControls(list)}</div>
       )}
       {markAllFailure}
-      {agent !== undefined || done ? null : <InboxPlansSection />}
       <CredentialRequestsSection
         credentials={credentials}
         elementTiming={credentialElementTiming(list)}
@@ -3115,7 +3097,6 @@ function InboxBody({
       failed: threads.rowsRead.failed,
       fields: INBOX_FILTER_FIELDS.some((field) => (filters[field] ?? []).length > 0),
       more: threads.rowsRead.more,
-      plans: plansWaiting,
       selection,
       show,
       viewer,

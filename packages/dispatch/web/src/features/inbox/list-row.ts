@@ -12,9 +12,9 @@ import type {
   MyReplyRow,
   OpenAskOwner,
 } from "../../api/types";
-import { issuePriority, type PriorityView } from "../../components/list/issue-priority";
 import { askUrgency } from "../../components/list/urgency-words";
 import { issueProject } from "../../lib/issue-key";
+import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import {
   askInDocument,

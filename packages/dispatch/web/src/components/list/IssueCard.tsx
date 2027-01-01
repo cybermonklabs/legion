@@ -3,15 +3,14 @@ import type { IssueSummary } from "@legion/contracts";
 import { Count } from "@legion/design/ui";
 import { type CSSProperties, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
+import { issuePriority } from "../../features/issue/issue-priority";
 import { ProgressChips } from "../../features/issue/ProgressChips";
 import { UnreachableRouteMarker } from "../../features/issue/RouteReach";
-import { PlannedChanges } from "../../features/refs/Planned";
 import { buildIssuePath } from "../../features/refs/page-routes";
 import { referenceTriggerProps } from "../../features/refs/reference-trigger";
 import { cardHoverBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { card, linkHoverText, linkText, listFocusRing } from "../../theme/shell-classes";
 import { ClaimChip } from "./holder";
-import { issuePriority } from "./issue-priority";
 import { LabelsGroup } from "./labels";
 import { PriorityControl } from "./priority";
 import { UnreadDot } from "./UnreadDot";
@@ -82,7 +81,6 @@ export function IssueCard({
           {issue.title}
         </span>
       </Link>
-      <PlannedChanges item={issue.key} />
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {unread ? <UnreadDot /> : null}
         <PriorityControl

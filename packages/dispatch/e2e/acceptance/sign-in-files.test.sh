@@ -21,7 +21,7 @@ prepare() {
 
 driver() {
   env -u DISPATCH_TOKEN PROJECT=CORE ISSUE=CORE-1 DEV_SIGNIN_LOGIN=alice DISPATCH_DEFAULT_ASSIGNEE=alice \
-    FAKE_MODEL_PORT=1 MERGE_SHA=0123456789abcdef0123456789abcdef01234567 LOGGING_PROJECT=example-project READS_DIR="$watch/kept/work" \
+    MERGE_SHA=0123456789abcdef0123456789abcdef01234567 LOGGING_PROJECT=example-project READS_DIR="$watch/kept/work" \
     STORE_DSN=postgres://127.0.0.1:1/none DISPATCH_E2E_SERVER_BIN="$watch/bin/bun" bash "$here/$1.sh"
 }
 

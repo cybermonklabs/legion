@@ -2,7 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import type { BoardPages } from "../../api/board-reads";
 import type { IssueSummary } from "../../api/types";
-import { issuePriority } from "../../components/list/issue-priority";
+import { issuePriority } from "../issue/issue-priority";
 
 const NO_CARDS: IssueSummary[] = [];
 

@@ -7,7 +7,6 @@ export interface Ask {
   readonly path: string;
   readonly query: URLSearchParams;
   readonly body: Buffer | null;
-  readonly headers?: Headers;
 }
 
 export interface Answer {
