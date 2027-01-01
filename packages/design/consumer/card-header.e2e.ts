@@ -381,7 +381,7 @@ test("phone strip owns the issue and navigation; actions and attribution keep th
   expect(body.y - stripBox.y).toBeLessThanOrEqual(92);
   expect(byline.y - body.y).toBe(20);
   expect(byline.height).toBe(36);
-  expect((await box(card.locator("[data-card-avatar]"))).width).toBe(20);
+  expect((await box(card.locator("[data-person-avatar]"))).width).toBe(20);
   expect((await box(card.getByTestId("card-question"))).y).toBeGreaterThanOrEqual(byline.bottom);
   for (const name of ["Snooze", "Dismiss", "More"]) {
     const action = await box(place(card, "actions").getByRole("button", { name }));
@@ -636,7 +636,7 @@ test.describe("coarse pointer", () => {
       right = hit.end;
     }
     expect((await box(card.locator("[data-card-byline]"))).height, "coarse byline height").toBe(44);
-    expect((await box(card.locator("[data-card-avatar]"))).height).toBe(20);
+    expect((await box(card.locator("[data-person-avatar]"))).height).toBe(20);
   });
 
   test("a narrow ordinary phone card uses four pixels above and none below the head on touch", async ({

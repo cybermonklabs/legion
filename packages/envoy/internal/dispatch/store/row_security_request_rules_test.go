@@ -1,6 +1,7 @@
 package store
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +22,7 @@ func matchRequestRules(t *testing.T, rendered map[string]bool) {
 		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
 	}
-	matchContentMigration(t, "migrations/20261229080405_search_records_policies.up.sql", RowSecuritySearchPoliciesSQL())
+	matchContentMigration(t, "migrations/20270101084000_search_records_policies.up.sql", RowSecuritySearchPoliciesSQL())
 	for file, render := range map[string]func() (string, error){
 		"20261229080307_check_result_supersession_keys.up":   RowSecuritySupersessionsSQL,
 		"20261229080307_check_result_supersession_keys.down": RowSecuritySupersessionsDownSQL,
@@ -55,6 +56,8 @@ var otherPoliciesTables = []string{
 
 func matchOtherPolicies(t *testing.T) {
 	t.Helper()
+	classes := maps.Clone(RowSecurityClasses)
+	maps.Copy(classes, droppedTables)
 	for path, tables := range map[string][]string{
 		"migrations/20261229080524_other_policies.up.sql":               otherPoliciesTables,
 		"migrations/20261231050000_file_text_search_owed_closed.up.sql": {"file_text_search_owed"},
@@ -63,13 +66,13 @@ func matchOtherPolicies(t *testing.T) {
 	} {
 		var policies strings.Builder
 		for _, table := range tables {
-			policy, err := rowSecurityPolicySQL(RowSecurityClasses, table)
+			policy, err := rowSecurityPolicySQL(classes, table)
 			if err != nil {
 				t.Fatal(err)
 			}
 			policies.WriteString(policy)
 		}
-		matchContentMigration(t, path, RowSecurityClasses.readsStopped(contentPolicies.Wait, tables, policies.String()))
+		matchContentMigration(t, path, classes.readsStopped(contentPolicies.Wait, tables, policies.String()))
 	}
 }
 
