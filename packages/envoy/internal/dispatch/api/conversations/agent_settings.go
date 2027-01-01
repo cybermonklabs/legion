@@ -2,88 +2,15 @@ package conversations
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
-	"maps"
 	"net/http"
-	"slices"
-
-	"github.com/swaggest/jsonschema-go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
-
-// agentSettingInput changes one setting of an agent: it holds exactly one of model and thinking, with the new value.
-type agentSettingInput struct {
-	Model    string `json:"model,omitempty"`
-	Thinking string `json:"thinking,omitempty"`
-}
-
-var _ routing.JSONBodyValidator = (*agentSettingInput)(nil)
-
-func (input *agentSettingInput) ValidateJSONBody(body []byte) error {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(body, &members); err != nil {
-		return core.InvalidJSONBody(err)
-	}
-	names := slices.Sorted(maps.Keys(members))
-	for _, name := range names {
-		if name != agentstream.Model && name != agentstream.Thinking {
-			return core.Errorf(apicode.SettingInput, "The body names %q. It takes model or thinking, with the new value.", name)
-		}
-	}
-	switch len(names) {
-	case 0:
-		return core.Errorf(apicode.SettingInput, "The body names no setting. Give model or thinking, with the new value.")
-	case 2:
-		return core.Errorf(apicode.SettingInput, "The body names both model and thinking. Give one of them in each request.")
-	}
-	// The raw member, not the decoded field: the decoder keeps a string under a repeated name that is null.
-	var value *string
-	if err := json.Unmarshal(members[names[0]], &value); err != nil || value == nil || *value == "" {
-		return core.Errorf(apicode.SettingInput, "The new value of %s is empty or null.", names[0])
-	}
-	*input = agentSettingInput{}
-	if names[0] == agentstream.Thinking {
-		input.Thinking = *value
-	} else {
-		input.Model = *value
-	}
-	return nil
-}
-
-func (agentSettingInput) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	for _, name := range []string{agentstream.Model, agentstream.Thinking} {
-		schema.Properties[name].TypeObject.WithMinLength(1)
-	}
-	closed := false
-	schema.WithAdditionalProperties(jsonschema.SchemaOrBool{TypeBoolean: &closed})
-	schema.WithOneOf(
-		jsonschema.SchemaOrBool{TypeObject: &jsonschema.Schema{Required: []string{agentstream.Model}}},
-		jsonschema.SchemaOrBool{TypeObject: &jsonschema.Schema{Required: []string{agentstream.Thinking}}},
-	)
-	return nil
-}
-
-// setting names the setting that a valid input changes, and its new value.
-func (input agentSettingInput) setting() (setting, value string) {
-	if input.Thinking != "" {
-		return agentstream.Thinking, input.Thinking
-	}
-	return agentstream.Model, input.Model
-}
-
-type agentSettingResponse struct {
-	Setting string `json:"setting" enum:"model,thinking"`
-	Value   string `json:"value"`
-	Outcome string `json:"outcome" enum:"set,refused"`
-	Reason  string `json:"reason,omitempty"`
-}
 
 const noSettingResponder = "no session is listening for the change"
 
@@ -110,7 +37,7 @@ func (s *Server) changeAgentSetting(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	setting, value := core.V2Body[agentSettingInput](r).setting()
+	setting, value := core.V2Body[agentChangeInput](r).setting()
 	if s.Deps.AgentStream == nil {
 		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
@@ -125,7 +52,7 @@ func (s *Server) changeAgentSetting(w http.ResponseWriter, r *http.Request) {
 	err := s.Deps.AgentStream.Set(wait, sessionID, setting, value, agentWriter(actor))
 	elapsed := clock.Now().Sub(started)
 	outcome, cause := s.writeAgentAnswer(ctx, w, r, sessionID, err, "set", func(outcome, reason string) any {
-		return agentSettingResponse{Setting: setting, Value: value, Outcome: outcome, Reason: reason}
+		return agentChangeResponse{Setting: setting, Value: value, Outcome: outcome, Reason: reason}
 	}, "the session did not answer the change in time. The setting may still change.")
 	logCtx := core.DetachedFrom(ctx)
 	s.Detached.Go(func() {

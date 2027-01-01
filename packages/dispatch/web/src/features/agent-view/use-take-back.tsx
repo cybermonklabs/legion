@@ -1,8 +1,8 @@
-import type { AgentRewindResponse } from "@legion/contracts/dispatch-api-v2";
+import type { AgentChangeResponse } from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useCallback, useRef, useState } from "react";
 
-import { ApiError, agentRewindRequest, apiErrorMessage } from "../../api/client";
+import { ApiError, agentChangeRequest, apiErrorMessage } from "../../api/client";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { AppDialog } from "../shell/AppDialog";
@@ -40,13 +40,13 @@ export function useTakeBack(
   const writes = useWrites();
   const target = `take-back:${sessionId}`;
   const { data, error, isPending, mutate, reset } = useKeyedWrite<
-    AgentRewindResponse,
-    { cursor: string; seq: number }
+    AgentChangeResponse,
+    { take_back_turn: string; seq: number }
   >({
     inline: true,
     label: () => "Take a message back",
     made: "made",
-    request: (input) => agentRewindRequest(sessionId, input),
+    request: (input) => agentChangeRequest(sessionId, input),
     target: () => target,
   });
   const ask = useCallback(
@@ -104,7 +104,7 @@ export function useTakeBack(
           setQuestion(null);
         }}
         onConfirm={() => {
-          const input = { cursor, seq: seq ?? newest(applied) };
+          const input = { take_back_turn: cursor, seq: seq ?? newest(applied) };
           mutate(input, {
             onSuccess: (answer) => {
               if (answer?.outcome === "refused") setQuestion((open) => open && { cursor });

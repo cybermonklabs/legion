@@ -17,8 +17,10 @@ var (
 	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
 	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
 	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
-	RewindInvalid           = Condition{"cursor empty or too long, or seq below one"}
-	SettingInvalid          = Condition{"body with neither or both of model and thinking, another member, or an empty value"}
+	RewindInvalid           = Condition{"take back with take_back_turn empty or too long, seq missing or below one, or another member"}
+	SettingInvalid          = Condition{"body with none of model, thinking and take_back_turn, with both model and thinking, with another member beside a setting, or with an empty value"}
+	// AgentChangesTogether is a change of an agent that asks for a change of a setting and a take back at once.
+	AgentChangesTogether = Condition{"change of a setting and take back in one body"}
 )
 
 // The conditions of an earlier page of an agent's conversation.

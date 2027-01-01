@@ -47,7 +47,7 @@ func TestAChangeOfASettingGoesToTheAgentInTheCallersName(t *testing.T) {
 	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil).Token
 
 	model := pick(t, handler, "model", "opus")
-	if got := apitest.DecodeBody[conversations.AgentSettingResponseForTest](t, model); model.Code != http.StatusOK || got != (conversations.AgentSettingResponseForTest{Setting: "model", Value: "opus", Outcome: "set"}) {
+	if got := apitest.DecodeBody[conversations.AgentChangeResponseForTest](t, model); model.Code != http.StatusOK || got != (conversations.AgentChangeResponseForTest{Setting: "model", Value: "opus", Outcome: "set"}) {
 		t.Errorf("the change of the model answered %d %s", model.Code, model.Body)
 	}
 	if recipients := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, model).Recipients; recipients == nil || recipients.Known {
@@ -73,8 +73,8 @@ func TestAChangeThatTheAgentRefusesSaysWhy(t *testing.T) {
 	stream.SetAnswer(apitest.InterruptTestSession, fmt.Errorf("over the relay: %w", &agentstream.Refused{Reason: "Unknown model"}))
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream})
 	response := pick(t, handler, "model", "gpt-9")
-	want := conversations.AgentSettingResponseForTest{Setting: "model", Value: "gpt-9", Outcome: "refused", Reason: "Unknown model"}
-	if got := apitest.DecodeBody[conversations.AgentSettingResponseForTest](t, response); response.Code != http.StatusOK || got != want {
+	want := conversations.AgentChangeResponseForTest{Setting: "model", Value: "gpt-9", Outcome: "refused", Reason: "Unknown model"}
+	if got := apitest.DecodeBody[conversations.AgentChangeResponseForTest](t, response); response.Code != http.StatusOK || got != want {
 		t.Errorf("the change answered %d %s, want %+v", response.Code, response.Body, want)
 	}
 }
@@ -146,7 +146,6 @@ func TestAChangeThatNamesNotExactlyOneSettingReachesNoAgent(t *testing.T) {
 		{map[string]any{"effort": "high"}, `names "effort"`},
 		{map[string]any{"model": "opus", "stop_turn": true}, `names "stop_turn"`},
 		{map[string]any{"stop_turn": "turn-1"}, `names "stop_turn"`},
-		{map[string]any{"take_back_turn": "turn-1"}, `names "take_back_turn"`},
 		{map[string]any{"setting": "model", "value": "opus"}, `names "setting"`},
 	} {
 		expectSettingRefusal(t, apitest.DispatchRequest(t, handler, http.MethodPatch, agentPath, row.body, "alice"), http.StatusBadRequest, "SETTING_INPUT", row.words)

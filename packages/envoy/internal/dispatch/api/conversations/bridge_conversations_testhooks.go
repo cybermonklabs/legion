@@ -13,6 +13,8 @@ import (
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type AgentChangeResponseForTest = agentChangeResponse
+
 type AgentConversationMessageForTest = agentConversationMessage
 
 var AgentConversationRootsCTEForTest = agentConversationRootsCTE
@@ -20,12 +22,6 @@ var AgentConversationRootsCTEForTest = agentConversationRootsCTE
 type AgentInterruptNoAnswerResponseForTest = agentInterruptNoAnswerResponse
 
 type AgentInterruptResponseForTest = agentInterruptResponse
-
-type AgentRewindResponseForTest = agentRewindResponse
-
-type AgentSettingInputForTest = agentSettingInput
-
-type AgentSettingResponseForTest = agentSettingResponse
 
 func AgentMessageV2AgentConversationMessageForTest(v *agentMessageV2) agentConversationMessage {
 	return v.agentConversationMessage

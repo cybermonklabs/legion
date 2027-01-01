@@ -39,7 +39,7 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import type { AgentSettingResponse } from "@legion/contracts/dispatch-api-v2";
+import type { AgentChangeResponse } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -7301,11 +7301,11 @@ function changeOf(input: SettingChange) {
 }
 
 async function renderAnAgentOverAcp(
-  answer: (input: SettingChange) => Promise<AgentSettingResponse>
+  answer: (input: SettingChange) => Promise<AgentChangeResponse>
 ) {
   const messages = spyOnSwitchSends();
   const changes = answerRoute<
-    (session: string, input: SettingChange) => Promise<AgentSettingResponse>
+    (session: string, input: SettingChange) => Promise<AgentChangeResponse>
   >("PATCH", "/api/v2/agents/*").mockImplementation((_session, input) => answer(input));
   spies.push(changes);
   const view = await renderWithPickers([settingsFrame(1, { settable: true })]);
@@ -7439,7 +7439,7 @@ const MID_TURN = [
 ];
 
 interface RewindAsk {
-  readonly cursor: string;
+  readonly take_back_turn: string;
   readonly seq: number;
 }
 
@@ -7479,7 +7479,7 @@ function renderAConversationToTakeBack(
   spies.push(
     answerRoute<
       (session: string, input: RewindAsk) => Promise<{ outcome: string; reason?: string } | null>
-    >("POST", "/api/v2/agents/*/rewinds").mockImplementation((session, input) => {
+    >("PATCH", "/api/v2/agents/*").mockImplementation((session, input) => {
       asked.push([session, input]);
       return answer();
     })
@@ -7512,7 +7512,7 @@ test("a person takes a message back after the page has said what goes with it", 
   expect(asked).toEqual([]);
 
   await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
-  expect(asked).toEqual([[SESSION, { cursor: "before:4", seq: 7 }]]);
+  expect(asked).toEqual([[SESSION, { take_back_turn: "before:4", seq: 7 }]]);
   expect(within(takeBackDialog()).getByRole("button", { name: "Taking back…" })).toBeDefined();
   answer.resolve({ outcome: "taken_back" });
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
