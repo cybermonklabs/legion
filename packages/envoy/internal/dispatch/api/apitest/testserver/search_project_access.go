@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -30,11 +31,30 @@ type ProjectAccessFixture struct {
 	Handler  http.Handler
 	Database *store.Store
 	Served   *api.ServerForTest
+	Embedder *apitest.FakeEmbedder
 	answerer *ScriptedAnswerer
 	Cut      asof.Cut
 	Items    map[string][]string
 	token    string
+	bobToken string
+	agents   map[string]*BrokerCaller
 }
+
+type projectAccessAgent struct {
+	projects        []string
+	person, session string
+}
+
+// An agent that names no person is alice's, and those that name no session share one, so each of them owns what another
+// of them searched.
+var projectAccessAgents = map[string]projectAccessAgent{
+	"agent":       {projects: []string{"OPEN"}},
+	"agent-wide":  {projects: []string{"OPEN", "VAULT"}},
+	"agent-apart": {projects: []string{"OPEN"}, session: "ses_b2b2b2b2b2b2"},
+	"bob-session": {projects: []string{"OPEN"}, person: "bob", session: "ses_c3c3c3c3c3c3"},
+}
+
+func projectAccessAgentToken(login string) string { return "the-broker-token-of-" + login }
 
 func SeedProjectAccess(t *testing.T, vault bool) ProjectAccessFixture {
 	return SeedProjectAccessWithAnswerer(t, vault, nil)
@@ -49,13 +69,22 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 	if custom != nil {
 		answering = custom
 	}
-	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
+	rig := NewBrokerTokenRigOn(t, TestServerOptions{
 		Embedder: embedder, Answerer: answering, SlotWait: apitest.PastTheRun, RelatedBound: apitest.MeaningVerdictBound(t),
 	})
+	handler, database, deps, served := rig.Handler, rig.Database, rig.Deps, rig.Served
 	(*api.ServerSearchBoundForTest(served)) = apitest.PastTheRun
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
-	fixture := ProjectAccessFixture{Handler: handler, Database: database, Served: served, answerer: answerer,
-		Items: map[string][]string{}}
+	fixture := ProjectAccessFixture{Handler: handler, Database: database, Served: served, Embedder: embedder, answerer: answerer,
+		Items: map[string][]string{}, agents: map[string]*BrokerCaller{}}
+	for login, agent := range projectAccessAgents {
+		caller := NewBrokerCaller(t)
+		token := apitest.PersonScopedTokenAnswer(caller.Jkt)
+		token.Projects = agent.projects
+		token.Person, token.Session = cmp.Or(agent.person, token.Person), cmp.Or(agent.session, token.Session)
+		rig.Broker.Says(projectAccessAgentToken(login), token)
+		fixture.agents[login] = caller
+	}
 	projects := []string{"OPEN"}
 	if vault {
 		projects = append(projects, "VAULT")
@@ -121,6 +150,7 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 		}
 	}
 	fixture.token = apitest.MintPersonalToken(t, handler, "alice", "reader", nil).Token
+	fixture.bobToken = apitest.MintPersonalToken(t, handler, "bob", "bob's agent", nil).Token
 	AwaitBackgroundWrites(t, served)
 	SafeHorizon(t, served)
 	fixture.Cut = apitest.DatabaseCut(t, database)
@@ -131,17 +161,45 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 	return fixture
 }
 
+// Request builds a request of login's to the fixture's handler: "token" sends alice's personal token,
+// whose list names no project; "bob-agent" sends bob's personal token, whose list names no project;
+// "agent" sends a broker token of alice's agent whose list names OPEN alone
+// (ciphertoken.ProjectScopePerson), so it reads no VAULT item; "agent-wide" sends one whose list names
+// OPEN and VAULT; "agent-apart" and "bob-session" send one as "agent" does, of alice's and of bob's agent, each in a
+// session of its own; any other login signs in as that person.
+func (f ProjectAccessFixture) Request(t *testing.T, method, target, login string, body any) *http.Request {
+	t.Helper()
+	if login == "token" {
+		return apitest.NewAgentRequest(t, method, target, body, f.token)
+	}
+	if login == "bob-agent" {
+		return apitest.NewAgentRequest(t, method, target, body, f.bobToken)
+	}
+	if caller, ok := f.agents[login]; ok {
+		return caller.Presenting(t, method, target, projectAccessAgentToken(login), body)
+	}
+	return apitest.NewDispatchRequest(t, method, target, body, login)
+}
+
+func (f ProjectAccessFixture) serve(t *testing.T, method, target, login string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	response := httptest.NewRecorder()
+	f.Handler.ServeHTTP(response, f.Request(t, method, target, login, body))
+	return response
+}
+
 func (f ProjectAccessFixture) Search(t *testing.T, target, login string) apitest.ProjectAccessAnswer {
 	t.Helper()
-	var response *httptest.ResponseRecorder
-	if login == "token" {
-		response = apitest.AgentRequest(t, f.Handler, http.MethodGet, target, nil, f.token)
-	} else {
-		response = apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, login)
-	}
+	response := f.serve(t, http.MethodGet, target, login, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
 	}
+	return SearchAnswerOf(t, target, response)
+}
+
+// SearchAnswerOf reads the hits, counts and mark of a search's answer to target, a v1 page or a v2 one.
+func SearchAnswerOf(t *testing.T, target string, response *httptest.ResponseRecorder) apitest.ProjectAccessAnswer {
+	t.Helper()
 	var answer apitest.ProjectAccessAnswer
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, "/api/v2/") {
@@ -154,7 +212,9 @@ func (f ProjectAccessFixture) Search(t *testing.T, target, login string) apitest
 	for _, result := range results {
 		answer.Hits = append(answer.Hits, result.Kind+" "+result.ID)
 		answer.Named = append(answer.Named, result.Owner.Project, result.Owner.Key, result.Href)
-		answer.Ranks = append(answer.Ranks, fmt.Sprintf("%s %.9f", result.Kind, result.Rank))
+		owner := cmp.Or(result.Owner.Key, result.Owner.Project)
+		answer.Ranks = append(answer.Ranks, fmt.Sprintf("%s %s %.9f", result.Kind, owner, result.Rank))
+		answer.Placed = append(answer.Placed, fmt.Sprintf("%.9f %s %s %q", result.Rank, result.Kind, owner, result.Snippet))
 	}
 	slices.Sort(answer.Ranks)
 	return answer
@@ -163,12 +223,7 @@ func (f ProjectAccessFixture) Search(t *testing.T, target, login string) apitest
 func (f ProjectAccessFixture) Asked(t *testing.T, login string) []going.Hit {
 	t.Helper()
 	body := map[string]any{"words": apitest.ProjectAccessQuestion}
-	var response *httptest.ResponseRecorder
-	if login == "token" {
-		response = apitest.AgentRequest(t, f.Handler, http.MethodPost, "/api/v2/going-requests", body, f.token)
-	} else {
-		response = apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/going-requests", body, login)
-	}
+	response := f.serve(t, http.MethodPost, "/api/v2/going-requests", login, body)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("%s asks the answerer: status=%d body=%s", login, response.Code, response.Body.String())
 	}
@@ -187,14 +242,12 @@ func (f ProjectAccessFixture) Related(t *testing.T, route, project, login string
 	t.Helper()
 	switch route {
 	case "GET v1":
-		return apitest.DispatchRequest(t, f.Handler, http.MethodGet,
-			"/api/v1/projects/"+project+"/related?"+url.Values{"title": {apitest.ProjectAccessWord}}.Encode(), nil, login)
+		return f.serve(t, http.MethodGet, "/api/v1/projects/"+project+"/related?"+url.Values{"title": {apitest.ProjectAccessWord}}.Encode(), login, nil)
 	case "POST v1":
-		return apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/projects/"+project+"/related",
-			map[string]any{"title": apitest.ProjectAccessWord}, login)
+		return f.serve(t, http.MethodPost, "/api/v1/projects/"+project+"/related", login, map[string]any{"title": apitest.ProjectAccessWord})
 	}
-	return apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/projects/"+project+"/related-searches?include=other_projects",
-		map[string]any{"title": apitest.ProjectAccessWord}, login)
+	return f.serve(t, http.MethodPost, "/api/v2/projects/"+project+"/related-searches?include=other_projects", login,
+		map[string]any{"title": apitest.ProjectAccessWord})
 }
 
 func SetVaultVisibility(t *testing.T, f ProjectAccessFixture, visibility string) {

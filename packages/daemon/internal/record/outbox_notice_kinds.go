@@ -1,10 +1,13 @@
 package record
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type NoticeKind string
@@ -96,6 +99,7 @@ func ControllerNoticeClass(kind NoticeKind) (NoticeClass, bool) {
 var retiredControllerNoticeKinds = []NoticeKind{
 	"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
 	PodWaitHeldNotice, UpdateStalledNotice, MemoryGuardKillNotice, ProductionCheckHeldNotice, CoreObligationControllerNotice,
+	TreeStalledNotice,
 }
 
 // RetiredControllerNotice names the kind of a queued controller notice that an earlier release
@@ -111,4 +115,19 @@ func RetiredControllerNotice(row OutboxRow) (NoticeKind, bool) {
 		return "", false
 	}
 	return notice.Kind, slices.Contains(retiredControllerNoticeKinds, notice.Kind)
+}
+
+// SettleRetiredControllerNotice clears what a queued controller notice of a retired kind held, in the
+// transaction that deletes the notice. A tree-stalled notice held its root's quiet-tree marker, which keeps
+// back a second notice of the same stall: once the marker is clear, the next admission pass tells the root's
+// architect if the tree is still quiet.
+func SettleRetiredControllerNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	if kind, retired := RetiredControllerNotice(row); !retired || kind != TreeStalledNotice {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `update issues i set tree_stalled_told_at = null
+		from outbox o where o.id = $1 and i.project = o.project and i.key = o.issue and i.tree = i.key`, row.ID); err != nil {
+		return fmt.Errorf("clear the quiet-tree marker of %s: %w", row.Issue, err)
+	}
+	return nil
 }

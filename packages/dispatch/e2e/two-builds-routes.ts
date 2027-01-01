@@ -34,7 +34,8 @@ export const lazyPieces = {
     "features/conversation-tree/TreeRow.tsx, features/issue/IssuePage.tsx)",
   "conversation-tree-views":
     "the views of the conversation tree, which ?conversation=tree draws on the Spec, " +
-    "Verification and Decisions tabs of an issue whose tree holds a requirement " +
+    "Verification and Decisions views of an issue whose tree holds a requirement, and on its " +
+    "Plan view once a step of the plan serves one " +
     "(features/conversation-tree/TreeViewTab.tsx, features/issue/IssuePage.tsx)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",

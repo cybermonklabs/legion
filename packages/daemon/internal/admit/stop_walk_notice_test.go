@@ -217,14 +217,17 @@ func TestAStopReachesADescendantOnceWhetherItsWalkOrDispatchsNoticeComesFirst(t 
 		}
 		r.unchanged("after the walk and the leave of the root whose stop's notice it took first", ownerSibling, before)
 	})
-	t.Run("control: Dispatch's notice first, the descendant's own todo, then the walk of another stop", func(t *testing.T) {
+	t.Run("control: Dispatch's notice first, the descendant's own todo, then the notice of another stop", func(t *testing.T) {
 		t.Parallel()
 		r := newStopWalkRig(t)
 		r.deliverNotice(stopOutside, ownerRoot, issue(t, r.pool, ownerRoot).LastDispatchSeq+1)
 		r.resume(stopOutside)
 		before := r.stand(stopOutside)
 		seq := r.backlog(ownerChild)
-		r.unchanged("after the walk of the stop of "+ownerChild, stopOutside, before)
+		if got := r.stand(stopOutside); !reflect.DeepEqual(got, before) {
+			t.Fatalf("%s after the walk of the stop of %s, before its notice = %+v; want it as it stood, %+v: the walk passes over a descendant "+
+				"that runs again on its own todo, and only the notice stops it", stopOutside, ownerChild, got, before)
+		}
 		r.deliverNotice(stopOutside, ownerChild, seq)
 		r.stoppedBy("after the notice of the stop of "+ownerChild, stopOutside, ownerChild, before)
 	})

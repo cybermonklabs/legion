@@ -69,7 +69,7 @@ func approvalCarryPaths() []approvalCarryPath {
 		{name: "an upload that restores the text (CarryUploadedApproval)", carry: func(t *testing.T) carriedPath {
 			handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 			document := approveThenChange(t, handler, "Carried by an upload", "", nil)
-			uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+document.issueKey+"/artifacts", map[string]any{
+			uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+document.issueKey+"/artifacts", map[string]any{
 				"actor": apitest.SessionActor(), "name": "spec.md", "content": testserver.VersionMarkdown(t, handler, document.artifactID, 1),
 				"precondition": apitest.UploadBase(t, handler, document.artifactID),
 			})

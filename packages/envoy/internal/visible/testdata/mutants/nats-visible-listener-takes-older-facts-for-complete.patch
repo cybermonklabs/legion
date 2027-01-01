@@ -1,0 +1,14 @@
+# nats-visible-listener-takes-older-facts-for-complete: the listener judges facts that an older build recorded as if they told all that the message asks.
+# package: ./cmd/listener/
+# must fail: TestFactsWithoutTheMessagesAsksWaitOnlyWhileAnAnswerIsMissing
+--- a/packages/envoy/cmd/listener/expiry_access.go
++++ b/packages/envoy/cmd/listener/expiry_access.go
+@@ -130,7 +130,7 @@
+ 	}
+ 	asks := facts.Asks
+ 	if asks == nil {
+-		asks = &session.ExpiryAsks{Results: []string{""}}
++		asks = &session.ExpiryAsks{}
+ 	}
+ 	recorded := visible.RecordedFacts{
+ 		OriginFamily: visible.OriginFamily(facts.OriginFamily), Projects: facts.Projects, ProjectErr: recordedError(facts.Unread),

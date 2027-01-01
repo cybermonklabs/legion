@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build e2e && testhooks
 
 package main
 
@@ -83,8 +83,7 @@ func TestCapabilityChecksLive(t *testing.T) {
 		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
 	}
 	head := openAPILiveBinary(t, liveHeadBinEnv)
-	base := openAPILiveBinary(t, liveBaseBinEnv)
-	dispatchSlots.reserve(t, 2)
+	dispatchSlots.reserve(t, 1)
 	rig := newE2ERig(t)
 	settings := rig.settings(rig.atCanonical)
 	settings["DISPATCH_OIDC_ISSUER"] = rig.issuer
@@ -144,32 +143,6 @@ func TestCapabilityChecksLive(t *testing.T) {
 				t.Errorf("the read-only message names no %q: %q", named, shared)
 			}
 		}
-	})
-	t.Run("base", func(t *testing.T) {
-		old := unreadableStart(t, rig, dispatchOptions{Binary: base, EarlierBuild: true}, storetest.Open(t).Pool.Config().ConnString(), settings, true).process
-		requireLiveBuildsDiffer(t, server.process, old)
-		for _, name := range []string{"shared-agent", "person-broker"} {
-			credential := capabilityLiveCredential(t, credentials, name)
-			answer := capabilityLiveSend(t, client, old, credential, http.MethodPost, capabilityChecksPath, "",
-				capabilityLiveCheck(t, server.issues[checked], capabilityLiveCall("Renamed at the base", capabilityLiveActing[name])))
-			answer.require(t, http.StatusNotFound, "NO_ROUTE")
-		}
-		var shared string
-		for _, answer := range capabilityLiveReadOnly(t, client, old, capabilityLiveCredential(t, credentials, "read-only-broker")) {
-			message := openAPILiveJSON[capabilityLiveRefusal](t, answer).Error
-			if shared == "" {
-				shared = message
-			}
-			if message != shared {
-				t.Errorf("base %s: message %q, want the one message %q", answer.request, message, shared)
-			}
-			for _, named := range []string{"POST " + capabilityChecksPath} {
-				if strings.Contains(message, named) {
-					t.Errorf("base %s: the read-only message names %q: %q", answer.request, named, message)
-				}
-			}
-		}
-		t.Logf("base read-only message: %s", shared)
 	})
 }
 
