@@ -390,12 +390,19 @@ func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) boo
 }
 
 // AwaitsJoinedApproval reports whether the joined delivery source holds pull's head only by the
-// carry of its receipt, with no joined approval there. The gate records such a carry at a merge of
-// the base while a check waits for its decider (R41), so the gate runs again on the next owed mark
-// and records the approval once every check passes there.
+// carry of its receipt, with no joined approval there, where a read of the gate can record that
+// approval: with DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, the gate records such a carry at a merge
+// of the base while a check waits for its decider (R41), and records the approval once every check
+// passes there. A carry the gate kept so while the setting was on asks for the read after the
+// setting goes off too: the gate then counts the result at the joined head and records the
+// approval.
 func (w *TaskWorkflow) AwaitsJoinedApproval(source *TaskAttempt, pull *TaskPull) bool {
-	return source.Report != nil && pull.Head != source.Report.Commit && len(w.MergeContributors(source)) > 1 &&
-		slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) && !w.HasJoinedApproval(pull, source.Report.ID)
+	if source.Report == nil || pull.Head == source.Report.Commit || len(w.MergeContributors(source)) < 2 {
+		return false
+	}
+	facts := w.pullFacts(pull)
+	return slices.Contains(facts.carriedReceipts, source.Report.ID) && !w.HasJoinedApproval(pull, source.Report.ID) &&
+		(w.forwardMergeManualResults || slices.Contains(facts.keptReceipts, source.Report.ID))
 }
 
 type forwardMergeManualResultsKey struct{}

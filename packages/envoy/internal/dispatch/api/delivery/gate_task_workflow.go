@@ -263,8 +263,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		}
 		source := w.MergeProducer(c.repo, c.number)
 		if source == nil || !source.PassStands ||
-			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID) ||
-				g.S.Deps.ForwardMergeManualResults && w.AwaitsJoinedApproval(source, pull)) {
+			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID) || w.AwaitsJoinedApproval(source, pull)) {
 			continue
 		}
 		if _, err := g.ResultsAt(ctx, issue, c.head, c.repo, c.base, c.number); err != nil {
