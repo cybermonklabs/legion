@@ -206,7 +206,10 @@ func TestTakeBackWaitsForTheRemovalOfTheDocument(t *testing.T) {
 	if _, err := remover.Exec(ctx, `select from artifacts where id = $1 for update`, document); err != nil {
 		t.Fatal(err)
 	}
-	pid := taker.Conn().PgConn().PID()
+	var pid uint32
+	if err := taker.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
 	var removed []Agreement
 	ended := make(chan error, 1)
 	go func() {
@@ -214,18 +217,9 @@ func TestTakeBackWaitsForTheRemovalOfTheDocument(t *testing.T) {
 		removed, _, err = TakeBack(ctx, taker, "alice", decision("A"), own)
 		ended <- err
 	}()
-	testwait.Eventually(t, "the take-back to wait for the document", func() bool {
-		select {
-		case err := <-ended:
-			t.Fatalf("the take-back holds %+v and ends with %v while a removal holds the document", removed, err)
-		default:
-		}
-		waits, err := storetest.QueuedBehind(ctx, remover, pid)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return waits
-	})
+	if err, early := storetest.WaitForQueuedBehind(t, remover, pid, ended); early {
+		t.Fatalf("the take-back holds %+v and ends with %v while a removal holds the document", removed, err)
+	}
 	if _, err := remover.Exec(ctx, `delete from artifacts where id = $1`, document); err != nil {
 		t.Fatalf("remove the document while the take-back waits: %v", err)
 	}
