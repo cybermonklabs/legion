@@ -1077,7 +1077,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 					asked = w.replayAsked(x, i, inputs, worlds, held[:len(worlds)])
 					for _, name := range original.unread.names {
 						number, possible := original.asked[name]
-						if q := w.byNumber(number); possible && q >= 0 && w.prs[q].Head == "" &&
+						if q := w.byNumber(number); possible && q >= 0 && w.untried(q, name) &&
 							!slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.name == name }) {
 							asked = recordAsked(asked, number, name)
 							note := original.unread.notes[name]
@@ -1157,4 +1157,10 @@ func sameCompletionWait(a, b judgement, exact bool) bool {
 	default:
 		return true
 	}
+}
+
+func (w *window) untried(q int, fact string) bool {
+	p := &w.prs[q]
+	return p.Head == "" || fact == queueFact(p.Number) && p.QueueHead != "" && p.QueueHead != p.Head ||
+		w.draftUnread(q) && fact == w.unreadLayer[q].Unread
 }

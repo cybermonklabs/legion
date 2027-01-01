@@ -226,7 +226,7 @@ To have priority outside the queue, a pull request must be ready and belong to n
 A place in GitHub's merge queue makes no pull request a holder.
 The window counts a queued entry as ready, so a queued entry on the default branch holds a pull request outside its stack that would conflict with it only where the entry's rank is higher, as any ready pull request does.
 A queued entry of lower or equal rank holds nobody, though the queue may land it first; GitHub then takes a conflicting pull request out of the queue for the conflict.
-A draft holds nobody, also where its queue place is confirmed, and a conflict with a queued draft of higher rank is information only.
+A draft holds nobody, also where its queue place is confirmed, and a conflict with a queued draft of higher rank is information only, but a queued entry last read as a draft whose state is unread now may be no draft, so a pull request that it would hold by its higher rank is Not judged.
 A pull request that shares its head with a queued entry keeps that head's `success` also where its own line says it is held: its commit lands with the queued entry, so its line adds that the shared check cannot hold it while the entry is queued.
 
 GitHub's merge queue takes a stack bottom layer first and queues a layer with the layers below it, so a queue cap must not free a layer before the layers below it.
@@ -292,7 +292,7 @@ Where a confirmed holder holds it too, the title is `Held by #<holder>`, and onl
 The window names another pull request so only where some outcome of the unread fact makes that pull request hold this one.
 Where the replay of the unread facts runs, the name comes from the replay: for each fact, a pull request that holds this one in one outcome and not in the outcome that differs only in that fact.
 So a holder that only the replay finds is named too, such as the lower layer of a stack that its upper layer would lend a rank to if the merge bot took that upper layer, where the unread fact is the upper layer's.
-A fact that the replay cannot try, such as the state of a queued entry with no recorded head, keeps its name in the line, with the pull request it may make hold this one.
+A fact that the replay cannot try, such as the state of a queued entry with no recorded head or last read as a draft, or a queue place recorded for an older head, keeps its name in the line, with the pull request it may make hold this one.
 The replay tries no outcome in which the merge bot takes a pull request that it refuses on its own facts (a fork, or an issue key that names no issue), since the bot never takes it: such a pull request neither holds this one nor lends a rank to a layer below it, whatever its other unread facts read.
 Where the merge queue holds that pull request, or its queue place is unread, the queue may land it whatever the bot does, so it may hold this one by its rank, or lend a rank.
 Where its queue place is unread at its current head, the replay tries both outcomes of that queue place, and still none in which the bot takes it, whether or not its checks are read, its issue is in Backlog or a queue cap applies; it does not try a queue place recorded for an older head.

@@ -322,6 +322,9 @@ func newWindow(s Snapshot) *window {
 		if p.Draft && slices.Contains(p.Unread, UnreadState) {
 			p.Draft = false
 			layer = WindowReadiness(p, w.bases[p.BaseRef], s.Producer, s.Admission)
+			if queuedAndRead(&p) {
+				layer = p.unreadAs(UnreadState, fmt.Sprintf("the GitHub facts of #%d at its current head and base", p.Number))
+			}
 		}
 		if awaitsAnswer(layer) {
 			best, base := p.withBestAnswers(layer), w.bases[p.BaseRef]
@@ -695,7 +698,11 @@ func (w *window) unread(i int) bool {
 	}
 	maybe := !p.Draft
 	return maybe && (w.readiness[i].Unread != "" ||
-		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != ""
+		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != "" || w.draftUnread(i)
+}
+
+func (w *window) draftUnread(i int) bool {
+	return w.prs[i].Draft && w.queued(i) && w.unreadLayer[i].Unread != ""
 }
 
 func (w *window) queueUnread(i int) bool {
@@ -811,7 +818,7 @@ func (w *window) ask(i, x, q int, ranks []int) (byRank, ok bool) {
 	if !w.pairs(i, x, q) || !w.peer[q] {
 		return false, false
 	}
-	byRank = !w.inFlight(i) && (w.mayLendRank(q) || w.runningHolder(q)) && w.countsAgainstRun(q, ranks)
+	byRank = !w.inFlight(i) && (w.mayLendRank(q) || w.runningHolder(q) || w.queueUnread(q)) && w.countsAgainstRun(q, ranks)
 	return byRank, byRank || w.inFlight(q)
 }
 
@@ -1150,6 +1157,8 @@ func (w *window) unreadFact(q int) (string, string) {
 		return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
 	case unread && w.strictQueueUnread[q]:
 		return queue, cause
+	case unread && w.draftUnread(q):
+		return w.unreadLayer[q].Unread, w.unreadLayer[q].Cause
 	case unread && w.readiness[q].Unread != "":
 		return w.readiness[q].Unread, w.readiness[q].Cause
 	case w.botUnread(q) != "":
