@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -204,5 +205,47 @@ func TestACommandBarBlockEditOfADocumentThatChangedSinceItsPlanChangesNothingAnd
 	if got := f.ReadPlan(t, path).Rows[0]; got.State != "failed" || got.Reason != core.GoingDocumentMovedWordsForTest {
 		t.Fatalf("the edit planned before the document changed left its row %s saying %q (the call answered %d %s, %v), want failed saying %q",
 			got.State, got.Reason, answer.Status, answer.Body, err, core.GoingDocumentMovedWordsForTest)
+	}
+}
+
+func TestCommandBarWritesANewDocumentOfAProjectThatUndoKeeps(t *testing.T) {
+	t.Parallel()
+	w := newHeaderCommandWitness(t)
+	const name, content = "harbour-runbook.md", "# Harbour runbook\n\nCheck the tide before the ferry leaves.\n"
+	text := func() (int, string) {
+		t.Helper()
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v1/projects/"+apitest.CommandWitnessProject+"/artifacts/"+name+"/text", nil, "")
+		return res.Code, res.Body.String()
+	}
+	path, client := w.Propose(t, "Add the harbour runbook to the project",
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/projects/"+apitest.CommandWitnessProject+"/artifacts", map[string]any{
+			"name": name, "content": content,
+		}))
+	plan := w.ReadPlan(t, path)
+	if len(plan.Rows) != 1 || plan.Rows[0].Class != "call" || !strings.HasPrefix(plan.Rows[0].Says, "Upload a document to") {
+		t.Fatalf("the plan holds %+v, want one call row that uploads a document", plan.Rows)
+	}
+	if plan.Rows[0].Undoable {
+		t.Fatalf("the new document's row says Undo removes it, and its route declares no Undo: %+v", plan.Rows[0])
+	}
+	if code, _ := text(); code != http.StatusNotFound {
+		t.Fatalf("before the approval the project's %s answers %d, want 404", name, code)
+	}
+	apitest.RequireCommandStatus(t, "approve the new document", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	if code, body := text(); code != http.StatusOK || !strings.Contains(body, "Check the tide before the ferry leaves.") {
+		t.Fatalf("after the approval the project's %s answers %d %q, want 200 with the runbook's text", name, code, body)
+	}
+	undo := w.Undo(t, path, http.StatusOK)
+	if len(undo.Lines) != 1 || undo.Lines[0].Row != 0 || len(undo.Lines[0].Fields) == 0 {
+		t.Fatalf("Undo answered %+v, want the new document's row listed", undo)
+	}
+	for _, field := range undo.Lines[0].Fields {
+		if field.OK || field.Message != apiMoveGoing.GoingSentNotUndoneWordsForTest {
+			t.Fatalf("Undo lists %+v for the new document, want it kept with the words %q", field, apiMoveGoing.GoingSentNotUndoneWordsForTest)
+		}
+	}
+	if code, body := text(); code != http.StatusOK || !strings.Contains(body, "Check the tide before the ferry leaves.") {
+		t.Fatalf("after Undo the project's %s answers %d %q, want the document still there", name, code, body)
 	}
 }
