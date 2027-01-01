@@ -4,6 +4,8 @@ package docs
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -131,5 +134,83 @@ func TestTheFirstEditOfADocumentWithOnePlaceRunsNoSettlement(t *testing.T) {
 	})
 	if ran := settlements.Load(); ran != 0 {
 		t.Errorf("the first edit ran %d settlements, want none", ran)
+	}
+}
+
+func TestASettlementThatAnEditOvertakesWritesNoRowOfACommentWhoseOptionComesBack(t *testing.T) {
+	t.Parallel()
+	const words = "Leaves at eight"
+	for _, row := range []struct {
+		name   string
+		during func(service *Service, edit func())
+	}{
+		{"an edit right after the block ids", func(service *Service, edit func()) {
+			edits := 0
+			service.afterSettleStamp = func(string) {
+				if edits++; edits == 1 {
+					edit()
+				}
+			}
+		}},
+		{"an edit after each count of the repairs", func(service *Service, edit func()) {
+			counts := 0
+			service.afterSettleItemsCounted = func() {
+				if counts++; 1 < counts && counts <= 1+itemCountAttempts {
+					edit()
+				}
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service := newTestServiceOn(t, storetest.Open(t))
+			createDocument(t, service.store, "# The issue of the comments")
+			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# Parcels")}
+			openParcels(t, service, d.artifactID, parcelsDocument+"\n"+crewAsk)
+			decideParcels(t, service, d.artifactID, true)
+			settleCurrentGeneration(t, service, d.artifactID)
+			for _, kind := range onePlaceComments {
+				d.anchorOn(t, words, kind)
+			}
+			settleCurrentGeneration(t, service, d.artifactID)
+			d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) { optionsOf(tree).Children = optionsOf(tree).Children[1:] })
+			editAsPeer(t, service, d.artifactID, appendUnidentifiedBlocks(t, "Typed while no one was connected.\n"))
+			waitForLandedAppends(t, service, d.artifactID)
+			refreshed := func() (events int) {
+				if err := service.store.Pool.QueryRow(t.Context(), `select count(*) from events where type like '%.anchor_refreshed'`).Scan(&events); err != nil {
+					t.Fatalf("count the events of the anchors: %v", err)
+				}
+				return events
+			}
+			rows := func() (rows []string) {
+				for _, anchor := range d.anchors {
+					rows = append(rows, d.row(t, anchor).raw)
+				}
+				return rows
+			}
+			events, stored, edits := refreshed(), rows(), 0
+			row.during(service, func() {
+				edits++
+				editAsPeer(t, service, d.artifactID, appendBlocks(t, fmt.Sprintf("Typed meanwhile, line %d.\n", edits)))
+			})
+
+			settleNow(service, d.artifactID)
+
+			if now := rows(); edits == 0 || !slices.Equal(now, stored) || refreshed() != events {
+				t.Errorf("after %d edits that overtook the settlement the rows are\n%s\nwith %d events more, want them as before, without an event:\n%s",
+					edits, strings.Join(now, "\n"), refreshed()-events, strings.Join(stored, "\n"))
+			}
+			settleCurrentGeneration(t, service, d.artifactID)
+			tree := persistedProofTree(t, service.store, d.artifactID)
+			at := blockOfText(t, tree, "Morning: "+words+" from platform two.")
+			for index, anchor := range d.anchors {
+				if drawn, now := drawPlaces(tree, anchor.mark, anchor.id), d.row(t, anchor); !slices.Equal(markedBlocks(drawn), []int{at}) || now.raw != stored[index] {
+					t.Errorf("after the next settlement %s stands on\n\t%s\nwith the row %s, want it on the option that came back, with the row %s", anchor.name, drawn, now.raw, stored[index])
+				}
+			}
+			if now := refreshed(); now != events {
+				t.Errorf("the two settlements published %d events of the anchors, want none", now-events)
+			}
+		})
 	}
 }

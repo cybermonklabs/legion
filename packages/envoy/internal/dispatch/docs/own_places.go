@@ -13,6 +13,7 @@ type settledPlaces struct {
 	blocks    map[anchorRowKey]*string
 	doubtful  map[anchorRowKey]bool
 	blockless []string
+	rows      map[anchorRowKey]bool
 }
 
 func (p *settledPlaces) blockNamedBy(mark anchoredMark) *string {
@@ -34,13 +35,6 @@ func (p *settledPlaces) blockToFindBy(mark anchoredMark) *string {
 func (p *settledPlaces) leftInDoubt(mark anchoredMark) bool {
 	return p != nil && p.doubtful[mark.rowKey()]
 }
-
-func (p *settledPlaces) decides(mark anchoredMark) bool {
-	_, named := p.blocks[mark.rowKey()]
-	return named || mark.closed && p.leftInDoubt(mark)
-}
-
-func (p *settledPlaces) decideRows() bool { return len(p.blocks) > 0 || len(p.doubtful) > 0 }
 
 type placeDecision struct {
 	settledPlaces
@@ -90,7 +84,7 @@ func (s *Service) marksToPlace(ctx context.Context, tx batchSender, artifactID s
 
 func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error) {
 	decision := placeDecision{
-		settledPlaces: settledPlaces{blocks: map[anchorRowKey]*string{}, doubtful: map[anchorRowKey]bool{}},
+		settledPlaces: settledPlaces{blocks: map[anchorRowKey]*string{}, doubtful: map[anchorRowKey]bool{}, rows: map[anchorRowKey]bool{}},
 		kept:          map[pmdoc.MarkRef][]pmdoc.Range{},
 	}
 	rows := make([]pmdoc.PlaceRow, len(marks))
@@ -114,7 +108,7 @@ func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error)
 		}
 		inserted := insertsText(attrs)
 		if finder.NamesSeveral(row) {
-			decision.blocks[key] = nil
+			decision.blocks[key], decision.rows[key] = nil, true
 			if !found && inserted {
 				if place, found, err = finder.Find(placeRowOf(mark, nil)); err != nil {
 					return placeDecision{}, fmt.Errorf("find the place of %s %s: %w", mark.markType, mark.id, documentSchemaError(err))
@@ -126,6 +120,9 @@ func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error)
 		}
 		if !found && !inserted {
 			decision.doubtful[key] = true
+			if mark.closed {
+				decision.rows[key] = true
+			}
 		}
 		if joined[row] {
 			continue
