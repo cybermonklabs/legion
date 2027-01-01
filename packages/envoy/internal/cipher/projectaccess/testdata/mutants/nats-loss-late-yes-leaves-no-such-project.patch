@@ -4,10 +4,10 @@
 # must fail: TestALateYesKeepsOnlyThatTheProjectExists/asked_at_the_same_moment
 --- a/packages/envoy/internal/cipher/store/project_standing.go
 +++ b/packages/envoy/internal/cipher/store/project_standing.go
-@@ -73,8 +73,7 @@
+@@ -88,8 +88,7 @@
  			return err
  		}
- 		if moved = slices.ContainsFunc(names, func(name accesscount.Name) bool { return now[name] != counts[name] }); moved {
+ 		if moved {
 -			_, err := tx.Exec(ctx, endMissingProjectSQL, project, standing.AskedAt)
 -			return err
 +			return nil
