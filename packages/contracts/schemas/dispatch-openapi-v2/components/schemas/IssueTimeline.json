@@ -31,6 +31,10 @@
       },
       "type": "array"
     },
+    "signs_incomplete": {
+      "description": "At least one optional timeline calculation could not be read within the shared read budget or failed.",
+      "type": "boolean"
+    },
     "tasks": {
       "items": {
         "$ref": "#/components/schemas/TimelineTask"

@@ -3,7 +3,9 @@ package issues
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -22,19 +24,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type issueTimeline struct {
-	IssueKey     string           `json:"issue_key"`
-	AsOf         time.Time        `json:"as_of"`
-	DueDate      *string          `json:"due_date" format:"date"`
-	ClosedAt     *time.Time       `json:"closed_at" required:"true"`
-	Tasks        []timelineTask   `json:"tasks" nullable:"false"`
-	OmittedTasks int              `json:"omitted_tasks" required:"true"`
-	Outputs      []timelineOutput `json:"outputs" nullable:"false"`
+	IssueKey        string           `json:"issue_key"`
+	AsOf            time.Time        `json:"as_of"`
+	DueDate         *string          `json:"due_date" format:"date"`
+	ClosedAt        *time.Time       `json:"closed_at" required:"true"`
+	Tasks           []timelineTask   `json:"tasks" nullable:"false"`
+	OmittedTasks    int              `json:"omitted_tasks" required:"true"`
+	SignsIncomplete bool             `json:"signs_incomplete,omitempty" description:"At least one optional timeline calculation could not be read within the shared read budget or failed."`
+	Outputs         []timelineOutput `json:"outputs" nullable:"false"`
 }
+
+const issueTimelineSignsBudget = time.Second
 
 type timelineTask struct {
 	Key             string           `json:"key"`
@@ -95,6 +101,53 @@ func (s *Server) getIssueTimeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (answer *issueTimeline) readOptionalSigns(ctx context.Context, q pgx.Tx, read func(store.Queryer) error) error {
+	deadline := time.Now().Add(issueTimelineSignsBudget)
+	readErr, restoreErr := documentkit.ReadOnSavepoint(ctx, q, func(tx pgx.Tx) error {
+		err := read(timelineSignsQueryer{tx: tx, deadline: deadline})
+		if err == nil && time.Until(deadline) <= 0 {
+			return context.DeadlineExceeded
+		}
+		return err
+	})
+	if restoreErr != nil {
+		return errors.Join(readErr, restoreErr)
+	}
+	if readErr != nil {
+		answer.SignsIncomplete = true
+		slog.WarnContext(ctx, "dispatch: issue timeline optional read failed", "issue", answer.IssueKey, "error", readErr)
+	}
+	return nil
+}
+
+type timelineSignsQueryer struct {
+	tx       pgx.Tx
+	deadline time.Time
+}
+
+func (q timelineSignsQueryer) setTimeout(ctx context.Context) error {
+	remaining := time.Until(q.deadline)
+	if remaining < time.Millisecond {
+		return context.DeadlineExceeded
+	}
+	_, err := q.tx.Exec(ctx, store.StatementTimeoutSetting(remaining))
+	return err
+}
+
+func (q timelineSignsQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if err := q.setTimeout(ctx); err != nil {
+		return nil, err
+	}
+	return q.tx.Query(ctx, sql, args...)
+}
+
+func (q timelineSignsQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := q.setTimeout(ctx); err != nil {
+		return core.RefusedRow{Err: err}
+	}
+	return q.tx.QueryRow(ctx, sql, args...)
 }
 
 func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer model.Viewer, reviewRepos []string, title string) error {
