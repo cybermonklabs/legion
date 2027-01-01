@@ -2,6 +2,7 @@ import { expect } from "bun:test";
 import { prepareDeploymentPackets } from "../../../skills/owner-proxy/scripts/kinds/deployments/packets.ts";
 import { createDeploymentSource } from "../../../skills/owner-proxy/scripts/kinds/deployments/source.ts";
 import { verdictFor } from "../../../skills/owner-proxy/scripts/kinds/github/judgement.ts";
+import type { GitHubReadObservation } from "../../../skills/owner-proxy/scripts/kinds/github/source-observation.ts";
 import {
   type GitHubRead,
   githubRequest,
@@ -9,6 +10,7 @@ import {
 import type { SourceScope } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { githubWakeReads } from "./fixtures/github-wake-reads.ts";
 import {
   base,
   date,
@@ -91,28 +93,34 @@ function workflowRuns(...workflow_runs: unknown[]) {
   return { total_count: workflow_runs.length, workflow_runs };
 }
 
-function sourceFixture(table: Routes, options: { slow?: boolean; repositories?: string[] } = {}) {
+function sourceFixture(
+  table: Routes,
+  options: { pauseAfter?: string; repositories?: string[] } = {}
+) {
   const repositories = options.repositories ?? [repo];
   const calls: string[] = [];
-  let time = 0;
+  let paused = false;
   const read: GitHubRead = recordGitHubRead(async (_config, repository, path) => {
     expect(repositories).toContain(repository);
     calls.push(path);
     const value = table[path];
     const body = typeof value === "function" ? value(path) : value;
-    if (options.slow) {
-      time += 80_000;
-      if (time === 4 * 60_000) recordGitHubFault(path, "cutoff");
-    }
+    if (path === options.pauseAfter) paused = true;
     return body instanceof Response ? body : Response.json(body);
   });
   const source = createDeploymentSource(
     read,
     async () => new Map(repositories.map((repository) => [repository, "EXAMPLE"])),
     () => new Date(nextTime),
-    () => time
+    () => (paused ? 0 : 4 * 60_000)
   );
-  return { source, calls };
+  return {
+    source,
+    calls,
+    resetReadBudget() {
+      paused = false;
+    },
+  };
 }
 
 function discoveryRoutes(): Routes {
@@ -179,32 +187,40 @@ function priorDeploymentRoutes() {
   return table;
 }
 
-async function checkSlowDiscovery(table: Routes, expected = [item.item, nextItem]) {
-  const { source, calls } = sourceFixture(table, { slow: true });
-  const found: string[] = [];
-  let continuation: unknown;
-  for (let wake = 0; wake < 10; wake++) {
-    const result = await (wake === 0 ? source.readWaiting : source.readFull)(scope, continuation);
-    if (!result.ok) throw new Error(result.error);
-    found.push(...result.items.map((work) => work.item));
-    if (!result.partial) {
-      expect(wake).toBeGreaterThan(0);
-      expect(found).toEqual(expected);
-      return calls;
-    }
-    expect(result.partial.failures ?? []).toEqual([]);
-    expect(result.partial.unread.length).toBeGreaterThan(0);
-    expect(result.partial.continuation).toBeDefined();
-    continuation = JSON.parse(JSON.stringify(result.partial.continuation));
-  }
-  throw new Error(`Deployment scan kept pausing without completing. Requests: ${calls.join(", ")}`);
+async function checkSlowDiscovery(
+  table: Routes,
+  pauseAfter: string,
+  resumeAt: string,
+  completedBeforePause: string[]
+) {
+  const { source, calls, resetReadBudget } = sourceFixture(table, { pauseAfter });
+  const first = await source.readWaiting(scope);
+  if (!first.ok) throw new Error(first.error);
+  expect(first.items.map((work) => work.item)).toEqual(completedBeforePause);
+  expect(first.partial?.failures ?? []).toEqual([]);
+  expect(first.partial?.unread.length).toBeGreaterThan(0);
+  expect(first.partial?.continuation).toBeDefined();
+  expect(calls.at(-1)).toBe(pauseAfter);
+
+  const resumeIndex = calls.length;
+  const continuation = JSON.parse(JSON.stringify(first.partial?.continuation));
+  resetReadBudget();
+  const resumed = await source.readFull(scope, continuation);
+  if (!resumed.ok) throw new Error(resumed.error);
+  expect(calls[resumeIndex]).toBe(resumeAt);
+  expect(resumed.partial).toBeUndefined();
+  expect([...first.items, ...resumed.items]).toMatchObject([
+    { item: item.item, revision: { job_id: 850 } },
+    { item: nextItem, revision: { job_id: 851 } },
+  ]);
+  return calls;
 }
 
-const gateReads = [
+const gateReads: readonly [string, string, string] = [
   `${base}/deployments?sha=${olderHead}&environment=sandbox&per_page=100`,
   `${base}/deployments/341/statuses?per_page=100`,
   `${base}/actions/runs/41/attempts/1/jobs?per_page=100`,
-] as const;
+];
 
 async function checkDiscoveryFault(endpoint: string, fault: Fault) {
   const table = discoveryRoutes();
@@ -212,23 +228,39 @@ async function checkDiscoveryFault(endpoint: string, fault: Fault) {
     const firstPage = table[endpoint];
     const secondPage = Array.isArray(firstPage) ? [] : { total_count: 1, jobs: [] };
     table[endpoint] = page(endpoint, firstPage);
-    table[`${endpoint}&page=2`] = secondPage;
-    const calls = await checkSlowDiscovery(table);
+    const pageTwo = `${endpoint}&page=2`;
+    table[pageTwo] = secondPage;
+    const pauseAfter = endpoint === gateReads[0] ? gateReads[1] : endpoint;
+    const calls = await checkSlowDiscovery(table, pauseAfter, pageTwo, [item.item]);
     expect(calls.filter((path) => path === endpoint)).toHaveLength(1);
-    expect(calls).toContain(`${endpoint}&page=2`);
+    expect(calls).toContain(pageTwo);
     return;
   }
   table[waiting] = workflowRuns(next, originalRun);
   table[endpoint] = responseFault(fault, { invalid: true });
   for (const method of ["readWaiting", "readFull"] as const) {
     const { source } = sourceFixture(table);
-    const result = await source[method](scope);
+    const observed: GitHubReadObservation[] = [];
+    const result = await source[method]({
+      ...scope,
+      observeGitHubRead: (entry) => observed.push(entry),
+    });
     if (!result.ok) throw new Error(result.error);
     expect(result.items.map((work) => work.item)).toEqual([nextItem, item.item]);
     expect(result.items[0]?.revision).not.toHaveProperty("job_id");
     expect(result.items[1]?.revision).toMatchObject({ job_id: 850 });
     expect(result.partial?.failures?.join("\n")).toContain(nextItem);
     expect(result.partial?.unread).toEqual(result.partial?.failures);
+    const malformedReason = [
+      "GitHub did not return deployments as a list",
+      "GitHub did not return deployment statuses as a list",
+      "GitHub did not enumerate all jobs",
+    ][gateReads.indexOf(endpoint)];
+    const reason = fault === "failure" ? `GitHub ${endpoint} returned HTTP 503` : malformedReason;
+    expect(observed.filter(({ path }) => path === endpoint)).toEqual([
+      { path: endpoint, item: nextItem, error: `${nextItem}: ${reason}` },
+    ]);
+    expect(observed).toContainEqual({ path: waiting });
   }
 }
 
@@ -427,15 +459,13 @@ export const deploymentReadCases: readonly {
     async check(fault) {
       const table = discoveryRoutes();
       if (fault === "slow") {
-        const firstPage = page(waiting, { ...workflowRuns(originalRun), total_count: 2 });
-        table[waiting] = (path: string) => {
-          recordGitHubFault(path, "cutoff");
-          return firstPage();
-        };
-        table[`${waiting}&page=2`] = { ...workflowRuns(next), total_count: 2 };
-        const calls = await checkSlowDiscovery(table);
+        table[waiting] = page(waiting, { ...workflowRuns(originalRun), total_count: 2 });
+        const pageTwo = `${waiting}&page=2`;
+        table[pageTwo] = { ...workflowRuns(next), total_count: 2 };
+        const finalProof = `${base}/actions/runs/40/attempts/1/jobs?per_page=100`;
+        const calls = await checkSlowDiscovery(table, finalProof, pageTwo, [item.item]);
         expect(calls.filter((path) => path === waiting)).toHaveLength(1);
-        expect(calls).toContain(`${waiting}&page=2`);
+        expect(calls).toContain(pageTwo);
         return;
       }
       if (fault === "failure") {
@@ -478,8 +508,7 @@ export const deploymentReadCases: readonly {
           {
             kind: "deployments",
             mode: () => "shadow",
-            waiting: (continuation) => source.readWaiting(scoped, continuation),
-            full: (continuation) => source.readFull(scoped, continuation),
+            ...githubWakeReads(source, scoped),
           },
         ],
         async append(fields) {
@@ -503,7 +532,8 @@ export const deploymentReadCases: readonly {
     async check(fault) {
       const table = discoveryRoutes();
       if (fault === "slow") {
-        const calls = await checkSlowDiscovery(table);
+        const firstProof = `${base}/deployments?sha=${runHead}&environment=sandbox&per_page=100`;
+        const calls = await checkSlowDiscovery(table, pending40, firstProof, []);
         expect(calls.filter((path) => path === pending40)).toHaveLength(1);
         return;
       }

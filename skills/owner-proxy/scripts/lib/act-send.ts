@@ -397,7 +397,15 @@ if (import.meta.main) {
     const [operation, path, name, grant, id, session, reverse] = Bun.argv.slice(2);
     if (!operation || !path || !name || !grant || !id || !session)
       throw new Error("Missing bounded act arguments");
-    const result = await runReleasedAct(operation, path, { name, id: grant }, id, session, token, reverse);
+    const result = await runReleasedAct(
+      operation,
+      path,
+      { name, id: grant },
+      id,
+      session,
+      token,
+      reverse
+    );
     console.log(JSON.stringify(result));
   } catch {
     console.log(JSON.stringify({ error: "The one-call act could not complete" }));

@@ -1337,7 +1337,7 @@ export type DispatchKeyedCreateOutcome =
   | { readonly status: "refused"; readonly code: string };
 
 const API_PATH_RULE =
-  'path begins /api/v1 or /api/v2, or is /auth/whoami for a GET. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
+  'path begins /api/v1 or /api/v2, or is /auth/whoami for a GET. The /api/v2 catalogue requires a GET to that exact path. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
@@ -1357,9 +1357,13 @@ function apiPathProblem(value: unknown): string | undefined {
     return method === "POST" ? undefined : `path ${named} requires method POST.`;
   }
   const route = path.split("?", 1)[0] ?? "";
+  if (route.replace(/\/+$/, "") === "/api/v2" && path !== "/api/v2") {
+    return `path ${named} is not the exact /api/v2 catalogue path.`;
+  }
   if (API_APPROVAL_CORRECTION_PATH.test(path) && method !== "POST")
     return `path ${named} requires method POST.`;
   const readOnly =
+    path === "/api/v2" ||
     path === "/auth/whoami" ||
     /^\/api\/v2\/events\/[1-9]\d*$/.test(route) ||
     /^\/api\/v2\/asks\/[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}\/my-answers$/.test(route);

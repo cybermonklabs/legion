@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ActContext } from "../../lib/act-types.ts";
 import { asObject, field, stringField } from "../../lib/json.ts";
-import { type DeploymentReads, deploymentUrl, positiveId, type Run } from "../deployments/api.ts";
+import { deploymentUrl } from "../deployments/api.ts";
 import { deploymentRevision } from "../deployments/gate.ts";
 import { newerRun } from "../deployments/order.ts";
+import { type DeploymentReads, positiveId, type Run } from "../deployments/reads.ts";
 import { packetGateJob } from "../deployments/workflow-job.ts";
 import { type BoundDeployment, currentRun, pendingGate } from "./act-deployment-binding.ts";
 import { approvalState, gateReviews, readNewerGate } from "./act-deployment-order.ts";

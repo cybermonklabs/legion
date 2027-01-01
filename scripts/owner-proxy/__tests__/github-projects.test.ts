@@ -12,6 +12,7 @@ import {
 } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { githubWakeReads } from "./fixtures/github-wake-reads.ts";
 import { assertGitHubWireRequests, recordGitHubRead } from "./github-wire-fixture.ts";
 
 afterEach(assertGitHubWireRequests);
@@ -34,7 +35,9 @@ function configFor(linux: Mode, vlx: Mode | null, owner: Mode) {
       JSON.stringify({
         owner: { github: "reviewer", email: "reviewer@example.test" },
         ledger: join(directory, "ledger.md"),
+        report_to: "file:./reports.jsonl",
         model: "fixture",
+        credentials: { github: "FIXTURE_GITHUB_GRANT" },
         github: { orgs: [organization] },
         kinds: {
           code_owner_reviews: owner,
@@ -96,6 +99,11 @@ function fixture(linux: Mode, vlx: Mode | null = "decide", owner: Mode = "shadow
       at: config.changed_at,
       start_id: start.id,
       config_at: config.changed_at,
+      github_project_repositories: { LINUX: repository, VLX: repository },
+      read_grants: { FIXTURE_GITHUB_GRANT: "fixture-read" },
+      read_grant_expiries: { FIXTURE_GITHUB_GRANT: null },
+      write_grants: { FIXTURE_GITHUB_GRANT: "fixture-write" },
+      write_grant_expiries: { FIXTURE_GITHUB_GRANT: null },
       write_holds: {},
     }),
   ];
@@ -153,9 +161,7 @@ function fixture(linux: Mode, vlx: Mode | null = "decide", owner: Mode = "shadow
           kind: "code_owner_reviews",
           mode,
           fullFromWaiting: source.fullFromWaiting,
-          waiting: () => source.readWaiting(scope()),
-          full: () => source.readFull(scope()),
-          readGitHubEvent: (received) => source.readGitHubEvent(scope(), received),
+          ...githubWakeReads(source, scope()),
           allowsWork: source.scopeWork(scope()),
         },
       ],

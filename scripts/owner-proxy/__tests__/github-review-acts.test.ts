@@ -6,13 +6,13 @@ import { join } from "node:path";
 import { bindReviewDismissal } from "../../../skills/owner-proxy/scripts/kinds/github/act-review.ts";
 import * as githubActs from "../../../skills/owner-proxy/scripts/kinds/github/acts.ts";
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
+import { actForEntry } from "../../../skills/owner-proxy/scripts/lib/act.ts";
 import { runReleasedAct } from "../../../skills/owner-proxy/scripts/lib/act-send.ts";
 import type {
   ActCheck,
   ActContext,
   ActWrite,
 } from "../../../skills/owner-proxy/scripts/lib/act-types.ts";
-import { actForEntry } from "../../../skills/owner-proxy/scripts/lib/act.ts";
 import { loadConfig, type ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import {
   entrySection,
@@ -594,6 +594,8 @@ async function reviewCommandFixture(
       kind: "proxy",
       start_id: start.id,
       config_at: config.changed_at,
+      read_grants: { FIXTURE_GITHUB_READ: "fixture-read-grant" },
+      read_grant_expiries: { FIXTURE_GITHUB_READ: null },
       write_grants: { [grant.name]: grant.id },
       write_grant_expiries: { [grant.name]: null },
     })

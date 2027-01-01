@@ -7,7 +7,11 @@ import { finishAct } from "../../../skills/owner-proxy/scripts/lib/act-finish.ts
 import { transitionAct } from "../../../skills/owner-proxy/scripts/lib/act-state.ts";
 import { dispatchCreateKey } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import { entrySection, newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import {
+  entrySection,
+  newEntry,
+  renderEntry,
+} from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
 import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
@@ -139,136 +143,145 @@ const missing = {
 test.each([
   ["complete read", 200, JSON.stringify(missing), true],
   ["missing history", 200, JSON.stringify({ ask: missing.ask }), false],
-  ["mismatched ask", 200, JSON.stringify({ ...missing, ask: { ...missing.ask, id: "other" } }), false],
+  [
+    "mismatched ask",
+    200,
+    JSON.stringify({ ...missing, ask: { ...missing.ask, id: "other" } }),
+    false,
+  ],
   ["truncated JSON", 200, '{"ask":', false],
   ["partial content", 206, JSON.stringify(missing), false],
   ["not found", 404, JSON.stringify({ code: "NOT_FOUND", error: "ask not found" }), false],
   ["service failure", 503, JSON.stringify(missing), false],
-] as const)("Dispatch recovery replays only after a complete read: %s", async (_, status, body, replay) => {
-  const directory = await mkdtemp(join(tmpdir(), "act-recovery-read-"));
-  const calls: { path: string; method: string; key: string | null; body: string }[] = [];
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      const path = new URL(request.url).pathname;
-      const key = request.headers.get("idempotency-key");
-      calls.push({ path, method: request.method, key, body: await request.text() });
-      if (path === "/auth/whoami") return Response.json({ login: owner, token_id: tokenId, session });
-      if (path === readPath) {
-        return new Response(body, { status, headers: { "content-type": "application/json" } });
-      }
-      return Response.json(
-        { code: "ASK_CLOSED", error: "the ask is not open" },
-        { status: 409, headers: { "Idempotency-Key": key ?? "" } }
+] as const)(
+  "Dispatch recovery replays only after a complete read: %s",
+  async (_, status, body, replay) => {
+    const directory = await mkdtemp(join(tmpdir(), "act-recovery-read-"));
+    const calls: { path: string; method: string; key: string | null; body: string }[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        const key = request.headers.get("idempotency-key");
+        calls.push({ path, method: request.method, key, body: await request.text() });
+        if (path === "/auth/whoami")
+          return Response.json({ login: owner, token_id: tokenId, session });
+        if (path === readPath) {
+          return new Response(body, { status, headers: { "content-type": "application/json" } });
+        }
+        return Response.json(
+          { code: "ASK_CLOSED", error: "the ask is not open" },
+          { status: 409, headers: { "Idempotency-Key": key ?? "" } }
+        );
+      },
+    });
+    const previous = process.env.DISPATCH_URL;
+    const previousState = process.env.XDG_STATE_HOME;
+    process.env.DISPATCH_URL = server.url.origin;
+    process.env.XDG_STATE_HOME = directory;
+    try {
+      const path = join(directory, "proxy.json");
+      await Bun.write(
+        path,
+        JSON.stringify({
+          owner: { email: owner, github: "fixture-owner" },
+          ledger: join(directory, "ledger.md"),
+          report_to: `file:${join(directory, "notice.jsonl")}`,
+          model: "fixture",
+          kinds: {
+            approvals: "off",
+            questions: "decide",
+            code_owner_reviews: "off",
+            deployments: "off",
+          },
+          credentials: { dispatch: { write: "FIXTURE_WRITE" } },
+          sample: 0,
+        })
       );
-    },
-  });
-  const previous = process.env.DISPATCH_URL;
-  const previousState = process.env.XDG_STATE_HOME;
-  process.env.DISPATCH_URL = server.url.origin;
-  process.env.XDG_STATE_HOME = directory;
-  try {
-    const path = join(directory, "proxy.json");
-    await Bun.write(
-      path,
-      JSON.stringify({
-        owner: { email: owner, github: "fixture-owner" },
-        ledger: join(directory, "ledger.md"),
-        report_to: `file:${join(directory, "notice.jsonl")}`,
-        model: "fixture",
-        kinds: {
-          approvals: "off",
-          questions: "decide",
-          code_owner_reviews: "off",
-          deployments: "off",
-        },
-        credentials: { dispatch: { write: "FIXTURE_WRITE" } },
-        sample: 0,
-      })
-    );
-    const config = loadConfig(path);
-    const ledger = openLedger(config.ledger);
-    const append = (fields: Record<string, unknown>) =>
-      ledger.append(newEntry({ session, actor: session, ...fields }));
-    const fields = {
-      item,
-      kind: "questions",
-      mode: "decide",
-      project: "FIX",
-      revision: null,
-    };
-    await appendDecideMeasurements(ledger, config, "questions", session);
-    const start = await append({ type: "start", kind: "proxy", state: "active" });
-    const grant = { name: "FIXTURE_WRITE", id: "fixture-grant" };
-    await append({
-      type: "grant_status",
-      kind: "proxy",
-      start_id: start.id,
-      config_at: config.changed_at,
-      write_holds: {},
-      write_grants: { [grant.name]: grant.id },
-      write_grant_expiries: { [grant.name]: null },
-    });
-    await append({ ...fields, type: "sample_draw", rate: 0, sampled: false });
-    const { revision } = await readJudgeInstructions(config, "FIX", await ledger.readDays());
-    const intent = await append({
-      ...fields,
-      type: "intent",
-      judge_session: session,
-      instructions_revision: revision,
-      action: "answer",
-      act_text: "Proceed",
-      sample: false,
-    });
-    const saved = {
-      path: `${readPath}/answer`,
-      key: dispatchCreateKey("act", intent.id),
-      body: `{"text":"Proceed", "actor":{"kind":"session","id":"${session}"},"expected_edited_at":null,"expected_waiting_on_person":"${owner}","selected":[]}`,
-    };
-    const entry = await transitionAct(ledger, intent, session, "sent", {
-      intent_id: intent.id,
-      token_id: tokenId,
-      grant_id: grant.id,
-      mode_scope: "owner",
-      dispatch_write: saved,
-      dispatch_key_outcome: "in_flight",
-    });
-    const result = await recoverDispatchCheckpoint(
-      { config, ledger, session, entry },
-      await ledger.readDays(),
-      grant,
-      "fixture-bearer"
-    );
-    const rows = await ledger.readDays();
-    expect(calls).toEqual([
-      { path: "/auth/whoami", method: "GET", key: null, body: "" },
-      { path: readPath, method: "GET", key: null, body: "" },
-      ...(replay ? [{ ...saved, method: "POST" }] : []),
-    ]);
-    expect(result.status).toBe(replay ? "cancelled" : "unknown");
-    if (replay)
-      expect(rows.find(({ id }) => id === result.entry)).toMatchObject({
-        reason: "ASK_CLOSED",
-        state: "final",
+      const config = loadConfig(path);
+      const ledger = openLedger(config.ledger);
+      const append = (fields: Record<string, unknown>) =>
+        ledger.append(newEntry({ session, actor: session, ...fields }));
+      const fields = {
+        item,
+        kind: "questions",
+        mode: "decide",
+        project: "FIX",
+        revision: null,
+      };
+      await appendDecideMeasurements(ledger, config, "questions", session);
+      const start = await append({ type: "start", kind: "proxy", state: "active" });
+      const grant = { name: "FIXTURE_WRITE", id: "fixture-grant" };
+      await append({
+        type: "grant_status",
+        kind: "proxy",
+        start_id: start.id,
+        config_at: config.changed_at,
+        write_holds: {},
+        write_grants: { [grant.name]: grant.id },
+        write_grant_expiries: { [grant.name]: null },
       });
-    expect(rows.filter(({ type }) => type === "unknown")).toHaveLength(replay ? 0 : 1);
-    expect(await queuedUnknownNotices(directory)).toEqual(
-      replay
-        ? []
-        : [
-            expect.objectContaining({
-              delivery_key: expect.any(String),
-              failure: expect.objectContaining({ key: `unknown_write:${result.entry}`, item }),
-            }),
-          ]
-    );
-  } finally {
-    if (previous === undefined) delete process.env.DISPATCH_URL;
-    else process.env.DISPATCH_URL = previous;
-    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
-    else process.env.XDG_STATE_HOME = previousState;
-    server.stop(true);
-    await rm(directory, { recursive: true, force: true });
+      await append({ ...fields, type: "sample_draw", rate: 0, sampled: false });
+      const { revision } = await readJudgeInstructions(config, "FIX", await ledger.readDays());
+      const intent = await append({
+        ...fields,
+        type: "intent",
+        judge_session: session,
+        instructions_revision: revision,
+        action: "answer",
+        act_text: "Proceed",
+        sample: false,
+      });
+      const saved = {
+        path: `${readPath}/answer`,
+        key: dispatchCreateKey("act", intent.id),
+        body: `{"text":"Proceed", "actor":{"kind":"session","id":"${session}"},"expected_edited_at":null,"expected_waiting_on_person":"${owner}","selected":[]}`,
+      };
+      const entry = await transitionAct(ledger, intent, session, "sent", {
+        intent_id: intent.id,
+        token_id: tokenId,
+        grant_id: grant.id,
+        mode_scope: "owner",
+        dispatch_write: saved,
+        dispatch_key_outcome: "in_flight",
+      });
+      const result = await recoverDispatchCheckpoint(
+        { config, ledger, session, entry },
+        await ledger.readDays(),
+        grant,
+        "fixture-bearer"
+      );
+      const rows = await ledger.readDays();
+      expect(calls).toEqual([
+        { path: "/auth/whoami", method: "GET", key: null, body: "" },
+        { path: readPath, method: "GET", key: null, body: "" },
+        ...(replay ? [{ ...saved, method: "POST" }] : []),
+      ]);
+      expect(result.status).toBe(replay ? "cancelled" : "unknown");
+      if (replay)
+        expect(rows.find(({ id }) => id === result.entry)).toMatchObject({
+          reason: "ASK_CLOSED",
+          state: "final",
+        });
+      expect(rows.filter(({ type }) => type === "unknown")).toHaveLength(replay ? 0 : 1);
+      expect(await queuedUnknownNotices(directory)).toEqual(
+        replay
+          ? []
+          : [
+              expect.objectContaining({
+                delivery_key: expect.any(String),
+                failure: expect.objectContaining({ key: `unknown_write:${result.entry}`, item }),
+              }),
+            ]
+      );
+    } finally {
+      if (previous === undefined) delete process.env.DISPATCH_URL;
+      else process.env.DISPATCH_URL = previous;
+      if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = previousState;
+      server.stop(true);
+      await rm(directory, { recursive: true, force: true });
+    }
   }
-});
+);

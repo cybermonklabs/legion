@@ -1,4 +1,7 @@
 import type { JsonValue, WorkItem } from "../kinds/registry.ts";
+import { deploymentDependency } from "./act-dependency.ts";
+import { workCandidates } from "./act-wake.ts";
+import { asObject } from "./json.ts";
 import { requestMicros } from "./judge-request.ts";
 import { isSendingFollowClaim } from "./lifecycle-state.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
@@ -17,7 +20,12 @@ function workReason(
       return found.reason === "changed" ? "changed" : "new";
     case "cancelled":
     case "stale_caught":
-      return "changed";
+      if (entry.state === "undo_pending") return "intent";
+      return entry.state === "retry" ||
+        entry.stop_id ||
+        (!entry.intent_id && !entry.blocked_dependency)
+        ? "changed"
+        : undefined;
     case "retry":
     case "judging":
     case "verdict_before":
@@ -47,6 +55,35 @@ function keyForRevision(entry: WakeEntry): string {
 
 function sampleKey(entry: WakeEntry): string {
   return JSON.stringify([entry.kind, entry.item, stableRevision(entry.revision as JsonValue)]);
+}
+
+async function confirmedDependency(
+  state: WakeState,
+  entry: WakeEntry,
+  sampleDraws: ReadonlyMap<string, boolean>
+): Promise<boolean> {
+  const dependency = asObject(entry.depends_on);
+  if (typeof dependency?.item !== "string" || dependency.revision === undefined) return false;
+  const record = state.latest.get(itemKey(entry.kind, dependency.item));
+  if (
+    record?.revision === undefined ||
+    stableRevision(record.revision as JsonValue) !==
+      stableRevision(dependency.revision as JsonValue)
+  )
+    return false;
+  if (record.type === "confirmed") return record.action === "approve";
+  if (record.type !== "verdict") return false;
+
+  let reason: string;
+  if (record.verdict === "hold") reason = "The dependency was held";
+  else if (record.verdict === "cannot_judge") reason = "The dependency ended as cannot_judge";
+  else if (record.sample === true || sampleDraws.get(sampleKey(record)))
+    reason = "The dependency was sampled";
+  else return false;
+
+  const { id: _id, at: _at, ...fields } = entry;
+  await state.append({ ...fields, type: "owner_wait", state: "owner_wait", reason });
+  return false;
 }
 
 export async function listWork(
@@ -83,19 +120,7 @@ export async function listWork(
       sampleDraws.set(sampleKey(entry), entry.sampled);
     }
   }
-  const candidates = [...state.latest];
-  if (eligibleOverdue?.size) {
-    for (const due of state.records) {
-      if (
-        (due.type !== "next_due" && !isSendingFollowClaim(due)) ||
-        typeof due.item !== "string" ||
-        !eligibleOverdue.has(due.id)
-      )
-        continue;
-      const key = itemKey(due.kind, due.item);
-      if (state.latest.get(key)?.id !== due.id) candidates.push([key, due]);
-    }
-  }
+  const { candidates, pendingLinks } = workCandidates(state, eligibleOverdue);
   const work = new Map<string, WorkItem>();
   const inFlight: WorkItem[] = [];
   const followThrough: WorkItem[] = [];
@@ -127,7 +152,13 @@ export async function listWork(
     const reason =
       eligibleOverdue?.has(entry.id) && isSendingFollowClaim(entry)
         ? "overdue"
-        : workReason(entry, found, now);
+        : pendingLinks.has(entry.id)
+          ? "intent"
+          : entry.state === "waiting_dependency"
+            ? deploymentDependency(entry, state.records) === "ready"
+              ? "changed"
+              : undefined
+            : workReason(entry, found, now);
     const judgeSession = typeof entry.judge_session === "string" ? entry.judge_session : undefined;
     if (!reason || (reason === "overdue" && eligibleOverdue && !eligibleOverdue.has(entry.id)))
       continue;
@@ -158,7 +189,9 @@ export async function listWork(
         });
         continue;
       }
-      if (sampled || entry.sample === true) continue;
+      if (sampled ?? entry.sample === true) continue;
+      if (entry.depends_on !== undefined && !(await confirmedDependency(state, entry, sampleDraws)))
+        continue;
     }
     const freeAt =
       recordedSlots.get(keyForRevision(found)) ??

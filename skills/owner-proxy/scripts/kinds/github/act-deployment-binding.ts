@@ -4,18 +4,13 @@ import { field, stringField } from "../../lib/json.ts";
 import { repositoryName } from "../code-owner-reviews/review-api.ts";
 import {
   configuredDeployments,
-  DeploymentReads,
   deploymentRepository,
   deploymentUrl,
   type Environment,
-  instant,
-  pendingEnvironmentsForAct,
-  positiveId,
-  type Run,
-  runOf,
-  sha,
+  pendingEnvironments,
 } from "../deployments/api.ts";
 import type { GateJob } from "../deployments/gate.ts";
+import { DeploymentReads, instant, positiveId, type Run, sha } from "../deployments/reads.ts";
 import type { GitHubRead } from "./transport.ts";
 
 export interface BoundDeployment {
@@ -82,9 +77,8 @@ export function deploymentAct(ctx: ActContext, read: GitHubRead) {
 }
 
 export async function currentRun(api: DeploymentReads, id: number): Promise<Run> {
-  const run = runOf(await api.json(`/actions/runs/${id}`));
-  if (run.id !== id) throw new Error("GitHub returned a different workflow run.");
-  return run;
+  const { started, ...run } = await api.run(id);
+  return { ...run, ...(started !== undefined && { started }) };
 }
 
 export function changedDeploymentIdentity(run: Run, bound: BoundDeployment): string | undefined {
@@ -134,11 +128,9 @@ export function deploymentReceipt(
 }
 
 export async function pendingGate(api: DeploymentReads, id: number, gate: Environment) {
-  const pending = (await pendingEnvironmentsForAct(api, id)).filter(
-    ({ environment }) => environment.id === gate.id
-  );
-  if (pending.length > 1) throw new Error("GitHub repeated the deployment environment.");
-  return pending[0];
+  const { gates, failures } = await pendingEnvironments(api, id);
+  if (failures[0]) throw new Error(failures[0].reason);
+  return gates.find(({ environment }) => environment.id === gate.id);
 }
 
 export async function ownerPendingGate(api: DeploymentReads, bound: BoundDeployment) {

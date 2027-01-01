@@ -1,7 +1,8 @@
 import { field, stringField } from "../../lib/json.ts";
 import type { ProjectIndex } from "../github/projects.ts";
+import { githubSourceObservedAt, observeGitHubReadFailure } from "../github/source-deadline.ts";
+import type { GitHubSourceScope } from "../github/source-observation.ts";
 import { type GitHubRead, githubPage } from "../github/transport.ts";
-import type { SourceScope } from "../registry.ts";
 import {
   type RepositoryListProgress,
   type SearchScope,
@@ -15,21 +16,24 @@ export type SearchCursor = { page: number; count: number; consumed: number; seen
 export interface SearchProgress extends RepositoryListProgress {
   completed: Set<string>;
   cursors: Map<string, SearchCursor>;
+  overflowed: Set<string>;
 }
 
 async function searchQueries(
   read: GitHubRead,
-  scope: SourceScope,
+  scope: GitHubSourceScope,
   projects: ProjectIndex,
   progress: SearchProgress,
   queries: (SearchScope & { query: string })[],
-  verify: (matches: string[]) => Promise<void>
+  verify: (matches: ReadonlyMap<string, string>) => Promise<void>
 ): Promise<void> {
-  let remaining = queries.filter(({ query }) => !progress.completed.has(query));
+  let remaining = queries.filter(
+    ({ query }) => !progress.completed.has(query) && !progress.overflowed.has(query)
+  );
   for (const { query } of remaining) progress.unread.add(query);
   while (remaining.length && !progress.deadline) {
     const nextQueries: typeof remaining = [];
-    const candidates = new Set<string>();
+    const candidates = new Map<string, string>();
     await batches(
       remaining,
       async ({ organization, repository, query }) => {
@@ -37,34 +41,41 @@ async function searchQueries(
         const page = cursor?.page ?? 1;
         const params = new URLSearchParams({ q: query, per_page: "100" });
         if (page > 1) params.set("page", String(page));
-        const response = await githubPage(
-          read,
-          scope.config,
-          organization,
-          `/search/issues?${params}`
-        ).catch((error: unknown) => recordReviewReadFailure(progress, query, error));
-        if (!response) return undefined;
+        const path = `/search/issues?${params}`;
+        function readFailed(error: unknown) {
+          observeGitHubReadFailure(scope.observeGitHubRead, path, query, error);
+          return recordReviewReadFailure(progress, query, error);
+        }
         try {
-          const { body, next } = response;
+          const { body, date, next } = await githubPage(read, scope.config, organization, path);
+          const listedAt = githubSourceObservedAt(path, date);
           const count = field(body, "total_count");
           const rows = field(body, "items");
+          if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0)
+            throw new Error("GitHub review search returned an invalid result count");
+          const overflow = repository === undefined && count > 1_000;
           if (
-            field(body, "incomplete_results") !== false ||
-            typeof count !== "number" ||
-            !Number.isSafeInteger(count) ||
-            count < 0 ||
-            count > 1_000 ||
             !Array.isArray(rows) ||
-            (cursor && cursor.count !== count)
+            (!overflow && (field(body, "incomplete_results") !== false || count > 1_000))
           )
             throw new Error("GitHub review search returned incomplete or changing results");
+          if (!overflow && cursor && cursor.count !== count) {
+            const error = new Error(
+              `GitHub review search result count changed from ${cursor.count} to ${count}`
+            );
+            progress.cursors.delete(query);
+            readFailed(error);
+            progress.unread.add(query);
+            return undefined;
+          }
           const consumed = (cursor?.consumed ?? 0) + rows.length;
-          if (next && (next !== String(page + 1) || !rows.length || consumed >= count))
+          if (!overflow && next && (next !== String(page + 1) || !rows.length || consumed >= count))
             throw new Error("GitHub review search returned an invalid next page");
-          if (!next && count !== consumed)
+          if (!overflow && !next && count !== consumed)
             throw new Error("GitHub review search did not return all matching pull requests");
           const seen = new Set(cursor?.seen);
           const matches: string[] = [];
+          const errors = new Set<string>();
           for (const row of rows) {
             const target = pullTarget(stringField(field(row, "pull_request"), "html_url"));
             const name = target?.repository.toLowerCase();
@@ -76,51 +87,58 @@ async function searchQueries(
               (repository !== undefined && repository.toLowerCase() !== name) ||
               !projectFor(scope, projects, name)
             ) {
-              progress.failures.add(
+              errors.add(
                 `${query}: unreadable or out-of-scope GitHub review match on page ${page}`
               );
               continue;
             }
             const key = `https://github.com/${name}/pull/${target.number}`;
             if (seen.has(key)) {
-              progress.failures.add(
-                `${query}: GitHub review search returned a duplicate across pages`
-              );
+              errors.add(`${query}: GitHub review search returned a duplicate across pages`);
               continue;
             }
             seen.add(key);
             matches.push(key);
           }
-          if (!next && seen.size !== consumed)
-            progress.failures.add(
-              `${query}: GitHub returned ${seen.size} readable matches of ${consumed}`
-            );
+          if (!overflow && !next && seen.size !== consumed)
+            errors.add(`${query}: GitHub returned ${seen.size} readable matches of ${consumed}`);
+          const error = [...errors].join("\n");
+          if (error) progress.failures.add(error);
+          scope.observeGitHubRead?.({ path, ...(error && { error }) });
           return {
             matches,
-            cursor: next ? { page: page + 1, count, seen: [...seen], consumed } : undefined,
+            listedAt,
+            overflow,
+            malformed: errors.size > 0,
+            cursor:
+              !overflow && next ? { page: page + 1, count, seen: [...seen], consumed } : undefined,
           };
         } catch (error) {
-          progress.cursors.delete(query);
-          return recordReviewReadFailure(progress, query, error);
+          return readFailed(error);
         }
       },
       (search, result) => {
         if (!result) return;
-        for (const candidate of result.matches) candidates.add(candidate);
+        for (const candidate of result.matches) {
+          if (!candidates.has(candidate)) candidates.set(candidate, result.listedAt);
+        }
+        if (result.malformed && !result.overflow) {
+          progress.unread.delete(search.query);
+          return;
+        }
         if (result.cursor) {
           progress.cursors.set(search.query, result.cursor);
           nextQueries.push(search);
         } else {
           progress.cursors.delete(search.query);
-          progress.completed.add(search.query);
+          if (result.overflow) progress.overflowed.add(search.query);
+          else progress.completed.add(search.query);
           progress.unread.delete(search.query);
         }
       },
       async () => {
-        if (!candidates.size) return;
-        const matches = [...candidates];
+        if (candidates.size) await verify(candidates);
         candidates.clear();
-        await verify(matches);
       }
     );
     remaining = nextQueries;
@@ -129,28 +147,46 @@ async function searchQueries(
 
 export async function searchReviews(
   read: GitHubRead,
-  scope: SourceScope,
+  scope: GitHubSourceScope,
   projects: ProjectIndex,
   progress: SearchProgress,
-  verify: (matches: string[]) => Promise<void>
+  verify: (matches: ReadonlyMap<string, string>) => Promise<void>
 ): Promise<void> {
   const owner = scope.config.owner.github.toLowerCase();
   if (!/^[a-z\d-]+$/.test(owner)) throw new Error("Invalid GitHub login in the review scope");
   const teams = [...new Set(scope.config.github.teams.map((team) => team.toLowerCase()))];
   if (teams.some((team) => !/^[a-z\d-]+\/[a-z\d_-]+$/.test(team)))
     throw new Error("Invalid GitHub team in the review scope");
-  await visitReviewScopes(read, scope, projects, progress, async (boundaries) => {
-    const queries = boundaries.flatMap((boundary) =>
-      [
-        `review-requested:${owner}`,
-        ...teams
-          .filter((team) => team.startsWith(`${boundary.organization}/`))
-          .map((team) => `team-review-requested:${team}`),
-      ].map((reviewer) => ({
-        ...boundary,
-        query: `is:pr is:open ${boundary.qualifier} ${reviewer}`,
-      }))
-    );
-    await searchQueries(read, scope, projects, progress, queries, verify);
-  });
+  const fallbackReviewers = new Map<string, string[]>();
+  await visitReviewScopes(
+    read,
+    scope,
+    projects,
+    progress,
+    async (boundaries) => {
+      const queries = boundaries.flatMap((boundary) => {
+        const reviewers = boundary.fallback
+          ? (fallbackReviewers.get(boundary.organization) ?? [])
+          : [
+              `review-requested:${owner}`,
+              ...teams
+                .filter((team) => team.startsWith(`${boundary.organization}/`))
+                .map((team) => `team-review-requested:${team}`),
+            ];
+        return reviewers.map((reviewer) => ({
+          ...boundary,
+          reviewer,
+          query: `is:pr is:open ${boundary.qualifier} ${reviewer}`,
+        }));
+      });
+      await searchQueries(read, scope, projects, progress, queries, verify);
+      for (const { organization, repository, reviewer, query } of queries) {
+        if (repository !== undefined || !progress.overflowed.has(query)) continue;
+        const selected = fallbackReviewers.get(organization) ?? [];
+        selected.push(reviewer);
+        fallbackReviewers.set(organization, selected);
+      }
+    },
+    () => fallbackReviewers.keys()
+  );
 }

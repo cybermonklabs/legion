@@ -21,11 +21,12 @@ import (
 
 // AnswerAskInput is a person's answer to an ask.
 type AnswerAskInput struct {
-	Selected         []string        `json:"selected"`
-	Text             *string         `json:"text"`
-	ExpectedEditedAt json.RawMessage `json:"expected_edited_at" required:"true"`
-	ExpectedAnswerAt json.RawMessage `json:"expected_answer_at"`
-	Actor            *model.Actor    `json:"actor"`
+	Selected                []string        `json:"selected"`
+	Text                    *string         `json:"text"`
+	ExpectedEditedAt        json.RawMessage `json:"expected_edited_at" required:"true"`
+	ExpectedAnswerAt        json.RawMessage `json:"expected_answer_at"`
+	ExpectedWaitingOnPerson *string         `json:"expected_waiting_on_person"`
+	Actor                   *model.Actor    `json:"actor"`
 }
 
 // Answer answers an ask on /api/v1.
@@ -84,7 +85,7 @@ func (h *Routes) answer(w http.ResponseWriter, r *http.Request, person model.Act
 // AnswerOf is the answer that a request gives, or why its form is refused. Whether it is ApproveOnly is
 // the credential's to say.
 func AnswerOf(input AnswerAskInput) (asking.Answer, error) {
-	answer := asking.Answer{Selected: input.Selected}
+	answer := asking.Answer{Selected: input.Selected, ExpectedWaitingOnPerson: input.ExpectedWaitingOnPerson}
 	if input.Text != nil {
 		answer.Text = new(pmdoc.LineFeeds(*input.Text))
 		if length := text.Units16(*answer.Text); length > contracts.DispatchEventBodyMax {

@@ -170,7 +170,10 @@ test("a previous comment or Inbox receipt survives later pending rows during mig
   const f = await fixture();
   const comment = await f.row();
   const inbox = await f.row();
-  for (const [row, route] of [[comment, "comment"], [inbox, "inbox"]] as const) {
+  for (const [row, route] of [
+    [comment, "comment"],
+    [inbox, "inbox"],
+  ] as const) {
     await f.legacyReport(row, {
       state: "reported",
       failure_key: `unknown_write:${row.id}`,

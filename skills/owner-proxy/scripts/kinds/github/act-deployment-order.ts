@@ -2,17 +2,15 @@ import { matchesActText } from "../../lib/act-state.ts";
 import type { ProxyEntry } from "../../lib/entry.ts";
 import { field, stringField } from "../../lib/json.ts";
 import {
-  type DeploymentReads,
   deploymentUrl,
   type Environment,
   environmentOf,
-  positiveId,
-  type Run,
-  rows,
-  runOf,
+  workflowCursor,
+  workflowPage,
 } from "../deployments/api.ts";
 import type { GateJob } from "../deployments/gate.ts";
 import { newerRun } from "../deployments/order.ts";
+import { type DeploymentReads, positiveId, type Run, rows, runOf } from "../deployments/reads.ts";
 import { packetGateJob } from "../deployments/workflow-job.ts";
 import { type BoundDeployment, currentRun, pendingGate } from "./act-deployment-binding.ts";
 
@@ -92,8 +90,14 @@ export async function readNewerGate(
   records: readonly ProxyEntry[]
 ) {
   const query = new URLSearchParams({ created: `>=${run.created}`, per_page: "100" });
-  const candidates = (await api.pages(`/actions/runs?${query}`, "workflow_runs", 1000))
-    .map(runOf)
+  const cursor = workflowCursor();
+  const runs: Run[] = [];
+  while (cursor.page !== null) {
+    const { entries, failures } = await workflowPage(api, `/actions/runs?${query}`, cursor);
+    if (failures[0]) throw new Error(failures[0]);
+    runs.push(...entries.map(runOf));
+  }
+  const candidates = runs
     .filter(
       (candidate) =>
         candidate.workflowFile === run.workflowFile && newerRun(candidate, run) !== false

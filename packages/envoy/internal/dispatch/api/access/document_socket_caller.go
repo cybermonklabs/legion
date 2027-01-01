@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-func (s *Server) PageLogin(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool) {
+func (s *Server) PageLogin(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login, tokenID string, signIn, ok bool) {
 	r = s.WithResolvedCaller(r)
 	core.SetTokenExpiryHeader(w, r)
 	page, err := s.PageCallerOf(r)
@@ -26,9 +26,9 @@ func (s *Server) PageLogin(w http.ResponseWriter, r *http.Request, formerHostOri
 	case !page.Caller.Credential.Cut.IsZero():
 		core.WriteError(w, r, apicode.AsOfTokenNotServed, "this token reads Dispatch as of "+core.CutText(page.Caller.Credential.Cut)+"; "+authWhoamiRoute+" holds no past answer")
 	default:
-		return page.Person().ID, page.Human, true
+		return page.Person().ID, page.Caller.Credential.TokenID, page.Human, true
 	}
-	return "", false, false
+	return "", "", false, false
 }
 
 const authWhoamiRoute = http.MethodGet + " /auth/whoami"

@@ -1,5 +1,6 @@
 import { asObject, field, stringField } from "../../lib/json.ts";
 import type { Evidence } from "../../lib/judge-stages.ts";
+import { githubReadError } from "../github/transport.ts";
 import {
   type DeploymentReads,
   type Environment,
@@ -74,20 +75,28 @@ async function approvalState(
     if (affectsTarget) uncertainty ??= reason;
   };
   try {
-    for await (const body of api.paginate(endpoint)) {
+    for await (const { body, path } of api.paginate(endpoint)) {
       if (!Array.isArray(body)) {
-        recordFailure("", "GitHub did not return deployment reviews as a list", true);
+        recordFailure(
+          "",
+          githubReadError(path, "did not return deployment reviews as a list"),
+          true
+        );
         continue;
       }
       for (const entry of body) {
         const where = `, review ${++reviewNumber}`;
         const review = asObject(entry);
         if (!review) {
-          recordFailure(where, "GitHub returned an invalid deployment review entry", true);
+          recordFailure(
+            where,
+            githubReadError(path, "returned an invalid deployment review entry"),
+            true
+          );
           continue;
         }
         const state = matchingDecision(review, gate, (message, affectsTarget) =>
-          recordFailure(where, message, affectsTarget)
+          recordFailure(where, githubReadError(path, message), affectsTarget)
         );
         if (state === "approved") approved.push(review);
         if (state === "rejected") rejected = true;

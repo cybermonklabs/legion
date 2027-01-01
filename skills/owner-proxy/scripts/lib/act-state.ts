@@ -12,8 +12,8 @@ import {
 import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { isLifecycleEntry, newEntry, type ProxyEntry } from "./entry.ts";
 import { indexProjectRepositories, projectInScope } from "./github-projects.ts";
-import { ATTRIBUTION, LEGACY_ATTRIBUTION } from "./judge-verdict.ts";
 import { stringField } from "./json.ts";
+import { ATTRIBUTION, LEGACY_ATTRIBUTION } from "./judge-verdict.ts";
 import { type Ledger, type LedgerAppendOptions, stopIsCurrent } from "./ledger.ts";
 import { readProjectRepositories } from "./lifecycle.ts";
 

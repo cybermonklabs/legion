@@ -1,9 +1,15 @@
-import { expect, test } from "bun:test";
+import { expect, onTestFinished, test } from "bun:test";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import {
+  entrySection,
+  newEntry,
+  type ProxyEntry,
+  renderEntry,
+} from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
 import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import {
@@ -51,7 +57,6 @@ for (const scenario of [
   "retired-instructions",
   "lost",
 ] as const) {
-  const timeout = scenario === "deployment-link" ? 150_000 : 75_000;
   const runScenario = async () => {
     const staged = scenario === "staged-ledger";
     const noIdentityToken = scenario === "identity-omitted";
@@ -86,10 +91,20 @@ for (const scenario of [
           ? "ASK_WAITING_PERSON_CHANGED"
           : undefined;
     const dir = await mkdtemp(join(tmpdir(), "owner-proxy-test-secrets-"));
-    const commentsPath = "/api/v1/issues/DEMO-1/comments";
-    const noticeAuthor = { kind: "session", id: judge, owner, proven: true };
-    const comments: { id: string; body: string; author: typeof noticeAuthor }[] = [];
     const calls: string[] = [];
+    let completed = false;
+    onTestFinished(async () => {
+      if (completed) return;
+      const ledger = await openLedger(join(dir, "ledger.md"))
+        .readDays()
+        .catch(() => []);
+      const broker = await Bun.file(join(dir, "child-inheritance"))
+        .text()
+        .catch(() => "");
+      console.error(
+        JSON.stringify({ scenario, calls, broker, phases: ledger.map(({ type }) => type) })
+      );
+    });
     const keyedRequests: { key: string; body: string }[] = [];
     let answer: Record<string, unknown> | null = null;
     let readBackUnavailable = committedReadFault;
@@ -102,28 +117,6 @@ for (const scenario of [
         const path = url.pathname;
         if (request.headers.get("authorization") !== `Bearer ${bearer}`)
           return new Response("", { status: 401 });
-        if (path === "/api/v1/whoami") {
-          return Response.json({ kind: "agent", session: noticeAuthor.id, owner });
-        }
-        if (path === commentsPath) {
-          if (request.method === "GET") return Response.json(comments);
-          const input = await request.json();
-          expect(input.actor).toEqual({ kind: "session", id: noticeAuthor.id });
-          const comment = {
-            id: crypto.randomUUID(),
-            body: input.body,
-            author: noticeAuthor,
-            edited_at: null,
-          };
-          comments.push(comment);
-          return Response.json(
-            { ...comment, issue_key: "DEMO-1", people: [owner] },
-            {
-              status: 201,
-              headers: { "Idempotency-Key": request.headers.get("idempotency-key") ?? "" },
-            }
-          );
-        }
         calls.push(`${request.method} ${path}`);
         if (path === "/auth/whoami") {
           if (scenario === "pre-send")
@@ -191,9 +184,16 @@ for (const scenario of [
             scenario === "moved" ||
             (scenario === "handoff" && body.expected_waiting_on_person === owner)
           )
-            return Response.json({ code: refusal }, { status: 409, headers });
-          if (inFlight && keyedRequests.length === 1)
-            return Response.json({ code: "KEY_IN_FLIGHT" }, { status: 409, headers });
+            return Response.json(
+              { code: refusal, error: "the ask moved" },
+              { status: 409, headers }
+            );
+          if (inFlight && keyedRequests.length === 1) {
+            return Response.json(
+              { code: "KEY_IN_FLIGHT", error: "the key is still in flight" },
+              { status: 409, headers }
+            );
+          }
           answer = {
             user: owner,
             at,
@@ -211,10 +211,20 @@ for (const scenario of [
                   }),
             },
           };
-          if (committed) return Response.json({ code: "KEY_COMMITTED" }, { status: 409, headers });
+          if (committed) {
+            return Response.json(
+              { code: "KEY_COMMITTED", error: "the write under the key committed" },
+              { status: 409, headers }
+            );
+          }
           return Response.json(
-            { id: ask, answer, write_recipients: { event_ids: [910, 911] } },
-            { headers }
+            {
+              ...(approval
+                ? { ask_id: ask, artifact_id: documents[0]?.artifact_id, state: "approved" }
+                : { id: ask, answer }),
+              write_recipients: { event_ids: [910, 911] },
+            },
+            { headers, status: approval ? 201 : 200 }
           );
         }
         if (path === "/api/v2/events/910" || path === "/api/v2/events/911") {
@@ -292,13 +302,8 @@ for (const scenario of [
       const ledgerPath = join(dir, "ledger.md");
       const noticePath = join(dir, "owner-notice");
       const privateReportPath = join(dir, "legion", "owner-proxy", "reports.jsonl");
-      const attested =
-        scenario === "pre-send" ||
-        scenario === "retired-instructions" ||
-        committedUnattributed ||
-        expiredReadBack;
       const attestation = join(dir, "isolated-dispatch-origin");
-      if (attested || staged) {
+      if (staged) {
         await Bun.write(attestation, server.url.origin);
         await chmod(attestation, 0o600);
       }
@@ -306,15 +311,44 @@ for (const scenario of [
       const inheritanceLog = join(dir, "child-inheritance");
       const observe = (label: string) =>
         `inherited=no\n[ "\${OWNER_PROXY_ACT_CREDENTIAL-}" != '${bearer}' ] || inherited=yes\nprintf '%s %s\\n' "${label}" "$inherited" >> "$ACT_INHERITANCE_LOG"\n`;
-      const flock = Bun.which("flock");
-      if (!flock) throw new Error("The fixture needs flock");
-      const flockFixture = join(dir, "flock");
-      await Bun.write(
-        flockFixture,
-        `#!/bin/sh\ncase "$*" in\n  *.ledger-location.lock*) label=location;;\n  '--exclusive --wait 5 0') label=report;;\n  *) label=ledger;;\nesac\n${observe("$label")}exec "${flock}" "$@"\n`
-      );
-      await chmod(flockFixture, 0o700);
-      const observed = Bun.spawnSync([flockFixture, "--version"], {
+      const ledger = openLedger(ledgerPath);
+      const fixture = join(dir, "agent-secrets");
+      const dispatchFixture = join(dir, "dispatch");
+      await Promise.all([
+        Bun.write(
+          fixture,
+          `#!/bin/sh
+if [ "$1" = --fixture-inheritance-control ]; then
+  ${observe("control")}  exit 0
+fi
+if [ "$1" = FIXTURE_READ=DISPATCH_TOKEN ]; then
+  ${observe("read")}  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+  [ "$#" -gt 0 ] || exit 6
+  shift
+  exec "$@"
+fi
+[ "$1" = --grant ] && [ "$2" = live-grant-from-start ] || exit 4
+[ "$3" = FIXTURE_WRITE=OWNER_PROXY_ACT_CREDENTIAL ] || exit 5
+${observe("write")}printf '%s\\n' "$2" >> "$ACT_RELEASE_LOG"
+[ "$ACT_SCENARIO" != lost ] || exit 78
+shift 3
+[ "$1" = --reason ] && [ "$3" = -- ] || exit 6
+shift 3
+exec env OWNER_PROXY_ACT_CREDENTIAL=${bearer} "$@"
+`
+        ),
+        Bun.write(
+          dispatchFixture,
+          `#!/bin/sh
+[ "$1" = api ] || exit 4
+${observe("dispatch")}while [ "$#" -gt 0 ] && [ "$1" != --path ]; do shift; done
+[ "$#" -eq 2 ] || exit 7
+exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$2"
+`
+        ),
+      ]);
+      await Promise.all([chmod(fixture, 0o700), chmod(dispatchFixture, 0o700)]);
+      const observed = Bun.spawnSync([fixture, "--fixture-inheritance-control"], {
         env: {
           ...process.env,
           OWNER_PROXY_ACT_CREDENTIAL: bearer,
@@ -322,68 +356,45 @@ for (const scenario of [
         },
       });
       expect(observed.exitCode).toBe(0);
-      expect(await Bun.file(inheritanceLog).text()).toBe("ledger yes\n");
+      expect(await Bun.file(inheritanceLog).text()).toBe("control yes\n");
       await Bun.write(inheritanceLog, "");
-      const ledger = openLedger(ledgerPath);
-      const fixture = join(dir, "agent-secrets");
-      await Bun.write(
-        fixture,
-        `#!/bin/sh\n[ "$1" = --grant ] && [ "$2" = live-grant-from-start ] || exit 4\n[ "$3" = FIXTURE_WRITE=OWNER_PROXY_ACT_CREDENTIAL ] || exit 5\nprintf '%s\\n' "$2" >> "$ACT_RELEASE_LOG"\n[ "$ACT_SCENARIO" != lost ] || exit 78\nshift 3\n[ "$1" = --reason ] && [ "$3" = -- ] || exit 6\nshift 3\nexec env OWNER_PROXY_ACT_CREDENTIAL=${bearer} "$@"\n`
-      );
-      await chmod(fixture, 0o700);
-      const dispatchFixture = join(dir, "dispatch");
-      await Bun.write(
-        dispatchFixture,
-        `#!/bin/sh
-[ "$1" = api ] || exit 4
-shift
-if [ "$1" = --path ] && [ "$3" = --method ] && [ "$4" = POST ]; then
-  [ "$2" = '${commentsPath}' ] && [ "$5" = --idempotency-key ] && [ "$7" = --keyed-outcome ] || exit 7
-  ${observe("notice")}  receipt=$(tee "$ACT_NOTICE" | curl -fsS -H 'Authorization: Bearer ${bearer}' -H 'Content-Type: application/json' -H "Idempotency-Key: $6" --data-binary @- "$DISPATCH_URL$2") || exit $?
-  printf '%s\\n' "$receipt" | jq '{status: "created", receipt: .}'
-  exit $?
-fi
-while [ "$#" -gt 0 ] && [ "$1" != --path ]; do shift; done
-shift
-exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
-`
-      );
-      await chmod(dispatchFixture, 0o700);
-      const envoyFixture = join(dir, "envoy");
-      await Bun.write(envoyFixture, '#!/bin/sh\n[ "$1" = send ] || exit 7\ncat >/dev/null\n');
-      await chmod(envoyFixture, 0o700);
-      const brokerReadFixture = await Bun.file(fixture).text();
-      await Bun.write(
-        fixture,
-        brokerReadFixture.replace(
-          '[ "$1" = --grant ]',
-          'if [ "$1" = FIXTURE_READ=DISPATCH_TOKEN ]; then\n  while [ "$1" != -- ]; do shift; done\n  shift\n  exec "$@"\nfi\n[ "$1" = --grant ]'
-        )
-      );
       const projectKinds =
         scenario === "accepted-project"
           ? "projects: { DEMO: { kinds: { questions: decide } } }\n"
           : "";
       await Bun.write(
         config,
-        `owner:\n  email: ${owner}\n  github: owner\nledger: ${ledgerPath}\nreport_to: dispatch://DEMO-1\nmodel: example\nkinds:\n  approvals: ${approval ? "decide" : "off"}\n  questions: ${approval ? "off" : "decide"}\n  code_owner_reviews: off\n  deployments: off\ncredentials:\n  dispatch: { read: FIXTURE_READ, write: FIXTURE_WRITE }\nsample: 0\n${projectKinds}`
+        `owner:\n  email: ${owner}\n  github: owner\nledger: ${ledgerPath}\nreport_to: file:${noticePath}\nmodel: example\nkinds:\n  approvals: ${approval ? "decide" : "off"}\n  questions: ${approval ? "off" : "decide"}\n  code_owner_reviews: off\n  deployments: off\ncredentials:\n  dispatch: { read: FIXTURE_READ, write: FIXTURE_WRITE }\nsample: 0\n${projectKinds}`
       );
       const row = (entry: Record<string, unknown>) =>
         newEntry({ session: judge, actor: judge, ...entry });
-      const principle = await ledger.append(
-        row({
-          type: "principle_line",
-          kind: "proxy",
-          project: "DEMO",
-          line: "Retain a staged backup before recording a fixture answer.",
-          answer_links: ["dispatch://DEMO-1/ask/fixture"],
-        })
-      );
+      const rowsToSeed: ProxyEntry[] = [];
+      const seed = {
+        ...ledger,
+        async append(entry: ProxyEntry) {
+          rowsToSeed.push(entry);
+          return entry;
+        },
+      };
+      const principle = row({
+        type: "principle_line",
+        kind: "proxy",
+        project: "DEMO",
+        line: "Retain a staged backup before recording a fixture answer.",
+        answer_links: ["dispatch://DEMO-1/ask/fixture"],
+      });
+      rowsToSeed.push(principle);
       const loaded = loadConfig(config);
       const scopes = scenario === "accepted-project" ? [undefined, "DEMO"] : [undefined];
-      await appendDecideMeasurements(ledger, loaded, kind, judge, scopes);
-      const start = await ledger.append(row({ type: "start", kind: "proxy", state: "active" }));
-      await ledger.append(
+      await appendDecideMeasurements(seed, loaded, kind, judge, scopes);
+      const start = row({
+        type: "start",
+        kind: "proxy",
+        state: "active",
+        at: new Date(Date.parse(loaded.changed_at) - 100).toISOString(),
+      });
+      rowsToSeed.push(
+        start,
         row({
           type: "grant_status",
           kind: "proxy",
@@ -397,7 +408,7 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
       const { revision: instructionsRevision } = await readJudgeInstructions(
         loaded,
         "DEMO",
-        await ledger.readDays()
+        rowsToSeed
       );
       if (scenario === "retired-instructions") {
         retireBeforeSending = () =>
@@ -411,27 +422,46 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
             })
           );
       }
-      const verdict = await ledger.append(
-        row({
-          type: "verdict",
-          kind,
-          state: "final",
-          mode: "decide",
-          item: `dispatch://DEMO-1/ask/${ask}`,
-          project: "DEMO",
-          revision: approval ? { documents } : null,
-          arrived: at,
-          instructions_revision: instructionsRevision,
-          judge_session: judge,
-          sample: false,
-          sample_draw: 0.25,
-          verdict: "act",
-          action: approval ? "approve" : "answer",
-          ...(!approval && { selected: ["Proceed"] }),
-          act_text: "Proceed with the recorded plan.",
-          evidence: [{ link: "dispatch://DEMO-1", quote: "Ready" }],
-        })
+      const source = {
+        kind,
+        item: `dispatch://DEMO-1/ask/${ask}`,
+        project: "DEMO",
+        revision: approval ? { documents } : null,
+      };
+      const draw = row({
+        ...source,
+        type: "sample_draw",
+        mode: "decide",
+        rate: 0,
+        sampled: false,
+      });
+      const verdict = row({
+        ...source,
+        type: "verdict",
+        state: "final",
+        mode: "decide",
+        arrived: at,
+        instructions_revision: instructionsRevision,
+        judge_session: judge,
+        sample: false,
+        verdict: "act",
+        action: approval ? "approve" : "answer",
+        ...(!approval && { selected: ["Proceed"] }),
+        act_text: "Proceed with the recorded plan.",
+        evidence: [{ link: "dispatch://DEMO-1", quote: "Ready" }],
+      });
+      rowsToSeed.push(draw, verdict);
+      const markdown = rowsToSeed.reduce(
+        (text, entry) =>
+          insertInDay(
+            text,
+            (entry.arrived ?? entry.at).slice(0, 10),
+            entrySection(entry),
+            renderEntry(entry)
+          ),
+        ""
       );
+      await Bun.write(ledgerPath, markdown);
       const env = {
         ...process.env,
         PATH: `${dir}:${process.env.PATH}`,
@@ -439,9 +469,8 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
         OMP_SESSION_ID: judge,
         DISPATCH_URL: server.url.origin,
         DISPATCH_TOKEN_BROKER: "0",
-        OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: attested ? attestation : undefined,
+        OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: staged ? attestation : undefined,
         ACT_SCENARIO: scenario,
-        ACT_NOTICE: noticePath,
         ACT_RELEASE_LOG: releaseLog,
         ACT_INHERITANCE_LOG: inheritanceLog,
         ...(missingRoute && { OWNER_PROXY_SHADOW_DISPATCH_ORIGIN: server.url.origin }),
@@ -484,7 +513,7 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
         expect(readLedgerLocation(config)).toBe(ledgerPath);
       }
       const [exit, result] = await run();
-      expect(exit).toBe(0);
+      expect(exit, JSON.stringify({ result, calls })).toBe(0);
       expect(result.status).toBe(
         accepted
           ? "confirmed"
@@ -497,7 +526,10 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
       if (stagedContents !== undefined)
         expect(await Bun.file(originalPath).text()).toBe(stagedContents);
       const rows = await ledger.readDays();
-      const act = rows.filter((record) => record.item === verdict.item && record.id !== verdict.id);
+      const act = rows.filter(
+        (record) =>
+          record.item === verdict.item && record.id !== verdict.id && record.id !== draw.id
+      );
       expect(act.map((record) => record.type)).toEqual(
         accepted
           ? ["intent", "sending", "sent", "confirmed"]
@@ -558,10 +590,20 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
         if (!pending) throw new Error("Missing the in-flight checkpoint");
         expect(pending.dispatch_key_outcome).toBe("in_flight");
         expect(keyedRequests).toHaveLength(1);
+        const beforeRecovery = calls.length;
         const [recoveryExit, receipt] = await runAs(recoveryJudge, pending.id, "--recover");
         expect(recoveryExit, JSON.stringify(receipt)).toBe(0);
         expect(receipt.status).toBe("confirmed");
         expect(keyedRequests).toEqual([keyedRequests[0], keyedRequests[0]]);
+        expect(calls.slice(beforeRecovery)).toEqual([
+          "GET /auth/whoami",
+          `GET ${askPath}`,
+          `POST ${writePath}`,
+          `GET ${askPath}`,
+          "GET /api/v2/events/910",
+          "GET /api/v2/events/911",
+          ...documentReads.flatMap((read) => [`${read}/reviews`, read]),
+        ]);
         const confirmed = (await ledger.readDays()).find(({ id }) => id === receipt.entry);
         expect(confirmed).toMatchObject({
           source_id: "911",
@@ -581,7 +623,6 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
           type: "sent",
           dispatch_key_outcome: "committed_no_receipt",
         });
-        expect(comments).toHaveLength(0);
         expect(await Bun.file(privateReportPath).exists()).toBe(false);
         if (expiredReadBack) {
           const file = await Bun.file(ledgerPath).text();
@@ -649,13 +690,6 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
         expect(calls).toEqual([...routeCatalogue, "GET /auth/whoami"]);
         expect(answer).toBeNull();
         expect(act.at(-1)).toMatchObject({ state: "retry", mode: "decide" });
-        expect(await Bun.file(noticePath).text()).toContain(`dispatch://DEMO-1/ask/${ask}`);
-        const reports = rows.filter(
-          (record) => record.type === "report" && record.failure_item === verdict.item
-        );
-        expect(reports.filter(({ owner_delivered }) => owner_delivered === true)).toEqual([
-          expect.objectContaining({ owner_receipt: comments[0]?.id }),
-        ]);
       } else if (missingRoute) {
         expect(await Bun.file(releaseLog).exists()).toBe(false);
         expect(calls).toEqual(routeCatalogue);
@@ -682,14 +716,8 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
           )
         ).toBe(true);
         expect(act.at(-1)).toMatchObject({ state: "retry" });
-        expect(comments).toHaveLength(1);
         const inheritance = (await Bun.file(inheritanceLog).text()).trim().split("\n");
-        expect([...new Set(inheritance)].sort()).toEqual([
-          "ledger no",
-          "location no",
-          "notice no",
-          "report no",
-        ]);
+        expect([...new Set(inheritance)].sort()).toEqual(["dispatch no", "read no", "write no"]);
       } else if (linked) {
         expect(calls).toEqual([...routeCatalogue, ...releasedReads]);
         expect(answer).toBeNull();
@@ -752,14 +780,38 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
         expiredReadBack ||
         missingRoute ||
         scenario === "retired-instructions";
-      expect(await Bun.file(privateReportPath).exists()).toBe(reported);
-      expect(await Bun.file(noticePath).exists()).toBe(attested);
-      expect(comments).toHaveLength(attested ? 1 : 0);
+      const journal = Bun.file(privateReportPath);
+      expect(await journal.exists()).toBe(reported);
+      if (reported) {
+        const queued = (await journal.text())
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line))
+          .filter((entry) => entry.failure?.item === verdict.item);
+        const type =
+          unknown || committedUnattributed || expiredReadBack
+            ? "unknown_write"
+            : "pre_send_failure";
+        const terminal = (await ledger.readDays()).findLast(
+          ({ item, type: phase }) =>
+            item === verdict.item && phase === (type === "unknown_write" ? "unknown" : "cancelled")
+        );
+        expect(terminal).toBeDefined();
+        expect(queued).toEqual([
+          expect.objectContaining({
+            destination: `file:${noticePath}`,
+            delivery_key: expect.any(String),
+            failure: expect.objectContaining({ key: `${type}:${terminal?.id}`, type }),
+          }),
+        ]);
+      }
+      expect(await Bun.file(noticePath).exists()).toBe(false);
       expect(await Bun.file(ledgerPath).text()).not.toContain(bearer);
+      completed = true;
     } finally {
       server.stop(true);
       await rm(dir, { recursive: true, force: true });
     }
   };
-  test(`Dispatch act through the CLI: ${scenario}`, runScenario, timeout);
+  test(`Dispatch act through the CLI: ${scenario}`, runScenario);
 }

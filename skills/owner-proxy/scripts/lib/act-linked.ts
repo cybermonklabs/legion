@@ -135,6 +135,7 @@ export async function prepareLinkedQuestion(
   if (stringField(ask, "waiting_on_person").toLowerCase() !== fresh.owner.email.toLowerCase())
     return "waiting";
   const { item, project, revision, arrived, keys } = askItem(ask, "question");
+  if (revision !== null && typeof revision !== "string") return "waiting";
   if (fresh.always_ask.some((key) => keys?.includes(key))) return "waiting";
   const prior = records.findLast(
     (row) =>

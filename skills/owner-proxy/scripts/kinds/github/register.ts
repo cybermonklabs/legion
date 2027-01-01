@@ -1,16 +1,12 @@
 import { effectiveMode, loadConfig, type ProxyConfig } from "../../lib/config.ts";
 import type { ProxyEntry } from "../../lib/entry.ts";
-import { finalJudgeMode, readJudgeInstructions } from "../../lib/judge-instructions.ts";
-import { loadActiveJudgeConfig, resumeJudge, startJudge } from "../../lib/judge-runtime.ts";
-import {
-  type JudgeJob,
-  type JudgeWork,
-  matchesWork,
-  readWork,
-  stopIsCurrent,
-} from "../../lib/judge-work.ts";
+import { field } from "../../lib/json.ts";
+import { readJudgeInstructions } from "../../lib/judge-instructions.ts";
+import { resumeJudge, startJudge } from "../../lib/judge-runtime.ts";
+import { type JudgeWork, matchesWork, readWork, stopIsCurrent } from "../../lib/judge-work.ts";
 import { LedgerConflictError, openLedger } from "../../lib/ledger.ts";
 import { requireCurrentLedger } from "../../lib/lifecycle-location.ts";
+import { withWakeDeadline } from "../../lib/wake-deadline.ts";
 import { prepareReviewPackets } from "../code-owner-reviews/packets.ts";
 import { reviewSource } from "../code-owner-reviews/source.ts";
 import { prepareDeploymentPackets } from "../deployments/packets.ts";
@@ -39,15 +35,15 @@ function githubWorkInScope(
 
 export class GitHubAuthorityChanged extends Error {}
 
-export function githubVerdictValidator(
-  {
-    kind,
-    item,
-    project,
-    mode,
-    instructions_revision,
-  }: Pick<ProxyEntry, "kind" | "item" | "project" | "mode" | "instructions_revision">,
-  configPath?: string
+type GitHubVerdictEntry = Pick<
+  ProxyEntry,
+  "kind" | "item" | "project" | "mode" | "instructions_revision"
+>;
+
+export function githubVerdictSnapshotValidator(
+  { kind, item, project, mode, instructions_revision }: GitHubVerdictEntry,
+  readConfig: () => ProxyConfig,
+  verifyInstructions?: (config: ProxyConfig, snapshot: readonly ProxyEntry[]) => Promise<boolean>
 ) {
   if (kind !== "code_owner_reviews" && kind !== "deployments") return undefined;
   if (
@@ -61,7 +57,7 @@ export function githubVerdictValidator(
       (projects) => ({ ok: true, projects }) as const,
       (error: unknown) => ({ ok: false, error }) as const
     );
-    const config = loadConfig(configPath);
+    const config = readConfig();
     const live = effectiveMode(config, snapshot, kind, project);
     const changed = () =>
       new GitHubAuthorityChanged("GitHub authority changed before the verdict was recorded");
@@ -78,7 +74,11 @@ export function githubVerdictValidator(
       throw changed();
     if (
       mode === "decide" &&
-      (await readJudgeInstructions(config, project, snapshot)).revision !== instructions_revision
+      !(await (verifyInstructions
+        ? verifyInstructions(config, snapshot)
+        : readJudgeInstructions(config, project, snapshot).then(
+            ({ revision }) => revision === instructions_revision
+          )))
     )
       throw new GitHubAuthorityChanged(
         "GitHub instructions changed before the verdict was recorded"
@@ -86,65 +86,61 @@ export function githubVerdictValidator(
   };
 }
 
-export async function verdictAuthority(
-  job: JudgeJob,
-  current: () => Promise<ProxyEntry[]>,
-  [cut, judged, materialized]: [string | undefined, string | undefined, string | undefined]
+export function githubVerdictValidator(
+  entry: GitHubVerdictEntry,
+  configPath?: string,
+  verifyInstructions?: (config: ProxyConfig, snapshot: readonly ProxyEntry[]) => Promise<boolean>
 ) {
-  const { work } = job;
-  const records = await current();
-  const mode = stopIsCurrent(records)
-    ? "off"
-    : await finalJudgeMode(loadActiveJudgeConfig(job), work, records, cut, judged, materialized);
-  const validate =
-    mode === "off"
-      ? undefined
-      : githubVerdictValidator({ ...work, mode, instructions_revision: judged }, job.configPath);
-  return { records, mode, validate };
+  return githubVerdictSnapshotValidator(entry, () => loadConfig(configPath), verifyInstructions);
 }
 
 function judgeWith(prepare: (work: WorkItem, config: ProxyConfig) => Promise<string>) {
-  return async (raw: WorkItem, config: ProxyConfig) => {
-    const work = readWork(raw);
-    const entries = await openLedger(requireCurrentLedger(config)).readDays();
-    const latest = entries.findLast((entry) => matchesWork(entry, work));
-    const resume =
-      raw.reason === "resume" &&
-      latest &&
-      ["judging", "verdict_before"].includes(latest.type) &&
-      typeof latest.judge_session === "string"
-        ? latest.judge_session
-        : undefined;
-    if (!latest || latest.project !== work.project || (work.entry_id === null && !resume)) {
-      throw new LedgerConflictError(
-        `No current GitHub work record binds ${work.item} to ${work.project}`
-      );
-    }
-    const checkScope = async () => {
-      if (!(await githubWorkInScope(work, config, entries))) {
-        throw new LedgerConflictError(`GitHub work no longer belongs to ${work.project}`);
+  return (raw: unknown, config: ProxyConfig) =>
+    withWakeDeadline({}, async () => {
+      const work = readWork(raw);
+      const item = raw as WorkItem;
+      const entries = await openLedger(requireCurrentLedger(config)).readDays();
+      const latest = entries.findLast((entry) => matchesWork(entry, work));
+      const resume =
+        field(raw, "reason") === "resume" &&
+        latest &&
+        ["judging", "verdict_before"].includes(latest.type) &&
+        typeof latest.judge_session === "string"
+          ? latest.judge_session
+          : undefined;
+      if (!latest || latest.project !== work.project || (work.entry_id === null && !resume)) {
+        throw new LedgerConflictError(
+          `No current GitHub work record binds ${work.item} to ${work.project}`
+        );
       }
-    };
-    if (resume) {
-      if (!stopIsCurrent(entries)) await checkScope();
-      return await resumeJudge(resume, config, () => prepare(raw, config));
-    }
-    return await startJudge({ ...work, packetDir: undefined }, config, async () => {
-      await checkScope();
-      return prepare(raw, config);
+      const checkScope = async () => {
+        if (!(await githubWorkInScope(work, config, entries))) {
+          throw new LedgerConflictError(`GitHub work no longer belongs to ${work.project}`);
+        }
+      };
+      if (resume) {
+        if (!stopIsCurrent(entries)) await checkScope();
+        return await resumeJudge(resume, config, () => prepare(item, config));
+      }
+      return await startJudge({ ...work, packetDir: undefined }, config, async () => {
+        await checkScope();
+        return prepare(item, config);
+      });
     });
-  };
 }
+
+export const judgeCodeOwnerReview = judgeWith(prepareReviewPackets);
+export const judgeDeployment = judgeWith(prepareDeploymentPackets);
 
 export function registerGitHubKinds() {
   registerKind({
     kind: "code_owner_reviews",
     source: reviewSource,
-    judge: judgeWith(prepareReviewPackets),
+    judge: judgeCodeOwnerReview,
   });
   registerKind({
     kind: "deployments",
     source: deploymentSource,
-    judge: judgeWith(prepareDeploymentPackets),
+    judge: judgeDeployment,
   });
 }

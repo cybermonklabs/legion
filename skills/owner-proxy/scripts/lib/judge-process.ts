@@ -105,6 +105,7 @@ export async function withJudgeProcessLock<T>(
     if (!(await acquireExclusiveFlock(fd, 0))) throw new JudgeAlreadyRunningError(session);
     return await run((background = true) => {
       const child = Bun.spawn([process.execPath, join(import.meta.dir, "judge-run.ts"), session], {
+        env: process.env,
         stdout: "ignore",
         stderr: "inherit",
         stdin: fd,

@@ -37,8 +37,7 @@ export function isLegacyActNoticeReport(row: WakeEntry): boolean {
 export function recordedActNoticeKeys(records: readonly WakeEntry[]): ReadonlySet<string> {
   const keys = new Set<string>();
   for (const row of records) {
-    if (row.type !== "report" || !isActNotice({ type: stringField(row, "failure_type") }))
-      continue;
+    if (row.type !== "report" || !isActNotice({ type: stringField(row, "failure_type") })) continue;
     if (
       typeof row.report_occurrence === "string" ||
       row.delivery_file_written === true ||

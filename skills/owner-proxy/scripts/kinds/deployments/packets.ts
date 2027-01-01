@@ -24,7 +24,7 @@ export async function prepareDeploymentPackets(
   return withGitHubPacketReads(work, config, read, (reads) => prepare(work, config, reads));
 }
 
-async function prepare(work: WorkItem, config: ProxyConfig, reads: PacketReads): Promise<string> {
+async function prepare(work: WorkItem, config: ProxyConfig, reads: PacketReads) {
   const { read, live, failures, check } = reads;
   const subject = { item: work.item, revision: work.revision };
   const bound = boundDeployment(work);
@@ -33,6 +33,11 @@ async function prepare(work: WorkItem, config: ProxyConfig, reads: PacketReads):
     throw new Error(`Deployment reads are not configured for ${bound.repository}`);
   const api = new DeploymentReads(config, bound.repository, read);
   const liveApi = new DeploymentReads(config, bound.repository, live);
+  const comparisonOrOrderApi = new DeploymentReads(
+    config,
+    bound.repository,
+    reads.readComparisonOrOrder
+  );
   const args: ArgumentEntry[] = [];
   const readErrors: string[] = [];
   let architecture: ArchitectureAtRevision[] = [];
@@ -56,7 +61,9 @@ async function prepare(work: WorkItem, config: ProxyConfig, reads: PacketReads):
       throw new Error("the named environment is no longer waiting for this owner");
     await reads.bind();
     pendingVerified = true;
-    preview = await readPreview(api, run, artifact, work.item, liveApi);
+    preview = await readPreview(api, run, artifact, work.item, liveApi, (path, reason) =>
+      reads.invalidate(path, reason, true)
+    );
     if (preview.status === "unreadable") readErrors.push(preview.reason);
     comparison = {
       status: "incomplete",
@@ -91,7 +98,8 @@ async function prepare(work: WorkItem, config: ProxyConfig, reads: PacketReads):
             run,
             { ...bound.environment, job: gate.job },
             preview,
-            true
+            true,
+            comparisonOrOrderApi
           );
           review = result.review;
           args.push(...review.arguments);
@@ -104,7 +112,13 @@ async function prepare(work: WorkItem, config: ProxyConfig, reads: PacketReads):
           comparison = { status: "incomplete", reason, evidence: [] };
         }
         if (comparison.status !== "unreviewed") {
-          order = await readOrder(api, run, { ...bound.environment, job: gate.job }, artifact);
+          order = await readOrder(
+            api,
+            run,
+            { ...bound.environment, job: gate.job },
+            artifact,
+            comparisonOrOrderApi
+          );
           readErrors.push(...(order.unread ?? []));
           if (order.status !== "newest") {
             for (const candidate of order.candidates ?? []) {
@@ -149,6 +163,14 @@ async function prepare(work: WorkItem, config: ProxyConfig, reads: PacketReads):
     if (cannotRead === undefined) await reads.recheck();
   }
   check();
+  if (
+    cannotRead === undefined &&
+    judgedJob &&
+    preview.status === "readable" &&
+    order.status === "newer" &&
+    order.replacement.confirmation === "approved"
+  )
+    reads.confirmApprovedReplacement();
   const deploymentFacts: DeploymentFacts = {
     subject,
     preview,
@@ -156,30 +178,31 @@ async function prepare(work: WorkItem, config: ProxyConfig, reads: PacketReads):
     order,
     ...(judgedJob && { judgedJob }),
   };
-  return writeGitHubPackets(
-    work,
-    {
-      subject: `Review the ${bound.environment.name} deployment in ${bound.repository}`,
-      deploymentFacts,
-      architecture,
-      cannotRead,
-      preview: preview.status === "readable" ? preview.text : null,
-      readErrors,
-      evidence: [
-        {
-          link: work.item,
-          text: `${pendingVerified ? "Pending approval" : "Requested review"} for ${bound.environment.name}, run attempt ${bound.attempt}, head ${bound.head}`,
-        },
-        {
-          link: preview.link,
-          text: preview.status === "readable" ? `Artifact ${artifact}` : preview.reason,
-        },
-        ...[...comparison.evidence, ...(review?.ownerWords ?? [])].map(({ link, quote }) => ({
-          link,
-          text: quote,
-        })),
-      ],
-    },
-    args
-  );
+  return (unusedReads: readonly string[]) =>
+    writeGitHubPackets(
+      work,
+      {
+        subject: `Review the ${bound.environment.name} deployment in ${bound.repository}`,
+        deploymentFacts: { ...deploymentFacts, ...(unusedReads.length && { unusedReads }) },
+        architecture,
+        cannotRead,
+        preview: preview.status === "readable" ? preview.text : null,
+        readErrors,
+        evidence: [
+          {
+            link: work.item,
+            text: `${pendingVerified ? "Pending approval" : "Requested review"} for ${bound.environment.name}, run attempt ${bound.attempt}, head ${bound.head}`,
+          },
+          {
+            link: preview.link,
+            text: preview.status === "readable" ? `Artifact ${artifact}` : preview.reason,
+          },
+          ...[...comparison.evidence, ...(review?.ownerWords ?? [])].map(({ link, quote }) => ({
+            link,
+            text: quote,
+          })),
+        ],
+      },
+      args
+    );
 }

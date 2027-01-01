@@ -38,8 +38,7 @@ export async function dispatchAnswerEvent(
     if (askId !== ask || payload?.restored === true) return true;
     const answer = asObject(payload?.answer);
     const actor = asObject(event.actor);
-    if (!answer || !actor || !Number.isFinite(Date.parse(stringField(answer, "at"))))
-      return false;
+    if (!answer || !actor || !Number.isFinite(Date.parse(stringField(answer, "at")))) return false;
     if (
       answer.at === at &&
       field(actor, "kind") === "user" &&

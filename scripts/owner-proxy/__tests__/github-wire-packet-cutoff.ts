@@ -42,7 +42,7 @@ export async function checkGitHubPacketCutoff(options: {
   const { transport } = options;
   const crossDeadline = (path: string) => {
     recordGitHubFault(path, "cutoff");
-    elapsed = 240_001;
+    elapsed = 200_001;
   };
   const read = recordGitHubRead(async (...args) => {
     const path = args[2];

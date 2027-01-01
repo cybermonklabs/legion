@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import type { ProxyConfig } from "../../lib/config.ts";
 import { type ProjectAmbiguities, type ProjectIndex, projectInScope } from "../github/projects.ts";
-import type { GitHubRead } from "../github/transport.ts";
+import { GitHubSourceDeadline as ReviewScanDeadline } from "../github/source-deadline.ts";
 import type { SourceScope } from "../registry.ts";
 import { repositoryName } from "./review-api.ts";
+
+export { ReviewScanDeadline };
 
 export function orgInScope(config: ProxyConfig, org: string): boolean {
   return config.github.orgs.some((allowed) => allowed.toLowerCase() === org.toLowerCase());
@@ -66,12 +68,6 @@ export async function batches<T, R>(
   }
 }
 
-export class ReviewScanDeadline extends Error {
-  constructor() {
-    super("GitHub review scan could not finish within four minutes");
-  }
-}
-
 export interface ReviewReadProgress {
   unread: Set<string>;
   failures: Set<string>;
@@ -83,26 +79,13 @@ export function recordReviewReadFailure(
   label: string,
   error: unknown
 ): undefined {
-  if (error instanceof ReviewScanDeadline) progress.deadline = true;
-  else {
+  if (error instanceof ReviewScanDeadline) {
+    progress.deadline = true;
+    if (error.path !== undefined) progress.failures.add(`${label}: ${error.message}`);
+  } else {
     const cause = error instanceof Error ? error.message : String(error);
     progress.failures.add(`${label}: ${cause}`);
     progress.unread.delete(label);
   }
   return undefined;
-}
-
-export function boundedRead(read: GitHubRead): GitHubRead {
-  const deadline = performance.now() + 4 * 60_000;
-  return async (...args) => {
-    const remaining = deadline - performance.now();
-    if (remaining <= 0) throw new ReviewScanDeadline();
-    const timeout = Promise.withResolvers<never>();
-    const timer = setTimeout(() => timeout.reject(new ReviewScanDeadline()), remaining);
-    try {
-      return await Promise.race([read(...args), timeout.promise]);
-    } finally {
-      clearTimeout(timer);
-    }
-  };
 }

@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,6 +15,7 @@ import {
   type WakeEntry,
   type WakeScope,
 } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { githubWakeReads } from "./fixtures/github-wake-reads.ts";
 import { assertGitHubWireRequests, recordGitHubRead } from "./github-wire-fixture.ts";
 
 afterEach(assertGitHubWireRequests);
@@ -28,30 +29,38 @@ const decisionId = "8416cb2d-428a-45a6-b588-d1ca72f5f1f3";
 const created = "2026-01-02T10:05:00Z";
 const requested = "2026-01-04T10:05:00Z";
 const updated = "2026-01-06T10:05:00Z";
-const config = (() => {
-  const directory = mkdtempSync(join(tmpdir(), "review-config-"));
-  const configPath = join(directory, "owner-proxy.yaml");
-  try {
-    writeFileSync(
-      configPath,
-      JSON.stringify({
-        owner: { github: "reviewer", email: "reviewer@example.com" },
-        ledger: join(directory, "ledger.md"),
-        model: "fixture",
-        kinds: {
-          approvals: "off",
-          questions: "off",
-          code_owner_reviews: "shadow",
-          deployments: "off",
-        },
-        github: { orgs: ["example"], teams: ["example/storage"] },
-      })
-    );
-    return loadConfig(configPath);
-  } finally {
-    rmSync(directory, { recursive: true });
+const reviewConfigDirectories: string[] = [];
+
+afterAll(() => {
+  for (const directory of reviewConfigDirectories) {
+    rmSync(directory, { recursive: true, force: true });
   }
-})();
+});
+
+function reviewConfig() {
+  const directory = mkdtempSync(join(tmpdir(), "review-config-"));
+  reviewConfigDirectories.push(directory);
+  const configPath = join(directory, "owner-proxy.yaml");
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      owner: { github: "reviewer", email: "reviewer@example.com" },
+      ledger: join(directory, "ledger.md"),
+      report_to: "file:./reports.jsonl",
+      model: "fixture",
+      kinds: {
+        approvals: "off",
+        questions: "off",
+        code_owner_reviews: "shadow",
+        deployments: "off",
+      },
+      github: { orgs: ["example"], teams: ["example/storage"] },
+    })
+  );
+  return loadConfig(configPath);
+}
+
+const config = reviewConfig();
 const projects = new Map([
   [repository, "WORK"],
   ["example/disabled", "COLD"],
@@ -179,8 +188,7 @@ function reviewWake(
         {
           kind: "code_owner_reviews",
           mode: () => "shadow",
-          waiting: () => source.readWaiting(scope),
-          full: () => source.readFull(scope),
+          ...githubWakeReads(source, scope),
         },
       ],
       append: async (fields) => {
@@ -202,10 +210,18 @@ test("a configured team request is listed at its request time and current head",
     [issueEvents]: [...teamRequest, { event: "labeled", created_at: updated }],
   });
   const result = await source.readWaiting(scope);
-  expect(result).toEqual({
+  expect<unknown>(result).toEqual({
     ok: true,
     count: 1,
-    items: [{ item, project: "WORK", revision: head, arrived: requested }],
+    items: [
+      {
+        item,
+        project: "WORK",
+        revision: head,
+        arrived: requested,
+        source_observed_at: "2026-12-31T12:00:00.000Z",
+      },
+    ],
   });
   expect(calls).toEqual([directSearch, teamSearch, path, issueEvents]);
 });
@@ -237,7 +253,6 @@ async function reviewDeadlineCase(closeLast: boolean) {
   const ledgerPath = join(directory, "ledger.md");
   const url = (number: number) => `https://github.com/example/managed/pull/${number}`;
   let elapsed = 0;
-  const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
   const notices: string[] = [];
   const findings: ProxyEntry[] = [
     newEntry({
@@ -275,6 +290,7 @@ async function reviewDeadlineCase(closeLast: boolean) {
     const source = createReviewSource({
       projects: async () => projects,
       records: () => ledger.readDays(),
+      remainingMs: () => 4 * 60_000 - elapsed,
       read: async (...args) => {
         if (verifiedByDeadline === 99 && args[2] === `/repos/${repository}/pulls/100`)
           await deadline;
@@ -290,7 +306,7 @@ async function reviewDeadlineCase(closeLast: boolean) {
       kind: "code_owner_reviews",
       mode: () => "shadow",
       fullFromWaiting: source.fullFromWaiting,
-      waiting: (continuation) => source.readWaiting(scope, continuation),
+      ...githubWakeReads(source, scope),
       full: async () => {
         throw new Error("Review reconciliation must use the same scan as the waiting read");
       },
@@ -370,7 +386,6 @@ async function reviewDeadlineCase(closeLast: boolean) {
       expect(notices).toContain("source_unreadable");
     }
   } finally {
-    clock.mockRestore();
     rmSync(directory, { recursive: true });
   }
 }
@@ -386,11 +401,14 @@ test("a failed pull request read leaves verified reviews available and retries j
   const secondPath = `/repos/${repository}/pulls/24`;
   const routes = {
     ...waitingRoutes,
-    [teamSearch]: {
-      total_count: 2,
-      incomplete_results: false,
-      items: [...reviewMatch.items, { number: 24, pull_request: { html_url: second } }],
-    },
+    [teamSearch]: Response.json(
+      {
+        total_count: 2,
+        incomplete_results: false,
+        items: [...reviewMatch.items, { number: 24, pull_request: { html_url: second } }],
+      },
+      { headers: { Date: "Wed, 07 Jan 2026 12:00:00 GMT" } }
+    ),
     [secondPath]: new Response(null, { status: 503 }),
   };
   const first = await discovery(routes).source.readWaiting(scope);
@@ -403,13 +421,16 @@ test("a failed pull request read leaves verified reviews available and retries j
   if (!first.ok) throw new Error(first.error);
   const { source, calls } = discovery({
     ...routes,
-    [secondPath]: { ...pull, number: 24, html_url: second },
+    [secondPath]: Response.json(
+      { ...pull, number: 24, html_url: second },
+      { headers: { Date: "Thu, 08 Jan 2026 12:00:00 GMT" } }
+    ),
     [`/repos/${repository}/issues/24/events?per_page=100`]: teamRequest,
   });
   expect(await source.readWaiting(scope, first.partial?.continuation)).toMatchObject({
     ok: true,
     count: 1,
-    items: [{ item: second }],
+    items: [{ item: second, source_observed_at: "2026-01-07T12:00:00.000Z" }],
   });
   expect(calls.filter((request) => request.includes("/pulls/"))).toEqual([secondPath]);
 });
@@ -425,45 +446,40 @@ test("a deadline between scoped searches resumes the unread query", async () => 
     ["example/repo-3", "WORK"],
   ]);
   let elapsed = 0;
-  const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
-  try {
-    const routes = Object.fromEntries(teamSearches.map((query) => [query, noReviews]));
-    const firstProvider = github(routes);
-    const first = await createReviewSource({
-      projects: async () => projectIndex,
-      read: async (...args) => {
-        const response = await firstProvider.read(...args);
-        if (firstProvider.calls.length === 4) elapsed = 4 * 60_000;
-        return response;
-      },
-    }).readWaiting(scope);
-    expect(first).toMatchObject({
-      ok: true,
-      count: 0,
-      partial: {
-        unread: [
-          expect.stringContaining("repo:example/repo-3 review-requested:reviewer"),
-          expect.stringContaining("repo:example/repo-3 team-review-requested:example/storage"),
-        ],
-      },
-    });
-    if (!first.ok) throw new Error(first.error);
+  const routes = Object.fromEntries(teamSearches.map((query) => [query, noReviews]));
+  const firstProvider = github(routes);
+  const first = await createReviewSource({
+    projects: async () => projectIndex,
+    remainingMs: () => 4 * 60_000 - elapsed,
+    read: async (...args) => {
+      const response = await firstProvider.read(...args);
+      if (firstProvider.calls.length === 4) elapsed = 4 * 60_000;
+      return response;
+    },
+  }).readWaiting(scope);
+  expect(first).toMatchObject({
+    ok: true,
+    count: 0,
+    partial: {
+      unread: [
+        expect.stringContaining("repo:example/repo-3 review-requested:reviewer"),
+        expect.stringContaining("repo:example/repo-3 team-review-requested:example/storage"),
+      ],
+    },
+  });
+  if (!first.ok) throw new Error(first.error);
 
-    elapsed = 0;
-    const secondProvider = github(
-      Object.fromEntries(teamSearches.slice(4).map((query) => [query, noReviews]))
-    );
-    const secondSource = createReviewSource({
-      projects: async () => projectIndex,
-      read: secondProvider.read,
-    });
-    const resumed = await secondSource.readWaiting(scope, first.partial?.continuation);
-    expect(resumed).toMatchObject({ ok: true, count: 0 });
-    expect(resumed).not.toHaveProperty("partial");
-    expect(secondProvider.calls).toEqual([remainingSearch, teamSearches[5]]);
-  } finally {
-    clock.mockRestore();
-  }
+  const secondProvider = github(
+    Object.fromEntries(teamSearches.slice(4).map((query) => [query, noReviews]))
+  );
+  const secondSource = createReviewSource({
+    projects: async () => projectIndex,
+    read: secondProvider.read,
+  });
+  const resumed = await secondSource.readWaiting(scope, first.partial?.continuation);
+  expect(resumed).toMatchObject({ ok: true, count: 0 });
+  expect(resumed).not.toHaveProperty("partial");
+  expect(secondProvider.calls).toEqual([remainingSearch, teamSearches[5]]);
 });
 
 test("an outside team with the same slug does not make a pull request wait on the owner", async () => {
@@ -508,11 +524,12 @@ test("a delivery reads only the named pull request and uses the matching request
       },
     ],
   });
-  expect((await source.readGitHubEvent(scope, requestEvent)).item).toEqual({
+  expect<unknown>((await source.readGitHubEvent(scope, requestEvent)).item).toEqual({
     item,
     project: "WORK",
     revision: head,
     arrived: requested,
+    source_observed_at: "2026-12-31T12:00:00.000Z",
   });
   expect(calls).toEqual([path, issueEvents]);
 });
@@ -521,21 +538,23 @@ test("only the durable proxy publication receipt marks a pull request as waiting
   const appPull = { ...pull, user: { login: "review-app[bot]" } };
   const routes = { [path]: appPull, [issueEvents]: teamRequest };
   const { source } = discovery(routes, [receipt]);
-  expect((await source.readGitHubEvent(scope, requestEvent)).item).toEqual({
+  expect<unknown>((await source.readGitHubEvent(scope, requestEvent)).item).toEqual({
     item,
     project: "WORK",
     revision: head,
     arrived: requested,
+    source_observed_at: "2026-12-31T12:00:00.000Z",
     ownerWait: true,
   });
   const { source: sharedApp } = discovery(routes, [
     { ...receipt, link: "https://github.com/example/managed/pull/24" },
   ]);
-  expect((await sharedApp.readGitHubEvent(scope, requestEvent)).item).toEqual({
+  expect<unknown>((await sharedApp.readGitHubEvent(scope, requestEvent)).item).toEqual({
     item,
     project: "WORK",
     revision: head,
     arrived: requested,
+    source_observed_at: "2026-12-31T12:00:00.000Z",
   });
 });
 
@@ -662,7 +681,7 @@ async function makePackets(
     [`${path}/reviews?per_page=100`]: [],
     [`${path}/comments?per_page=100`]: [],
   });
-  const directory = await prepareReviewPackets(work, config, {
+  const directory = await prepareReviewPackets(work, reviewConfig(), {
     read,
     dispatch: async (_config, request) => {
       expect(request).toBe(`/api/v1/asks/${decisionId}`);
@@ -741,17 +760,12 @@ test("the owner's selected option is evidence when the linked Dispatch answer ha
   expect(packet.argument).toContain("Hidden Dispatch recommendation");
 });
 
-test("an unreadable CODEOWNERS file still exposes the complete diff for mandatory holds", async () => {
-  const packet = await makePackets([owned, outside], pull, new Response(null, { status: 500 }));
-  const { facts } = JSON.parse(packet.facts);
-  expect(facts.cannotRead).toMatch(/CODEOWNERS/);
-  expect(facts.fullDiff).toContainEqual(
-    expect.objectContaining({
-      filename: "infra/credentials.ts",
-      patch: expect.stringContaining("+revokeCredential()"),
-    })
+test("a CODEOWNERS transport failure leaves the complete review eligible to retry", async () => {
+  await expect(
+    makePackets([owned, outside], pull, new Response(null, { status: 500 }))
+  ).rejects.toThrow(
+    `/repos/${repository}/contents/.github/CODEOWNERS?ref=${base} returned HTTP 500`
   );
-  expect(facts.ownerDiff).toBeUndefined();
 });
 
 test("a missing non-owner file makes the mandatory-hold diff unreadable", async () => {

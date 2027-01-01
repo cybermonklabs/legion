@@ -7,6 +7,12 @@ const centralSignature = 0x02014b50;
 const localSignature = 0x04034b50;
 const descriptorSignature = 0x08074b50;
 
+export class UnreadablePreviewText extends Error {
+  constructor(options?: ErrorOptions) {
+    super("preview is not readable text", options);
+  }
+}
+
 function check(condition: unknown): asserts condition {
   if (!condition) throw new Error("preview artifact must be a single, intact ZIP text file");
 }
@@ -114,12 +120,17 @@ export function decodePreviewArchive(bytes: Buffer): string {
   const textBytes =
     method === 8 ? inflateRawSync(payload, { maxOutputLength: maxTextBytes }) : payload;
   check(textBytes.length === size && Bun.hash.crc32(textBytes) === crc);
-  const text = utf8.decode(textBytes);
-  if (!text.trim()) throw new Error("preview is not readable text");
+  let text: string;
+  try {
+    text = utf8.decode(textBytes);
+  } catch (cause) {
+    throw new UnreadablePreviewText({ cause });
+  }
+  if (!text.trim()) throw new UnreadablePreviewText();
   for (const character of text) {
     const code = character.charCodeAt(0);
     if ((code < 32 && code !== 9 && code !== 10 && code !== 13) || code === 127)
-      throw new Error("preview is not readable text");
+      throw new UnreadablePreviewText();
   }
   return text;
 }

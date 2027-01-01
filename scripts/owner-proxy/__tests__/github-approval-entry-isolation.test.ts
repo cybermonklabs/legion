@@ -197,12 +197,15 @@ test("keeps a readable waiting replacement beside a malformed pending environmen
 
 test("includes an unreadable replacement preview in the packet read failures", async () => {
   const table = waitingReplacementRoutes();
-  table[`${base}/actions/runs/41/artifacts?name=release-diff&per_page=100`] = {
+  const artifacts = `${base}/actions/runs/41/artifacts?name=release-diff&per_page=100`;
+  table[artifacts] = {
     total_count: 1,
     artifacts: [{ name: null }],
   };
   const { facts, rawFacts } = await packets(table);
-  const diagnostic = expect.stringContaining("GitHub did not identify a candidate artifact name");
+  const diagnostic = expect.stringContaining(
+    `${artifacts}: did not identify a candidate artifact name`
+  );
   expect(facts.deploymentFacts.order).toMatchObject({
     status: "newer",
     replacement: { item: newerItem, confirmation: "unconfirmed", reason: diagnostic },

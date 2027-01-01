@@ -6,12 +6,17 @@ import { prepareReviewPackets } from "../../../skills/owner-proxy/scripts/kinds/
 import { createReviewSource } from "../../../skills/owner-proxy/scripts/kinds/code-owner-reviews/source.ts";
 import { prepareDeploymentPackets } from "../../../skills/owner-proxy/scripts/kinds/deployments/packets.ts";
 import { createDeploymentSource } from "../../../skills/owner-proxy/scripts/kinds/deployments/source.ts";
+import { withGitHubPacketReads } from "../../../skills/owner-proxy/scripts/kinds/github/packet-reads.ts";
 import type { Source } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
-import { runReportPath } from "../../../skills/owner-proxy/scripts/lib/run-report-file.ts";
+import {
+  remainingWakeMs,
+  withWakeDeadline,
+} from "../../../skills/owner-proxy/scripts/lib/wake-deadline.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { githubWakeReads } from "./fixtures/github-wake-reads.ts";
 import { base, date, item, originalRun, repo } from "./github-deployment-packet-fixture.ts";
 import { routes } from "./github-deployment-packet-routes.ts";
 import {
@@ -27,6 +32,7 @@ const reviewPath = `${base}/pulls/23`;
 const discussion = `${base}/issues/23/comments?per_page=100`;
 const head = "a".repeat(40);
 const parent = "b".repeat(40);
+const dateHeaders = { date: new Date(date).toUTCString() };
 const review = {
   ...item,
   kind: "code_owner_reviews",
@@ -41,6 +47,7 @@ async function packetConfig() {
     path,
     JSON.stringify({
       ledger: "ledger.md",
+      report_to: "file:./reports.jsonl",
       owner: { github: "owner", email: "owner@example.com" },
       model: "fixture",
       kinds: {
@@ -68,7 +75,7 @@ function packetPage(path: string, body: unknown) {
 function packetResponse(table: Record<string, unknown>, path: string) {
   if (!(path in table)) throw new Error(`Unexpected GitHub packet request ${path}`);
   const value = table[path];
-  return value instanceof Response ? value.clone() : Response.json(value);
+  return value instanceof Response ? value.clone() : Response.json(value, { headers: dateHeaders });
 }
 
 function reviewResponse(path: string, body = "") {
@@ -76,7 +83,10 @@ function reviewResponse(path: string, body = "") {
     const items = path.includes("review-requested%3Aowner")
       ? [{ number: 23, pull_request: { html_url: review.item } }]
       : [];
-    return Response.json({ total_count: items.length, incomplete_results: false, items });
+    return Response.json(
+      { total_count: items.length, incomplete_results: false, items },
+      { headers: dateHeaders }
+    );
   }
   const table = {
     [reviewPath]: {
@@ -139,7 +149,12 @@ for (const [kind, named, fault] of [
     let interrupted = true;
     const firstPage = kind === "review" ? discussion : order;
     const secondPage = `${firstPage}&page=2`;
-    const failedPath = fault === "final binding 503" ? reviewPath : secondPage;
+    const failedPath =
+      fault === "final binding 503"
+        ? reviewPath
+        : fault === "malformed first page"
+          ? firstPage
+          : secondPage;
     const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
     const table = routes();
     table[`${base}/actions/runs?status=waiting&per_page=100`] = {
@@ -159,14 +174,13 @@ for (const [kind, named, fault] of [
         return new Response(null, { status: 503 });
       if (fault === "malformed first page" && path === firstPage && interrupted) {
         recordGitHubFault(path, "malformed");
-        return packetPage(firstPage, [
-          null,
-          { id: 1, body: "First page", user: { login: "owner" } },
-        ]);
+        return new Response('[{"id":', {
+          headers: { link: `<https://api.github.com${secondPage}>; rel="next"` },
+        });
       }
       if (fault !== "final binding 503" && path === secondPage && interrupted) {
         recordGitHubFault(path, "cutoff");
-        elapsed += 240_001;
+        elapsed += 200_001;
         throw new Error("GitHub owner read timed out at the fixture deadline");
       }
       return kind === "review" ? reviewResponse(path) : packetResponse(table, path);
@@ -179,7 +193,6 @@ for (const [kind, named, fault] of [
       kind === "review"
         ? createReviewSource({ read, projects: projectLookup, records: async () => [] })
         : createDeploymentSource(read, projectLookup);
-    const readGitHubEvent = source.readGitHubEvent;
     const scope = { config, projects: [item.project], mode: () => "shadow" as const };
     const session = "00000000-0000-0000-0000-000000000001";
     const previousSession = process.env.OMP_SESSION_ID;
@@ -197,11 +210,7 @@ for (const [kind, named, fault] of [
           {
             kind: target.kind,
             mode: scope.mode,
-            waiting: (saved) => source.readWaiting(scope, saved),
-            full: (saved) => source.readFull(scope, saved),
-            ...(readGitHubEvent && {
-              readGitHubEvent: (delivery, saved) => readGitHubEvent(scope, delivery, saved),
-            }),
+            ...githubWakeReads(source, scope),
           },
         ],
         githubDelivery: event
@@ -230,11 +239,16 @@ for (const [kind, named, fault] of [
     try {
       await append({ kind: "proxy", type: "start" });
       await expect(prepare(named)).rejects.toThrow(
-        fault === "final binding 503" ? /HTTP 503/ : /deadline|resum/i
+        fault === "final binding 503"
+          ? /HTTP 503/
+          : fault === "malformed first page"
+            ? /JSON/
+            : /deadline|resum/i
       );
       expect(paths).toContain(firstPage);
-      expect(paths).toContain(secondPage);
-      const reportRows = (await Bun.file(runReportPath()).text())
+      if (fault === "malformed first page") expect(paths).not.toContain(secondPage);
+      else expect(paths).toContain(secondPage);
+      const reportRows = (await Bun.file(join(directory, "reports.jsonl")).text())
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line));
@@ -326,11 +340,11 @@ test("linked decisions share the packet deadline and resume at the unread ask", 
   const prepare = async () => {
     const packet = await prepareReviewPackets(review, config, {
       read,
-      async dispatch(_config, path, _cut, remaining) {
-        expect(remaining).toBeGreaterThan(0);
+      async dispatch(_config, path) {
+        expect(remainingWakeMs()).toBeGreaterThan(0);
         const id = path.split("/").at(-1);
         requests.push(path);
-        if (id === second && cut) elapsed = 240_001;
+        if (id === second && cut) elapsed = 200_001;
         return { ask: { id, issue_key: "EXAMPLE-2", question: `Question ${id}` } };
       },
     });
@@ -340,7 +354,9 @@ test("linked decisions share the packet deadline and resume at the unread ask", 
   try {
     await expect(prepare()).rejects.toThrow(/packet read deadline/);
     expect(requests).toEqual([`/api/v1/asks/${first}`, `/api/v1/asks/${second}`]);
-    expect(await Bun.file(runReportPath()).text()).toContain(`/api/v1/asks/${second}`);
+    expect(await Bun.file(join(directory, "reports.jsonl")).text()).toContain(
+      `/api/v1/asks/${second}`
+    );
     cut = false;
     requests.length = 0;
     const packet = await prepare();
@@ -355,5 +371,39 @@ test("linked decisions share the packet deadline and resume at the unread ask", 
     await Promise.all(
       [...packets, directory].map((path) => rm(path, { recursive: true, force: true }))
     );
+  }
+});
+
+test("packet preparation inside a wake uses its remaining budget and leaves time for the notice", async () => {
+  const { config, directory } = await packetConfig();
+  const session = process.env.OMP_SESSION_ID;
+  process.env.OMP_SESSION_ID = "00000000-0000-0000-0000-000000000001";
+  const timeouts: (number | undefined)[] = [];
+  const read = recordGitHubRead(async (_config, _owner, path, _accept, remaining) => {
+    expect(path).toBe(reviewPath);
+    expect(remaining).toBe(20);
+    timeouts.push(remaining);
+    return new Promise<Response>(() => {});
+  });
+  try {
+    await withWakeDeadline({ deadlineMs: 35_020, monotonicNow: () => 0 }, async () => {
+      await expect(
+        withGitHubPacketReads(review, config, read, async ({ live }) => {
+          await live(config, repo, reviewPath);
+          return "unexpected packet";
+        })
+      ).rejects.toThrow(`GitHub packet read deadline at ${reviewPath}`);
+      expect(remainingWakeMs()).toBe(35_020);
+    });
+    expect(timeouts).toEqual([20]);
+    expect(
+      (await openLedger(config.ledger).readDays()).some(
+        (row) => row.failure_type === "source_unreadable" && row.failure_item === review.item
+      )
+    ).toBe(true);
+  } finally {
+    if (session === undefined) delete process.env.OMP_SESSION_ID;
+    else process.env.OMP_SESSION_ID = session;
+    await rm(directory, { recursive: true, force: true });
   }
 });

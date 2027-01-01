@@ -87,12 +87,17 @@ async function runModel() {
   let principle = "";
   for await (const line of createInterface({ input: process.stdin })) {
     const { id } = JSON.parse(line) as { id: string };
-    if (!reader && id === "judgement-1") {
-      for (const name of [
-        "owner_proxy_facts",
-        "dispatch_decision_support",
-        "owner_proxy_instructions",
-      ]) {
+    const first = id === "judgement-1";
+    if (!reader) {
+      const reads = first
+        ? [
+            "owner_proxy_facts",
+            "owner_proxy_instructions",
+            "dispatch_decision_support",
+            "owner_proxy_thread",
+          ]
+        : ["dispatch_decision_support"];
+      for (const name of reads) {
         const execute = tools.get(name);
         if (!execute) throw new Error(`No registered tool ${name}`);
         const result = await execute();
@@ -100,11 +105,13 @@ async function runModel() {
           principle = JSON.parse(result.content[0].text).principles.text;
         }
       }
-      const session = process.argv[process.argv.indexOf("--session-id") + 1];
-      await Bun.write(
-        join(directory, "fixture-model.json"),
-        JSON.stringify({ session, principle })
-      );
+      if (first) {
+        const session = process.argv[process.argv.indexOf("--session-id") + 1];
+        await Bun.write(
+          join(directory, "fixture-model.json"),
+          JSON.stringify({ session, principle })
+        );
+      }
     }
     const reply = reader
       ? [
@@ -122,9 +129,9 @@ async function runModel() {
         : {
             verdict: "act",
             action: "answer",
-            selected: ["Proceed"],
+            ...(!first && { selected: ["Proceed"] }),
             act_text: "Proceed with the fixture change.",
-            evidence: [{ link: item, quote: question }],
+            evidence: [{ link: item, quote: "The synthetic change is ready for a decision." }],
           };
     console.log(
       JSON.stringify({
@@ -161,6 +168,8 @@ async function runReplacement(dir: string): Promise<ReplacementObservation> {
       if (request.headers.get("authorization") !== `Bearer ${bearer}`)
         return new Response(null, { status: 401 });
       if (path === "/auth/whoami") return Response.json({ login: owner, token_id: tokenId });
+      if (path === `/api/v1/issues/${issue}`)
+        return Response.json({ key: issue, title: "Synthetic change for the fixture" });
       if (path === "/api/v1") {
         return Response.json({
           routes: [
@@ -175,6 +184,7 @@ async function runReplacement(dir: string): Promise<ReplacementObservation> {
           items: [{ method: "GET", path: "/api/v2/events/{id}" }],
           offset: 0,
           total: 1,
+          limit: 1,
         });
       }
       if (path === `${askPath}/answer` && request.method === "POST" && session) {
@@ -214,6 +224,7 @@ async function runReplacement(dir: string): Promise<ReplacementObservation> {
             options: [{ label: "Proceed" }],
             answer: answer ?? null,
           },
+          replies: [],
         });
       }
       return new Response(null, { status: 404 });
@@ -250,8 +261,14 @@ exec "$@"
         join(dir, "dispatch"),
         `#!/bin/sh
 if [ "$1" = comment ] && [ "$2" = --ref ] && [ "$3" = dispatch://${issue} ]; then exec cat >/dev/null; fi
-[ "$1" = api ] && [ "$2" = --expect-owner ] && [ "$3" = ${owner} ] && [ "$4" = --path ] || exit 4
-exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$5"
+[ "$1" = api ] || exit 4
+shift
+if [ "$1" = --expect-owner ]; then
+  [ "$2" = ${owner} ] || exit 4
+  shift 2
+fi
+[ "$1" = --path ] && [ "$#" -eq 2 ] || exit 4
+exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$2"
 `,
         { mode: 0o700 }
       ),
@@ -293,7 +310,13 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$5"
       },
     };
     await appendDecideMeasurements(seed, config, kind, parent);
-    const start = await seed.append(row({ type: "start", state: "active" }));
+    const start = await seed.append(
+      row({
+        type: "start",
+        state: "active",
+        at: new Date(Date.parse(config.changed_at) - 100).toISOString(),
+      })
+    );
     await seed.append(
       row({
         type: "grant_status",
@@ -358,11 +381,17 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$5"
     async function observeJudge(work: WorkItem): Promise<JudgeObservation> {
       const { session, completion } = await startJudge({ ...work, packetDir }, config);
       const { exitCode } = await completion;
-      if (exitCode !== 0) throw new Error(`Judge ${session} exited ${exitCode}`);
+      const directory = judgeDirectory(session);
+      if (exitCode !== 0) {
+        const stderr = Bun.file(join(directory, "omp.stderr"));
+        throw new Error(
+          `Judge ${session} exited ${exitCode}${(await stderr.exists()) ? `: ${await stderr.text()}` : ""}`
+        );
+      }
       const rows = (await ledger.readDays()).filter(
         (entry) => entry.judge_session === session && entry.item === item
       );
-      const model = Bun.file(join(judgeDirectory(session), "fixture-model.json"));
+      const model = Bun.file(join(directory, "fixture-model.json"));
       return {
         session,
         first: rows.find(({ type }) => type === "verdict_before"),

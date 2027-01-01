@@ -93,6 +93,7 @@ go_test(
         "agent_bearer_page_test.go",
         "api_v1_end_test.go",
         "api_v2_ended_test.go",
+        "approval_request_review_test.go",
         "asset_access_line_hooks_test.go",
         "assets_encoding_test.go",
         "assets_test.go",

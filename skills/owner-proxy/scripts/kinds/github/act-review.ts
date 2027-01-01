@@ -22,7 +22,7 @@ import {
   reviewRows,
   teamName,
 } from "../code-owner-reviews/review-api.ts";
-import { instant, positiveId } from "../deployments/api.ts";
+import { instant, positiveId } from "../deployments/reads.ts";
 import { headActivity } from "./act-review-activity.ts";
 import type { GitHubRead } from "./transport.ts";
 

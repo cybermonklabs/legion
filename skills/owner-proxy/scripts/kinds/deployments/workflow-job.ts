@@ -1,4 +1,5 @@
 import { asObject, field, stringField } from "../../lib/json.ts";
+import { githubReadError } from "../github/transport.ts";
 import { type DeploymentReads, type Environment, positiveId, type Run } from "./api.ts";
 import { type GateJob, gateProof } from "./gate.ts";
 
@@ -10,7 +11,9 @@ async function workflowJob(
 ) {
   if (run.event !== "push" && run.event !== "workflow_dispatch") return undefined;
   if (!/^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(run.workflowFile)) return undefined;
-  const file = await api.json(`/contents/${run.workflowFile}?ref=${run.head}`);
+  const endpoint = `/contents/${run.workflowFile}?ref=${run.head}`;
+  const path = api.path(endpoint);
+  const file = await api.json(endpoint);
   const size = positiveId(field(file, "size"));
   if (
     field(file, "type") !== "file" ||
@@ -19,13 +22,19 @@ async function workflowJob(
     !size ||
     size > 128 * 1024
   )
-    return undefined;
+    throw githubReadError(path, "invalid workflow file metadata");
   const encoded = stringField(file, "content").replaceAll("\n", "");
   if (encoded.length !== Math.ceil(size / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))
-    return undefined;
+    throw githubReadError(path, "invalid workflow file content encoding");
   const bytes = Buffer.from(encoded, "base64");
-  if (bytes.length !== size) return undefined;
-  const document: unknown = Bun.YAML.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  if (bytes.length !== size)
+    throw githubReadError(path, "workflow file size does not match its content");
+  let document: unknown;
+  try {
+    document = Bun.YAML.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch (error) {
+    throw githubReadError(path, error);
+  }
   const definitions = asObject(field(document, "jobs"));
   if (!definitions) return undefined;
   const jobNames = new Set<string>();

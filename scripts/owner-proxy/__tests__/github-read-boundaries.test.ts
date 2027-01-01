@@ -20,6 +20,6 @@ test.each(
 )("%s isolates and accounts for %s", async (_name, fault, check) => check(fault));
 
 test.each([...reviewPacketCutoffCases, ...deploymentPacketCutoffCases])(
-  "%s persists and resumes through the four-minute packet cutoff",
+  "%s persists and resumes through the packet read cutoff",
   async (_name, check) => check()
 );

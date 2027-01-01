@@ -7,7 +7,7 @@ import {
   readPull,
   repositoryName,
 } from "../code-owner-reviews/review-api.ts";
-import { instant } from "../deployments/api.ts";
+import { instant } from "../deployments/reads.ts";
 import type { GitHubRead } from "./transport.ts";
 
 function headRef(pull: unknown) {

@@ -1,4 +1,4 @@
-package api
+package documents
 
 import (
 	"context"
@@ -12,8 +12,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -30,7 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"An approval can also return 409 SPEC_FORM when a covered document breaks The Spec's form. " +
 			"List GET /api/v2/artifacts/{id}/reviews for each document to check the recorded ask_id, version, reason and actor. " +
 			"GET /api/v1/asks/{id} returns the answer.",
-		Handler:  (&server{Server: s}).createApprovalRequestReview,
+		Handler:  (&Server{Server: s}).createApprovalRequestReview,
 		Resource: "approval-request-reviews", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: approvalRequestReviewInput{}},
 		Shape: core.RouteShape{
@@ -38,15 +41,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
-		IDs: v2DocumentIDs(),
-		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
-			core.ValuePastBoundRefusal, reviewInvalidRefusal, core.ReasonMissingRefusal,
+		IDs:   documentkit.V2DocumentIDs(),
+		Refusals: core.SelectedPlanRefusals([]apicode.Refusal{
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
+			core.ActingSessionMismatchRefusal, core.ValuePastBoundRefusal, reviewInvalidRefusal, core.ReasonMissingRefusal,
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
 			{Condition: apicode.WaitingPersonMoved, Code: apicode.AskWaitingPersonChanged},
-			core.SpecFormBrokenRefusal,
-		},
-		DecisionBlockExempt: reviewExemption,
+			documentkit.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
+		}...),
+		RefusalForm: core.RefusalProblem,
 	}
 })
 
@@ -68,10 +71,10 @@ type approvalReviewSnapshot struct {
 	waitingOnPerson *string
 }
 
-func (s *server) createApprovalRequestReview(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createApprovalRequestReview(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[approvalRequestReviewInput](r)
 	actor, ok := s.ActingPerson(w, r)
-	if !ok {
+	if !ok || !documentkit.Of(s.Server).RequireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok = s.ActSessionFromBody(w, r, actor, input.Actor)
@@ -101,7 +104,7 @@ func (s *server) createApprovalRequestReview(w http.ResponseWriter, r *http.Requ
 	s.recordReview(w, r, actor, input.createArtifactReviewInput, nil, &snapshot)
 }
 
-func (expected approvalReviewSnapshot) check(ctx context.Context, tx pgx.Tx, artifact model.Artifact, open *model.Ask) error {
+func (expected approvalReviewSnapshot) check(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, lock store.OwnerLock, artifact model.Artifact, open *asks.Ask) error {
 	moved := core.Errorf(apicode.ReviewVersionMoved, "the approval request or its document versions changed. Reread the request before reviewing it")
 	if open == nil || open.ID != expected.askID || open.Approval == nil || len(open.Approval.Documents) != len(expected.versions) {
 		return moved
@@ -117,7 +120,7 @@ func (expected approvalReviewSnapshot) check(ctx context.Context, tx pgx.Tx, art
 		}
 	}
 	if len(ids) > 1 {
-		current, err := docs.OpenApprovalAskForDocuments(ctx, tx, ids)
+		current, err := asks.OpenRequest(ctx, ledger.Asks, lock, ids...)
 		if err != nil {
 			return err
 		}

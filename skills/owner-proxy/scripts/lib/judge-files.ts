@@ -292,17 +292,14 @@ export async function readJudgeFacts(job: JudgeJob, binding?: FactsBinding): Pro
   );
 }
 
-export async function prepareJudgeInputs(
-  directory: string,
-  job: JudgeJob,
+export function judgeInstructionScope(
   config: ProxyConfig,
-  records: ProxyEntry[],
-  qualify?: JudgeQualifier
-) {
-  const { item, facts, withheld } = await readJudgeFacts(job);
-  if (facts.cannotRead) return { item, facts };
-  const decisionAsOf = job.replayGuidance ? decisionEvidenceCut(item) : new Date().toISOString();
-  const instructionsAsOf = job.replayGuidance ? decisionAsOf : undefined;
+  job: JudgeJob,
+  item: JudgedItem,
+  facts: FactsFile["facts"],
+  decisionAsOf: string,
+  trackRepositoryRead = true
+): InstructionScope {
   const issueEvidence = facts.evidence.find(
     ({ link, text }) =>
       item.issue && link === `dispatch://${item.issue}` && text.trimStart().startsWith("{")
@@ -324,7 +321,11 @@ export async function prepareJudgeInputs(
     ? source(repo)
     : dispatch && !item.issue && !job.replayGuidance
       ? async () => {
-          const mapped = await readProjectRepository(config, item.project, job.work);
+          const mapped = await readProjectRepository(
+            config,
+            item.project,
+            trackRepositoryRead ? job.work : undefined
+          );
           return mapped ? source(mapped) : undefined;
         }
       : undefined;
@@ -341,7 +342,22 @@ export async function prepareJudgeInputs(
           link === `dispatch://${item.issue}/artifact/${spec.artifact_id}@v${spec.version}`
       )
     : undefined;
-  const scope: InstructionScope = { repository, issueSpec };
+  return { repository, issueSpec };
+}
+
+export async function prepareJudgeInputs(
+  directory: string,
+  job: JudgeJob,
+  config: ProxyConfig,
+  records: ProxyEntry[],
+  qualify?: JudgeQualifier
+) {
+  const { item, facts, withheld } = await readJudgeFacts(job);
+  if (facts.cannotRead) return { item, facts };
+  const decisionAsOf = job.replayGuidance ? decisionEvidenceCut(item) : new Date().toISOString();
+  const instructionsAsOf = job.replayGuidance ? decisionAsOf : undefined;
+  const dispatch = isDispatchItem(item);
+  const scope = judgeInstructionScope(config, job, item, facts, decisionAsOf);
   let guidanceReceipt: Awaited<ReturnType<typeof writeJudgeInstructions>>;
   let qualification: unknown;
   try {

@@ -1,6 +1,7 @@
 import { field, stringField } from "../../lib/json.ts";
 import type { Evidence } from "../../lib/judge-stages.ts";
 import type { ArgumentEntry } from "../github/packets.ts";
+import { githubReadError } from "../github/transport.ts";
 import { type DeploymentReads, instant, positiveId, sha } from "./api.ts";
 import type { Landing } from "./line-provenance.ts";
 import { type Range, readRange, readReviewedFiles } from "./range.ts";
@@ -31,7 +32,8 @@ async function pullRequest(
   number: number,
   defaultBranch: string
 ): Promise<PullRequest> {
-  const pr = await api.json(`/pulls/${number}`);
+  const endpoint = `/pulls/${number}`;
+  const pr = await api.json(endpoint);
   const head = sha(field(field(pr, "head"), "sha"));
   const base = field(pr, "base");
   const baseRepo = stringField(field(base, "repo"), "full_name").toLowerCase();
@@ -45,12 +47,15 @@ async function pullRequest(
     field(pr, "number") !== number ||
     typeof field(pr, "merged") !== "boolean"
   )
-    throw new Error(`GitHub pull request ${number} is incomplete`);
+    throw githubReadError(api.path(endpoint), `pull request ${number} is incomplete`);
   const merged = field(pr, "merged") === true;
   const merge = merged ? sha(field(pr, "merge_commit_sha")) : undefined;
   const mergedAt = merged ? instant(field(pr, "merged_at")) : undefined;
   if (merged && (!merge || !mergedAt))
-    throw new Error(`GitHub pull request ${number} has no verified merge revision`);
+    throw githubReadError(
+      api.path(endpoint),
+      `pull request ${number} has no verified merge revision`
+    );
   return {
     number,
     head,
@@ -71,7 +76,7 @@ async function pullReviews(
   collectWords: boolean
 ) {
   const owner = api.config.owner.github.toLowerCase();
-  const reviews = await api.pages(`/pulls/${pr.number}/reviews?per_page=100`);
+  const reviews = await api.pageRows(`/pulls/${pr.number}/reviews?per_page=100`);
   const latest = new Map<string, { id: number; head: unknown; state: string; time: string }>();
   if (collectWords && pr.body) {
     output.arguments.push({
@@ -81,7 +86,7 @@ async function pullReviews(
       text: pr.body,
     });
   }
-  for (const review of reviews) {
+  for (const { row: review, path } of reviews) {
     const id = positiveId(review.id);
     const actor = stringField(review.user, "login").toLowerCase();
     const state = stringField(review, "state");
@@ -95,7 +100,7 @@ async function pullReviews(
       (state === "APPROVED" && !head) ||
       !["APPROVED", "CHANGES_REQUESTED", "DISMISSED", "COMMENTED"].includes(state)
     ) {
-      throw new Error(`GitHub review metadata is incomplete for pull request ${pr.number}`);
+      throw githubReadError(path, `review metadata is incomplete for pull request ${pr.number}`);
     }
     const link = `${pr.link}#pullrequestreview-${id}`;
     const body = stringField(review, "body");
@@ -119,12 +124,12 @@ async function pullReviews(
 }
 
 async function associatedPulls(api: DeploymentReads, commit: string) {
-  const linked = await api.pages(`/commits/${commit}/pulls?per_page=100`);
+  const linked = await api.pageRows(`/commits/${commit}/pulls?per_page=100`);
   const numbers = new Set<number>();
-  for (const row of linked) {
+  for (const { row, path } of linked) {
     const number = positiveId(row.number);
     if (!number || numbers.has(number))
-      throw new Error("GitHub returned an invalid associated pull request list");
+      throw githubReadError(path, "returned an invalid associated pull request list");
     numbers.add(number);
   }
   return numbers;

@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { runWake, type WakeResult } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { githubWakeReads } from "./fixtures/github-wake-reads.ts";
 import {
   assertGitHubWireRequests,
   recordGitHubFault,
@@ -75,6 +76,7 @@ function reviewRoutes(repository: string, item: string) {
 interface WakeOptions {
   reconcile?: boolean;
   afterRead?: (path: string) => void;
+  remainingMs?: () => number;
   wireFault?: { path: string; kind: "malformed" | "cutoff" };
   scope?: Partial<SourceScope>;
   index?: ReadonlyMap<string, string>;
@@ -96,6 +98,7 @@ async function withWake(run: (wake: ReviewWake) => Promise<void>) {
         owner: { github: "reviewer", email: "reviewer@example.com" },
         model: "fixture",
         ledger: join(directory, "ledger.md"),
+        report_to: "file:./reports.jsonl",
         kinds: {
           approvals: "off",
           questions: "off",
@@ -154,6 +157,7 @@ function wakeFixture(configPath: string): ReviewWake {
       read,
       projects: async () => options.index ?? projects,
       records: () => ledger.readDays(),
+      remainingMs: options.remainingMs,
     });
     const active = { ...scope, ...options.scope };
     const result = await runWake({
@@ -167,10 +171,7 @@ function wakeFixture(configPath: string): ReviewWake {
           mode,
           allowsWork: source.scopeWork(active),
           fullFromWaiting: source.fullFromWaiting,
-          waiting: (continuation) => source.readWaiting(active, continuation),
-          full: (continuation) => source.readFull(active, continuation),
-          readGitHubEvent: (event, continuation) =>
-            source.readGitHubEvent(active, event, continuation),
+          ...githubWakeReads(source, active),
         },
       ],
       append: (fields) =>
@@ -314,52 +315,47 @@ for (const [failure, response] of pageFailures) {
 test("a wake resumes the repository list at its saved page after four minutes", () =>
   withWake(async (wake) => {
     let elapsed = 0;
-    const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
-    try {
-      const first = reviewRoutes(firstRepo, firstItem);
-      const initial = await wake(
-        firstWake,
-        {
-          [list]: page([row(firstRepo)], listPageTwo),
-          ...first,
+    const first = reviewRoutes(firstRepo, firstItem);
+    const initial = await wake(
+      firstWake,
+      {
+        [list]: page([row(firstRepo)], listPageTwo),
+        ...first,
+      },
+      {
+        afterRead: (path) => {
+          if (path === firstEvents) elapsed = 4 * 60_000;
         },
-        {
-          afterRead: (path) => {
-            if (path === firstEvents) elapsed = 4 * 60_000;
-          },
-          reconcile: true,
-          wireFault: { path: list, kind: "cutoff" },
-        }
-      );
-      expect(initial.result.work).toMatchObject([{ item: firstItem }]);
-      expect(initial.result.sources[kind]).toMatchObject({
-        ok: true,
-        count: 1,
-        partial: { unread: [expect.stringMatching(/repository list.*example.*page 2/i)] },
-      });
-      expect(initial.result.reports.map(({ type }) => type)).not.toContain("source_unreadable");
-      expect(initial.calls).toEqual([list, ...Object.keys(first)]);
-      expect(initial.records.findLast(({ type }) => type === "wake")).toMatchObject({
-        full: false,
-      });
+        remainingMs: () => 4 * 60_000 - elapsed,
+        reconcile: true,
+        wireFault: { path: list, kind: "cutoff" },
+      }
+    );
+    expect(initial.result.work).toMatchObject([{ item: firstItem }]);
+    expect(initial.result.sources[kind]).toMatchObject({
+      ok: true,
+      count: 1,
+      partial: { unread: [expect.stringMatching(/repository list.*example.*page 2/i)] },
+    });
+    expect(initial.result.reports.map(({ type }) => type)).not.toContain("source_unreadable");
+    expect(initial.calls).toEqual([list, ...Object.keys(first)]);
+    expect(initial.records.findLast(({ type }) => type === "wake")).toMatchObject({
+      full: false,
+    });
 
-      elapsed = 0;
-      const second = reviewRoutes(secondRepo, secondItem);
-      const resumed = await wake(
-        secondWake,
-        { [listPageTwo]: [row(secondRepo)], ...second },
-        { reconcile: true }
-      );
-      expect(resumed.result.sources[kind]).toMatchObject({
-        ok: true,
-        count: 1,
-        population_count: 2,
-      });
-      expect(resumed.result.sources[kind]).not.toHaveProperty("partial");
-      expect(resumed.result.work.map(({ item }) => item).sort()).toEqual([secondItem, firstItem]);
-      expect(resumed.calls).toEqual([listPageTwo, ...Object.keys(second)]);
-      expect(resumed.records.findLast(({ type }) => type === "wake")).toMatchObject({ full: true });
-    } finally {
-      clock.mockRestore();
-    }
+    const second = reviewRoutes(secondRepo, secondItem);
+    const resumed = await wake(
+      secondWake,
+      { [listPageTwo]: [row(secondRepo)], ...second },
+      { reconcile: true }
+    );
+    expect(resumed.result.sources[kind]).toMatchObject({
+      ok: true,
+      count: 1,
+      population_count: 2,
+    });
+    expect(resumed.result.sources[kind]).not.toHaveProperty("partial");
+    expect(resumed.result.work.map(({ item }) => item).sort()).toEqual([secondItem, firstItem]);
+    expect(resumed.calls).toEqual([listPageTwo, ...Object.keys(second)]);
+    expect(resumed.records.findLast(({ type }) => type === "wake")).toMatchObject({ full: true });
   }));

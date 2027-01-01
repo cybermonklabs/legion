@@ -90,7 +90,11 @@ test("a queued review needs both its resolved project and its organization in sc
   const dir = await mkdtemp(join(tmpdir(), "proxy-act-scope-"));
   const session = "judge-scope";
   const trace = join(dir, "broker.log");
-  const env = { PATH: `${dir}:${process.env.PATH}`, OMP_SESSION_ID: session, ACT_SCOPE_TRACE: trace };
+  const env = {
+    PATH: `${dir}:${process.env.PATH}`,
+    OMP_SESSION_ID: session,
+    ACT_SCOPE_TRACE: trace,
+  };
   const previous = Object.keys(env).map((key) => [key, process.env[key]] as const);
   try {
     const configPath = join(dir, "proxy.yaml");
@@ -129,7 +133,12 @@ test("a queued review needs both its resolved project and its organization in sc
       rate: 0,
       sampled: false,
     });
-    const start = row({ type: "start", kind: "proxy", state: "active" });
+    const start = row({
+      type: "start",
+      kind: "proxy",
+      state: "active",
+      at: new Date(Date.now() - 100).toISOString(),
+    });
     await Bun.write(ledgerPath, insertFixtureRow(insertFixtureRow("", start), draw));
     const run = async (alias: "off" | "decide", orgs = ["example", "other"]) => {
       await Bun.write(
@@ -163,6 +172,8 @@ test("a queued review needs both its resolved project and its organization in sc
           start_id: start.id,
           config_at: config.changed_at,
           write_holds: {},
+          read_grants: { WRITER: "fixture-read-grant" },
+          read_grant_expiries: { WRITER: null },
           write_grants: { WRITER: "fixture-grant" },
           write_grant_expiries: { WRITER: null },
         })

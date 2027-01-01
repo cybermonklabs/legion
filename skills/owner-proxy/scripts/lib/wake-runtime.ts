@@ -6,6 +6,7 @@ import { dispatchReplaySource } from "../kinds/dispatch/source.ts";
 import { type GitHubReviewDelivery, registeredKind, registeredSources } from "../kinds/registry.ts";
 import type { ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
+import { queueUnrecordedActNotices } from "./failure-act-report.ts";
 import { sendFailureWithDestination } from "./failure-delivery.ts";
 import { deliverFailure } from "./failure-report.ts";
 import { acquireExclusiveFlock } from "./file-flock.ts";
@@ -15,7 +16,7 @@ import { openLedger } from "./ledger.ts";
 import { readGrantProjectRepositories } from "./lifecycle.ts";
 import { requireCurrentLedger, requireReportDestination } from "./lifecycle-location.ts";
 import { wakeDayReports } from "./wake-day-reports.ts";
-import { checkWakeDeadline, wakeDeadlineSignal } from "./wake-deadline.ts";
+import { checkWakeDeadline, WakeDeadlineExceeded, wakeDeadlineSignal } from "./wake-deadline.ts";
 import { runWake, scopeSource, type WakeRuntime } from "./wake-engine.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
 import { refreshWriteGrants } from "./wake-grants.ts";
@@ -45,7 +46,14 @@ export async function runWakeCommand(
   now: Date,
   githubDelivery?: GitHubReviewDelivery
 ) {
-  await requireReportDestination(config);
+  try {
+    await requireReportDestination(config);
+  } catch (error) {
+    if (error instanceof WakeDeadlineExceeded) throw error;
+    const ledger = openLedger(requireCurrentLedger(config));
+    await queueUnrecordedActNotices(config, await ledger.readDays());
+    throw error;
+  }
   prepareWakeReports(now.toISOString());
   checkWakeDeadline();
   const ledgerRef = requireCurrentLedger(config);

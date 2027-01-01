@@ -30,7 +30,10 @@ export function firstJudgeEntry(
   });
 }
 
-export function recordedJudgeSample(records: readonly ProxyEntry[], work: JudgeJob["work"]) {
+export function recordedJudgeSample(
+  records: readonly ProxyEntry[],
+  work: Pick<ProxyEntry, "kind" | "item" | "revision">
+) {
   const draw = records.findLast(
     (entry) =>
       entry.type === "sample_draw" &&

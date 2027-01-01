@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { readAsDispatchOwner } from "../../../skills/owner-proxy/scripts/kinds/dispatch/transport.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 
-const dispatch = new URL("../../../packages/envoy-client/bin/dispatch.ts", import.meta.url).pathname;
+const dispatch = new URL("../../../packages/envoy-client/bin/dispatch.ts", import.meta.url)
+  .pathname;
 const fixtureBearer = "fixture-owner-bearer";
 
 const broker = `#!/bin/sh
@@ -75,12 +76,8 @@ async function verifyOwnerRead(fileSelectors: boolean) {
   }
 }
 
-test(
-  "the released owner bearer works when the parent forces broker routing",
-  () => verifyOwnerRead(false)
-);
+test("the released owner bearer works when the parent forces broker routing", () =>
+  verifyOwnerRead(false));
 
-test(
-  "inherited token files cannot override the released owner bearer",
-  () => verifyOwnerRead(true)
-);
+test("inherited token files cannot override the released owner bearer", () =>
+  verifyOwnerRead(true));

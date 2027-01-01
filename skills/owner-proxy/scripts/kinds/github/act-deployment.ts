@@ -9,7 +9,7 @@ import type {
 } from "../../lib/act-types.ts";
 import { field, stringField } from "../../lib/json.ts";
 import { ATTRIBUTION } from "../../lib/judge-verdict.ts";
-import { instant, positiveId } from "../deployments/api.ts";
+import { instant, positiveId } from "../deployments/reads.ts";
 import { packetGateJob } from "../deployments/workflow-job.ts";
 import {
   type BoundDeployment,

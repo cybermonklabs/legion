@@ -13,8 +13,6 @@ import {
 
 export { ATTRIBUTION, FIRST_PROMPT, parseVerdict } from "./judge-verdict.ts";
 
-export const JUDGE_MODEL_TERM_MARGIN_MS = 1_000;
-
 interface SessionOptions {
   directory: string;
   session: string;
@@ -70,7 +68,7 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
       [
         "timeout",
         "--kill-after=1s",
-        `${Math.max(1, timeoutMs - JUDGE_MODEL_TERM_MARGIN_MS) / 1_000}s`,
+        `${Math.max(0.001, timeoutMs / 1_000 - 1)}s`,
         process.env.OWNER_PROXY_OMP ?? "omp",
         "--model",
         model,
