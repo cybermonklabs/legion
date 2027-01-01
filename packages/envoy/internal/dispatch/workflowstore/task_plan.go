@@ -478,6 +478,9 @@ func validateTaskMergeWaits(issue string, tasks []PlanTask, recorded map[string]
 		if workflow.SeparatelyMerges(task) {
 			delivered := taskWait{id: task.ID, delivered: true}
 			_, checks := mergePlanTasks(workflow.Plan, task)
+			if recorded != nil {
+				checks = nil
+			}
 			graph[delivered] = append(graph[delivered], ready)
 			for _, check := range slices.Concat(checks, recorded[task.ID]) {
 				graph[delivered] = append(graph[delivered], taskWait{id: check.ID})
