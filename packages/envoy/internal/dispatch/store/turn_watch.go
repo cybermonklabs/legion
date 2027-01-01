@@ -33,10 +33,11 @@ type TurnSighting struct {
 }
 
 type turnOpening struct {
-	opener    string
-	test      bool
-	opening   bool
-	unchecked func()
+	stack    [64]uintptr
+	depth    int
+	database string
+	repeats  bool
+	opening  bool
 }
 
 var watchedTurns atomic.Pointer[turnWatch]
@@ -59,8 +60,10 @@ func watchOpened(ctx context.Context, conn *pgx.Conn, readOnly bool) (forget fun
 
 func watchUnchecked(tx pgx.Tx) {
 	if watch := watchedTurns.Load(); watch != nil {
-		if opened, _ := watch.openedOn(tx); opened != nil && opened.unchecked != nil {
-			opened.unchecked()
+		if opened, _ := watch.openedOn(tx); opened != nil && opened.repeats {
+			if opener, test := opened.opener(stepFrames); !test {
+				watch.report(TurnSighting{Database: opened.database, Opener: opener, Unchecked: true})
+			}
 		}
 	}
 }
@@ -145,13 +148,10 @@ func (l *queuedLocks) sent(tx pgx.Tx) {
 }
 
 func (w *turnWatch) opened(conn *pgx.Conn, repeats bool) (forget func()) {
-	opening := new(turnOpening)
-	opening.opener, opening.test = turnOpener(turnFrames)
+	opening := &turnOpening{repeats: repeats}
+	opening.depth = runtime.Callers(1, opening.stack[:])
 	if repeats {
-		if opener, test := turnOpener(stepFrames); !test {
-			sighting := TurnSighting{Database: conn.Config().Database, Opener: opener, Unchecked: true}
-			opening.unchecked = func() { w.report(sighting) }
-		}
+		opening.database = conn.Config().Database
 	}
 	w.openers.Store(conn.PgConn(), opening)
 	return func() { w.openers.CompareAndDelete(conn.PgConn(), opening) }
@@ -191,8 +191,10 @@ func (w *turnWatch) fault(q any, what string) {
 	if !ok {
 		return
 	}
-	if opened, conn := w.openedOn(tx); opened != nil && !opened.test {
-		w.report(TurnSighting{Database: conn.Config().Database, Opener: opened.opener, What: what})
+	if opened, conn := w.openedOn(tx); opened != nil {
+		if opener, test := opened.opener(turnFrames); !test {
+			w.report(TurnSighting{Database: conn.Config().Database, Opener: opener, What: what})
+		}
 	}
 }
 
@@ -222,9 +224,17 @@ var (
 
 var turnTestCode = regexp.MustCompile(`_test\.go$|test/[^/]+\.go$|/(storetest|apitest)/`)
 
+func (opening *turnOpening) opener(passed *regexp.Regexp) (string, bool) {
+	return turnOpenerAt(opening.stack[:opening.depth], passed)
+}
+
 func turnOpener(passed *regexp.Regexp) (opener string, test bool) {
 	callers := make([]uintptr, 64)
-	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	return turnOpenerAt(callers[:runtime.Callers(2, callers)], passed)
+}
+
+func turnOpenerAt(callers []uintptr, passed *regexp.Regexp) (opener string, test bool) {
+	frames := runtime.CallersFrames(callers)
 	for {
 		frame, more := frames.Next()
 		name, ours := strings.CutPrefix(frame.Function, "github.com/sjawhar/envoy/")

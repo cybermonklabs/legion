@@ -186,6 +186,50 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 
 func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer, database *store.Store) *RouteTour {
 	t.Helper()
+	tour := buildRouteTour(t, register, queryTracer, func(options TestServerOptions) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
+		options.Store = database
+		return NewRegisteredTestServer(t, options)
+	})
+	tour.seedPersonalTokens(t)
+	return tour
+}
+
+// NewRouteTourOnFixture serves a private copy and verifies its initial state before inserting the tour's tokens.
+func NewRouteTourOnFixture(t *testing.T, database *store.Store, check func(*store.Store)) *RouteTour {
+	t.Helper()
+	tour := buildRouteTour(t, nil, nil, func(options TestServerOptions) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
+		options.Store = database
+		return NewRegisteredTestServer(t, options)
+	})
+	check(tour.Database)
+	tour.seedPersonalTokens(t)
+	return tour
+}
+
+// FillRouteTourFixture runs the tour's setup on a template and stops serving it before it can be copied.
+func FillRouteTourFixture(t *testing.T, database *store.Store, fill func(*RouteTour)) {
+	t.Helper()
+	var stop func()
+	defer func() {
+		if stop != nil {
+			stop()
+		}
+	}()
+	tour := buildRouteTour(t, nil, nil, func(options TestServerOptions) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
+		options.Store = database
+		// The traced pool would remain connected until the test's cleanup.
+		options.Tracer = nil
+		handler, deps, served, end := NewStoppableTestServer(t, options)
+		stop = end
+		return handler, database, deps, served
+	})
+	fill(tour)
+}
+
+func buildRouteTour(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer,
+	serve func(TestServerOptions) (http.Handler, *store.Store, core.Deps, *api.ServerForTest),
+) *RouteTour {
+	t.Helper()
 	fakeURL, listener := NewFakeListener(t, nil, nil)
 	moveRegistrations := &sync.Map{}
 	listenerURL := TourDeliveryListener(t, fakeURL, moveRegistrations)
@@ -217,8 +261,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 	requests := apitest.NewRouteRequests()
 	documentsDown := &atomic.Bool{}
 	eventStore := NewSightEventStore(t)
-	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
-		Store: database,
+	handler, database, deps, served := serve(TestServerOptions{
 		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true, Persistence: func(database *store.Store) docs.VersionedStore {
 			return apitest.SwitchedLoadStore{VersionedStore: docs.NewPgVersioned(database), Down: documentsDown}
 		}},
@@ -250,23 +293,26 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		CheckInClock:             checkins.NewOffsetClock(clocktest.New(time.Now())),
 	})
 	principals.Header = apitest.HeaderIdentity(database)
-	tour := &RouteTour{
+	return &RouteTour{
 		Handler: handler, Database: database, Docs: deps.Docs.(*docs.Service), Served: served, Routes: tourRouteIndex(served),
 		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
-		ServiceTokens:  serviceTokens,
-		AgentStream:    agentStream,
-		PersonToken:    PersonalTokenOwnedBy(t, database, "alice", model.ScopePerson),
-		ScopelessToken: PersonalTokenOwnedBy(t, database, "alice"),
-		RewriteModel:   stand,
-		Statements:     statements,
-		RouteRequests:  requests,
-		DocumentsDown:  documentsDown,
-		EventStore:     eventStore,
+		ServiceTokens: serviceTokens,
+		AgentStream:   agentStream,
+		RewriteModel:  stand,
+		Statements:    statements,
+		RouteRequests: requests,
+		DocumentsDown: documentsDown,
+		EventStore:    eventStore,
 	}
-	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", apitest.RunLeft(t).Seconds()); err != nil {
+}
+
+func (tour *RouteTour) seedPersonalTokens(t *testing.T) {
+	t.Helper()
+	tour.PersonToken = PersonalTokenOwnedBy(t, tour.Database, "alice", model.ScopePerson)
+	tour.ScopelessToken = PersonalTokenOwnedBy(t, tour.Database, "alice")
+	if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", apitest.RunLeft(t).Seconds()); err != nil {
 		t.Fatalf("set the last use of the tour's personal tokens: %v", err)
 	}
-	return tour
 }
 
 func tourRouteIndex(served *api.ServerForTest) map[string]core.ApiRouteForTest {
