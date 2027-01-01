@@ -271,9 +271,15 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		SessionID: "ses-seen", By: remover, Topics: []string{contracts.LegacyDispatchIssueSubject(parent, ">")},
 	}, time.Time{})
 	unsubscribes := byPersonal(token, http.MethodGet, "/api/v2/agents/ses-seen/unsubscribe-requests", nil)
+	passing := "yes"
 	for kind, payload := range map[string]any{
-		model.CheckStateChangedEventType: map[string]any{"issue": own.Issue, "state": "yes", "results": []string{own.Result}, "roles": []string{"tester"}},
-		"references.published":           map[string]any{"references_changed": []map[string]any{{"kind": "ask", "id": own.Ask, "artifact_id": own.Document}}},
+		model.CheckStateChangedEventType: model.CheckStateChangedEventPayload{Issue: own.Issue, State: &passing, Roles: []string{"tester"}, Results: []string{own.Result}},
+		"issue.updated": model.IssueEventPayload{
+			Issue: model.Issue{Key: own.Issue, Title: "Names a question by its document alone"},
+			ReferenceChangesPayload: model.ReferenceChangesPayload{
+				ReferencesChanged: []model.ChangedReference{{Kind: "ask", ID: own.Ask, ArtifactID: &own.Document}},
+			},
+		},
 	} {
 		testserver.SeedUnsubscribeEvent(t, rig.Database, core.IssueOwnerForTest(own.Issue), kind, remover, payload, time.Time{})
 	}
