@@ -39,6 +39,35 @@ A case is `[dep-|semantic-]TIME-HOW`:
     The bytes are those of the file with one byte that Lean does not read (39, after the version) as 1. `semantic-` writes
     the `.olean` of `b := 70` in place instead. `dep-` puts T.A and T.B into the package `dep` in the project's directory.
 
+Three cases more are bounce-swap, with the build held where the plug-in looks at what the compiles that ended were handed,
+right before the engine writes their records (a stop, reached once T.C compiled):
+
+    bounce-swap-killed         the build is killed there. The next build has to leave what a build from nothing leaves, and
+                               the one after it compiles nothing
+    bounce-swap-second-build   meanwhile another checkout with the same store builds, and so does the same directory. Each
+                               has to end well and leave what a build from nothing leaves: at once where it ends while the
+                               first is held, else once all have ended. The one in the same directory may also end at once
+                               and say that another engine works there, as in `at_once.py` same-checkout. Then the first
+                               goes on and has to end well, and once more each place leaves what a build from nothing
+                               leaves and compiles nothing. The stop holds a build for a minute at most, so the first goes
+                               on 45 s after it came there
+    bounce-swap-package-build  T.A, T.B and T.C are in the package `dep`, which the project requires by its path, and the
+                               project's build is the one held. Meanwhile the package's own directory builds with the same
+                               store: past the lock of the engine, at the same files. The first goes on once that build
+                               ended, or says that it waits for a lock, or after 30 s. Each has to end well and leave what a
+                               build from nothing leaves, at once where it ended while the first was held; so has the next
+                               build in each place, and the one after it compiles nothing
+
+Two cases more bounce at more than one compile of T.C in one build. In them T imports T.D, which imports T.C and says the value
+of `c` in a message:
+
+    bounce-swap-twice   at the first two compiles of T.C. The build has to end with 0, with T.C compiled three times at
+                        least, and leave what a build from nothing leaves at once; the next build has to leave that too,
+                        and the one after it compiles nothing
+    bounce-swap-always  at each compile of T.C. The build has to end with 1 and say that T.C failed, with the file, and
+                        T.D may not compile once the last compile of T.C began. The next build has to leave what a build
+                        from nothing leaves, and the one after it compiles nothing
+
 Two cases more replace all files of a module by those of another text of it, in another project, while the build runs:
 
     rewrite-outside      P.M imports P.D, P.E and P.Slow, and says the value of P.D's `sharedValue`, 2. P.E and P.Slow
@@ -79,6 +108,9 @@ BEFORE, AFTER = 2000, 6000
 LAKEFILE = 'name = "t"\ndefaultTargets = ["T"]\n\n[[lean_lib]]\nname = "T"\n'
 WITH_DEP = 'name = "app"\ndefaultTargets = ["Consumer"]\n\n[[require]]\nname = "t"\npath = "dep"\n\n[[lean_lib]]\nname = "Consumer"\nroots = ["T.C"]\n'
 DEP = 'name = "t"\ndefaultTargets = ["T"]\n\n[[lean_lib]]\nname = "T"\nroots = ["T.A", "T.B"]\n'
+# The package `dep` with T.C too, and a project that requires it by its path
+PACKAGE = 'name = "t"\ndefaultTargets = ["T"]\n\n[[lean_lib]]\nname = "T"\nroots = ["T.A", "T.B", "T.C"]\n'
+WITH_PACKAGE = 'name = "app"\ndefaultTargets = ["App"]\n\n[[require]]\nname = "t"\npath = "dep"\n\n[[lean_lib]]\nname = "App"\n'
 C = f"""import T.B
 import Lean.Elab.Command
 
@@ -90,17 +122,24 @@ run_cmd IO.sleep {AFTER}
 
 def c : Nat := b + 1
 """
+# Above T.C in the cases that bounce at more than one compile of T.C, where T imports it
+D = "import T.C\n\n#eval c\n\ndef d : Nat := c + 1\n"
 # The value of `b` at first, where T.B compiles in the build, and that of `semantic-`
 BASE, PUBLISHED, SEMANTIC = "a + 5", "a + 4", "70"
 # Where one of these gives an `.olean` with as many bytes as BASE, that is the one of `swap`
 SWAPS = ("a + 6", "a + 7", "a + 8", "a + 9", "a + 3")
 
 
-def sources(dep=False, b=BASE):
-    at = "dep/" if dep else ""
-    files = {f"{at}T/A.lean": "def a : Nat := 1\n", f"{at}T/B.lean": f"import T.A\n\ndef b : Nat := {b}\n", "T/C.lean": C}
+def sources(dep=False, b=BASE, above=False, package=False):
+    at = "dep/" if dep or package else ""
+    files = {f"{at}T/A.lean": "def a : Nat := 1\n", f"{at}T/B.lean": f"import T.A\n\ndef b : Nat := {b}\n"}
+    if package:
+        return files | {"dep/T/C.lean": C, "dep/lakefile.toml": PACKAGE, "lakefile.toml": WITH_PACKAGE, "App.lean": "import T.C\n"}
+    files["T/C.lean"] = C
     if dep:
         return files | {"lakefile.toml": WITH_DEP, "dep/lakefile.toml": DEP}
+    if above:
+        return files | {"lakefile.toml": LAKEFILE, "T/D.lean": D, "T.lean": "import T.D\n"}
     return files | {"lakefile.toml": LAKEFILE, "T.lean": "import T.C\n"}
 
 
@@ -122,12 +161,26 @@ STOPS = {
 STOP_THERE = "the service is asked"
 # The cases in which the build after the one with the write compiles nothing: the write was found in that build
 QUIET_NEXT = ("semantic-before",)
+# Where the plug-in looks at what the compiles that ended were handed, before the engine writes their records (a stop), and the
+# cases of bounce-swap that hold the build there, by the end of their name
+LOOKED = "compiles are looked at"
+HELD = ("killed", "second-build", "package-build")
+# The cases of bounce-swap that bounce at more than one compile of T.C, by the end of their name, with at how many (None: at each)
+AGAIN = {"twice": 2, "always": None}
+# How long a build is held there at most, in seconds: the stop itself lets go after 60
+HELD_FOR = 45
+# How long the build in the package's directory may take to say that it waits for a lock, or to end, in seconds, while the
+# first is held. It compiles T.A, T.B and T.C itself, which takes about 11 s
+WAITS_FOR = 30
+# The other builds while one is held, by the name of their checkout
+WHERE = {"other": "a build in another checkout with the same store", "same": "a second build in the same directory"}
 CASES = (
     [f"idle-{how}" for how in IN_PLACE + ("rename", "hardlink") + SAME + ("swap",)]
     + [f"queued-{how}" for how in ("cp", "rename", "swap")]
     + [f"before-{how}" for how in IN_PLACE + ("rename", "hardlink") + SAME + ("swap",)]
     + [f"open-{how}" for how in IN_PLACE + SAME + ("swap", "swap-new-time")]
-    + ["bounce-putback", "bounce-swap", "bounce-swap-new-time"]
+    + ["bounce-putback", "bounce-swap", "bounce-swap-new-time", "bounce-swap-killed", "bounce-swap-second-build"]
+    + ["bounce-swap-package-build", "bounce-swap-twice", "bounce-swap-always"]
     + ["publish-before", "publish-before-cp", "publish-after", "publish-after-cp", "renamed", "renamed-cp", "renamed-rename"]
     + [f"semantic-{time}" for time in ("idle", "queued", "before", "open", "publish-before", "publish-after", "renamed")]
     + [f"dep-{time}-{how}" for time in ("idle", "before") for how in ("putback", "rename", "size", "churn")]
@@ -330,8 +383,9 @@ def do(how, path, content):
     return path.read_bytes() != was
 
 
-def mapping(process, victim):
-    """The `lean` of T.C, once it has this file mapped: a process of the build's session whose maps name it."""
+def leans(process, victim):
+    """Each `lean` of T.C or T.D in the build's session now: (its process, its module, whether it has this file mapped)."""
+    found = []
     for entry in pathlib.Path("/proc").iterdir():
         if not entry.name.isdigit():
             continue
@@ -340,11 +394,168 @@ def mapping(process, victim):
             fields = stat[stat.rindex(")") + 2 :].split()
             if stat[stat.index("(") + 1 : stat.rindex(")")] != "lean" or int(fields[3]) != process.pid:
                 continue
-            if "C.lean" in (entry / "cmdline").read_bytes().decode(errors="replace") and str(victim) in (entry / "maps").read_text():
-                return int(entry.name)
+            words = (entry / "cmdline").read_bytes().decode(errors="replace")
+            module = next((f"T.{name}" for name in "CD" if f"{name}.lean" in words), None)
+            if module:
+                found.append((int(entry.name), module, str(victim) in (entry / "maps").read_text()))
         except (OSError, ValueError, IndexError):
             continue
-    return None
+    return found
+
+
+def mapping(process, victim):
+    """The `lean` of T.C, once it has this file mapped: a process of the build's session whose maps name it."""
+    return next((pid for pid, module, maps in leans(process, victim) if module == "T.C" and maps), None)
+
+
+def bounce_again(case, one, victim, write, how, times):
+    """Bounce-swap at each of the first `times` compiles of T.C in one build, or at each where `times` is None. T imports T.D,
+    which imports T.C."""
+    process = one.start()
+    seen, bounced, pending, running = {}, [], None, 0
+    while process.poll() is None or pending:
+        now = time.monotonic()
+        for pid, module, maps in leans(process, victim):
+            seen.setdefault(pid, (module, now))
+            if module == "T.C" and maps and pending is None and pid not in bounced and (times is None or len(bounced) < times):
+                bounced.append(pid)
+                # T.C reads the value of `b` about BEFORE after it loaded the file, and waits AFTER then
+                pending = (now + (BEFORE + AFTER / 2) / 1000, pid, *write(victim))
+        if pending and (now >= pending[0] or process.poll() is not None):
+            _, pid, original, stat = pending
+            # The build may stop that `lean` before, as it put back the file from the store
+            running += pathlib.Path(f"/proc/{pid}").exists()
+            write_in_place(victim, original, False)
+            if how != "cp":
+                os.utime(victim, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            pending = None
+        time.sleep(0.02)
+    done = one.ended(process)
+    compiles = {name: sorted(when for module, when in seen.values() if module == name) for name in ("T.C", "T.D")}
+    c, d = compiles["T.C"], compiles["T.D"]
+    case.say(f"the build in which the bytes came and went at {len(bounced)} compiles of T.C: {done}")
+    case.say(f"`lean` ran for T.C {len(c)} times, and for T.D {len(d)} times, {short(f'{when - c[0]:.1f} s' for when in d) if c else ''} after the first of T.C began")
+    for line in done.said(6):
+        case.say(f"   it says: {line[:300]}")
+    case.say(f"the `lean` of T.C still ran when the bytes were put back at {running} of them")
+    if not case.known("the bytes came and went while the `lean` of T.C ran, once at least", running):
+        return
+    if times is not None:
+        case.check("it ends with 0", done.code == 0, done.text[-900:])
+        case.check(f"T.C compiled {times + 1} times at least in it", len(c) > times, f"{len(c)} times")
+        case.same(one, "right after it")
+        case.ends_well("the next build", one.build())
+        case.same(one, "after it")
+        case.sees(one)
+        case.quiet(one, "then")
+        return
+    named = [line for line in done.text.splitlines() if line.startswith("failed") and "T.C" in line and "lib/lean/T/B.olean" in line]
+    case.check("it ends with 1", done.code == 1, done.text[-900:])
+    case.check("its output says that T.C failed, and names the file", bool(named), done.text[-900:])
+    case.say(f"   the line: {named[0][:300]}" if named else "   no line names both")
+    case.check("T.D did not compile once the last compile of T.C began", not [when for when in d if when > c[-1]], short(f"{when - c[-1]:.1f} s" for when in d))
+    case.ends_well("the next build", one.build())
+    case.same(one, "after it")
+    case.sees(one)
+    case.quiet(one, "then")
+
+
+def held_at_look(case, one, process, held_as):
+    """The build in which the write came, held where the plug-in looks at what the compiles that ended were handed, before the
+    engine writes their records. It is killed there; or meanwhile another checkout with the same store builds, and so does the
+    same directory; or, where T.C is in the package `dep`, so does the package's own directory."""
+    reached = until(lambda: one.reached(LOOKED), 120, while_=lambda: process.poll() is None)
+    began = time.monotonic()
+    if not case.known(f"the build comes to the stop `{LOOKED}`", reached, "is it built with debug assertions?"):
+        one.let_go(LOOKED)
+        one.ended(process)
+        return
+    if held_as == "killed":
+        done = one.ended(process, kill=True)
+        one.let_go(LOOKED)
+        case.say(f"the build in which the write came, killed at the stop: {done}")
+        case.ends_well("the next build", one.build())
+        case.same(one, "after it")
+        case.sees(one)
+        case.quiet(one, "then")
+        return
+    if held_as == "package-build":
+        return package_build(case, one, process)
+    other, same = Checkout(case, "other", one.store), Checkout(case, "same", one.store, root=one.tree)
+    other.put(one.files)
+    same.put(one.files)
+    started = {other: other.start(), same: same.start()}
+    # One that ends while the first is held is looked at at once: the first writes nothing then
+    for each, second in started.items():
+        if not until(lambda second=second: second.poll() is not None, max(0.0, began + HELD_FOR - time.monotonic())):
+            continue
+        done = each.ended(second)
+        case.known("the first build is still held when it ends", process.poll() is None and one.reached(LOOKED))
+        if each is same and done.code == 2 and "another engine works in" in done.text and not done.ran:
+            case.say(f"{WHERE[each.name]} ended at once while the first was held, and says why: {done}")
+            continue
+        case.ends_well(f"{WHERE[each.name]}, which ended while the first was held,", done)
+        case.same(each, "after it")
+    late = {each: second for each, second in started.items() if second.returncode is None}
+    for each in late:
+        waits = [line for line in each.log.read_text().splitlines() if "waits for the lock" in line]
+        case.say(f"{WHERE[each.name]} still runs {HELD_FOR} s after the first came to the stop; it says: {short(waits)}")
+    one.let_go(LOOKED)
+    first = one.ended(process)
+    for each, second in late.items():
+        case.ends_well(f"{WHERE[each.name]}, which ended after the first went on,", each.ended(second))
+    case.say(f"the build in which the write came: {first}")
+    for line in first.said(4):
+        case.say(f"   it says: {line[:300]}")
+    case.ends_well("the first build, once it went on,", first)
+    for each in (one, other):
+        case.same(each, "once all three ended")
+    case.sees(one)
+    for each in (one, other):
+        case.quiet(each, "then")
+
+
+def package_build(case, one, process):
+    """The project's build, which compiled the package's T.C, is held before the records of that compile are written. A build in
+    the package's own directory, with the same store, starts. The first goes on once that build ended, or says that it waits for
+    a lock, or after WAITS_FOR."""
+    package = Checkout(case, "package", one.store, root=one.tree / "dep")
+    package.put({name.removeprefix("dep/"): text for name, text in one.files.items() if name.startswith("dep/")})
+    second, victim = package.start(), one.tree / "dep/.lake/build/lib/lean/T/B.olean"
+    # Whether it compiles T.C itself while the first is held, or says that it waits for a lock
+    began, compiles, waits = time.monotonic(), set(), False
+    while time.monotonic() < began + WAITS_FOR and second.poll() is None and not waits:
+        compiles |= {pid for pid, module, _ in leans(second, victim) if module == "T.C"}
+        waits = "waits for the lock" in package.log.read_text()
+        time.sleep(0.05)
+    case.say(f"while the first was held, a `lean` of T.C of the build in the package's directory ran {len(compiles)} times")
+    if second.poll() is not None:
+        # It ended while the first was held, which writes nothing then: it is looked at at once
+        done = package.ended(second)
+        case.known("the first build is still held when it ends", process.poll() is None and one.reached(LOOKED))
+        case.ends_well("the build in the package's directory, which ended while the first was held,", done)
+        case.same(package, "after it")
+        second = None
+    else:
+        said = [line for line in package.log.read_text().splitlines() if "waits for the lock" in line]
+        case.say(f"the build in the package's directory {'says that it waits for a lock' if waits else f'still runs after {WAITS_FOR} s'}: {short(said)}")
+    one.let_go(LOOKED)
+    first = one.ended(process)
+    if second is not None:
+        case.ends_well("the build in the package's directory, which ended after the first went on,", package.ended(second))
+    case.say(f"the build in which the write came: {first}")
+    for line in first.said(4):
+        case.say(f"   it says: {line[:300]}")
+    case.ends_well("the first build, once it went on,", first)
+    for each in (one, package):
+        case.same(each, "once both ended")
+    case.sees(one)
+    # Each build wrote files that the other was handed, so the next one may compile again; the one after it may not
+    for each in (one, package):
+        case.ends_well(f"the next build, {each.name},", each.build())
+        case.same(each, "after it")
+    for each in (one, package):
+        case.quiet(each, "then")
 
 
 def one_case(case, name):
@@ -352,9 +563,15 @@ def one_case(case, name):
         return rewrite(case, name == "rewrite-compiletime")
     if name == "put-back":
         return put_back(case)
-    dep, time_, how, what = parse(name)
+    held_as = next((end for end in HELD if name.endswith(f"-{end}")), None)
+    again_as = next((end for end in AGAIN if name.endswith(f"-{end}")), None)
+    end = held_as or again_as
+    dep, time_, how, what = parse(name.removesuffix(f"-{end}") if end else name)
+    # In `bounce-swap-package-build` T.A, T.B and T.C are in the package `dep`, where the swap takes the `.olean` of `dep-`
+    package = held_as == "package-build"
+    dep = dep or package
     at = "dep/" if dep else ""
-    files = sources(dep)
+    files = sources(dep, above=bool(again_as), package=package)
     one = Checkout(case, "tree", case.dir / "store")
     one.put(files)
     victim = (one.tree / at / ".lake/build/lib/lean/T/B.olean").resolve(strict=False)
@@ -369,9 +586,9 @@ def one_case(case, name):
         files = one.files
 
     def olean(value):
-        code, _, text = nothing.of(sources(dep, value))
+        code, _, text = nothing.of(sources(dep, value, package=package))
         case.known(f"`lake build` from nothing of b := {value} ends well", code == 0, text)
-        return (nothing.tree(sources(dep, value)) / at / ".lake/build/lib/lean/T/B.olean").read_bytes() if code == 0 else None
+        return (nothing.tree(sources(dep, value, package=package)) / at / ".lake/build/lib/lean/T/B.olean").read_bytes() if code == 0 else None
 
     content = {}
     if what == "semantic":
@@ -399,13 +616,17 @@ def one_case(case, name):
     if time_ == "idle":
         write(victim)
         done = one.build()
+    elif again_as:
+        return bounce_again(case, one, victim, write, how, AGAIN[again_as])
     else:
         stop = STOPS.get(time_)
         if time_ == "before" and case.options.service.get("LAKE_REMOTE_EXEC"):
             stop = STOP_THERE
         if stop:
             one.arm(stop)
-        process = one.start(held=bool(stop))
+        if held_as:
+            one.arm(LOOKED)
+        process = one.start(held=bool(stop or held_as))
         if stop:
             reached = until(lambda: one.reached(stop), 120, while_=lambda: process.poll() is None)
             at_what = f"the stop `{stop}`"
@@ -416,6 +637,8 @@ def one_case(case, name):
         if not case.known(f"the build comes to {at_what}", reached, "is it built with debug assertions?" if stop else ""):
             if stop:
                 one.let_go(stop)
+            if held_as:
+                one.let_go(LOOKED)
             one.ended(process)
             return
         path = victim
@@ -432,6 +655,8 @@ def one_case(case, name):
                 write_in_place(path, original, False)
                 if how != "cp":
                     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        if held_as:
+            return held_at_look(case, one, process, held_as)
         if stop:
             one.let_go(stop)
         done = one.ended(process)
