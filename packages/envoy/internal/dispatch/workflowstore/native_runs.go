@@ -37,7 +37,7 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string
 		select a.id::text, a.task_id, a.task_key, a.team_project, a.plan_id, a.plan_version, a.task, a.started_at, coalesce(a.fix_check, ''),
 		       l.launch, coalesce(l.session, ''), coalesce(l.retired, false), coalesce(l.agent_key, ''), l.placement, l.execution_model, l.ended_at,
 		       coalesce(r.id::text, ''), coalesce(r.summary, ''), coalesce(r.commit_id, ''), r.result_pull_request,
-		       r.rating, r.rating_reason, coalesce(r.task_decision, ''), r.received_at, accepted.at, slot.cancelled or slot.attempt is distinct from a.id,
+		       r.rating, r.rating_reason, coalesce(r.task_decision, ''), r.received_at, accepted.at, slot.attempt is distinct from a.id,
 		       exists (select 1 from public.workflow_task_import_continuations c where c.issue_key = a.issue_key and c.run_id = a.id)
 		from public.workflow_task_attempts a
 		left join public.workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = a.id
