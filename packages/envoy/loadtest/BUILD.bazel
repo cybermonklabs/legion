@@ -645,6 +645,7 @@ go_library(
         "restart.go",
         "restartreport.go",
         "restore.go",
+        "restore_rights.go",
         "restore_sealed.go",
         "restore_sealed_archive.go",
         "restore_sealed_objects.go",
@@ -1902,6 +1903,7 @@ go_test(
 # gazelle:exclude dump_write_test.go
 # gazelle:exclude restore_accept_dump_test.go
 # gazelle:exclude restore_output_test.go
+# gazelle:exclude restore_rights_test.go
 # gazelle:exclude restore_sealed_archive_test.go
 # gazelle:exclude restore_sealed_fixture_test.go
 # gazelle:exclude restore_sealed_objects_test.go
@@ -1929,6 +1931,7 @@ go_test(
         "own_postgres_test.go",
         "restore_accept_dump_test.go",
         "restore_output_test.go",
+        "restore_rights_test.go",
         "restore_sealed_archive_test.go",
         "restore_sealed_fixture_test.go",
         "restore_sealed_objects_test.go",
@@ -1971,6 +1974,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
