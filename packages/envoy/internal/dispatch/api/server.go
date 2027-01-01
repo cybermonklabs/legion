@@ -603,6 +603,18 @@ func register(mux RouteMux, lifetime context.Context, deps core.Deps) *server {
 	return registerWith(mux, lifetime, deps, core.PackageRegistries())
 }
 
+type routeConstructionTimingKey struct{}
+
+func WithRouteConstructionTimingForTest(ctx context.Context, mark func(string)) context.Context {
+	return context.WithValue(ctx, routeConstructionTimingKey{}, mark)
+}
+
+func markRouteConstruction(ctx context.Context, phase string) {
+	if mark, ok := ctx.Value(routeConstructionTimingKey{}).(func(string)); ok {
+		mark(phase)
+	}
+}
+
 func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, registries core.RouteRegistries) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
@@ -639,9 +651,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		apiaccess.LiveAgentView:  {Start: (&apiaccess.Server{Server: s.Server}).StartAgentView},
 	}
 	s.EscapeNoticeParties = text.EscapeNoticeParties
+	markRouteConstruction(lifetime, "prepare-server")
 	if set.Has(roles.API) {
 		requestkit.Of(s.Server).TakeBootMark()
 	}
+	markRouteConstruction(lifetime, "boot-mark")
 	s.EventRelay = requestkit.NewEventStreamRelay(s.Server, lifetime)
 	// The relay's settle notices the waiting requests of this process read (R5,
 	// delivery_intent_wait.go): one handler for the channel the relay's settle notifies and one
@@ -685,7 +699,9 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	}
 	s.startTestHooks(lifetime)
 	s.OpenAPIV2Handler, s.OpenAPIInternalHandler = s.getOpenAPIV2, s.getOpenAPIInternal
+	markRouteConstruction(lifetime, "prepare-services")
 	routes, brokerRoutes := s.routesWithBrokerReplays()
+	markRouteConstruction(lifetime, "declare-routes")
 	s.BrokerRoutes = brokerRoutes
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
 	s.DeploysRefusal = deploysOnlyRefusal(routes)
@@ -696,6 +712,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	if refused := apiusecases.CallerRuleRefusals(core.RoutesAndEntries(checked), core.SocketMounts); len(refused) > 0 {
 		panic("api.Register: the route table holds a route whose caller rule cannot be mounted: " + strings.Join(refused, "; "))
 	}
+	markRouteConstruction(lifetime, "validate-callers")
 	if set.Has(roles.API) {
 		s.mountRouteTable(mux, routes, checked)
 	}
@@ -705,6 +722,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	if set.Has(roles.API) {
 		liveSocketPath.Handle(mux, s.liveSocketHandler((&apiaccess.Server{Server: s.Server}).ServeLiveSocket))
 	}
+	markRouteConstruction(lifetime, "finish")
 	return s
 }
 
@@ -718,6 +736,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
 		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
 	}
+	markRouteConstruction(s.Lifetime, "validate-mount")
 	composed := composedRoutes(s.Deps.Routes, routes)
 	composedV1, composedV2 := requestkit.ServedAt(core.ApiV1, composed), requestkit.ServedAt(core.ApiV2, composed)
 	apigoing2.RegisterGoingState(s.Server, slices.Concat(composedV1, composedV2))
@@ -737,12 +756,14 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	s.ReferenceReads = referenceReadsMux(s, routes)
 	agentReads := apigoing2.RegisterGoingAgentReads(s.Server)
 	goingWrites := apigoing2.RegisterGoingWrites(s.Server)
+	markRouteConstruction(s.Lifetime, "index-and-bind-reads")
 	for _, route := range routes {
 		handler := s.routeHandler(route)
 		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
 		apigoing2.RegisterGoingAgentRead(agentReads, route, handler)
 		apigoing2.RegisterGoingWrite(goingWrites, route, handler)
 	}
+	markRouteConstruction(s.Lifetime, "mount-handlers")
 }
 
 func (s *server) mountDocumentSocket(mux RouteMux) {

@@ -479,6 +479,14 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		register = api.RegisterForTest
 	}
 	accessPhase("prepare-mux")
+
+	if accessTiming {
+		accessRouteStarted := time.Now()
+		lifetime = api.WithRouteConstructionTimingForTest(lifetime, func(phase string) {
+			t.Logf("access-route-phase %s ns=%d", phase, time.Since(accessRouteStarted).Nanoseconds())
+			accessRouteStarted = time.Now()
+		})
+	}
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
 	accessPhase("register")
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
