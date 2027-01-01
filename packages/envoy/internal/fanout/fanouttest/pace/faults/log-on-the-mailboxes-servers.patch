@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/sets.go b/packages/envoy/internal/fanout/fanouttest/sets.go
+--- a/packages/envoy/internal/fanout/fanouttest/sets.go
++++ b/packages/envoy/internal/fanout/fanouttest/sets.go
+@@ -21,7 +21,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if servers == topology.LogServers {
++	if servers == 0 && servers == topology.LogServers {
+ 		return s.Log, nil
+ 	}
+ 	return s.Mailboxes, nil
