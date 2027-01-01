@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,6 +27,25 @@ func TestEachListOfTheOneSourceRunCountsForAFamilyOfTheJudge(t *testing.T) {
 		if familyOfRequest(call.Method, strings.Replace(call.Path, "//", "/a-run/", 1)).Family == "" {
 			t.Errorf("%s: %s %s is in no family", list.Name, call.Method, call.Path)
 		}
+	}
+}
+
+func TestEachRequestThatIsSentAloneIsOfARouteOfTheServer(t *testing.T) {
+	t.Parallel()
+	seen := map[string]onesource.Word{}
+	for _, one := range onesource.Others("somebody@example.invalid") {
+		if one.Word != "" {
+			continue
+		}
+		call := one.Request(onesource.Target{ID: "ACME-1", Who: "somebody@example.invalid"}, onesource.Times{})
+		route := familyOfRequest(call.Method, call.Path)
+		if route.Family == "" {
+			t.Errorf("%s: %s %s is no route of the server", one.Name, call.Method, call.Path)
+		}
+		if first, twice := seen[route.Name]; twice && route.Name != "GET /api/v1/references/questions" {
+			t.Errorf("%s and %s are both of %s", first, one.Name, route.Name)
+		}
+		seen[route.Name] = one.Name
 	}
 }
 
@@ -113,5 +134,45 @@ func TestTheProjectsOfACloneHaveToBePublicUntilTheLoadEnds(t *testing.T) {
 	execute(`create schema ` + restoreSourceSchema + `; create table ` + restoreSourceSchema + `.source (record jsonb); insert into ` + restoreSourceSchema + `.source values ('{"kind": "` + copySourceSeed + `"}')`)
 	if err := look(missing, time.Hour); err != nil {
 		t.Errorf("a copy that was made from a seed needs a list: %v", err)
+	}
+}
+
+func TestEachFamilyAndEachRouteOfTheJudgesReportGetsAVerdict(t *testing.T) {
+	t.Parallel()
+	const many, one = "GET /api/v1/issues/{key}/comments", "GET /api/v1/comments/{id}"
+	hours := func(took float64) (out []onesource.Hour) {
+		delta := map[string]float64{}
+		httpObs(delta, "GET", "/api/v1/issues/{key}/comments", "2xx", slices.Repeat([]float64{0.02}, 5000)...)
+		httpObs(delta, "GET", "/api/v1/comments/{id}", "2xx", slices.Repeat([]float64{took}, 20)...)
+		whole, sent := 1.0, 0.95
+		made := report{Run: reportRun{Window: reportWindow{From: winStart, To: winStart.Add(time.Hour)}}, Measures: append(runJudgeMeasures(judgeInput{
+			Window: windowSeries{Delta: delta}, Families: []routeClass{{familyComments, kindRead}, {familySearch, kindWrite}},
+			RouteDaily: map[string]int64{many: 1577295, one: 135420}, PlannedRoutes: []string{many, one},
+		}), measure{ID: "load.sent_over_offered", Value: &whole, Limit: &sent, Unit: unitRatio, Gated: true, State: measurePass})}
+		raw, err := json.Marshal(made)
+		if err != nil {
+			t.Fatal(err)
+		}
+		judged, err := onesource.ReadJudged(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hour := onesource.Hour{From: winStart, To: winStart.Add(time.Hour)}
+		if hour.With(onesource.NewLog(io.Discard, time.Now), judged, familyOfRequest); hour.Broken != "" {
+			t.Fatal(hour.Broken)
+		}
+		return []onesource.Hour{hour, hour, hour}
+	}
+	search := onesource.FamilyName("search", "write")
+	for took, missed := range map[float64][]string{0.02: {"p95 of " + search, "p99 of " + search}, 9: {"p95 of " + one, "p99 of " + one, "p95 of " + search, "p99 of " + search}} {
+		var judged, failed []string
+		for _, v := range onesource.JudgeRuns(hours(0.02), hours(took)) {
+			if judged = append(judged, v.Number); !v.Pass {
+				failed = append(failed, v.Number)
+			}
+		}
+		if len(judged) != 8 || !slices.Equal(failed, missed) {
+			t.Errorf("a route takes %v s with the head: judged are %q, and %q did not pass; want eight and %q", took, judged, failed, missed)
+		}
 	}
 }

@@ -51,6 +51,9 @@ func (h *Here) Clone(_ context.Context, half int, _ string) (Cloned, error) {
 	return clone.Cloned, nil
 }
 
+// Copied is the copy of production that the clone of this half was made from.
+func (h *Here) Copied(_ context.Context, half int) (string, error) { return h.Clones[half-1].Copy, nil }
+
 // Stands says why the database of the half cannot be reached.
 func (h *Here) Stands(ctx context.Context, half int) error {
 	return onDatabase(ctx, h.Clones[half-1].Config, func(*pgx.Conn) error { return nil })

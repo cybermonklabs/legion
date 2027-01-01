@@ -16,10 +16,12 @@ import (
 
 // Answers is what people decide about the clones while a run goes on. Repairs are the files that repair
 // rows of a clone, in their order. OneTime says for a table of what a build does once for its release
-// whether its first measurement waits for the end of that or runs beside it.
+// whether its first measurement waits for the end of that or runs beside it. Confirmed gives for a family
+// or a route that touches no table of ours the place where a person has said so.
 type Answers struct {
-	Repairs []string
-	OneTime map[string]Word
+	Repairs   []string
+	OneTime   map[string]Word
+	Confirmed map[string]string
 }
 
 // The two answers of OneTime.
@@ -32,14 +34,17 @@ type unanswered struct{ error }
 
 func (u unanswered) Unwrap() error { return u.error }
 
+var confirmedLine = regexp.MustCompile(`\A(.+)=(dispatch://[A-Z][A-Z0-9]*-[0-9]+/(?:comment|ask)/[0-9a-f-]{36})\z`)
+
 var oneTimeLine = regexp.MustCompile(`\A([a-z0-9_]+` + onceTable + `)=(wait|beside)\z`)
 
 // AnswersIn reads the answers from a directory, such as a mounted ConfigMap, whose changes reach a pod
 // that runs. one-time has <table>=wait or <table>=beside in each line. repair-1.sql, repair-2.sql and so
-// on are the files that repair rows, each with its SHA-256 in a file of that name with .sha256.
+// on are the files that repair rows, each with its SHA-256 in a file of that name with .sha256. confirmed
+// has <family or route>=<dispatch://... of the comment or the answer that says so> in each line.
 func AnswersIn(dir string) (Answers, error) {
 	const step = "the answers of the run"
-	said := Answers{OneTime: map[string]Word{}}
+	said := Answers{OneTime: map[string]Word{}, Confirmed: map[string]string{}}
 	lines, err := os.ReadFile(filepath.Join(dir, "one-time"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return said, Fail(step, err)
@@ -50,6 +55,19 @@ func AnswersIn(dir string) (Answers, error) {
 			return said, Refuse("a line of one-time is not <table>_repair=wait or <table>_repair=beside")
 		}
 		said.OneTime[one[1]] = Word(one[2])
+	}
+	if lines, err = os.ReadFile(filepath.Join(dir, "confirmed")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return said, Fail(step, err)
+	}
+	for line := range strings.Lines(string(lines)) {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		one := confirmedLine.FindStringSubmatch(line)
+		if one == nil {
+			return said, Refuse("a line of confirmed is not <family or route>=<dispatch://... of a comment or an answer>")
+		}
+		said.Confirmed[one[1]] = one[2]
 	}
 	all, err := filepath.Glob(filepath.Join(dir, "repair-*.sql"))
 	if err != nil {

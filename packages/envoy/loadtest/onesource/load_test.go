@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -18,7 +20,14 @@ import (
 	"github.com/sjawhar/envoy/loadtest/onesource"
 )
 
-const judgeReport = `{"measures": [
+var (
+	judgedFrom = time.Date(2027, 1, 14, 7, 0, 0, 0, time.UTC)
+	judgedTo   = judgedFrom.Add(time.Hour)
+)
+
+const judgeReport = `{"run": {"server_commit": "aaa", "window": {"from": "2027-01-14T07:00:00Z", "to": "2027-01-14T08:00:00Z"}},
+	"minutes": [{"5xx": 3, "resets": 1, "aborted": 0}, {"5xx": 2}], "refusals": {"entries": [{"codes": {"OVERLOADED": 4, "a-planted-word": 1}}]},
+	"measures": [
 	{"id": "family.comments.read.p95", "value": 0.25, "unit": "s", "limit": 0.3, "gated": true, "state": "pass"},
 	{"id": "family.comments.write.p99", "value": 2.5, "unit": "s", "limit": 2, "gated": true, "state": "fail"},
 	{"id": "family.comments.read.5xx_rate", "value": 0, "unit": "ratio", "limit": 0.001, "gated": true, "state": "pass"},
@@ -31,7 +40,11 @@ const judgeReport = `{"measures": [
 	{"id": "replay.GET /api/v1/issues/{key}/comments?after=x&limit=20.answered", "value": 200, "unit": "count", "gated": false, "state": "pass"},
 	{"id": "replay.POST /a-route/that/nobody/knows close.answered", "value": 7, "unit": "count", "gated": false, "state": "pass"},
 	{"id": "replay.GET /api/v1/issues/{key}/comments.sent", "value": 9999, "unit": "count", "gated": false, "state": "pass"},
-	{"id": "route.GET /api/v1/issues/{key}.p95", "value": 0.9, "unit": "s", "limit": 0.3, "gated": true, "state": "fail"},
+	{"id": "family.search.write.p95", "value": null, "unit": "s", "limit": 1, "gated": false, "state": "unmeasured"},
+	{"id": "family.search.write.5xx_rate", "value": null, "unit": "ratio", "limit": 0.001, "gated": false, "state": "unmeasured"},
+	{"id": "route.POST /api/v1/issues/{key}/artifacts.p99", "value": 9, "unit": "s", "limit": 2, "gated": false, "state": "fail"},
+	{"id": "route.GET /api/v1/projects/{key}/artifacts.p95", "value": 0.7, "unit": "s", "gated": false, "state": "pass"},
+	{"id": "route.GET /api/v1/projects/{key}/artifacts.largest_answer_bytes", "value": 7, "unit": "bytes", "gated": false, "state": "pass"},
 	{"id": "db.cpu.p95_1m", "value": 0.41, "unit": "ratio", "limit": 0.65, "gated": true, "state": "pass"},
 	{"id": "db.cpu.max_1m", "value": null, "unit": "ratio", "gated": true, "state": "unmeasured"},
 	{"id": "family.comments.write.5xx_rate", "value": 0.002, "unit": "ratio", "limit": 0.001, "gated": true, "state": "fail"},
@@ -41,8 +54,8 @@ const judgeReport = `{"measures": [
 	{"id": "load.route_calls", "value": 3, "unit": "count", "limit": 0, "gated": true, "state": "pass, not yet explained: lighter than production"},
 	{"id": "copy.snapshot_to_build_hours", "value": 30, "unit": "h", "limit": 24, "gated": true, "state": "fail"},
 	{"id": "run.ready_to_start_hours", "value": 1, "unit": "h", "limit": 24, "gated": true, "state": "pass"},
-	{"id": "load.sent_over_offered", "value": 0.99, "unit": "ratio", "limit": 0.95, "gated": false, "state": "pass"}],
-	"route_daily": {"GET /api/v1/issues/{key}/comments": 9000}}`
+	{"id": "load.socket_opens.GET /ws/live", "value": 3, "unit": "count", "limit": 9, "gated": false, "state": "fail"},
+	{"id": "load.sent_over_offered", "value": 0.99, "unit": "ratio", "limit": 0.95, "gated": false, "state": "pass"}]}`
 
 func TestTheJudgesReportGivesTheFamiliesInMilliseconds(t *testing.T) {
 	t.Parallel()
@@ -60,6 +73,20 @@ func TestTheJudgesReportGivesTheFamiliesInMilliseconds(t *testing.T) {
 	}
 	if !slices.Equal(judged.Unread, []string{"p95 of the routes of shares, read"}) || len(judged.Unlike) > 0 || !slices.Equal(judged.Besides, []string{"copy.snapshot_to_build_hours"}) {
 		t.Errorf("unread %q, of another load %q, beside it %q", judged.Unread, judged.Unlike, judged.Besides)
+	}
+	if !slices.Equal(judged.Light, []string{"load.live_sessions", "load.plan"}) || !maps.Equal(judged.Failures, map[string]int64{"5xx": 5, "resets": 1, "OVERLOADED": 4}) || judged.Commit != "aaa" || !judged.Window.From.Equal(judgedFrom) || !judged.Window.To.Equal(judgedTo) {
+		t.Errorf("less than R1 %q, failures %v, commit %q, hour %v", judged.Light, judged.Failures, judged.Commit, judged.Window)
+	}
+	var loose []string
+	for _, one := range judged.Ungated {
+		loose = append(loose, fmt.Sprint(one.Name, " | ", one.Limit, " | ", one.Value != nil, " | ", one.Why))
+	}
+	if want := []string{
+		"p95 of the routes of search, write | 1000 | false | the hour held no request of it",
+		"p99 of POST /api/v1/issues/{key}/artifacts | 2000 | true | a part of the load that stands in for another service can have made it",
+		"p95 of GET /api/v1/projects/{key}/artifacts | 0 | true | the judge gives it no limit",
+	}; !slices.Equal(loose, want) || *judged.Ungated[1].Value != 9000 {
+		t.Errorf("not held to a limit are %q; want %q", loose, want)
 	}
 	errors := []onesource.Number{
 		{Name: "the share of answers 5xx of the routes of comments, read", Subject: "the routes of comments, read", Limit: 0.001},
@@ -82,6 +109,7 @@ func TestTheJudgesReportGivesTheFamiliesInMilliseconds(t *testing.T) {
 	for _, broken := range []string{
 		`a-planted-word`, `{"measures": []}`, strings.ReplaceAll(judgeReport, `"unit": "s"`, `"unit": "ms"`), strings.ReplaceAll(judgeReport, `"unit": "ratio"`, `"unit": "a-planted-word"`),
 		without("errors.all.5xx_rate"), without("family.comments.read.5xx_rate"), without("route.GET /api/v1/issues/{key}/comments.5xx_rate"), strings.Replace(judgeReport, `"value": 0.002`, `"value": null`, 1),
+		without("family.search.write.p95") + "}", strings.Replace(judgeReport, "family.search.write.p95", "family.a-planted-word.p95", 1), strings.Replace(judgeReport, "route.POST /api", "route.POST a-planted-word", 1),
 	} {
 		if _, err := onesource.ReadJudged([]byte(broken)); err == nil || strings.Contains(err.Error(), "planted") {
 			t.Errorf("%.40q: %v; want a refusal without a word of it", broken, err)
@@ -92,26 +120,33 @@ func TestTheJudgesReportGivesTheFamiliesInMilliseconds(t *testing.T) {
 func TestALoadOfAnotherKindThanTheOneThatWasOrderedBreaksItsHour(t *testing.T) {
 	t.Parallel()
 	more := func(measure string) string {
-		return strings.Replace(judgeReport, `{"measures": [`, `{"measures": [`+measure+",", 1)
+		return strings.Replace(judgeReport, `"measures": [`, `"measures": [`+measure+",", 1)
 	}
+	const another = "the judge's report is that of another hour"
 	for name, c := range map[string]struct{ report, unlike string }{
+		"another hour":                   {strings.Replace(judgeReport, "07:00:00Z", "06:00:00Z", 1), another},
+		"an hour that ends elsewhere":    {strings.Replace(judgeReport, "08:00:00Z", "08:00:03Z", 1), another},
 		"as it was ordered":              {judgeReport, ""},
-		"half of it was sent":            {strings.Replace(judgeReport, `"gated": false, "state": "pass"}],`, `"gated": false, "state": "fail"}],`, 1), "load.sent_over_offered"},
+		"half of it was sent":            {strings.Replace(judgeReport, `"gated": false, "state": "pass"}]}`, `"gated": false, "state": "fail"}]}`, 1), "load.sent_over_offered"},
 		"nobody says what was sent":      {strings.Replace(judgeReport, `"load.sent_over_offered"`, `"load.another"`, 1), "load.sent_over_offered"},
 		"a share of the load":            {more(`{"id": "load.share", "value": 0.5, "gated": false, "state": "unmeasured"}`), "load.share"},
 		"the whole share of the load":    {more(`{"id": "load.share", "value": 1, "gated": false, "state": "pass"}`), ""},
 		"one project gets more":          {more(`{"id": "load.one_project", "value": null, "gated": true, "state": "unmeasured"}`), "load.one_project"},
 		"a route far from its plan":      {more(`{"id": "load.route.GET /a-planted-word/{key}", "value": 1, "gated": true, "state": "fail"}`), "load.route"},
-		"a route of its own is too slow": {more(`{"id": "route.GET /a-planted-word/{key}.p95", "value": 1, "gated": true, "state": "fail"}`), ""},
+		"a route of its own is too slow": {more(`{"id": "route.GET /another/{key}.p95", "value": 1, "unit": "s", "limit": 0.3, "gated": true, "state": "fail"}, {"id": "route.GET /another/{key}.5xx_rate", "value": 0, "unit": "ratio", "limit": 0.001, "gated": true, "state": "pass"}`), ""},
 	} {
 		judged, err := onesource.ReadJudged([]byte(c.report))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		var log bytes.Buffer
-		hour := onesource.Hour{}
+		hour := onesource.Hour{From: judgedFrom.Add(time.Second / 2), To: judgedTo}
 		hour.With(onesource.NewLog(&log, time.Now), judged, nil)
-		if (hour.Broken != "") != (c.unlike != "") || c.unlike != "" && !strings.Contains(log.String(), `"measure":"`+c.unlike+`"`) || strings.Contains(log.String(), "planted") {
+		said := `"measure":"` + c.unlike + `"`
+		if c.unlike == another {
+			said = another
+		}
+		if (hour.Broken != "") != (c.unlike != "") || c.unlike != "" && !strings.Contains(log.String(), said) || strings.Contains(log.String(), "planted") {
 			t.Errorf("%s: broken by %q:\n%s", name, hour.Broken, log.String())
 		}
 	}
@@ -123,7 +158,7 @@ func TestAnHourTakesWhatTheJudgeSaysOfItsFamilies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hour := onesource.Hour{Numbers: []onesource.Number{{Name: "p95 of a list", Subject: "a list"}}}
+	hour := onesource.Hour{From: judgedFrom, To: judgedTo, Numbers: []onesource.Number{{Name: "p95 of a list", Subject: "a list"}}}
 	var log bytes.Buffer
 	hour.With(onesource.NewLog(&log, time.Now), judged, func(method, path string) onesource.Route {
 		if method != "GET" {
@@ -298,5 +333,32 @@ func TestALoadThatEndsTooEarlyIsSeen(t *testing.T) {
 	load, _ = commands(t, &log, `exit 3`)
 	if _, _, err := load.Start(ctx, "head-1", "", 0, time.Hour); err == nil || !strings.Contains(err.Error(), "ended before it was ready") {
 		t.Errorf("a load that never gives its hour: %v", err)
+	}
+}
+
+func TestALoadIsThatOfTheOrderOnlyWhereTheJudgeSaysSo(t *testing.T) {
+	t.Parallel()
+	without := regexp.MustCompile(`\{"id": "load\.live_sessions"[^}]*\},`).ReplaceAllString(judgeReport, "")
+	with := func(measures ...string) string {
+		return strings.Replace(without, `"measures": [`, `"measures": [`+strings.Join(measures, ",")+",", 1)
+	}
+	live, plan := `{"id": "load.live_sessions", "value": 9, "gated": false, "state": "%s"}`, `{"id": "load.plan", "gated": false, "state": "%s"}`
+	pass := []string{fmt.Sprintf(live, "pass"), fmt.Sprintf(plan, "pass")}
+	for name, c := range map[string]struct {
+		report string
+		light  []string
+	}{
+		"all of it is there":                  {with(pass...), nil},
+		"fewer sessions":                      {with(fmt.Sprintf(live, "fail"), pass[1]), []string{"load.live_sessions"}},
+		"nobody counted the sessions":         {with(fmt.Sprintf(live, "unmeasured"), pass[1]), []string{"load.live_sessions"}},
+		"another plan":                        {with(pass[0], fmt.Sprintf(plan, "fail")), []string{"load.plan"}},
+		"another multiple":                    {with(append(pass, `{"id": "load.rate_multiple", "value": 1, "gated": false, "state": "fail"}`)...), []string{"load.rate_multiple"}},
+		"more sockets opened than in the day": {with(append(pass, `{"id": "load.socket_opens.GET /ws/live", "value": 1, "gated": false, "state": "fail"}`)...), nil},
+		"the copy is older than a day":        {with(append(pass, `{"id": "run.ready_to_start_hours", "value": 30, "gated": false, "state": "fail"}`)...), nil},
+		"nobody says either":                  {without, []string{"load.live_sessions", "load.plan"}},
+	} {
+		if judged, err := onesource.ReadJudged([]byte(c.report)); err != nil || !slices.Equal(judged.Light, c.light) {
+			t.Errorf("%s: %q, %v; want %q", name, judged.Light, err, c.light)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package onesource
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -105,6 +106,25 @@ func (b *Bench) See(ctx context.Context, asked []Asked) (map[string]Seen, error)
 		}
 	}
 	return seen, nil
+}
+
+func (b *Bench) seeOthers(ctx context.Context, asked []Asked) (seen map[string]Seen, silent int, err error) {
+	if seen, err = b.See(ctx, asked); !errors.Is(err, Refuse(keptInMemory)) {
+		return seen, 0, err
+	}
+	seen = map[string]Seen{}
+	for _, one := range asked {
+		got, err := b.See(ctx, []Asked{one})
+		if errors.Is(err, Refuse(keptInMemory)) {
+			silent++
+			continue
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		seen[one.key()] = got[one.key()]
+	}
+	return seen, silent, nil
 }
 
 func (b *Bench) ask(ctx context.Context, one Asked) (rows int64, took time.Duration, err error) {
@@ -279,7 +299,8 @@ func (b *Bench) TakesRead(ctx context.Context, one Asked, seen Seen) (Taken, err
 	for _, id := range later.Commits {
 		taken.Calls[id], taken.Alone[id] = later.Calls[id], later.Alone[id]
 	}
-	taken.Commits, taken.RequestMs = later.Commits, later.RequestMs
+	taken.Commits, taken.RequestMs, taken.Aside = later.Commits, later.RequestMs, later.Aside
+	maps.DeleteFunc(taken.Aside, func(id string, _ Sends) bool { _, counts := taken.Calls[id]; return counts })
 	return taken, nil
 }
 

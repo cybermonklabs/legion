@@ -975,6 +975,13 @@ It ends with 0 only if each part passed.
 It ends with 3 where a part failed, and with 4 where no part failed and something was not judged, such as part 3 without hours left or an item with fewer than 30 runs.
 Another error ends it with 1.
 0 says nothing of the processors of the database, which a call of its own judges.
+The result says the same in one word, `passed`, `failed` or `not judged`, and why.
+
+On copies of production (`-masked`) the run takes only the hours, the pace and the head of the plan.
+With `-trial` it takes shorter ones too, goes on after a comparison that failed, or judges the second build: such a run tries the steps, its result says so, and it ends with 4 at best.
+
+A stored half goes on only with the commits and the head that it names.
+With another one the program ends, names both, and changes nothing: that run needs another name for its result.
 
 `-copy-id` is the id of the copy of production from which a clone was made: the result of a half on another copy gets another name and does not count.
 `-clone-id` is only the name that `-load-file` takes.
@@ -1040,6 +1047,10 @@ The result holds how long each load took to get ready and which hour needed a se
 
 An hour breaks off where the load ends early, where too many requests miss their turn, or where the database forgot a counted statement because its `pg_stat_statements.max` is too low.
 The log then says why, and the hour runs again; a broken hour of the later build also fails part 2.
+It breaks off too where the judge's report is that of another hour or of another build.
+Each hour that does not count stands in the record before the next one begins, and the result names it with the reason.
+An hour of the later build that began and ended with an error is for a person.
+Where a measure of the load says that it was less than that of ten times production, the result names the measure, and on copies of production nothing passes.
 
 Each build runs the load four times.
 The first time only warms the memory: the result names what was over its limit then, and nobody judges it.
@@ -1049,15 +1060,26 @@ So the run counts the rows that are due for each such job before its first serve
 Each hour counts in any case, and nobody waits for a job.
 The result names each of the three hours after which a job of the copy's own rows had less to do than before it, and each in which a server counted the search again.
 Where there is one, of either build, a person decides about the processors of the database.
+Where the original build has no whole hour for them, the later build passes if it keeps both limits in three whole hours of its own.
+A minute of the later build that is missing is never a pass.
 Judged are each family of routes, each route that more than a thousand requests a day ask for, and the list of the questions that a session follows, which no route gives.
 The result names the number of every other list and write beside them.
+The judge's report gives each of them a line, with or without requests, so it is the list of what the program has to judge.
 A number that the original build keeps within its limit, the later build has to keep too.
+So with the share of answers 5xx: where both builds miss it, the result names both shares and the kinds of errors, and a person decides.
 Where the original build misses the limit itself, the statements of one request decide: together they may read at most a tenth more pages and take on average at most a tenth longer, without the reads from disk and the waits for locks.
-To know them, the program sends each list, each write and one request of each large route of the load alone, while no server has a worker, and takes every statement that the database counted meanwhile, those of a trigger at the end of a transaction too.
-One call of a statement counts with its mean in the three hours, and with its mean alone where another family or another judged route sends it too, since many cheap calls of the others would hide a dear one.
+To know them, the program sends each list, each write and each judged route of reads alone, and takes the statements that the answer needed, those of a trigger at the end of a transaction too.
+In the cluster no server has a worker meanwhile, and on one machine the server under load runs beside it.
+One call of a statement counts with its mean in an hour.
+The request is added up within each hour, and the median of the three sums counts.
+A statement that an hour did not count, or whose counter began again in it, counts there with its mean of the other hours, and the result names it with the number of hours.
+A call counts with what it takes alone where another family or another judged route sends the statement too, and where the hour counted over a tenth more calls than the known requests explain: many cheap calls of somebody else would hide a dear one.
 For a family, each route counts by its share of the load.
+A statement that the server sends only after its answer, or that a trigger and the server both send, stands aside from the sum.
+The result lists each, and where one request causes over a tenth more of it, or only the later build sends it, a person decides.
+A family or a route without a request in the hour, or whose number the judge took no limit for because a part of the load stands in for another service, is judged by the same rule for one request where the program can send it, and is for a person where it cannot.
 Where the program can send under nine tenths of a family alone, as with websockets, every statement of the database is held to the same rule: the family passes if none of them got dearer, and a person decides if one did.
-The result names each statement that got dearer, that runs another plan or that only one build sends, and the time of the whole request beside the sum.
+The result names each statement that got dearer, that runs another plan or that only one build sends, however small it is, and the time of the whole request beside the sum.
 
 A list that returns over a tenth fewer rows on the second copy, whose data are older, has to pass for each row too.
 
@@ -1082,6 +1104,9 @@ Each answer is a file of it, and none of them has to be there:
 - `one-time` says in each line, as `<table>_repair=wait` or `<table>_repair=beside`, what to do about work that a build does once for its release, beside its own load and never beside the other build's.
   Before the first measurement of each build the run names the tables whose rows wait for such work.
   It waits for an answer, or for the end of the work, for two hours, and then measures beside it and says so.
+
+- `confirmed` says in each line, as `<family or route>=<dispatch://... of a comment or an answer>`, that a person knows that this family or route touches no table that this issue changes, and where they said so.
+  It counts only for one that no request in the hour and no request alone could judge.
 
 On a server whose files the login may read, the result also holds the time that PostgreSQL's own processes used in an hour of each build, over the time of a fixed calculation on the same machine.
 `-every-limit-missed` judges as if the original build missed every limit, so that what one request takes decides each number.

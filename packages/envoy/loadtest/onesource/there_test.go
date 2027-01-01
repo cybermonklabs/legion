@@ -189,7 +189,7 @@ func (c *cluster) attended(t *testing.T) {
 			case onesource.DoAlone:
 				answer.Items = []onesource.Item{{Subject: "a list"}}
 			case onesource.DoHour:
-				answer.Hour = &onesource.Hour{Build: string(asking.Build)}
+				answer.Hour = &onesource.Hour{Build: string(asking.Build), From: judgedFrom, To: judgedTo}
 			case onesource.DoBeside:
 				answer.Waits = &onesource.Waits{Writes: 7}
 				if err := onesource.Folder(asks).Put(ctx, fmt.Sprintf("%d.writing", n), nil); err != nil {
@@ -744,6 +744,32 @@ func TestTheWaitForACloneEndsAtItsLatestHour(t *testing.T) {
 		early, late := strings.Count(c.out.String(), `"after_its_hour":false`), strings.Count(c.out.String(), `"after_its_hour":true`)
 		if early != want[0] || late != want[1] {
 			t.Errorf("half %d says %d times before its hour and %d times after it that it waits; want %d and %d", half, early, late, want[0], want[1])
+		}
+	}
+}
+
+func TestAReportOfAnotherBuildBreaksItsHour(t *testing.T) {
+	t.Parallel()
+	c := inCluster(t)
+	c.Warm, c.Hourly, c.LoadWithin = 10*time.Minute, time.Hour, 20*time.Minute
+	if _, err := c.Clone(t.Context(), 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Serve(t.Context(), onesource.Original); err != nil {
+		t.Fatal(err)
+	}
+	const another = "the judge's report is that of another build"
+	byCommit, byDigest := judgeReport, strings.Replace(judgeReport, `"server_commit": "aaa"`, `"server_commit": "", "server_image_digest": "sha256:0123"`, 1)
+	for _, one := range []struct{ report, commit, image, broken string }{
+		{byCommit, "aaa", "image-a", ""},
+		{byCommit, "bbb", "image-a", another},
+		{byDigest, "aaa", "image-a", another},
+		{byDigest, "aaa", "image@sha256:0123", ""},
+	} {
+		c.Images[onesource.Original] = struct{ Commit, Image string }{one.commit, one.image}
+		c.write(t, "report", one.report)
+		if hour, err := c.Hour(t.Context(), onesource.Original, "one"); err != nil || hour.Broken != one.broken {
+			t.Errorf("the build is %s of %s: %q, %v; want %q", one.commit, one.image, hour.Broken, err, one.broken)
 		}
 	}
 }

@@ -566,11 +566,34 @@ func TestTheCommandHandsItsInputsToTheRun(t *testing.T) {
 	want := onesource.Options{
 		Runs: [2]onesource.Word{"i10253-11", "i10253-12"}, Half: 2, LoadHours: 1, SkipDeletion: true, Head: onesource.Fill, JudgeByPages: true, NoLimits: true,
 		FirstCounts: true, SecondBy: time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC), FaultsGoOn: true, GiveUp: true, Beat: got.Beat,
+		OfATrial: []string{"-faults-go-on", "-every-limit-missed", "-judge-control-by-pages", "-head fill", "-hour under 1h"},
 	}
 	if hours := got.Expected["b"]; hours != 2 || got.Beat <= 0 {
 		t.Errorf("step b takes %v hours, and the run shows each %s that it lives", hours, got.Beat)
 	}
 	if got.Expected = nil; !reflect.DeepEqual(got, want) {
 		t.Errorf("the run gets %+v; want %+v", got, want)
+	}
+}
+
+func TestOnMaskedClonesOnlyATrialTakesWhatATrialNeeds(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{
+		{}, {"-hour", "59m"}, {"-warm", "9m"}, {"-judge-control-by-pages"}, {"-every-limit-missed"}, {"-faults-go-on"}, {"-head", "fill"}, {"-write-every", "11s"}, {"-list-every", "3s"},
+	} {
+		whole, err := onesource.OptionsOf(append([]string{"-masked", "-dir", "x"}, args...)...)
+		if (err == nil) != (len(args) == 0) || err != nil && !strings.Contains(err.Error(), args[0]) || whole.Trial || !whole.WholeLoad {
+			t.Errorf("masked clones with %q: %v", args, err)
+		}
+		trial, err := onesource.OptionsOf(append([]string{"-masked", "-trial", "-dir", "x"}, args...)...)
+		if err != nil || !trial.Trial || trial.WholeLoad || len(trial.OfATrial) != min(1, len(args)) {
+			t.Errorf("a trial on masked clones with %q: %v, and it names %q", args, err, trial.OfATrial)
+		}
+	}
+	if _, err := onesource.OptionsOf("-trial", "-dir", "x"); err == nil {
+		t.Error("-trial says nothing without -masked, and nobody refuses it")
+	}
+	if _, err := onesource.OptionsOf("-masked", "-trial", "-dir", "x", "-runs", "29"); err == nil {
+		t.Error("a trial on masked clones runs each item 29 times")
 	}
 }

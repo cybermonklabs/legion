@@ -107,7 +107,7 @@ func (b *Beside) Run(ctx context.Context, from, end time.Time) (Hour, error) {
 
 	hour := Hour{From: from, To: end, Statements: map[string]map[string]Statement{}, Fives: map[string][]float64{}, Middle: map[string]float64{}}
 	before, began, fives, err := b.fives(ctx, db, seen, from, end, watching)
-	var after map[string]Use
+	var after map[entry]counter
 	var uncounted error
 	if used := worked(ctx, db); used != nil && began != nil && err == nil {
 		used := *used - *began
@@ -127,11 +127,16 @@ func (b *Beside) Run(ctx context.Context, from, end time.Time) (Hour, error) {
 	}
 	b.sum(&hour, fives, seen)
 	if before != nil && after != nil {
-		for id, use := range after {
+		var uses map[string]Use
+		uses, hour.Forgot = gained(before, after)
+		for id, use := range uses {
 			use.LockMs = seen.locks[id]
-			after[id] = use
+			uses[id] = use
 		}
-		if hour.Every, uncounted = b.everyStatement(ctx, db, before, after); uncounted == nil {
+		if len(hour.Forgot) > 0 {
+			b.Log.Say("the database forgot the counts of statements in this hour, so none of them counts for it", Count("statements", len(hour.Forgot)))
+		}
+		if hour.Every, uncounted = b.everyStatement(ctx, db, uses); uncounted == nil {
 			hour.Recounts, uncounted = Recounts(ctx, db, hour.Every)
 		}
 	}
@@ -229,10 +234,13 @@ func (b *Beside) ids() (ids []int64) {
 	return idsOf(plans)
 }
 
-func (b *Beside) fives(ctx context.Context, db *pgx.Conn, seen *samples, from, end time.Time, watching <-chan error) (every map[string]Use, began *float64, fives []Five, err error) {
+func (b *Beside) fives(ctx context.Context, db *pgx.Conn, seen *samples, from, end time.Time, watching <-chan error) (every map[entry]counter, began *float64, fives []Five, err error) {
 	if err := b.underLoad(ctx, from); err != nil {
 		return nil, nil, nil, err
 	}
+	seen.mu.Lock()
+	clear(seen.locks)
+	seen.mu.Unlock()
 	began = worked(ctx, db)
 	if b.Every {
 		if every, err = everyCount(ctx, db); err != nil {

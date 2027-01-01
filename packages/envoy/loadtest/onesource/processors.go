@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -120,15 +121,45 @@ func (l *Log) counted(half Word, clone string, hours []Hour) {
 func (l *Log) verdicts(all []Verdict) {
 	for _, v := range all {
 		l.Say("part 2", Name("number", Word(v.Number)), Yes("judged", !v.Beside), Yes("pass", v.Pass), Name("by", v.By), Count("limit", v.Limit), Count("head", v.Head), Count("original", v.Original), Count("requests_original", v.SentOriginal), Count("requests_head", v.SentHead), Count("incomplete_hours", v.IncompleteHours))
+		if v.Why != "" {
+			l.Say("no run is held to the limit of this number", Name("number", Word(v.Number)), Name("why", v.Why), Yes("a_person_has_confirmed_it", v.Confirmed != ""))
+		}
+		for _, side := range []struct {
+			name Word
+			many map[string]int64
+		}{{"original", v.Before}, {"head", v.Failures}} {
+			for _, kind := range slices.Sorted(maps.Keys(side.many)) {
+				l.Say("a kind of errors in the three hours", Name("number", Word(v.Number)), Name("build", side.name), Name("kind", Word(kind)), Count("many", side.many[kind]))
+			}
+		}
 		for _, r := range v.Requests {
 			l.Say("what one request takes", Name("number", Word(v.Number)), Name("of", r.Of), Yes("pass", r.Pass), Count("pages_original", r.PagesOriginal), Count("pages_head", r.PagesHead),
 				Count("work_original_ms", r.WorkOriginalMs), Count("work_head_ms", r.WorkHeadMs),
 				Count("request_original_ms", r.RequestOriginalMs), Count("request_head_ms", r.RequestHeadMs), Count("share", r.Share), Count("statements_that_differ", len(r.Differ)))
 			for _, pair := range r.Differ {
-				l.Say("a statement that the builds do not send or run alike", Name("of", r.Of), ID("statement", pair.ID), Name("why", pair.Why))
+				l.pair("a statement that the builds do not send or run alike", r.Of, pair)
+			}
+			for _, pair := range r.Aside {
+				l.pair("a statement that the sums leave out, since the answer does not wait for it", r.Of, pair)
+			}
+			for _, route := range r.LeftOut {
+				l.Say("the program cannot send a route of this family alone", Name("of", r.Of), Name("route", Word(route)))
 			}
 		}
 	}
+}
+
+func (l *Log) pair(what, of Word, pair Pair) {
+	fields := []Field{Name("of", of), ID("statement", pair.ID), Name("why", pair.Why)}
+	for _, side := range []struct {
+		calls, pages, work, hours Word
+		sends                     *Sends
+	}{{"calls_original", "pages_original", "work_original_ms", "hours_original", pair.Original}, {"calls_head", "pages_head", "work_head_ms", "hours_head", pair.Head}} {
+		if side.sends != nil {
+			fields = append(fields, Count(side.calls, side.sends.Calls), Count(side.pages, side.sends.Pages), Count(side.work, side.sends.WorkMs), Count(side.hours, side.sends.Hours))
+		}
+	}
+	l.Say(what, fields...)
 }
 
 type hourLine struct {
@@ -218,8 +249,9 @@ const byOldWork Word = "old work of the servers ran in a counted hour: a person 
 
 // JudgeProcessors judges the database's processors in the runs of part 2. logs are the logs of the
 // halves, and first and second the minutes of the two clones. An hour with a missing minute gives no
-// value. Of two hours the one counts that is worse for the head, and one alone gives no result. Where
-// old work of the servers ran in an hour of either build, a person decides.
+// value. Of two hours the one counts that is worse for the head, and one alone gives no result. With
+// under two hours of the original build, the head passes where it keeps the limit in three whole hours.
+// Where old work of the servers ran in an hour of either build, a person decides.
 func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict, error) {
 	hours, needs, err := hoursOf(logs)
 	if err != nil {
@@ -261,7 +293,7 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 		after, measured := ofTwoOrThree(head, n.Name, slices.Max)
 		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before, Head: after, By: NoProcessors, IncompleteHours: incomplete}
 		switch {
-		case measured && (after <= n.Limit || known && before <= n.Limit):
+		case measured && known && (after <= n.Limit || before <= n.Limit), eachKeeps(head, n):
 			v.By, v.Pass = byLimit, after <= n.Limit
 		case measured && known:
 			v.By, v.Pass = byProcessors, after <= (1+tenth)*before
@@ -272,6 +304,16 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 		verdicts = append(verdicts, v)
 	}
 	return verdicts, nil
+}
+
+func eachKeeps(hours []Hour, n Number) bool {
+	kept := 0
+	for _, hour := range hours {
+		if value, whole := hour.value(n.Name); whole && value <= n.Limit {
+			kept++
+		}
+	}
+	return kept == countedRuns
 }
 
 func ofTwoOrThree(hours []Hour, name string, worse func([]float64) float64) (value float64, known bool) {

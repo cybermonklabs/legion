@@ -15,6 +15,10 @@ type Result struct {
 	PartTwoPassed bool             `json:"part_two_passed"`
 	Warm          map[Build][]Over `json:"over_while_it_warmed,omitempty"`
 	Broke         []string         `json:"broke,omitempty"`
+	Tried         []Tried          `json:"hours_that_do_not_count,omitempty"`
+	Light         []string         `json:"less_than_the_load_of_r1,omitempty"`
+	Trial         bool             `json:"a_trial,omitempty"`
+	OfATrial      []string         `json:"options_of_a_trial,omitempty"`
 	Late          []string         `json:"loads_not_ready,omitempty"`
 
 	PartThree       string          `json:"part_three"`
@@ -41,12 +45,15 @@ type Result struct {
 	Runs      int            `json:"runs"`
 	Smaller   map[string]Met `json:"smaller,omitempty"`
 	Exit      int            `json:"exit"`
+	Verdict   Word           `json:"verdict"`
 	NotPassed []string       `json:"not_passed,omitempty"`
 
 	Middles  map[Build]map[string]float64 `json:"middles_ms,omitempty"`
 	Shares   map[Build]map[string]float64 `json:"pass_shares,omitempty"`
 	Unshared map[Build][]string           `json:"passes_without_a_share,omitempty"`
 	Worked   map[Build]Used               `json:"worked,omitempty"`
+
+	Aside map[string][]Pair `json:"left_out_of_the_sums,omitempty"`
 
 	Jobs map[Build]map[string][]Due `json:"jobs,omitempty"`
 	Old  map[string][]string        `json:"hours_with_old_work,omitempty"`
@@ -109,7 +116,7 @@ func (u Unmet) Error() string { return string(u.why) }
 
 const partMeasured = "measured"
 
-func (r *Result) judge(options Options) {
+func (r *Result) judge(options Options, head Build) {
 	r.NotPassed, r.Exit = nil, 0
 	add := func(status int, why Word) {
 		if r.NotPassed = append(r.NotPassed, string(why)); r.Exit != PartFailed {
@@ -152,6 +159,17 @@ func (r *Result) judge(options Options) {
 	if r.Runs < runsLeast {
 		add(NotJudged, "an item ran fewer than 30 times")
 	}
+	if slices.ContainsFunc(r.Tried, func(one Tried) bool { return one.Build == head && one.Began && !one.Broke }) {
+		add(NotJudged, "an hour of the head ended with an error, and a person has to say why")
+	}
+	if options.WholeLoad && len(r.Light) > 0 {
+		add(NotJudged, "nobody knows that the load was that of R1")
+	}
+	r.OfATrial = options.OfATrial
+	if r.Trial = options.Trial; r.Trial {
+		add(NotJudged, "this run is a trial, which decides nothing")
+	}
+	r.Verdict = map[int]Word{0: "passed", PartFailed: "failed", NotJudged: "not judged"}[r.Exit]
 }
 
 func (r *Result) end() error {
@@ -233,6 +251,19 @@ func (r *run) judgeTwo(h *Half) {
 	result.fetched(first.Answers[Original], h.Answers)
 	result.lacks(before, after)
 	result.PartTwo = append(result.PartTwo, r.byAge(h, result, original, ours, before, after)...)
+	answers, err := r.answers()
+	if err != nil {
+		r.log.Say("the answers of the run cannot be read", Failure("why", err))
+	}
+	result.PartTwo = confirmed(result.PartTwo, answers.Confirmed)
+	if result.Tried = slices.Clone(h.Tried); first != h {
+		result.Tried = slices.Concat(first.Tried, h.Tried)
+	}
+	for _, hour := range slices.Concat(original, ours) {
+		result.Light = append(result.Light, hour.Light...)
+	}
+	result.Light = slices.Compact(slices.Sorted(slices.Values(result.Light)))
+	result.Aside = leftOutOf(original, ours)
 	result.Uncompared = result.uncompared(before, nil)
 	result.holds(before, after)
 	for build, hours := range map[Build][]Hour{Original: original, head: ours} {
@@ -248,6 +279,22 @@ func (r *run) judgeTwo(h *Half) {
 	h.Result = result
 	r.sayPartTwo(result)
 	r.sayBackground(result)
+}
+
+func leftOutOf(original, head []Hour) map[string][]Pair {
+	if len(original) == 0 || len(head) == 0 {
+		return nil
+	}
+	all := map[string][]Pair{}
+	before, after := original[len(original)-1].Requests, head[len(head)-1].Requests
+	for name, taken := range after {
+		if was, known := before[name]; known {
+			if pairs := asideOf(sent{aside: was.Aside}, sent{aside: taken.Aside}); len(pairs) > 0 {
+				all[name] = pairs
+			}
+		}
+	}
+	return all
 }
 
 func (r *Result) fetched(original []int64, later map[Build][]int64) {
@@ -528,8 +575,12 @@ func (r *run) withoutThem(h *Half) (found without) {
 	comparison := Compare(reference, now)
 	found.losses, found.compared = comparison.Losses, comparison.Compared
 	found.missed, found.measured = r.options.JudgeByPages && len(found.losses) > 0, len(now) > 0
+	over := func(item Item) bool { return item.Request > item.Limit }
 	for _, item := range now {
-		found.missed = found.missed || item.Request > item.Limit
+		found.missed = found.missed || over(item) && slices.ContainsFunc(reference, func(was Item) bool { return was.Item == item.Item && !over(was) })
+	}
+	if slices.ContainsFunc(reference, over) {
+		found.missed = found.missed || len(found.losses) > 0
 	}
 	hour, loaded := h.Loads[controlHour]
 	if found.missed || !loaded {
@@ -537,7 +588,8 @@ func (r *run) withoutThem(h *Half) (found without) {
 	}
 	found.measured = hour.Broken == "" && slices.ContainsFunc(hour.Numbers, func(n Number) bool { return n.Subject == ControlSubject })
 	for _, n := range hour.Missed() {
-		found.missed = found.missed || found.measured && n.Subject == ControlSubject
+		with, known := middleOf(h.counted(r.head()), n.Name)
+		found.missed = found.missed || found.measured && n.Subject == ControlSubject && known && with <= n.Limit
 	}
 	return found
 }
@@ -611,6 +663,12 @@ func (r *run) sayPartTwo(result *Result) {
 	for _, name := range result.Broke {
 		r.log.Say("an hour of the head broke off, which counts as a failure until somebody shows a cause outside the head", Name("hour", Word(name)))
 	}
+	for _, one := range result.Tried {
+		r.log.Say("an hour of the load does not count", Name("hour", Word(one.Hour)), Name("build", Word(one.Build)), Name("why", Word(one.Why)), Yes("it_broke_off", one.Broke), Yes("the_program_was_stopped", one.Stopped))
+	}
+	for _, name := range result.Light {
+		r.log.Say("the load was less than that of R1 in an hour that counts, or nobody knows it", Name("measure", Word(name)))
+	}
 	for _, name := range result.Late {
 		r.log.Say("a load was not ready in time and got a second try", Name("hour", Word(name)))
 	}
@@ -666,7 +724,7 @@ func (r *run) sayEnd(h *Half) {
 	}
 	r.log.Say("the second half is measured", Yes("part_two_passed", result.PartTwoPassed), Name("part_three", Word(result.PartThree)),
 		Yes("part_three_passed", result.PartThreePassed), Name("control", Word(result.Control)), Yes("control_passed", result.ControlPassed), Count("hours", result.Hours),
-		Count("runs", result.Runs), Count("exit", result.Exit), Name("not_passed", Word(strings.Join(result.NotPassed, "; "))), Name("processors", "not judged by this call"))
+		Count("runs", result.Runs), Count("exit", result.Exit), Name("verdict", result.Verdict), Name("not_passed", Word(strings.Join(result.NotPassed, "; "))), Name("processors", "not judged by this call"))
 }
 
 func usedIndexes(indexes []string, hours []Hour, items []Item) (used []string) {

@@ -111,6 +111,8 @@ func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testi
 		{name: "a minute is missing in two of the head's hours", gaps: []string{"graph-1", "graph-3"}, by: noResult},
 		{name: "a minute is missing in two of the original build's hours, and the head keeps both limits", gaps: []string{"original-1", "original-3"}, p95: true, max: true, by: byLimit},
 		{name: "a minute is missing in two of the original build's hours, and the head misses the p95", shares: each("graph", 0.7, 0.7, 0.7), gaps: []string{"original-1", "original-3"}, max: true, by: noResult},
+		{name: "a minute is missing in two of the original build's hours and in one of the head's, which keeps both limits in the other two", gaps: []string{"original-1", "original-3", "graph-2"}, by: noResult},
+		{name: "a minute is missing in two of the original build's hours, and the head is over the p95 in one of its own", shares: each("graph", 0.7), gaps: []string{"original-1", "original-3"}, max: true, by: noResult},
 		{name: "old work in the hour that warms the memory", recounts: map[string]float64{"graph-warm": 1, "original-warm": 1}, p95: true, max: true, by: byLimit},
 		{name: "old work in an hour of the head", recounts: map[string]float64{"graph-2": 1}, by: oldWork},
 		{name: "old work in an hour of the original build, and the head misses the p95", recounts: map[string]float64{"original-3": 1}, shares: each("graph", 0.7, 0.7, 0.7), by: oldWork},

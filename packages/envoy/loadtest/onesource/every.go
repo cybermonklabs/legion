@@ -5,28 +5,66 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"math"
+	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
 const noPlan = "none"
 
-func everyCount(ctx context.Context, db *pgx.Conn) (map[string]Use, error) {
-	rows, err := db.Query(ctx, `select queryid::text, sum(calls)::float8, sum(total_exec_time)::float8, sum(shared_blk_read_time)::float8, sum(shared_blks_hit + shared_blks_read)::float8
-		from pg_stat_statements(false) where toplevel and queryid is not null and dbid = (select oid from pg_database where datname = current_database()) group by 1`)
+type entry struct{ id, of string }
+
+type counter struct {
+	Use
+	since time.Time
+}
+
+func everyCount(ctx context.Context, db *pgx.Conn) (map[entry]counter, error) {
+	rows, err := db.Query(ctx, `select queryid::text, userid::text, calls::float8, total_exec_time::float8, shared_blk_read_time::float8, (shared_blks_hit + shared_blks_read)::float8, stats_since
+		from pg_stat_statements(false) where toplevel and queryid is not null and dbid = (select oid from pg_database where datname = current_database())`)
 	if err != nil {
 		return nil, Fail("every statement that the database counts", err)
 	}
-	all := map[string]Use{}
-	var id string
-	var use Use
-	if _, err := pgx.ForEachRow(rows, []any{&id, &use.Calls, &use.ExecMs, &use.ReadMs, &use.Pages}, func() error {
-		all[id] = use
+	all := map[entry]counter{}
+	var key entry
+	var now counter
+	if _, err := pgx.ForEachRow(rows, []any{&key.id, &key.of, &now.Calls, &now.ExecMs, &now.ReadMs, &now.Pages, &now.since}, func() error {
+		all[key] = now
 		return nil
 	}); err != nil {
 		return nil, Fail("every statement that the database counts", err)
 	}
 	return all, nil
+}
+
+func gained(before, after map[entry]counter) (all map[string]Use, forgot []string) {
+	all = map[string]Use{}
+	for key, now := range after {
+		was, known := before[key]
+		switch use := now.Use; {
+		case known && !now.since.Equal(was.since):
+			forgot = append(forgot, key.id)
+		case known:
+			use = use.minus(was.Use)
+			fallthrough
+		default:
+			if use.Calls > 0 {
+				all[key.id] = all[key.id].plus(use)
+			}
+		}
+	}
+	for key := range before {
+		if _, still := after[key]; !still {
+			forgot = append(forgot, key.id)
+		}
+	}
+	slices.Sort(forgot)
+	forgot = slices.Compact(forgot)
+	for _, id := range forgot {
+		delete(all, id)
+	}
+	return all, forgot
 }
 
 func textsOf(ctx context.Context, db *pgx.Conn) (map[string]string, error) {
@@ -67,9 +105,9 @@ func GenericPlans(ctx context.Context, db *pgx.Conn, texts map[string]string) (m
 	return out, nil
 }
 
-func (b *Beside) everyStatement(ctx context.Context, db *pgx.Conn, before, after map[string]Use) (map[string]Statement, error) {
+func (b *Beside) everyStatement(ctx context.Context, db *pgx.Conn, uses map[string]Use) (map[string]Statement, error) {
 	all, texts := map[string]Statement{}, map[string]string{}
-	for id, use := range gained(before, after) {
+	for id, use := range uses {
 		all[id] = Statement{Use: use.rounded()}
 	}
 	counted, err := textsOf(ctx, db)

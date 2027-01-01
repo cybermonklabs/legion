@@ -80,6 +80,7 @@ var errLate = failure{said: "no clone for this half came before its latest hour"
 type Rig interface {
 	Rights(ctx context.Context) error
 	Clone(ctx context.Context, half int, seen string) (Cloned, error)
+	Copied(ctx context.Context, half int) (string, error)
 	Stands(ctx context.Context, half int) error
 	Fair(ctx context.Context) error
 	Repair(ctx context.Context, file string) (map[string]int64, error)
@@ -146,6 +147,7 @@ type Half struct {
 	Seen    time.Time  `json:"seen"`
 	Clone   Cloned     `json:"clone"`
 	Builds  Builds     `json:"builds,omitempty"`
+	Head    Build      `json:"head,omitempty"`
 	Said    []State    `json:"said,omitempty"`
 	Serving Build      `json:"serving,omitempty"`
 	Served  bool       `json:"served,omitempty"`
@@ -165,6 +167,7 @@ type Half struct {
 	Indexes map[string][]string `json:"indexes,omitempty"`
 	Waits   map[Build]Waits     `json:"waits,omitempty"`
 	Broke   []string            `json:"broke,omitempty"`
+	Tried   []Tried             `json:"hours_that_do_not_count,omitempty"`
 	Late    []string            `json:"loads_not_ready,omitempty"`
 	Going   *int64              `json:"short_answers_of_the_copy,omitempty"`
 	Repairs []Repaired          `json:"repairs,omitempty"`
@@ -175,6 +178,20 @@ type Half struct {
 	Answers map[Build][]int64   `json:"answers_of_sessions,omitempty"`
 	Result  *Result             `json:"result,omitempty"`
 }
+
+// Tried is an hour of the load that does not count, with the word for it. Broke says that the load or
+// the measuring broke off in it, Stopped that this program was stopped meanwhile, and Began that
+// requests of the load came, or that nobody knows it.
+type Tried struct {
+	Hour    string `json:"hour"`
+	Build   Build  `json:"build"`
+	Why     string `json:"why"`
+	Broke   bool   `json:"broke,omitempty"`
+	Stopped bool   `json:"stopped,omitempty"`
+	Began   bool   `json:"began,omitempty"`
+}
+
+const wasStopped Word = "the program was stopped while this hour was under way"
 
 // Repaired is a file that has repaired rows of a clone: the first 40 digits of its SHA-256, and how
 // many rows it changed in each table that it names.
@@ -225,6 +242,9 @@ type Options struct {
 	Builds       Builds
 
 	FirstCounts, FaultsGoOn bool
+
+	Trial, WholeLoad bool
+	OfATrial         []string
 
 	SecondBy time.Time
 
@@ -306,6 +326,7 @@ type run struct {
 	record  Record
 
 	fresh, again, dropped bool
+	begun                 string
 	printed               [2][]State
 }
 
@@ -398,12 +419,26 @@ func (r *run) say(ctx context.Context, n int, state State, exit int) error {
 }
 
 func (r *run) half(ctx context.Context, n int) error {
+	if err := r.ofThisRun(n); err != nil {
+		return err
+	}
 	h := r.record[n-1]
+	if h != nil && h.Ended != nil {
+		copied, err := r.rig.Copied(ctx, n)
+		if err != nil {
+			return Fail("the copy of the clone", err)
+		}
+		if copied != "" {
+			if h, err = r.ofThisCopy(ctx, n, copied); err != nil {
+				return err
+			}
+		}
+	}
 	if h == nil || h.Ended == nil {
 		failed := r.goOn(ctx, n)
 		var not notBegun
 		if ctx.Err() != nil || errors.As(failed, &not) {
-			return failed
+			return errors.Join(failed, ctx.Err())
 		}
 		if h = r.record[n-1]; h == nil {
 			return failed
@@ -437,6 +472,34 @@ func (r *run) half(ctx context.Context, n int) error {
 	return nil
 }
 
+func (r *run) ofThisRun(n int) error {
+	h := r.record[n-1]
+	if h == nil {
+		return nil
+	}
+	builds := []Build{Original}
+	if n == 2 {
+		builds = slices.Sorted(maps.Keys(h.Builds))
+	}
+	other := false
+	for _, build := range builds {
+		stored, given := h.Builds[build], r.options.Builds[build]
+		if stored == "" || given == "" || stored == given {
+			continue
+		}
+		other = true
+		r.log.Say("the stored half is of another commit of a build than this run", Count("half", n), Name("build", Word(build)), ID("stored", stored), ID("of_this_run", given))
+	}
+	if n == 2 && h.Head != "" && h.Head != r.head() {
+		other = true
+		r.log.Say("the stored half judges another build than this run", Count("half", n), Name("stored", Word(h.Head)), Name("of_this_run", Word(r.head())))
+	}
+	if other {
+		return Refuse("the stored result is that of another build than the one of this run, so give this run another name for its result")
+	}
+	return nil
+}
+
 func (r *run) close(ctx context.Context, n int, failed error) error {
 	h := r.record[n-1]
 	ended := r.now()
@@ -451,7 +514,7 @@ func (r *run) close(ctx context.Context, n int, failed error) error {
 			r.judgeTwo(h)
 		}
 		h.Result.Hours = r.used()
-		h.Result.judge(r.options)
+		h.Result.judge(r.options, r.head())
 		r.sayEnd(h)
 	}
 	return r.save(ctx)
@@ -478,6 +541,7 @@ func (r *run) goOn(ctx context.Context, n int) error {
 	}
 	if h == nil {
 		h = newHalf(r.now(), clone, r.options.Builds)
+		h.Head = r.head()
 		r.record[n-1] = h
 		if err := r.save(ctx); err != nil {
 			return err
@@ -840,15 +904,19 @@ func (r *run) loads(ctx context.Context, n int, h *Half, letter Word, build Buil
 			if err := r.serving(ctx, h); err != nil {
 				return err
 			}
-			if err := r.begins(ctx, h, name); err != nil {
+			if err := r.begins(ctx, h, name, build); err != nil {
 				return err
 			}
 			if r.again && place > 0 {
 				if err := r.fits(n, build, left); err != nil {
 					return err
 				}
-				if _, err := r.loaded(ctx, n, h, build, againHour+"-"+name, left); err != nil {
+				if hour, err := r.loaded(ctx, n, h, build, againHour+"-"+name, left); err != nil {
 					return err
+				} else if hour.Broken != "" {
+					if err := r.tried(ctx, h, Tried{Hour: againHour + "-" + name, Build: build, Why: hour.Broken}, hour); err != nil {
+						return err
+					}
 				}
 			}
 			for try := 1; ; try++ {
@@ -859,15 +927,24 @@ func (r *run) loads(ctx context.Context, n int, h *Half, letter Word, build Buil
 					return err
 				}
 				hour, err := r.loaded(ctx, n, h, build, fmt.Sprintf("%s-try%d", name, try), left)
-				if err != nil {
+				if ctx.Err() != nil {
 					return err
 				}
-				if r.again = false; hour.Broken == "" {
-					h.Loads[name] = hour
+				if hour.Broken == "" {
+					if err != nil {
+						return errors.Join(err, r.tried(ctx, h, Tried{Hour: name, Build: build, Why: said(err)}, hour))
+					}
+					h.Loads[name], r.again = hour, false
 					return nil
 				}
 				h.Broke = append(h.Broke, name)
-				h.Repeated = h.Repeated || build == Original
+				h.Repeated, r.again = h.Repeated || build == Original, false
+				if err := r.tried(ctx, h, Tried{Hour: name, Build: build, Why: hour.Broken, Broke: true}, hour); err != nil {
+					return err
+				}
+				if err != nil {
+					r.log.Say("the hour that broke off ended with an error too", Name("hour", Word(name)), Failure("why", err))
+				}
 				if try > retries {
 					return stop{error: Refuse("an hour of the load broke off each time")}
 				}
@@ -887,12 +964,24 @@ func (r *run) loads(ctx context.Context, n int, h *Half, letter Word, build Buil
 	return nil
 }
 
-func (r *run) begins(ctx context.Context, h *Half, name string) error {
+func (r *run) tried(ctx context.Context, h *Half, one Tried, hour Hour) error {
+	if hour.Late {
+		return nil
+	}
+	one.Began = !hour.From.IsZero()
+	h.Tried = append(h.Tried, one)
+	return r.save(ctx)
+}
+
+func (r *run) begins(ctx context.Context, h *Half, name string, build Build) error {
 	if h.Loading == name {
 		r.log.Say("this hour of the load begins once more, which opens the hours above those of the plan", Name("hour", Word(name)))
 		h.Repeated = true
+		if r.begun != name {
+			h.Tried = append(h.Tried, Tried{Hour: name, Build: build, Why: string(wasStopped), Stopped: true})
+		}
 	}
-	h.Loading = name
+	h.Loading, r.begun = name, name
 	return r.save(ctx)
 }
 
@@ -926,6 +1015,9 @@ func (r *run) late(ctx context.Context, h *Half, name string) error {
 func (r *run) hour(ctx context.Context, h *Half, build Build, name string) (Hour, error) {
 	hour, err := r.rig.Hour(ctx, build, name)
 	if err != nil {
+		if hour.Broken != "" {
+			r.log.Say("the hour broke off", Name("hour", Word(name)), Name("why", Word(hour.Broken)))
+		}
 		return hour, Fail("an hour of the load", err)
 	}
 	if !h.Clone.Ready.IsZero() {

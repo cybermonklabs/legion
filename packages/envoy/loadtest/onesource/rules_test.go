@@ -53,18 +53,23 @@ func TestTheMedianOfTheThreeRunsIsHeldAgainstTheLimit(t *testing.T) {
 	}
 }
 
-func TestTheShareOfErrorsMayBeATenthOverThatOfAnOriginalBuildThatMissesItsLimit(t *testing.T) {
+func TestAShareOfErrorsThatBothBuildsMissIsForAPersonWithTheKindsOfErrors(t *testing.T) {
 	t.Parallel()
 	of := func(share float64) []onesource.Hour {
-		one := onesource.Hour{Errors: []onesource.Number{{Name: "the share of answers 5xx of every route", Limit: 0.001, Value: share}}}
+		one := onesource.Hour{Failures: map[string]int64{"5xx": int64(share * 10000)}, Errors: []onesource.Number{{Name: "the share of answers 5xx of every route", Limit: 0.001, Value: share}}}
 		return []onesource.Hour{one, one, one}
 	}
 	for _, c := range []struct {
 		original, head float64
-		pass           bool
-	}{{0.0005, 0.001, true}, {0.0005, 0.0011, false}, {0.002, 0.0022, true}, {0.002, 0.0023, false}} {
-		if got := onesource.JudgeErrors(of(c.original), of(c.head)); len(got) != 1 || got[0].Pass != c.pass {
-			t.Errorf("%v with the original build and %v with the head: %+v; want %v", c.original, c.head, got, c.pass)
+		pass, open     bool
+	}{{0.0005, 0.001, true, false}, {0.0005, 0.0011, false, false}, {0.002, 0.001, true, false}, {0.002, 0.002, false, true}, {0.002, 0.003, false, true}} {
+		got := onesource.JudgeErrors(of(c.original), of(c.head))
+		if len(got) != 1 || got[0].Pass != c.pass || got[0].Open != c.open {
+			t.Errorf("%v with the original build and %v with the head: %+v; want pass %v, a person %v", c.original, c.head, got, c.pass, c.open)
+			continue
+		}
+		if c.open && (got[0].Before["5xx"] != 60 || got[0].Failures["5xx"] != int64(3*c.head*10000)) {
+			t.Errorf("the errors of both builds are %v and %v", got[0].Before, got[0].Failures)
 		}
 	}
 	if got := onesource.JudgeErrors(of(0), of(0)[:2]); len(got) != 1 || got[0].Pass {

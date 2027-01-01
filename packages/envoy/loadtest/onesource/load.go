@@ -28,13 +28,20 @@ type Window struct {
 }
 
 // Judged is what loadgen judge says of one hour. Unlike are the measures by which the load was another
-// one than it was to be, and Besides those that this program does not judge and that did not pass.
+// one than it was to be, Light those by which it was less than that of R1 where nobody asked for that,
+// and Besides those that this program does not judge and that did not pass.
 type Judged struct {
+	Window     Window              `json:"window"`
+	Commit     string              `json:"commit,omitempty"`
+	Digest     string              `json:"digest,omitempty"`
 	Numbers    []Number            `json:"numbers"`
+	Ungated    []Ungated           `json:"ungated,omitempty"`
 	Errors     []Number            `json:"errors"`
+	Failures   map[string]int64    `json:"failures,omitempty"`
 	Middle     map[string]float64  `json:"middle_ms"`
 	Unread     []string            `json:"unread,omitempty"`
 	Unlike     []string            `json:"unlike,omitempty"`
+	Light      []string            `json:"light,omitempty"`
 	Besides    []string            `json:"besides,omitempty"`
 	Processors map[string]*float64 `json:"processors"`
 
@@ -42,8 +49,27 @@ type Judged struct {
 	Asked map[string]int64 `json:"asked,omitempty"`
 }
 
+// Ungated is a p95 or a p99 that the judge does not hold to its limit, with the word for it. It has a
+// value only where the hour held requests of it.
+type Ungated struct {
+	Name    string   `json:"name"`
+	Subject string   `json:"subject"`
+	Limit   float64  `json:"limit,omitempty"`
+	Value   *float64 `json:"value,omitempty"`
+	Why     Word     `json:"why"`
+}
+
+const (
+	noRequest Word = "the hour held no request of it"
+	byStandIn Word = "a part of the load that stands in for another service can have made it"
+	noLimit   Word = "the judge gives it no limit"
+)
+
 const (
 	sentOfAll    = "load.sent_over_offered"
+	liveSessions = "load.live_sessions"
+	ofThePlan    = "load.plan"
+	onlyReported = "load.socket_opens."
 	errorsOfAll  = "errors.all.5xx_rate"
 	everyRoute   = "every route"
 	errorShare   = "5xx_rate"
@@ -54,6 +80,7 @@ const (
 var (
 	familyMeasure    = regexp.MustCompile(`\Afamily\.([a-z0-9_-]+)\.(read|write)\.(p50|p95|p99|5xx_rate)\z`)
 	routeMeasure     = regexp.MustCompile(`\Aroute\.((?:GET|POST|PUT|PATCH|DELETE) /[A-Za-z0-9/_{}.:-]*)\.(p50|p95|p99|5xx_rate)\z`)
+	ofOneOfThem      = regexp.MustCompile(`\A(?:family|route)\..*\.(?:p50|p95|p99|5xx_rate)\z`)
 	entryMeasure     = regexp.MustCompile(`\Areplay\.((?:GET|POST|PUT|PATCH|DELETE) /[A-Za-z0-9/_{}.:-]*)(?:[? ].*)?\.answered\z`)
 	plainMeasure     = regexp.MustCompile(`\A[a-z0-9_]+(\.[a-z0-9_]+)*`)
 	processorMeasure = map[string]string{"db.cpu.p95_1m": "p95", "db.cpu.max_1m": "max"}
@@ -69,11 +96,24 @@ func (j *Judged) kind(name, which string, value, limit *float64, unit string, ga
 		if value != nil && unit == "s" {
 			j.Middle[name] = *value * inSeconds
 		}
-	case !gated:
-	case value == nil:
-		if which != errorShare {
-			j.Unread = append(j.Unread, said)
+	case which == errorShare && value == nil:
+	case which != errorShare && !gated:
+		one := Ungated{Name: said, Subject: name, Why: noRequest}
+		if limit != nil {
+			one.Limit = *limit * inSeconds
 		}
+		if value != nil {
+			if unit != "s" {
+				return Refuse("the judge gives a family or a route another unit, or no limit")
+			}
+			one.Value, one.Why = new(*value*inSeconds), byStandIn
+			if limit == nil {
+				one.Why = noLimit
+			}
+		}
+		j.Ungated = append(j.Ungated, one)
+	case value == nil:
+		j.Unread = append(j.Unread, said)
 	case limit == nil || unit != map[bool]string{true: "ratio", false: "s"}[which == errorShare]:
 		return Refuse("the judge gives a family or a route another unit, or no limit")
 	case which == errorShare:
@@ -106,10 +146,29 @@ func (j *Judged) whole() error {
 // FamilyName is how the hours name a family of routes, of which kind is read or write.
 func FamilyName(family, kind string) string { return "the routes of " + family + ", " + kind }
 
-// ReadJudged reads the report of loadgen judge. Judged are each family of routes, and alone each route
-// that more than a thousand requests a day ask for: route_daily of the report holds no other one.
+// ReadJudged reads the report of loadgen judge. Judged are each family of routes of the mix, and alone
+// each route that more than a thousand requests a day ask for: the report has a line of no other route.
+// A number that the judge does not hold to its limit stands in Ungated, so that none is lost.
 func ReadJudged(raw []byte) (Judged, error) {
 	var report struct {
+		Run struct {
+			Commit string `json:"server_commit"`
+			Digest string `json:"server_image_digest"`
+			Window struct {
+				From time.Time `json:"from"`
+				To   time.Time `json:"to"`
+			} `json:"window"`
+		} `json:"run"`
+		Minutes []struct {
+			FiveXX  int64 `json:"5xx"`
+			Resets  int64 `json:"resets"`
+			Aborted int64 `json:"aborted"`
+		} `json:"minutes"`
+		Refusals struct {
+			Entries []struct {
+				Codes map[string]int64 `json:"codes"`
+			} `json:"entries"`
+		} `json:"refusals"`
 		Measures []struct {
 			ID    string   `json:"id"`
 			Value *float64 `json:"value"`
@@ -121,15 +180,30 @@ func ReadJudged(raw []byte) (Judged, error) {
 				Total int64 `json:"total"`
 			} `json:"basis"`
 		} `json:"measures"`
-		Daily map[string]int64 `json:"route_daily"`
 	}
 	if err := json.Unmarshal(raw, &report); err != nil {
 		return Judged{}, Fail("the report of the judge", err)
 	}
-	judged := Judged{Processors: map[string]*float64{}, Middle: map[string]float64{}, Asked: map[string]int64{}}
-	sent := false
+	judged := Judged{
+		Processors: map[string]*float64{}, Middle: map[string]float64{}, Asked: map[string]int64{}, Failures: map[string]int64{},
+		Window: Window{From: report.Run.Window.From, To: report.Run.Window.To}, Commit: report.Run.Commit, Digest: report.Run.Digest,
+	}
+	for _, minute := range report.Minutes {
+		judged.Failures["5xx"] += minute.FiveXX
+		judged.Failures["resets"] += minute.Resets
+		judged.Failures["aborted"] += minute.Aborted
+	}
+	for _, entry := range report.Refusals.Entries {
+		for code, many := range entry.Codes {
+			if refusalCode.MatchString(code) {
+				judged.Failures[code] += many
+			}
+		}
+	}
+	maps.DeleteFunc(judged.Failures, func(_ string, many int64) bool { return many == 0 })
+	named := map[string]bool{}
 	for _, m := range report.Measures {
-		sent = sent || m.ID == sentOfAll
+		named[m.ID] = true
 		if which, known := processorMeasure[m.ID]; known {
 			judged.Processors[which] = m.Value
 			continue
@@ -140,11 +214,14 @@ func ReadJudged(raw []byte) (Judged, error) {
 			}
 			continue
 		}
-		if found := routeMeasure.FindStringSubmatch(m.ID); found != nil && report.Daily[found[1]] > 0 {
+		if found := routeMeasure.FindStringSubmatch(m.ID); found != nil {
 			if err := judged.kind(found[1], found[2], m.Value, m.Limit, m.Unit, m.Gated); err != nil {
 				return Judged{}, err
 			}
 			continue
+		}
+		if ofOneOfThem.MatchString(m.ID) {
+			return Judged{}, Refuse("the judge names a family or a route in another form than this program reads")
 		}
 		if found := entryMeasure.FindStringSubmatch(m.ID); found != nil && m.Value != nil {
 			judged.Asked[found[1]] += int64(*m.Value)
@@ -154,28 +231,51 @@ func ReadJudged(raw []byte) (Judged, error) {
 			judged.Errors, judged.Sent = append(judged.Errors, shareOfErrors(everyRoute, *m.Value, *m.Limit)), m.Basis.Total
 			continue
 		}
-		if slices.Contains(passes, m.State) || !m.Gated && !slices.Contains(ofTheLoad, m.ID) {
+		if slices.Contains(passes, m.State) {
 			continue
 		}
-		name := plainMeasure.FindString(m.ID)
-		if strings.HasPrefix(m.ID, "load.") {
+		name, ofLoad := plainMeasure.FindString(m.ID), strings.HasPrefix(m.ID, "load.")
+		switch {
+		case ofLoad && (m.Gated || slices.Contains(ofTheLoad, m.ID)):
 			judged.Unlike = append(judged.Unlike, name)
-		} else if !strings.HasPrefix(m.ID, "route.") {
+		case ofLoad && !strings.HasPrefix(m.ID, onlyReported):
+			judged.Light = append(judged.Light, name)
+		case m.Gated:
 			judged.Besides = append(judged.Besides, name)
 		}
 	}
-	if !sent {
+	if !named[sentOfAll] {
 		judged.Unlike = append(judged.Unlike, sentOfAll)
+	}
+	for _, name := range []string{liveSessions, ofThePlan} {
+		if !named[name] {
+			judged.Light = append(judged.Light, name)
+		}
 	}
 	return judged, judged.whole()
 }
 
-const unlikeLoad Word = "the load was not the one that was ordered"
+const (
+	unlikeLoad   Word = "the load was not the one that was ordered"
+	anotherHour  Word = "the judge's report is that of another hour"
+	anotherBuild Word = "the judge's report is that of another build"
+)
+
+const windowWithin = time.Second
+
+func (w Window) is(other Window) bool {
+	return w.From.Sub(other.From).Abs() <= windowWithin && w.To.Sub(other.To).Abs() <= windowWithin
+}
 
 // With adds the families and the routes to an hour that measured the lists.
 func (h *Hour) With(log *Log, judged Judged, family func(method, path string) Route) {
 	h.Numbers, h.Unread, h.Errors = append(judged.Numbers, h.Numbers...), append(h.Unread, judged.Unread...), judged.Errors
 	h.Sent, h.Asked, h.Families = judged.Sent, judged.Asked, map[string]string{}
+	h.Ungated, h.Failures, h.Light = judged.Ungated, judged.Failures, judged.Light
+	if len(judged.Numbers) > 0 && !judged.Window.is(Window{From: h.From, To: h.To}) {
+		log.Say(anotherHour, At("from", judged.Window.From), At("to", judged.Window.To), At("the_hour_from", h.From), At("the_hour_to", h.To))
+		h.Broken = cmp.Or(h.Broken, string(anotherHour))
+	}
 	for name := range judged.Asked {
 		if method, path, two := strings.Cut(name, " "); two && family != nil {
 			h.Families[name] = family(method, path).Family
@@ -188,6 +288,12 @@ func (h *Hour) With(log *Log, judged Judged, family func(method, path string) Ro
 	for _, name := range judged.Unlike {
 		log.Say("the load was not the one that was ordered", Name("measure", Word(name)))
 		h.Broken = cmp.Or(h.Broken, string(unlikeLoad))
+	}
+	for _, name := range judged.Light {
+		log.Say("the load was less than that of R1, or nobody knows it", Name("measure", Word(name)))
+	}
+	for _, one := range judged.Ungated {
+		log.Say("the judge does not hold this number to its limit", Name("number", Word(one.Name)), Name("why", one.Why))
 	}
 	for _, name := range judged.Besides {
 		log.Say("the judge lets a measure fail that this program does not judge", Name("measure", Word(name)))

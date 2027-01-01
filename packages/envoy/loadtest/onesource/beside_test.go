@@ -243,6 +243,21 @@ func TestAnHourCountsTheTimeThatAStatementWaitsForALock(t *testing.T) {
 	if use := hour.Statements["the count"][id[0]].Use; hour.Broken != "" || use.LockMs < 2000 || use.LockMs > 4500 || use.Calls != 1 {
 		t.Errorf("the statement counts %+v; want about 3 seconds of waiting and one call, and an hour that is not broken: %q", use, hour.Broken)
 	}
+	mustExec(t, owner, `begin`)
+	mustExec(t, owner, `lock table held in access exclusive mode`)
+	time.AfterFunc(2500*time.Millisecond, func() { _, _ = owner.Exec(ctx, `commit`) })
+	go func() {
+		_, err := waiter.Exec(ctx, "the count")
+		waited <- err
+	}()
+	b.Every = true
+	hour, err = b.Run(ctx, time.Now().Add(3500*time.Millisecond), time.Now().Add(5*time.Second))
+	if err := errors.Join(err, <-waited); err != nil {
+		t.Fatal(err)
+	}
+	if use, every := hour.Statements["the count"][id[0]].Use, hour.Every[id[0]].Use; hour.Broken != "" || use.LockMs != 0 || every.LockMs != 0 {
+		t.Errorf("a statement that waited in the warm-up alone counts %+v and %+v; want no waiting in the hour, which is broken by %q", use, every, hour.Broken)
+	}
 }
 
 func TestAnHourInWhichTheDatabaseForgetsAStatementIsBroken(t *testing.T) {

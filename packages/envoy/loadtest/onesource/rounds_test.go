@@ -133,6 +133,17 @@ func TestMoreRoundsOfAWriteRunItsWholeGroupOnAnotherIssue(t *testing.T) {
 	if !slices.Equal(runs, []int{6, 6, 3, 3}) || items[0].Median != 30.5 || items[1].Median != 10.5 {
 		t.Errorf("the writes ran %v times, and the first two took %v and %v ms; want every run to count", runs, items[0].Median, items[1].Median)
 	}
+	one := func(ms float64) []*onesource.Turn {
+		return []*onesource.Turn{onesource.AsWrite(onesource.NewTurn("comment", 0, func(int) (float64, float64) { return 10, 1 }), ms)}
+	}
+	items, err = bench.Measure(context.Background(), one(40), onesource.Pass{Against: []onesource.Item{{Subject: "comment", Item: "#1", Write: true, Runs: 3, Pages: 1, Median: 10, Request: 20}}},
+		func(context.Context, int) ([]*onesource.Turn, error) { return one(20), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items[0].Runs != 6 || items[0].Median != 10 || items[0].Request != 30 {
+		t.Errorf("a write whose request alone is longer is %+v; want three more rounds of it", items[0])
+	}
 }
 
 func TestAGuardThatWaitsIsALossAndOneThatNoStatementShowsIsNamed(t *testing.T) {

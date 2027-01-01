@@ -71,12 +71,19 @@ func TestAnHourCountsEveryStatementOfItsOwnTimeAlone(t *testing.T) {
 	mustExec(t, db, `create table public.counted (id int)`)
 	const early, within = `select count(*) from counted where id is null`, `select count(*) from counted where id is not null`
 	idOf := func(text string) (id string) {
-		if err := db.QueryRow(ctx, `select queryid::text from pg_stat_statements where query = $1 and dbid = (select oid from pg_database where datname = current_database())`, text).Scan(&id); err != nil {
+		var raw []byte
+		if err := db.QueryRow(ctx, `explain (verbose, format json) `+text).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}
-		return id
+		plan, err := onesource.ReadPlan(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return onesource.IDOf(plan)
 	}
-	mustExec(t, db, within)
+	for range 300 {
+		mustExec(t, db, within)
+	}
 	warmed, first := false, true
 	b.Paces = []onesource.Pace{{Name: "the warm-up", Every: time.Hour, Ready: func(ctx context.Context) (onesource.Timed, error) {
 		warmed = true

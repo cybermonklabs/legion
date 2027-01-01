@@ -84,13 +84,18 @@ func (s *Station) learn(ctx context.Context, build Build) (_ *known, err error) 
 	}
 	for _, list := range Others(s.chosen.Reader) {
 		mine := slices.DeleteFunc(slices.Clone(s.chosen.Others), func(one Asked) bool { return one.List.Name != list.Name })
-		seen, err := o.See(ctx, mine)
+		seen, silent, err := o.seeOthers(ctx, mine)
 		if err != nil || len(mine) == 0 {
 			s.Log.Say("nobody knows what this route of the load sends, so each statement of the hour speaks for its family", Name("route", list.Name), Failure("why", err))
 			continue
 		}
+		if silent == len(mine) {
+			s.Log.Say("a request of this route sends the database nothing, also right after a restart of the server", Name("route", list.Name))
+		}
 		for _, one := range mine {
-			if err := adds(one, seen[one.key()]); err != nil {
+			if got, sends := seen[one.key()]; !sends {
+				parts[string(list.Name)] = append(parts[string(list.Name)], Taken{Route: routeOf(one.List.Request(one.Target, s.chosen.Times)), Calls: map[string]float64{}})
+			} else if err := adds(one, got); err != nil {
 				return nil, err
 			}
 		}

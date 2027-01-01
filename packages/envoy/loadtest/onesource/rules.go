@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -58,19 +59,6 @@ func (u Use) workEach() float64 { return u.work() / u.Calls }
 
 const atOnce = 1.01
 
-func gained(before, after map[string]Use) map[string]Use {
-	all := map[string]Use{}
-	for id, use := range after {
-		if was := before[id]; was.Calls <= use.Calls {
-			use = use.minus(was)
-		}
-		if use.Calls > 0 {
-			all[id] = use
-		}
-	}
-	return all
-}
-
 // Statement is what an hour of load saw of one statement of a list or a write.
 type Statement struct {
 	Use   Use      `json:"use"`
@@ -90,7 +78,11 @@ type Hour struct {
 	Unshared   []string                        `json:"passes_without_a_share,omitempty"`
 	Fives      map[string][]float64            `json:"fives,omitempty"`
 	Unread     []string                        `json:"unread,omitempty"`
+	Ungated    []Ungated                       `json:"ungated,omitempty"`
 	Errors     []Number                        `json:"errors,omitempty"`
+	Failures   map[string]int64                `json:"failures,omitempty"`
+	Light      []string                        `json:"less_than_the_load_of_r1,omitempty"`
+	Forgot     []string                        `json:"forgotten_statements,omitempty"`
 	Indexes    []string                        `json:"indexes,omitempty"`
 	Broken     string                          `json:"broken,omitempty"`
 
@@ -141,6 +133,11 @@ type Verdict struct {
 	Head     float64 `json:"head"`
 	Original float64 `json:"original,omitempty"`
 
+	Why       Word             `json:"why,omitempty"`
+	Confirmed string           `json:"confirmed,omitempty"`
+	Failures  map[string]int64 `json:"failures_of_the_head,omitempty"`
+	Before    map[string]int64 `json:"failures_of_the_original,omitempty"`
+
 	IncompleteHours int       `json:"incomplete_hours,omitempty"`
 	Requests        []Request `json:"requests,omitempty"`
 
@@ -152,22 +149,32 @@ const (
 	byLimit        Word = "the median of the three runs against its limit"
 	byRequest      Word = "the original build misses this limit, so what the statements of one request take together"
 	byProcessors   Word = "the original build misses this limit, so the head against a tenth over the original build's"
-	byErrorsBefore Word = "the original build misses this limit, so the median of the three runs against a tenth over the original build's"
+	byErrorsBefore Word = "both builds miss this limit, and nothing allows that: a person decides by the two shares and the kinds of errors"
 	byNothing      Word = "not each of the three runs gives a value for it"
 	byNobody       Word = "no run measured it"
 	byNobodyYet    Word = "the original build misses this limit, and the program cannot send the family's requests alone: a person decides by the statements that got dearer"
 	byUncounted    Word = "the original build misses this limit, and nobody knows what each statement of the head's request takes: a person decides"
 	byNoStatement  Word = "the original build misses this limit, and no statement is known for it"
+	byAside        Word = "the original build misses this limit, and a statement that the sums leave out got dearer by over a tenth: a person decides"
+	byAlone        Word = "no run is held to this limit, so what the statements of one request take together where it runs alone"
+	byNobodySends  Word = "no run is held to this limit, and the program cannot send nine tenths of its requests alone: a person decides"
+	byOverBesides  Word = "no run is held to this limit, and the head is over it where the original build is not: a person decides"
+	byConfirmed    Word = "no run asked for it, and a person has confirmed before that it touches no table of ours"
 	fiveMinutes         = 5
 	countedRuns         = 3
 )
 
 // JudgeRuns judges the head by the median of its three runs. Each number has to keep its limit, and
 // where the original build's median misses that limit too, one request of the head may take at most a
-// tenth more of the database than one of the original build.
+// tenth more of the database than one of the original build. So may one of a family or a route that an
+// hour does not hold to its limit, because no request of it came or another service was not the real one.
 func JudgeRuns(original, head []Hour) []Verdict {
 	out := unmeasured(slices.Concat(original, head))
+	loose := ungatedIn(slices.Concat(head, original))
 	for _, n := range everyNumber(slices.Concat(head, original)) {
+		if slices.ContainsFunc(loose, func(one Ungated) bool { return one.Name == n.Name }) {
+			continue
+		}
 		before, known := middleOf(original, n.Name)
 		after, measured := middleOf(head, n.Name)
 		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before, Head: after, By: byNothing, Beside: n.Beside, SentOriginal: sentFor(original, n.Name), SentHead: sentFor(head, n.Name)}
@@ -178,20 +185,88 @@ func JudgeRuns(original, head []Hour) []Verdict {
 		case before <= n.Limit:
 			v.By = byLimit
 		default:
-			v.By, v.Requests = byRequest, requestsOf(original, head, n.Subject)
-			v.Pass = len(v.Requests) > 0 && !slices.ContainsFunc(v.Requests, func(r Request) bool { return !r.Pass })
-			switch last := len(v.Requests) - 1; {
-			case last < 0:
-				v.By = byNoStatement
-			case !v.Pass && v.Requests[last].Of == wholeDatabase:
-				v.By, v.Open = byNobodyYet, true
-			case !v.Pass && v.Requests[last].Uncounted:
-				v.By, v.Open = byUncounted, true
-			}
+			v = v.by(byRequest, requestsOf(original, head, n.Subject))
 		}
 		out = append(out, v)
 	}
+	for _, one := range loose {
+		out = append(out, ofUngated(original, head, one))
+	}
 	return out
+}
+
+func (v Verdict) by(rule Word, requests []Request) Verdict {
+	v.By, v.Requests = rule, requests
+	v.Pass = len(requests) > 0 && !slices.ContainsFunc(requests, func(r Request) bool { return !r.Pass })
+	switch last := len(requests) - 1; {
+	case last < 0:
+		v.By = byNoStatement
+	case !v.Pass && requests[last].Of == wholeDatabase:
+		v.By, v.Open = byNobodyYet, true
+	case !v.Pass && requests[last].Uncounted:
+		v.By, v.Open = byUncounted, true
+	case v.Pass && slices.ContainsFunc(requests, Request.dearerAside):
+		v.By, v.Pass, v.Open = byAside, false, true
+	}
+	return v
+}
+
+func ungatedIn(hours []Hour) (all []Ungated) {
+	for _, hour := range hours {
+		for _, one := range hour.Ungated {
+			if !slices.ContainsFunc(all, func(other Ungated) bool { return other.Name == one.Name }) {
+				all = append(all, one)
+			}
+		}
+	}
+	slices.SortStableFunc(all, func(a, b Ungated) int { return cmp.Compare(a.Name, b.Name) })
+	return all
+}
+
+func ofUngated(original, head []Hour, one Ungated) Verdict {
+	before, after := anyOf(original, one.Name), anyOf(head, one.Name)
+	v := Verdict{Number: one.Name, Limit: one.Limit, Original: Median(before), Head: Median(after), By: byNobodySends, Why: one.Why, Open: true}
+	if len(original) == 0 || len(head) == 0 {
+		return v
+	}
+	request, known := requestOf(original, head, one.Subject)
+	if !known {
+		return v
+	}
+	v.Open = false
+	switch v = v.by(byAlone, []Request{request}); {
+	case !v.Pass:
+	case request.Share+atRounding < nearlyAll:
+		v.By, v.Pass, v.Open = byNobodySends, false, true
+	case one.Limit > 0 && v.Head > one.Limit && v.Original <= one.Limit:
+		v.By, v.Pass, v.Open = byOverBesides, false, true
+	}
+	return v
+}
+
+func anyOf(hours []Hour, name string) (values []float64) {
+	for _, hour := range hours {
+		if value, known := hour.value(name); known {
+			values = append(values, value)
+		}
+		for _, one := range hour.Ungated {
+			if one.Name == name && one.Value != nil {
+				values = append(values, *one.Value)
+			}
+		}
+	}
+	return values
+}
+
+func confirmed(verdicts []Verdict, by map[string]string) []Verdict {
+	verdicts = slices.Clone(verdicts)
+	for i, v := range verdicts {
+		_, subject, _ := strings.Cut(v.Number, " of ")
+		if said := by[subject]; said != "" && v.By == byNobodySends && v.Why == noRequest {
+			verdicts[i].By, verdicts[i].Pass, verdicts[i].Open, verdicts[i].Confirmed = byConfirmed, true, false, said
+		}
+	}
+	return verdicts
 }
 
 func sentFor(hours []Hour, number string) (sent int64) {
@@ -237,7 +312,7 @@ func JudgeStored(log *Log, original, head []Hour, noLimits bool) error {
 	verdicts := append(JudgeRuns(limited(log, original, noLimits), limited(log, head, noLimits)), JudgeErrors(original, head)...)
 	log.verdicts(verdicts)
 	whole := len(original) == countedRuns && len(head) == countedRuns && len(judged(verdicts)) > 0
-	log.Say("the stored hours are judged", Yes("pass", whole && passed(verdicts)), Count("hours_of_the_original", len(original)), Count("hours_of_the_head", len(head)), Count("numbers", len(judged(verdicts))))
+	log.Say("the stored hours are judged", Yes("pass", whole && passed(verdicts)), Name("it_is", "no verdict of part 2, whose hours that broke off nobody looks at here"), Count("hours_of_the_original", len(original)), Count("hours_of_the_head", len(head)), Count("numbers", len(judged(verdicts))))
 	switch {
 	case failed(verdicts):
 		return Unmet{PartFailed, "a number is slower than that of the original build"}
@@ -260,8 +335,9 @@ func unmeasured(hours []Hour) (out []Verdict) {
 }
 
 // JudgeErrors judges the share of errors of each family, of each route that counts alone and of all routes. Where the original build is
-// over the limit itself, the head may be over it too, by at most a tenth more than that build.
+// over the limit itself and the head too, a person decides.
 func JudgeErrors(original, head []Hour) (out []Verdict) {
+	failuresBefore, failures := failuresIn(original), failuresIn(head)
 	original, head = ofErrors(original), ofErrors(head)
 	for _, n := range everyNumber(slices.Concat(head, original)) {
 		before, known := middleOf(original, n.Name)
@@ -271,11 +347,21 @@ func JudgeErrors(original, head []Hour) (out []Verdict) {
 		case measured && (after <= n.Limit || known && before <= n.Limit):
 			v.By, v.Pass = byLimit, after <= n.Limit
 		case measured && known:
-			v.By, v.Pass = byErrorsBefore, after <= (1+tenth)*before
+			v.By, v.Open, v.Before, v.Failures = byErrorsBefore, true, failuresBefore, failures
 		}
 		out = append(out, v)
 	}
 	return out
+}
+
+func failuresIn(hours []Hour) map[string]int64 {
+	all := map[string]int64{}
+	for _, hour := range hours {
+		for kind, many := range hour.Failures {
+			all[kind] += many
+		}
+	}
+	return all
 }
 
 func ofErrors(hours []Hour) (out []Hour) {

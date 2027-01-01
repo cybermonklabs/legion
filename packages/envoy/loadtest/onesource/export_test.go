@@ -15,7 +15,8 @@ var Pattern = pattern
 
 // EveryStatement gives what the database has counted so far of each statement.
 func EveryStatement(ctx context.Context, db *pgx.Conn) (map[string]Statement, error) {
-	uses, err := everyCount(ctx, db)
+	entries, err := everyCount(ctx, db)
+	uses, _ := gained(nil, entries)
 	all := map[string]Statement{}
 	for id, use := range uses {
 		all[id] = Statement{Use: use}
@@ -37,6 +38,11 @@ func OptionsOf(args ...string) (Options, error) {
 	}
 	err = in.checked()
 	return in.options(expected), err
+}
+
+// SeeOthers is what the requests of a route without a list send, and how many of them send nothing.
+func SeeOthers(ctx context.Context, b *Bench, asked []Asked) (map[string]Seen, int, error) {
+	return b.seeOthers(ctx, asked)
 }
 
 // LongFor is how long the load of an hour lasts.
@@ -292,8 +298,24 @@ func SharesIn(b *Beside, uses map[string]Use, long time.Duration) (map[string]fl
 // Together is the one request that several make.
 var Together = together
 
-// Gained is what each statement gained between two readings of the counters.
-var Gained = gained
+// Entry is what the database counted of a statement for one login since a moment.
+type Entry struct {
+	ID, Of string
+	Since  int64
+	Use    Use
+}
+
+// Gained is what each statement gained between two readings of the counters, and what the database forgot.
+func Gained(before, after []Entry) (map[string]Use, []string) {
+	entries := func(all []Entry) map[entry]counter {
+		out := map[entry]counter{}
+		for _, one := range all {
+			out[entry{one.ID, one.Of}] = counter{one.Use, time.Unix(one.Since, 0)}
+		}
+		return out
+	}
+	return gained(entries(before), entries(after))
+}
 
 // WhyGone says by what a column that goes is compared, or why it is not.
 func WhyGone(table, column string) Word {
@@ -328,6 +350,17 @@ func NewTurn(subject string, group int, round func(runs int) (took, pages float6
 		took, pages := round(runs)
 		return part{took: slices.Repeat([]float64{took}, runs), pages: slices.Repeat([]float64{pages}, runs), requests: slices.Repeat([]float64{took}, runs)}, nil
 	}}
+}
+
+// AsWrite makes the item of a turn a write whose whole request takes ms, whatever its statements take.
+func AsWrite(turn *Turn, ms float64) *Turn {
+	run := turn.run
+	turn.item.Write, turn.run = true, func(ctx context.Context, turn *Turn, runs int) (part, error) {
+		one, err := run(ctx, turn, runs)
+		one.requests = slices.Repeat([]float64{ms}, runs)
+		return one, err
+	}
+	return turn
 }
 
 // PutAt names the item of a turn.

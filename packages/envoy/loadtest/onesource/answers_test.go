@@ -30,6 +30,7 @@ func TestTheAnswersAreTheFilesOfADirectory(t *testing.T) {
 			[]string{first, second}, both, ""},
 		{"a queue", map[string]string{"one-time": "a-planted-word_owed=wait"}, nil, nil, "a line of one-time"},
 		{"another word", map[string]string{"one-time": "a_repair=close"}, nil, nil, "a line of one-time"},
+		{"a confirmation without its place", map[string]string{"confirmed": "a-planted-word=yes"}, nil, nil, "a line of confirmed"},
 		{"a number is left out", map[string]string{"repair-2.sql": second, "repair-2.sha256": sum(second)}, nil, nil, "the numbers from 1 on"},
 		{"no SHA-256", map[string]string{"repair-1.sql": first}, nil, nil, "no SHA-256"},
 		{"another file", map[string]string{"repair-1.sql": first + "\n", "repair-1.sha256": sum(first)}, nil, nil, "not the one of its SHA-256"},
@@ -52,5 +53,18 @@ func TestTheAnswersAreTheFilesOfADirectory(t *testing.T) {
 		if err != nil || !slices.Equal(got.Repairs, c.repairs) || !maps.Equal(got.OneTime, c.oneTime) {
 			t.Errorf("%s: %+v, %v", c.name, got, err)
 		}
+	}
+}
+
+func TestAConfirmationNamesWhereItWasGiven(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const place = "dispatch://ACME-1/comment/0197c5a4-1111-7abc-8def-0123456789ab"
+	if err := os.WriteFile(filepath.Join(dir, "confirmed"), []byte("the routes of search, write="+place+"\n\nPOST /api/v1/a-route/{id}="+place+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := onesource.AnswersIn(dir)
+	if want := map[string]string{"the routes of search, write": place, "POST /api/v1/a-route/{id}": place}; err != nil || !maps.Equal(got.Confirmed, want) {
+		t.Errorf("confirmed are %v, %v; want %v", got.Confirmed, err, want)
 	}
 }

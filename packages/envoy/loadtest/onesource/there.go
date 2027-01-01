@@ -298,6 +298,16 @@ func (t *There) Clone(ctx context.Context, half int, seen string) (Cloned, error
 	return Cloned{Name: t.clone.name, Copy: t.clone.id, Machine: t.clone.machine, Ready: t.clone.ready}, nil
 }
 
+// Copied is the copy of production that the clone of this half was made from, and nothing where its
+// Secret is gone.
+func (t *There) Copied(ctx context.Context, half int) (string, error) {
+	found, err := t.read(ctx, t.Secrets[half-1])
+	if notThere(err) {
+		return "", nil
+	}
+	return found.id, err
+}
+
 func (t *There) read(ctx context.Context, secret string) (clone, error) {
 	raw, err := t.got(ctx, "get", "secret", secret, "-o", "json")
 	if err != nil {
@@ -866,13 +876,14 @@ func (t *There) Hour(ctx context.Context, build Build, name string) (Hour, error
 	of := []string{"{name}", name, "{warm}", t.Warm.String(), "{hour}", longFor(name, t.Hourly).String()}
 	in := func(text string) string { return t.filled([]string{text}, build, of...)[0] }
 	var loaded error
+	asks := time.Now()
 	hour, err := withSpeed(ctx, t.Log, t.config, func() (Hour, error) {
 		answer, err := t.distant.Ask(ctx, Asking{Do: DoHour, Build: build, Name: name, Server: t.Server, Window: in(t.Window)}, func(ctx context.Context) error {
 			loaded = t.call(ctx, "load-"+Word(name), t.filled(t.Load, build, of...))
 			return nil
 		})
 		if answer.Hour == nil {
-			return Hour{}, errors.Join(err, Refuse("the hour gave nothing"))
+			return Hour{From: asks}, errors.Join(err, Refuse("the hour gave nothing"))
 		}
 		return *answer.Hour, err
 	})
@@ -888,6 +899,10 @@ func (t *There) Hour(ctx context.Context, build Build, name string) (Hour, error
 		return hour, nil
 	}
 	hour.With(t.Log, report, t.Family)
+	if is := t.Images[build]; report.Commit != is.Commit && (report.Digest == "" || !strings.HasSuffix(is.Image, "@"+report.Digest)) {
+		t.Log.Say(anotherBuild, ID("commit", report.Commit), ID("the_build", is.Commit))
+		hour.Broken = cmp.Or(hour.Broken, string(anotherBuild))
+	}
 	return hour, nil
 }
 

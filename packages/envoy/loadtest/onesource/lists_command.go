@@ -71,7 +71,7 @@ type listsInputs struct {
 	list, write, writing, ready          time.Duration
 	processors                           float64
 	head                                 string
-	pages, skip, masked                  bool
+	pages, skip, masked, trial           bool
 	first, goOn, giveUp, close, noLimits bool
 	expected                             Expected
 	line                                 string
@@ -99,7 +99,7 @@ func (in *listsInputs) flags(fs *flag.FlagSet) {
 	fs.Var(&in.logs, "half-log", "judge the database's processors in the hours of part 2, which their own file brings later, and do nothing else: the log of the first half and that of the second, or the one log of both")
 	fs.Var(&in.minutes, "clone-minutes", "with -half-log, a file with minutes of the clone of a half, as first=<file> and second=<file>, and again for minutes that were read later: a JSON object whose points have at, the end of the minute, and utilization, a share of the processors")
 	fs.Var(&in.stored, "judge-stored", "judge hours that stand in the record of a half once more, and do nothing else: given two times as <record>=<build>, first for the hours that count as those of the original build and then for those of the head; with -every-limit-missed by what one request takes")
-	fs.StringVar(&in.answers, "answers", "", "a directory with what people decide about the clones, such as a mounted ConfigMap, which the run reads again every ten minutes where it waits for an answer: one-time with <table>_repair=wait or <table>_repair=beside in each line, and repair-1.sql, repair-2.sql and so on, each with its SHA-256 in repair-<n>.sha256, whose first line is -- rows <schema>.<table>=<number> and so on")
+	fs.StringVar(&in.answers, "answers", "", "a directory with what people decide about the clones, such as a mounted ConfigMap, which the run reads again every ten minutes where it waits for an answer: one-time with <table>_repair=wait or <table>_repair=beside in each line, and repair-1.sql, repair-2.sql and so on, each with its SHA-256 in repair-<n>.sha256, whose first line is -- rows <schema>.<table>=<number> and so on; and confirmed with <family or route>=<dispatch://... of a comment or an answer> in each line, for one that touches no table of ours")
 	fs.IntVar(&in.half, "half", 0, "1 or 2 for that half alone; 0 for both")
 	fs.BoolVar(&in.first, "first-counts", false, "with -half 2, the first half has a result elsewhere, so the second one leaves out what the first has measured")
 	fs.BoolVar(&in.noLimits, "every-limit-missed", false, "judge as if the original build missed every limit, so that what one request takes of the database decides each number")
@@ -114,12 +114,13 @@ func (in *listsInputs) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&in.warm, "warm", 10*time.Minute, "the warm-up before each hour of the load")
 	fs.DurationVar(&in.hour, "hour", time.Hour, "the length of an hour of the load, shorter in a trial")
 	fs.DurationVar(&in.five, "record-every", 5*time.Minute, "the length of one record in an hour")
-	fs.DurationVar(&in.list, "list-every", 2400*time.Millisecond, "the time from one request for a list to the next, beside the load")
-	fs.DurationVar(&in.write, "write-every", 10*time.Second, "the time from one write of a kind to the next, beside the load")
+	fs.DurationVar(&in.list, "list-every", listEvery, "the time from one request for a list to the next, beside the load")
+	fs.DurationVar(&in.write, "write-every", writeEvery, "the time from one write of a kind to the next, beside the load")
 	fs.DurationVar(&in.writing, "migration-write-every", 100*time.Millisecond, "the pause between two writes beside a migration")
 	fs.DurationVar(&in.idle, "idle", 65*time.Second, "how long a server is watched before anybody asks it, to tell its own statements from those of a request")
 	fs.Float64Var(&in.processors, "processors", float64(runtime.NumCPU()), "the processors of the database, of which the report gives the share of a background pass")
 	fs.BoolVar(&in.masked, "masked", false, "the clones hold masked rows of production: stop unless the database's log keeps every row out")
+	fs.BoolVar(&in.trial, "trial", false, "with -masked, this run tries the steps: it may take the options that only a trial takes, its result says that it is a trial, and it never ends as a pass")
 	fs.StringVar(&in.expected.Machine, "expect-machine", "", "the machine that a clone should have")
 	fs.StringVar(&in.expected.Given, "machine", "", "the machine that a clone has")
 	fs.Float64Var(&in.expected.SharedBuffers, "expect-shared-buffers", 0, "production's shared_buffers in pages, of which a clone needs nine tenths")
@@ -179,9 +180,35 @@ func (in *listsInputs) checked() error {
 		if in.runs < runsLeast {
 			return Refuse("-runs is at least 30 on masked clones")
 		}
+		if only := in.ofATrial(); !in.trial && len(only) > 0 {
+			return Refuse("on masked clones only a -trial takes " + Word(strings.Join(only, ", ")))
+		}
+	}
+	if in.trial && !in.masked {
+		return Refuse("-trial needs -masked")
 	}
 	return nil
 }
+
+func (in *listsInputs) ofATrial() (only []string) {
+	for _, one := range []struct {
+		taken bool
+		name  string
+	}{
+		{in.goOn, "-faults-go-on"}, {in.noLimits, "-every-limit-missed"}, {in.pages, "-judge-control-by-pages"}, {Build(in.head) != Graph, "-head fill"},
+		{in.hour < time.Hour, "-hour under 1h"}, {in.warm < 10*time.Minute, "-warm under 10m"}, {in.list > listEvery, "-list-every over 2.4s"}, {in.write > writeEvery, "-write-every over 10s"},
+	} {
+		if one.taken {
+			only = append(only, one.name)
+		}
+	}
+	return only
+}
+
+const (
+	listEvery  = 2400 * time.Millisecond
+	writeEvery = 10 * time.Second
+)
 
 func (in *listsInputs) pacing() Pacing {
 	return Pacing{List: in.list, Write: in.write, Five: in.five, Warm: in.warm, Hour: in.hour, Processors: in.processors}
@@ -516,6 +543,7 @@ func (in *listsInputs) options(expected map[Word]float64) Options {
 		Runs: [2]Word{Word(in.line + "1"), Word(in.line + "2")}, Half: in.half, LoadHours: (in.warm + in.hour).Hours(),
 		SkipDeletion: in.skip, Head: Build(in.head), JudgeByPages: in.pages, NoLimits: in.noLimits, Expected: expected,
 		FirstCounts: in.first, SecondBy: in.plan.secondBy, FaultsGoOn: in.goOn, GiveUp: in.giveUp, Beat: beatEvery,
+		Trial: in.trial, WholeLoad: in.masked && !in.trial, OfATrial: in.ofATrial(),
 	}
 }
 

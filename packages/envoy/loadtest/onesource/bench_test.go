@@ -93,6 +93,10 @@ func (k *keeper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if k.beside != nil {
 		onesource.HoldFor(k.tap, 20*time.Millisecond)
 	}
+	if r.URL.Path == "/silent" {
+		fail(json.NewEncoder(w).Encode(map[string]string{}))
+		return
+	}
 	if err := k.tick(r.Context()); err != nil {
 		fail(err)
 		return
@@ -275,6 +279,36 @@ func TestAListThatNeverLeavesTheMemoryEndsTheRun(t *testing.T) {
 	}
 	if _, err := bench.See(context.Background(), []onesource.Asked{notes("")}); err != nil {
 		t.Errorf("a list that the server does not keep: %v", err)
+	}
+}
+
+func TestARouteThatSendsTheDatabaseNothingIsKnownAndNoFailure(t *testing.T) {
+	t.Parallel()
+	bench, _ := opened(t, 0)
+	silent := onesource.Asked{
+		List: onesource.List{Name: "the silent one", Rows: "one", Request: func(onesource.Target, onesource.Times) onesource.Call {
+			return onesource.Call{Method: http.MethodGet, Path: "/silent"}
+		}},
+		Target: onesource.Target{Place: "#1", Largest: true},
+	}
+	refused := silent
+	refused.List.Request = func(onesource.Target, onesource.Times) onesource.Call {
+		return onesource.Call{Method: http.MethodGet, Path: "/silent", Wants: []int{http.StatusNoContent}}
+	}
+	for name, c := range map[string]struct {
+		asked        []onesource.Asked
+		seen, silent int
+		fails        bool
+	}{
+		"it alone":                    {[]onesource.Asked{silent}, 0, 1, false},
+		"one that reads beside it":    {[]onesource.Asked{notes(""), silent}, 1, 1, false},
+		"one that reads":              {[]onesource.Asked{notes("")}, 1, 0, false},
+		"one that the server refuses": {[]onesource.Asked{refused}, 0, 0, true},
+	} {
+		seen, silent, err := onesource.SeeOthers(t.Context(), bench, c.asked)
+		if (err != nil) != c.fails || len(seen) != c.seen || silent != c.silent {
+			t.Errorf("%s: %d seen, %d silent, %v; want %d and %d", name, len(seen), silent, err, c.seen, c.silent)
+		}
 	}
 }
 

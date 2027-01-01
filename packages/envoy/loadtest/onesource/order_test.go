@@ -73,6 +73,8 @@ type world struct {
 	late                                        map[string]int
 	readied                                     float64
 	left                                        int64
+	ungated                                     []onesource.Ungated
+	light                                       []string
 }
 
 func newWorld() *world {
@@ -115,6 +117,10 @@ func (w *world) Clone(_ context.Context, half int, _ string) (onesource.Cloned, 
 		clone.Copy = copied
 	}
 	return clone, w.act(fmt.Sprintf("clone %d", half), 0)
+}
+
+func (w *world) Copied(_ context.Context, half int) (string, error) {
+	return w.copies[half], w.quiet("copied")
 }
 
 func (w *world) Stands(_ context.Context, half int) error {
@@ -267,9 +273,14 @@ func (w *world) Hour(_ context.Context, build onesource.Build, name string) (one
 	if build == onesource.Graph {
 		hour.Indexes = w.uses
 	}
-	if w.dropped && !w.empty {
-		hour.Numbers = append(hour.Numbers, onesource.Number{Name: "p95 of " + onesource.ControlSubject, Subject: onesource.ControlSubject, Limit: 300, Value: value})
+	followed := onesource.Number{Name: "p95 of " + onesource.ControlSubject, Subject: onesource.ControlSubject, Limit: 300, Value: 6}
+	if w.dropped {
+		followed.Value = value
 	}
+	if !w.dropped || !w.empty {
+		hour.Numbers = append(hour.Numbers, followed)
+	}
+	hour.Ungated, hour.Light = w.ungated, w.light
 	if used, set := w.worked[build]; set {
 		hour.Worked = &used
 		if took, set := w.fixed[build]; set {
@@ -452,7 +463,7 @@ func TestTheWholeCourseRunsEachBuildThreeTimesAfterAnHourThatWarmsTheMemory(t *t
 	wantActs(t, w.acts, join([]string{"rights", "clone 1", "faults", "serve original", "alone original"}, loadsOf("original"), []string{"down", "clone 2", "faults", "serve original"},
 		toBefore, toGraph, loadsOf("graph"), three, last)...)
 	result := w.result()
-	if !result.PartTwoPassed || !result.PartThreePassed || !result.ControlPassed || len(result.PartTwo) != 1 || w.exit != 0 {
+	if !result.PartTwoPassed || !result.PartThreePassed || !result.ControlPassed || len(result.PartTwo) != 2 || w.exit != 0 {
 		t.Errorf("the result is %+v", result)
 	}
 	if !slices.Equal(result.GoneIndexes, []string{"asks_closed_at"}) || len(result.GoneInPlans) != 0 {
@@ -1176,10 +1187,10 @@ func TestAListWithFewerRowsHasToPassByWhatItTakesForEachRow(t *testing.T) {
 			}
 			w.passes(t, usual())
 			verdicts := w.result().PartTwo
-			if len(verdicts) != 2 {
+			if len(verdicts) != 3 {
 				t.Fatalf("the verdicts are %+v; want one for the list with fewer rows", verdicts)
 			}
-			v := verdicts[1]
+			v := verdicts[2]
 			if both := strings.Contains(string(v.By), "before the head's pull requests"); v.Pass != c.pass || both != c.both || w.result().PartTwoPassed != c.pass {
 				t.Errorf("the verdict is %+v; want pass %v, by both steps %v", v, c.pass, c.both)
 			}
@@ -1187,7 +1198,7 @@ func TestAListWithFewerRowsHasToPassByWhatItTakesForEachRow(t *testing.T) {
 	}
 	w := newWorld()
 	w.rows[onesource.Graph], w.rows[onesource.Deletes] = 90, 90
-	if w.passes(t, usual()); len(w.result().PartTwo) != 1 {
+	if w.passes(t, usual()); len(w.result().PartTwo) != 2 {
 		t.Errorf("a list with a tenth fewer rows is judged by its rows: %+v", w.result().PartTwo)
 	}
 }
@@ -1541,4 +1552,211 @@ func TestThePodTriesItsRightsBeforeItWaits(t *testing.T) {
 		t.Errorf("a pod with no right answers %v and prints %q", err, steps(out))
 	}
 	wantActs(t, w.acts, "rights")
+}
+
+func TestAStoredHalfGoesOnOnlyWithTheBuildsThatItNames(t *testing.T) {
+	t.Parallel()
+	same := onesource.Builds{"original": oneCopy, "graph": oneCopy}
+	for _, c := range []struct {
+		name   string
+		dies   string
+		builds onesource.Builds
+		head   onesource.Build
+		good   bool
+		differ string
+	}{
+		{"the pod dies in an hour of the head, and the next one has the same builds", "load graph graph-2-try1", same, "", true, ""},
+		{"the pod dies in an hour of the head, and the next one has another commit of it", "load graph graph-2-try1", onesource.Builds{"original": oneCopy, "graph": otherCopy}, "", false, `"half":2,"build":"graph"`},
+		{"the pod dies in an hour of the original build, and the next one has another commit of it", "load original original-2-try1", onesource.Builds{"original": otherCopy, "graph": oneCopy}, "", false, `"half":1,"build":"original"`},
+		{"the run has ended, and the same builds ask again", "", same, "", true, ""},
+		{"the run has ended, and another commit of the head asks", "", onesource.Builds{"original": oneCopy, "graph": otherCopy}, "", false, `"half":2,"build":"graph"`},
+		{"the run has ended, and another original build asks", "", onesource.Builds{"original": otherCopy, "graph": oneCopy}, "", false, `"half":1,"build":"original"`},
+		{"the run has ended, and another head asks", "", onesource.Builds{"original": oneCopy, "fill": otherCopy}, onesource.Fill, false, `"half":2,"stored":"graph","of_this_run":"fill"`},
+	} {
+		w, options := newWorld(), usual()
+		options.Builds, w.dies = same, c.dies
+		if _, err, lost := w.run(t, options); err != nil || lost != (c.dies != "") {
+			t.Fatalf("%s: the first pod ends with %v, lost %v", c.name, err, lost)
+		}
+		kept, before := w.kept, len(w.loadsRun("graph"))+len(w.loadsRun("original"))
+		options.Builds, options.Head = c.builds, c.head
+		out, err, _ := w.run(t, options)
+		if c.good {
+			if err != nil || w.exit != 0 {
+				t.Errorf("%s: it ends with %v and %d", c.name, err, w.exit)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "the stored result is that of another build") || !strings.Contains(out, c.differ) {
+			t.Errorf("%s: it ends with %v and does not name %s:\n%s", c.name, err, c.differ, out)
+		}
+		if after := len(w.loadsRun("graph")) + len(w.loadsRun("original")) + len(w.loadsRun("fill")); after != before || kept[0].Failed != "" || w.kept[1] != nil && w.kept[1].Failed != "" {
+			t.Errorf("%s: it measures %d more hours, or changes the record", c.name, after-before)
+		}
+	}
+}
+
+func TestAResultThatHasEndedIsNoneOfAnotherCopy(t *testing.T) {
+	t.Parallel()
+	w := newWorld()
+	w.copies = map[int]string{1: oneCopy, 2: oneCopy}
+	w.passes(t, usual())
+	w.acts = nil
+	w.passes(t, usual())
+	wantActs(t, w.acts, "rights")
+	w.copies, w.dropped = map[int]string{1: otherCopy, 2: otherCopy}, false
+	w.passes(t, usual())
+	if len(w.aside) != 2 || len(w.loadsRun("graph")) != 4 || w.kept[1].Clone.Copy != otherCopy {
+		t.Errorf("with another copy %q is set aside, and %d hours of the head run", w.aside, len(w.loadsRun("graph")))
+	}
+}
+
+func TestEachHourThatDoesNotCountStaysInTheRecordAndInTheResult(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name                string
+		broken, fails, dies string
+		exit                int
+		broke               []string
+		tried               string
+	}{
+		{"an hour of the head breaks off, and the pod dies in the second try", "graph-1-try1", "", "load graph graph-1-try2", onesource.PartFailed, []string{"graph-1"}, `"hour":"graph-1","build":"graph","why":"the load ended early","it_broke_off":true,"the_program_was_stopped":false`},
+		{"an hour of the head breaks off and ends with an error", "graph-1-try1", "load graph graph-1-try1", "", onesource.PartFailed, []string{"graph-1"}, `"hour":"graph-1","build":"graph","why":"the load ended early","it_broke_off":true,"the_program_was_stopped":false`},
+		{"an hour of the head ends with an error alone", "", "load graph graph-2-try1", "", onesource.NotJudged, nil, `"hour":"graph-2","build":"graph"`},
+		{"an hour of the original build ends with an error alone", "", "load original original-2-try1", "", 0, nil, `"hour":"original-2","build":"original"`},
+		{"the pod dies in an hour of the head", "", "", "load graph graph-2-try1", 0, nil, `"hour":"graph-2","build":"graph","why":"the program was stopped while this hour was under way","it_broke_off":false,"the_program_was_stopped":true`},
+	} {
+		w := newWorld()
+		if c.broken != "" {
+			w.broken[c.broken] = 1
+		}
+		if c.fails != "" {
+			w.fails[c.fails] = 1
+		}
+		w.dies = c.dies
+		out, err, lost := w.run(t, usual())
+		if lost {
+			out, err, _ = w.run(t, usual())
+		}
+		if err != nil || lost != (c.dies != "") {
+			t.Fatalf("%s: %v, lost %v", c.name, err, lost)
+		}
+		if result := w.result(); w.exit != c.exit || !slices.Equal(result.Broke, c.broke) {
+			t.Errorf("%s: the run ends with %d and the broken hours %q because of %q; want %d and %q", c.name, w.exit, result.Broke, result.NotPassed, c.exit, c.broke)
+		}
+		if line := `"what":"an hour of the load does not count",` + c.tried; !strings.Contains(out, line) {
+			t.Errorf("%s: the log lacks %s", c.name, line)
+		}
+	}
+}
+
+type stoppedAtItsEnd struct {
+	*world
+	stop context.CancelFunc
+}
+
+func (s stoppedAtItsEnd) Write(ctx context.Context, record onesource.Record) error {
+	err := s.world.Write(ctx, record)
+	if h := record[1]; h != nil {
+		if _, done := h.Steps["alone without the two"]; done {
+			s.stop()
+		}
+	}
+	return err
+}
+
+func TestAProgramThatIsStoppedAtItsVeryEndDoesNotEndAsAPass(t *testing.T) {
+	t.Parallel()
+	w, options := newWorld(), usual()
+	ctx, stop := context.WithCancel(context.Background())
+	var log bytes.Buffer
+	clock := func() time.Time { return w.now }
+	err := onesource.Run(ctx, onesource.NewLog(&log, clock), w, stoppedAtItsEnd{w, stop}, clock, options)
+	if !errors.Is(err, context.Canceled) || w.kept[1].Ended != nil {
+		t.Errorf("the program ends with %v, and its record has an end: %v", err, w.kept[1].Ended != nil)
+	}
+}
+
+type overItsLimit struct {
+	*world
+	more float64
+}
+
+func (o overItsLimit) Alone(ctx context.Context, build onesource.Build, pass onesource.Pass) ([]onesource.Item, error) {
+	items, err := o.world.Alone(ctx, build, pass)
+	for i := range items {
+		items[i].Request, items[i].Median, items[i].Pages = 400, 400, 100
+		if o.dropped {
+			items[i].Pages += o.more
+		}
+	}
+	return items, err
+}
+
+func TestTheControlOfAListThatMissesItsLimitAnywayNeedsWhatTheIndexesSave(t *testing.T) {
+	t.Parallel()
+	for more, shows := range map[float64]bool{0: false, 100: true} {
+		w, options := newWorld(), usual()
+		options.SkipDeletion = true
+		clock := func() time.Time { return w.now }
+		err := onesource.Run(context.Background(), onesource.NewLog(io.Discard, clock), overItsLimit{w, more}, w, clock, options)
+		if r := w.result(); r.ControlTwo != shows || (err == nil) != shows {
+			t.Errorf("400 ms with and without the two indexes, and %v pages more without them: the control of part 2 passes %v, and the run ends with %v; want %v", more, r.ControlTwo, err, shows)
+		}
+	}
+}
+
+func TestATrialAndALoadUnderThatOfR1AreNoPass(t *testing.T) {
+	t.Parallel()
+	light := []string{"load.live_sessions"}
+	for _, c := range []struct {
+		name    string
+		options func(*onesource.Options)
+		light   []string
+		exit    int
+		verdict onesource.Word
+		because []string
+	}{
+		{"a run with the load of R1", func(o *onesource.Options) { o.WholeLoad = true }, nil, 0, "passed", nil},
+		{"a run of which nobody knows that it had the load of R1", func(o *onesource.Options) { o.WholeLoad = true }, light, onesource.NotJudged, "not judged", []string{"nobody knows that the load was that of R1"}},
+		{"a run on made-up rows with a smaller load", func(*onesource.Options) {}, light, 0, "passed", nil},
+		{"a trial", func(o *onesource.Options) { o.Trial, o.OfATrial = true, []string{"-hour under 1h"} }, light, onesource.NotJudged, "not judged", []string{"this run is a trial, which decides nothing"}},
+	} {
+		w, options := newWorld(), usual()
+		c.options(&options)
+		w.light = c.light
+		w.passes(t, options)
+		if r := w.result(); w.exit != c.exit || r.Verdict != c.verdict || !slices.Equal(r.NotPassed, c.because) || !slices.Equal(r.Light, c.light) || !slices.Equal(r.OfATrial, options.OfATrial) {
+			t.Errorf("%s: it ends with %d as %q because of %q; want %d, %q and %q", c.name, w.exit, r.Verdict, r.NotPassed, c.exit, c.verdict, c.because)
+		}
+	}
+}
+
+func TestAFamilyThatNobodyAskedForNeedsThePersonWhoConfirmsIt(t *testing.T) {
+	t.Parallel()
+	const family, place = "the routes of search, write", "dispatch://ACME-1/comment/0197c5a4-1111-7abc-8def-0123456789ab"
+	none := onesource.Ungated{Name: "p95 of " + family, Subject: family, Limit: 1000, Why: "the hour held no request of it"}
+	high := 9000.0
+	standIn := onesource.Ungated{Name: none.Name, Subject: family, Limit: 1000, Value: &high, Why: "a part of the load that stands in for another service can have made it"}
+	for _, c := range []struct {
+		name      string
+		one       onesource.Ungated
+		confirmed map[string]string
+		exit      int
+	}{
+		{"nobody has confirmed it", none, nil, onesource.NotJudged},
+		{"somebody has confirmed another one", none, map[string]string{"the routes of search, read": place}, onesource.NotJudged},
+		{"somebody has confirmed it", none, map[string]string{family: place}, 0},
+		{"the hour held requests of it", standIn, map[string]string{family: place}, onesource.NotJudged},
+	} {
+		w, options := newWorld(), usual()
+		w.ungated = []onesource.Ungated{c.one}
+		options.Answers = answered(onesource.Answers{Confirmed: c.confirmed})
+		out := w.passes(t, options)
+		result := w.result()
+		last := result.PartTwo[slices.IndexFunc(result.PartTwo, func(v onesource.Verdict) bool { return v.Number == none.Name })]
+		if w.exit != c.exit || result.PartTwoPassed != (c.exit == 0) || last.Pass != (c.exit == 0) || (last.Confirmed == place) != (c.exit == 0) || !strings.Contains(out, `"what":"no run is held to the limit of this number","number":"`+none.Name+`"`) {
+			t.Errorf("%s: it ends with %d because of %q, and the verdict is %+v; want %d", c.name, w.exit, result.NotPassed, last, c.exit)
+		}
+	}
 }

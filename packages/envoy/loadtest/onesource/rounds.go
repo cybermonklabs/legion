@@ -219,9 +219,7 @@ func (b *Bench) Lists(asked []Asked, seen map[string]Seen) []*Turn {
 					if i < warmRuns {
 						continue
 					}
-					if requests = append(requests, milliseconds(took)); len(turn.parts) == 0 {
-						turn.item.Rows = rows
-					}
+					requests, turn.item.Rows = append(requests, milliseconds(took)), rows
 				}
 				got, err := b.replayed(ctx, &turn.item, seen[one.key()].Sent, runs)
 				got.requests = requests
@@ -279,7 +277,8 @@ func (b *Bench) counts(ctx context.Context, runs int, do func(context.Context) e
 		if err != nil {
 			return part{}, err
 		}
-		got.uses, before = append(got.uses, gained(before, now)), now
+		uses, _ := gained(before, now)
+		got.uses, before = append(got.uses, uses), now
 	}
 	return got, nil
 }

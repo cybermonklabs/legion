@@ -50,6 +50,15 @@ func together(all []Taken, weights []float64) Taken {
 				sum.Commits = append(sum.Commits, id)
 			}
 		}
+		for id, aside := range one.Aside {
+			if sum.Aside == nil {
+				sum.Aside = map[string]Sends{}
+			}
+			was := sum.Aside[id]
+			calls := was.Calls + weights[i]*aside.Calls
+			mean := func(before, more float64) float64 { return (was.Calls*before + weights[i]*aside.Calls*more) / calls }
+			sum.Aside[id] = Sends{Calls: calls, Pages: mean(was.Pages, aside.Pages), WorkMs: mean(was.WorkMs, aside.WorkMs)}
+		}
 	}
 	for id, cost := range sum.Alone {
 		sum.Alone[id] = Cost{cost.Pages / alone[id], cost.WorkMs / alone[id]}
@@ -58,43 +67,51 @@ func together(all []Taken, weights []float64) Taken {
 }
 
 // Request is what one request takes of the database in both builds: the calls that it makes when it
-// runs alone, each with the pages and the time that one call takes on average under the load. A commit,
-// and a statement that several families send, counts with what it takes where the request runs alone:
-// the many cheap calls of the others would hide a dear one. Share is the part of a family's requests
-// that it stands for. The two times of the whole request decide nothing. Uncounted says that it would
-// pass if it took nothing for a statement of the head of which nobody knows what it takes.
+// runs alone, each with the pages and the time that one call takes on average in an hour of the load.
+// Its statements are added up within each hour, and the median of the three sums counts. A commit, a
+// statement that several families send, and one that came clearly more often than the known requests
+// send it, counts with what it takes where the request runs alone: the many cheap calls of the others
+// would hide a dear one. Share is the part of a family's requests that it stands for, and LeftOut are
+// the routes of the rest. The two times of the whole request decide nothing. Uncounted says that it
+// would pass if it took nothing for a statement of the head of which nobody knows what it takes. Aside
+// is what the server sends in that time without the answer needing it, which the sums leave out.
 type Request struct {
-	Of             Word    `json:"of"`
-	Pass           bool    `json:"pass"`
-	Uncounted      bool    `json:"uncounted,omitempty"`
-	Share          float64 `json:"share,omitempty"`
-	PagesOriginal  float64 `json:"pages_original"`
-	PagesHead      float64 `json:"pages_head"`
-	WorkOriginalMs float64 `json:"work_original_ms"`
-	WorkHeadMs     float64 `json:"work_head_ms"`
+	Of             Word     `json:"of"`
+	Pass           bool     `json:"pass"`
+	Uncounted      bool     `json:"uncounted,omitempty"`
+	Share          float64  `json:"share,omitempty"`
+	LeftOut        []string `json:"routes_left_out,omitempty"`
+	PagesOriginal  float64  `json:"pages_original"`
+	PagesHead      float64  `json:"pages_head"`
+	WorkOriginalMs float64  `json:"work_original_ms"`
+	WorkHeadMs     float64  `json:"work_head_ms"`
 
 	RequestOriginalMs float64 `json:"request_original_ms,omitempty"`
 	RequestHeadMs     float64 `json:"request_head_ms,omitempty"`
 
 	Differ []Pair `json:"differ,omitempty"`
+	Aside  []Pair `json:"aside,omitempty"`
 }
 
 // Pair is one statement that the two builds do not send or run alike.
 type Pair struct {
 	ID       string `json:"id"`
-	Why      Word   `json:"why"`
+	Why      Word   `json:"why,omitempty"`
 	Original *Sends `json:"original,omitempty"`
 	Head     *Sends `json:"head,omitempty"`
 }
 
-// Sends is how one build sends a statement: how often for one request, and what one call takes.
+// Sends is how one build sends a statement: how often for one request, and what one call takes, the
+// median of the hours. Hours is in how many of them the database counted it.
 type Sends struct {
 	Calls  float64  `json:"calls"`
 	Pages  float64  `json:"pages"`
 	WorkMs float64  `json:"work_ms"`
 	Alone  bool     `json:"alone,omitempty"`
+	Hours  int      `json:"hours,omitempty"`
 	Plans  []string `json:"plans,omitempty"`
 
+	caused    *Cost
 	uncounted bool
 }
 
@@ -106,16 +123,26 @@ const (
 	moreCalls    Word = "one request sends it more often"
 	moreTogether Word = "its calls of one request take over a tenth more together"
 	neverCounted Word = "a request of the head sends it, and nobody knows what it takes"
+	notEachHour  Word = "not each hour counted it"
 
 	wholeDatabase Word = "every statement of the database"
-
-	tooLittle = 0.001
 
 	nearlyAll  = 0.9
 	atRounding = 1e-9
 )
 
-func (s Sends) takes() (pages, work float64) { return s.Calls * s.Pages, s.Calls * s.WorkMs }
+func (s Sends) takes() (pages, work float64) {
+	if s.caused != nil {
+		return s.caused.Pages, s.caused.WorkMs
+	}
+	return s.Calls * s.Pages, s.Calls * s.WorkMs
+}
+
+func dearer(original, head Sends) bool {
+	pages, work := original.takes()
+	pagesHead, workHead := head.takes()
+	return pagesHead > (1+tenth)*pages || workHead > (1+tenth)*work
+}
 
 func (s Sends) and(more Sends) Sends {
 	pages, work := s.takes()
@@ -146,45 +173,165 @@ func commonOf(of func(string, Taken) string, hours ...Hour) map[string]bool {
 	return common
 }
 
-func sendsOf(hours []Hour, taken Taken, common map[string]bool, plans func(Hour, string) []string) map[string]Sends {
-	each := map[string]Sends{}
-	for id, often := range taken.Calls {
-		var all Use
-		var shapes []string
-		for _, hour := range hours {
-			all, shapes = all.plus(hour.Every[id].Use), append(shapes, plans(hour, id)...)
+func unexplained(hours []Hour) map[string]bool {
+	counted, explained := map[string]float64{}, map[string]float64{}
+	for _, hour := range hours {
+		for id, one := range hour.Every {
+			counted[id] += one.Use.Calls
 		}
-		alone, known := taken.Alone[id]
-		one := Sends{Calls: often, Plans: slices.Compact(slices.Sorted(slices.Values(shapes)))}
-		switch {
-		case known && (common[id] || all.Calls == 0):
-			one.Pages, one.WorkMs, one.Alone = alone.Pages, alone.WorkMs, true
-		case all.Calls > 0:
-			one.Pages, one.WorkMs = all.pagesEach(), all.workEach()
-		default:
-			one.uncounted = true
+		own, many := map[string]float64{}, map[string]float64{}
+		for _, n := range hour.Numbers {
+			own[n.Subject] = max(own[n.Subject], float64(n.Requests))
 		}
-		each[id] = one
+		for _, taken := range hour.Requests {
+			many[taken.Route.Name]++
+		}
+		for name, taken := range hour.Requests {
+			requests := own[name] + float64(hour.Asked[taken.Route.Name])/many[taken.Route.Name]
+			for id, calls := range taken.Calls {
+				explained[id] += requests * calls
+			}
+		}
 	}
-	return each
+	return setOf(counted, func(id string, calls float64) bool { return calls > (1+tenth)*explained[id] })
+}
+
+func setOf[V any](all map[string]V, in func(string, V) bool) map[string]bool {
+	set := map[string]bool{}
+	for id, value := range all {
+		if in(id, value) {
+			set[id] = true
+		}
+	}
+	return set
+}
+
+func usesOf(hours []Hour, id string) (all Use, each []Use, many int) {
+	for _, hour := range hours {
+		use := hour.Every[id].Use
+		if slices.Contains(hour.Forgot, id) {
+			use = Use{}
+		}
+		if use.Calls > 0 {
+			many++
+		}
+		all, each = all.plus(use), append(each, use)
+	}
+	return all, each, many
 }
 
 type sent struct {
-	each      map[string]Sends
-	requestMs float64
+	each        map[string]Sends
+	aside       map[string]Sends
+	pages, work float64
+	requestMs   float64
+}
+
+func medianCost(costs []Cost) Cost {
+	var pages, work []float64
+	for _, cost := range costs {
+		pages, work = append(pages, cost.Pages), append(work, cost.WorkMs)
+	}
+	return Cost{Median(pages), Median(work)}
+}
+
+func summed(each map[string]Sends, costs map[string][]Cost, hours int) sent {
+	sums := make([]Cost, hours)
+	for _, id := range slices.Sorted(maps.Keys(costs)) {
+		for i, cost := range costs[id] {
+			sums[i] = Cost{sums[i].Pages + cost.Pages, sums[i].WorkMs + cost.WorkMs}
+		}
+	}
+	middle := medianCost(sums)
+	return sent{each: each, pages: middle.Pages, work: middle.WorkMs}
+}
+
+func sendsOf(hours []Hour, taken Taken, common map[string]bool, plans func(Hour, string) []string) sent {
+	each, caused := map[string]Sends{}, map[string][]Cost{}
+	for id, often := range taken.Calls {
+		var shapes []string
+		for _, hour := range hours {
+			shapes = append(shapes, plans(hour, id)...)
+		}
+		all, uses, many := usesOf(hours, id)
+		alone, known := taken.Alone[id]
+		one := Sends{Calls: often, Hours: many, Plans: slices.Compact(slices.Sorted(slices.Values(shapes)))}
+		if !known && all.Calls == 0 {
+			one.uncounted = true
+			each[id] = one
+			continue
+		}
+		one.Alone = known && (common[id] || all.Calls == 0)
+		costs := make([]Cost, len(hours))
+		for i, use := range uses {
+			switch {
+			case one.Alone:
+				costs[i] = alone
+			case use.Calls > 0:
+				costs[i] = Cost{use.pagesEach(), use.workEach()}
+			default:
+				costs[i] = Cost{all.pagesEach(), all.workEach()}
+			}
+		}
+		middle := medianCost(costs)
+		one.Pages, one.WorkMs = middle.Pages, middle.WorkMs
+		each[id] = one
+		for i := range costs {
+			costs[i] = Cost{often * costs[i].Pages, often * costs[i].WorkMs}
+		}
+		caused[id] = costs
+	}
+	return summed(each, caused, len(hours))
+}
+
+func everySent(hours []Hour) sent {
+	each, caused := map[string]Sends{}, map[string][]Cost{}
+	ids := map[string]bool{}
+	for _, hour := range hours {
+		for id := range hour.Every {
+			ids[id] = true
+		}
+	}
+	for id := range ids {
+		all, uses, many := usesOf(hours, id)
+		if all.Calls == 0 {
+			continue
+		}
+		requests, plans := 0.0, []string(nil)
+		for i, hour := range hours {
+			plans = append(plans, hour.Every[id].Plans...)
+			if uses[i].Calls > 0 {
+				requests += max(1, float64(hour.Sent))
+			}
+		}
+		var often []float64
+		costs, calls := make([]Cost, len(hours)), make([]Cost, len(hours))
+		for i, use := range uses {
+			of := max(1, float64(hours[i].Sent))
+			if use.Calls == 0 {
+				use, of = all, requests
+			}
+			often = append(often, use.Calls/of)
+			calls[i] = Cost{use.pagesEach(), use.workEach()}
+			costs[i] = Cost{use.Pages / of, use.work() / of}
+		}
+		middle, together := medianCost(calls), medianCost(costs)
+		each[id] = Sends{Calls: Median(often), Pages: middle.Pages, WorkMs: middle.WorkMs, Hours: many, Plans: slices.Compact(slices.Sorted(slices.Values(plans))), caused: &together}
+		caused[id] = costs
+	}
+	return summed(each, caused, len(hours))
 }
 
 func compared(of Word, before, after sent) Request {
-	r := Request{Of: of, RequestOriginalMs: before.requestMs, RequestHeadMs: after.requestMs}
+	r := Request{
+		Of: of, RequestOriginalMs: before.requestMs, RequestHeadMs: after.requestMs,
+		PagesOriginal: before.pages, PagesHead: after.pages, WorkOriginalMs: before.work, WorkHeadMs: after.work, Aside: asideOf(before, after),
+	}
 	ids := slices.Concat(slices.Collect(maps.Keys(before.each)), slices.Collect(maps.Keys(after.each)))
 	slices.Sort(ids)
 	for _, id := range slices.Compact(ids) {
 		original, there := before.each[id]
 		head, here := after.each[id]
-		pages, work := original.takes()
-		r.PagesOriginal, r.WorkOriginalMs = r.PagesOriginal+pages, r.WorkOriginalMs+work
-		pages, work = head.takes()
-		r.PagesHead, r.WorkHeadMs = r.PagesHead+pages, r.WorkHeadMs+work
 		if why := differ(original, head, there, here); why != "" {
 			pair := Pair{ID: id, Why: why}
 			if there {
@@ -216,12 +363,42 @@ func differ(original, head Sends, there, here bool) Word {
 		return moreCalls
 	case head.Pages > (1+tenth)*original.Pages || head.WorkMs > (1+tenth)*original.WorkMs:
 		return dearerCall
-	}
-	pages, work := original.takes()
-	if pagesHead, workHead := head.takes(); pagesHead > (1+tenth)*pages || workHead > (1+tenth)*work {
+	case dearer(original, head):
 		return moreTogether
+	case original.Hours < countedRuns || head.Hours < countedRuns:
+		return notEachHour
 	}
 	return ""
+}
+
+func asideOf(before, after sent) (all []Pair) {
+	ids := slices.Concat(slices.Collect(maps.Keys(before.aside)), slices.Collect(maps.Keys(after.aside)))
+	slices.Sort(ids)
+	for _, id := range slices.Compact(ids) {
+		pair := Pair{ID: id}
+		original, there := before.aside[id]
+		if there {
+			pair.Original = &original
+		}
+		head, here := after.aside[id]
+		if here {
+			pair.Head = &head
+		}
+		switch {
+		case !there:
+			pair.Why = onlyHead
+		case !here:
+			pair.Why = onlyOriginal
+		case dearer(original, head):
+			pair.Why = moreTogether
+		}
+		all = append(all, pair)
+	}
+	return all
+}
+
+func (r Request) dearerAside() bool {
+	return slices.ContainsFunc(r.Aside, func(pair Pair) bool { return pair.Why == onlyHead || pair.Why == moreTogether })
 }
 
 func weighed(hours []Hour, weights map[string]float64, common map[string]bool) sent {
@@ -231,37 +408,48 @@ func weighed(hours []Hour, weights map[string]float64, common map[string]bool) s
 		parts, often = append(parts, hours[len(hours)-1].Requests[subject]), append(often, weights[subject])
 	}
 	one := together(parts, often)
-	return sent{requestMs: one.RequestMs, each: sendsOf(hours, one, common, func(hour Hour, id string) []string {
+	all := sendsOf(hours, one, common, func(hour Hour, id string) []string {
 		for subject := range weights {
 			if one, known := hour.Statements[subject][id]; known && len(one.Plans) > 0 {
 				return one.Plans
 			}
 		}
 		return hour.Every[id].Plans
-	})}
+	})
+	all.requestMs, all.aside = one.RequestMs, maps.Clone(one.Aside)
+	maps.DeleteFunc(all.aside, func(id string, _ Sends) bool { _, counts := one.Calls[id]; return counts })
+	return all
 }
 
-func partsOf(hour Hour, subject string) (weights map[string]float64, share float64) {
+func partsOf(hour Hour, subject string) (weights map[string]float64, routes map[string]float64) {
 	many, all := map[string]float64{}, 0.0
 	for _, taken := range hour.Requests {
 		many[taken.Route.Name]++
 	}
+	routes = map[string]float64{}
 	for route, asked := range hour.Asked {
 		if hour.Families[route] == subject {
-			all += float64(asked)
+			routes[route], all = float64(asked), all+float64(asked)
+		}
+	}
+	for route := range routes {
+		if all == 0 {
+			routes[route] = 1 / float64(len(routes))
+			continue
+		}
+		if routes[route] /= all; routes[route] == 0 {
+			delete(routes, route)
 		}
 	}
 	weights = map[string]float64{}
 	for name, taken := range hour.Requests {
-		switch asked := hour.Asked[taken.Route.Name]; {
-		case taken.Route.Name == subject:
+		if part := routes[taken.Route.Name]; taken.Route.Name == subject {
 			weights[name] = 1 / many[subject]
-		case taken.Route.Family == subject && asked > 0:
-			weights[name] = float64(asked) / all / many[taken.Route.Name]
+		} else if part > 0 {
+			weights[name] = part / many[taken.Route.Name]
 		}
-		share += weights[name]
 	}
-	return weights, share
+	return weights, routes
 }
 
 func inBoth(one, other []Hour) []Hour {
@@ -277,79 +465,65 @@ func inBoth(one, other []Hour) []Hour {
 }
 
 func requestsOf(original, head []Hour, subject string) []Request {
+	one, known := requestOf(original, head, subject)
+	if known && one.Share+atRounding >= nearlyAll {
+		return []Request{one}
+	}
+	all := []Request{everyRequest(original, head)}
+	if known {
+		all = append([]Request{one}, all...)
+	}
+	return all
+}
+
+func requestOf(original, head []Hour, subject string) (one Request, known bool) {
 	original, head = inBoth(original, head), inBoth(head, original)
 	before, after := original[len(original)-1], head[len(head)-1]
-	if _, own := after.Requests[subject]; own {
-		common := commonOf(byRoute, before, after)
-		one := map[string]float64{subject: 1}
-		return []Request{compared(Word(subject), weighed(original, one, common), weighed(head, one, common))}
-	}
-	common := commonOf(byFamily, before, after)
-	if after.Families[subject] != "" {
-		common = commonOf(byRoute, before, after)
-	}
-	weights, share := partsOf(after, subject)
-	for name := range weights {
-		if _, known := before.Requests[name]; !known {
-			share -= weights[name]
-			delete(weights, name)
+	sender, weights, routes := byRoute, map[string]float64{subject: 1}, map[string]float64{}
+	if _, own := after.Requests[subject]; !own {
+		if after.Families[subject] == "" {
+			sender = byFamily
 		}
+		weights, routes = partsOf(after, subject)
 	}
-	var all []Request
-	if len(weights) > 0 {
-		one := compared(Word(subject), weighed(original, weights, common), weighed(head, weights, common))
-		one.Share = share
-		all = append(all, one)
+	maps.DeleteFunc(weights, func(name string, _ float64) bool { _, sent := before.Requests[name]; return !sent })
+	if len(weights) == 0 {
+		return Request{}, false
 	}
-	if share+atRounding >= nearlyAll {
-		return all
+	common := commonOf(sender, before, after)
+	maps.Copy(common, unexplained(original))
+	maps.Copy(common, unexplained(head))
+	was, is := weighed(original, weights, common), weighed(head, weights, common)
+	if len(was.each)+len(is.each) == 0 {
+		return Request{}, false
 	}
-	return append(all, everyRequest(original, head))
+	one = compared(Word(subject), was, is)
+	for _, name := range slices.Sorted(maps.Keys(weights)) {
+		one.Share += weights[name]
+		delete(routes, after.Requests[name].Route.Name)
+	}
+	one.LeftOut = slices.Sorted(maps.Keys(routes))
+	return one, true
 }
 
 func everyRequest(original, head []Hour) Request {
-	counted := func(hours []Hour) map[string]Sends {
-		each, requests := map[string]float64{}, 0.0
-		for _, hour := range hours {
-			requests += float64(hour.Sent)
-			for id, one := range hour.Every {
-				each[id] += one.Use.Calls
-			}
-		}
-		for id := range each {
-			each[id] /= max(1, requests)
-		}
-		return sendsOf(hours, Taken{Calls: each}, nil, func(hour Hour, id string) []string { return hour.Every[id].Plans })
-	}
-	before, after := counted(original), counted(head)
-	all := compared(wholeDatabase, sent{each: before}, sent{each: after})
-	pages, work := tooLittle*all.PagesOriginal, tooLittle*all.WorkOriginalMs
-	over := func(was, is Sends) bool {
-		pagesWas, workWas := was.takes()
-		pagesIs, workIs := is.takes()
-		return pagesIs > (1+tenth)*pagesWas+pages || workIs > (1+tenth)*workWas+work
-	}
-	all.Pass = len(before) > 0 && len(after) > 0
+	before, after := everySent(original), everySent(head)
+	all := compared(wholeDatabase, before, after)
+	all.Pass = len(before.each) > 0 && len(after.each) > 0
 	var without, added Sends
-	differ := all.Differ
-	all.Differ = nil
-	for _, pair := range differ {
-		was, is := before[pair.ID], after[pair.ID]
+	all.Differ = slices.DeleteFunc(all.Differ, func(pair Pair) bool {
 		switch {
 		case pair.Original == nil:
-			added = added.and(is)
+			added = added.and(*pair.Head)
 		case pair.Head == nil:
-			without = without.and(was)
-		case over(was, is):
+			without = without.and(*pair.Original)
+		case dearer(*pair.Original, *pair.Head):
 			all.Pass = false
-			all.Differ = append(all.Differ, pair)
-			continue
+		default:
+			return pair.Why != dearerCall && pair.Why != notEachHour
 		}
-		if (pair.Original == nil || pair.Head == nil) && (over(Sends{}, was) || over(Sends{}, is)) {
-			all.Differ = append(all.Differ, pair)
-		}
-	}
-	all.Pass = all.Pass && !over(without, added)
-	slices.SortStableFunc(all.Differ, func(a, b Pair) int { return cmp.Compare(a.ID, b.ID) })
+		return false
+	})
+	all.Pass = all.Pass && !dearer(without, added)
 	return all
 }
