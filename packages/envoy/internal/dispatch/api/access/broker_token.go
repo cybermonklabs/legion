@@ -33,6 +33,9 @@ func (s *Server) BrokerTokenStillLive(r *http.Request) error {
 
 	caller, nextKept, err := s.Deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
 	if err == nil {
+		if err := core.CheckBrokerSessionAssignment(checkCtx, s.Deps.Store.Pool, caller); err != nil {
+			return err
+		}
 		if kept != nil {
 			if err := core.RequireSameBrokerActor(caller, kept.Admitted()); err != nil {
 				return err
