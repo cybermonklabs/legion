@@ -304,6 +304,9 @@ Who clones it deletes it with `cluster.sh instance delete`, and the sweeper dele
 Its create fixes that time, so give a `-copy-life` at the start that reaches past the last clone; a second name is refused.
 Start the campaign's clean-up Job with the same name ([The end of a campaign without its pod](#the-end-of-a-campaign-without-its-pod)).
 A multiply still ends at most 78 hours after the prepare began, however long the copy lives.
+A counted campaign also stops a preparation for its money, in two places. `-prepare-stop-first` bounds the forecast of the whole preparation after the first replica, while little is spent, and `-prepare-stop-rest` the forecast of what is left before the fill of `search_items`, where a stop costs a new start.
+The forecasts take each part's hours from `-prepare-hours` and the copy's list price. The log also says when the first runs end against `-first-runs-by`, for which nothing stops.
+A preparation that stops or fails writes the steps that ended to its log and deletes the copy and its 1x clone at once, also the copy that `-keep-copy` names.
 A run reads its own clone, and so does the recall check that it hosts, so a copy needs to live only until its last run has cloned it.
 Preparation gives its clone at multiple 1 a separate life with `-m1-life`, passed as `prepare --m1-life`.
 It defaults to 12h, accepts whole minutes or hours from 30m, and never ends after the prepared copy's `--delete-after`.
