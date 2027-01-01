@@ -85,5 +85,5 @@ func (t *BuildTester) launchPlanning(ctx context.Context, s Staging, push int, r
 	if plan == nil || run.lost != "" || run.inventory() != nil {
 		return nil
 	}
-	return submit(buildJobRequest{Role: BuildRoleInventory, Arch: BuildArchNative, PlanJob: plan.name, Platforms: plan.submittedPlatforms(t.Settings)})
+	return submit(buildJobRequest{Role: BuildRoleInventory, Arch: BuildArchNative, PlanJob: plan.name, Platforms: t.Settings.platforms()})
 }
