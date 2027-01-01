@@ -918,3 +918,23 @@ func TestALandingBoundsEachMergeOfTheGitWorker(t *testing.T) {
 		}
 	}
 }
+
+// The window reads the git worker's answer before the landing does. A member whose head the window
+// already knows to conflict with main still leaves with the conflict as its reason: the landing's
+// own merge in git just before the call decides, and the member leaves with the files in conflict,
+// not as a member that is not ready (dispatch://INFRA-7964/spec#r-land, #r-tell).
+func TestAMemberTheWindowKnowsInConflictLeavesWithTheConflictFromGit(t *testing.T) {
+	t.Parallel()
+	w := newWaitingLanding(t, 2)
+	p := w.pull(1)
+	p.GitConflict = &mergewindow.GitConflict{Head: p.Head, Base: "base", Branch: p.BaseRef, Verdict: conflicts.VerdictChangeConflictsBase, Files: []string{"pkg/x.go"}}
+	e := &w.readiness.Evaluation
+	e.Admissions = slices.DeleteFunc(slices.Clone(e.Admissions), func(a mergewindow.Admission) bool { return a.Number == 1 })
+	e.Heads = append(e.Heads, mergewindow.HeadVerdict{Head: p.Head, PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: mergewindow.ConflictsWithBase}}})
+	w.builder.landConflict = &conflicts.StageConflict{Number: 1, Files: []string{"pkg/x.go"}}
+	w.landSteps(t, w.g, 3)
+	w.requireMerges(t, "after the conflict", "merge #2 head-2")
+	if left := departures(t, w.stagingRig, w.staging); len(left) != 1 || left[1].reason != mergebot.LeftConflict || left[1].test != "pkg/x.go" {
+		t.Fatalf("left %+v; want #1 alone, with the files that git finds in conflict\n%s", left, w.logs.String())
+	}
+}
