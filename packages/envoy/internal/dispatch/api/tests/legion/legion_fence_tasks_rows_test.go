@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -40,11 +41,11 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 		t.Helper()
 		rig.handOver(t, key, "in_progress")
 		apitest.WantStatus(t, "publish the architect of "+key, rig.Serve(rig.daemonWrite(t, http.MethodPut, "/api/v2/issues/"+key+"/role-holder-session-set", 2,
-			map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect}}, "actor": daemon})), http.StatusOK)
+			map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect}}, "actor": daemon})), http.StatusOK)
 	}
-	workflow := func(t *testing.T, key string) core.IssueWorkflowSnapshotForTest {
+	workflow := func(t *testing.T, key string) legionkit.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the workflow of "+key,
+		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the workflow of "+key,
 			rig.AsPerson(t, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil), http.StatusOK))
 	}
 	slot := func(t *testing.T, key string) workflowstore.TaskSlot {

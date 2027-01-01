@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 )
 
 func TestAPrivateProjectsNearCopyChecksReadAsAMissingProjects(t *testing.T) {
@@ -27,7 +27,7 @@ func TestAPrivateProjectsNearCopyChecksReadAsAMissingProjects(t *testing.T) {
 		apitest.RequireDuplicateRefusal(t, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body))
 		var id string
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from near_copy_checks where project_key = $1 and outcome = $2`,
-			project, core.NearCopyRefusedForTest).Scan(&id); err != nil {
+			project, graphkit.NearCopyRefusedForTest).Scan(&id); err != nil {
 			t.Fatalf("read the refused create of %s: %v", project, err)
 		}
 		return id

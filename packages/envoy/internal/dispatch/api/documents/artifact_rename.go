@@ -9,6 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -26,7 +28,7 @@ func (s *Server) renameArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	actor, ok := s.CorrectionActor(w, r, input.Actor)
+	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -57,11 +59,11 @@ func (s *Server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		return model.Artifact{}, false
 	}
 	apiform.WarnLoneCR(r.Context(), "name", input.Name)
-	if refusal := core.NewArtifactNameRefusal(name); refusal != nil {
+	if refusal := documentkit.NewArtifactNameRefusal(name); refusal != nil {
 		s.WriteHandlerError(w, r, refusal)
 		return model.Artifact{}, false
 	}
-	held, err := core.LookupArtifactByNameOrSlug(r.Context(), tx, target, name)
+	held, err := documentkit.LookupArtifactByNameOrSlug(r.Context(), tx, target, name)
 	switch {
 	case err == nil && held.ID != artifact.ID:
 		s.WriteHandlerError(w, r, artifactNameTakenRefusal(name, held))
@@ -71,7 +73,7 @@ func (s *Server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		return model.Artifact{}, false
 	}
 	slug := model.ArtifactSlug(name)
-	if role := core.DocumentRole(target, artifact.Kind, slug); role != nil && !core.DocumentPlays(artifact, *role) {
+	if role := documentkit.DocumentRole(target, artifact.Kind, slug); role != nil && !core.DocumentPlays(artifact, *role) {
 		s.WriteHandlerError(w, r, renameRoleNameRefusal(name, slug, *role))
 		return model.Artifact{}, false
 	}

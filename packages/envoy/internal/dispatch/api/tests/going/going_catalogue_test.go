@@ -175,7 +175,7 @@ func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
 		"dispatch_resolve_ask": "PUT /api/v2/asks/{id}/state needs ask with kind resolved; PUT /api/v2/asks/{id}/state needs ask with kind retracted",
 	} {
 		entry, _ := catalogue.Lookup(action)
-		if reason := core.GoingNoRouteReason(entry); !strings.Contains(reason, wanted) {
+		if reason := going.GoingNoRouteReason(entry); !strings.Contains(reason, wanted) {
 			t.Errorf("the reason of %s is %q, want it to name the value that picks each row, %q", action, reason, wanted)
 		}
 	}
@@ -191,13 +191,13 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	if !held {
 		t.Fatal("the catalogue holds no dispatch_result")
 	}
-	if route, _, chosen := core.ChooseGoingRouteForTest(entry, apitest.GoingArguments(t, map[string]any{
+	if route, _, chosen := going.ChooseGoingRouteForTest(entry, apitest.GoingArguments(t, map[string]any{
 		"project": "ACME", "check": "p-1", "verdict": "pass",
 		"commit": "1111111111111111111111111111111111111111",
 	}), ""); chosen {
 		t.Fatalf("the project form takes %s %s, want no row", route.Method, route.Pattern)
 	}
-	reason := core.GoingNoRouteReason(entry)
+	reason := going.GoingNoRouteReason(entry)
 	if !strings.Contains(reason, "POST /api/v2/issues/{key}/results needs issue") {
 		t.Fatalf("the reason is %q, want what the issue row needs named", reason)
 	}
@@ -389,7 +389,7 @@ func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 			})
 			server := &core.Server{}
 			server.GoingWrites = refusing
-			answer, code, busy := server.ServeGoingWrite(t.Context(), core.ResolvedCaller{}, goingplan.Call{Method: sent.Route.Method, Path: sent.Path, Body: body}, nil)
+			answer, code, busy := going.Of(server).ServeGoingWrite(t.Context(), core.ResolvedCaller{}, goingplan.Call{Method: sent.Route.Method, Path: sent.Path, Body: body}, nil)
 			if len(writes) != 1 || !reflect.DeepEqual(writes[0], map[string]any{"status": "done"}) {
 				t.Fatalf("the close wrote %v, want one write of only status done", writes)
 			}

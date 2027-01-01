@@ -18,7 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -111,7 +112,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 			if read.On == nil || *read.On != row.on {
 				t.Errorf("the lens read of %s answers its lens standing on %v", row.on, read.On)
 			}
-			kind, id, ok := core.DecodeNodeAddressForTest(row.on)
+			kind, id, ok := graphkit.DecodeNodeAddressForTest(row.on)
 			if !ok {
 				t.Fatalf("decode %s failed", row.on)
 			}
@@ -124,7 +125,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 		})
 	}
 
-	_, resultID, _ := core.DecodeNodeAddressForTest(result.on)
+	_, resultID, _ := graphkit.DecodeNodeAddressForTest(result.on)
 	apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {
 		added := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
 			routes.Under(result.owner, apitest.NodePath(resultLens.Address, "findings")),

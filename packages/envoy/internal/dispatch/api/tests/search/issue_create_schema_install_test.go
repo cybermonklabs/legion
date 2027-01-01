@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -197,7 +199,7 @@ func TestAnIssueCreateGoesInUncheckedWhenItsRepeatedDuplicateGateRunsPastItsBoun
 	fake.Set(fake.Now().Add(bound))
 	testwait.Until(t, "the repeated gate's term count to end at its bound", func() (string, bool) {
 		ended := slices.ContainsFunc(trace.Recorded()[mark:], func(event apitest.StatementTraceEvent) bool {
-			return event.Ended && event.Err != nil && int(event.Pid) == reader && event.Sql == core.RelatedTermSetSQLForTest
+			return event.Ended && event.Err != nil && int(event.Pid) == reader && event.Sql == searchkit.RelatedTermSetSQLForTest
 		})
 		return fmt.Sprintf("the term count on backend %d has ended with an error: %t", reader, ended), ended
 	})
@@ -209,17 +211,17 @@ func TestAnIssueCreateGoesInUncheckedWhenItsRepeatedDuplicateGateRunsPastItsBoun
 	if gateRuns != 2 {
 		t.Errorf("the create ran its duplicate gate %d times, want 2", gateRuns)
 	}
-	if check, want := testserver.CreatedSuggestions(t, response).NearCopyCheck, core.NearCopyCheckNotMadeForTest(bound); check != want {
+	if check, want := testserver.CreatedSuggestions(t, response).NearCopyCheck, graphkit.NearCopyCheckNotMadeForTest(bound); check != want {
 		t.Errorf("near_copy_check = %q, want %q", check, want)
 	}
 	page := nearCopyChecksOf(t, handler, "SCHEMA", nil)
 	if len(page.Items) != 1 {
 		t.Fatalf("rows = %+v, want the one create's", page.Items)
 	}
-	if row := page.Items[0]; row.Outcome != core.NearCopyNotMade || core.Deref(row.Reason) != core.NearCopyNotMadeBound ||
-		core.Deref(row.Issue) != created.Key || core.Deref(row.ReadStage) != core.NearCopyStageTerms {
+	if row := page.Items[0]; row.Outcome != graphkit.NearCopyNotMade || core.Deref(row.Reason) != graphkit.NearCopyNotMadeBound ||
+		core.Deref(row.Issue) != created.Key || core.Deref(row.ReadStage) != graphkit.NearCopyStageTerms {
 		t.Errorf("row = %+v (reason %q, read_stage %q), want %s not made, bound, at %q",
-			row, core.Deref(row.Reason), core.Deref(row.ReadStage), created.Key, core.NearCopyStageTerms)
+			row, core.Deref(row.Reason), core.Deref(row.ReadStage), created.Key, graphkit.NearCopyStageTerms)
 	}
 	if versions := apitest.DocumentVersions(t, handler, created.PrimaryArtifactID); len(versions) != 1 {
 		t.Errorf("the create stored %d versions, want one", len(versions))
@@ -270,7 +272,7 @@ func TestAnIssueCreatesRepeatedDuplicateGateRefusesOrRecordsItsExistingFallback(
 			}
 			if unrecorded {
 				created := apitest.RequireCreatedIssue(t, response)
-				if check := testserver.CreatedSuggestions(t, response).NearCopyCheck; check != core.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: original.Key, Title: title}) {
+				if check := testserver.CreatedSuggestions(t, response).NearCopyCheck; check != graphkit.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: original.Key, Title: title}) {
 					t.Errorf("the repeated gate's unrecorded refusal answered %q, want the existing unrecorded-refusal advice", check)
 				}
 				if count := apitest.CountRows(t, database, `select count(*) from issues where project_key = 'TEST'`); count != 2 {
@@ -283,7 +285,7 @@ func TestAnIssueCreatesRepeatedDuplicateGateRefusesOrRecordsItsExistingFallback(
 				`, rowID).Scan(&outcome, &reason, &issue, &spec); err != nil {
 					t.Fatalf("read the repeated gate's replacement record: %v", err)
 				}
-				if outcome != core.NearCopyNotMade || core.Deref(reason) != core.NearCopyNotMadeUnrecorded || core.Deref(issue) != created.Key || spec != nil {
+				if outcome != graphkit.NearCopyNotMade || core.Deref(reason) != graphkit.NearCopyNotMadeUnrecorded || core.Deref(issue) != created.Key || spec != nil {
 					t.Errorf("the repeated gate's replacement record = %s, %q, %q, spec %v; want not_made/unrecorded for %s and no spec",
 						outcome, core.Deref(reason), core.Deref(issue), spec, created.Key)
 				}
