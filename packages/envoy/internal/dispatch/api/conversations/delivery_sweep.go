@@ -275,7 +275,7 @@ func (s *Server) runDeliverySettlement(
 		return core.ErrSweepCutoff
 	}
 	return pool.InBackground(ctx, store.BackgroundStep{
-		Name: "delivery-sweep", Subject: commentID, Hold: -1,
+		Name: "delivery-sweep", Subject: commentID,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			return s.Deps.Events.LockOwners(ctx, tx, receipt)
 		},
