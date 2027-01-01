@@ -1,0 +1,344 @@
+//go:build testhooks
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+const (
+	searchUnwrittenMade = `-- replaces: 20261230080000_search_items_unwritten.up.sql sha256:1af389aec8c233972fba23dc157218eba0856b0cb5f36d4164937b49ddf2d45a
+		create table public.search_items_unwritten (kind text not null, id text not null, written xid8 not null, primary key (kind, id));
+		create sequence public.search_items_moved;
+`
+	searchUnwrittenMoved = searchUnwrittenMade + `select nextval('public.search_items_moved');
+`
+	scopeQuestionsDDL = `create table public.document_scope_questions (artifact_id uuid primary key references public.artifacts (id) on delete cascade, version integer not null, questions jsonb not null)`
+)
+
+var startTablesAt = time.Date(2027, 1, 6, 12, 0, 0, 0, time.UTC)
+
+type startTablesRig struct {
+	t     *testing.T
+	store *store.Store
+	pool  *store.Pool
+	dir   string
+	dsn   string
+	clk   *clocktest.Fake
+}
+
+func newStartTablesRig(t *testing.T, statements ...string) *startTablesRig {
+	t.Helper()
+	s := storetest.Open(t)
+	pool := s.Pool
+	r := &startTablesRig{t: t, store: s, pool: pool, dir: t.TempDir(), clk: clocktest.New(startTablesAt)}
+	r.dsn = filepath.Join(r.dir, "dsn")
+	if err := os.WriteFile(r.dsn, []byte(pool.Config().ConnString()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(statements...)
+	return r
+}
+
+func newUnwrittenRig(t *testing.T, migration string, statements ...string) *startTablesRig {
+	t.Helper()
+	r := newStartTablesRig(t)
+	files := fstest.MapFS{"20261230080000_search_items_unwritten.up.sql": {Data: []byte(migration)}}
+	if ran, err := r.store.MigrateVersions(context.Background(), files, []int{searchUnwrittenMigration}); err != nil || len(ran) != 1 {
+		t.Fatalf("the migration of search_items_unwritten ran as %v: %v", ran, err)
+	}
+	r.exec(statements...)
+	return r
+}
+
+func (r *startTablesRig) exec(statements ...string) {
+	r.t.Helper()
+	for _, s := range statements {
+		if _, err := r.pool.Exec(context.Background(), s); err != nil {
+			r.t.Fatalf("%s: %v", s, err)
+		}
+	}
+}
+
+func (r *startTablesRig) run(clk clock.Clock, args ...string) error {
+	return startTablesCommand(append([]string{"-dsn-file", r.dsn, "-out", filepath.Join(r.dir, startTablesFile)}, args...), clk)
+}
+
+func (r *startTablesRig) start(args ...string) <-chan error {
+	ended := make(chan error, 1)
+	go func() { ended <- r.run(r.clk, args...) }()
+	return ended
+}
+
+func (r *startTablesRig) record() startTables {
+	r.t.Helper()
+	b, err := os.ReadFile(filepath.Join(r.dir, startTablesFile))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var rec startTables
+	if err := json.Unmarshal(b, &rec); err != nil {
+		r.t.Fatal(err)
+	}
+	return rec
+}
+
+func (r *startTablesRig) answer(variable string) string {
+	r.t.Helper()
+	statement, err := exec.Command("bash", "-c", `source cluster/cluster.sh && printf %s "${!1}"`, "bash", variable).Output()
+	if err != nil || len(statement) == 0 {
+		r.t.Fatalf("cluster.sh gives %s as %q (%v)", variable, statement, err)
+	}
+	var said string
+	if err := r.pool.QueryRow(context.Background(), string(statement)).Scan(&said); err != nil {
+		r.t.Fatalf("%s: %v", variable, err)
+	}
+	return said
+}
+
+func unwrittenRowsSQL(rows string) string {
+	return `insert into search_items_unwritten (kind, id, written) select 'issue', 'NEW-' || n, pg_current_xact_id() from generate_series(1, ` + rows + `) n`
+}
+
+func TestStartTablesHoldUntilTheWorkerHasClearedAllButFiveHundredRows(t *testing.T) {
+	r := newUnwrittenRig(t, searchUnwrittenMoved, unwrittenRowsSQL("501"))
+	ended := r.start("-limit", "30m", "-worker-started-at", startTablesAt.Add(-30*time.Second).Format(time.RFC3339))
+	r.clk.AwaitArmed(t, "the wait for the next count of 501 rows", 1)
+	r.exec(`delete from search_items_unwritten where id = 'NEW-1'`)
+	r.clk.Advance(startTablesPoll)
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	u := r.record().Unwritten
+	if !u.Table || u.FirstRows != 501 || u.Rows != 500 || u.ReachedAt == nil || !u.ReachedAt.Equal(startTablesAt.Add(startTablesPoll)) {
+		t.Errorf("the record of a wait from 501 rows to 500 is %+v", u)
+	}
+	if u.SinceWorkerStartS == nil || *u.SinceWorkerStartS != 35 {
+		t.Errorf("the time since the worker's start is %v, want 35 s: 30 before the command and one read's wait of 5", u.SinceWorkerStartS)
+	}
+}
+
+func TestStartTablesLetALoadStartAtFiveHundredRowsWithoutAWait(t *testing.T) {
+	r := newUnwrittenRig(t, searchUnwrittenMoved, unwrittenRowsSQL("500"))
+	if err := r.run(r.clk, "-limit", "30m"); err != nil {
+		t.Fatal(err)
+	}
+	if u := r.record().Unwritten; r.clk.Arms() != 0 || u.Rows != 500 || u.FirstRows != 500 || u.ReachedAt == nil || u.SinceWorkerStartS != nil {
+		t.Errorf("500 rows took %d waits and left the record %+v, want no wait and the count", r.clk.Arms(), u)
+	}
+}
+
+func TestStartTablesEndWithTheUnclearedTableNamedOncePastTheLimit(t *testing.T) {
+	r := newUnwrittenRig(t, searchUnwrittenMoved, unwrittenRowsSQL("501"))
+	r.clk.MoveAtEachArm(t)
+	err := r.run(r.clk, "-limit", "12s")
+	if !errors.Is(err, errSearchUnwritten) {
+		t.Fatalf("501 rows past the limit ended with %v, want %v", err, errSearchUnwritten)
+	}
+	for _, want := range []string{"search_items_unwritten", "501", "12s", "500"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the failure %q names no %s", err, want)
+		}
+	}
+	if u := r.record().Unwritten; !u.Table || u.Rows != 501 || u.ReachedAt != nil || u.LimitS != 12 {
+		t.Errorf("the record past the limit is %+v, want its 501 rows, its limit and no time reached", u)
+	}
+	if now := r.clk.Now(); !now.Equal(startTablesAt.Add(12 * time.Second)) {
+		t.Errorf("the wait ended at %s, want it at its limit", now)
+	}
+}
+
+func TestStartTablesSayThatADatabaseHasNeitherTable(t *testing.T) {
+	r := newStartTablesRig(t)
+	if err := r.run(r.clk, "-limit", "30m", "-scope-questions"); err != nil {
+		t.Fatal(err)
+	}
+	rec := r.record()
+	if r.clk.Arms() != 0 || rec.Unwritten.Table || rec.ScopeQuestions == nil || rec.ScopeQuestions.Table || rec.ScopeQuestions.Unread != "" {
+		t.Errorf("a database without the tables took %d waits and left %+v with %+v", r.clk.Arms(), rec.Unwritten, rec.ScopeQuestions)
+	}
+	lines := strings.Join(startTablesText(r.dir), "\n")
+	if !strings.Contains(lines, "no search_items_unwritten") || !strings.Contains(lines, "no document_scope_questions") {
+		t.Errorf("the report does not say that the tables are absent:\n%s", lines)
+	}
+}
+
+func TestStartTablesCountButDoNotHoldAServerThatCannotClearTheTable(t *testing.T) {
+	r := newUnwrittenRig(t, searchUnwrittenMoved, unwrittenRowsSQL("501"))
+	if err := r.run(r.clk, "-no-wait", "the base's build has no such job"); err != nil {
+		t.Fatal(err)
+	}
+	if u := r.record().Unwritten; r.clk.Arms() != 0 || u.Rows != 501 || u.NotWaited == "" || u.ReachedAt != nil {
+		t.Errorf("-no-wait took %d waits and left %+v, want one count of 501 and its reason", r.clk.Arms(), u)
+	}
+}
+
+func TestStartTablesRefuseADatabaseThatRanAnotherTextOfTheMigration(t *testing.T) {
+	for name, text := range map[string]struct{ migration, says string }{
+		"the first release's text": {searchUnwrittenMade, "v79.2.0 to v79.5.0"},
+		"a text of no release":     {strings.Join(strings.SplitAfter(searchUnwrittenMoved, "\n")[1:], ""), "no release"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newUnwrittenRig(t, text.migration, unwrittenRowsSQL("501"))
+			for _, mode := range [][]string{{"-before-worker"}, {"-limit", "30m"}} {
+				if err := r.run(r.clk, mode...); !errors.Is(err, errUnwrittenText) || !strings.Contains(err.Error(), text.says) {
+					t.Errorf("%v ended with %v, want %v that says %q", mode, err, errUnwrittenText, text.says)
+				}
+				if u := r.record().Unwritten; r.clk.Arms() != 0 || u.FirstRows != 501 || u.Rows != 501 {
+					t.Errorf("%v waited %d times and left %+v, want the table's 501 rows in the record of a refusal", mode, r.clk.Arms(), u)
+				}
+			}
+			if err := r.run(r.clk, "-no-wait", "the base's build has no such job"); err != nil {
+				t.Errorf("it held a build that reads no such table: %v", err)
+			}
+		})
+	}
+}
+
+func TestStartTablesRefuseAnotherServersRowsBeforeTheWorkerStarts(t *testing.T) {
+	r := newUnwrittenRig(t, searchUnwrittenMoved, unwrittenRowsSQL("600"))
+	before := filepath.Join(r.dir, "before.json")
+	if err := startTablesCommand([]string{"-dsn-file", r.dsn, "-out", before, "-before-worker"}, r.clk); err != nil || r.clk.Arms() != 0 {
+		t.Fatalf("600 rows that the worker can clear held its start: %d waits, %v", r.clk.Arms(), err)
+	}
+	r.exec(`insert into search_items_unwritten (kind, id, written) values ('issue', 'OLD-1', (pg_current_xact_id()::text::bigint + 1000000)::text::xid8)`)
+	if err := r.run(r.clk, "-before-worker"); !errors.Is(err, errUnwrittenForeign) || !strings.Contains(err.Error(), "1 of its 601 rows") {
+		t.Errorf("a row above every transaction of this server ended with %v, want %v with its count", err, errUnwrittenForeign)
+	}
+	r.exec(`delete from search_items_unwritten`)
+	if err := r.run(r.clk, "-limit", "30m", "-worker-started-at", startTablesAt.Format(time.RFC3339), "-read-before-worker", before); err != nil {
+		t.Fatal(err)
+	}
+	if u := r.record().Unwritten; u.RowsBeforeWorker == nil || *u.RowsBeforeWorker != 600 || u.Rows != 0 {
+		t.Errorf("the record of the worker's start is %+v, want the 600 rows before it and none after", u)
+	}
+	if text := r.record().Unwritten.text(); !strings.Contains(text, "600") {
+		t.Errorf("the report %q does not give the rows before the worker's start", text)
+	}
+}
+
+const scopeDocumentsSQL = `with p as (insert into projects (key, name, next_number, default_assignee) values ('DOC', 'Documents', 1, 'alice'))
+	insert into artifacts (id, project_key, slug, name, kind, created_by)
+	select gen_random_uuid(), 'DOC', 'a' || n, 'a' || n, case when n = 4 then 'file' else 'doc' end, '{"kind":"user","id":"alice"}'::jsonb from generate_series(1, 4) n`
+
+const scopeRowsSQL = `insert into document_scope_questions (artifact_id, version, questions) select id, 1, '{"b1": "a question"}' from artifacts where slug in ('a1', 'a2', 'a4')`
+
+func TestStartTablesCountTheDocumentsWithoutTheirScopesQuestionsAndHoldNoRun(t *testing.T) {
+	r := newStartTablesRig(t, scopeQuestionsDDL, scopeDocumentsSQL, scopeRowsSQL)
+	if err := r.run(r.clk, "-limit", "30m", "-scope-questions"); err != nil {
+		t.Fatalf("an incomplete fill held the run: %v", err)
+	}
+	if q := r.record().ScopeQuestions; q == nil || !q.Table || q.Documents != 3 || q.WithRow != 2 {
+		t.Fatalf("2 of 3 documents with a row, and one file with one, read as %+v", q)
+	}
+	if lines := strings.Join(startTablesText(r.dir), "\n"); !strings.Contains(lines, "2 of 3") {
+		t.Errorf("the report does not give the incomplete fill:\n%s", lines)
+	}
+	r.exec(`insert into document_scope_questions (artifact_id, version, questions) select id, 1, '{}' from artifacts where slug = 'a3'`)
+	if err := r.run(r.clk, "-limit", "30m", "-scope-questions"); err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Join(startTablesText(r.dir), "\n"); strings.Contains(lines, "of 3 documents") || !strings.Contains(lines, "3 documents has a row") {
+		t.Errorf("the report does not give the whole fill:\n%s", lines)
+	}
+}
+
+func TestStartTablesCarryTheWorkersStartIntoTheRunsRecord(t *testing.T) {
+	r := newUnwrittenRig(t, searchUnwrittenMoved, unwrittenRowsSQL("20"))
+	before := filepath.Join(r.dir, "worker.json")
+	if err := startTablesCommand([]string{"-dsn-file", r.dsn, "-out", before, "-limit", "30m", "-worker-started-at", startTablesAt.Add(-41 * time.Second).Format(time.RFC3339)}, r.clk); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(`delete from search_items_unwritten where id <> 'NEW-1'`)
+	if err := r.run(r.clk, "-limit", "30m", "-worker-start", before); err != nil {
+		t.Fatal(err)
+	}
+	rec := r.record()
+	if w := rec.WorkerStart; w == nil || w.Rows != 20 || w.SinceWorkerStartS == nil || *w.SinceWorkerStartS != 41 || rec.Unwritten.Rows != 1 {
+		t.Errorf("the run's record holds %+v of the worker's start and %+v before the load", rec.WorkerStart, rec.Unwritten)
+	}
+	if lines := strings.Join(startTablesText(r.dir), "\n"); !strings.Contains(lines, "41 s") {
+		t.Errorf("the report does not give the time since the worker's start:\n%s", lines)
+	}
+}
+
+func TestStartTablesRefuseAWaitWithoutALimit(t *testing.T) {
+	for _, args := range [][]string{{}, {"-limit", "30m", "-no-wait", "why"}, {"-limit", "30m", "-before-worker"}, {"-before-worker", "-no-wait", "why"}, {"-limit", "30m", "-read-before-worker", "absent.json"}, {"-limit", "-1s"}, {"-limit", "30m", "-worker-started-at", "noon"}, {"-limit", "30m", "-worker-start", "absent.json"}, {"-limit", "30m", "more"}} {
+		dir := t.TempDir()
+		if err := startTablesCommand(append([]string{"-dsn-file", "absent", "-out", filepath.Join(dir, startTablesFile)}, args...), clock.Real()); err == nil || strings.Contains(err.Error(), "-dsn-file") {
+			t.Errorf("%v ended with %v, want a refusal of these arguments", args, err)
+		}
+	}
+}
+
+func TestPrepareReadsAFinishedCopysTablesByItsScriptsStatements(t *testing.T) {
+	r := newUnwrittenRig(t, searchUnwrittenMoved, scopeQuestionsDDL, scopeDocumentsSQL, scopeRowsSQL)
+	if said := r.answer("PREPARE_UNWRITTEN_SQL"); said != "ready" {
+		t.Errorf("a copy with an empty search_items_unwritten reads %q, want ready", said)
+	}
+	r.exec(unwrittenRowsSQL("3"))
+	if said := r.answer("PREPARE_UNWRITTEN_SQL"); !strings.HasPrefix(said, "pending:") || !strings.Contains(said, " 3 rows") {
+		t.Errorf("a copy with 3 rows in search_items_unwritten reads %q, want it pending with the count", said)
+	}
+	if said := r.answer("PREPARE_SCOPE_COUNTS_SQL"); said != "3 3 2" {
+		t.Errorf("3 rows, one of them a file's, for 3 documents read %q, want the rows, the documents and the 2 documents with one", said)
+	}
+}
+
+const longSearchItemSQL = `insert into search_items (kind, id, project_key, author, written_at, node_kind, node_id, name, text, search)
+	select 'message', 'LONG', 'KWL', '{}', now(), 'message', 'LONG', '', repeat('kiwi ', 1000), to_tsvector('simple', 'kiwi')`
+
+func newKeywordListRig(t *testing.T) *startTablesRig {
+	t.Helper()
+	r := newUnwrittenRig(t, searchUnwrittenMoved, `insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`,
+		`insert into projects (key, name, default_assignee) values ('KWL', 'Keyword list', 'alice')`, longSearchItemSQL)
+	if _, err := r.store.BuildSearchIndexes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestStartTablesRefuseTheOneListUntilItsStoredWordsAreFilled(t *testing.T) {
+	r := newKeywordListRig(t)
+	r.exec(`update search_items_bm25_terms_fill set done = false`)
+	if err := r.run(r.clk, "-limit", "30m"); !errors.Is(err, errKeywordListLacks) || !strings.Contains(err.Error(), "search_items_bm25_terms_fill") || strings.Contains(err.Error(), "every kind") {
+		t.Errorf("an unfinished fill of the stored words ended with %v, want %v naming it alone", err, errKeywordListLacks)
+	}
+	r.exec(`update search_items_bm25_terms_fill set done = true`)
+	if err := r.run(r.clk, "-limit", "30m"); err != nil {
+		t.Errorf("a database with its stored words and its index ended with %v", err)
+	}
+}
+
+func TestStartTablesRefuseTheOneListWithoutTheIndexOverEveryKind(t *testing.T) {
+	r := newKeywordListRig(t)
+	r.exec(`drop index search_items_bm25`)
+	if err := r.run(r.clk, "-limit", "30m"); !errors.Is(err, errKeywordListLacks) || !strings.Contains(err.Error(), "search_items_bm25, the index over every kind") || strings.Contains(err.Error(), "_fill") {
+		t.Errorf("a database without search_items_bm25 ended with %v, want %v naming it alone", err, errKeywordListLacks)
+	}
+}
+
+func TestPrepareCountsAFinishedCopysLongTextsWithoutStoredWords(t *testing.T) {
+	r := newKeywordListRig(t)
+	if said := r.answer("PREPARE_STORED_WORDS_SQL"); said != "ready" {
+		t.Errorf("a copy whose long text has its stored words reads %q, want ready", said)
+	}
+	r.exec(`delete from search_items_bm25_terms`)
+	if said := r.answer("PREPARE_STORED_WORDS_SQL"); !strings.HasPrefix(said, "pending:1 rows") {
+		t.Errorf("a copy whose long text lacks its stored words reads %q, want it pending with the count", said)
+	}
+}
