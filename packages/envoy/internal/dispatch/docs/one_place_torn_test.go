@@ -51,7 +51,11 @@ func byAgent(op model.EditOp) tornWrite {
 
 func tearWords() tornWrite { return onPage(splitBlock(1, " sky"), writeParagraph(2, "Between.")) }
 
-func deleteBlockAt(at int) tornWrite { return onPage(cutBlock(at, new(*pmdoc.Node))) }
+func deleteBlockAt(at int) tornWrite {
+	return onPage(func(_ *testing.T, tree *pmdoc.Node) {
+		tree.Children = slices.Delete(tree.Children, at, at+1)
+	})
+}
 
 func joinHalves(_ *testing.T, tree *pmdoc.Node) {
 	tree.Children[1].Children = append(copyOfNode(tree.Children[1]).Children, tree.Children[2].Children...)

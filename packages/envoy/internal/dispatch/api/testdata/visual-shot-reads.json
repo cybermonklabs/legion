@@ -49,6 +49,7 @@
     "/api/v2/credential-grants",
     "/api/v2/me",
     "/api/v2/me/agent-tokens",
+    "/api/v2/me/answers",
     "/api/v2/me/inbox",
     "/api/v2/me/push",
     "/api/v2/me/signins",

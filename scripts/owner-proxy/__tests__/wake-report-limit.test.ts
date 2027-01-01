@@ -13,6 +13,8 @@ import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 const cliSource = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url)
   .pathname;
 const session = "00000000-0000-0000-0000-000000000001";
+const startNonce = "00000000-0000-4000-8000-000000000003";
+const monitoring = join(import.meta.dir, "fixtures", "monitoring.ts");
 const dir = temporaryDirectory("owner-proxy-report-limit", { root: memoryRoot() });
 const modules = temporaryDirectory("owner-proxy-report-limit-modules", { root: bunModuleRoot() });
 const cli = join(modules, "owner-proxy.js");
@@ -21,6 +23,8 @@ const now = Date.parse("2026-02-01T12:00:01.000Z");
 
 const wakeFixture = `
 import { appendFileSync, readFileSync } from "node:fs";
+import { installMonitoringPublishFixture } from ${JSON.stringify(monitoring)};
+installMonitoringPublishFixture(${JSON.stringify(startNonce)});
 
 const now = Number(process.env.REPORT_LIMIT_NOW);
 Date.now = () => now;
@@ -148,6 +152,15 @@ test("a wake counts historical failures in its final summary and retries only th
       at: new Date(now - 6_000).toISOString(),
       event_cursor: 0,
       grants: [],
+      downtime_nonce: startNonce,
+    }),
+    newEntry({
+      type: "report",
+      kind: "proxy",
+      session,
+      actor: session,
+      at: new Date(now - 6_000).toISOString(),
+      downtime_published: startNonce,
     }),
     ...retries.map(([type, message], index) =>
       newEntry({

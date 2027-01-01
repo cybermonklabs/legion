@@ -71,9 +71,17 @@ var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/comments/{id}/replies":            {postCall: postCalls["POST /api/v1/comments/{id}/reply"]},
 	"POST /api/v2/messages/{id}/replies":            {postCall: postCalls["POST /api/v1/messages/{id}/reply"]},
 	"POST /api/v2/artifacts/{id}/approval-requests": {postCall: postCalls["POST /api/v1/artifacts/{id}/approval-requests"]},
-	"POST /api/v2/agents/{session_id}/artifacts":    {postCall: postCalls["POST /api/v1/agents/{session_id}/artifacts"]},
-	"POST /api/v2/artifacts/{id}/edits":             {postCall: postCalls["POST /api/v1/artifacts/{id}/edits"]},
-	"POST /api/v2/artifacts/{id}/versions":          {postCall: postCalls["POST /api/v1/artifacts/{id}/versions"]},
+	"POST /api/v2/asks/{id}/approval-review-corrections": {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, _ everyKindFixture, method, _ string) *httptest.ResponseRecorder {
+			t.Helper()
+			correction := testserver.ClosedApprovalForCorrection(t, rig.Handler, false)
+			return apitest.DispatchRequest(t, rig.Handler, method, correction.Path, correction.Body, "alice")
+		},
+	},
+	"POST /api/v2/agents/{session_id}/artifacts": {postCall: postCalls["POST /api/v1/agents/{session_id}/artifacts"]},
+	"POST /api/v2/artifacts/{id}/edits":          {postCall: postCalls["POST /api/v1/artifacts/{id}/edits"]},
+	"POST /api/v2/artifacts/{id}/versions":       {postCall: postCalls["POST /api/v1/artifacts/{id}/versions"]},
 	"POST /api/v2/issues/{key}/notice-comments": {
 		postCall: postCall{succeeds: true, body: map[string]any{
 			"body":  "A notice whose node names its project.\n\n<!-- legion-outbox:7 -->",

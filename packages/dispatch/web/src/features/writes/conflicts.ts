@@ -23,8 +23,12 @@ export function isApprovalReviewMoved(refusal: unknown): boolean {
   );
 }
 
-export function conflictWords(refusal: unknown): string | undefined {
-  if (isApprovalReviewMoved(refusal))
+export function conflictWords(
+  refusal: unknown,
+  needsFreshApprovalReviews = false
+): string | undefined {
+  if (needsFreshApprovalReviews && isApprovalReviewMoved(refusal)) {
     return "Not saved because the approval or its document reviews changed";
+  }
   return isConflict(refusal) ? CONFLICT_WORDS[refusal.code ?? ""] : undefined;
 }

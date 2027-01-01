@@ -8,12 +8,7 @@ import {
 
 import { resetReadObservation } from "../lib/read-observation";
 import { api, createApiClient } from "./client";
-import {
-  inboxQuery,
-  inboxThreadsQuery,
-  priorityHistoryQuery,
-  projectDocumentsQuery,
-} from "./queries";
+import { inboxQuery, inboxThreadsQuery, prioritiesQuery, priorityHistoryQuery } from "./queries";
 import { DispatchQueryClient } from "./query-client";
 import { refreshQueries, trackQueryFetches } from "./query-refresh";
 import { type ReadContext, readingAs } from "./read-purpose";
@@ -196,7 +191,7 @@ test("each page of a list and each of a history's requests names the purpose of 
     const offset = Number(url.searchParams.get("offset"));
     return Response.json({ items: rows(offset, offset === 0 ? 200 : 2), total: 201 });
   };
-  show(client, projectDocumentsQuery("CORE") as unknown as QueryObserverOptions);
+  show(client, prioritiesQuery() as unknown as QueryObserverOptions);
   show(client, priorityHistoryQuery("p1") as unknown as QueryObserverOptions);
   await advance(3_000);
   const first = sent.length;

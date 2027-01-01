@@ -104,6 +104,20 @@ func (s *UnreadableRowSeeds) ApprovalRequest(title string) apitest.UnreadableRow
 	}
 }
 
+func (s *UnreadableRowSeeds) ApprovalCorrection(place apitest.UnreadableRowPlace) UnreadableRowWrite {
+	s.T.Helper()
+	const path = "/api/v2/asks/{id}/approval-review-corrections"
+	issue := apitest.CreatedIssue(s.T, "file the approval correction's issue", s.Rig.AsPerson(s.T, http.MethodPost, "/api/v2/issues", map[string]any{
+		"project": place.Project, "title": "Correct an answered approval", "spec": "# Spec\n\nA passage to approve.\n", "force": true,
+	}))
+	fixture := closedApprovalForIssue(s.T, s.Rig.Handler, issue.Key, issue.PrimaryArtifactID, false)
+	return UnreadableRowWrite{
+		Route: http.MethodPost + " " + path, Method: http.MethodPost, Path: path,
+		Body: fixture.Body, Missing: apicode.AskNotFound,
+		Seed: func(*testing.T, apitest.UnreadableRowPlace) (string, string) { return fixture.Ask.ID, "" },
+	}
+}
+
 func (s *UnreadableRowSeeds) resolvedAsk(words string) apitest.UnreadableRowSeed {
 	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
 		id, _ := s.Question(words)(t, place)
