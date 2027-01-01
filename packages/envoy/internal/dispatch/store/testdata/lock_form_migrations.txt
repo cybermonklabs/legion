@@ -180,5 +180,6 @@
 20270101140032_direct_post_policy_comment_blocks.up.sql
 20270101140033_direct_post_policy_comment_block_texts.up.sql
 20270101140034_direct_post_policy_comment_block_state.up.sql
+20270101165000_comment_block_refs_owner.up.sql
 20270101203000_request_keys_closed.up.sql
 20270101203001_request_key_steps_closed.up.sql
