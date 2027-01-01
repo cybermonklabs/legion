@@ -93,6 +93,7 @@ type entry struct {
 	Message
 	settled []func(refused string)
 	state   entryState
+	freed   bool
 	stops   int
 	dropped bool
 	had     bool
@@ -392,9 +393,11 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	}
 }
 
+// forATurn offers the message in the turn that runs, else in the next one. The launcher can say "dropped" seconds
+// after a stop. When a turn has ended well by then, the stop holds nothing any more, and the message goes at once.
 func (c *Conversation) forATurn(e *entry) {
 	e.state = held
-	if c.runs {
+	if c.runs || e.freed {
 		e.state = toSend
 	}
 	c.change()
@@ -522,6 +525,7 @@ func (h *handler) Update(u acpclient.Update) {
 			h.c.at.stops++
 		}
 		for _, e := range h.c.open {
+			e.freed = !stop && (e.freed || line.Update.StopReason != legionacp.StopReasonFailed)
 			switch {
 			case e.state == held:
 				e.state = toSend

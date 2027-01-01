@@ -1710,7 +1710,9 @@ test("the reader's own answer leaves the Inbox on the next read, even though the
     if (row === null) throw new Error("ask-b row missing");
     const preceding = document.querySelector<HTMLElement>('[data-inbox-row="ask-a"]');
     if (preceding === null) throw new Error("The preceding row was not drawn");
-    const precedingControl = focusableIn(preceding)
+    const precedingHead = preceding.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (precedingHead === null) throw new Error("The preceding question drew no head");
+    const precedingControl = focusableIn(precedingHead)
       .filter((control) => !takesText(control))
       .at(-1);
     expect(precedingControl).toBeDefined();

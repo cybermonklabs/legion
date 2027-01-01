@@ -77,6 +77,6 @@ var MessageDeliveriesQuery = core.WithheldAttemptsSQL + `
 		select ` + MessageDeliveryColumns + `, message_id in (select id from withheld),
 		       reply_id is not null and ` + access.ViewerFlag(core.AttemptVisibility, "private") + ` and exists (
 			select from messages reply where reply.id = message_deliveries.reply_id and not ` + access.MessageClause("reply", core.AttemptVisibility) + `
-		       )
+		       ), ` + core.AttemptVisibility + `
 		from message_deliveries where message_id = any($1::uuid[]) order by message_id, attempt
 	`
