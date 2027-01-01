@@ -130,8 +130,8 @@ async function startAsk(fetch: (request: Request) => Response | Promise<Response
 
 /**
  * The service's Ask routes and its process launcher, as `start` builds them, on the same settings
- * but with no read workers and no writer. A cancel's facts are the Ask job table's and the
- * launcher's, so a row on these routes starts no process but its questions' own.
+ * but with no read workers and no writer. A row whose facts are the Ask job table's and the
+ * launcher's runs on these routes, and so starts no process but its questions' own.
  */
 async function askRoutes() {
   const { settings, selection, stopStore } = await askSettings(() => storeAnswer(""));
@@ -349,13 +349,13 @@ async function launchFixture() {
   }
 }
 
-async function cancelFixture() {
+async function routesFixture() {
   return patchable(await askRoutes());
 }
 
 processRowWithSetup(
   "the Ask POST answers while the process launch is held",
-  launchFixture,
+  routesFixture,
   async (fixture) => {
     const receipt = join(temp(), "spawn.json");
     const gate = join(temp(), "launch");
@@ -389,7 +389,7 @@ processRowWithSetup(
 
 processRowWithSetup(
   "Ask reports refused launches and releases their active slots",
-  launchFixture,
+  routesFixture,
   async ({ at, selection, patchLaunch, dispose }) => {
     const WorkerClass = globalThis.Worker;
     const handoffWorkers = new Set<Worker>();
@@ -492,7 +492,7 @@ for (const action of ["cancel", "shutdown"] as const) {
   processRowWithSetup(
     `Ask ${action} stops a process that launches after the request`,
     // A shutdown stops the whole service; a cancel needs only the Ask routes and their launcher.
-    async () => (action === "cancel" ? await cancelFixture() : await launchFixture()),
+    async () => (action === "cancel" ? await routesFixture() : await launchFixture()),
     async (fixture) => {
       const receipt = join(temp(), "spawn.json");
       const gate = join(temp(), "launch");
@@ -569,7 +569,7 @@ for (const { limit, callers, waiting } of [
 ]) {
   processRowWithSetup(
     `Ask keeps the ${limit} slot for a cancelled job until its launcher exits`,
-    cancelFixture,
+    routesFixture,
     async (fixture) => {
       const receipt = join(temp(), "spawn.json");
       const gate = join(temp(), "launch");
