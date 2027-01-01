@@ -19,16 +19,15 @@ func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing
 	t.Parallel()
 	store := openMigratedTestStore(t, beforeRefsDecisionsForms)
 	seedCoreWithADefaultAssignee(t, store)
-	fixture := writeRefsGrammarFixture(t, store)
+	fixture, message := writeRefsGrammarFixtureOfMessages(t, store)
 
-	migrateAndCopy(t, store)
+	migrateWithMessages(t, store)
 
 	assertOwedIn(t, store, "refs_decisions_forms_seed_owed",
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message},
-		fixture.twin())
+		owedSource{"message", message})
 	assertOwedIn(t, store, "refs_decisions_forms_owed")
 }
 
@@ -37,14 +36,14 @@ func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, lastRefsDecisionsFormsTrigger)
 	seedCoreWithADefaultAssignee(t, store)
-	fixture := writeRefsGrammarFixture(t, store)
+	fixture, message := writeRefsGrammarFixtureOfMessages(t, store)
 	if _, err := store.Pool.Exec(ctx, `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`, fixture.comment); err != nil {
 		t.Fatalf("settle the comment's row as an older build does: %v", err)
 	}
 	owed := assertOwedIn(t, store, "refs_decisions_forms_owed", owedSource{"comment", fixture.comment})
 	enqueued := owed[owedSource{"comment", fixture.comment}]
 
-	migrateAndCopy(t, store)
+	migrateWithMessages(t, store)
 
 	after := assertOwedIn(t, store, "refs_decisions_forms_owed", owedSource{"comment", fixture.comment})
 	if at := after[owedSource{"comment", fixture.comment}]; !at.Equal(enqueued) {
@@ -54,8 +53,7 @@ func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message},
-		fixture.twin())
+		owedSource{"message", message})
 }
 
 func TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed(t *testing.T) {
@@ -63,7 +61,7 @@ func TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, lastRefsDecisionsFormsTrigger)
 	seedCoreWithADefaultAssignee(t, store)
-	fixture := writeRefsGrammarFixture(t, store)
+	fixture, message := writeRefsGrammarFixtureOfMessages(t, store)
 	seedSQL, err := migrationFiles.ReadFile("migrations/20261126040600_refs_decisions_forms_seed.up.sql")
 	if err != nil {
 		t.Fatalf("read the seed: %v", err)
@@ -106,7 +104,7 @@ func TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed(t *testing.T) {
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
+		owedSource{"message", message})
 	after := assertOwedIn(t, store, "refs_decisions_forms_owed", live, owedSource{"artifact", fixture.document})
 	for source, at := range relayed {
 		if !after[source].Equal(at) {
@@ -175,26 +173,25 @@ func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&gone); err != nil {
 		t.Fatalf("draw a uuid: %v", err)
 	}
-	write("owe the gone sources and the direct message", `
+	write("owe the gone sources and the direct post", `
 		insert into refs_forms_owed (kind, id) values
-			('artifact', $1::uuid), ('ask', $1::uuid), ('comment', $1::uuid), ('message', $1::uuid), ('message', $2::uuid)
+			('artifact', $1::uuid), ('ask', $1::uuid), ('comment', $1::uuid), ('comment', $2::uuid)
+		on conflict (kind, id) do nothing
 	`, gone, fixture.direct)
 	write("settle them", `delete from refs_forms_owed where id in ($1::uuid, $2::uuid)`, gone, fixture.direct)
-	assertOwedIn(t, store, queue, fixture.directTwin())
+	assertOwedIn(t, store, queue, owedSource{"comment", fixture.direct})
 
 	write("owe every source", `
 		insert into refs_forms_owed (kind, id) values
-			('artifact', $1::uuid), ('ask', $2::uuid), ('comment', $3::uuid), ('message', $4::uuid)
+			('artifact', $1::uuid), ('ask', $2::uuid), ('comment', $3::uuid), ('comment', $4::uuid)
 		on conflict (kind, id) do nothing
-	`, fixture.document, fixture.ask, fixture.comment, fixture.message)
+	`, fixture.document, fixture.ask, fixture.comment, fixture.direct)
 	write("settle every row", `delete from refs_forms_owed`)
 	assertOwedIn(t, store, queue,
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message},
-		fixture.twin(),
-		fixture.directTwin())
+		owedSource{"comment", fixture.direct})
 }
 
 func TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed(t *testing.T) {
@@ -257,8 +254,7 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 	for _, owner := range []struct{ table, column, kind, id string }{
 		{"block_refs", "artifact_id", "artifact", fixture.document},
 		{"comment_block_refs", "comment_id", "comment", fixture.comment},
-		{"message_block_refs", "message_id", "message", fixture.message},
-		{"comment_block_refs", "comment_id", "comment", fixture.message},
+		{"comment_block_refs", "comment_id", "comment", fixture.direct},
 		{"ask_block_refs", "ask_id", "ask", fixture.ask},
 	} {
 		source := owedSource{owner.kind, owner.id}
@@ -301,8 +297,6 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 	`, fixture.document)
 	assertOwedIn(t, store, queue)
 
-	write("a direct message's edge", insert("message_block_refs", "message_id"), fixture.direct, "artifact", "CORE-1/decisions-md")
-	assertOwedIn(t, store, queue)
 }
 
 func TestTheRefsDecisionsFormsDrainReadsItsIndexesInOrder(t *testing.T) {

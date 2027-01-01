@@ -28,7 +28,7 @@ func TestMeaningVectorOwnersAndChanges(t *testing.T) {
 	const artifact = "11111111-1111-4111-8111-111111111111"
 	const destinationArtifact = "55555555-5555-4555-8555-555555555555"
 	const comment = "22222222-2222-4222-8222-222222222222"
-	const message = "33333333-3333-4333-8333-333333333333"
+	const post = "33333333-3333-4333-8333-333333333333"
 	const ask = "44444444-4444-4444-8444-444444444444"
 	exec(`insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@d.example')`)
 	exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
@@ -36,13 +36,13 @@ func TestMeaningVectorOwnersAndChanges(t *testing.T) {
 	exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1::uuid, 'MVTO', 'dest', 'Destination', 'doc', '{"kind":"user","id":"alice"}')`, destinationArtifact)
 	exec(`insert into comments (id, artifact_id, author, body) values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Comment')`, comment, artifact)
-	exec(`insert into messages (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Message')`, message)
+	exec(`insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Post')`, post)
 	exec(`insert into asks (id, artifact_id, author, question) values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Question?')`, ask, artifact)
 	for _, row := range []struct{ kind, id string }{
 		{"issue", "LABL-1"},
 		{"document_block", artifact + "#b1"},
 		{"comment_block", "comment/" + comment + "#b1"},
-		{"message_block", "message/" + message + "#b1"},
+		{"comment_block", "comment/" + post + "#b1"},
 		{"ask_part", "ask/" + ask + "#b1"},
 	} {
 		exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
@@ -69,24 +69,24 @@ func TestMeaningVectorOwnersAndChanges(t *testing.T) {
 	if n := count(`select count(*) from meaning_vectors where project_key = 'MVTO' and kind in ('document_block', 'comment_block', 'ask_part')`); n != 3 {
 		t.Fatalf("moving the document moved %d of its three kinds", n)
 	}
-	exec(`update embeddings set model = 'second' where kind = 'message_block' and id = $1`, "message/"+message+"#b1")
-	if n := count(`select count(*) from meaning_vectors where kind = 'message_block' and owner_id = $1 and model = 'second'`, message); n != 1 {
-		t.Fatalf("message model change produced %d updated vectors", n)
+	exec(`update embeddings set model = 'second' where kind = 'comment_block' and id = $1`, "comment/"+post+"#b1")
+	if n := count(`select count(*) from meaning_vectors where kind = 'comment_block' and owner_id = $1 and model = 'second'`, post); n != 1 {
+		t.Fatalf("post model change produced %d updated vectors", n)
 	}
 	exec(`alter table embeddings disable trigger meaning_vectors_update`)
-	exec(`update embeddings set model = 'third' where kind = 'message_block' and id = $1`, "message/"+message+"#b1")
-	if n := count(`select count(*) from meaning_vectors where kind = 'message_block' and owner_id = $1 and model = 'second'`, message); n != 1 {
+	exec(`update embeddings set model = 'third' where kind = 'comment_block' and id = $1`, "comment/"+post+"#b1")
+	if n := count(`select count(*) from meaning_vectors where kind = 'comment_block' and owner_id = $1 and model = 'second'`, post); n != 1 {
 		t.Fatalf("control: disabled embedding-update trigger did not leave the old model")
 	}
 	exec(`alter table embeddings enable trigger meaning_vectors_update`)
-	exec(`update embeddings set model = 'second' where kind = 'message_block' and id = $1`, "message/"+message+"#b1")
+	exec(`update embeddings set model = 'second' where kind = 'comment_block' and id = $1`, "comment/"+post+"#b1")
 	exec(`delete from embeddings where kind = 'ask_part' and id = $1`, "ask/"+ask+"#b1")
 	if n := count(`select count(*) from meaning_vectors where kind = 'ask_part' and owner_id = $1`, ask); n != 0 {
 		t.Fatalf("deleted ask embedding left %d vectors", n)
 	}
 	exec(`alter table embeddings disable trigger meaning_vectors_delete`)
-	exec(`delete from embeddings where kind = 'message_block' and id = $1`, "message/"+message+"#b1")
-	if n := count(`select count(*) from meaning_vectors where kind = 'message_block' and owner_id = $1`, message); n != 1 {
+	exec(`delete from embeddings where kind = 'comment_block' and id = $1`, "comment/"+post+"#b1")
+	if n := count(`select count(*) from meaning_vectors where kind = 'comment_block' and owner_id = $1`, post); n != 1 {
 		t.Fatalf("control: disabled embedding-delete trigger did not leave the window")
 	}
 	exec(`alter table comments disable trigger meaning_vectors_comment_changed`)

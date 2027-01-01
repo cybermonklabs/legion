@@ -154,10 +154,11 @@ func TestAMarkThatTheServerWroteIntoACopyStays(t *testing.T) {
 	contentWant(t, database, `select target_project_keys::text from going_runs where continues is not null`, "{!,SEEDA}")
 }
 
-// TestANoticeOfUndeliveredEventsNamesEveryProject: the outbox lists events by their ids alone, so its message and the event
-// that records one of them are for a reader who sees every project. The receipt of a failed delivery has the same writer,
-// and it belongs to its message or comment. A row from before the triggers gets the same keys at its next change.
-func TestANoticeOfUndeliveredEventsNamesEveryProject(t *testing.T) {
+// TestTheRecordOfAnUndeliveredEventNamesEveryProject: the event that records an undelivered event is for a reader who sees
+// every project. The notice that lists such events is a comment of its issue, like any other. The receipt of a failed
+// delivery has the same writer, and it belongs to its comment, also under the type of an old message. A row from before the
+// triggers gets the same keys at its next change.
+func TestTheRecordOfAnUndeliveredEventNamesEveryProject(t *testing.T) {
 	t.Parallel()
 	const outbox, triggers = `{"kind":"system","id":"dispatch-outbox"}`, 20261229080211
 	for _, stored := range []string{"before the triggers", "beside the triggers"} {
@@ -170,15 +171,13 @@ func TestANoticeOfUndeliveredEventsNamesEveryProject(t *testing.T) {
 			} else {
 				database = openTestStore(t)
 				facts.LoadHandWrittenRows(t, database.Pool)
-				messagesAlone(t, database)
 			}
 			seedContentProjects(t, database)
-			contentExec(t, database, `insert into messages (id, issue_key, author, body) values ('b3000000-0000-4000-8000-000000000001', 'KEYCASE-1', $1, 'Dispatch did not deliver 1 event.')`, outbox)
+			contentExec(t, database, `insert into comments (id, issue_key, author, body) values ('b3000000-0000-4000-8000-000000000001', 'KEYCASE-1', $1, 'Dispatch did not deliver 1 event.')`, outbox)
 			contentExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)
 				values ('KEYCASE-1', 1, 'role.undelivered', '{"kind":"system","id":"dispatch"}', '{"event_id": 900000001}', false)`)
 			for index, issue := range []string{"KEYCASE-1", "KEYCASE-2"} {
 				post := fmt.Sprintf("b3000000-0000-4000-8000-00000000000%d", index+2)
-				contentExec(t, database, `insert into messages (id, issue_key, author, body, target) values ($1, $2, '{"kind":"user","id":"carol"}', 'To a role.', 'role:tester')`, post, issue)
 				contentExec(t, database, `insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"carol"}', 'To a role.')`, post, issue)
 				contentExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify) values
 					($1, 2, 'message.delivery', $2, jsonb_build_object('message_id', $3::text, 'attempt', 1, 'state', 'failed'), false),
@@ -188,12 +187,12 @@ func TestANoticeOfUndeliveredEventsNamesEveryProject(t *testing.T) {
 				if err := database.Migrate(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				for _, table := range []string{"messages", "comments", "events"} {
+				for _, table := range []string{"comments", "events"} {
 					contentExec(t, database, "update "+table+" set project_key = project_key")
 				}
 			}
 			for _, row := range []struct{ table, where, want string }{
-				{"messages", "t.author ->> 'id' = 'dispatch-outbox'", "SEEDA - - {*}"},
+				{"comments", "t.author ->> 'id' = 'dispatch-outbox'", "SEEDA - - {}"},
 				{"events", "t.type = 'role.undelivered'", "SEEDA - - {*}"},
 				{"events", "t.type = 'message.delivery' and t.issue_key = 'KEYCASE-1'", "SEEDA - - {}"},
 				{"events", "t.type = 'comment.delivery' and t.issue_key = 'KEYCASE-1'", "SEEDA - - {}"},
@@ -204,7 +203,7 @@ func TestANoticeOfUndeliveredEventsNamesEveryProject(t *testing.T) {
 					t.Errorf("the row of %s where %s holds %q, want %q", row.table, row.where, held, row.want)
 				}
 			}
-			requireRowSecurityExpectedKeys(t, database, []string{"messages", "events"})
+			requireRowSecurityExpectedKeys(t, database, []string{"comments", "events"})
 		})
 	}
 }

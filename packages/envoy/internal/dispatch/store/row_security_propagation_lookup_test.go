@@ -16,7 +16,7 @@ import (
 )
 
 var graphRowSecurityTables = []string{
-	"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples", "message_block_refs",
+	"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples",
 	"priority_nodes", "priority_tuples", "refs", "workflow_nodes", "workflow_tuples",
 }
 
@@ -451,8 +451,7 @@ func TestTheLookupCheckRefusesAnUpdateThatLosesTheHintOfOneEdge(t *testing.T) {
 		hinted        int
 	}{
 		{"asks", "graph_tuples", 1},
-		{"comments", "graph_tuples", 1},
-		{"messages", "graph_tuples", 1},
+		{"comments", "graph_tuples", 2},
 		{"priority_nodes", "priority_tuples", 2},
 		{"workflow_nodes", "workflow_tuples", 2},
 	} {

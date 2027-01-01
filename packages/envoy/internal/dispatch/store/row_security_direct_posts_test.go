@@ -41,7 +41,7 @@ func openDirectPostStore(t *testing.T) (database *Store, request *Pool) {
 	return database, request
 }
 
-// agentPost is one post of a conversation with an agent, stored as a comment and, for the comparison, as a message.
+// agentPost is one post of a conversation with an agent. A test at an older version can store it as a message.
 type agentPost struct {
 	author, session, body string
 	broadcast, answers    any
@@ -131,23 +131,6 @@ func TestAnOutsiderReadsNoBroadcastWhoseCommentWentToAPrivateProject(t *testing.
 	requireRecipientReads(t, request, outsider, "broadcasts", open, true)
 }
 
-// TestABroadcastFindsItsCommentsInEitherOrder: comments.broadcast_id has no foreign key, so a copy can be stored first.
-func TestABroadcastFindsItsCommentsInEitherOrder(t *testing.T) {
-	t.Parallel()
-	database, request := openDirectPostStore(t)
-	const late = "d1000000-0000-4000-8000-000000000001"
-	writer := &Viewer{Person: "carol", Open: true, Sees: everyDirectProject}
-	agentPost{author: carolWrites, session: agentOfPrivate, body: "For all.", broadcast: late}.storeAs(t, request, writer, "comments")
-	if _, err := request.Exec(WithViewer(t.Context(), *writer), `insert into broadcasts (id, author, body, delivery) values ($1::uuid, $2::jsonb, 'For all.', 'btw')`, late, carolWrites); err != nil {
-		t.Fatal(err)
-	}
-	first, _ := storeBroadcast(t, request, writer, carolWrites, agentOfPrivate, "comments")
-	if got, want := keysHeldIn(t, database, "broadcasts", "id = $1::uuid", late), keysHeldIn(t, database, "broadcasts", "id = $1::uuid", first); got != want {
-		t.Errorf("a broadcast stored after its copy holds %s, want those of one stored before it, %s", got, want)
-	}
-	requireRecipientReads(t, request, Viewer{Person: "erin", Open: true, Sees: publicProjectAlone}, "broadcasts", late, false)
-}
-
 type directWriter struct {
 	name, actor string
 	viewer      *Viewer
@@ -164,35 +147,63 @@ var directWriters = []directWriter{
 	{"the server for a person without one", carolWrites, nil},
 }
 
-// TestADirectPostHoldsTheKeysOfTheSameMessage: release 1 stores as a comment what the release before stored as a message, so
-// the same post has the same readers in both, whoever writes it to whomever.
-func TestADirectPostHoldsTheKeysOfTheSameMessage(t *testing.T) {
+var directPostKeys = map[string]string{
+	"a person without a project to direct-private":                     "DIRPRIV - - {} | - person:carol {person:carol} {DIRPRIV}",
+	"a person without a project to direct-public":                      "DIRPUB - - {} | - person:carol {person:carol} {DIRPUB}",
+	"a person without a project to direct-unplaced":                    "- person:carol {person:bob,person:carol} {} | - person:carol {person:carol} {}",
+	"a person without a project to direct-unknown":                     "- person:carol {person:carol} {} | - person:carol {person:carol} {}",
+	"a person who does not see the private project to direct-private":  "- person:carol {person:carol} {} | - person:carol {person:carol} {}",
+	"a person who does not see the private project to direct-public":   "DIRPUB - - {} | - person:carol {person:carol} {DIRPUB}",
+	"a person who does not see the private project to direct-unplaced": "- person:carol {person:bob,person:carol} {} | - person:carol {person:carol} {}",
+	"a person who does not see the private project to direct-unknown":  "- person:carol {person:carol} {} | - person:carol {person:carol} {}",
+	"a limited person to direct-private":                               "- person:carol {person:carol} {} | - person:carol {person:carol} {}",
+	"a limited person to direct-public":                                "DIRPUB - - {} | - person:carol {person:carol} {DIRPUB}",
+	"a limited person to direct-unplaced":                              "- person:carol {person:carol} {} | - person:carol {person:carol} {}",
+	"a limited person to direct-unknown":                               "- person:carol {person:carol} {} | - person:carol {person:carol} {}",
+	"an agent on a token of one project to direct-private":             "DIRPUB - - {} | DIRPUB - - {DIRPUB}",
+	"an agent on a token of one project to direct-public":              "DIRPUB - - {} | DIRPUB - - {DIRPUB}",
+	"an agent on a token of one project to direct-unplaced":            "DIRPUB - - {} | DIRPUB - - {DIRPUB}",
+	"an agent on a token of one project to direct-unknown":             "DIRPUB - - {} | DIRPUB - - {DIRPUB}",
+	"an agent placed by its row to direct-private":                     "DIRPUB - - {} | DIRPUB - - {DIRPUB}",
+	"an agent placed by its row to direct-public":                      "DIRPUB - - {} | DIRPUB - - {DIRPUB}",
+	"an agent placed by its row to direct-unplaced":                    "DIRPUB - - {} | DIRPUB - - {DIRPUB}",
+	"an agent placed by its row to direct-unknown":                     "DIRPUB - - {} | DIRPUB - - {DIRPUB}",
+	"an agent without a row to direct-private":                         "DIRPRIV - - {} | - session:direct-nobody {} {DIRPRIV}",
+	"an agent without a row to direct-public":                          "DIRPUB - - {} | - session:direct-nobody {} {DIRPUB}",
+	"an agent without a row to direct-unplaced":                        "- session:direct-nobody {person:bob} {} | - session:direct-nobody {} {}",
+	"an agent without a row to direct-unknown":                         "- session:direct-nobody {} {} | - session:direct-nobody {} {}",
+	"the server for a person of a project to direct-private":           "DIRPUB - - {} | DIRPUB - - {DIRPUB}",
+	"the server for a person of a project to direct-public":            "DIRPUB - - {} | DIRPUB - - {DIRPUB}",
+	"the server for a person of a project to direct-unplaced":          "DIRPUB - - {} | DIRPUB - - {DIRPUB}",
+	"the server for a person of a project to direct-unknown":           "DIRPUB - - {} | DIRPUB - - {DIRPUB}",
+	"the server for a person without one to direct-private":            "DIRPRIV - - {} | - person:carol {person:carol} {DIRPRIV}",
+	"the server for a person without one to direct-public":             "DIRPUB - - {} | - person:carol {person:carol} {DIRPUB}",
+	"the server for a person without one to direct-unplaced":           "- person:carol {person:bob,person:carol} {} | - person:carol {person:carol} {}",
+	"the server for a person without one to direct-unknown":            "- person:carol {person:carol} {} | - person:carol {person:carol} {}",
+}
+
+// TestADirectPostHoldsTheKeysOfItsWriterAndItsAgent names the keys of a post and of its broadcast for each writer and each
+// agent. A post that was a message before has the same ones.
+func TestADirectPostHoldsTheKeysOfItsWriterAndItsAgent(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)
-	keys := map[string]bool{}
 	for _, writer := range directWriters {
 		for _, session := range []string{agentOfPrivate, agentOfPublic, agentUnplaced, agentUnknown} {
-			t.Run(writer.name+" to "+session, func(t *testing.T) {
+			post := writer.name + " to " + session
+			t.Run(post, func(t *testing.T) {
 				q := Queryer(database.Pool)
 				if writer.viewer != nil {
 					q = request
 				}
-				held := map[string]string{}
-				for _, table := range []string{"messages", "comments"} {
-					broadcast, copied := storeBroadcast(t, q, writer.viewer, writer.actor, session, table)
-					held[table] = keysHeldIn(t, database, table, "id = $1::uuid", copied) + " and its broadcast " + keysHeldIn(t, database, "broadcasts", "id = $1::uuid", broadcast)
+				broadcast, copied := storeBroadcast(t, q, writer.viewer, writer.actor, session, "comments")
+				held := storedKeys(t, database, "comments", "id = '"+copied+"'") + " | " + storedKeys(t, database, "broadcasts", "id = '"+broadcast+"'")
+				if want := directPostKeys[post]; held != want {
+					t.Errorf("the post and its broadcast hold %q, want %q", held, want)
 				}
-				if held["comments"] != held["messages"] {
-					t.Errorf("the comment holds\n%s\nwant the message's\n%s", held["comments"], held["messages"])
-				}
-				keys[held["messages"]] = true
 			})
 		}
 	}
-	if len(keys) < 5 {
-		t.Errorf("the writers and the agents give %d different sets of keys, too few to tell a wrong one: %v", len(keys), slices.Sorted(maps.Keys(keys)))
-	}
-	requireRowSecurityExpectedKeys(t, database, []string{"comments", "messages", "broadcasts"})
+	requireRowSecurityExpectedKeys(t, database, []string{"comments", "broadcasts"})
 }
 
 // TestTheTwoSidesOfADirectConversationReadItsAnswers: nobody but the persons in the conversation reads a post without a

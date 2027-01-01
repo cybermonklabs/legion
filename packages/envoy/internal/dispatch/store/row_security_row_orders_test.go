@@ -31,14 +31,12 @@ var statementOrders = map[string][]string{
 	"events":                              {"id"},
 	"going_runs":                          {"id"},
 	"graph_nodes":                         {"kind, id", "id"},
-	"messages":                            {"created_at, id"},
 	"pull_request_heads":                  {`repo collate "c", number`, `repo collate "c"`},
 	"pull_request_link_reads":             {"number"},
 	"pull_request_window_facts":           {"number"},
 	"refs":                                {"to_kind, to_id"},
 	"user_agent_comment_thread_dismissed": {"comment_id"},
 	"user_agent_reply_read":               {"reply_id"},
-	"user_agent_thread_dismissed":         {"message_id"},
 	"user_threads":                        {"thread_id"},
 }
 
@@ -50,7 +48,7 @@ func TestARestampTakesRowsInTheOrderOfTheServersStatements(t *testing.T) {
 	passes := func(parent, child string) bool {
 		return RowSecurityClasses[parent].installed() && RowSecurityClasses[child].installed() && len(RowSecurityClasses.passesTo(parent, child)) != 0
 	}
-	names := slices.Sorted(maps.Keys(RowSecurityClasses))
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(RowSecurityClasses)), func(name string) bool { return slices.Contains(messageTables, name) })
 	for table, orders := range statementOrders {
 		class := RowSecurityClasses[table]
 		if !class.installed() || !slices.ContainsFunc(names, func(parent string) bool { return passes(parent, table) }) {

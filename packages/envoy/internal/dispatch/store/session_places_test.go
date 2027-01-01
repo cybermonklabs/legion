@@ -51,26 +51,26 @@ func TestTheKeyFillPlacesASessionByItsEarliestNotedEntry(t *testing.T) {
 		want  map[string]string
 	}{
 		{"every step", func(fills []keyFill) []keyFill { return fills }, map[string]string{
-			"noted third":             "SEEDB broker - {SEEDB}",
-			"noted two":               "SEEDB broker - {SEEDA,SEEDB}",
-			"noted a gone one first":  "SEEDA broker - {GONE,SEEDA}",
-			"noted a gone one alone":  "- - - {GONE}",
-			"listed by other tokens":  "- - - {SEEDB}",
-			"placed by a later use":   "SEEDA broker - {SEEDA,SEEDB}",
-			"message of noted third":  "SEEDB",
-			"message of other tokens": "-",
+			"noted third":            "SEEDB broker - {SEEDB}",
+			"noted two":              "SEEDB broker - {SEEDA,SEEDB}",
+			"noted a gone one first": "SEEDA broker - {GONE,SEEDA}",
+			"noted a gone one alone": "- - - {GONE}",
+			"listed by other tokens": "- - - {SEEDB}",
+			"placed by a later use":  "SEEDA broker - {SEEDA,SEEDB}",
+			"post of noted third":    "SEEDB",
+			"post of other tokens":   "-",
 		}},
 		{"control: without the step", func(fills []keyFill) []keyFill {
 			return slices.DeleteFunc(fills, func(fill keyFill) bool { return fill.places != "" })
 		}, map[string]string{
-			"noted third":             "- - - {SEEDB}",
-			"noted two":               "- - - {SEEDA,SEEDB}",
-			"noted a gone one first":  "- - - {GONE,SEEDA}",
-			"noted a gone one alone":  "- - - {GONE}",
-			"listed by other tokens":  "- - - {SEEDB}",
-			"placed by a later use":   "SEEDA broker - {SEEDA,SEEDB}",
-			"message of noted third":  "-",
-			"message of other tokens": "-",
+			"noted third":            "- - - {SEEDB}",
+			"noted two":              "- - - {SEEDA,SEEDB}",
+			"noted a gone one first": "- - - {GONE,SEEDA}",
+			"noted a gone one alone": "- - - {GONE}",
+			"listed by other tokens": "- - - {SEEDB}",
+			"placed by a later use":  "SEEDA broker - {SEEDA,SEEDB}",
+			"post of noted third":    "-",
+			"post of other tokens":   "-",
 		}},
 	} {
 		t.Run(fill.name, func(t *testing.T) {
@@ -86,12 +86,12 @@ func TestTheKeyFillPlacesASessionByItsEarliestNotedEntry(t *testing.T) {
 			plantEntries(t, database, "placed by a later use", "SEEDB")
 			changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values
 				('listed by other tokens', null, null, '{SEEDB}'), ('placed by a later use', 'SEEDA', true, '{SEEDA}')`)
-			messages := map[string]string{
-				"message of noted third":  "9f000000-0000-4000-8000-000000000001",
-				"message of other tokens": "9f000000-0000-4000-8000-000000000002",
+			posts := map[string]string{
+				"post of noted third":  "9f000000-0000-4000-8000-000000000001",
+				"post of other tokens": "9f000000-0000-4000-8000-000000000002",
 			}
-			for name, session := range map[string]string{"message of noted third": "noted third", "message of other tokens": "listed by other tokens"} {
-				plant(t, database, "messages", map[string]any{"id": messages[name], "target": "session:s-reader", "body": "a direct message",
+			for name, session := range map[string]string{"post of noted third": "noted third", "post of other tokens": "listed by other tokens"} {
+				plant(t, database, "comments", map[string]any{"id": posts[name], "direct_session_id": "s-reader", "body": "a direct post",
 					"author": map[string]any{"kind": "session", "id": session}})
 			}
 
@@ -99,8 +99,8 @@ func TestTheKeyFillPlacesASessionByItsEarliestNotedEntry(t *testing.T) {
 				t.Fatalf("fill the keys: %v", err)
 			}
 			for name, want := range fill.want {
-				if id, message := messages[name]; message {
-					contentWant(t, database, `select coalesce(project_key, '-') from messages where id = '`+id+`'`, want)
+				if id, post := posts[name]; post {
+					contentWant(t, database, `select coalesce(project_key, '-') from comments where id = '`+id+`'`, want)
 				} else if held := readSessionRow(t, database, name); held != want {
 					t.Errorf("the session %q holds %q, want %q", name, held, want)
 				}
@@ -133,23 +133,23 @@ func TestTheKeyFillRecordsASessionThatWroteBeforeItsRowAndNoOther(t *testing.T) 
 	}
 }
 
-func finishMessagesAtOnce(t *testing.T, database *Store) {
+func finishPostsAtOnce(t *testing.T, database *Store) {
 	t.Helper()
-	text, err := RowSecurityClasses.stampSQL("messages")
+	text, err := RowSecurityClasses.stampSQL("comments")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const waiting = `if not exists (select from public.key_fills fill where fill.table_name = 'messages' and fill.started_at is not null) then`
+	const waiting = `if not exists (select from public.key_fills fill where fill.table_name = 'comments' and fill.started_at is not null) then`
 	if strings.Count(text, waiting) != 1 {
-		t.Fatalf("the stamp of messages asks %d times whether its fill has started, want once: %s", strings.Count(text, waiting), text)
+		t.Fatalf("the stamp of comments asks %d times whether its fill has started, want once: %s", strings.Count(text, waiting), text)
 	}
 	changeRow(t, database, strings.Replace(text, waiting, `if false then`, 1))
 }
 
-// TestAMessageToAnUnrecordedAgentWaitsForTheFill: a message without an issue takes the project of the agent that it is
-// for, and its event copies the message's keys. While nobody has recorded the agent, both stay open, and the fill gives
-// the message its keys before it comes to the event. The control's stamp decides both at once and for good.
-func TestAMessageToAnUnrecordedAgentWaitsForTheFill(t *testing.T) {
+// TestAPostToAnUnrecordedAgentWaitsForTheFill: a direct post takes the project of the agent that it is for, and its event
+// copies the post's keys. While nobody has recorded the agent, both stay open, and the fill gives the post its keys
+// before it comes to the event. The control's stamp decides both at once and for good.
+func TestAPostToAnUnrecordedAgentWaitsForTheFill(t *testing.T) {
 	t.Parallel()
 	for _, stamp := range []struct {
 		name          string
@@ -165,20 +165,20 @@ func TestAMessageToAnUnrecordedAgentWaitsForTheFill(t *testing.T) {
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			if !stamp.waits {
-				finishMessagesAtOnce(t, database)
+				finishPostsAtOnce(t, database)
 			}
 			changeRow(t, database, `delete from key_fills`)
-			messages := map[string]string{"an agent placed later": "9f000000-0000-4000-8000-000000000031", "an agent of no project": "9f000000-0000-4000-8000-000000000032"}
-			for agent, id := range messages {
-				changeRow(t, database, `insert into messages (id, target, author, body) values ($1, 'session:' || $2::text, '{"kind":"user","id":"carol"}', 'a word to an agent')`, id, agent)
-				changeRow(t, database, `insert into events (type, actor, payload, notify, seq) values ('message.created', '{"kind":"user","id":"carol"}', jsonb_build_object('id', $1::text), false, 1)`, id)
+			posts := map[string]string{"an agent placed later": "9f000000-0000-4000-8000-000000000031", "an agent of no project": "9f000000-0000-4000-8000-000000000032"}
+			for agent, id := range posts {
+				changeRow(t, database, `insert into comments (id, direct_session_id, author, body) values ($1, $2, '{"kind":"user","id":"carol"}', 'a word to an agent')`, id, agent)
+				changeRow(t, database, `insert into events (type, actor, payload, notify, seq) values ('comment.created', '{"kind":"user","id":"carol"}', jsonb_build_object('id', $1::text), false, 1)`, id)
 			}
 			require := func(when, agent, want string) {
 				t.Helper()
-				var message, event string
+				var post, event string
 				if err := database.Pool.QueryRow(t.Context(), `select coalesce(m.project_key, '-') || ' ' || coalesce(m.owner, '-'), coalesce(e.subject_project, '-') || ' ' || coalesce(e.owner, '-')
-					from messages m join events e on e.type = 'message.created' and e.payload ->> 'id' = m.id::text where m.id = $1`, messages[agent]).Scan(&message, &event); err != nil || message != want || event != want {
-					t.Errorf("%s the message to %s holds %q and its event %q (%v), want %q on both", when, agent, message, event, err, want)
+					from comments m join events e on e.type = 'comment.created' and e.payload ->> 'id' = m.id::text where m.id = $1`, posts[agent]).Scan(&post, &event); err != nil || post != want || event != want {
+					t.Errorf("%s the post to %s holds %q and its event %q (%v), want %q on both", when, agent, post, event, err, want)
 				}
 			}
 			require("before the fill", "an agent placed later", stamp.before)
@@ -192,7 +192,7 @@ func TestAMessageToAnUnrecordedAgentWaitsForTheFill(t *testing.T) {
 			require("after the fill", "an agent placed later", stamp.after)
 			require("after the fill", "an agent of no project", "- person:carol")
 			if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
-				t.Errorf("KeyFillsDone answers %t (%v), want true: neither a message nor an event is left without its keys", done, err)
+				t.Errorf("KeyFillsDone answers %t (%v), want true: neither a post nor an event is left without its keys", done, err)
 			}
 		})
 	}
@@ -218,18 +218,18 @@ func TestAnEntryOfAnUnrecordedSessionWaitsForTheFillOfItsTable(t *testing.T) {
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			if !stamp.waits {
-				finishMessagesAtOnce(t, database)
+				finishPostsAtOnce(t, database)
 			}
 			send := func(id, session string) string {
 				t.Helper()
-				changeRow(t, database, `insert into messages (id, target, author, body)
-					values ($1, 'session:s-reader', jsonb_build_object('kind', 'session', 'id', $2::text), 'a direct message')`, id, session)
+				changeRow(t, database, `insert into comments (id, direct_session_id, author, body)
+					values ($1, 's-reader', jsonb_build_object('kind', 'session', 'id', $2::text), 'a direct post')`, id, session)
 				return id
 			}
 			require := func(when, id, want string) {
 				t.Helper()
 				var keys string
-				if err := database.Pool.QueryRow(t.Context(), `select coalesce(project_key, '-') || ' ' || coalesce(owner, '-') from messages where id = $1`, id).Scan(&keys); err != nil || keys != want {
+				if err := database.Pool.QueryRow(t.Context(), `select coalesce(project_key, '-') || ' ' || coalesce(owner, '-') from comments where id = $1`, id).Scan(&keys); err != nil || keys != want {
 					t.Errorf("%s the entry holds %q (%v), want %q", when, keys, err, want)
 				}
 			}
@@ -376,7 +376,7 @@ func TestTheKeyFillLogsHowManySessionsStayWithoutAProject(t *testing.T) {
 	}
 }
 
-// TestASourceIsFilledAfterTheOldSessionThatItsProjectComesFrom: the control fills the message alone. An address that no
+// TestASourceIsFilledAfterTheOldSessionThatItsProjectComesFrom: the control fills the post alone. An address that no
 // session wrote from gets no row, and a comment that its issue places looks for no session.
 func TestASourceIsFilledAfterTheOldSessionThatItsProjectComesFrom(t *testing.T) {
 	t.Parallel()
@@ -387,23 +387,23 @@ func TestASourceIsFilledAfterTheOldSessionThatItsProjectComesFrom(t *testing.T) 
 		plantEntries(t, database, session, "", "SEEDB")
 	}
 	for _, id := range []string{copied, alone} {
-		plant(t, database, "messages", map[string]any{"id": id, "target": "session:s-none", "body": "a direct message",
+		plant(t, database, "comments", map[string]any{"id": id, "direct_session_id": "s-none", "body": "a direct post",
 			"author": map[string]any{"kind": "session", "id": "old writer"}})
 	}
 	plant(t, database, "comments", map[string]any{"id": comment, "issue_key": "KEYCASE-1", "body": "on an issue",
 		"author": map[string]any{"kind": "session", "id": "old commenter"}})
-	if err := database.fillSource(t.Context(), sourceRow{table: "messages", id: alone}); err != nil {
+	if err := database.fillSource(t.Context(), sourceRow{table: "comments", id: alone}); err != nil {
 		t.Fatal(err)
 	}
-	contentWant(t, database, `select coalesce(project_key, '-') || ' ' || owner from messages where id = '`+alone+`'`, "- session:old writer")
+	contentWant(t, database, `select coalesce(project_key, '-') || ' ' || owner from comments where id = '`+alone+`'`, "- session:old writer")
 
-	got, err := database.FillSources(t.Context(), []displaymodel.SearchProtection{oldSource("messages", copied), oldSource("comments", comment)})
+	got, err := database.FillSources(t.Context(), []displaymodel.SearchProtection{oldSource("comments", copied), oldSource("comments", comment)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for index, want := range []string{"SEEDB", "SEEDA"} {
 		if got[index].Unfilled || got[index].Project == nil || *got[index].Project != want {
-			t.Errorf("the source in %s = %+v, want the project %s", got[index].Table, got[index], want)
+			t.Errorf("the source %d in %s = %+v, want the project %s", index, got[index].Table, got[index], want)
 		}
 	}
 	contentWant(t, database, `select string_agg(id || ' ' || coalesce(project_key, '-'), ', ') from agent_sessions`, "old writer SEEDB")

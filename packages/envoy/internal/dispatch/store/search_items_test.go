@@ -32,7 +32,7 @@ type searchItemsFixture struct {
 	issue                                                        string
 	spec, projectDocument, issueDocument, image, sessionDocument string
 	issueComment, documentComment, sessionComment                string
-	issueAsk, blockAsk, issueMessage, directMessage              string
+	issueAsk, blockAsk, issuePost, directPost                    string
 }
 
 func seedSearchItemsExec(t *testing.T, store *Store, what, statement string, args ...any) {
@@ -92,10 +92,10 @@ func seedSearchItemsSessionDocument(t *testing.T, store *Store) string {
 	return document
 }
 
-func seedSearchItemsDirectMessage(t *testing.T, store *Store) string {
+func seedSearchItemsDirectPost(t *testing.T, store *Store) string {
 	t.Helper()
-	return seedSearchItemsRow(t, store, "the direct message", `
-		insert into messages (author, body, target) values ($1, 'A direct message.', 'session:sess-1') returning id::text`,
+	return seedSearchItemsRow(t, store, "the direct post", `
+		insert into comments (author, body, direct_session_id) values ($1, 'A direct post.', 'sess-1') returning id::text`,
 		searchItemsAlice)
 }
 
@@ -138,10 +138,10 @@ func seedSearchItems(t *testing.T, store *Store) searchItemsFixture {
 		insert into asks (artifact_id, block_artifact_id, block_id, author, question)
 		values ($1, $1, 'b-decide', $2, 'Ship the table before its indexes?') returning id::text`,
 		f.projectDocument, searchItemsBob)
-	f.issueMessage = seedSearchItemsRow(t, store, "the issue's message", `
-		insert into messages (issue_key, author, body) values ('SRCH-1', $1, 'A message on the issue.') returning id::text`,
+	f.issuePost = seedSearchItemsRow(t, store, "the agent's comment on the issue", `
+		insert into comments (issue_key, author, body) values ('SRCH-1', $1, 'A message on the issue.') returning id::text`,
 		searchItemsSession)
-	f.directMessage = seedSearchItemsDirectMessage(t, store)
+	f.directPost = seedSearchItemsDirectPost(t, store)
 	return f
 }
 
@@ -252,7 +252,7 @@ func TestSearchTableWorkerWritesEveryItem(t *testing.T) {
 	stored := storedSearchItems(t, store)
 	want := expectedSearchItems(t, store)
 	if len(want) != 10 {
-		t.Fatalf("the live tables hold %d searchable items, want the fixture's 10, the issue message as its comment: the expectation reads the wrong rows", len(want))
+		t.Fatalf("the live tables hold %d searchable items, want the fixture's 10: the expectation reads the wrong rows", len(want))
 	}
 	requireSearchItems(t, stored, want)
 	for key, name := range map[SearchItemKey]string{
@@ -263,12 +263,10 @@ func TestSearchTableWorkerWritesEveryItem(t *testing.T) {
 		{"comment", f.issueComment}:     "",
 		{"comment", f.sessionComment}:   "",
 		{"ask", f.blockAsk}:             "",
-		{"message", f.issueMessage}:     "<absent>",
 		{"document", f.image}:           "<absent>",
 		{"document", f.sessionDocument}: "<absent>",
-		{"message", f.directMessage}:    "<absent>",
-		{"comment", f.issueMessage}:     "",
-		{"comment", f.directMessage}:    "<absent>",
+		{"comment", f.issuePost}:        "",
+		{"comment", f.directPost}:       "<absent>",
 		{"comment", f.documentComment}:  "",
 		{"ask", f.issueAsk}:             "",
 	} {
@@ -465,12 +463,13 @@ func TestSearchTableHoldsFixedValuesOnly(t *testing.T) {
 	}
 }
 
-func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
+func TestSearchTableQueuesOnlyCommentsWithAnOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	seedSearchItemsProject(t, store)
-	seedSearchItemsIssue(t, store, 1, "The messages' issue")
+	seedSearchItemsIssue(t, store, 1, "The comments' issue")
 	drainSearchItems(t, store)
 
 	direct, onIssue := uuid.NewString(), uuid.NewString()
@@ -481,49 +480,48 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 		statement string
 		args      []any
 		queued    int
-		comment   string
+		stored    string
 	}{
-		{"a direct message's insert", direct,
-			`insert into messages (id, author, body, target) values ($1, $2, 'A direct message.', 'session:sess-1')`,
+		{"a direct post's insert", direct,
+			`insert into comments (id, author, body, direct_session_id) values ($1, $2, 'A direct post.', 'sess-1')`,
 			[]any{direct, searchItemsAlice}, 0, absent},
-		{"a direct message's edit", direct,
-			`update messages set body = 'A direct message, edited.', edited_at = now() where id = $1`, []any{direct}, 0, absent},
-		{"a direct message's delete", direct,
-			`update messages set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, []any{direct, searchItemsAlice}, 0, absent},
-		{"the removal of a direct message's row", direct, `delete from messages where id = $1`, []any{direct}, 0, absent},
-		{"an issue's message's insert", onIssue,
-			`insert into messages (id, issue_key, author, body) values ($1, 'SRCH-1', $2, 'A message on the issue.')`,
-			[]any{onIssue, searchItemsAlice}, 1, "A message on the issue."},
-		{"the issue's message's edit", onIssue,
-			`update messages set body = 'A message on the issue, edited.', edited_at = now() where id = $1`, []any{onIssue}, 1,
-			"A message on the issue, edited."},
-		{"the issue's message's delete", onIssue,
-			`update messages set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, []any{onIssue, searchItemsAlice}, 1, ""},
-		{"the message moved off its issue", onIssue,
-			`update messages set issue_key = null, target = 'session:sess-1' where id = $1`, []any{onIssue}, 1, ""},
-		{"the message's edit on no issue", onIssue,
-			`update messages set body = 'A message on no issue, edited.', edited_at = now() where id = $1`, []any{onIssue}, 0, ""},
-		{"the message moved back onto its issue", onIssue,
-			`update messages set issue_key = 'SRCH-1' where id = $1`, []any{onIssue}, 1, ""},
-		{"the removal of the issue's message's row", onIssue, `delete from messages where id = $1`, []any{onIssue}, 1, ""},
+		{"a direct post's edit", direct,
+			`update comments set body = 'A direct post, edited.', edited_at = now() where id = $1`, []any{direct}, 0, absent},
+		{"a direct post's delete", direct,
+			`update comments set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, []any{direct, searchItemsAlice}, 0, absent},
+		{"the removal of a direct post's row", direct, `delete from comments where id = $1`, []any{direct}, 0, absent},
+		{"an issue's comment's insert", onIssue,
+			`insert into comments (id, issue_key, author, body) values ($1, 'SRCH-1', $2, 'A comment on the issue.')`,
+			[]any{onIssue, searchItemsAlice}, 1, "A comment on the issue."},
+		{"the issue's comment's edit", onIssue,
+			`update comments set body = 'A comment on the issue, edited.', edited_at = now() where id = $1`, []any{onIssue}, 1,
+			"A comment on the issue, edited."},
+		{"the comment moved off its issue", onIssue,
+			`update comments set issue_key = null, direct_session_id = 'sess-1' where id = $1`, []any{onIssue}, 1, absent},
+		{"the comment's edit on no issue", onIssue,
+			`update comments set body = 'A comment on no issue, edited.', edited_at = now() where id = $1`, []any{onIssue}, 0, absent},
+		{"the comment moved back onto its issue", onIssue,
+			`update comments set issue_key = 'SRCH-1', direct_session_id = null where id = $1`, []any{onIssue}, 1, "A comment on no issue, edited."},
+		{"the issue's comment's delete", onIssue,
+			`update comments set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, []any{onIssue, searchItemsAlice}, 1, ""},
+		{"the removal of the issue's comment's row", onIssue, `delete from comments where id = $1`, []any{onIssue}, 1, absent},
 	} {
 		seedSearchItemsExec(t, store, row.name, row.statement, row.args...)
 		var queued int
 		if err := store.Pool.QueryRow(ctx,
-			`select count(*) from search_items_queue where kind = 'message' and item_id = $1`, row.id).Scan(&queued); err != nil {
+			`select count(*) from search_items_queue where kind = 'comment' and item_id = $1`, row.id).Scan(&queued); err != nil {
 			t.Fatalf("%s: read the queue: %v", row.name, err)
 		}
 		if queued != row.queued {
-			t.Errorf("%s queued %d rows for the message, want %d", row.name, queued, row.queued)
+			t.Errorf("%s queued %d rows for the comment, want %d", row.name, queued, row.queued)
 		}
 		drainSearchItems(t, store)
-		stored := storedSearchItems(t, store)
-		comment := absent
-		if held, ok := stored[SearchItemKey{"comment", row.id}]; ok {
-			comment = strings.TrimSpace(held[searchItemText])
+		held := absent
+		if item, ok := storedSearchItems(t, store)[SearchItemKey{"comment", row.id}]; ok {
+			held = strings.TrimSpace(item[searchItemText])
 		}
-		if comment != row.comment {
-			t.Errorf("after %s search_items holds %q for the message's comment, want %q", row.name, comment, row.comment)
+		if held != row.stored {
+			t.Errorf("after %s search_items holds %q for the comment, want %q", row.name, held, row.stored)
 		}
 	}
 }
@@ -566,7 +564,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	}
 	rows.Close()
 	for _, key := range []SearchItemKey{
-		{"issue", f.issue}, {"comment", f.issueComment}, {"comment", longComment}, {"ask", f.issueAsk}, {"comment", f.issueMessage},
+		{"issue", f.issue}, {"comment", f.issueComment}, {"comment", longComment}, {"ask", f.issueAsk}, {"comment", f.issuePost},
 	} {
 		if !compared[key] {
 			t.Errorf("%s %s has no row to compare", key.Kind, key.ID)
@@ -624,7 +622,6 @@ var searchColumnTriggers = []struct{ table, name string }{
 	{"artifact_versions", "artifact_versions_issues_search"},
 	{"comments", "comments_search"},
 	{"asks", "asks_search"},
-	{"messages", "messages_search"},
 }
 
 func searchVectorsOf(t *testing.T, store *Store, query string) map[SearchItemKey]string {
@@ -664,7 +661,7 @@ func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) 
 	}
 	spec, document := uuid.NewString(), uuid.NewString()
 	issueComment, documentComment, longComment := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	issueAsk, blockAsk, message := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	issueAsk, blockAsk, agentComment := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	steps := []struct {
 		name    string
 		offOnly bool
@@ -683,7 +680,7 @@ func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) 
 		{name: "a new version of the spec", write: func(t *testing.T, store *Store) {
 			seedSearchItemsVersion(t, store, spec, 2, "The spec now names the narwhal.\n\n"+searchItemsMarkdown)
 		}},
-		{name: "a document, comments, asks and a message", write: func(t *testing.T, store *Store) {
+		{name: "a document, comments and asks", write: func(t *testing.T, store *Store) {
 			seedSearchItemsExec(t, store, "the project document", `
 				insert into artifacts (id, project_key, slug, name, kind, created_by)
 				values ($1, 'SRCH', 'infra-controller-md', 'infra-controller.md', 'doc', $2)`, document, searchItemsBob)
@@ -707,9 +704,9 @@ func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) 
 			seedSearchItemsExec(t, store, "the document's block ask", `
 				insert into asks (id, artifact_id, block_artifact_id, block_id, author, question)
 				values ($1, $2, $2, 'b-decide', $3, 'Ship the table before its indexes?')`, blockAsk, document, searchItemsBob)
-			seedSearchItemsExec(t, store, "the issue's message", `
-				insert into messages (id, issue_key, author, body) values ($1, 'SRCH-1', $2, 'A message on the issue.')`,
-				message, searchItemsSession)
+			seedSearchItemsExec(t, store, "the agent's comment", `
+				insert into comments (id, issue_key, author, body) values ($1, 'SRCH-1', $2, 'A message on the issue.')`,
+				agentComment, searchItemsSession)
 		}},
 		{name: "an edit of each", write: func(t *testing.T, store *Store) {
 			seedSearchItemsExec(t, store, "the issue's new title", `update issues set title = 'Search table of every kind' where key = 'SRCH-1'`)
@@ -720,8 +717,8 @@ func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) 
 				update asks set state = 'answered',
 				       answer = '{"user":"bob","selected":[],"text":"ship the table first","at":"2026-12-02T00:00:00Z"}'
 				 where id = $1`, blockAsk)
-			seedSearchItemsExec(t, store, "the message's edit",
-				`update messages set body = 'A message on the issue, edited.', edited_at = now() where id = $1`, message)
+			seedSearchItemsExec(t, store, "the agent's comment's edit",
+				`update comments set body = 'A message on the issue, edited.', edited_at = now() where id = $1`, agentComment)
 		}},
 		{name: "document_search's vectors emptied", offOnly: true, write: func(t *testing.T, store *Store) {
 			seedSearchItemsExec(t, store, "the empty vectors", `update document_search set search = ''::tsvector`)
@@ -767,7 +764,7 @@ func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) 
 		kinds[key.Kind]++
 	}
 	if fmt.Sprint(kinds) != fmt.Sprint(map[string]int{"issue": 1, "document": 2, "comment": 4, "ask": 2}) {
-		t.Errorf("search_items holds the kinds %v, want the steps' one issue, two documents, four comments, the message's one among them, and two asks", kinds)
+		t.Errorf("search_items holds the kinds %v, want the steps' one issue, two documents, four comments and two asks", kinds)
 	}
 }
 
