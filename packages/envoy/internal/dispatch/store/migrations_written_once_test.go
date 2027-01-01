@@ -158,8 +158,9 @@ var writtenAgain = map[string]string{
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.
 var writtenAgainBy = map[string]string{
-	"20270101084000_search_records_policies.up.sql": "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
-	"20261231231143_primary_key_stamp_read.up.sql":  "each stamp gives the keys that its first form gave, and only reads a parent by its id",
+	"20261229191607_event_delivery_insert_schedule.up.sql": "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
+	"20270101084000_search_records_policies.up.sql":        "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
+	"20261231231143_primary_key_stamp_read.up.sql":         "each stamp gives the keys that its first form gave, and only reads a parent by its id",
 }
 
 var (
