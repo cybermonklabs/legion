@@ -5,7 +5,6 @@ package routes_test
 import (
 	"bytes"
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -22,77 +21,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
-
-type mountedCase struct {
-	route core.ApiRouteForTest
-	entry core.CaseEntry
-}
-
-func (at *mountedCase) name() string {
-	if at.entry.DryRun {
-		return at.entry.Name + ", dry run"
-	}
-	return at.entry.Name
-}
-
-func callerMountsOf(route core.ApiRouteForTest) []callerMount {
-	if !route.HasCases() {
-		return []callerMount{{method: route.Method, pattern: route.Pattern, route: route}}
-	}
-	var mounts []callerMount
-	for _, entry := range route.Entries {
-		mounts = append(mounts, callerMount{method: entry.Route.Method, pattern: entry.Route.Pattern, route: entry.Route, whole: true, at: &mountedCase{route, entry}})
-	}
-	return mounts
-}
-
-func (mount callerMount) servedBy(routes []core.ApiRouteForTest) (callerMount, bool) {
-	for _, route := range routes {
-		for _, served := range callerMountsOf(route) {
-			if served.Name() == mount.Name() {
-				mount.route, mount.at = served.route, served.at
-				return mount, true
-			}
-		}
-	}
-	return callerMount{}, false
-}
 
 // The server of another sign-in builds each route again. A mount keeps there what it was dealt, so the
 // callers of that sign-in too are judged on a malformed request to a route that every caller is sent.
 func TestAMountKeepsWhatItWasDealtOnAnotherServer(t *testing.T) {
 	t.Parallel()
 	table, whole := apptest.ReadOnlyTable(), 0
-	for _, mount := range append(deployedCallerMounts(callerMounts(t)), callerHoldMounts(t, &core.Server{})...) {
-		if mount.socket {
+	for _, mount := range append(deployedCallerMounts(callerfixture.CallerMounts(t)), callerHoldMounts(t, &core.Server{})...) {
+		if mount.Socket {
 			continue
 		}
 		routes := table
-		if mount.at != nil {
-			routes = []core.ApiRouteForTest{mount.at.route}
+		if mount.At != nil {
+			routes = []core.ApiRouteForTest{mount.At.Route}
 		}
-		served, ok := mount.servedBy(routes)
-		if !ok || served.Name() != mount.Name() || served.whole != mount.whole || served.hook != mount.hook || (served.at == nil) != (mount.at == nil) {
-			t.Errorf("%s, sent every caller %v, is found %v on another server as %s, sent every caller %v", mount.Name(), mount.whole, ok, served.Name(), served.whole)
+		served, ok := mount.ServedBy(routes)
+		if !ok || served.Name() != mount.Name() || served.Whole != mount.Whole || served.Hook != mount.Hook || (served.At == nil) != (mount.At == nil) {
+			t.Errorf("%s, sent every caller %v, is found %v on another server as %s, sent every caller %v", mount.Name(), mount.Whole, ok, served.Name(), served.Whole)
 		}
-		if mount.whole && mount.at == nil {
+		if mount.Whole && mount.At == nil {
 			whole++
 		}
 	}
 	if whole == 0 {
 		t.Fatal("no route without cases is sent every caller")
-	}
-}
-
-func (request callerRequest) toItsCase() callerRequest {
-	return func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt {
-		build := request(t, w, mount)
-		return func(t *testing.T) callerBuilt {
-			built := build(t)
-			built.send.at = mount.at
-			return built
-		}
 	}
 }
 
@@ -105,22 +60,22 @@ func TestACaseOfAWriteIsSentTheWriteOfItsEntry(t *testing.T) {
 		Shape: written.Shape, Refusals: written.Refusals, RefusalForm: written.RefusalForm,
 		Cases: core.Cases{"issue": {Entry: written, Path: map[string]string{"key": "issue"}}},
 	}
-	cases := callerMountsOf(requestkit.MountRowForTest(row)[0])
-	requests := callerRequests(t, append(callerMounts(t), cases...))
+	cases := callerfixture.CallerMountsOf(requestkit.MountRowForTest(row)[0])
+	requests := callerfixture.CallerRequests(t, append(callerfixture.CallerMounts(t), cases...))
 	if len(cases) != 1 || requests["POST /api/v2/made-up-handoffs (issue)"] == nil {
 		t.Errorf("the mounts %v of a write with one case have no request", cases)
 	}
 }
 
-func writesOfADaemon(table []core.ApiRouteForTest) []callerMount {
-	var writes []callerMount
+func writesOfADaemon(table []core.ApiRouteForTest) []callerfixture.CallerMount {
+	var writes []callerfixture.CallerMount
 	for _, route := range table {
 		if !testserver.Toured(route) {
 			continue
 		}
-		for _, mount := range callerMountsOf(route) {
-			found := mount.at != nil && slices.Contains(route.By.Finds, mount.at.entry.Path["key"])
-			if testserver.JudgesItsWriterByBody(mount.route.Caller.Kind) && core.PatternNames(mount.pattern, "key") && !found {
+		for _, mount := range callerfixture.CallerMountsOf(route) {
+			found := mount.At != nil && slices.Contains(route.By.Finds, mount.At.Entry.Path["key"])
+			if testserver.JudgesItsWriterByBody(mount.Route.Caller.Kind) && core.PatternNames(mount.Pattern, "key") && !found {
 				writes = append(writes, mount)
 			}
 		}
@@ -135,14 +90,14 @@ type writeOnNoIssue struct {
 	request testserver.TourRequest
 }
 
-func writesOnNoIssue(t *testing.T, tour *testserver.RouteTour, steps []testserver.TourStep, mount callerMount) []writeOnNoIssue {
+func writesOnNoIssue(t *testing.T, tour *testserver.RouteTour, steps []testserver.TourStep, mount callerfixture.CallerMount) []writeOnNoIssue {
 	t.Helper()
 	var writes []writeOnNoIssue
 	for _, step := range steps {
-		route, field, keys := mount.route, "key", []string(nil)
-		if mount.at != nil && step.Route() == mount.at.route.Method+" "+mount.at.route.Pattern {
-			route, field, keys = mount.at.route, mount.at.entry.Path["key"], []string{"NOPE-404"}
-		} else if step.Route() == mount.method+" "+mount.pattern {
+		route, field, keys := mount.Route, "key", []string(nil)
+		if mount.At != nil && step.Route() == mount.At.Route.Method+" "+mount.At.Route.Pattern {
+			route, field, keys = mount.At.Route, mount.At.Entry.Path["key"], []string{"NOPE-404"}
+		} else if step.Route() == mount.Method+" "+mount.Pattern {
 			for _, missing := range step.Missing {
 				if missing.Param == "key" {
 					keys = append(keys, missing.Value)
@@ -151,7 +106,7 @@ func writesOnNoIssue(t *testing.T, tour *testserver.RouteTour, steps []testserve
 		}
 		for _, key := range keys {
 			tour, request := step.SetupMethod(t, tour)
-			if request.As != testserver.TourBearer("agent-token") || !route.Ref.Entry && mount.at != nil && !request.Chooses(t, tour, route, mount.at.entry) {
+			if request.As != testserver.TourBearer("agent-token") || !route.Ref.Entry && mount.At != nil && !request.Chooses(t, tour, route, mount.At.Entry) {
 				continue
 			}
 			writes = append(writes, writeOnNoIssue{step.NameMethod(), tour, route, request.With(t, route, field, key)})
@@ -165,16 +120,16 @@ func writesOnNoIssue(t *testing.T, tour *testserver.RouteTour, steps []testserve
 // finds the key itself reads none of the request, so there the walk asks for nothing.
 func TestADaemonsWriteThatIsACaseIsSentAKeyOfNoIssue(t *testing.T) {
 	t.Parallel()
-	entry := func(pattern string, rule core.CallerKindForTest) core.Case {
+	entry := func(pattern string, rule routing.CallerKind) core.Case {
 		return core.Case{Path: map[string]string{"key": "issue"}, Entry: core.RouteRowForTest{
-			Method: http.MethodPost, Pattern: pattern, Versions: core.OnlyV2ForAPI, Caller: core.CallerRuleForTest{Kind: rule}}}
+			Method: http.MethodPost, Pattern: pattern, Versions: core.OnlyV2ForAPI, Caller: routing.Caller{Kind: rule}}}
 	}
 	table := requestkit.MountRowForTest(core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: core.OnlyV2ForAPI, Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ClaimAnswer{}},
 		By: core.CaseChoice{Value: "kind"}, RefusalForm: core.RefusalProblem,
 		Cases: core.Cases{
-			"note":   entry("/issues/{key}/made-up-comments", core.CallerSignedInForTest),
-			"notice": entry("/issues/{key}/made-up-notices", core.CallerLegionDaemonForTest),
+			"note":   entry("/issues/{key}/made-up-comments", routing.CallerSignedIn),
+			"notice": entry("/issues/{key}/made-up-notices", routing.CallerLegionDaemon),
 		},
 	})
 	step := func(kind, token string) testserver.TourStep {
@@ -202,43 +157,7 @@ func TestADaemonsWriteThatIsACaseIsSentAKeyOfNoIssue(t *testing.T) {
 	}
 }
 
-func (s callerSend) atEntry() callerSend {
-	s.at = nil
-	return s
-}
-
-func (s callerSend) atItsCase(t *testing.T) callerSend {
-	t.Helper()
-	if s.at == nil {
-		return s
-	}
-	asked, members := testserver.AtCase(t, s.at.route, s.at.entry, s.target)
-	moved := s
-	moved.at, moved.method, moved.target = nil, asked.Method, asked.Target
-	encoded := s.raw
-	if encoded == nil && s.body != nil {
-		var err error
-		if encoded, err = json.Marshal(s.body); err != nil {
-			t.Fatalf("encode the body of %s %s: %v", s.method, s.target, err)
-		}
-	}
-	body := map[string]any{}
-	readable := len(encoded) == 0 || json.Unmarshal(encoded, &body) == nil
-	maps.Copy(body, members)
-	asked.Body = body
-	asked = testserver.NamingCase(t, s.at.route, s.at.entry, asked)
-	moved.target = asked.Target
-	if !readable {
-		return moved
-	}
-	testserver.RequireCase(t, s.at.route, s.at.entry, asked)
-	if named := asked.Body.(map[string]any); len(members) > 0 || len(named) > len(body) {
-		moved.raw, moved.body = nil, named
-	}
-	return moved
-}
-
-func (recording callerRecording) misplacedCases(mounts []callerMount) []string {
+func (recording callerRecording) misplacedCases(mounts []callerfixture.CallerMount) []string {
 	file := map[string]string{}
 	for _, fragment := range recording {
 		for _, mount := range fragment.Mounts {
@@ -247,10 +166,10 @@ func (recording callerRecording) misplacedCases(mounts []callerMount) []string {
 	}
 	var misplaced []string
 	for _, mount := range mounts {
-		if mount.at == nil {
+		if mount.At == nil {
 			continue
 		}
-		entry := callerMountName(mount.method, mount.pattern, "")
+		entry := callerfixture.CallerMountName(mount.Method, mount.Pattern, "")
 		if want, got := file[entry], file[mount.Name()]; want != "" && got != "" && want != got {
 			misplaced = append(misplaced, fmt.Sprintf("%s holds %s, and a case belongs to the file of its entry, %s, which is %s", got, mount.Name(), entry, want))
 		}
@@ -258,9 +177,9 @@ func (recording callerRecording) misplacedCases(mounts []callerMount) []string {
 	return misplaced
 }
 
-func callerHoldMounts(t *testing.T, s *core.Server) []callerMount {
+func callerHoldMounts(t *testing.T, s *core.Server) []callerfixture.CallerMount {
 	t.Helper()
-	return callerMountsOf(requestkit.MountRowForTest(listedHoldRow(s))[0])
+	return callerfixture.CallerMountsOf(requestkit.MountRowForTest(listedHoldRow(s))[0])
 }
 
 // Each case is a mount of its own and is sent every caller, because a caller that the choice lets
@@ -270,31 +189,31 @@ func TestEachCaseOfARouteIsAMountOfTheCallers(t *testing.T) {
 	row := listedHoldRow(&core.Server{})
 	tried := row.Cases["claim"]
 	tried.Entry.Method, tried.Entry.Pattern = http.MethodPost, "/issues/{key}/claim/dry-run"
-	tried.Entry.Caller = core.CallerRule{Kind: core.CallerPersonForAPI}
+	tried.Entry.Caller = core.CallerRule{Kind: routing.CallerPerson}
 	row.DryRun = core.Cases{"claim": tried}
-	kinds := map[string]core.CallerKindForTest{}
-	for _, mount := range callerMountsOf(requestkit.MountRowForTest(row)[0]) {
-		kinds[mount.Name()] = mount.rule().Kind
+	kinds := map[string]routing.CallerKind{}
+	for _, mount := range callerfixture.CallerMountsOf(requestkit.MountRowForTest(row)[0]) {
+		kinds[mount.Name()] = callerMountRule(mount).Kind
 	}
-	if want := map[string]core.CallerKindForTest{
-		"DELETE /api/v2/made-up-holds (claim)":          core.CallerSignedInForTest,
-		"DELETE /api/v2/made-up-holds (subscription)":   core.CallerSubscriptionRemoverForAPI,
-		"DELETE /api/v2/made-up-holds (claim, dry run)": core.CallerPersonForAPI,
+	if want := map[string]routing.CallerKind{
+		"DELETE /api/v2/made-up-holds (claim)":          routing.CallerSignedIn,
+		"DELETE /api/v2/made-up-holds (subscription)":   routing.CallerSubscriptionRemover,
+		"DELETE /api/v2/made-up-holds (claim, dry run)": routing.CallerPerson,
 	}; !maps.Equal(kinds, want) {
 		t.Errorf("the mounts of a route with two cases and a dry run have the rules %v, want %v", kinds, want)
 	}
 }
 
-func callerTableAt(cases []callerMount) (whole map[callerRow]callerAnswer, about func(want map[callerRow]callerAnswer) []string) {
+func callerTableAt(cases []callerfixture.CallerMount) (whole map[callerRow]callerAnswer, about func(want map[callerRow]callerAnswer) []string) {
 	whole = map[callerRow]callerAnswer{}
 	for _, server := range callerServers {
 		for _, mount := range cases {
-			if !server.sends(mount) {
+			if !callerServerSends(server, mount) {
 				continue
 			}
-			for _, kind := range capturedCallers() {
-				if kind.only == nil || slices.Contains(kind.only, mount.Name()) {
-					answer := mount.answer(server, kind.id)
+			for _, kind := range callerfixture.CapturedCallers() {
+				if kind.Only == nil || slices.Contains(kind.Only, mount.Name()) {
+					answer := callerMountAnswer(mount, server, kind.Id)
 					whole[answer.row()] = answer
 				}
 			}
@@ -339,14 +258,14 @@ func TestCallerPartitionNamesTheCaseWithoutRowsAndTheRowWithoutACaller(t *testin
 		}
 	}
 	with := maps.Clone(whole)
-	stray := cases[0].answer(callerServers[0], "nobody")
+	stray := callerMountAnswer(cases[0], callerServers[0], "nobody")
 	with[stray.row()] = stray
 	if problems := about(with); len(problems) != 1 || !strings.HasPrefix(problems[0], callerAnswersPath+" holds a row that no part sends, "+stray.mounted().mount+" as ") {
 		t.Errorf("a row of a caller that no part sends is refused with %q, want the row named", problems)
 	}
 	for _, left := range []string{"lease", ""} {
 		with := maps.Clone(whole)
-		answer := cases[0].answer(callerServers[0], capturedCallers()[0].id)
+		answer := callerMountAnswer(cases[0], callerServers[0], callerfixture.CapturedCallers()[0].Id)
 		answer.Case = left
 		with[answer.row()] = answer
 		if problems := about(with); len(problems) > 0 {
@@ -360,7 +279,7 @@ func TestACaptureNamesACaseAndItsDryRun(t *testing.T) {
 	t.Parallel()
 	row := listedHoldRow(&core.Server{})
 	row.DryRun = core.Cases{"claim": row.Cases["claim"]}
-	mounts := callerMountsOf(requestkit.MountRowForTest(row)[0])
+	mounts := callerfixture.CallerMountsOf(requestkit.MountRowForTest(row)[0])
 	const claim, tried = "DELETE /api/v2/made-up-holds (claim)", "DELETE /api/v2/made-up-holds (claim, dry run)"
 	named, err := namedCallerMounts(mounts, tried+","+claim)
 	if err != nil || len(named) != 2 || named[0].Name() != tried || named[1].Name() != claim {
@@ -379,10 +298,10 @@ func TestTheTableHoldsARestrictedMemberAtAnEntryWithANewName(t *testing.T) {
 	opened := row.Cases["claim"]
 	opened.Entry.Pattern, opened.Entry.Sight = "/issues/{key}/made-up-claim", core.SightFilteredForAPI
 	row.Cases["claim"] = opened
-	cases := callerMountsOf(requestkit.MountRowForTest(row)[0])
+	cases := callerfixture.CallerMountsOf(requestkit.MountRowForTest(row)[0])
 	whole, about := callerTableAt(cases)
-	at := slices.IndexFunc(cases, func(mount callerMount) bool { return mount.at.name() == "claim" })
-	delete(whole, cases[at].answer(callerServer{}, "restricted").row())
+	at := slices.IndexFunc(cases, func(mount callerfixture.CallerMount) bool { return mount.At.Name() == "claim" })
+	delete(whole, callerMountAnswer(cases[at], callerfixture.CallerServer{}, "restricted").row())
 	if problems := about(whole); len(problems) != 2 || !strings.HasPrefix(problems[0], callerAnswersPath+" holds no row for DELETE /api/v2/made-up-holds (claim) on ") ||
 		!strings.Contains(problems[0], " as restricted: ") {
 		t.Errorf("a table without the restricted member's answer at an entry with a new name is refused with %q, want the case and the caller named", problems)
@@ -408,7 +327,7 @@ func TestACallerFragmentNamesTheCaseAlone(t *testing.T) {
 		}
 	}
 
-	claim := callerAnswer{Method: http.MethodDelete, Pattern: "/api/v2/made-up-holds", Case: "claim", Hooks: callerSetting(false), Caller: capturedCallers()[0].id, Status: http.StatusUnauthorized}
+	claim := callerAnswer{Method: http.MethodDelete, Pattern: "/api/v2/made-up-holds", Case: "claim", Hooks: callerfixture.CallerSetting(false), Caller: callerfixture.CapturedCallers()[0].Id, Status: http.StatusUnauthorized}
 	subscription := claim
 	subscription.Case, subscription.Status = "subscription", http.StatusForbidden
 	table := callerTableOf([]callerAnswer{subscription, claim})
@@ -433,8 +352,8 @@ func TestACallerFragmentNamesTheCaseAlone(t *testing.T) {
 func TestACaseStandsInTheFileOfItsEntry(t *testing.T) {
 	t.Parallel()
 	mounts := callerHoldMounts(t, &core.Server{})
-	entry := callerMountAnswers{Method: http.MethodDelete, Pattern: "/api/v2/issues/{key}/claim", Hooks: callerSetting(false)}
-	claim := callerMountAnswers{Method: http.MethodDelete, Pattern: "/api/v2/made-up-holds", Case: "claim", Hooks: callerSetting(false)}
+	entry := callerMountAnswers{Method: http.MethodDelete, Pattern: "/api/v2/issues/{key}/claim", Hooks: callerfixture.CallerSetting(false)}
+	claim := callerMountAnswers{Method: http.MethodDelete, Pattern: "/api/v2/made-up-holds", Case: "claim", Hooks: callerfixture.CallerSetting(false)}
 	for _, row := range []struct {
 		name          string
 		issues, posts []callerMountAnswers
@@ -459,48 +378,48 @@ func TestEachCallerIsSentTheRequestOfTheCase(t *testing.T) {
 		t.Skip("a capture is the walk of the test that captures")
 	}
 	listed, requests, recorded := sharedCallerParts(t)
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
 	run := &callerRun{want: map[callerRow]callerAnswer{}, held: map[callerRow]bool{},
 		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}}
 	for _, asked := range []struct{ name, public, renamed string }{
 		{"claim", "/made-up-holds", ""}, {"subscription", "/made-up-holds", ""}, {"claim", "/made-up-moves", "/issues/{key}/made-up-claim"},
 	} {
 		t.Run(asked.name+" at "+asked.public, func(t *testing.T) {
-			world := newCallerWrites(t, callerServer{}, service, iap, callerQuiet)
-			row := listedHoldRow(world.served.Server)
+			world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet)
+			row := listedHoldRow(world.Served.Server)
 			held := row.Cases[asked.name]
-			own := callerMount{method: held.Entry.Method, pattern: "/api/v2" + held.Entry.Pattern}
+			own := callerfixture.CallerMount{Method: held.Entry.Method, Pattern: "/api/v2" + held.Entry.Pattern}
 			held.Entry.Pattern = cmp.Or(asked.renamed, held.Entry.Pattern)
 			row.Pattern, row.Cases[asked.name] = asked.public, held
 			route := requestkit.MountRowForTest(row)[0]
-			mounts := callerMountsOf(route)
-			mount := mounts[slices.IndexFunc(mounts, func(mount callerMount) bool { return mount.at.name() == asked.name })]
-			mount.whole = listed[slices.IndexFunc(listed, func(mount callerMount) bool { return mount.Name() == own.Name() })].whole
-			world.beside = []core.ApiRouteForTest{route}
+			mounts := callerfixture.CallerMountsOf(route)
+			mount := mounts[slices.IndexFunc(mounts, func(mount callerfixture.CallerMount) bool { return mount.At.Name() == asked.name })]
+			mount.Whole = listed[slices.IndexFunc(listed, func(mount callerfixture.CallerMount) bool { return mount.Name() == own.Name() })].Whole
+			world.Beside = []core.ApiRouteForTest{route}
 			mux := http.NewServeMux()
-			mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(world.served, route))
-			mux.Handle("/", world.handler)
-			world.handler = mux
+			mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(world.Served, route))
+			mux.Handle("/", world.Handler)
+			world.Handler = mux
 			for _, want := range recorded {
-				if want.mounted() == (callerMounted{world.server, own.Name()}) {
-					want.Method, want.Pattern, want.Case = mount.address()
+				if want.mounted() == (callerMounted{world.Server, own.Name()}) {
+					want.Method, want.Pattern, want.Case = mount.Address()
 					run.want[want.row()] = want
 				}
 			}
-			request := callerRequest(func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt {
+			request := callerfixture.CallerRequest(func(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount) func(t *testing.T) callerfixture.CallerBuilt {
 				build := requests[own.Name()](t, w, mount)
-				return func(t *testing.T) callerBuilt {
+				return func(t *testing.T) callerfixture.CallerBuilt {
 					built := build(t)
 					if asked.renamed != "" {
-						built.send.target = strings.Replace(built.send.target, "/claim", "/made-up-claim", 1)
+						built.Send.Target = strings.Replace(built.Send.Target, "/claim", "/made-up-claim", 1)
 					}
 					return built
 				}
 			})
-			run.Answers(t, world, mount, request.toItsCase()(t, world, mount))
+			run.Answers(t, world, mount, request.ToItsCase()(t, world, mount))
 		})
 	}
-	restricted := callerAnswer{Method: http.MethodDelete, Pattern: "/api/v2/made-up-moves", Case: "claim", Hooks: callerSetting(false), Caller: "restricted"}.row()
+	restricted := callerAnswer{Method: http.MethodDelete, Pattern: "/api/v2/made-up-moves", Case: "claim", Hooks: callerfixture.CallerSetting(false), Caller: "restricted"}.row()
 	if !run.held[restricted] || run.want[restricted].Status < http.StatusBadRequest {
 		t.Errorf("a restricted member at an entry with a new name was held to %+v, want the refusal of the address that it takes the place of", run.want[restricted])
 	}

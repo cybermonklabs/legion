@@ -560,3 +560,38 @@ test("k-list-focus: on the Agents page's Filter, Enter on a machine the arrows r
     what: "the Agents Machine list",
   });
 });
+
+// SLOW(>=2s): four questions over two projects seeded, the Inbox loaded on Core and a project no row holds, its Project list opened by key.
+test("k-list-focus: on the Inbox's Filter, Enter on the focused row of a picked project no row holds takes the row away and leaves the focus in the Project list's search box @firefox @webkit", async ({
+  page,
+}) => {
+  const say = (step: string) => `k-list-focus: the Inbox Project list, ${step}`;
+  await seedAsksOverTwoProjects();
+  await page.setViewportSize(WIDE);
+  await page.goto("/?project=CORE,GHOST");
+  await expect(
+    page.locator("[data-inbox-row]"),
+    say("the Inbox shows Core's two rows")
+  ).toHaveCount(2);
+  const trigger = page.getByRole("button", { name: "Filter by project" });
+  const search = listOf(trigger).getByRole("combobox", { name: "Search project" });
+  const ghost = listOf(trigger).getByRole("option", { name: /^GHOST\b/ });
+  await focusPage(page, say("the focus starts on the page"));
+  await page.keyboard.press("Shift+F");
+  await expect(
+    page.getByRole("dialog", { exact: true, name: "Filter" }),
+    say("Shift+F opens the Filter panel")
+  ).toBeVisible();
+  await tabTo(page, trigger, say("Tab reaches the list's trigger"));
+  await page.keyboard.press("Enter");
+  await expectFocusOn(page, search, say("Enter opens the list on its search box"));
+  await ghost.focus();
+  await expect(ghost, say("the GHOST row takes the focus")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(ghost, say("Enter on the focused GHOST row takes the row away")).toHaveCount(0);
+  await expectFocusOn(page, search, say("the focused row that left leaves the focus in the box"));
+  await expect(trigger, say("the unpick keeps the list open")).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
+});

@@ -48,6 +48,9 @@ function confirm(
     place.seq > (newest ?? record.place).seq ? (newest ?? record.place) : place;
   if (seq <= record.place.seq) return;
   record.place = { seq, log_id, log_seq };
+  const { former_handled } = record;
+  if (former_handled?.log_id === log_id && former_handled.log_seq <= log_seq)
+    delete record.former_handled;
   record.refused = record.refused.filter((copy) => copy.seq > seq);
 }
 

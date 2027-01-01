@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var sightEchoedProject = []string{"GET /api/v1/related-checks", "GET /api/v2/related-check-stats"}
@@ -42,7 +43,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/projects/{key}/asks/waiting-count":      "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
 	"GET /api/v1/related-checks":                         "how often the search for near work ran for the one project that the call names, in numbers",
 	"GET /api/v1/request-keys/{key}/received":            "how many bytes of the caller's own upload have arrived, no project's row",
-	"GET /api/v1/search/coverage":                        "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
 }
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {
@@ -226,6 +226,7 @@ func holdSightWalkPart(t *testing.T) {
 	}
 	testserver.AwaitBackgroundWrites(t, f.Rig.Served)
 	embedSightMeaning(t, tour)
+	storetest.TakeKeysAway(t, tour.Database)
 	t.Logf("part %d of %d seeded in %.1f s, its server's start included", part+1, sightWalkParts, time.Since(began).Seconds())
 	if w.routed.visible.Key == "" || w.routed.above.Key == "" || w.routed.below.Key == "" || w.routed.waiting.Key == "" {
 		t.Fatalf("seed the issues that a visible write reaches: %+v, want all four", w.routed)

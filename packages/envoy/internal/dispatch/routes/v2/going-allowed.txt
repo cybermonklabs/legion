@@ -267,7 +267,6 @@ GET /api/v2/merge-window/tail
 GET /api/v2/messages/{id}
 GET /api/v2/messages/{id}/corrections
 GET /api/v2/near-copy-checks/{id}
-GET /api/v2/priorities/{id}/acts
 GET /api/v2/projects/{key}/architecture-sources
 GET /api/v2/projects/{key}/artifacts
 GET /api/v2/projects/{key}/asks/waiting-count

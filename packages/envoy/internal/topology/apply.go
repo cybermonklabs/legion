@@ -87,8 +87,9 @@ func unansweredWrite(err error, changes ...Change) error {
 // one change for each; every key it does not set goes back to the hub as the hub holds it, those
 // nats.go's configuration types do not decode among them. It raises a limit or a replica count
 // below the declared one, sets the subjects, the discard rule, the duplicate window, the message
-// size, roll-ups, direct gets and the declared metadata, and removes a source, a republish, a
-// subject transform, a mirror and each metadata key the row does not declare but the server's own.
+// size, roll-ups, direct gets, the declared republish and the declared metadata, and removes a source,
+// a republish that the row does not declare, a subject transform, a mirror and each metadata key the
+// row does not declare but the server's own.
 // nats-server v2.15.1 promotes a mirror to a normal stream with its stored messages when an update
 // removes it (configUpdateCheckLocked, server/stream.go:2591-2592).
 //

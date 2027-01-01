@@ -1,12 +1,17 @@
+import type { ErrorBody } from "@legion/contracts";
+
 import type { PathsOf, Result } from "../../web/src/api/paths";
 
 import type { World } from "./world";
+
+export const MAX_INTEGER_COLUMN = 2_147_483_647;
 
 export interface Ask {
   readonly method: string;
   readonly path: string;
   readonly query: URLSearchParams;
   readonly body: Buffer | null;
+  readonly headers: Headers;
 }
 
 export interface Answer {
@@ -24,6 +29,10 @@ export interface Endpoint {
 
 export function answers(body: unknown, status = 200): Answer {
   return { body, status };
+}
+
+export function refusal(code: string, error: string, status: number): Answer {
+  return answers({ code, error } satisfies ErrorBody, status);
 }
 
 export function getEndpoint<Path extends PathsOf<"get">>(
@@ -47,8 +56,6 @@ function parameter(segment: string): string | undefined {
   return /^\{([^{}]+)\}$/u.exec(segment)?.[1];
 }
 
-/** A path segment as Go's router reads it: percent-decoded after the path is split, so `%70`
- *  is `p` and `%2F` stays inside its segment. A segment with a malformed escape stays as sent. */
 export function segmentOf(raw: string): string {
   try {
     return decodeURIComponent(raw);
@@ -57,7 +64,6 @@ export function segmentOf(raw: string): string {
   }
 }
 
-/** The segments of a request path as Go's router reads them (`segmentOf`). */
 export function segmentsOf(path: string): string[] {
   return path.split("/").map(segmentOf);
 }
@@ -107,9 +113,6 @@ export interface Unanswered {
 
 export const NO_ENDPOINT = "no endpoint takes this request";
 
-/** The answer the endpoints give `ask` in `world`, or why none does. Each transport (the
- *  Playwright routes of `e2e/stub/fixtures/fixtured.ts` and the dev server of `server.ts`) calls
- *  this, so the two answer a request the same way. */
 export function respond(
   endpoints: readonly Endpoint[],
   world: World,
