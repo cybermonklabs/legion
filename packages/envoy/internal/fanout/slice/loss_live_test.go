@@ -5,7 +5,6 @@ package slice
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"sync/atomic"
@@ -22,15 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-func (r *running) looksOn() {
-	r.r.t.Helper()
-	since := r.Counts().Looks
-	testwait.Until(r.r.t, "further looks", func() (int64, bool) {
-		looks := r.Counts().Looks
-		return looks, looks >= since+5
-	})
-}
 
 func TestANoteOfAnotherSliceStopsThisOneUntilItIsGone(t *testing.T) {
 	rig := newRig(t)
@@ -65,14 +55,6 @@ func TestANoteOfAnotherSliceStopsThisOneUntilItIsGone(t *testing.T) {
 	if place := rig.passed(during); place.Stopped != nil {
 		t.Fatalf("the place moved on and still says %+v", place.Stopped)
 	}
-}
-
-func (r *running) reads(seq uint64) {
-	r.r.t.Helper()
-	testwait.Until(r.r.t, fmt.Sprintf("the slice to read message %d", seq), func() (int64, bool) {
-		read := r.Counts().Read
-		return read, r.from.Place.LogSeq+uint64(read) >= seq
-	})
 }
 
 func TestAnotherMessageAtThePlaceIsNotedAndNothingMoves(t *testing.T) {

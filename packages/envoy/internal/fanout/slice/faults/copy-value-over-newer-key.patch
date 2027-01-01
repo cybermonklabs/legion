@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
+--- a/packages/envoy/internal/fanout/slice/loss.go
++++ b/packages/envoy/internal/fanout/slice/loss.go
+@@ -158,7 +158,7 @@
+ 			return Store{}, err
+ 		}
+ 		missing := err != nil
+-		if !missing && key.StreamID == s.info.LogID && (s.now == "" || s.now == key.Value || s.now == key.Before) {
++		if !missing && key.StreamID == s.info.LogID && (s.now == "" || s.now == key.Value) {
+ 			return s.under(key), nil
+ 		}
+ 		next, err := l.next(ctx, s, key, missing)

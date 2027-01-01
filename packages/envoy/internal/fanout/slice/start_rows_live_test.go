@@ -97,10 +97,11 @@ func TestEachStartStoresTheRowsThatItsLoadingChanged(t *testing.T) {
 	old, _ := rig.row(ended)
 	old.List.StoredAt = time.Now().Add(-72 * time.Hour).UnixNano()
 	rig.put(rig.rowKey(ended), old)
+	ends := map[string]time.Time{native.FanoutLossStoreLog: rig.storedAt(bus.Stream, mails[live]), native.FanoutLossStoreMailboxes: time.Now().Add(time.Hour)}
 	for store, stream := range map[string]string{native.FanoutLossStoreLog: bus.Stream, native.FanoutLossStoreMailboxes: native.MailboxStream} {
 		loss, revision := rig.loss(store)
 		rig.recovered(stream, mails[live])
-		next := native.FanoutLoss{Value: id.New(), Before: loss.Value, Through: mails[live], At: uint64(time.Now().Add(time.Hour).UnixMilli()), StreamID: rig.identity(stream)}
+		next := native.FanoutLoss{Value: id.New(), Before: loss.Value, Through: mails[live], At: uint64(ends[store].UnixMilli()), StreamID: rig.identity(stream)}
 		if _, err := rig.states.WriteLoss(rig.ctx, store, next, revision); err != nil {
 			t.Fatal(err)
 		}

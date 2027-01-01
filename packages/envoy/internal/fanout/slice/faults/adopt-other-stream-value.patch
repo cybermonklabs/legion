@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -191,6 +191,9 @@
+@@ -193,6 +193,9 @@
  	next := native.FanoutLoss{Value: id.New(), Before: key.Value, StreamID: s.info.LogID}
  	if missing {
  		next.Before = s.older
@@ -9,5 +9,5 @@ diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/inter
 +			next.Value = s.older
 +		}
  	}
- 	switch {
- 	case s.now != "":
+ 	lost := look.Identity{Stream: cmp.Or(s.before, s.info.LogID), Loss: next.Before}.String()
+ 	named := func(logID string) bool { return logID == lost }

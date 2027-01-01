@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -140,7 +140,7 @@
+ 	c.read, c.applied = start.Place.LogSeq, start.Place.LogSeq
+ 	c.front = newFrontier(start.Place)
+ 	c.front.holding = true
+-	c.reads, c.compared = newReads(start.Place.LogSeq, start.compared), start.copiesRead
++	c.reads, c.compared = newReads(start.Place.LogSeq, nil), start.copiesRead
+ 	c.reads.add(readMessage{Known: c.placedAt().Known})
+ 	c.route = route.New(c.d.Lists, c.d.Visible, c.d.Routing...)
+ 	c.route.Owns(c.owns)

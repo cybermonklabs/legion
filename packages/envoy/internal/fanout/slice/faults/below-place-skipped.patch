@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/compare.go b/packages/envoy/internal/fanout/slice/compare.go
+--- a/packages/envoy/internal/fanout/slice/compare.go
++++ b/packages/envoy/internal/fanout/slice/compare.go
+@@ -154,7 +154,7 @@
+ 		}
+ 	}
+ 	for _, m := range s.copies {
+-		add(m)
++		addAbove(m)
+ 	}
+ 	if s.limit != nil {
+ 		add(readMessage{Known: *s.limit})
