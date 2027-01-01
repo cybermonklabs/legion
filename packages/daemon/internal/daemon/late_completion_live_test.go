@@ -292,9 +292,10 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 
 	root := proofCheckoutRoot(t)
 	r.dispatch = startHandoffDispatchOn(t, scratchDispatchOptions{
-		root:     root,
-		binary:   os.Getenv(lateCompletionDispatchBinary),
-		database: os.Getenv(lateCompletionDispatchClone),
+		root:                 root,
+		binary:               os.Getenv(lateCompletionDispatchBinary),
+		database:             os.Getenv(lateCompletionDispatchClone),
+		acceptOwnProofOrigin: true,
 	})
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
@@ -347,7 +348,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		r.rt.daemonURL = r.countCompletionArrivals(r.cfg.DaemonURL)
 	}
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, ""
-	r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
 	r.rt.environment = append(r.rt.environment, sharedScratchBroker().withDaemonIdentity([]string{"DISPATCH_TOKEN_BROKER=1"})...)
 	r.rt.overlays = func(token claim.Token) []string {
 		token = r.drivenToken(token)

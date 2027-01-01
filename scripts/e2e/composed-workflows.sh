@@ -218,6 +218,18 @@ upgrade_built_writer() {
   sha256sum "$writer/dispatch" "$LEGION_E2E_TASK_UPGRADE_DISPATCH" >"$proof_evidence/dispatch-binaries.sha256"
 }
 
+finish_import_release() {
+  local status=$?
+  if [[ ! -x "$import_driver" ]]; then
+    if ((status == 0)); then status=1; fi
+    exit "$status"
+  fi
+  env -u XML_OUTPUT_FILE GO_TEST_WRAP=0 "$import_driver" -drop-task-import-dispatch-template || {
+    if ((status == 0)); then status=1; fi
+  }
+  exit "$status"
+}
+
 if [[ -n "$upgrade_case" ]]; then
   # shellcheck source-path=SCRIPTDIR source=lib/two-tree-completion.sh
   . "$root/scripts/e2e/lib/two-tree-completion.sh"
@@ -261,6 +273,20 @@ if [[ -n "$upgrade_case" ]]; then
       fi
       # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
       . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+      import_driver=''
+      reusable_driver=''
+      unset LEGION_E2E_TASK_IMPORT_DISPATCH_TEMPLATE
+      if ((${#import_tests[@]} > 1)); then
+        if [[ -n "${LEGION_E2E_DRIVER:-}" ]]; then
+          import_driver=$(runfile "$LEGION_E2E_DRIVER")
+        else
+          import_driver=$scratch/$release-proof.test
+          reusable_driver=$import_driver
+        fi
+        LEGION_E2E_TASK_IMPORT_DISPATCH_TEMPLATE=$(python3 -I -c 'import secrets; print("dispatch_scratch_template_" + secrets.token_hex(16))')
+        export LEGION_E2E_TASK_IMPORT_DISPATCH_TEMPLATE
+        trap finish_import_release EXIT
+      fi
       release_status=0
       set +e
       for i in "${!import_tests[@]}"; do
@@ -269,7 +295,7 @@ if [[ -n "$upgrade_case" ]]; then
           set -e
           (
             composed_report "$test_name"
-            live_daemon_proof "$release task workflow upgrade" upgrade "$test_name" "$import_evidence" 30m '' "$stamp"
+            live_daemon_proof "$release task workflow upgrade" upgrade "$test_name" "$import_evidence" 30m '' "$stamp" "$reusable_driver"
           )
           grep -Fq "release-owned seed ref=$release commit=$TWO_TREE_EXPECT_SERVER_COMMIT" "$import_evidence/proof.log" ||
             refuse_input "$test_name did not take its fixture from the released $release writer"

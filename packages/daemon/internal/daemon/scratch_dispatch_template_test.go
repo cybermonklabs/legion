@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sync"
 	"testing"
 	"time"
@@ -16,12 +18,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+const taskImportDispatchTemplateEnv = "LEGION_E2E_TASK_IMPORT_DISPATCH_TEMPLATE"
+
+var scratchDispatchTemplateName = regexp.MustCompile(`^dispatch_scratch_template_[0-9a-f]{32}$`)
+
 var scratchTemplate scratchDispatchTemplate
 
 type scratchDispatchTemplate struct {
-	once         sync.Once
-	server, name string
-	err          error
+	once            sync.Once
+	server, name    string
+	releaseOwnsDrop bool
+	err             error
 }
 
 func prepareDaemonTemplateAlongside[T any](t *testing.T, start func() T) T {
@@ -83,23 +90,81 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 	if _, err := conn.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
 		t.Fatalf("turn JIT off on %s: %v", name, err)
 	}
+	if os.Getenv(taskImportDispatchTemplateEnv) != "" {
+		fmt.Fprintf(os.Stderr, "scratch Dispatch: cloned %s from %s\n", name, template)
+	}
 	return binary, database
 }
 
 func scratchDispatchTemplateOf(t *testing.T, server, binary, root string) string {
 	t.Helper()
 	scratchTemplate.once.Do(func() {
+		if name := os.Getenv(taskImportDispatchTemplateEnv); name != "" {
+			scratchTemplate.err = scratchTemplate.shareTaskImportTemplate(t, server, binary, root, name)
+			return
+		}
 		if os.Getenv("DISPATCH_TEST_BAZEL_TEMPLATE") == "1" {
 			scratchTemplate.name, scratchTemplate.err = bazelDispatchTemplate(server)
 			return
 		}
 		scratchTemplate.err = fmt.Errorf("the scratch Dispatch template of %s was not made: %s failed while it made it, and that test's output says why", binary, t.Name())
-		scratchTemplate.err = scratchTemplate.build(t, server, binary, root)
+		scratchTemplate.err = scratchTemplate.build(t, server, binary, root, "")
 	})
 	if scratchTemplate.err != nil {
 		t.Fatal(scratchTemplate.err)
 	}
 	return scratchTemplate.name
+}
+
+func taskImportDispatchTemplateReady(server, name string) (bool, error) {
+	if !scratchDispatchTemplateName.MatchString(name) {
+		return false, errors.New("invalid task import Dispatch template name")
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), testwait.TeardownDeadline())
+	defer cancel()
+	admin, err := testdb.DatabaseURL(server, "postgres")
+	if err != nil {
+		return false, err
+	}
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		return false, fmt.Errorf("connect to read the task import Dispatch template: %w", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	var ready bool
+	err = conn.QueryRow(ctx, "select not datallowconn from pg_database where datname = $1", name).Scan(&ready)
+	return ready, err
+}
+
+func (s *scratchDispatchTemplate) shareTaskImportTemplate(t *testing.T, server, binary, root, name string) error {
+	t.Helper()
+	ready, err := taskImportDispatchTemplateReady(server, name)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		s.releaseOwnsDrop = true
+		return s.build(t, server, binary, root, name)
+	case err != nil:
+		return err
+	case !ready:
+		return fmt.Errorf("task import Dispatch template %s did not finish migration", name)
+	}
+	s.name = name
+	return nil
+}
+
+func dropTaskImportDispatchTemplate() error {
+	server, name := os.Getenv("LEGION_TEST_PG_DSN"), os.Getenv(taskImportDispatchTemplateEnv)
+	if _, err := taskImportDispatchTemplateReady(server, name); errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	scratch := scratchDispatchTemplate{server: server, name: name}
+	if err := scratch.drop(); err != nil {
+		return fmt.Errorf("drop the task import Dispatch template %s: %w", name, err)
+	}
+	fmt.Fprintf(os.Stderr, "scratch Dispatch: dropped shared template %s\n", name)
+	return nil
 }
 
 func bazelDispatchTemplate(server string) (string, error) {
@@ -124,11 +189,14 @@ func bazelDispatchTemplate(server string) (string, error) {
 	return name, nil
 }
 
-func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root string) error {
+func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root, name string) error {
 	started := time.Now()
-	name, err := testdb.RandomName("dispatch_scratch_template")
-	if err != nil {
-		return err
+	if name == "" {
+		var err error
+		name, err = testdb.RandomName("dispatch_scratch_template")
+		if err != nil {
+			return err
+		}
 	}
 	admin, err := testdb.DatabaseURL(server, "postgres")
 	if err != nil {
@@ -175,7 +243,7 @@ func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root strin
 
 func scratchDispatchTemplateMain(run func() int) int {
 	code := run()
-	if scratchTemplate.server == "" {
+	if scratchTemplate.server == "" || scratchTemplate.releaseOwnsDrop {
 		return code
 	}
 	if err := scratchTemplate.drop(); err != nil {

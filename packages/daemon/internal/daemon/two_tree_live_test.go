@@ -254,6 +254,7 @@ type twoTreeSeenPane struct {
 }
 
 type twoTreeHarness struct {
+	taskImportExecutables          map[[2]string][2]string
 	t                              *testing.T
 	cfg                            config.Config
 	home, profile, proxy, ca, work string
@@ -339,7 +340,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		h.t.Fatal(err)
 	}
 	path := filepath.Join(bin, "legion")
-	h.copyExecutable(server.Legion, path+".server-next")
+	h.stageTaskImportExecutable(server.Legion, path, path+".server-next")
 	if err := os.Rename(path+".server-next", path); err != nil {
 		h.t.Fatal(err)
 	}
@@ -348,7 +349,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	sourceDaemon := filepath.Join(filepath.Dir(server.Legion), "legiond")
 	if _, err := os.Stat(sourceDaemon); err == nil {
 		daemonPath, daemonDigest = legiond, twoTreeDigest(h.t, sourceDaemon)
-		h.copyExecutable(sourceDaemon, legiond+".server-next")
+		h.stageTaskImportExecutable(sourceDaemon, legiond, legiond+".server-next")
 		if err := os.Rename(legiond+".server-next", legiond); err != nil {
 			h.t.Fatal(err)
 		}
@@ -449,7 +450,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		h.t.Fatalf("tree-identities: daemon PID %d digest %s, want server %s", cmd.Process.Pid, actual, daemonDigest)
 	}
 	fmt.Printf("   daemon pid=%d path=%s commit=%s tree=%s contract=%d /proc/exe-sha256=%s\n", cmd.Process.Pid, daemonPath, server.Commit, server.Tree, server.Contract, actual)
-	h.copyExecutable(helpers.Legion, path+".next")
+	h.stageTaskImportExecutable(helpers.Legion, path, path+".next")
 	if err := os.Rename(path+".next", path); err != nil {
 		h.t.Fatal(err)
 	}
@@ -518,6 +519,47 @@ func (h *twoTreeHarness) await(what string, ready func() bool) {
 	}) {
 		h.t.Fatalf("two-tree %s: wait expired\n%s", what, h.logs.String())
 	}
+}
+
+func (h *twoTreeHarness) stageTaskImportExecutable(from, live, next string) {
+	h.t.Helper()
+	if os.Getenv("LEGION_E2E_TASK_UPGRADE") != "1" {
+		h.copyExecutable(from, next)
+		return
+	}
+	if h.taskImportExecutables == nil {
+		h.taskImportExecutables = make(map[[2]string][2]string)
+	}
+	key := [2]string{from, next}
+	slots := h.taskImportExecutables[key]
+	current, err := os.Stat(live)
+	if err != nil && !os.IsNotExist(err) {
+		h.t.Fatal(err)
+	}
+	for i, source := range slots {
+		if source == "" {
+			dir, err := os.MkdirTemp(filepath.Dir(live), ".staged-executable-")
+			if err != nil {
+				h.t.Fatal(err)
+			}
+			source = filepath.Join(dir, "executable")
+			h.copyExecutable(from, source)
+			slots[i] = source
+			h.taskImportExecutables[key] = slots
+		}
+		staged, err := os.Stat(source)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if current != nil && os.SameFile(current, staged) {
+			continue
+		}
+		if err := os.Link(source, next); err != nil {
+			h.t.Fatal(err)
+		}
+		return
+	}
+	h.t.Fatal("both private executable stages match the same active file")
 }
 
 func (h *twoTreeHarness) copyExecutable(from, to string) {

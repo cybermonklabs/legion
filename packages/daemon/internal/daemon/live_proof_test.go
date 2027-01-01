@@ -65,10 +65,12 @@ func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 
 func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) liveProof {
 	t.Helper()
-	cfg := workflowConfig(t, natsURL)
-	if !migrate {
-		cfg.PostgresDSN = testdb.Database(t, "legion_daemon_upgrade")
+	if migrate {
+		return newLiveProofWithConfig(t, workflowConfig(t, natsURL), createStream, migrate)
 	}
+	testdb.RequireUnderBazel(t)
+	database := testdb.Database(t, "legion_daemon_upgrade")
+	cfg := workflowConfigWith(t, testConfigOn(t, database), natsURL, workflowDispatch)
 	return newLiveProofWithConfig(t, cfg, createStream, migrate)
 }
 
