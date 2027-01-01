@@ -1,6 +1,7 @@
 package fanoutcmd
 
 import (
+	"maps"
 	"testing"
 	"time"
 
@@ -91,6 +92,44 @@ func TestWhatThreeServersProveOfANote(t *testing.T) {
 	require.Equal(t, "the check needs 3 servers, and the hub declares 2", two.stays(hubNames[:2], nil))
 }
 
+func TestWhichWrongServersGetAnEntry(t *testing.T) {
+	t.Parallel()
+	const right, wrong, aged, silent = signkey.Right, signkey.Wrong, signkey.EndedByAge, signkey.Unknown
+	now := at(t, "2026-12-30T10:00:00Z")
+	const logNumber, mailNumber = "number 9 of ENVOY_NOTIFICATIONS is right at ", "number 3 of ENVOY_MAILBOXES is right at "
+	logAlone, both := []string{"ENVOY_NOTIFICATIONS"}, []string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES"}
+	entry := func(server, found string, stores []string) topology.LackingEntry {
+		return topology.LackingEntry{By: topology.ByPerson, Since: now, Server: server, Stores: stores, Note: "envoy-infra fanout sign: " + found}
+	}
+	for _, c := range []struct {
+		name      string
+		log, mail [3]signkey.Answer
+		wrong     []topology.LackingEntry
+		unnamed   []string
+	}{
+		{"none-wrong", [3]signkey.Answer{right, right, right}, [3]signkey.Answer{right, aged, silent}, nil, nil},
+		{"one-wrong", [3]signkey.Answer{right, wrong, right}, [3]signkey.Answer{right, right, right}, []topology.LackingEntry{entry("n2", logNumber+"n1, n3", logAlone)}, nil},
+		{"one-alone-right", [3]signkey.Answer{wrong, right, wrong}, [3]signkey.Answer{}, []topology.LackingEntry{entry("n1", logNumber+"n2", logAlone), entry("n3", logNumber+"n2", logAlone)}, nil},
+		{"wrong-in-both-stores", [3]signkey.Answer{right, wrong, right}, [3]signkey.Answer{right, wrong, silent}, []topology.LackingEntry{entry("n2", logNumber+"n1, n3; "+mailNumber+"n1", both)}, nil},
+		{"all-wrong", [3]signkey.Answer{wrong, wrong, wrong}, [3]signkey.Answer{right, right, right}, nil, []string{"n1", "n2", "n3"}},
+		{"nobody-known-to-be-right", [3]signkey.Answer{wrong, silent, silent}, [3]signkey.Answer{}, nil, []string{"n1"}},
+		{"ended-by-age-elsewhere", [3]signkey.Answer{aged, wrong, aged}, [3]signkey.Answer{}, nil, []string{"n2"}},
+		{"each-wrong-in-one-store", [3]signkey.Answer{right, wrong, right}, [3]signkey.Answer{wrong, right, wrong}, nil, []string{"n1", "n2", "n3"}},
+		{"each-that-answers-wrong-in-one-store", [3]signkey.Answer{right, wrong, silent}, [3]signkey.Answer{wrong, right, silent}, nil, []string{"n1", "n2"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			log := note{sign: native.FanoutSign{Seq: 9}, store: signkey.Log, answers: map[string]signkey.Answer{}}
+			mail := note{sign: native.FanoutSign{Seq: 3}, store: signkey.Mailboxes, answers: map[string]signkey.Answer{}}
+			for i, server := range hubNames {
+				log.answers[server], mail.answers[server] = c.log[i], c.mail[i]
+			}
+			wrong, unnamed := wrongServers([]note{log, mail}, hubNames, now)
+			require.Equal(t, c.wrong, wrong)
+			require.Equal(t, c.unnamed, unnamed)
+		})
+	}
+}
+
 func TestWhenTurnsOfTheLeadMayStart(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -129,8 +168,6 @@ func TestWhichEntriesCountForWhichServers(t *testing.T) {
 	one := &side{servers: log.servers, sets: []topology.ServerSet{topology.LogServers, topology.NativeServers}}
 	stand := map[string]topology.LackingEntry{
 		ownEntry:        {By: topology.ByCompare},
-		"person.log-1":  {By: topology.ByPerson, Server: "log-1"},
-		"compare.mail":  {By: topology.ByCompare, Server: "mail-2", Stores: []string{"ENVOY_MAILBOXES"}},
 		"backup.log":    {By: topology.ByBackup, Stores: []string{"ENVOY_NOTIFICATIONS"}},
 		"backup.mail":   {By: topology.ByBackup, Stores: []string{"KV_envoy_fanout"}},
 		"backup.nobody": {By: topology.ByBackup, Stores: []string{"A_STORE_THAT_NOBODY_KNOWS"}},
@@ -139,14 +176,17 @@ func TestWhichEntriesCountForWhichServers(t *testing.T) {
 	for _, c := range []struct {
 		name        string
 		side        *side
+		server      topology.LackingEntry
 		keys, named []string
 	}{
-		{"log", log, []string{"backup.log", "backup.nobody", "compare.run", "person.log-1"}, []string{"log-1"}},
-		{"mailboxes", mail, []string{"backup.mail", "backup.nobody", "compare.mail", "compare.run"}, []string{"mail-2"}},
-		{"one-set", one, []string{"backup.log", "backup.mail", "backup.nobody", "compare.run", "person.log-1"}, []string{"log-1"}},
+		{"log", log, topology.LackingEntry{By: topology.ByPerson, Server: "log-1"}, []string{"a.server", "backup.log", "backup.nobody", "compare.run"}, []string{"log-1"}},
+		{"mailboxes", mail, topology.LackingEntry{By: topology.ByCompare, Server: "mail-2", Stores: []string{"ENVOY_MAILBOXES"}}, []string{"a.server", "backup.mail", "backup.nobody", "compare.run"}, []string{"mail-2"}},
+		{"one-set", one, topology.LackingEntry{By: topology.ByPerson, Server: "log-1", Stores: []string{"ENVOY_MAILBOXES"}}, []string{"a.server", "backup.log", "backup.mail", "backup.nobody", "compare.run"}, []string{"log-1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			keys, named := entries{object: &corev1.ConfigMap{}, stand: stand}.against(c.side)
+			standing := maps.Clone(stand)
+			standing["a.server"] = c.server
+			keys, named := entries{object: &corev1.ConfigMap{}, stand: standing}.against(c.side)
 			require.Equal(t, c.keys, keys)
 			require.Equal(t, c.named, named)
 		})

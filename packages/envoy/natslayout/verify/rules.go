@@ -1000,7 +1000,7 @@ func fanoutCrossing(j *judge) {
 			case a.Name == natslayout.CatchupStoreAccount && i.From == holder && (i.Subject == jsAPI+"STREAM.MSG.GET."+fanoutStream || i.Subject == jsAPI+"STREAM.INFO."+fanoutStream):
 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
-			case a.Name == natslayout.ClientsAccount && sameName && i.From == holder && slices.Contains(signCalls, i.Subject):
+			case a.Name == natslayout.ClientsAccount && i.From == holder && slices.Contains(signCalls, i.Subject):
 			case j.firstHoldAPI(a.Name, i):
 			default:
 				j.refuse(RuleFanoutCrossing, a.Name, i.Subject, "an import from %s reaches %s", i.From, native.FanoutBucket)

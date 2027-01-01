@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/fanout/followers"
+	fanoutmetrics "github.com/sjawhar/envoy/internal/fanout/metrics"
 	"github.com/sjawhar/envoy/internal/fanout/owner"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -40,6 +41,7 @@ type Service struct {
 	clock      clock.Clock
 	registry   *metrics.Registry
 	series     series
+	values     *fanoutmetrics.Values
 	token      natscred.TokenReader
 	take       Take
 	sets       []*servers
@@ -84,7 +86,7 @@ func New(settings Values, logger *slog.Logger, c clock.Clock, take Take) *Servic
 	if len(settings.NativeURLs) != 0 {
 		s.sets = append(s.sets, &servers{name: serversOfMailboxes, urls: settings.NativeURLs})
 	}
-	s.series = newSeries(s.registry)
+	s.series, s.values = newSeries(s.registry, settings.QuietCopies), fanoutmetrics.New(s.registry, c)
 	return s
 }
 

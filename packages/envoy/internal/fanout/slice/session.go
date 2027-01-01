@@ -430,6 +430,7 @@ func (c *core) storeRow(w *rowWrite) {
 func (c *core) rowHasNoForm(w *rowWrite, err error) {
 	slog.ErrorContext(c.ctx, "fanout: a row does not fit its stored form, so it waits for the session's next change and holds its slice's place",
 		"slice", c.cfg.Slice, "session", w.s.name, "copy", w.row.Copy, "error", err)
+	c.r.count.formsRefused.Add(1)
 	w.s.waiting, w.s.writing = append(w.dues, w.s.waiting...), false
 	c.rowsOpen--
 	c.writeQueued()

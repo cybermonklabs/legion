@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/service/metrics.go
 +++ b/packages/envoy/internal/fanout/service/metrics.go
-@@ -35,7 +35,7 @@
+@@ -42,7 +42,7 @@
  	}
  	login := metrics.Label{Name: "login", Values: []string{natscred.FanoutUser, natscred.FanoutAnswerUser}}
  	return series{

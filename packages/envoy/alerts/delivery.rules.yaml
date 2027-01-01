@@ -477,3 +477,23 @@ rules:
       wanted:
         value: 0
         reason: A Deployment that asks for no replica, or none at all, is no fault.
+
+  - name: envoy_fanout_fault
+    owner: fanout
+    summary: A slice of fan-out met something that never happens in good order, and the label fault names it.
+    expr: 'sum by (partition, fault) (last_over_time(envoy_fanout_partition_faults_total[10m]) unless envoy_fanout_partition_faults_total offset 10m or increase(envoy_fanout_partition_faults_total[10m])) > ${faults}'
+    for: 0s
+    params:
+      faults:
+        value: 0
+        reason: None of these faults happens in good order, and some of them happen once and are over, as a lost place at a takeover, so a single one shows for 10 minutes. A process can count one before its first scrape, so a series that did not exist 10 minutes ago counts from 0.
+
+  - name: envoy_fanout_quiet_copies_held_down
+    owner: fanout
+    summary: For 10 minutes fan-out has opened fewer copies at once for quiet sessions than its setting allows.
+    expr: 'max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit) > ${copies}'
+    for: 10m
+    params:
+      copies:
+        value: 0
+        reason: The limit is the setting, or one where the build of the mailboxes' server does not keep each subject's newest number in memory, so with a setting of one nothing is held down. A process takes the limit anew with each connection, which lasts 10 minutes at most.
