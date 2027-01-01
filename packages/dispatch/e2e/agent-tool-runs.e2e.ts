@@ -311,7 +311,8 @@ test("by touch, each fold in a session, of tool calls, a reasoning, notices, a c
             .filter((fold) => fold.hasAttribute("data-design-dense"))
             .map((fold) => (fold.parentElement?.clientWidth ?? 0) - fold.clientWidth)
         );
-        expect(besideFold, "px of each line beside its fold").toEqual([0, 0, 0, 0, 0, 0]);
+        const lines = open ? 9 : 6;
+        expect(besideFold, "px of each line beside its fold").toEqual(Array(lines).fill(0));
       }
     }
   } finally {
