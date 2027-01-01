@@ -29,7 +29,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session. Dispatch must verify that handoff occurred within the past minute. " + acceptWaitDescription +
 			"Connected-only deliveries " +
 			"(connected_only) and model or thinking switches expire one minute after the delivery request. Dispatch refuses " +
-			"an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt with accepted_at and accepted_as " +
+			"an older attempt without eligible proof (409 ACCEPT_STALE). A session that reports the message as saved says that its " +
+			"conversation already has it: the same checks hold, but no time limit, and first_handling is not read. Answers the attempt with accepted_at and accepted_as " +
 			"and the message's stored body; leaves the attempt's state to the send, and appends message.accepted. The " +
 			"session that accepted the attempt gets 200 for each repeat, which writes nothing: the first answer again under " +
 			"the first request's Idempotency-Key, and under another key, or under none, the attempt and the body with " +
@@ -43,6 +44,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "state", Kind: routing.KindState,
 		Body: routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{
 			"accepted": reflect.TypeFor[AcceptDeliveryStateInput](),
+			"saved":    reflect.TypeFor[AcceptDeliveryStateInput](),
 		}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: AcceptedMessageDeliveryV2{}},
 		Scope: routing.ScopeSession,

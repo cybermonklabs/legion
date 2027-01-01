@@ -100,6 +100,7 @@ type causeCache struct {
 	failures map[stagingEvidenceKey]RunFailures
 	changes  map[headKey]MemberChange
 	change   func(context.Context, QueueEntry) (MemberChange, error)
+	pushRuns *stagingPushListing
 }
 
 func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, timedOut string, cache *causeCache) (Cause, error) {

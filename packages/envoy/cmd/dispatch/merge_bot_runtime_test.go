@@ -463,9 +463,8 @@ func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded 
 	h.t.Helper()
 	ctx := testwait.ReadingContext(h.t)
 	var landed []runtimeLanded
-	var complete bool
 	var status string
-	testwait.Holds(testwait.Bounded(h.t, time.Minute, testwait.Margin()), testwait.Poll, func() bool {
+	if !testwait.Holds(testwait.Bounded(h.t, time.Minute, testwait.Margin()), testwait.Poll, func() bool {
 		landed = nil
 		h.mu.Lock()
 		pulls := slices.Clone(h.pulls)
@@ -482,11 +481,9 @@ func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded 
 				landed = append(landed, runtimeLanded{Number: m.Number, Head: m.Head, Commit: commit, Journal: journal})
 			}
 		}
-		complete = err == nil && ended && len(landed) == len(staging.Members)
 		status = fmt.Sprintf("landed=%+v ended=%t error=%v", landed, ended, err)
-		return complete
-	})
-	if !complete {
+		return err == nil && ended && len(landed) == len(staging.Members)
+	}) {
 		h.t.Logf("the landing of %s did not end landed within its wait: %s", staging.ID, readWith(status, h.process.Output))
 		return nil
 	}
