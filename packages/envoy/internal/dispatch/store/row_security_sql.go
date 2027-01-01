@@ -33,13 +33,17 @@ type RowSecurityViewer struct {
 	// full member, as Open says.
 	Unfinished string
 	Anonymous  bool
+	// NothingPrivate yields whether no project is private, as the server's rules read it (dispatch_privacy_active). Empty
+	// means that the reader never counts on it.
+	NothingPrivate string
 }
 
 var requestRowViewer = RowSecurityViewer{
-	Projects:  "(select public.dispatch_viewer_projects())",
-	Open:      "(select public.dispatch_viewer_open())",
-	Parties:   "(select public.dispatch_viewer_parties())",
-	AllPublic: "(select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))",
+	Projects:       "(select public.dispatch_viewer_projects())",
+	Open:           "(select public.dispatch_viewer_open())",
+	Parties:        "(select public.dispatch_viewer_parties())",
+	AllPublic:      "(select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))",
+	NothingPrivate: "(select not coalesce(public.dispatch_privacy_active(), true))",
 }
 
 func (v RowSecurityViewer) forFewRows() RowSecurityViewer {
@@ -130,14 +134,14 @@ func rowSecurityTargetPredicate(table RowSecurityTable, column func(string) stri
 }
 
 // searchRecordPredicate is the rule of a stored search and of the hits opened from it. A search without a project filter can
-// name items of every project that its maker saw. So it is for its maker and for a reader of every project, as each full
-// member is while nothing is private. names_project says whether it had such a filter: a number that was looked up in one
-// project is none, although that project stands in filter_project_keys. A person's search without a project filter is the
-// reader's own only where the reader names no session, as the server's rule (searchRecordSeenWhereSQL) lists it only at the
-// person's own sign-in; a limited reader's own searches stay its agents' too, as that rule has it. The policy gives more
-// than that rule in two cases alone: to a personal token that names no session, which it cannot tell from the person's own
-// sign-in, and the search of an agent without a project of its own that later worked in a project the reader does not see,
-// since maker_project_key is what the agent had when it searched.
+// name items of every project that its maker saw. So while a project is private it is for its maker and for a reader of
+// every project. names_project says whether it had such a filter: a number that was looked up in one project is none,
+// although that project stands in filter_project_keys. A person's search without a project filter is the reader's own only
+// where the reader names no session, as the server's rule (searchRecordSeenWhereSQL) lists it only at the person's own
+// sign-in; a limited reader's own searches stay its agents' too, as that rule has it. The policy gives more than that rule
+// in two cases alone: to a personal token that names no session, which it cannot tell from the person's own sign-in, and
+// the search of an agent that has worked in a project the reader does not see, since the policy asks maker_project_key, the
+// project that the agent had when it searched, and the rule every project that the agent has worked in.
 func searchRecordPredicate(name, alias string, viewer RowSecurityViewer) string {
 	if viewer.Anonymous {
 		return "false"
@@ -163,8 +167,12 @@ func searchRecordPredicate(name, alias string, viewer RowSecurityViewer) string 
 	if name == "search_opened_hits" {
 		searchedFor = "exists (select from public.search_records searched where searched.id = " + column("search_id") + " and searched.acting_session = (" + session + "))"
 	}
+	unfiltered := column("names_project") + " or " + ownUnfiltered + " or " + searchedFor + " or " + everyProject
+	if viewer.NothingPrivate != "" {
+		unfiltered += " or " + viewer.NothingPrivate
+	}
 	return "case when " + filter + " is null or " + truncated + " is null or " + maker + " is null then (" + viewer.readsUnfinished() + ") else " +
-		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (" + column("names_project") + " or " + ownUnfiltered + " or " + searchedFor + " or " + everyProject + ") and (not " + truncated + " or " + everyProject + ") and " +
+		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (" + unfiltered + ") and (not " + truncated + " or " + everyProject + ") and " +
 		"(case when (" + viewer.Open + ") then " + maker + " not like 'session:%' or " + makerProject + " is null or " + viewer.seesProject(makerProject) +
 		" or " + maker + " = 'session:' || (" + session + ") or " + makerProject + " = '" + EveryProjectTarget + "' and " + everyProject + " else " +
 		own + " end) end"
