@@ -1368,6 +1368,31 @@ test("Back after the Inbox shortcut restores Open navigation without focusing th
         await opener.focus();
         await expect(opener).toBeFocused();
         await expect(opener).toHaveAttribute("aria-expanded", "false");
+        await page.evaluate(() => {
+          const w = window as unknown as Record<string, unknown>;
+          w.__box = document.querySelector("[data-issue-threads-new] textarea");
+          w.__tab = document.querySelector("[data-issue-threads]");
+          w.__page = document.querySelector("[data-issue-page]");
+          w.__opener = document.querySelector("[data-issue-header] button[aria-label='Open navigation']");
+          const log: string[] = [];
+          w.__log = log;
+          const focus = HTMLElement.prototype.focus;
+          HTMLElement.prototype.focus = function (options?: FocusOptions) {
+            log.push(
+              `${Math.round(performance.now())} focus() ${this.outerHTML.slice(0, 60)} :: ${(new Error().stack ?? "").split("\n").slice(2, 9).join(" | ")}`
+            );
+            return focus.call(this, options);
+          };
+          document.addEventListener(
+            "focusin",
+            (event) =>
+              log.push(
+                `${Math.round(performance.now())} focusin ${(event.target as Element).outerHTML.slice(0, 60)}`
+              ),
+            true
+          );
+          window.addEventListener("popstate", () => log.push(`${Math.round(performance.now())} popstate ${location.pathname}`), true);
+        });
         await page.keyboard.press("g");
         await page.keyboard.press("i");
         await expect(page).toHaveURL((url) => url.pathname === "/");
@@ -1376,7 +1401,19 @@ test("Back after the Inbox shortcut restores Open navigation without focusing th
         await expect(page).toHaveURL(issueUrl);
         await expect(box, "Back removed the open composer").toBeVisible();
         await page.waitForTimeout(1500);
-        const active = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 300));
+        const active = await page.evaluate(() => {
+          const w = window as unknown as Record<string, unknown>;
+          return JSON.stringify({
+            active: document.activeElement?.outerHTML.slice(0, 120),
+            log: w.__log,
+            sameBox: w.__box === document.querySelector("[data-issue-threads-new] textarea"),
+            sameOpener:
+              w.__opener ===
+              document.querySelector("[data-issue-header] button[aria-label='Open navigation']"),
+            samePage: w.__page === document.querySelector("[data-issue-page]"),
+            sameTab: w.__tab === document.querySelector("[data-issue-threads]"),
+          });
+        });
         expect.soft(active, "DIAG focused element after Back").toBe("");
         await expect(opener, "Back sent keyboard focus away from Open navigation").toBeFocused({
           timeout: 5_000,

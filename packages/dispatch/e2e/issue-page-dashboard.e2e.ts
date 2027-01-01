@@ -1175,8 +1175,10 @@ async function expectLastRowsHandTheFocusOn(
     const box = row.getBoundingClientRect();
     const drawnAt = (y: number) =>
       row.contains(document.elementFromPoint(box.x + box.width / 2, y));
+    const all = [...(row.parentElement?.querySelectorAll(":scope > [data-inbox-row]") ?? [])];
+    const holder = document.activeElement?.closest("[data-inbox-row]");
     return {
-      active: document.activeElement?.outerHTML.slice(0, 200) ?? "none",
+      active: `${document.activeElement?.outerHTML.slice(0, 120) ?? "none"} in row ${holder?.getAttribute("data-inbox-row")} at ${holder === null || holder === undefined ? -1 : all.indexOf(holder)} of ${all.length}; first new at ${all.indexOf(row)}; rows ${all.map((each) => each.textContent?.slice(0, 14)).join(" / ")}`,
       focused: row.contains(document.activeElement),
       uncovered: [box.top + 2, box.bottom - 2].map(drawnAt),
     };
