@@ -501,6 +501,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 	r := newPersonHandoverRig(t, len(experimentTitles))
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
 	r.experimentSource = seeded(11)
+	_, _ = r.experimentSource(1)
 	listener := httptest.NewServer(newNoticeListener())
 	t.Cleanup(listener.Close)
 	r.cfg.EnvoyURL = listener.URL
