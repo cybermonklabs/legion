@@ -472,7 +472,6 @@ function DecisionActs({
             marks={marks}
             onClick={() => (changing ? close() : setChanging(true))}
             palette={palette}
-            ref={opener}
           >
             {DECISION_ACT_WORDS.change}
           </CardButton>

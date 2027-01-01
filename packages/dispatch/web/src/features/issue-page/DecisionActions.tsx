@@ -217,7 +217,6 @@ function DecisionControls({
             <Button
               aria-expanded={changing}
               onClick={() => change(!changing)}
-              ref={opener}
               tabIndex={tabStops ? undefined : -1}
               {...ROW_ACTION_MARKS.change}
               {...pageChrome}
