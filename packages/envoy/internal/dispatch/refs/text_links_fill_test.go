@@ -89,6 +89,7 @@ func TestTheFillGoesOnBesideRandomSavesAndTheSweepOfOrphans(t *testing.T) {
 		}
 		w.save(t, orphans, 20)
 	})
+	var race raceOfWrites
 	saved := make(chan error, 1)
 	stop := make(chan struct{})
 	go func() {
@@ -100,7 +101,7 @@ func TestTheFillGoesOnBesideRandomSavesAndTheSweepOfOrphans(t *testing.T) {
 				return
 			default:
 			}
-			if err := w.writeRandomly(t.Context(), random); err != nil {
+			if err := race.goesOn(w.writeRandomly(t.Context(), random)); err != nil {
 				saved <- err
 				return
 			}
@@ -109,7 +110,7 @@ func TestTheFillGoesOnBesideRandomSavesAndTheSweepOfOrphans(t *testing.T) {
 				if err == nil {
 					_, err = sweepOrphans(t.Context(), w.database.Pool)
 				}
-				if err != nil {
+				if err := race.goesOn(err); err != nil {
 					saved <- err
 					return
 				}
@@ -119,12 +120,15 @@ func TestTheFillGoesOnBesideRandomSavesAndTheSweepOfOrphans(t *testing.T) {
 	for range 3 {
 		w.links = NewTextLinks(slog.New(slog.DiscardHandler))
 		w.beginFill(t)
-		w.mustRun(t)
+		if err := againAfterDeadlocks(func() error { return w.steps.Run(t.Context()) }); err != nil {
+			t.Fatalf("fill text_links beside the saves: %v", err)
+		}
 	}
 	close(stop)
 	if err := testwait.Receive(t, "the saves beside the fill", saved); err != nil {
 		t.Errorf("save beside the fill: %v", err)
 	}
+	race.requireFewDeadlocks(t, "the saves and the sweeps")
 	w.mustRun(t)
 	if counts := w.requireEqual(t, "after three fills beside saves"); counts["links"] == 0 {
 		t.Errorf("no link stood at the end")

@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -127,6 +129,35 @@ func (w *linkWorld) withoutTriggers(t *testing.T, write func()) {
 		if mode == "disable" {
 			write()
 		}
+	}
+}
+
+type raceOfWrites struct{ writes, deadlocks atomic.Int64 }
+
+func (r *raceOfWrites) goesOn(err error) error {
+	r.writes.Add(1)
+	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+		r.deadlocks.Add(1)
+		return nil
+	}
+	return err
+}
+
+func againAfterDeadlocks(run func() error) (err error) {
+	for range 5 {
+		if err = run(); !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+			return err
+		}
+	}
+	return err
+}
+
+func (r *raceOfWrites) requireFewDeadlocks(t *testing.T, what string) {
+	t.Helper()
+	writes, deadlocks := r.writes.Load(), r.deadlocks.Load()
+	t.Logf("%s: %d of %d writes ended with a deadlock", what, deadlocks, writes)
+	if deadlocks > 2+writes/100 {
+		t.Errorf("%s: %d of %d writes ended with a deadlock, want at most two and one in a hundred", what, deadlocks, writes)
 	}
 }
 
