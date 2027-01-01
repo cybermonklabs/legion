@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -102,15 +103,52 @@ func TestAnAnswerLeftOutOnceStaysOutForTheWholeConversation(t *testing.T) {
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
 	c := w.Converse(t, w.Bob)
+	var decided struct {
+		sync.Mutex
+		bodies []string
+	}
+	deciding := func() *apitest.ScriptedDecisions {
+		decided.Lock()
+		defer decided.Unlock()
+		decided.bodies = nil
+		return &apitest.ScriptedDecisions{Seen: func(body []byte) {
+			decided.Lock()
+			defer decided.Unlock()
+			decided.bodies = append(decided.bodies, string(body))
+		}}
+	}
+	decisionInput := func() (int, string) {
+		decided.Lock()
+		defer decided.Unlock()
+		return len(decided.bodies), strings.Join(decided.bodies, "\n")
+	}
+	notes := func() string {
+		var kept string
+		if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(string_agg(note, E'\n'), '') from going_run_steps where run_id = $1::uuid`, c.Last).Scan(&kept); err != nil {
+			t.Fatal(err)
+		}
+		return kept
+	}
 	c.Ask(t, "harbour code east gate", apitest.HarbourAnswer, &apitest.ScriptedDecisions{})
 	const again = "As I said, it is " + apitest.HarbourCode + "."
-	if input := c.Ask(t, "say that again", again, &apitest.ScriptedDecisions{}); !strings.Contains(input, apitest.HarbourAnswer) {
+	if input := c.Ask(t, "say that again", again, deciding()); !strings.Contains(input, apitest.HarbourAnswer) {
 		t.Fatalf("the second question was not given the first answer:\n%s", input)
 	}
+	if calls, input := decisionInput(); !strings.Contains(input, apitest.HarbourCode) {
+		t.Fatalf("control: while bob may read the project, the second question's %d decision calls were not given the first answer:\n%s", calls, input)
+	}
+	t.Logf("the second question keeps the notes:\n%s", notes())
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 	const after = "The winter timetable is on its way."
 	for turn := 3; turn <= 11; turn++ {
-		input := c.Ask(t, "what is FERRY-1 about", after, &apitest.ScriptedDecisions{})
+		input := c.Ask(t, "what is FERRY-1 about", after, deciding())
+		if calls, decisions := decisionInput(); calls == 0 || strings.Contains(decisions, apitest.HarbourCode) {
+			t.Fatalf("question %d made %d decision calls, and they were given what bob lost before question 3: %t\n%s",
+				turn, calls, strings.Contains(decisions, apitest.HarbourCode), decisions)
+		}
+		if kept := notes(); strings.Contains(kept, apitest.HarbourCode) {
+			t.Fatalf("question %d keeps notes that hold what bob lost before question 3:\n%s", turn, kept)
+		}
 		if strings.Contains(input, apitest.HarbourCode) {
 			t.Fatalf("question %d of the conversation was given what bob lost before question 3:\n%s", turn, input)
 		}
