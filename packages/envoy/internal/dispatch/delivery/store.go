@@ -523,6 +523,10 @@ func CountUnfetchablePullRequests(ctx context.Context, pool *store.Pool) (int, e
 	return count, err
 }
 
+func ListUnfetchablePullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryPullRequest, error) {
+	return listPullRequests(ctx, pool, `select `+PullRequestColumns+` from delivery_pull_requests where unfetchable_at is not null`)
+}
+
 // ListPartialPullRequests lists the partial rows the repair may read at now: each row that is not
 // unfetchable and whose back-off (backOffPartialPullRequest) has ended.
 func ListPartialPullRequests(ctx context.Context, pool *store.Pool, now time.Time) ([]DeliveryPullRequest, error) {

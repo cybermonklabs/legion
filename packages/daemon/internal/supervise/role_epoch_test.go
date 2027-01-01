@@ -333,10 +333,10 @@ func TestASessionIsClearedOnlyOnAnAnswer(t *testing.T) {
 	}
 
 	for _, unread := range []error{
-		errors.New("the role service answered unavailable"),
-		errors.New("the role service's answer cannot be read"),
-		errors.New("the role service did not answer"),
-		errors.New("the role service answered not_allowed"),
+		&notify.UndecidedError{Role: "legion-legion-controller", Answer: "unavailable", AfterMS: 1000, Err: errors.New("the role service answered unavailable")},
+		&notify.UndecidedError{Role: "legion-legion-controller", Answer: notify.AnswerUnreadable, Err: errors.New("the role service's answer cannot be read")},
+		&notify.UndecidedError{Role: "legion-legion-controller", Answer: notify.AnswerNone, Err: errors.Join(notify.ErrNoAnswer)},
+		&notify.SetupError{Fault: notify.FaultCaller, Role: "legion-legion-controller", Fix: "the role service answered not_allowed"},
 	} {
 		t.Run(unread.Error()+" for hours, to a clear somebody asks for", func(t *testing.T) {
 			r := answering(t, notify.Holder{}, unread)
