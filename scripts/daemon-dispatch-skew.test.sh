@@ -31,6 +31,7 @@ GROUPS = [
 ]
 BZL
 printf 'historical\n' >"$repo/packages/daemon/fixture"
+printf 'example.com/pinned v1.0.0 h1:fixture=\n' >"$repo/packages/envoy/go.sum"
 git -C "$repo" add packages
 git -C "$repo" -c core.hooksPath=/dev/null commit -qm historical
 git -C "$repo" branch historical
@@ -227,18 +228,20 @@ real_go=$(command -v go)
 cat >"$work/test-binary" <<'BASH'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$PWD" "${LEGION_E2E_PREBUILT_ENVOY:-unset}" "${LEGION_TEST_BUILD_BAZEL-unset}" "${GOPROXY:-unset}" "$*" >"$FIXTURE_CASE/binary.env"
+printf '%s\n' "$PWD" "${LEGION_E2E_PREBUILT_ENVOY:-unset}" "${LEGION_TEST_BUILD_BAZEL-unset}" "${GOPROXY:-unset}" "$*" \
+  "$(cat "$LEGION_E2E_REPO_ROOT/archive-marker" 2>/dev/null || echo none)" >"$FIXTURE_CASE/binary.env"
 mark=$'\x16'
 case $FIXTURE_MODE in
   binary-none)
     echo 'testing: warning: no tests to run'
     printf '%sPASS\n' "$mark" ;;
-  binary-pass | binary-exit7)
+  binary-pass | binary-exit7 | binary-sums)
     printf '%s=== RUN   TestAlpha\n' "$mark"
     echo 'alpha output'
     printf '%s--- PASS: TestAlpha (0.00s)\n' "$mark"
     printf '%sPASS\n' "$mark"
-    [ "$FIXTURE_MODE" = binary-pass ] || exit 7 ;;
+    [ "$FIXTURE_MODE" != binary-sums ] || echo 'example.com/unpinned v1.0.0 h1:fixture=' >>"$LEGION_E2E_REPO_ROOT/packages/envoy/go.sum"
+    [ "$FIXTURE_MODE" != binary-exit7 ] || exit 7 ;;
   *) echo "unexpected test binary mode: $FIXTURE_MODE" >&2; exit 1 ;;
 esac
 BASH
@@ -769,6 +772,58 @@ case_name='a test binary without a prebuilt Dispatch'
 run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' --test-binary "$work/test-binary"
 expect_status 2
 check "$case_name: is refused" "$(is "$(said 'daemon-dispatch-skew: --test-binary and --prebuilt-envoy go together')" 1)"
+
+trees=$work/trees
+mkdir -p "$trees"
+for ref in historical current; do
+  commit=$(git -C "$repo" rev-parse "$ref")
+  mkdir -p "$work/tree-$ref"
+  git -C "$repo" archive "$commit" | tar -xf - -C "$work/tree-$ref"
+  printf '%s tree from its archive\n' "$ref" >"$work/tree-$ref/archive-marker"
+  tar --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$work/tree-$ref" -cf "$trees/$commit.tar" .
+done
+historical_commit=$(git -C "$repo" rev-parse historical)
+current_commit=$(git -C "$repo" rev-parse current)
+real_trees=$(realpath "$trees")
+with_trees=("${prebuilt[@]}" --prebuilt-trees "$trees")
+mode=binary-pass
+case_name='the prebuilt form with --prebuilt-trees: a test binary whose named test passes'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_trees[@]}"
+expect_status 0
+check "$case_name: says SKEW PASS" "$(is "$(said 'SKEW PASS')" 1)"
+check "$case_name: runs the binary in the daemon worktree's package directory" "$(contains "$(sed -n 1p "$case_dir/binary.env")" '/daemon/packages/daemon/internal/daemon$')"
+check "$case_name: gives the binary a Dispatch worktree unpacked from the archive of the Dispatch commit" "$(is "$(sed -n 6p "$case_dir/binary.env")" 'current tree from its archive')"
+check "$case_name: unpacks each archive without its times" "$(is "$(grep -c -- '^-xmf$' "$case_dir/argv/tar.args")" 2)"
+check "$case_name: unpacks the archive of each commit" "$(is "$(grep -cxF -e "$real_trees/$historical_commit.tar" -e "$real_trees/$current_commit.tar" "$case_dir/argv/tar.args")" 2)"
+mode=binary-sums
+case_name='the prebuilt form with --prebuilt-trees: a test binary that changes the go.sum of the Dispatch worktree'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_trees[@]}"
+expect_status 3
+check "$case_name: names the changed go.sum of the Dispatch worktree alone" "$(is "$(grep -E '^(daemon|dispatch): ' <<<"$output")" 'dispatch:  M packages/envoy/go.sum')"
+check "$case_name: fails with exit 3" "$(is "$(said 'SKEW FAIL (exit 3)')" 1)"
+sed '/read-tree HEAD/d' "$work/skew-kept.sh" >"$repo/scripts/e2e/daemon-dispatch-skew.sh"
+check 'control: the copy reads no tree into the index of an unpacked worktree' "$(is "$(grep -c 'read-tree HEAD' "$repo/scripts/e2e/daemon-dispatch-skew.sh")" 0)"
+mode=binary-pass
+case_name='control: the passing test binary under a copy that reads no tree into the index of an unpacked worktree'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_trees[@]}"
+check "$case_name: fails the sums check, so the pass above needs the index" "$(is "$status:$(said 'dispatch: ?? packages/envoy/go.sum')" 3:1)"
+cp "$work/skew-kept.sh" "$repo/scripts/e2e/daemon-dispatch-skew.sh"
+mode=pass
+case_name='--prebuilt-trees without a test binary'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' --prebuilt-trees "$trees"
+expect_status 2
+check "$case_name: is refused" "$(is "$(said 'daemon-dispatch-skew: --prebuilt-trees goes with --test-binary and --prebuilt-envoy')" 1)"
+case_name='--prebuilt-trees that is no directory'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$trees/$current_commit.tar"
+expect_status 2
+check "$case_name: is refused" "$(is "$(said "daemon-dispatch-skew: --prebuilt-trees is no directory: $trees/$current_commit.tar")" 1)"
+mkdir -p "$work/one-tree"
+ln -s "$trees/$historical_commit.tar" "$work/one-tree/"
+case_name='--prebuilt-trees that lacks the archive of the Dispatch commit'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/one-tree"
+expect_status 2
+check "$case_name: is refused by the missing archive" "$(is "$(said "daemon-dispatch-skew: --prebuilt-trees holds no $current_commit.tar: $(realpath "$work/one-tree")")" 1)"
+check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
 
 for selector in neither both zero negative fractional text; do
   case_name="invalid selector: $selector"

@@ -350,21 +350,80 @@ record_has binary "$work/events-start" 2 "FAILED package $event_package: exit 2,
 live_go=$root/scripts/e2e/daemon-dispatch-skew-live-go.sh
 live=$work/live
 mkdir -p "$live"
-live_import() {
-  local name=$1 pinned=$2
+treesrc=$work/treesrc
+git init -q --template= --object-format=sha1 "$treesrc"
+mkdir -p "$treesrc/dir"
+printf '#!/bin/sh\necho run\n' >"$treesrc/run.sh"
+printf 'nested\n' >"$treesrc/dir/file"
+ln -s run.sh "$treesrc/link"
+chmod 0755 "$treesrc/run.sh" "$treesrc/dir"
+chmod 0644 "$treesrc/dir/file"
+git -C "$treesrc" add -A
+git -C "$treesrc" commit -qm trees
+tree_commit=$(git -C "$treesrc" rev-parse HEAD)
+tree_tree=$(git -C "$treesrc" rev-parse 'HEAD^{tree}')
+bash "$make_pack" "$treesrc" "$tree_commit" "$work/trees.pack"
+make_repo=$root/scripts/e2e/make-daemon-dispatch-skew-repo.sh
+make_repo() {
+  local script=$1 out=$2 daemon_tree=$3
+  TMPDIR=$work bash "$script" "$(command -v git)" "$(command -v tar)" "$import_pack" "$work/good.pack" "$commit" "$daemon_tree" \
+    "$work/trees.pack" "$tree_commit" "$tree_tree" "$out"
+}
+tree_listing() {
+  (cd "$1" && find . -mindepth 1 -path ./.git -prune -o -printf '%y %m %p %l\n' | LC_ALL=C sort &&
+    find . -path ./.git -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+}
+repo_refused() {
+  local want=$1 script=$2 out=$work/repo-$3 daemon_tree=$4
+  if make_repo "$script" "$out" "$daemon_tree" >"$out.log" 2>&1; then echo "the repo script accepted $3" >&2; return 1; fi
+  cat "$out.log"
+  grep -F -- "$want" "$out.log" || { echo "the repo script refused $3 without $want" >&2; return 1; }
+  [[ ! -e $out/shallow && ! -e $out/daemon.tar && ! -e $out/dispatch.tar && ! -e $out/record && ! -e $out/.work ]] &&
+    [[ -z $(ls -A "$out/objects" 2>/dev/null) ]] || { echo "the refused repo script $3 left an output or its work directory" >&2; return 1; }
+}
+for run in 1 2; do
+  make_repo "$make_repo" "$work/repo-$run" "$tree" || { echo 'the repo script refused the two fixture packs' >&2; exit 1; }
+done
+[[ $(<"$work/repo-1/record") == "skew repo"$'\n'"daemon commit $commit tree $tree files 1"$'\n'"dispatch commit $tree_commit tree $tree_tree files 3" ]] ||
+  { echo 'the repo record does not name each kind, commit, root tree and file count' >&2; cat "$work/repo-1/record" >&2; exit 1; }
+for file in daemon.tar dispatch.tar record shallow; do
+  cmp "$work/repo-1/$file" "$work/repo-2/$file" || { echo "two runs of the repo script gave two $file files" >&2; exit 1; }
+done
+[[ ! -e $work/repo-1/.work ]] || { echo 'the repo script left its work directory' >&2; exit 1; }
+mkdir -p "$work/unpacked"
+(umask 022 && tar -xf "$work/repo-1/dispatch.tar" -C "$work/unpacked")
+[[ $(tree_listing "$work/unpacked") == "$(tree_listing "$treesrc")" ]] ||
+  { echo 'dispatch.tar does not hold the checkout of its commit with its modes and its link' >&2; exit 1; }
+[[ -z $(TZ=UTC tar --numeric-owner -tvf "$work/repo-1/dispatch.tar" | awk '$2 != "0/0" || $4 != "1970-01-01"') ]] ||
+  { echo 'dispatch.tar holds an entry whose owner is not 0/0 or whose time is not 0' >&2; exit 1; }
+if tar -tf "$work/repo-1/daemon.tar" | grep -vxF ./file; then echo 'daemon.tar holds more than the file of its commit' >&2; exit 1; fi
+repo_refused "cannot import the daemon pack $work/good.pack at commit $commit tree $blob" "$make_repo" wrong-tree "$blob" || exit 1
+sed 's/-prune -o -print0/-prune -o -type f -print0/' "$make_repo" >"$work/repo-files-only.sh"
+repo_refused "dispatch.tar holds 2 files and links, but $tree_commit lists 3" "$work/repo-files-only.sh" files-only "$tree" || exit 1
+link_repo() {
+  local name=$1 objects=$2 pinned=$3
   git init -q --template= --object-format=sha1 "$live/repo-$name"
   (
     # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
     fail() { printf 'fail: %s\n' "$*"; exit 1; }
     # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
     source "$live_go"
-    import_skew_pack daemon "$live/repo-$name" "$work/good.pack" "$pinned" "$tree" "$live/sources-$name"
-  ) >"$live/import-$name" 2>&1
+    link_skew_repo "$live/repo-$name" "$objects" "$work/repo-1/shallow" "$work/repo-1/record" \
+      "$pinned" "$tree" "$tree_commit" "$tree_tree" "$live/sources-$name"
+  ) >"$live/link-$name" 2>&1
 }
-live_import good "$commit" || { echo 'the Go side refused the pinned pack:' >&2; cat "$live/import-good" >&2; exit 1; }
-grep -Fx "skew pack: verified commit $commit tree $tree" "$live/sources-good"
-if live_import wrong-pin "$second"; then echo 'the Go side imported a pack at another commit than its pin' >&2; exit 1; fi
-grep -F "fail: cannot import daemon-pack at commit $second tree $tree" "$live/import-wrong-pin"
+link_repo good "$work/repo-1/objects" "$commit" || { echo 'the launcher refused the repository of its pins' >&2; cat "$live/link-good" >&2; exit 1; }
+grep -Fx "  dispatch commit $tree_commit tree $tree_tree files 3" "$live/sources-good"
+if ! git -C "$live/repo-good" cat-file -e "$commit:file" || ! git -C "$live/repo-good" cat-file -e "$tree_commit:run.sh"; then
+  echo 'the linked repository lacks a blob of a pinned commit' >&2
+  exit 1
+fi
+[[ $(git -C "$live/repo-good" rev-parse --is-shallow-repository) == true ]] || { echo 'the linked repository is not shallow' >&2; exit 1; }
+if link_repo wrong-pin "$work/repo-1/objects" "$second"; then echo 'the launcher linked a repository whose record names another commit than its pin' >&2; exit 1; fi
+grep -F "fail: the daemon tree was archived from 'daemon commit $commit tree $tree files 1', not from commit $second tree $tree" "$live/link-wrong-pin"
+git init -q --template= --object-format=sha1 "$live/empty"
+if link_repo no-objects "$live/empty/.git/objects" "$commit"; then echo 'the launcher linked objects that lack the pinned commits' >&2; exit 1; fi
+grep -F "fail: the skew repository gives the daemon commit $commit the root tree none, not $tree" "$live/link-no-objects"
 mkdir -p "$live/kept" "$live/killed"
 printf 'go: downloading example.com/m v1.0.0\nconnecting to postgres://postgres:fixturepassword@192.0.2.2:5432/postgres\n' >"$live/stderr"
 printf '1\n' >"$live/setup.exit"
@@ -836,11 +895,12 @@ fi
 cat "$work/record-mutant.err"
 grep -F 'the launcher accepted' "$work/record-mutant.err" ||
   { echo 'control: the launcher without its sha256 comparison failed another way' >&2; exit 1; }
+printf 'skew repo fixture: imported two fixture packs and archived each checkout, the same bytes twice, with a record of each kind, commit, root tree and file count; the Dispatch archive unpacks to the checkout with its modes, its link, owner 0 and time 0; refused a wrong root tree and a copy that archives files alone, with no output\n'
 printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong tree, missing blob, missing blob behind an inherited alternate, extra history, a second pack that relies on the first import, and a directory as output; an inherited GIT_DIR left the import in place\n'
 printf 'skew launcher fixture: refused a Docker that is not the test Docker, a cgroup that is not <prefix>/legion-test-net/tests, neither, and a SKEW_LIVE_ARM that is empty or not pass or failure, each before any Docker call or evidence; reached docker version with /job/legion-test-net/tests in the pass arm and with //legion-test-net/tests in the failure arm, each recording the process cgroup, which is not that cgroup, with no verdict and no memory-guard.txt, and writing the same step lines, the launcher start, the tools, and the exit steps around the census, each with its UTC time to the millisecond and in order, to the test log and timing.txt\n'
 printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"
 printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run or for a package that printed FAIL lines and passed, kept the FAIL line of a stream cut before its fail event, kept the FAIL line of the script log of run 3 with no events file, an empty one or one of text alone, started each record with one line for each failure, kept the first and last 30 lines of each long block, kept the FAIL line of the tested package in a killed run after a copied go test exited 0, printed nothing for a summary line alone at exit 0, listed no path but the tested package outside a test block, and named exit 2 with no terminal event\n'
-printf 'skew launcher Go fixture: imported a pack at its pin and refused a pack of another commit; kept a go-failures.txt that starts with the setup failure from the events, a test-binary-stderr.txt with no download line and no password, the first 400 lines and a count of a longer record, the exit status or UNKNOWN in test-binary.exit, a WAL floor that refuses a pass arm under 10 MiB, 105568 and 0 bytes among them, and a WAL ceiling that refuses a failure arm over 1 MiB, 23709872 bytes among them\n'
+printf 'skew launcher Go fixture: linked a scratch repository to the objects of the repo script, shallow and with the blobs of both pins, and refused a record of another commit and objects that lack the pinned commits; kept a go-failures.txt that starts with the setup failure from the events, a test-binary-stderr.txt with no download line and no password, the first 400 lines and a count of a longer record, the exit status or UNKNOWN in test-binary.exit, a WAL floor that refuses a pass arm under 10 MiB, 105568 and 0 bytes among them, and a WAL ceiling that refuses a failure arm over 1 MiB, 23709872 bytes among them\n'
 printf 'skew step relay fixture: passed each step line of a running script on to the test log and timing.txt before the script went on, went on after SIGTERM until the script ended, kept every line in the script log, the last one without a newline too, and with timing.txt a directory still printed each step line to the test log, named each step it could not write and exited 1\n'
 printf 'skew pack fetch fixture: fetched a commit by its ID into a pack that the import accepts and a files.tar of the modules it pins, the same bytes twice; refused an absent ID, a root tree that is not the pinned tree, and a go.sum that does not match, with no output; a copy without its own tree check failed the test\n'
 printf 'skew build fixture: built a Dispatch-shaped pack from its own files.tar with a record of its kind, commit, command, unchanged sums, testhooks, vcs.revision and sha256; refused a main-like files.tar with go naming example.com/skewdep, a build that wrote go.work.sum with exit 3, and a module archive of another commit, with no output; the launcher kept the record, refused a swapped binary by sha256 and a record of another commit; a launcher without its sha256 comparison failed the test\n'

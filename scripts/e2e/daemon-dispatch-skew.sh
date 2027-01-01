@@ -2,7 +2,7 @@
 set -euo pipefail
 set +x
 
-daemon_ref='' dispatch_ref='' pattern='' group='' count=1 out='' job=false test_binary='' prebuilt_envoy=''
+daemon_ref='' dispatch_ref='' pattern='' group='' count=1 out='' job=false test_binary='' prebuilt_envoy='' prebuilt_trees=''
 root='' work='' daemon_tree='' dispatch_tree='' pg='' password='' verdict_printed=false
 skew_postgres='' pg_evidence='' pg_private=''
 refuse() { echo "daemon-dispatch-skew: $*" >&2; exit 2; }
@@ -69,12 +69,12 @@ trap "trap '' INT TERM HUP; exit 129" HUP
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --job) job=true; shift ;;
-    --daemon-ref|--dispatch-ref|--run|--group|--count|--out|--test-binary|--prebuilt-envoy)
+    --daemon-ref|--dispatch-ref|--run|--group|--count|--out|--test-binary|--prebuilt-envoy|--prebuilt-trees)
       [ "$#" -ge 2 ] || refuse "$1 needs a value"
       case "$1" in
         --daemon-ref) daemon_ref=$2 ;; --dispatch-ref) dispatch_ref=$2 ;; --run) pattern=$2 ;;
         --group) group=$2 ;; --count) count=$2 ;; --out) out=$2 ;;
-        --test-binary) test_binary=$2 ;; --prebuilt-envoy) prebuilt_envoy=$2 ;;
+        --test-binary) test_binary=$2 ;; --prebuilt-envoy) prebuilt_envoy=$2 ;; --prebuilt-trees) prebuilt_trees=$2 ;;
       esac
       shift 2 ;;
     *) refuse "unknown argument: $1" ;;
@@ -97,6 +97,11 @@ if [ -n "$test_binary$prebuilt_envoy" ]; then
     refuse "--prebuilt-envoy is no directory that holds an executable dispatch: $prebuilt_envoy"
   prebuilt_envoy=$resolved
 fi
+if [ -n "$prebuilt_trees" ]; then
+  [ -n "$test_binary" ] || refuse '--prebuilt-trees goes with --test-binary and --prebuilt-envoy'
+  resolved=$(realpath -e -- "$prebuilt_trees") && [ -d "$resolved" ] || refuse "--prebuilt-trees is no directory: $prebuilt_trees"
+  prebuilt_trees=$resolved
+fi
 if [ -n "$out" ] && { [ -e "$out" ] || [ -L "$out" ]; }; then
   [ -d "$out" ] || refuse "--out is not a directory: $out"
   entries=$(find -L "$out" -mindepth 1 -maxdepth 1 -print -quit) || die "UNKNOWN: could not list --out $out (find exited $?)"
@@ -107,6 +112,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
 daemon_commit=$(git -C "$root" rev-parse --verify --quiet "$daemon_ref^{commit}") || refuse "--daemon-ref is not a commit: $daemon_ref"
 dispatch_commit=$(git -C "$root" rev-parse --verify --quiet "$dispatch_ref^{commit}") || refuse "--dispatch-ref is not a commit: $dispatch_ref"
+for commit in "$daemon_commit" "$dispatch_commit"; do
+  [ -z "$prebuilt_trees" ] || [ -f "$prebuilt_trees/$commit.tar" ] || refuse "--prebuilt-trees holds no $commit.tar: $prebuilt_trees"
+done
 [ -z "$out" ] || { mkdir -p "$out" && out=$(cd "$out" && pwd); }
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/daemon-dispatch-skew.XXXXXXXX") || die 'could not make a scratch directory'
@@ -116,7 +124,13 @@ daemon_tree="$work/daemon"
 dispatch_tree="$work/dispatch"
 
 add_worktree() {
-  git -C "$root" -c core.hooksPath=/dev/null worktree add --quiet --detach "$1" "$2" || die "could not make a worktree of $2 at $1"
+  if [ -z "$prebuilt_trees" ]; then
+    git -C "$root" -c core.hooksPath=/dev/null worktree add --quiet --detach "$1" "$2" || die "could not make a worktree of $2 at $1"
+    return
+  fi
+  git -C "$root" -c core.hooksPath=/dev/null worktree add --quiet --no-checkout --detach "$1" "$2" || die "could not make a worktree of $2 at $1"
+  TAR_OPTIONS='' tar -xmf "$prebuilt_trees/$2.tar" -C "$1" || die "could not unpack $prebuilt_trees/$2.tar into the worktree $1"
+  git -C "$1" read-tree HEAD || die "could not read the tree of $2 into the index of the worktree $1"
 }
 
 stamp_flags() {

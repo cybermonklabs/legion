@@ -7,18 +7,18 @@ the pass arm, `//scripts/skew-live:daemon_dispatch_skew_live_test`, runs one nam
 
 ## Before the test starts
 
-The target takes the two packs from the targets `daemon-pack` and `dispatch-pack` in `scripts/skew-live/BUILD.bazel`, which name each pinned commit and root tree.
+The two pinned commits come from the targets `daemon-pack` and `dispatch-pack` in `scripts/skew-live/BUILD.bazel`, which name each commit and its root tree.
 Each is a `skew_pack` (`bazel/skew_build.bzl`), one build action of mnemonic `SkewPack` that runs [`fetch-daemon-dispatch-skew-pack.sh`](fetch-daemon-dispatch-skew-pack.md):
 it fetches the commit by its ID from GitHub, checks that its root tree is the pinned tree, writes its objects as a pack, and downloads the Go modules that the commit's own module files pin.
 A fetch or a download that fails makes the target fail to build, and the build log holds the script's message.
-For each pack, before its own download, [`daemon-dispatch-skew-pack-module-files.sh`](daemon-dispatch-skew-pack-module-files.md) checks that the pack holds the pinned commit, with its root tree, every object of it and no other object, as the launcher's import does below.
+For each pack, before its own download, [`daemon-dispatch-skew-pack-module-files.sh`](daemon-dispatch-skew-pack-module-files.md) checks that the pack holds the pinned commit, with its root tree, every object of it and no other object, as the import of `skew-repo` does below.
 It then writes the commit's `go.work`, its `go.work.sum`, and the `go.mod` and `go.sum` of each module that `go.work` uses.
 `bazel/go/module-proxy.sh` downloads the modules those files name in its workspace mode, and go checks each download against the commit's `go.sum` and `go.work.sum` files.
 A download that does not match fails the action with `<file>:<line>: go refused this pin of <module> <version>: its download does not match`.
 So each module zip in `files.tar` is one that the pack's commit pins.
 `files.tar` can also hold a `.mod` file that no sums file of the commit pins, which go checked against the public checksum database during the download;
 a build that reads such a file adds its sum to `go.work.sum`, and [the build script](daemon-dispatch-skew-build.md) then exits 3.
-The test takes each pack, for the worktrees of the two commits, and the two binaries below, and no module tree.
+The test takes no pack and no module tree: it takes the two commits' objects and checkouts from `skew-repo`, below, and the two binaries.
 The target takes the Go SDK alone, the tool `go_sdk`, for `go tool test2json`, and not the tool `go`, which would bring `@go_module_proxy` into the test's inputs.
 
 The target also takes the two binaries from the targets `daemon-build` and `dispatch-build`, each a `skew_go_build` of one pack, one build action of mnemonic `SkewGoBuild` that runs [`daemon-dispatch-skew-build.sh`](daemon-dispatch-skew-build.md) offline from that pack's own `files.tar`:
@@ -26,6 +26,12 @@ the daemon's test binary, `go test -c -race ./internal/daemon`, and Dispatch, `g
 Each writes a record that names its commit, its command and the binary's sha256.
 These actions declare every input and read no network, so they may run on remote executors, and the remote cache keeps their outputs.
 A build that fails, or that changed a sums file, makes the target fail to build, and the build log holds go's message or the script's.
+
+The target takes the two commits from the target `skew-repo`, a `skew_repo` of both packs, one build action of mnemonic `SkewRepo` that runs [`make-daemon-dispatch-skew-repo.sh`](make-daemon-dispatch-skew-repo.md).
+It imports both packs into a scratch repository with [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md), which checks each commit, its root tree, every object of it and no other object.
+It writes the repository's objects and its `shallow` file, each commit's checkout as a tar, and a record that names each commit, its root tree and its number of files and links.
+So the test imports no pack and checks out no commit: the launcher borrows those objects, and the skew script unpacks each tar into its worktree.
+The action declares every input and reads no network, as the builds above do.
 
 The launcher refuses a run outside an isolated test Docker:
 `LEGION_TEST_DOCKER_HOST` must name a socket `unix://<path>/legion-test-docker/docker.sock`, and `LEGION_TEST_NET_CGROUP` must be `<prefix>/legion-test-net/tests` for any prefix, after the launcher collapses each run of slashes to one.
@@ -39,7 +45,7 @@ It checks that each run writes the same [step lines](#step-times) to the test lo
 It sets `umask 077`.
 That test also builds a fixture pack from the module tree that the pack's own files name, and fails to build it from a tree that lacks the version its `go.sum` pins, as [the module files' page](daemon-dispatch-skew-pack-module-files.md) describes.
 It also calls the functions of `daemon-dispatch-skew-live-go.sh` that the launcher calls [below](#the-two-arms), with fixture packs and trees.
-It checks that `import_skew_pack` imports a pack at its pin and refuses a pack of another commit by name.
+It checks that `link_skew_repo` borrows the objects of the fixture repository that `make-daemon-dispatch-skew-repo.sh` wrote, as the launcher does, into a shallow repository with the blobs of both pins, and that it refuses a record of another commit and objects that lack the pinned commits, each by name.
 It checks that `keep_go_output` writes the exit status from the script's status file to the arm's `test-binary.exit`, or `UNKNOWN` when the script wrote none, a `go-failures.txt` that starts with the setup failure from the events, a `test-binary-stderr.txt` with no `go: downloading` line and no password, and, for 20 failed builds, the record's first 400 lines and a line that counts the rest.
 It checks that `wal_floor` accepts a pass arm of at least 10485760 bytes of WAL and refuses less, 105568 and 0 among them, that `wal_ceiling` accepts a failure arm of at most 1048576 bytes and refuses more, 23709872 among them, and that both refuse a reading that is not a count.
 It checks that `relay_script_output` passes each step line of a running stand-in script on to the test log and `timing.txt` before the script goes on, goes on after SIGTERM until the script ends, and keeps every line in the script log, the last one without a newline too;
@@ -78,7 +84,7 @@ Each step runs from the line before it to its own line.
 
 - `docker-version-done`: `python.txt` and `docker-version.txt` are written.
 
-- `daemon-pack-imported` and `packs-imported`: the daemon pack, then the Dispatch pack, is in the scratch repository.
+- `repo-linked`: the scratch repository borrows the objects of `skew-repo`, and the two archives are linked for the skew script.
 
 - `records-checked`: both build records are checked.
 
@@ -108,17 +114,20 @@ The test runs in its own session, which `setsid` starts, under `bazel/tools/with
 That run checks that it leads its process group, and records its `/proc/self/cgroup` as above.
 It writes the version and path of `python3`, which the skew script needs, to `python.txt`, and the Docker server's version to `docker-version.txt`.
 `docker version` has 30 s, and a version it cannot read stops the run by name.
-It makes a scratch repository and, with `import_skew_pack` of `daemon-dispatch-skew-live-go.sh`, imports the two packs into it with [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md):
-the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` with the root tree `e1bb7969bac5f60267fcc32de148782c909a5b50`, and the Dispatch commit `05cdb479489f0cb6fca2362c549173e3d85161d2` with the root tree `96936e289b64c565941acc076dff9ca18bae9ab4`.
-`sources.txt` holds what the import prints.
+It makes a scratch repository and, with `link_skew_repo` of `daemon-dispatch-skew-live-go.sh`, points it at the objects of `skew-repo` through `objects/info/alternates` and copies in the `shallow` file.
+`link_skew_repo` first checks the record of `skew-repo`: three lines, `skew repo`, then the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` with the root tree `e1bb7969bac5f60267fcc32de148782c909a5b50`, then the Dispatch commit `05cdb479489f0cb6fca2362c549173e3d85161d2` with the root tree `96936e289b64c565941acc076dff9ca18bae9ab4`, each with a positive number of files.
+It then checks that the scratch repository gives each commit its root tree.
+A record of another commit or tree, or objects that do not give a commit its tree, fail the run by name.
+`sources.txt` holds the record.
+The launcher links the two archives as `<commit>.tar` in a directory of its own, the form that the skew script's `--prebuilt-trees` takes.
 With `check_build_record`, it then checks each binary's record before any arm:
-the record's first line must name the binary's kind, its second must be the commit and root tree the launcher imported, its sixth must be `sums unchanged`, and its last must be a sha256 equal to the binary's.
+the record's first line must name the binary's kind, its second must be the commit and root tree the launcher pinned, its sixth must be `sums unchanged`, and its last must be a sha256 equal to the binary's.
 The Dispatch record must also name the build tag `testhooks` and `vcs.revision=05cdb479489f0cb6fca2362c549173e3d85161d2`.
 A record of another kind or commit, a record without those lines, or a binary whose sha256 is not its record's fails the run by name.
 It appends each record to `sources.txt`.
 It links the checked Dispatch binary as `dispatch` in a directory of its own, the form that `LEGION_E2E_PREBUILT_ENVOY` names.
-Each arm runs the skew script with `--test-binary`, the checked daemon test binary, and `--prebuilt-envoy`, that directory, so no arm compiles Go:
-[the skew script](daemon-dispatch-skew.md#the-prebuilt-form) runs the binary under `go tool test2json` with `GOPROXY=off`, and the pinned test takes Dispatch from `LEGION_E2E_PREBUILT_ENVOY`.
+Each arm runs the skew script with `--test-binary`, the checked daemon test binary, `--prebuilt-envoy`, that directory, and `--prebuilt-trees`, the directory of the two archives, so no arm compiles Go or checks out a commit:
+[the skew script](daemon-dispatch-skew.md#the-prebuilt-form) unpacks each archive into its worktree and runs the binary under `go tool test2json` with `GOPROXY=off`, and the pinned test takes Dispatch from `LEGION_E2E_PREBUILT_ENVOY`.
 It copies `daemon-dispatch-skew.sh` into that repository, so the script takes the scratch repository as its root.
 
 Each arm runs the script with those two commits, `--count 1` and an `--out` directory of its own.
@@ -269,7 +278,7 @@ The test's undeclared outputs directory, which Bazel archives, holds these files
 
 - `python.txt` and `docker-version.txt`;
 
-- `sources.txt`, the two imports and the two build records;
+- `sources.txt`, the record of `skew-repo` and the two build records;
 
 - `interrupted.txt`, when a signal stopped the run;
 

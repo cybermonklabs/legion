@@ -20,11 +20,27 @@ relay_script_output() {
   return "$status"
 }
 
-import_skew_pack() {
-  local source=$1 repo=$2 pack=$3 commit=$4 tree=$5 sources=$6
-  [[ $source == daemon || $source == dispatch ]] || fail "no pack is named $source-pack"
-  bash "$skew_live_dir/import-daemon-dispatch-skew-pack.sh" "$repo" "$pack" "$commit" "$tree" | tee -a "$sources" ||
-    fail "cannot import $source-pack at commit $commit tree $tree"
+link_skew_repo() {
+  local repo=$1 objects=$2 shallow=$3 record=$4 sources=$9 kind commit tree found
+  local -a lines
+  mapfile -t lines 2>/dev/null <"$record" || fail "cannot read $record, the record of the skew repository"
+  ((${#lines[@]} == 3)) || fail "$record holds ${#lines[@]} lines, not the 3 of a record of the skew repository"
+  [[ ${lines[0]} == 'skew repo' ]] || fail "$record is no record of the skew repository: ${lines[0]}"
+  [[ ${lines[1]} =~ ^daemon\ commit\ $5\ tree\ $6\ files\ [1-9][0-9]*$ ]] ||
+    fail "the daemon tree was archived from '${lines[1]}', not from commit $5 tree $6"
+  [[ ${lines[2]} =~ ^dispatch\ commit\ $7\ tree\ $8\ files\ [1-9][0-9]*$ ]] ||
+    fail "the Dispatch tree was archived from '${lines[2]}', not from commit $7 tree $8"
+  objects=$(realpath -e -- "$objects") && [[ -d $objects/pack ]] || fail "$2 is no objects directory with a pack directory"
+  mkdir -p "$repo/.git/objects/info" || fail "cannot make the objects/info directory of $repo"
+  printf '%s\n' "$objects" >"$repo/.git/objects/info/alternates" || fail "cannot point $repo at the objects $objects"
+  cp --no-preserve=mode -- "$shallow" "$repo/.git/shallow" || fail "cannot copy $shallow into $repo"
+  for kind in daemon dispatch; do
+    if [[ $kind == daemon ]]; then commit=$5 tree=$6; else commit=$7 tree=$8; fi
+    found=$(git -C "$repo" rev-parse --verify --quiet "$commit^{tree}") || found=none
+    [[ $found == "$tree" ]] || fail "the skew repository gives the $kind commit $commit the root tree $found, not $tree"
+  done
+  { printf 'skew repo: the scratch repository borrows the objects that its build action imported:\n' && printf '  %s\n' "${lines[@]}"; } |
+    tee -a "$sources" || fail "cannot keep the record of the skew repository in $sources"
 }
 
 check_build_record() {

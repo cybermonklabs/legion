@@ -345,10 +345,12 @@ export SKEW_POSTGRES=$runfiles/${SKEW_POSTGRES_BINARY:?}
 daemon=a8d1243215896292303a83ca01ebe3213e20485f
 dispatch=05cdb479489f0cb6fca2362c549173e3d85161d2
 git init -q --template= --object-format=sha1 "$repo"
-import_skew_pack daemon "$repo" "$runfiles/${SKEW_DAEMON:?}" "$daemon" e1bb7969bac5f60267fcc32de148782c909a5b50 "$evidence/sources.txt"
-step daemon-pack-imported
-import_skew_pack dispatch "$repo" "$runfiles/${SKEW_DISPATCH:?}" "$dispatch" 96936e289b64c565941acc076dff9ca18bae9ab4 "$evidence/sources.txt"
-step packs-imported
+link_skew_repo "$repo" "$runfiles/${SKEW_REPO_OBJECTS:?}" "$runfiles/${SKEW_REPO_SHALLOW:?}" "$runfiles/${SKEW_REPO_RECORD:?}" \
+  "$daemon" e1bb7969bac5f60267fcc32de148782c909a5b50 "$dispatch" 96936e289b64c565941acc076dff9ca18bae9ab4 "$evidence/sources.txt"
+mkdir -p "$work/trees"
+ln -s "$runfiles/${SKEW_DAEMON_TREE:?}" "$work/trees/$daemon.tar"
+ln -s "$runfiles/${SKEW_DISPATCH_TREE:?}" "$work/trees/$dispatch.tar"
+step repo-linked
 test_binary=$runfiles/${SKEW_DAEMON_BINARY:?}
 check_build_record daemon "$test_binary" "$runfiles/${SKEW_DAEMON_RECORD:?}" "$daemon" \
   e1bb7969bac5f60267fcc32de148782c909a5b50 "$evidence/sources.txt"
@@ -493,7 +495,7 @@ run_arm() {
   relay=$!
   TMPDIR="$SKEW_ARM_PRIVATE/tmp" bash "$repo/scripts/e2e/daemon-dispatch-skew.sh" \
     --daemon-ref "$daemon" --dispatch-ref "$dispatch" --run "$pattern" --count 1 --out "$SKEW_ARM_PRIVATE/out" \
-    --test-binary "$test_binary" --prebuilt-envoy "$work/envoy" \
+    --test-binary "$test_binary" --prebuilt-envoy "$work/envoy" --prebuilt-trees "$work/trees" \
     >&"$relay_fd" 2>&1 {relay_fd}>&- &
   child=$!
   exec {relay_fd}>&-

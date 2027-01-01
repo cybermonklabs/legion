@@ -609,6 +609,7 @@ tool_harness_test(
         "git",
         "go_sdk",
         "jq",
+        "tar",
     ],
 )
 
@@ -624,6 +625,7 @@ exports_files(
         "e2e/fetch-daemon-dispatch-skew-pack.sh",
         "e2e/import-daemon-dispatch-skew-pack.sh",
         "e2e/make-daemon-dispatch-skew-pack.sh",
+        "e2e/make-daemon-dispatch-skew-repo.sh",
     ],
     visibility = [
         "//bazel:__pkg__",
@@ -645,6 +647,7 @@ tool_harness_test(
         "e2e/fetch-daemon-dispatch-skew-pack.sh",
         "e2e/import-daemon-dispatch-skew-pack.sh",
         "e2e/make-daemon-dispatch-skew-pack.sh",
+        "e2e/make-daemon-dispatch-skew-repo.sh",
         "//bazel:change-base-archive.sh",
         "//bazel/go:module-proxy.sh",
         "//bazel/tools:go-module-pinned.sh",

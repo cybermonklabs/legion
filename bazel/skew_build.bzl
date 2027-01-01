@@ -3,7 +3,7 @@
 The action runs scripts/e2e/fetch-daemon-dispatch-skew-pack.sh. It fetches the commit by its ID with
 git fetch --depth=1, checks that its root tree is the pinned tree, and writes the commit's objects as a
 pack with make-daemon-dispatch-skew-pack.sh. daemon-dispatch-skew-pack-module-files.sh then checks the
-pack as the launcher's import does and reads the commit's go.work, go.work.sum, go.mod and go.sum files.
+pack as skew_repo's import does and reads the commit's go.work, go.work.sum, go.mod and go.sum files.
 bazel/go/module-proxy.sh downloads the modules those files pin, and go checks each download against
 them. bazel/change-base-archive.sh packs that tree as files.tar, with sorted names, time 0, owner 0
 and mode 0644.
@@ -19,6 +19,14 @@ go build -tags testhooks ./cmd/dispatch in packages/envoy. GOPROXY is the pack's
 unpacked, and cgo compiles with the Zig cc of //bazel/tools. The outputs are the output groups binary
 and record; the record names the commit, the go version, the environment, the command and the
 binary's sha256. The action may run remotely: its inputs are all declared and it reads no network.
+
+skew_repo: the two commits of the live test, prepared by scripts/e2e/make-daemon-dispatch-skew-repo.sh.
+It imports both packs with import-daemon-dispatch-skew-pack.sh, which checks each commit, its root
+tree, every object of it and no other object, and checks each commit out with git worktree add. The
+outputs are the output groups objects (the imported objects), shallow, daemon_tree and dispatch_tree
+(each checkout as a tar with sorted names, time 0 and owner 0) and record. The launcher borrows the
+objects and the skew script unpacks each tar into its worktree, so no test imports a pack or checks out
+a commit. The action may run remotely, as skew_go_build may.
 """
 
 SkewPackInfo = provider(
@@ -167,4 +175,67 @@ skew_go_build = rule(
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "One binary of a pinned commit, built offline from the pack's own modules, and its record.",
+)
+
+def _repo_resources(_os, _inputs_size):
+    return {"cpu": 1, "memory": 2048}
+
+def _skew_repo_impl(ctx):
+    daemon = ctx.attr.daemon[SkewPackInfo]
+    dispatch = ctx.attr.dispatch[SkewPackInfo]
+    objects = ctx.actions.declare_directory(ctx.label.name + "/objects")
+    shallow = ctx.actions.declare_file(ctx.label.name + "/shallow")
+    daemon_tree = ctx.actions.declare_file(ctx.label.name + "/daemon.tar")
+    dispatch_tree = ctx.actions.declare_file(ctx.label.name + "/dispatch.tar")
+    record = ctx.actions.declare_file(ctx.label.name + "/record")
+    ctx.actions.run_shell(
+        command = "exec /bin/bash \"$@\"",
+        arguments = [
+            ctx.file._script.path,
+            ctx.file._git.path,
+            ctx.file._tar.path,
+            ctx.file._import.path,
+            daemon.pack.path,
+            daemon.commit,
+            daemon.tree,
+            dispatch.pack.path,
+            dispatch.commit,
+            dispatch.tree,
+            record.dirname,
+        ],
+        inputs = depset(
+            [ctx.file._script, ctx.file._git, ctx.file._tar, ctx.file._import, daemon.pack, dispatch.pack],
+            transitive = [
+                ctx.attr._git[DefaultInfo].default_runfiles.files,
+                ctx.attr._tar[DefaultInfo].default_runfiles.files,
+            ],
+        ),
+        outputs = [objects, shallow, daemon_tree, dispatch_tree, record],
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "SkewRepo",
+        resource_set = _repo_resources,
+        progress_message = "Checking out commits %s and %s for %%{label}" % (daemon.commit, dispatch.commit),
+    )
+    return [
+        DefaultInfo(files = depset([objects, shallow, daemon_tree, dispatch_tree, record])),
+        OutputGroupInfo(
+            daemon_tree = depset([daemon_tree]),
+            dispatch_tree = depset([dispatch_tree]),
+            objects = depset([objects]),
+            record = depset([record]),
+            shallow = depset([shallow]),
+        ),
+    ]
+
+skew_repo = rule(
+    implementation = _skew_repo_impl,
+    attrs = {
+        "daemon": attr.label(mandatory = True, providers = [SkewPackInfo], doc = "The skew_pack of the daemon commit."),
+        "dispatch": attr.label(mandatory = True, providers = [SkewPackInfo], doc = "The skew_pack of the Dispatch commit."),
+        "_git": attr.label(default = "//bazel/tools:git", allow_single_file = True, cfg = "exec"),
+        "_import": attr.label(default = "//scripts:e2e/import-daemon-dispatch-skew-pack.sh", allow_single_file = True),
+        "_script": attr.label(default = "//scripts:e2e/make-daemon-dispatch-skew-repo.sh", allow_single_file = True),
+        "_tar": attr.label(default = "@tar//:tar", allow_single_file = True, cfg = "exec"),
+    },
+    doc = "The objects of two skew_pack commits and an archive of each commit's checkout, for the live test's worktrees.",
 )

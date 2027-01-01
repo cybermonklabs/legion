@@ -6,22 +6,29 @@ _IMAGE = "//bazel/images:ci_pgvector_textsearch"
 _LAUNCHER = "//scripts:e2e/daemon-dispatch-skew-live.sh"
 _SKEW_POSTGRES = "//packages/envoy/internal/skewpostgres/cmd/skew-postgres"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
-_PACKS = {
-    "DAEMON": "daemon-pack",
-    "DISPATCH": "dispatch-pack",
+_REPO = "skew-repo"
+_REPO_GROUPS = {
+    "SKEW_DAEMON_TREE": "daemon_tree",
+    "SKEW_DISPATCH_TREE": "dispatch_tree",
+    "SKEW_REPO_OBJECTS": "objects",
+    "SKEW_REPO_RECORD": "record",
+    "SKEW_REPO_SHALLOW": "shallow",
 }
 _BUILDS = {
     "DAEMON": "daemon-build",
     "DISPATCH": "dispatch-build",
 }
 
-def _pack_files(pack):
-    native.filegroup(
-        name = pack + "-pack",
-        srcs = [":" + pack],
-        output_group = "pack",
-    )
-    return {"": ":%s-pack" % pack}
+def _repo_files():
+    labels = {}
+    for variable, group in _REPO_GROUPS.items():
+        native.filegroup(
+            name = "%s-%s" % (_REPO, group.replace("_", "-")),
+            srcs = [":" + _REPO],
+            output_group = group,
+        )
+        labels[variable] = ":%s-%s" % (_REPO, group.replace("_", "-"))
+    return labels
 
 def _build_files(build):
     for group in ["binary", "record"]:
@@ -37,23 +44,20 @@ def _build_files(build):
 
 def daemon_dispatch_skew_live_test(name):
     tags = ["requires-docker"]
-    pack_labels = {}
-    for variable, pack in _PACKS.items():
-        for suffix, label in _pack_files(pack).items():
-            pack_labels["SKEW_%s%s" % (variable, suffix)] = label
+    input_labels = _repo_files()
     for variable, build in _BUILDS.items():
         for suffix, label in _build_files(build).items():
-            pack_labels["SKEW_%s%s" % (variable, suffix)] = label
+            input_labels["SKEW_%s%s" % (variable, suffix)] = label
     images = image_attributes([_IMAGE])
 
     # go_sdk, not go: the go tool brings @go_module_proxy, which no build here reads.
-    tools = tool_attributes(["git", "go_sdk", "jj", "jq", "omp", "postgresql"] + images.tools)
+    tools = tool_attributes(["git", "go_sdk", "jj", "jq", "omp", "postgresql", "tar"] + images.tools)
     env = {
         "LEGION_WRAPPED_TEST": "$(rlocationpath %s)" % _LAUNCHER,
         "SKEW_PG_TAG": IMAGE_TAGS[_IMAGE],
         "SKEW_POSTGRES_BINARY": "$(rlocationpath %s)" % _SKEW_POSTGRES,
         "SKEW_WITH_TOOLS": "$(rlocationpath %s)" % _WITH_TOOLS,
-    } | {variable: "$(rlocationpath %s)" % label for variable, label in pack_labels.items()}
+    } | {variable: "$(rlocationpath %s)" % label for variable, label in input_labels.items()}
     data = merge_data([
         _LAUNCHER,
         _SKEW_POSTGRES,
@@ -62,8 +66,7 @@ def daemon_dispatch_skew_live_test(name):
         "//scripts:e2e/daemon-dispatch-skew-go-failures.sh",
         "//scripts:e2e/daemon-dispatch-skew-live-go.sh",
         "//scripts:e2e/daemon-dispatch-skew.sh",
-        "//scripts:e2e/import-daemon-dispatch-skew-pack.sh",
-    ] + pack_labels.values(), images.data + tools.data)
+    ] + input_labels.values(), images.data + tools.data)
     for arm, target in [("pass", name), ("failure", name.removesuffix("_test") + "_failure_test")]:
         arm_env = env | {"SKEW_LIVE_ARM": arm}
         docker_images_check(target, tags, [_IMAGE], arm_env)

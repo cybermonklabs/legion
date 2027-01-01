@@ -97,6 +97,11 @@ The converter exits 1 for any failed child, so the script requires it to exit 0 
 The verdict takes the status that the wrapper wrote to `test-binary.exit`, never the converter's.
 This is the test binary's result under test2json, not a go test verdict.
 
+`--prebuilt-trees <directory>` goes with `--test-binary` and `--prebuilt-envoy`.
+`<directory>` holds `<commit>.tar` for the daemon commit and for the Dispatch commit, each a checkout of that commit without its `.git` file, as [`make-daemon-dispatch-skew-repo.sh`](make-daemon-dispatch-skew-repo.md) writes it; the script refuses a directory that lacks either.
+The script then makes each worktree with `git worktree add --no-checkout --detach`, unpacks the commit's archive into it with `tar -xmf`, and runs `git read-tree HEAD` in it, which fills the worktree's index from the commit's tree without reading the files.
+So no checkout writes the files from Git objects, and the check of the `.sum` files [below](#output-and-exit-status) compares the unpacked files with the commit.
+
 ## A run in a build Job
 
 `--job` requires `--out` and `TMPDIR`.
@@ -118,7 +123,7 @@ A test of a published release runs on the Job's own image helper, which runs the
 `//scripts/skew-live:daemon_dispatch_skew_live_test` and `//scripts/skew-live:daemon_dispatch_skew_live_failure_test` are small tests tagged `requires-docker`, each with a short timeout and a deadline of 60 s, which main's full run runs with the rest of `//...`.
 Each runs this script once against a PostgreSQL in the isolated test Docker, with the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` and the Dispatch commit `05cdb479489f0cb6fca2362c549173e3d85161d2`:
 the first with one named database test, which must pass, and the second with a selector that matches no test, which the script must reject.
-The two commits are the build targets `//scripts/skew-live:daemon-pack` and `//scripts/skew-live:dispatch-pack`, which fetch each commit by its ID from GitHub.
+The two commits are the build targets `//scripts/skew-live:daemon-pack` and `//scripts/skew-live:dispatch-pack`, which fetch each commit by its ID from GitHub, and `//scripts/skew-live:skew-repo` archives the checkout of each for `--prebuilt-trees`.
 The launcher records the memory and CPU limits of its container's cgroup with no verdict.
 These pages describe the parts of the test:
 
@@ -132,7 +137,9 @@ These pages describe the parts of the test:
 
 - [`make-daemon-dispatch-skew-pack.sh`](make-daemon-dispatch-skew-pack.md), which makes a pack of one commit and its tree.
 
-- [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md), which checks such a pack and imports its commit into the test's scratch repository.
+- [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md), which checks such a pack and imports its commit into a scratch repository.
+
+- [`make-daemon-dispatch-skew-repo.sh`](make-daemon-dispatch-skew-repo.md), which imports both packs and archives each commit's checkout in a build action.
 
 - [`daemon-dispatch-skew-event.jq`](daemon-dispatch-skew-event.md), which selects the named test's passing event from the test binary's events under `go tool test2json`.
 
@@ -200,6 +207,11 @@ For a binary that matches no test, it checks `SUMMARY UNKNOWN`, `SKEW FAIL`, a `
 For a binary that prints a passing test and `PASS` and then exits 7, it checks a `test-binary.exit` of 7, the line `test binary exited 7; go tool test2json exited 1`, `SKEW FAIL`, a package `fail` event, a `FAILED package` line from the failure recorder, and a refusal that names `the test binary exited 7, not 0`.
 As a control, a copy of the script that takes the status from the converter writes 1 for that binary, not 7.
 It also checks that `--job` refuses the prebuilt form and that `--test-binary` needs `--prebuilt-envoy`.
+With `--prebuilt-trees`, it runs the prebuilt form on archives of the fixture's two commits, each with a file that the commit lacks.
+A binary whose named test passes gets `SKEW PASS`, runs in the daemon worktree's package directory, and finds the file of the Dispatch commit's archive in `LEGION_E2E_REPO_ROOT`, and `tar -xmf` unpacks each of the two archives.
+A binary that changes the tracked `packages/envoy/go.sum` of the Dispatch worktree fails with exit status 3, and the script names that file alone as `dispatch:  M packages/envoy/go.sum`.
+As a control, a copy of the script that runs no `git read-tree HEAD` fails the passing binary with exit status 3 and names the Dispatch worktree's `go.sum` as untracked.
+The test also checks that `--prebuilt-trees` needs `--test-binary`, that a path that is no directory is refused, and that a directory that lacks the Dispatch commit's archive is refused before any external command.
 A stand-in `skew-postgres` records its arguments and environment.
 The test requires the pinned image by its digest, or the local tag of `SKEW_PG_TAG` with the digest as `--pin`, a container name under the prefix, exactly the six server settings with `max_connections=1039`, the env file `postgres.env` with mode 0600 and the one key `POSTGRES_PASSWORD`, the evidence and private directories, and `TESTCONTAINERS_RYUK_DISABLED=true` for the start and the removal although the caller set `false`.
 A copy of the script that starts its Postgres with `max_connections=100` fails the check of the server settings.
