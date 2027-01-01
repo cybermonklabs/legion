@@ -85,7 +85,6 @@ var (
 		"TestASearchAtACutWalksNoVectorIndex",
 		"TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape",
 		"TestTheComparisonOfOneProjectReadsNoTextOfAnother",
-		"TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject",
 	}
 	hiddenRowsBaseUsers = []string{
 		"TestAHiddenProjectMovesNoCheckOfAListedProject",
