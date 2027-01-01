@@ -1107,8 +1107,13 @@ notices that come to it, and the controller is woken. Unless the root's `phase` 
 controller relaunches the architect with `retry`, which keeps its session.
 When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
 A child's own architect
-that failed holds nothing and wakes no controller: the architect above it is told with a
-`worker-died` and takes the child's notices, and the child's next phase start starts it again.
+that failed holds nothing and wakes no controller. The architect above it takes the child's
+notices, and the child's next phase start starts it again. The failed architect answered for
+the workers of the child's team, and of each issue beneath it that has no running architect of its
+own. Each of them that runs and has an open task is told the role that answers now, also when its
+team took the task from another issue, and the architect above is not told. Without such a worker, and at the child's acceptance, the architect above is
+told with a `worker-died`. The same workers are told when an operator or the controller stops a
+child's own architect.
 What brings a root's architect back depends on where its tree stands:
 
 - **Its tree runs and does not linger:** retry it (`legion claims retry --claim <token>`, with
