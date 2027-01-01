@@ -56,6 +56,11 @@ than the recorded ones, it builds the batch from the recorded members, if they h
 each read. When the page sends alone a read that the recording holds only in batches, it answers
 with the member's body, if every batch that names the read answers it with status 200 and the same
 body.
+A row that leaves a view before the view's reads go out, such as a key that moves to the next card
+or a Back right after a page opens, can call `settleReads(page)` (`e2e/stub/stub-test.ts`) before
+it leaves: while it records, the run waits there as it waits after the row's last step, so the
+recording holds the reads of that view; a replay and a row on the real stack go on at once. Such a
+wait comes before a known miss.
 A file names its known unanswered requests, reads and writes
 alike, in `test.use({ abortsUnanswered: knownMisses(...) })`, each by row, project and that whole
 form, so an entry exempts the one request it names: another id, another value, another parameter,

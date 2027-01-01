@@ -14,7 +14,7 @@ import { createIssue, createProject, patchIssue } from "./api";
 import { focusThePage } from "./issue-page-g";
 import { onBody, openIssue } from "./keyboard-issue";
 import { knownMisses } from "./stub/known-misses";
-import { stubbed } from "./stub/stub-test";
+import { settleReads, stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses({
   project: "stub",
@@ -116,6 +116,7 @@ listTest(
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(new RegExp(`/issues/${scene.alpha}$`));
     await letTheIssuePageLoad(page, "Alpha");
+    await settleReads(page);
 
     await page.goBack();
     await expect(rows).toHaveText([/Alpha/, /Bravo/, /Charlie/]);
@@ -126,6 +127,7 @@ listTest(
     await page.keyboard.press("o");
     await expect(page).toHaveURL(new RegExp(`/issues/${scene.bravo}$`));
     await letTheIssuePageLoad(page, "Bravo");
+    await settleReads(page);
 
     await page.goBack();
     await expect(rows).toHaveText([/Alpha/, /Bravo/, /Charlie/]);
