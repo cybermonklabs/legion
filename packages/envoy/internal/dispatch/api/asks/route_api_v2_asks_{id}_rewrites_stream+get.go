@@ -16,7 +16,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 		Sight: core.SightPathForAPI,
 		Read:  core.ReadNoHistory,
-		Description: "The draft of the ask's Rewrite as the model writes it, as server-sent events to the person who " +
+		Description: "GET /api/v2/asks/{id}/rewrite accepting text/event-stream takes the place of this route. " +
+			"The draft of the ask's Rewrite as the model writes it, as server-sent events to the person who " +
 			"pressed: an `event: draft` frame whose `data:` is {\"body\": the question so far} each time the draft " +
 			"changes, and `data:` null where a new try of the model call starts again, then one `event: end` frame with " +
 			"`data:` {} once the run no longer runs or its bound passed. The stream ends with no end frame once the " +
