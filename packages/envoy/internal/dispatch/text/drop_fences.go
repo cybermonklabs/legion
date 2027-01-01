@@ -62,12 +62,12 @@ func DropFences(markdown string, drop func(info, body string) bool) string {
 		return markdown
 	}
 	cut.out.WriteString(unmarked[cut.kept:])
-	return WithoutFrontMatter(markdown[:mark] + cut.out.String())
+	return KeepLeadingRule(markdown[:mark] + cut.out.String())
 }
 
-// WithoutFrontMatter is markdown with a newline before the --- that it opens with, if it opens with
-// one: no front matter starts there, and the --- is the rule that its author wrote.
-func WithoutFrontMatter(markdown string) string {
+// KeepLeadingRule keeps a --- that opens markdown the rule that its author wrote: it puts a newline
+// before one that would start front matter, and takes nothing away.
+func KeepLeadingRule(markdown string) string {
 	unmarked, mark := WithoutLeadingMark(markdown)
 	if past, unclosed := FrontMatterEnd(unmarked); past > 0 || unclosed {
 		return markdown[:mark] + "\n" + unmarked

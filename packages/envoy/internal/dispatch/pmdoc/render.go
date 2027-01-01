@@ -1178,13 +1178,10 @@ func withNulsWritten(node *Node, children []*Node) *Node {
 func writtenLineBreaks(nodes []*Node) []*Node {
 	out := make([]*Node, 0, len(nodes))
 	var joined strings.Builder
-	add := func(node *Node) {
-		if joined.Len() > 0 {
-			out[len(out)-1].Text = joined.String()
-			joined.Reset()
-		}
-		if node != nil {
-			out = append(out, node)
+	joinedAt := -1
+	endJoin := func() {
+		if joinedAt >= 0 {
+			out[joinedAt].Text = joined.String()
 		}
 	}
 	appendText := func(text string, marks []Mark) {
@@ -1192,13 +1189,16 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 			return
 		}
 		if last := len(out) - 1; last >= 0 && out[last].Type == "text" && marksEqual(out[last].Marks, marks) {
-			if joined.Len() == 0 {
+			if joinedAt != last {
+				endJoin()
+				joined.Reset()
 				joined.WriteString(out[last].Text)
+				joinedAt = last
 			}
 			joined.WriteString(text)
 			return
 		}
-		add(&Node{Type: "text", Text: text, Marks: marks})
+		out = append(out, &Node{Type: "text", Text: text, Marks: marks})
 	}
 	onlyWhitespaceAfter := make([]bool, len(nodes))
 	whitespace := true
@@ -1226,16 +1226,16 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 				if lastNonWhitespace <= lineEnd+1 && onlyWhitespaceAfter[index] {
 					appendText("\n", node.Marks)
 				} else {
-					add(&Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
+					out = append(out, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
 				}
 				lineStart = lineEnd + 1
 			}
 		case node.Type == "text":
 			appendText(node.Text, node.Marks)
 		default:
-			add(node)
+			out = append(out, node)
 		}
 	}
-	add(nil)
+	endJoin()
 	return out
 }
