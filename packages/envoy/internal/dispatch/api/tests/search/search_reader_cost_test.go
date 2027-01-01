@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -33,10 +34,12 @@ const (
 
 func seedReaderCostCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
+	started := time.Now()
 	for _, table := range []string{"projects", "issues", "comments", "asks", "messages", "artifacts", "artifact_versions", "search_items"} {
 		apitest.SeedExec(t, database, "hold "+table+"'s statistics still",
 			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
 	}
+	t.Logf("READER COST phase=freeze_statistics ns=%d", time.Since(started).Nanoseconds())
 	const author = `'{"kind":"user","id":"alice"}'`
 	sized := `(values ('OPEN', ` + strconv.Itoa(readerCostOpen) + `), ('VAULT', ` + strconv.Itoa(readerCostHidden) + `)) p(key, size)
 		cross join lateral generate_series(1, p.size) n`
@@ -52,9 +55,13 @@ func seedReaderCostCorpus(t *testing.T, database *store.Store) {
 		{"the documents' text", `insert into artifact_versions (artifact_id, number, markdown, authors)
 			select id, 1, 'Routine notes on ' || slug || chr(10), '[]' from artifacts where slug like 'sheet-%'`},
 	} {
+		started := time.Now()
 		apitest.SeedExec(t, database, step.what, step.statement)
+		t.Logf("READER COST seed=%q ns=%d", step.what, time.Since(started).Nanoseconds())
 	}
+	started = time.Now()
 	apitest.DrainThenAnalyze(t, t.Context(), database, "vacuum analyze")
+	t.Logf("READER COST phase=drain_and_analyze ns=%d", time.Since(started).Nanoseconds())
 }
 
 func dropPreparedStatements(t *testing.T, ctx context.Context, database *store.Store) {
@@ -205,7 +212,9 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywo
 func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, lists core.SearchKeywordListsForTest) {
 	t.Helper()
 	ctx := context.Background()
+	started := time.Now()
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	t.Logf("READER COST phase=server_open ns=%d", time.Since(started).Nanoseconds())
 	seedReaderCostCorpus(t, database)
 
 	stages := []struct {
@@ -223,8 +232,10 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 	for i := range stages {
 		notices.sent[i] = apitest.SentAs("")
 	}
+	started = time.Now()
 	deps.Store = apitest.ExplainedStore(t, ctx, database, notices.notice, "set auto_explain.log_buffers = on")
 	served := testserver.DirectServer(deps)
+	t.Logf("READER COST phase=explain_setup ns=%d", time.Since(started).Nanoseconds())
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	costs := func(t *testing.T, who string, parameters core.SearchParametersForTest) []readerCost {
 		t.Helper()
@@ -242,8 +253,11 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 		notices.take(t)
 		dropPreparedStatements(t, ctx, deps.Store)
 		buffers := make([][]int, len(stages))
+		var searchWall time.Duration
 		for run := 1; run <= 9; run++ {
+			started := time.Now()
 			answer, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewerForTest(ctx, parameters.Viewer), parameters, core.SearchStatementBoundForTest)
+			searchWall += time.Since(started)
 			if err != nil {
 				t.Fatalf("run %d of the search %s: %v", run, who, err)
 			}
@@ -266,6 +280,7 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 			}
 			t.Logf("%s of the search %s reads %v shared buffers", stages[i].name, who, buffers[i])
 		}
+		t.Logf("READER COST searches=%q calls=%d ns=%d", who, len(buffers[0]), searchWall.Nanoseconds())
 		return read
 	}
 
@@ -297,6 +312,7 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 		}
 	}
 
+	started = time.Now()
 	left := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: core.SearchDefaultLimitForTest, Who: bob, Viewer: everyProject, Lists: lists})
 	engine, err := core.ReadSearchEngineForTest(ctx, deps.Store.Pool, left.Text)
 	if err != nil {
@@ -315,4 +331,5 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 			buffers := int(top.SharedHitBlocks + top.SharedReadBlocks)
 			requireReaderCost(tb, "the count with VAULT left in", readerCost{first: buffers, later: buffers}, alone[1])
 		})
+	t.Logf("READER COST phase=negative_control ns=%d", time.Since(started).Nanoseconds())
 }
