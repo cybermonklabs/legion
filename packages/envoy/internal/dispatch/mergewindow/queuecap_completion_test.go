@@ -1415,3 +1415,39 @@ func TestALayerWhoseStackAndQueuePlaceAreUnreadIsTriedInTheQueueWhereItMayLendIt
 		})
 	}
 }
+
+func TestUnderAQueueCapAMemberInFlightWhoseDraftStateIsUnreadIsTriedForTheCap(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		two  func(*mergewindow.PullRequest)
+		want mergewindow.VerdictKind
+	}{
+		{"#2 last read as a draft, its state unread", func(p *mergewindow.PullRequest) {
+			p.Draft, p.Unread = true, append(p.Unread, mergewindow.UnreadState)
+		}, mergewindow.NotJudged},
+		{"control: #2 a draft as read", func(p *mergewindow.PullRequest) { p.Draft = true }, mergewindow.Free},
+		{"control: #2 no draft", func(*mergewindow.PullRequest) {}, mergewindow.WaitsForCap},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			one := pull(1, mergewindow.DeliveryRank{Known: true}, layerOf(7, "main"))
+			one.GitHubReadiness.Conflict = ""
+			two := pull(2, issueAt("ACME", 5), layerOf(7, one.HeadRef), row.two)
+			eleven := pull(11, issueAt("ACME", 6), atHead(headOf(2)))
+			s := capped(3, inQueue(90), one, two, eleven)
+			s.Bot = &mergewindow.BotFacts{
+				InFlight: []mergewindow.HeadRef{{Number: 2, Head: headOf(2)}},
+				Takes:    map[int]mergewindow.BotTake{11: {Take: true}},
+			}
+			e := capEvaluate(s, nil, make(mergewindow.Answers))
+			_, v := verdictOf(t, e.Heads, 11)
+			if v.Kind != row.want {
+				t.Fatalf("#11 = kind %d held by %v on %q; want kind %d", v.Kind, holders(v), v.Unread, row.want)
+			}
+			if row.want == mergewindow.NotJudged && slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 11 && a.Kind == mergewindow.Free }) {
+				t.Errorf("the cap frees a place for #11 while it is Not judged: %+v", e.Admissions)
+			}
+		})
+	}
+}
