@@ -140,7 +140,7 @@ func TestTheDaemonReplacesTheRecordOfAnEarlierController(t *testing.T) {
 	t.Parallel()
 	r := newCommandedController(t, supervise.StateIdle)
 	ctx := context.Background()
-	generation, err := r.records.MintControllerThen(ctx, "legion", controller.UnheldCapability(), nil)
+	generation, err := r.records.MintControllerThen(ctx, "legion", controller.UnheldCapability(), func(uint64) {})
 	if err != nil {
 		t.Fatal(err)
 	}
