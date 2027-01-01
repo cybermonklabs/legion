@@ -3,7 +3,9 @@
 package issues_test
 
 import (
+	"maps"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -13,42 +15,96 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
+// Each half sends its rows one after the other, since a row installs a process-wide block schema.
+// TestTheDirectSchemaRouteCensusHalvesHoldEveryRow checks that the halves together hold every row.
+//
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
-	routes := map[string]bool{
-		"POST /api/v2/issues/{key}/comments":                  false,
-		"POST /api/v2/artifacts/{id}/comments":                false,
-		"PATCH /api/v2/comments/{id}":                         false,
-		"PUT /api/v2/comments/{id}/body":                      false,
-		"POST /api/v2/comments/{id}/replies":                  false,
-		"POST /api/v2/issues/{key}/messages":                  false,
-		"POST /api/v2/agents/{session_id}/messages":           false,
-		"PATCH /api/v2/messages/{id}":                         false,
-		"POST /api/v2/messages/{id}/replies":                  false,
-		"POST /api/v2/broadcasts":                             false,
-		"POST /api/v2/definitions":                            false,
-		"POST /api/v2/issues/{key}/asks":                      false,
-		"POST /api/v2/artifacts/{id}/asks":                    false,
-		"PATCH /api/v2/asks/{id}":                             false,
-		"PUT /api/v2/asks/{id}/state":                         false,
-		"PUT /api/v2/issues/{key}/decisions/{block_id}/state": false,
-		"POST /api/v2/issues/{key}/results":                   false,
-		"POST /api/v2/issues/{key}/result-carries":            false,
-		"POST /api/v2/issues/{key}/notice-comments":           false,
-		"POST /api/v2/issues/{key}/node-operations":           false,
-		"POST /api/v2/issues/{key}/parent-approvals":          false,
-		"POST /api/v2/artifacts/{id}/reviews":                 false,
-		"POST /api/v2/artifacts/{id}/approval-requests":       false,
-		"PUT /api/v2/issues/{key}/runs/{run}/reports":         false,
-		"PUT /api/v2/issues/{key}/state":                      false,
+func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMovesPart1(t *testing.T) {
+	first, _ := directSchemaHalves(directSchemaSteps())
+	runDirectSchemaSteps(t, first)
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMovesPart2(t *testing.T) {
+	_, second := directSchemaHalves(directSchemaSteps())
+	runDirectSchemaSteps(t, second)
+}
+
+func TestTheDirectSchemaRouteCensusHalvesHoldEveryRow(t *testing.T) {
+	t.Parallel()
+	unrun := map[string]int{}
+	for _, step := range directSchemaSteps() {
+		unrun[step.NameMethod()]++
 	}
-	refusals := map[string]string{
-		"PATCH /api/v2/asks/{id}: the reword of an answered ask":                                         "ASK_NOT_OPEN",
-		"POST /api/v2/issues/{key}/asks: on a closed issue":                                              "ISSUE_CLOSED",
-		"POST /api/v2/issues/{key}/asks: with two equal labels":                                          "INVALID_ASK",
-		"PUT /api/v2/asks/{id}/state: the second answer of an answered ask":                              "ASK_ANSWERED",
-		"POST /api/v2/artifacts/{id}/approval-requests: another summary while the human has the request": "APPROVAL_WAITS_ON_HUMAN",
+	first, second := directSchemaHalves(directSchemaSteps())
+	committing, refused := map[string]bool{}, map[string]bool{}
+	for _, step := range slices.Concat(first, second) {
+		unrun[step.NameMethod()]--
+		if step.Status >= http.StatusBadRequest {
+			refused[step.NameMethod()] = true
+		} else {
+			committing[step.Route()] = true
+		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(unrun)) {
+		if unrun[name] != 0 {
+			t.Errorf("the halves run the row %s %d times too few", name, unrun[name])
+		}
+	}
+	for _, route := range directSchemaRoutes {
+		if !committing[route] {
+			t.Errorf("no row of the halves takes %s to its schema commit", route)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(directSchemaRefusals)) {
+		if !refused[name] {
+			t.Errorf("no row of the halves sends the preserved refusal %s", name)
+		}
+	}
+}
+
+var directSchemaRoutes = []string{
+	"POST /api/v2/issues/{key}/comments",
+	"POST /api/v2/artifacts/{id}/comments",
+	"PATCH /api/v2/comments/{id}",
+	"PUT /api/v2/comments/{id}/body",
+	"POST /api/v2/comments/{id}/replies",
+	"POST /api/v2/issues/{key}/messages",
+	"POST /api/v2/agents/{session_id}/messages",
+	"PATCH /api/v2/messages/{id}",
+	"POST /api/v2/messages/{id}/replies",
+	"POST /api/v2/broadcasts",
+	"POST /api/v2/definitions",
+	"POST /api/v2/issues/{key}/asks",
+	"POST /api/v2/artifacts/{id}/asks",
+	"PATCH /api/v2/asks/{id}",
+	"PUT /api/v2/asks/{id}/state",
+	"PUT /api/v2/issues/{key}/decisions/{block_id}/state",
+	"POST /api/v2/issues/{key}/results",
+	"POST /api/v2/issues/{key}/result-carries",
+	"POST /api/v2/issues/{key}/notice-comments",
+	"POST /api/v2/issues/{key}/node-operations",
+	"POST /api/v2/issues/{key}/parent-approvals",
+	"POST /api/v2/artifacts/{id}/reviews",
+	"POST /api/v2/artifacts/{id}/approval-requests",
+	"PUT /api/v2/issues/{key}/runs/{run}/reports",
+	"PUT /api/v2/issues/{key}/state",
+}
+
+var directSchemaRefusals = map[string]string{
+	"PATCH /api/v2/asks/{id}: the reword of an answered ask":                                         "ASK_NOT_OPEN",
+	"POST /api/v2/issues/{key}/asks: on a closed issue":                                              "ISSUE_CLOSED",
+	"POST /api/v2/issues/{key}/asks: with two equal labels":                                          "INVALID_ASK",
+	"PUT /api/v2/asks/{id}/state: the second answer of an answered ask":                              "ASK_ANSWERED",
+	"POST /api/v2/artifacts/{id}/approval-requests: another summary while the human has the request": "APPROVAL_WAITS_ON_HUMAN",
+}
+
+func directSchemaHalves(steps []testserver.TourStep) (first, second []testserver.TourStep) {
+	middle := len(steps) / 2
+	return steps[:middle], steps[middle:]
+}
+
+func directSchemaSteps() []testserver.TourStep {
 	notice := testserver.TourStep{
 		Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Status: http.StatusCreated,
 		Setup: func(t *testing.T, tour *testserver.RouteTour) testserver.TourRequest {
@@ -61,14 +117,22 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 			return request
 		},
 	}
-	steps, refused := 0, 0
+	var steps []testserver.TourStep
 	for _, step := range append(testserver.TourSteps(), notice) {
-		if _, held := routes[step.Route()]; !held {
+		if !slices.Contains(directSchemaRoutes, step.Route()) {
 			continue
 		}
 		if step.Route() == "PATCH /api/v2/asks/{id}" && step.Status < http.StatusBadRequest && step.Name != "a reword" {
 			continue
 		}
+		steps = append(steps, step)
+	}
+	return steps
+}
+
+func runDirectSchemaSteps(t *testing.T, steps []testserver.TourStep) {
+	t.Helper()
+	for _, step := range steps {
 		t.Run(step.NameMethod(), func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 			tour := testserver.NewRouteTour(t)
@@ -92,7 +156,7 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 			if step.Status >= http.StatusBadRequest {
 				var held bool
 				wantStatus = step.Status
-				if wantCode, held = refusals[step.NameMethod()]; !held {
+				if wantCode, held = directSchemaRefusals[step.NameMethod()]; !held {
 					t.Fatalf("no exact base refusal recorded for %s", step.NameMethod())
 				}
 				wantChecks = 0
@@ -114,22 +178,6 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 				owners, apitest.SessionOwnerRows(t, tour.Database), proof, carried, tour.ExpectedTie(request.As.Token)) {
 				t.Error(problem)
 			}
-			if wantChecks == 0 {
-				delete(refusals, step.NameMethod())
-				refused++
-			} else {
-				routes[step.Route()] = true
-				steps++
-			}
 		})
 	}
-	for route, reached := range routes {
-		if !reached {
-			t.Errorf("no existing route-tour step exercised %s at its schema commit", route)
-		}
-	}
-	for name := range refusals {
-		t.Errorf("no existing route-tour step exercised the preserved refusal %s", name)
-	}
-	t.Logf("exercised %d schema-dependent write arms across %d mounted routes and preserved %d pre-commit refusal arms", steps, len(routes), refused)
 }
