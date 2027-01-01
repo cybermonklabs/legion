@@ -32,6 +32,11 @@ const (
 // deviceLoginTradeAttempt parses tradeAttemptVar's value. An empty, malformed or zero value,
 // or one over deviceLoginAttemptLimit, is the limit, which is also the default.
 func deviceLoginTradeAttempt(text string) time.Duration {
+	// CONTROL FAULT (branch INFRA-3469-go-credentials-wip-r6fixg-control-process-env): an unset
+	// getenv value falls back to the process environment at each read. Never merge.
+	if text == "" {
+		text = os.Getenv(tradeAttemptVar)
+	}
 	if text == "" || text[0] < '1' || text[0] > '9' {
 		return deviceLoginAttemptLimit
 	}
