@@ -21,6 +21,7 @@ import {
 import { experimentMembershipQuery } from "./experiments";
 import { createSources } from "./index";
 import { queries } from "./queries";
+import { defaultSpanView, spanExperimentQuery } from "./spans";
 import {
   at,
   type BoundParameters,
@@ -183,6 +184,14 @@ const tables: Record<string, string> = {
   // The store has no `claim_periods` column until the store adds it.
   "system.columns": `values('database String, table String, name String',
     ('events','issue_sessions','found_by'), ('events','issue_sessions','version'))`,
+  // The span view's rows: the transcripts name the experiment run, so its span adds nothing; a tag
+  // that breaks the launcher's rule, a span before the window and a span that reaches the view
+  // after every observation of the workload name no member.
+  [defaultSpanView]: `values('session_id String, experiment String, start_time DateTime64(6), end_time Nullable(DateTime64(6)), created_at DateTime64(6)',
+    ('${experimentSession}','${experimentId}',${time(59_000)},${time(59_500)},${time(59_600)}),
+    ('span-bad-tag','Bad_ID',${time(1000)},${time(1100)},${time(1200)}),
+    ('span-before-window','${experimentId}',${time(0)},${time(4)},${time(4)}),
+    ('span-late-arrival','${experimentId}',${time(2000)},NULL,${time(3_600_000)}))`,
 };
 tables["transcripts.tool_calls"] = tables["transcripts.calls"] ?? "";
 
@@ -1554,6 +1563,7 @@ const sourceQueries = new Set<string>([
       (legacy) => experimentMembershipQuery({ ...sqlCut, previous: null, sessions }, legacy).sql
     )
   ),
+  spanExperimentQuery(defaultSpanView, { ...sqlCut, previous: null }).sql,
 ]);
 
 async function verifyStandaloneControls(tq: string) {
