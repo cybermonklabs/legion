@@ -68,6 +68,18 @@ var askEndCases = []askEndCase{
 		[]string{"redshank"}, []string{"kittiwake", "guillemot"}},
 	{"a byte order mark", "\uFEFF:::ask{#q}\nMarked `:::` for the greenshank?\n:::\nAfter guillemot",
 		[]string{"greenshank"}, []string{"guillemot"}},
+	{"a question that quotes a line of colons", "Before kittiwake\n:::ask{#q}\nWhat about this example?\n> :::\nDoes the quillwort hold?\n:::\nAfter guillemot",
+		[]string{"quillwort"}, []string{"kittiwake", "guillemot"}},
+	{"an ask of four colons around a reading", "Before kittiwake\n::::ask{#q}\nShould the quillwort ship?\n\n:::reading{#g1}\nThe agent reads the sandwort as a yes.\n:::\n::::\nAfter guillemot",
+		[]string{"quillwort", "sandwort"}, []string{"kittiwake", "guillemot"}},
+	{"an ask of five colons around a reading of four", "Before kittiwake\n:::::ask{#q}\nFive for the teal?\n\n::::reading{#g1}\nThe agent reads the pintail as a no.\n::::\n:::::\nAfter guillemot",
+		[]string{"teal", "pintail"}, []string{"kittiwake", "guillemot"}},
+	{"an ask of four colons closed by five", "Before kittiwake\n::::ask{#q}\nA longer close for the smew?\n:::::\nAfter guillemot",
+		[]string{"smew"}, []string{"kittiwake", "guillemot"}},
+	{"an ask in a list item in a quote", "Before kittiwake\n\n> - :::ask{#q}\n>   Listed `:::` for the stint?\n>   :::\n\nAfter guillemot",
+		[]string{"stint"}, []string{"kittiwake", "guillemot"}},
+	{"a quoted ask before a callout", "Before kittiwake\n\n> :::ask{#q}\n> Quoted for the wigeon?\n> :::\n\n:::callout{kind=\"warning\"}\nNote of the rail\n:::\n\nAfter guillemot",
+		[]string{"wigeon"}, []string{"kittiwake", "rail", "guillemot"}},
 }
 
 func askWordsOf(node *pmdoc.Node, inAsk bool, in, out *strings.Builder) {
@@ -122,6 +134,49 @@ func TestASearchedTextLeavesOutEachAskUpToTheLineThatClosesIt(t *testing.T) {
 			if !strings.Contains(searched, word) {
 				t.Errorf("%s: the searched text lost %q, which no ask holds: %q", c.name, word, searched)
 			}
+		}
+	}
+}
+
+// TestATextCutShortLeavesOutTheAskThatTheCutLeavesOpen: search_document_cut ends a text longer than
+// its bound with lines that close any ask the cut leaves open, so search_document_text takes out all
+// of it, in a quote or not, whatever its colons and line ends, and code stays code. A text within
+// the bound is its own cut.
+func TestATextCutShortLeavesOutTheAskThatTheCutLeavesOpen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	question := "Does the quillwort hold " + strings.Repeat("quillwort ", 40)
+	cases := []struct{ name, text, keeps, leaves string }{
+		{"an ask", "Before kittiwake\n:::ask{#q urgency=\"med\"}\n" + question, "kittiwake", "quillwort"},
+		{"an ask of four colons", "Before kittiwake\n::::ask{#q urgency=\"med\"}\nWhat?\n:::\n" + question, "kittiwake", "quillwort"},
+		{"an ask of six colons", "Before kittiwake\n::::::ask{#q urgency=\"med\"}\nWhat?\n::::\n" + question, "kittiwake", "quillwort"},
+		{"an ask in a quote", "Before kittiwake\n\n> :::ask{#q urgency=\"med\"}\n> " + question, "kittiwake", "quillwort"},
+		{"an ask in a list item in a quote", "Before kittiwake\n\n> - :::ask{#q urgency=\"med\"}\n>   " + question, "kittiwake", "quillwort"},
+		{"an ask in a list item", "Before kittiwake\n\n- :::ask{#q urgency=\"med\"}\n  " + question, "kittiwake", "quillwort"},
+		{"an ask in a footnote", "Before kittiwake[^n]\n\n[^n]: :::ask{#q urgency=\"med\"}\n    " + question, "kittiwake", "quillwort"},
+		{"an opening cut in its attributes", "Before kittiwake\n:::ask{#q urgency=\"med\" note=\"" + question, "kittiwake", "quillwort"},
+		{"line ends of a carriage return and a line feed", "Before kittiwake\r\n:::ask{#q urgency=\"med\"}\r\n" + question + "\r", "kittiwake", "quillwort"},
+		{"line ends of a lone carriage return", "Before kittiwake\r:::ask{#q urgency=\"med\"}\r" + question, "kittiwake", "quillwort"},
+		{"a byte order mark", "\uFEFF:::ask{#q urgency=\"med\"}\n" + question, "", "quillwort"},
+		{"an ask after one that closes", "Before kittiwake\n:::ask{#a}\nFirst for the plover?\n:::\nBetween guillemot\n:::ask{#q urgency=\"med\"}\n" + question, "guillemot", "quillwort"},
+		{"an opening in code", "Before kittiwake\n\n```\n:::ask{#x}\n" + question, "quillwort", ""},
+	}
+	for _, c := range cases {
+		chars := len(c.text) - 20
+		var cut, open, whole string
+		if err := database.Pool.QueryRow(ctx, `select search_document_text(search_document_cut($1, $2)), search_document_text(left($1, $2)), search_document_cut($1, $3)`,
+			c.text, chars, len(c.text)).Scan(&cut, &open, &whole); err != nil {
+			t.Fatalf("%s: cut the text: %v", c.name, err)
+		}
+		if !strings.Contains(cut, c.keeps) || c.leaves != "" && (strings.Contains(cut, c.leaves) || strings.Contains(cut, "urgency")) {
+			t.Errorf("%s: the cut text reads %q, want %q and nothing of the ask", c.name, cut, c.keeps)
+		}
+		if c.leaves != "" && !strings.Contains(open, c.leaves) {
+			t.Errorf("%s: the text cut with no closing lines reads %q, so the ask shows no need of them", c.name, open)
+		}
+		if whole != c.text {
+			t.Errorf("%s: a bound of the text's length cuts it to %q", c.name, whole)
 		}
 	}
 }

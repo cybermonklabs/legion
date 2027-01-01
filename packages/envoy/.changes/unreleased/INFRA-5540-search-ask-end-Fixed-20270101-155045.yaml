@@ -4,8 +4,10 @@ body: |-
   closes it, as the parser reads the block. It stopped at the next three colons anywhere, so an ask
   whose question quoted `:::` or `:::ask{…}` left the rest of its question and options in the text
   that search indexes, that the related-item and near-copy checks compare and that the reranker
-  reads, and a sentence or a fenced code block that showed an opening lost its words up to the next
-  three colons. A stored text takes the new rule at its next write.
-time: 2026-12-31T12:01:06Z
+  reads, an ask of four colons left the agent's reading inside it, and a sentence or a fenced code
+  block that showed an opening lost its words up to the next three colons. A migration queues the
+  search item of each text that holds an ask, and the search items worker writes the ones that
+  change.
+time: 2027-01-01T15:50:45Z
 custom:
     Issue: INFRA-5540-search-ask-end
