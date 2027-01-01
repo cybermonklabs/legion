@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -232,6 +233,58 @@ func TestATesterReportStillWaitingAtTenMinutesTellsTheArchitectOnce(t *testing.T
 	if notices := w.notices(t); len(notices) != 1 {
 		t.Fatalf("the architect holds %q, want the one notice", notices)
 	}
+}
+
+// The workflow snapshot gives a stored report the time Dispatch received it
+// (workflow_run_reports.received_at), the time from which the report's ten-minute notice counts, so
+// a daemon that reads the snapshot measures a report's age on the same clock. The answer holds to
+// the route's published schema, and report.Receipt, the type the daemon decodes a report into,
+// reads the time.
+func TestTheWorkflowSnapshotGivesAReportTheTimeDispatchReceivedIt(t *testing.T) {
+	t.Parallel()
+	w := newTesterWait(t, true)
+	response := apitest.WantStatus(t, "read the task workflow",
+		w.f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
+	testserver.NewTourContract(t).Hold(t, w.f.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
+
+	var wire struct {
+		Attempts []struct {
+			ID     string                     `json:"id"`
+			Report map[string]json.RawMessage `json:"report"`
+		} `json:"attempts"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &wire); err != nil {
+		t.Fatalf("decode the workflow answer: %v: %s", err, response.Body)
+	}
+	var sent map[string]json.RawMessage
+	for _, attempt := range wire.Attempts {
+		if attempt.ID == w.attempt {
+			sent = attempt.Report
+		}
+	}
+	if id, _ := json.Marshal(w.receipt.ID); sent == nil || string(sent["id"]) != string(id) {
+		t.Fatalf("the workflow answer gives attempt %s the report %s, want receipt %s: %s", w.attempt, sent["id"], w.receipt.ID, response.Body)
+	}
+	field, present := sent["received_at"]
+	if !present {
+		t.Fatalf("the workflow answer's report %s has no received_at, want %s: %s", w.receipt.ID, w.received.Format(time.RFC3339Nano), response.Body)
+	}
+	var at time.Time
+	if err := json.Unmarshal(field, &at); err != nil || !at.Equal(w.received) {
+		t.Fatalf("the workflow answer's report %s has received_at %s (%v), want the stored %s", w.receipt.ID, field, err, w.received.Format(time.RFC3339Nano))
+	}
+
+	decoded := apitest.DecodeBody[report.IssueWorkflowSnapshot](t, response)
+	for _, attempt := range decoded.Attempts {
+		if attempt.ID != w.attempt {
+			continue
+		}
+		if attempt.Report == nil || attempt.Report.ReceivedAt == nil || !attempt.Report.ReceivedAt.Equal(w.received) {
+			t.Fatalf("report.Receipt reads the report of attempt %s as %+v, want received_at %s", w.attempt, attempt.Report, w.received.Format(time.RFC3339Nano))
+		}
+		return
+	}
+	t.Fatalf("report.IssueWorkflowSnapshot reads no attempt %s: %s", w.attempt, response.Body)
 }
 
 // v-testing-completion-serial: where no current check set at the tested revision names the checks
