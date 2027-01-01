@@ -374,12 +374,8 @@ func (c *Client) publishAutomaticEnvelope(ctx context.Context, session, subject 
 	if err != nil {
 		return StoredAck{}, err
 	}
-	roomless := item.KeptAt != nil || keep.Origin != "" || !needsOriginRoom(item)
 	return c.storeAutomaticDelivery(ctx, session, nats.Msg{Subject: subject, Header: header, Data: data}, item.ControllerDelivery == ControllerDeliveryArchitect, func(message *nats.Msg) error {
-		if err := c.fitForward(message, item, keep.OriginDropped); err != nil {
-			return err
-		}
-		return windowSendTooLarge(message, roomless, c.payloadLimit())
+		return c.fitForward(message, item, keep.OriginDropped)
 	}, forwardDeadline, beforePublish)
 }
 
