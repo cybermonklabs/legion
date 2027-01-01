@@ -229,6 +229,9 @@ func checkReferences(out io.Writer, found []daemonString, loaded []migration, ta
 	return errors.Join(problems...)
 }
 
+// daemonSources are the previous daemon's Go files at ref, by path, less its tests and the files that
+// the go tool ignores: those under a directory named testdata, and those with a directory or file name
+// that starts with a dot or _.
 func daemonSources(ref string) (map[string]string, error) {
 	archive, err := git("archive", "--format=tar", ref, daemon)
 	if err != nil {
@@ -244,7 +247,7 @@ func daemonSources(ref string) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if file.Typeflag != tar.TypeReg || !strings.HasSuffix(file.Name, ".go") || strings.HasSuffix(file.Name, "_test.go") {
+		if file.Typeflag != tar.TypeReg || !strings.HasSuffix(file.Name, ".go") || strings.HasSuffix(file.Name, "_test.go") || ignoredByGo(file.Name) {
 			continue
 		}
 		content, err := io.ReadAll(reader)
@@ -253,6 +256,13 @@ func daemonSources(ref string) (map[string]string, error) {
 		}
 		sources[file.Name] = string(content)
 	}
+}
+
+func ignoredByGo(name string) bool {
+	parts := strings.Split(name, "/")
+	return slices.Contains(parts[:len(parts)-1], "testdata") || slices.ContainsFunc(parts, func(part string) bool {
+		return strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_")
+	})
 }
 
 // previousMigrations are the store migrations of ref, by path.
