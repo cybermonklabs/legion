@@ -352,6 +352,47 @@ func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
 	}
 }
 
+func TestARefusedEventCannotChangeAnotherPullsLifetime(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"closed", "synchronize"} {
+		t.Run(action, func(t *testing.T) {
+			intake := newStateIntake(t)
+			const repo, number = "acme/widgets", 6487
+			issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
+			intake.deliver(number, pullRequestStateEvent(issue, "opened", "open", number, "2026-11-23T21:00:00Z"))
+			push := envelopePayload(t, pullRequestStateEvent(issue, "synchronize", "open", number, "2026-11-23T21:10:00Z"))
+			former, current, other := sha("a"), sha("b"), sha("c")
+			push["before"], push["head_sha"] = former, current
+			intake.deliverPayload(number, push)
+			checkLifetime := func(boundary string) {
+				t.Helper()
+				var gotHead, state string
+				var stillOpen bool
+				var formerHeads []string
+				if err := intake.pool.QueryRow(intake.ctx, `select h.head_sha, h.state, h.closed_at is null,
+					array(select f.head_sha from pull_request_former_heads f where f.repo = h.repo and f.number = h.number order by f.head_sha)
+					from pull_request_heads h where h.repo = $1 and h.number = $2`, repo, number).
+					Scan(&gotHead, &state, &stillOpen, &formerHeads); err != nil {
+					t.Fatal(err)
+				}
+				if gotHead != current || state != "open" || !stillOpen || !slices.Equal(formerHeads, []string{former}) {
+					t.Fatalf("%s: head=%s state=%s still open=%t former heads=%v, want %s open with only %s",
+						boundary, gotHead, state, stillOpen, formerHeads, current, former)
+				}
+			}
+			checkLifetime("before the conflicting event")
+			blocked := envelopePayload(t, pullRequestStateEvent(issue, action, "open", number, "2026-11-23T21:20:00Z"))
+			if action == "closed" {
+				blocked["state"] = "closed"
+			}
+			blocked["pull_repository_id"], blocked["pull_request_id"] = "32", "0"
+			blocked["before"], blocked["head_sha"] = other, sha("d")
+			intake.deliverPayload(number, blocked)
+			checkLifetime("after the conflicting event")
+		})
+	}
+}
+
 func TestAnIssueThatTwoEventsOfOneSecondDisputeIsSettledByAReadOfGitHub(t *testing.T) {
 	t.Parallel()
 	intake := newStateIntake(t)

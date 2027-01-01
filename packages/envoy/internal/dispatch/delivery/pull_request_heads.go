@@ -838,12 +838,13 @@ func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead, sta
 	if head.State != "open" || startsLifetime {
 		legacyRetraction := head.Reopened && !head.eventOnly
 		if _, err := tx.Exec(ctx, endHeadLifetime, head.Repo, head.Number, head.State, startsLifetime, head.EventAt,
-			replacement, head.PullRepositoryID, head.PullRequestID, legacyRetraction); err != nil {
+			replacement, head.PullRepositoryID, head.PullRequestID, legacyRetraction, head.Reopened); err != nil {
 			return fmt.Errorf("bound the open lifetime of %s#%d: %w", head.Repo, head.Number, err)
 		}
 	}
 	if head.Before != "" {
-		if _, err := tx.Exec(ctx, recordFormerHead, head.Repo, head.Number, head.Before, head.EventAt); err != nil {
+		if _, err := tx.Exec(ctx, recordFormerHead, head.Repo, head.Number, head.Before, head.EventAt,
+			head.PullRepositoryID, head.PullRequestID); err != nil {
 			return fmt.Errorf("record the head %s#%d left: %w", head.Repo, head.Number, err)
 		}
 	}
@@ -861,11 +862,12 @@ var endHeadLifetime = `
 			opened_at = case when $4::boolean
 				then greatest(coalesce(h.opened_at, '-infinity'::timestamptz), coalesce($5::timestamptz, now()))
 				else h.opened_at end,
-			reopen_event_at = case when $4::boolean
-				then greatest(h.reopen_event_at, $5::timestamptz)
+			reopen_event_at = case
+				when $10::boolean then greatest(case when not $6::boolean then h.reopen_event_at end, $5::timestamptz)
+				when $6::boolean then null
 				else h.reopen_event_at end
 		where h.repo = $1 and h.number = $2
-			and (not $4::boolean or not ` + lifetimePullIdentityConflict + `)
+			and not ` + lifetimePullIdentityConflict + `
 			and (h.state <> 'merged' or $3::text = 'merged')
 		returning greatest(h.closed_at, h.opened_at) as cutoff
 	), pruned as (
@@ -883,10 +885,11 @@ var endHeadLifetime = `
 		and (coalesce(pr.merge_event_at, pr.merged_at) < $5::timestamptz
 		  or ($6::boolean and coalesce(pr.merge_event_at, pr.merged_at) = $5::timestamptz))`
 
-const recordFormerHead = `
+var recordFormerHead = `
 	insert into pull_request_former_heads (repo, number, head_sha, event_at)
 	select h.repo, h.number, $3, $4::timestamptz from pull_request_heads h
 	where h.repo = $1 and h.number = $2 and h.state = 'open'
+		and not ` + pullHeadIdentityConflict("h", "$5", "$6") + `
 		and (greatest(h.closed_at, h.opened_at) is null or $4::timestamptz > greatest(h.closed_at, h.opened_at))
 	on conflict (repo, number, head_sha) do update
 		set event_at = greatest(pull_request_former_heads.event_at, excluded.event_at)`

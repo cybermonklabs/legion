@@ -471,6 +471,69 @@ func TestAClosedEventThatALaterEventReopenedDoesNotCount(t *testing.T) {
 	}
 }
 
+func TestAReplacementMergeRecordsItsDeliveryInEitherOrder(t *testing.T) {
+	t.Parallel()
+	for _, first := range []string{"labeled", "closed"} {
+		t.Run(first+"_first", func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			const repo, number = "acme/widgets", 42
+			const merged = "2024-01-01T02:00:00Z"
+			oldAt := time.Date(2023, time.December, 31, 12, 0, 0, 0, time.UTC)
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: repo, Number: number, PullRepositoryID: 30, PullRequestID: 41,
+				State: "merged", HeadSHA: sha("a"), MergeCommitSHA: sha("b"), BaseRef: "main",
+				EventAt: &oldAt, MergedAt: &oldAt,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `insert into delivery_pull_requests
+				(repo, number, title, url, author, merged_at, merge_commit_sha)
+				values ($1, $2, 'old pull', 'https://github.com/acme/widgets/pull/42', 'octocat', $3, $4)`,
+				repo, number, oldAt, sha("b")); err != nil {
+				t.Fatal(err)
+			}
+			fake := newFakeGitHub(t)
+			answerMergedPullForReplay(t, fake, number, merged)
+			client := intakeTestClient(t)
+			startIntake(t, newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool),
+				fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+			awaitBoundDurable(t, client)
+			observe := func(action, updated string) {
+				t.Helper()
+				publishPullRequestEnvelope(t, client, "acme", "widgets", number, map[string]string{
+					"kind": "pr", "action": action, "repo": repo, "number": "42", "author": "octocat",
+					"state": "closed", "merged": "true", "merged_at": merged, "updated_at": updated,
+					"head_repo": "acme/fork", "head_sha": sha("c"), "base_ref": "main", "merge_commit_sha": sha("d"),
+					"pull_repository_id": "31", "pull_request_id": "42",
+				})
+				awaitAcknowledged(t, client)
+			}
+			label := func() { observe("labeled", "2024-01-01T02:00:05Z") }
+			closePull := func() { observe("closed", merged) }
+			if first == "labeled" {
+				label()
+				requirePullProviderIDs(t, ctx, pool, repo, number, 31, 42)
+				if mergeOf42Stored(t, ctx, pool) {
+					t.Fatal("the label of the replacement retained the previous delivery or wrote a new one")
+				}
+				closePull()
+			} else {
+				closePull()
+				label()
+			}
+			var title string
+			var actualMerge time.Time
+			if err := pool.QueryRow(ctx, `select title, merged_at
+				from delivery_pull_requests where repo = $1 and number = $2 and not partial`,
+				repo, number).Scan(&title, &actualMerge); err != nil || title != "feat: a widget" || actualMerge.Format(time.RFC3339) != merged {
+				t.Fatalf("replacement delivery: got title %q and time %s, want the completed replacement merge at %s: %v",
+					title, actualMerge, merged, err)
+			}
+		})
+	}
+}
+
 func TestAReopenSurvivesARefusedTimelineRetraction(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
