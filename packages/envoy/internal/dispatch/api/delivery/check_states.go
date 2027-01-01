@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -562,6 +563,7 @@ type headStates struct {
 	checks              []string
 	states              []checkStateAt
 	pullChecks          []workflowstore.PullCheckScope
+	revisionChecks      []string
 	verificationVersion int
 }
 
@@ -632,6 +634,23 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
+	pullFree, err := workflowstore.PullFreeTestingPlacements(ctx, c.pool, issue)
+	if err != nil {
+		return computed, fmt.Errorf("read the pull-free tester placements of %s: %w", issue, err)
+	}
+	heldSubjects := make(map[checkSetKey]bool, len(subjects)+len(pullFree))
+	for _, subject := range subjects {
+		heldSubjects[checkSetKey{subject.Repo, subject.Head}] = true
+	}
+	revisionSubjects := make(map[checkSetKey]bool, len(pullFree))
+	for _, bound := range pullFree {
+		key := checkSetKey{strings.ToLower(bound.Repository), bound.Revision}
+		revisionSubjects[key] = true
+		if !heldSubjects[key] {
+			subjects = append(subjects, checkkit.CheckStateSubject{Repo: key.repo, Head: key.head, Current: true})
+			heldSubjects[key] = true
+		}
+	}
 	ownRepo, err := c.ownRepository(ctx, issue)
 	if err != nil {
 		return computed, err
@@ -651,17 +670,27 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		checks, ciChecks []displaymodel.CheckBlock
 		cis              map[string]checkkit.CheckStateCI
 		pullChecks       []workflowstore.PullCheckScope
+		revisionChecks   []string
+		revisionOnly     map[string]bool
 	}
 	reads := make([]subjectCI, len(subjects))
 	var mapRepos []string
 	for index, subject := range subjects {
 		applicable := make(map[string]bool, len(checks))
+		if revisionSubjects[checkSetKey{subject.Repo, subject.Head}] {
+			reads[index].revisionChecks = checkkit.NonNilStrings(checkapply.ChecksForPR(doc, subject.Repo, ""))
+			reads[index].revisionOnly = make(map[string]bool, len(reads[index].revisionChecks))
+			for _, id := range reads[index].revisionChecks {
+				reads[index].revisionOnly[id] = true
+			}
+		}
 		for _, pr := range subject.PullRequests {
 			ids := checkapply.ChecksForPR(doc, subject.Repo, pr.Branch)
 			reads[index].pullChecks = append(reads[index].pullChecks, workflowstore.PullCheckScope{
 				Repository: pr.RowRepo, Number: pr.Number, Branch: pr.Branch, Checks: checkkit.NonNilStrings(ids),
 			})
 			for _, id := range ids {
+				delete(reads[index].revisionOnly, id)
 				applicable[id] = true
 			}
 		}
@@ -675,7 +704,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			return strings.Compare(a.Branch, b.Branch)
 		})
 		for _, check := range checks {
-			if !applicable[check.BlockID] {
+			if !applicable[check.BlockID] && !reads[index].revisionOnly[check.BlockID] {
 				continue
 			}
 			reads[index].checks = append(reads[index].checks, check)
@@ -752,16 +781,17 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	open := placement.place(checks, nil)
 	for index, subject := range subjects {
 		placed := open
-		if !subject.Current {
+		if !subject.Current || len(subject.PullRequests) == 0 {
 			placed = placement.place(checks, &subject)
 		}
 		head := headStates{repo: subject.Repo, head: subject.Head, checks: make([]string, 0, len(reads[index].checks)),
-			pullChecks: reads[index].pullChecks, verificationVersion: version}
+			pullChecks: reads[index].pullChecks, revisionChecks: reads[index].revisionChecks, verificationVersion: version}
 		for i, pr := range subject.PullRequests {
 			if i == 0 || pr.Number != subject.PullRequests[i-1].Number {
 				head.pullRequests = append(head.pullRequests, pr.Number)
 			}
 		}
+		var revisionPlaced map[string]displaymodel.CheckBlock
 		for _, scoped := range reads[index].checks {
 			key := ciBasis{scoped.BlockID, subject.Head}
 			head.checks = append(head.checks, key.check)
@@ -770,7 +800,15 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 				continue
 			}
 			read, proved := reads[index].cis[key.check]
-			head.states = append(head.states, stateAtSubject(placed[key.check], subject, read, proved, derived[key]))
+			check, basis := placed[key.check], subject
+			if len(subject.PullRequests) != 0 && reads[index].revisionOnly[key.check] {
+				basis.PullRequests = nil
+				if revisionPlaced == nil {
+					revisionPlaced = placement.place(checks, &basis)
+				}
+				check = revisionPlaced[key.check]
+			}
+			head.states = append(head.states, stateAtSubject(check, basis, read, proved, derived[key]))
 		}
 		computed.heads = append(computed.heads, head)
 	}
@@ -792,8 +830,11 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkkit.CheckStateSu
 	if conflicted[subject.Head] {
 		own = met
 	}
-	number := subject.PullRequests[0].Number
-	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.Repo, Commit: subject.Head, PullRequest: &number}
+	basis := model.CheckBasis{Kind: model.CheckBasisNamed, Repo: subject.Repo, Commit: subject.Head}
+	if len(subject.PullRequests) != 0 {
+		number := subject.PullRequests[0].Number
+		basis.Kind, basis.PullRequest = model.CheckBasisPullRequest, &number
+	}
 	state := checkkit.SubjectState(own, basis, subject.Repo, read.Fallback, conflicted, ci)
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
@@ -896,12 +937,13 @@ func (p checkStatesPlacement) resultRepo(result displaymodel.CheckResult) string
 	return strings.ToLower(*result.CommitRepo)
 }
 
-func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head string) bool {
-	return result.CommitSHA == head && (p.ownRepo == "" || p.resultRepo(result) == repo)
-}
-
-func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *checkkit.CheckStateSubject) map[string]displaymodel.CheckBlock {
+func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, exact *checkkit.CheckStateSubject) map[string]displaymodel.CheckBlock {
 	placed := make(map[string]displaymodel.CheckBlock, len(checks))
+	pullFree := exact != nil && len(exact.PullRequests) == 0
+	bases := p.bases
+	if exact != nil {
+		bases = []checkStateBasis{{repo: exact.Repo, head: exact.Head}}
+	}
 	for _, check := range checks {
 		scope, valid := checkapply.RepoScope(check.CIRepo)
 		if !valid {
@@ -909,27 +951,25 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 			placed[check.BlockID] = check
 			continue
 		}
-		results := slices.Clone(check.Results)
-		for index := range results {
-			result := &results[index]
-			stands := model.CommitOtherCommit
-			inScope := true
-			if scope != "" {
-				resultRepo, _ := checkapply.RepoScope(p.resultRepo(*result))
-				inScope = scope == resultRepo
-			}
-			switch {
-			case !inScope:
-			case former != nil:
-				if (scope == "" || scope == former.Repo) && p.at(*result, former.Repo, former.Head) {
-					stands = model.CommitAtBasis
+		results := make([]displaymodel.CheckResult, 0, len(check.Results))
+		for _, result := range check.Results {
+			repo := p.resultRepo(result)
+			if pullFree {
+				repo = strings.ToLower(cmp.Or(core.DerefString(result.CommitRepo), p.ownRepo))
+				if result.CommitSHA != exact.Head || repo != exact.Repo {
+					continue
 				}
-			case slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool {
-				return (scope == "" || scope == basis.repo) && p.at(*result, basis.repo, basis.head)
-			}):
+			}
+			stands := model.CommitOtherCommit
+			scopeRepo, _ := checkapply.RepoScope(repo)
+			if (scope == "" || scope == scopeRepo) && slices.ContainsFunc(bases, func(basis checkStateBasis) bool {
+				return (scope == "" || scope == basis.repo) && result.CommitSHA == basis.head &&
+					(p.ownRepo == "" || repo == basis.repo)
+			}) {
 				stands = model.CommitAtBasis
 			}
 			result.CommitStands = &model.ResultCommitStands{Answer: stands}
+			results = append(results, result)
 		}
 		check.Results = results
 		placed[check.BlockID] = check
@@ -1039,9 +1079,11 @@ func (p publishedCheckState) published(state checkStateAt) bool {
 	return p.sameState(state) && sameStringSet(p.results, state.results)
 }
 
-func (p publishedCheckSet) samePullChecks(head headStates) bool {
+func (p publishedCheckSet) sameCheckScopes(head headStates) bool {
 	return p.pullChecks != nil && p.eventSeq == p.pullChecks.EventSeq &&
 		p.pullChecks.VerificationVersion == head.verificationVersion &&
+		(p.pullChecks.RevisionChecks == nil) == (head.revisionChecks == nil) &&
+		slices.Equal(p.pullChecks.RevisionChecks, head.revisionChecks) &&
 		slices.EqualFunc(p.pullChecks.Pulls, head.pullChecks, func(a, b workflowstore.PullCheckScope) bool {
 			return a.Repository == b.Repository && a.Number == b.Number &&
 				a.Branch == b.Branch && slices.Equal(a.Checks, b.Checks)
@@ -1186,7 +1228,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		noticeBasis = beforeTasks.TaskNoticeBasis()
 	}
 	artifact := computed.artifact
-	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]bool{}
+	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]publishedCheckSet{}
 	var stampLegacy bool
 	var scopeCleared bool
 	if taskWorkflow && len(computed.pullScopeOwed) != 0 {
@@ -1204,14 +1246,22 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		var deferred bool
 		set := checkSetKey{head.repo, head.head}
 		setRow, setHeld := sets[set]
+		keptSets[set] = setRow
 		sameSet := setHeld && sameStringSet(setRow.checks, head.checks)
 		listTold := sameSet && setRow.eventSeq != 0
 		wakeForRemoval := setHeld && !sameSet && removalWakesFollowers(head, setRow.checks, published)
+		storeSet := func(seq int64, stamp *int64) error {
+			if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, seq, stamp); err != nil {
+				return err
+			}
+			keptSets[set] = publishedCheckSet{pullRequests: head.pullRequests, pullChecks: &workflowstore.PublishedPullChecks{Pulls: head.pullChecks}}
+			return nil
+		}
 		storeNamedSet := func() error {
 			if listTold || setEventSeq == 0 {
 				return nil
 			}
-			return upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setEventSeq, nil)
+			return storeSet(setEventSeq, nil)
 		}
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
@@ -1256,10 +1306,9 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				return settled, err
 			}
 		}
-		keptSets[set] = true
 		if listTold {
 			stampLegacy = stampLegacy || setRow.unstamped
-			if scopeCleared || setRow.artifact != core.DerefString(artifact) || !setRow.samePullChecks(head) ||
+			if scopeCleared || setRow.artifact != core.DerefString(artifact) || !setRow.sameCheckScopes(head) ||
 				!slices.Equal(slices.Sorted(slices.Values(setRow.pullRequests)), slices.Sorted(slices.Values(head.pullRequests))) {
 				seq := setRow.eventSeq
 				if taskWorkflow {
@@ -1272,7 +1321,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 						return settled, err
 					}
 				}
-				if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, seq, &serial); err != nil {
+				if err := storeSet(seq, &serial); err != nil {
 					return settled, err
 				}
 			}
@@ -1292,13 +1341,14 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				return settled, err
 			}
 		}
-		if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setEventSeq, &serial); err != nil {
+		if err := storeSet(setEventSeq, &serial); err != nil {
 			return settled, err
 		}
 	}
 	if beforeTasks != nil && beforeTasks.Plan.TaskForm() {
-		if err := beforeTasks.RetainProtectedTestEvidence(ctx, tx, func(repo, head string) bool {
-			return keptSets[checkSetKey{strings.ToLower(repo), head}]
+		if err := beforeTasks.RetainProtectedTestEvidence(ctx, tx, func(repo, head, pullRepo string, number int) bool {
+			set := keptSets[checkSetKey{strings.ToLower(repo), head}]
+			return set.pullChecks.IncludesPull(set.pullRequests, pullRepo, number)
 		}); err != nil {
 			return settled, fmt.Errorf("retain the evidence of a protected test of %s: %w", issue, err)
 		}
@@ -1314,7 +1364,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	}
 	var goneSets []checkSetKey
 	for set := range sets {
-		if !keptSets[set] {
+		if _, kept := keptSets[set]; !kept {
 			goneSets = append(goneSets, set)
 			if taskWorkflow {
 				taskHeads[checkSetKey{strings.ToLower(set.repo), set.head}] = true
@@ -1592,7 +1642,8 @@ func upsertCheckStateSet(ctx context.Context, tx pgx.Tx, issue string, set check
 			pull_requests = excluded.pull_requests, event_seq = excluded.event_seq, pull_checks = excluded.pull_checks,
 			verification_serial = coalesce(check_state_sets.verification_serial, excluded.verification_serial)`,
 		issue, set.repo, set.head, artifact, checkkit.NonNilStrings(head.checks), nonNilInts(head.pullRequests), seq, stamp,
-		workflowstore.PublishedPullChecks{EventSeq: seq, VerificationVersion: head.verificationVersion, Pulls: head.pullChecks}); err != nil {
+		workflowstore.PublishedPullChecks{EventSeq: seq, VerificationVersion: head.verificationVersion,
+			Pulls: head.pullChecks, RevisionChecks: head.revisionChecks}); err != nil {
 		return refusedForGood(fmt.Errorf("store the published set of checks at %s of %s: %w", set.head, issue, err), checkStateKey{repo: set.repo, head: set.head})
 	}
 	return nil

@@ -25,11 +25,80 @@ func TestedHead(placement *report.Placement, commit string) string {
 	return placement.Revision
 }
 
-// CompletionHead is the commit whose checks decide a testing report that arrives now: the commit
-// it names, or else the current head of the launch's own pull request. A pull request that a
-// repository rename or reuse put under the launch's name is not the launch's own.
-func (w *TaskWorkflow) CompletionHead(placement *report.Placement, commit string) string {
-	if commit == "" && placement.PullRequest > 0 {
+// PullFreeTestingPlacements reads the selected testers and their inputs in one snapshot.
+func PullFreeTestingPlacements(ctx context.Context, db interface {
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+}, issue string) ([]report.Placement, error) {
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	type candidate struct {
+		attempt string
+		launch  int64
+	}
+	var candidates []candidate
+	err = readTaskRows(ctx, tx, issue, `
+		select a.id::text, a.task, launch.launch
+		from issues i
+		join workflow_task_slots s on s.issue_key = i.key and not s.cancelled
+		join workflow_task_attempts a on a.issue_key = s.issue_key and a.id = coalesce(s.attempt, s.result_attempt)
+		cross join lateral (
+			select l.launch, l.session, l.placement, l.retired from workflow_run_launches l
+			where l.issue_key = a.issue_key and l.run_id = a.id order by l.launch desc limit 1
+		) launch
+		where i.key = $1 and i.closed_at is null and launch.session <> ''
+		  and launch.placement->>'repository' <> '' and launch.placement->>'revision' <> ''
+		  and coalesce(launch.placement->>'pull_request', '0') = '0'
+		  and ((s.attempt = a.id and s.closed_at is null and not launch.retired) or exists (
+			select 1 from workflow_run_reports r
+			where r.issue_key = a.issue_key and r.run_id = a.id and r.launch = launch.launch
+			  and r.state in ('accepted', 'applied') and r.task_decision = 'pass'
+		  ))
+		order by a.id`, func(row pgx.Rows) error {
+		var held candidate
+		var task storedTaskDefinition
+		if err := row.Scan(&held.attempt, &task, &held.launch); err != nil {
+			return err
+		}
+		if task.PlanTask.Testing() {
+			candidates = append(candidates, held)
+		}
+		return nil
+	})
+	if err != nil || len(candidates) == 0 {
+		return nil, err
+	}
+	w, err := readTaskWorkflowFacts(ctx, tx, issue)
+	if err != nil || !w.Open {
+		return nil, err
+	}
+	var placements []report.Placement
+	for _, held := range candidates {
+		a := w.Attempt(held.attempt)
+		if a == nil || w.TaskResultAttempt(w.Slot(a.TaskKey)) != a {
+			continue
+		}
+		launch := a.LatestLaunch()
+		if launch == nil || launch.Number != held.launch || launch.Placement == nil {
+			continue
+		}
+		placement := launch.Placement
+		revisionOnly := false
+		if w.visitTestingCheckTargets(a, placement, placement.Revision, func(_ string, _ *TaskPull, number int) {
+			revisionOnly = revisionOnly || number == 0
+		}) && revisionOnly {
+			placements = append(placements, *placement)
+		}
+	}
+	return placements, nil
+}
+
+// CompletionHead uses the revision bound to a joined launch when its report names no commit.
+// An ordinary testing report can use the current head of the pull request bound to its launch.
+func (w *TaskWorkflow) CompletionHead(attempt *TaskAttempt, placement *report.Placement, commit string) string {
+	if commit == "" && placement.PullRequest > 0 && w.joinedBasisForPlacement(attempt, placement).Attempt == "" {
 		if pull := w.Pull(placement.Repository, placement.PullRequest); pull != nil && commitid.Valid(pull.Head) && !commitid.Zero(pull.Head) {
 			facts := w.pullFacts(pull)
 			if (report.ResultPullRequest{RepositoryID: placement.RepositoryID, PullID: placement.PullID}).MatchesIdentity(facts.repositoryID, facts.pullRequestID) {
@@ -195,7 +264,11 @@ func (w *TaskWorkflow) protectedTestPassStands(a *TaskAttempt) bool {
 		// is pending. Only a previously settled pass on that delivery can stand.
 		return set != nil && w.checkFacts(set).scopePending && w.protectedTestChecksStand(basis, pull, set)
 	}
-	return set == nil && saved.Finalization != "" && basis.CheckRepository == saved.checkRepository() &&
+	facts := w.checkFacts(set)
+	if facts.pullChecks.IncludesPull(facts.pullRequests, basis.Delivery.Repository, basis.Delivery.Number) {
+		return false
+	}
+	return saved.Finalization != "" && basis.CheckRepository == saved.checkRepository() &&
 		basis.Delivery == saved.Delivery && basis.Serial == saved.Serial &&
 		basis.Agent == saved.Agent && basis.Session == saved.Session && slices.Equal(basis.Inputs, saved.Inputs)
 }
@@ -228,17 +301,16 @@ func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, pul
 	return !waiting && !failed
 }
 
-// RetainProtectedTestEvidence keeps a standing test only when settlement removes
-// the exact check set of a protected delivery. A newly published set supersedes
-// that evidence, even if it names the same head.
-func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.Tx, keepsSet func(repo, head string) bool) error {
+// RetainProtectedTestEvidence keeps a standing test when settlement removes its
+// protected pull's check scope. A new publication for that pull supersedes it.
+func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.Tx, keepsPull func(repo, head, pullRepo string, number int) bool) error {
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		if !PlanTask(a.Definition).Testing() || a.Report == nil {
 			continue
 		}
 		if saved := w.byAttempt[a.ID].protectedTestEvidence; saved != nil {
-			if keepsSet(saved.checkRepository(), saved.Delivery.Head) {
+			if keepsPull(saved.checkRepository(), saved.Delivery.Head, saved.Delivery.Repository, saved.Delivery.Number) {
 				if _, err := tx.Exec(ctx, `update workflow_run_reports set protected_test_evidence = null
 					where issue_key = $1 and id = $2`, w.Issue, a.Report.ID); err != nil {
 					return err
@@ -250,7 +322,7 @@ func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.T
 			continue
 		}
 		basis, pull, delivered := w.protectedTestBasis(a)
-		if pull == nil || keepsSet(basis.CheckRepository, basis.Delivery.Head) {
+		if pull == nil || keepsPull(basis.CheckRepository, basis.Delivery.Head, basis.Delivery.Repository, basis.Delivery.Number) {
 			continue
 		}
 		set := w.checkSet(basis.CheckRepository, basis.Delivery.Head)
@@ -376,6 +448,12 @@ func (task PlanTask) ReviewsWork() bool {
 }
 
 func (w *TaskWorkflow) reviewPulls(a *TaskAttempt, placement *report.Placement, head string) []*TaskPull {
+	if joined := w.joinedBasisForPlacement(a, placement); joined.Attempt != "" {
+		if pull := w.ObservedJoinedPull(joined.Pull); pull != nil {
+			return []*TaskPull{pull}
+		}
+		return nil
+	}
 	if placement.PullRequest > 0 {
 		if pull := w.Pull(placement.Repository, placement.PullRequest); pull != nil {
 			return []*TaskPull{pull}
@@ -411,7 +489,7 @@ func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
 		return launch.Placement.PullRequest == 0
 	}
 	for _, pull := range pulls {
-		if pull.GitHubReadiness == nil || w.joiningPull(a, pull) != nil {
+		if pull.GitHubReadiness == nil || w.joiningPull(a, launch.Placement, pull) != nil {
 			continue
 		}
 		if !w.pullHoldsReport(pull, a.Report) {
@@ -431,16 +509,16 @@ func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
 // instead of pull, or nil: the joined pull request of joinedPull, when it holds a's report. The
 // joined pull request's own readiness gates that merge, so a forward merge into pull, or its close
 // before the joined merge, does not hold a's successor.
-func (w *TaskWorkflow) joiningPull(a *TaskAttempt, pull *TaskPull) *TaskPull {
-	return w.joinedPull(a, pull, true)
+func (w *TaskWorkflow) joiningPull(a *TaskAttempt, placement *report.Placement, pull *TaskPull) *TaskPull {
+	return w.joinedPull(a, placement, pull, true)
 }
 
 // joinedPull returns the pull request of a separately merging task that joins an input a attests,
 // or nil. That is so only when pull belongs only to joined inputs and never merges itself (it has
 // no MergeProducer). With holding, the joined pull request must also hold a's report
 // (pullHoldsReport): its head is the reviewed commit, or the gate carried a's receipt to it.
-func (w *TaskWorkflow) joinedPull(a *TaskAttempt, pull *TaskPull, holding bool) *TaskPull {
-	if w.MergeProducer(pull.Repository, pull.Number) != nil {
+func (w *TaskWorkflow) joinedPull(a *TaskAttempt, placement *report.Placement, pull *TaskPull, holding bool) *TaskPull {
+	if w.joinedBasisForPlacement(a, placement).Attempt != "" || w.MergeProducer(pull.Repository, pull.Number) != nil {
 		return nil
 	}
 	for i := range w.Attempts {
@@ -497,7 +575,7 @@ func (w *TaskWorkflow) reviewPassAtALeftHead(a *TaskAttempt) bool {
 	head := a.Report.Commit
 	for _, pull := range w.reviewPulls(a, launch.Placement, head) {
 		at := head
-		if joined := w.joiningPull(a, pull); joined != nil {
+		if joined := w.joiningPull(a, launch.Placement, pull); joined != nil {
 			pull, at = joined, joined.Head
 		}
 		if pull.Head == at && pull.State != "closed" {
@@ -545,7 +623,7 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 		// (MergeEvidenceReads.JoinedContains) still decides whether the joined head keeps the
 		// reviewed commit, and so whether the joined merge carries the review. Without such a pull
 		// request the review keeps reading its own.
-		joined := w.joinedPull(a, pull, false)
+		joined := w.joinedPull(a, placement, pull, false)
 		if joined != nil {
 			pull = joined
 		}

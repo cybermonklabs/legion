@@ -1566,6 +1566,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
   The settler publishes the applicable check IDs for each pull at its current and retained heads, with its branch and the selected Verification version.
+  A tester without an applicable pull request gets a separate scope with the checks that name no branch, even when a pull request has the same commit.
   A generated merger, tester judgment and repair use that scope, not the union of checks at a shared commit.
   Missing or stale scope holds a merge.
   An explicitly empty scope adds no check gate.

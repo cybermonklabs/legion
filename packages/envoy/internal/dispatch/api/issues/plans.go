@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
 	"net/http"
 
 	"reflect"
@@ -565,6 +564,12 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
+	if write.taskForm && (write.previous == nil || write.previous.ID != write.written.ID ||
+		!samePlanTaskStructure(write.previous.Tasks, heldAttestForms(write.previous.Tasks, write.written.Tasks))) {
+		if err := requireJoinedAttestationInputs(ctx, tx, write.trees, write.written); err != nil {
+			return nil, nil, err
+		}
+	}
 	selected, err := workflowstore.NewestPlan(ctx, tx, write.issue)
 	if err != nil || selected == nil || selected.ID != write.written.ID {
 		return nil, nil, err
@@ -598,6 +603,18 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 	}
 	return selected, eligibility, nil
+}
+
+func requireJoinedAttestationInputs(ctx context.Context, tx pgx.Tx, trees *treelocks.Trees, plan *workflowstore.Plan) error {
+	var holder treelocks.Holder
+	if trees != nil {
+		holder = trees
+	}
+	problem, err := workflowstore.NewDependencyGraph(tx, holder).AttestationPlanProblem(ctx, plan)
+	if err != nil || problem == "" {
+		return err
+	}
+	return core.Errorf(apicode.PlanInput, "%s", problem)
 }
 
 func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor,

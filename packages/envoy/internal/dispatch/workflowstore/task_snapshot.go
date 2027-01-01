@@ -51,6 +51,7 @@ type taskAttemptState struct {
 	custodyReleased  bool
 	launchBindings   map[int64]string
 	launchRoleTypes  map[int64]string
+	joinedLaunches   map[int64]JoinedLaunchBasis
 	revokedByFold    bool
 }
 
@@ -78,12 +79,14 @@ type taskCheckState struct {
 	scopeStampMismatch bool
 }
 
-// PublishedPullChecks records which published states belong to each pull.
-// The event cursor binds the projection to the containing check state set.
+// PublishedPullChecks records the checks that apply to each pull and the checks that apply
+// at the revision without a pull. A nil revision scope means it was not published.
+// The event cursor binds both scopes to the stored check set.
 type PublishedPullChecks struct {
 	EventSeq            int64            `json:"event_seq"`
 	VerificationVersion int              `json:"verification_version"`
 	Pulls               []PullCheckScope `json:"pulls"`
+	RevisionChecks      []string         `json:"revision_checks"`
 }
 
 type PullCheckScope struct {
@@ -91,6 +94,20 @@ type PullCheckScope struct {
 	Number     int      `json:"number"`
 	Branch     string   `json:"branch"`
 	Checks     []string `json:"checks"`
+}
+
+// IncludesPull reports whether the publication includes the exact pull.
+// Number-only publications predate the repository-specific scopes.
+func (scope *PublishedPullChecks) IncludesPull(numbers []int, repository string, number int) bool {
+	if !slices.Contains(numbers, number) {
+		return false
+	}
+	if scope == nil || scope.Pulls == nil {
+		return true
+	}
+	return slices.ContainsFunc(scope.Pulls, func(pull PullCheckScope) bool {
+		return pull.Number == number && strings.EqualFold(pull.Repository, repository)
+	})
 }
 
 type MergeInclusion struct {
@@ -810,6 +827,7 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		}
 		a.Definition, a.Authority, a.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TaskAuthority, stored.TeamIssue
 		w.byAttempt[a.ID] = taskAttemptState{round: round, launchRoleTypes: stored.LaunchRoleTypes,
+			joinedLaunches:  stored.JoinedLaunches,
 			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold}
 		w.addAttempt(a)
 		return nil
@@ -1210,13 +1228,24 @@ func (w *TaskWorkflow) taskPullChecks(set *TaskCheckSet, facts taskCheckState, p
 	return w.scopedPullChecks(set, facts, pull)
 }
 
-// A revision-only launch can name a pull through the work it was taken to
-// attest. Only its recorded inputs at that revision can supply pull authority.
+// A revision-only launch uses its saved join or the common revision of its attested producers in that repository.
 func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *report.Placement, head string, visit func(string, *TaskPull, int)) bool {
 	if head == "" {
 		return false
 	}
 	repo := placement.Repository
+	if joined := w.joinedBasisForPlacement(a, placement); joined.Attempt != "" {
+		if joined.Pull == nil {
+			visit(repo, nil, 0)
+			return true
+		}
+		pull := w.ObservedJoinedPull(joined.Pull)
+		if pull == nil {
+			return false
+		}
+		visit(w.pullCheckRepository(pull), pull, pull.Number)
+		return true
+	}
 	if number := placement.PullRequest; number > 0 {
 		pull := w.Pull(repo, number)
 		if pull != nil {
@@ -1225,40 +1254,59 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		visit(repo, pull, number)
 		return true
 	}
-	hasProducer, matched, known := false, false, true
+	var pulls []*TaskPull
+	produced, matched := false, false
 	for _, edge := range a.Inputs {
 		if !edge.Attests {
 			continue
 		}
 		input := w.Attempt(edge.Attempt)
 		if input == nil {
-			known = false
-			continue
+			return false
 		}
 		if !PlanTask(input.Definition).ProducesWork() {
 			continue
 		}
-		hasProducer = true
+		produced = true
 		if input.Report == nil {
-			known = false
+			return false
+		}
+		named := ResultPullRequest(input)
+		var localPull *TaskPull
+		if named != nil {
+			pull := w.Pull(named.Repository, named.Number)
+			if pull != nil && (strings.EqualFold(repo, pull.Repository) || strings.EqualFold(repo, w.pullCheckRepository(pull))) {
+				localPull = pull
+			}
+		}
+		launch := launchOfReport(input)
+		if launch != nil && launch.Placement.Repository != "" && !strings.EqualFold(launch.Placement.Repository, repo) &&
+			localPull == nil && (named == nil || !strings.EqualFold(named.Repository, repo)) {
 			continue
 		}
 		if input.Report.Commit != head {
-			continue
+			return false
 		}
-		pull := w.ReportedPull(input)
-		if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
-			known = false
-			continue
+		if named != nil {
+			if localPull == nil {
+				return false
+			}
+			pulls = append(pulls, localPull)
+		} else if launch == nil || !strings.EqualFold(launch.Placement.Repository, repo) {
+			return false
 		}
 		matched = true
+	}
+	if produced && !matched {
+		return false
+	}
+	if len(pulls) == 0 {
+		visit(repo, nil, 0)
+	}
+	for _, pull := range pulls {
 		visit(w.pullCheckRepository(pull), pull, pull.Number)
 	}
-	if !hasProducer && known {
-		visit(repo, nil, 0)
-		return true
-	}
-	return matched && known
+	return true
 }
 
 // ReviewInputPull finds the current pull named by the review's attested producer results.
@@ -1393,13 +1441,15 @@ func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placeme
 			return
 		}
 		var ids []string
+		var known bool
 		if number > 0 {
-			var known bool
 			ids, known = w.taskPullChecks(set, facts, pull, number)
-			if !known {
-				scopeKnown, unownedOpen = false, unownedOpen || len(owners) == 0
-				return
-			}
+		} else {
+			ids, known = w.testingRevisionChecks(facts)
+		}
+		if !known {
+			scopeKnown, unownedOpen = false, unownedOpen || len(owners) == 0
+			return
 		}
 		pending, failure, names := testingCheckVerdicts(set, ids)
 		waiting, failed = waiting || pending, failed || failure
@@ -1420,6 +1470,18 @@ func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placeme
 		return report.TaskFail, serial, result
 	}
 	return report.TaskPass, serial, result
+}
+
+func (w *TaskWorkflow) testingRevisionChecks(facts taskCheckState) ([]string, bool) {
+	scope := facts.pullChecks
+	if scope == nil || scope.RevisionChecks == nil {
+		return nil, len(facts.pullRequests) == 0 && (scope == nil || len(scope.Pulls) == 0)
+	}
+	if w.verificationArtifact != "" && (facts.checkArtifact != w.verificationArtifact ||
+		scope.VerificationVersion != w.verificationVersion) {
+		return nil, false
+	}
+	return scope.RevisionChecks, true
 }
 
 // attestedPullOwners names the attested inputs whose reported pull request is pull. Inputs that
@@ -1729,19 +1791,26 @@ func selectedAttempt(slot *TaskSlot, attempt *TaskAttempt) bool {
 }
 
 func (w *TaskWorkflow) inputStillStands(input *TaskAttempt) bool {
+	return w.standingInputResult(input) != nil
+}
+
+func (w *TaskWorkflow) standingInputResult(input *TaskAttempt) *TaskAttempt {
 	slot := w.Slot(input.TaskKey)
-	fix := w.TaskResultAttempt(slot)
-	if fix == nil || input.Report == nil {
-		return false
+	result := w.TaskResultAttempt(slot)
+	if result == nil || input.Report == nil {
+		return nil
 	}
-	if fix == input {
-		return input.Delivered || input.Decision == report.TaskPass && !w.byTaskKey[slot.Key].failedWhenClosed
+	if result == input {
+		if input.Delivered || input.Decision == report.TaskPass && !w.byTaskKey[slot.Key].failedWhenClosed {
+			return input
+		}
+		return nil
 	}
-	if slot.ClosedAt != nil {
-		return false
+	if slot.ClosedAt == nil && result.Previous == input.ID && result.FixCheck != "" && result.Report != nil &&
+		result.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == result.Report.Commit {
+		return result
 	}
-	return fix.Previous == input.ID && fix.FixCheck != "" && fix.Report != nil &&
-		fix.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == fix.Report.Commit
+	return nil
 }
 
 // holdJoinedDeliveries keeps a joined delivery undelivered until its merged pull request holds the

@@ -91,14 +91,15 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 			return err
 		}
 		opening := taskLaunchOpeningPull(workflow, a)
-		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input, turn, opening, write.defaultHead,
+		choice, err := taskLaunchPlacement(ctx, tx, workflow, a, input, turn, opening, write.defaultHead,
 			func(repository string, pull int) (workflowstore.TaskPullHead, error) {
 				return workflowstore.ReadTaskPullHead(ctx, tx, repository, pull)
 			})
 		if err != nil {
 			return err
 		}
-		if !workflow.CheckInputRevisionMatches(a, placement) {
+		placement := choice.placement
+		if choice.join.Attempt == "" && !workflow.CheckInputRevisionMatches(a, placement) {
 			return nil
 		}
 		comparison = workflow.ReviewComparisonSubject(a, placement)

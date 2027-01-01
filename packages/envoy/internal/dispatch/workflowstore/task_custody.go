@@ -40,9 +40,10 @@ type (
 type storedTaskDefinition struct {
 	PlanTask
 	TaskAuthority
-	CustodyPrevious *string          `json:"custody_previous,omitempty"`
-	LaunchRoleTypes map[int64]string `json:"launch_role_types,omitempty"`
-	RevokedByFold   bool             `json:"revoked_by_fold,omitempty"`
+	CustodyPrevious *string                     `json:"custody_previous,omitempty"`
+	LaunchRoleTypes map[int64]string            `json:"launch_role_types,omitempty"`
+	JoinedLaunches  map[int64]JoinedLaunchBasis `json:"joined_launches,omitempty"`
+	RevokedByFold   bool                        `json:"revoked_by_fold,omitempty"`
 }
 
 // RevokeFoldedTaskAttempts fences the source issue's selected attempts while leaving their release grants in place.

@@ -129,11 +129,16 @@ func TestOverlappingFailureGroupsCombineThroughTheSharedCheck(t *testing.T) {
 	t.Parallel()
 	const head = apitest.TaskWorkflowHead
 	check := func(id string, attests ...string) map[string]any {
-		return map[string]any{"id": id, "role": "reviewer", "attests": attests}
+		task := map[string]any{"id": id, "role": "reviewer", "attests": attests}
+		if len(attests) > 1 {
+			task["needs"] = []string{"join"}
+		}
+		return task
 	}
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "a", "role": "implementer"}, map[string]any{"id": "b", "role": "implementer"},
 		map[string]any{"id": "c", "role": "implementer"},
+		map[string]any{"id": "join", "role": "joiner", "needs": []string{"a", "b", "c"}, "merges": false},
 		check("t", "a"), check("w", "a", "b"), check("r", "b", "c"), check("s", "c"))
 	attempts := make(map[string]string)
 	for _, id := range []string{"a", "b", "c"} {
@@ -142,6 +147,10 @@ func TestOverlappingFailureGroupsCombineThroughTheSharedCheck(t *testing.T) {
 		f.ReportFor(t, attempts[id], f.ConfirmAt(t, attempts[id], author, head), author,
 			report.Facts{Summary: "Implemented " + id, Commit: head, Body: "{}"})
 	}
+	join := f.Take(t, "join", f.Team)
+	joiner := f.Worker(t, "session-overlap-joiner")
+	f.ReportFor(t, join, f.ConfirmAt(t, join, joiner, head), joiner,
+		report.Facts{Summary: "Joined A, B and C at the common revision", Commit: head, Body: "{}"})
 	bindings := make(map[string]string)
 	workers := make(map[string]testserver.TourCaller)
 	for _, id := range []string{"t", "w", "r", "s"} {

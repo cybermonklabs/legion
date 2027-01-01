@@ -378,14 +378,15 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		return nil, err
 	}
 	opening := taskLaunchOpeningPull(workflow, a)
-	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, turn, opening, write.defaultHead,
+	choice, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, turn, opening, write.defaultHead,
 		func(repository string, pull int) (workflowstore.TaskPullHead, error) {
 			return readLockedTaskPullHead(ctx, write.tx, repository, pull)
 		})
 	if err != nil {
 		return nil, err
 	}
-	if !workflow.CheckInputRevisionMatches(a, placement) {
+	placement := choice.placement
+	if choice.join.Attempt == "" && !workflow.CheckInputRevisionMatches(a, placement) {
 		return nil, core.ErrReportStale
 	}
 	if input.Session != "" {
@@ -435,6 +436,15 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, write.reviewComparison, write.reviewComparisonSupported)
 	if err != nil {
 		return nil, legionkit.TaskWriteError(err)
+	}
+	if err := workflow.RecordJoinedLaunchBasis(ctx, write.tx, a, number, choice.join); err != nil {
+		return nil, err
+	}
+	if workflowstore.PlanTask(a.Definition).Testing() && placement.PullRequest == 0 &&
+		placement.Repository != "" && placement.Revision != "" && launch.Session != "" && !legionkit.HasBoundTaskSession(a, number) {
+		if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
+			return nil, err
+		}
 	}
 	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
 		return nil, legionkit.TaskWriteError(err)
@@ -508,8 +518,14 @@ func unconfirmedLaunchPull(pull report.ResultPullRequest, reason string) error {
 		"Dispatch cannot confirm the identity of %s#%d yet: %s. A GitHub pull_request webhook (/webhook/github) records both IDs when the pull request is opened or updated. Confirm the launch again.", pull.Repository, pull.Number, reason)
 }
 
+type taskLaunchChoice struct {
+	placement *report.Placement
+	join      workflowstore.JoinedLaunchBasis
+}
+
 func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
-	input report.Binding, turn workflowstore.LaunchTurn, opening *report.ResultPullRequest, defaultHead taskLaunchHead, pullHead taskPullHeadReader) (*report.Placement, error) {
+	input report.Binding, turn workflowstore.LaunchTurn, opening *report.ResultPullRequest, defaultHead taskLaunchHead, pullHead taskPullHeadReader) (*taskLaunchChoice, error) {
+	request := input
 	requested, err := taskLaunchCapabilityRepository(workflow, a, input.Repository)
 	if err != nil {
 		return nil, err
@@ -539,7 +555,8 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if !assigned.MatchesIdentity(a.PreparedPlacement.RepositoryID, a.PreparedPlacement.PullID) {
 			return nil, core.ErrReportStale
 		}
-		return preparedTaskLaunchPlacement(workflow.Issue, a, input, pullHead)
+		placement, err := preparedTaskLaunchPlacement(workflow.Issue, a, input, pullHead)
+		return &taskLaunchChoice{placement: placement}, err
 	}
 	input.Repository = requested
 	var currentHead string
@@ -576,8 +593,10 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	if latest != nil {
 		p := latest.Placement
+		join := workflow.JoinedLaunchBasis(a, latest.Number)
+		original := join.MatchesRequest(request) && (turn.Number == latest.Number || latest.Retired && turn.Next)
 		if p == nil || input.Repository != "" && !strings.EqualFold(input.Repository, p.Repository) ||
-			input.Revision != "" && input.Revision != p.Revision || input.PullRequest != 0 && input.PullRequest != p.PullRequest {
+			input.Revision != "" && input.Revision != p.Revision && !original || input.PullRequest != 0 && input.PullRequest != p.PullRequest {
 			return nil, core.ErrReportStale
 		}
 		active := !latest.Retired && latest.Number == turn.Number && latest.Session != "" && latest.Session == input.Session
@@ -587,7 +606,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			(production || !active) && (!commitid.Valid(currentHead) || p.Revision != currentHead)) {
 			return nil, core.ErrReportStale
 		}
-		if afterCheckoutMismatch(latest, turn) && assigned == nil && p.PullRequest > 0 {
+		if join.Attempt == "" && afterCheckoutMismatch(latest, turn) && assigned == nil && p.PullRequest > 0 {
 			if reviewInputs && workflow.ReviewInputPull(a, p) == nil {
 				return nil, core.ErrReportStale
 			}
@@ -600,9 +619,9 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if legacyProduction && turn.Number > latest.Number {
 			placement := *p
 			placement.RepositoryID, placement.PullID = assigned.RepositoryID, assigned.PullID
-			return &placement, nil
+			p = &placement
 		}
-		return p, nil
+		return &taskLaunchChoice{placement: p, join: join.WithRequest(request)}, nil
 	}
 	workspace, placeKey := "issue", workflow.Issue
 	if a.Definition.Workspace != nil && *a.Definition.Workspace != "issue" {
@@ -620,7 +639,48 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	place := &report.Placement{Workspace: workspace, PlaceKey: placeKey, Repository: repo,
 		Revision: input.Revision, PullRequest: input.PullRequest}
-	if assigned != nil {
+	var basis workflowstore.JoinedLaunchBasis
+	if assigned == nil {
+		joinedRepo, problem := workflow.JoinedCheckRepository(a)
+		if problem != "" {
+			return nil, core.Errorf(apicode.RunReportInput, "%s", problem)
+		}
+		if joinedRepo != "" {
+			if input.Repository != "" && !strings.EqualFold(input.Repository, joinedRepo) {
+				return nil, core.ErrReportStale
+			}
+			place.Repository = joinedRepo
+		}
+		joined, unjoined, err := workflow.JoinedAttestationInput(ctx, tx, a, place.Repository)
+		if err != nil {
+			return nil, err
+		}
+		if len(unjoined) != 0 {
+			return nil, core.Errorf(apicode.RunReportInput,
+				"task %s has no reported join of its attested inputs (%s). Run a join that took those inputs", a.Definition.ID, strings.Join(unjoined, ", "))
+		}
+		if joined != nil {
+			basis = workflowstore.JoinedLaunchBasis{Attempt: joined.ID, Pull: workflow.JoinedReportPull(joined, place.Repository)}.WithRequest(request)
+			if basis.Pull != nil || input.PullRequest != 0 {
+				pull := workflow.ObservedJoinedPull(basis.Pull)
+				if pull == nil || pull.Head != joined.Report.Commit ||
+					!strings.EqualFold(pull.HeadRepository, place.Repository) || pull.State != "open" && pull.State != "merged" ||
+					input.PullRequest != 0 && (pull.Number != input.PullRequest || input.Revision != "" && input.Revision != pull.Head) {
+					return nil, core.ErrReportStale
+				}
+			}
+			if basis.Pull != nil {
+				place.PullRequest = basis.Pull.Number
+				if !reviewInputs {
+					place.RepositoryID, place.PullID = basis.Pull.RepositoryID, basis.Pull.PullID
+				}
+			}
+			place.Revision = joined.Report.Commit
+		}
+	}
+	switch {
+	case basis.Attempt != "":
+	case assigned != nil:
 		if !strings.EqualFold(place.Repository, assigned.Repository) ||
 			input.PullRequest != 0 && input.PullRequest != assigned.Number ||
 			!commitid.Valid(currentHead) || input.Revision != "" && input.Revision != currentHead {
@@ -628,7 +688,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		}
 		place.Repository, place.PullRequest, place.Revision = strings.ToLower(assigned.Repository), assigned.Number, currentHead
 		place.RepositoryID, place.PullID = assigned.RepositoryID, assigned.PullID
-	} else if reviewInputs {
+	case reviewInputs:
 		pull := workflow.ReviewInputPull(a, place)
 		if input.PullRequest != 0 && (pull == nil || input.PullRequest != pull.Number) {
 			return nil, core.ErrReportStale
@@ -636,11 +696,13 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if pull != nil {
 			place.PullRequest, place.Revision = pull.Number, pull.Head
 		}
-	} else if pull := workflow.Pull(place.Repository, place.PullRequest); pull != nil {
-		if place.Revision != "" && place.Revision != pull.Head {
-			return nil, core.ErrReportStale
+	default:
+		if pull := workflow.Pull(place.Repository, place.PullRequest); pull != nil {
+			if place.Revision != "" && place.Revision != pull.Head {
+				return nil, core.ErrReportStale
+			}
+			place.Revision = pull.Head
 		}
-		place.Revision = pull.Head
 	}
 	if workspace != "issue" && place.Revision == "" && defaultHead.repository == place.Repository {
 		place.Revision = defaultHead.revision
@@ -650,7 +712,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		place.PullRequest > 0 && place.Repository == "" || workspace != "issue" && (place.Revision == "" || place.Repository == "") {
 		return nil, core.Errorf(apicode.RunReportInput, "the placement requires a valid repository, revision and pull request where applicable")
 	}
-	return place, nil
+	return &taskLaunchChoice{placement: place, join: basis}, nil
 }
 
 func preparedTaskLaunchPlacement(issue string, attempt *workflowstore.TaskAttempt,
