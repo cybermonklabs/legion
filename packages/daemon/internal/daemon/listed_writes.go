@@ -62,17 +62,18 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 // that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
 // event log up to the listing shows no such move.
 func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, int64, error) {
-	change, todo, err := w.listingProof(ctx, recorded, listed)
+	change, todo, err := w.listingProof(ctx, recorded, listed, false)
 	return change, todo.move, err
 }
 
 type todoProof struct {
-	move    int64
-	refused bool
-	replay  []intake.IssueHint
+	move          int64
+	refused       bool
+	replay        []intake.IssueHint
+	orderedReplay bool
 }
 
-func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
+func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue, replayStatus bool) (*intake.StatusChange, todoProof, error) {
 	if unprovenTodoChild(*recorded, listed) {
 		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
 		return nil, todo, err
@@ -113,6 +114,12 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 		}
 		if events, err = w.listedEvents(ctx, *recorded, after); err != nil {
 			return nil, todoProof{}, err
+		}
+	}
+	if replayStatus && !w.taskIssues.statusReplayedThrough(recorded.Key, listed.Seq) {
+		replay, err := intake.ListedTaskStatusReplay(events, recorded.Key, recorded.LastDispatchSeq, listed.Seq, listed.Parent != "")
+		if err != nil || len(replay) > 0 {
+			return nil, todoProof{replay: replay, orderedReplay: true}, err
 		}
 	}
 	todo, err := w.authorizedTodoMove(ctx, *recorded, events, listed.Seq)
@@ -319,16 +326,21 @@ func (w *workflowRuntime) untakenEvents(ctx context.Context, events []intake.Iss
 }
 
 type listedReplay struct {
-	events []intake.IssueHint
-	listed intake.IssueHint
+	events  []intake.IssueHint
+	listed  intake.IssueHint
+	ordered bool
 }
 
-func (w *workflowRuntime) replayListedStops(ctx context.Context, events []intake.IssueHint, listed intake.IssueHint) {
+func (w *workflowRuntime) replayListedEvents(ctx context.Context, events []intake.IssueHint, listed intake.IssueHint, ordered bool) {
 	if w.taskIssues == nil {
 		return
 	}
-	w.log.Info("workflow: a listing takes no issue whose event log holds a stop after its record that the listing would pass; the issue worker applies each event at its own sequence",
+	w.log.Info("workflow: a listing leaves the issue's history to the issue worker, which applies each event at its own sequence",
 		"issue", listed.Issue, "listed", listed.Revision, "events", len(events))
+	if ordered {
+		w.taskIssues.startListedStatusReplay(ctx, listedReplay{events: events, listed: listed, ordered: true})
+		return
+	}
 	w.offerListedEvents(ctx, events, listed, func(rest []intake.IssueHint) { w.taskIssues.deferReplay(rest, listed) })
 }
 
