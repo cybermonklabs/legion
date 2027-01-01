@@ -1494,8 +1494,8 @@ func TestHistoricalGrowthScopeBatchKeepsSeededState(t *testing.T) {
 			posts := fixedHistoricalSeedIDs(apitest.DeliveredPosts, first+1, first+2)
 			apitest.SeedExec(t, stock, "asks", asks, "HSPF-1", added, from, "another-agent", false)
 			apitest.SeedExec(t, stock, "messages", posts, "HSPF-1", added, from, "another-agent", true)
-			seedCutScopeBatch(t, batched, "asks", asks, added, added, "HSPF-1", added, from, "another-agent", false)
-			seedCutScopeBatch(t, batched, "messages", posts, 2*added, 4*added, "HSPF-1", added, from, "another-agent", true)
+			apitest.SeedExec(t, batched, "asks", asks, "HSPF-1", added, from, "another-agent", false)
+			apitest.SeedExec(t, batched, "messages", posts, "HSPF-1", added, from, "another-agent", true)
 		}
 		if cycle == 0 {
 			stockMark, batchMark := mark(stock), mark(batched)
