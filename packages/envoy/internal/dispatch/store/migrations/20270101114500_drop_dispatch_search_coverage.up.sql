@@ -7,4 +7,5 @@
 -- A release that serves beside this schema does not call it either, so it goes on as before.
 --
 -- drop function locks the function alone.
+-- squawk-ignore ban-drop-function
 drop function public.dispatch_search_coverage(text);
