@@ -10,6 +10,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 
+/// The file of a program of this package, by what its `CARGO_BIN_EXE_` says. Cargo says the whole path. Bazel says one from where the
+/// test starts, and a link is there.
+pub fn program(at: &str) -> &'static str {
+    std::fs::canonicalize(at).expect(at).into_os_string().into_string().expect(at).leak()
+}
+
 /// A directory of its own for one test, which goes away with it.
 pub struct Scratch {
     pub at: PathBuf,

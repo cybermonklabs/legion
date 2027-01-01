@@ -141,7 +141,7 @@ impl End {
 }
 
 fn pair() -> &'static str {
-    env!("CARGO_BIN_EXE_pair")
+    common::program(env!("CARGO_BIN_EXE_pair"))
 }
 
 /// The files with more than one name, by all their names.

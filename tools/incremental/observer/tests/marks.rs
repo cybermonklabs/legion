@@ -7,14 +7,15 @@ mod common;
 use common::{Lists, Map, Scratch, Worker, asked, copy_program, files, settings, time};
 use observer::{Ask, Got, Seen, Settings, Way, answer};
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 /// For the toy worker: starts a helper that has only its second thread by the time of its first answer. Of such a process the
 /// kernel says that it has ended.
-const STARTS_ANOTHER_THREAD: &str = concat!("starts ", env!("CARGO_BIN_EXE_odd"), " answers");
+static STARTS_ANOTHER_THREAD: LazyLock<String> = LazyLock::new(|| format!("starts {} answers", *ODD));
 
 /// The toy worker.
 fn worker() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_toy-worker"))
+    PathBuf::from(common::program(env!("CARGO_BIN_EXE_toy-worker")))
 }
 
 /// A scratch directory with files to read, and marks in it.
@@ -32,7 +33,7 @@ fn ready_in(scratch: Scratch) -> (Scratch, Settings) {
     (scratch, settings)
 }
 
-const ODD: &str = env!("CARGO_BIN_EXE_odd");
+static ODD: LazyLock<&str> = LazyLock::new(|| common::program(env!("CARGO_BIN_EXE_odd")));
 
 fn start(settings: &Settings, root: &std::path::Path) -> Worker {
     Worker::start(&[worker().to_str().expect("its path")], root, settings)
@@ -199,7 +200,7 @@ fn a_process_that_outlives_its_unit_is_named_and_its_unit_has_no_record() {
     for order in ["begin one", "child c.txt", "end one", "wait"] {
         worker.ask(order);
     }
-    for order in ["begin two", STARTS_ANOTHER_THREAD, "ask c.txt", "end two"] {
+    for order in ["begin two", &STARTS_ANOTHER_THREAD, "ask c.txt", "end two"] {
         assert_eq!(worker.ask(order), "ok", "{order}");
     }
     for unit in ["one", "two"] {
@@ -226,7 +227,7 @@ fn a_process_that_writes_after_its_unit_by_its_second_thread_is_named() {
     for (by_a_child, name) in [(false, "writes-late"), (true, "writes-late-below")] {
         let (scratch, settings) = ready(name);
         // It has both ends of its input, so that has no end of its own.
-        scratch.write("starts.sh", &format!("mkfifo in; {ODD} writes <>in &\n"));
+        scratch.write("starts.sh", &format!("mkfifo in; {} writes <>in &\n", *ODD));
         let mut worker = start(&settings, &scratch.at);
         let writes = |worker: &mut Worker, file: &str| {
             match by_a_child {
@@ -235,7 +236,7 @@ fn a_process_that_writes_after_its_unit_by_its_second_thread_is_named() {
             }
             its_number(&scratch.at.join(file))
         };
-        let starts = if by_a_child { "runs /bin/sh starts.sh".to_owned() } else { format!("starts {ODD} writes") };
+        let starts = if by_a_child { "runs /bin/sh starts.sh".to_owned() } else { format!("starts {} writes", *ODD) };
         assert_eq!((worker.ask("begin one"), worker.ask(&starts)), ("ok".to_owned(), "ok".to_owned()));
         let pid = writes(&mut worker, "early.txt");
         assert_eq!(worker.ask("end one"), "ok");
@@ -254,7 +255,7 @@ fn who_ends_the_work_ends_each_orphan_of_it() {
     use std::os::unix::fs::OpenOptionsExt;
     let (scratch, settings) = ready("ends-orphans");
     // It has both ends of its input, so that has no end of its own.
-    let line = format!("mkfifo in; ({} answers <>in & echo $!); echo a.txt > in; read stop", env!("CARGO_BIN_EXE_odd"));
+    let line = format!("mkfifo in; ({} answers <>in & echo $!); echo a.txt > in; read stop", *ODD);
     let mut worker = Worker::start(&["/bin/sh", "-c", &line], &scratch.at, &settings);
     let orphan: i32 = worker.hear().parse().expect("its number");
     assert_eq!(worker.hear(), "a");
@@ -1097,7 +1098,7 @@ fn units_that_link_the_same_file_at_the_same_time_have_no_gap() {
     settings.accepted.push(observer::PLUG_IN.to_owned()); // the shell that starts them reads for all
     std::thread::sleep(std::time::Duration::from_millis(100));
     let units = ["one", "two", "three", "four"];
-    let line: String = units.iter().map(|unit| format!("{ODD} links-often {unit} a.txt 300 & ")).collect();
+    let line: String = units.iter().map(|unit| format!("{} links-often {unit} a.txt 300 & ", *ODD)).collect();
     let command = ["/bin/sh".into(), "-c".into(), std::ffi::OsString::from(format!("{line} wait"))];
     let mark = settings.mark.clone().unwrap().into_os_string();
     let env = [("PATH".to_owned(), "/usr/bin:/bin".into()), (observer::MARK.to_owned(), mark)];
@@ -1499,7 +1500,7 @@ fn what_a_helper_read_for_one_unit_counts_for_the_next() {
         "helper-before",
     );
     asks_a_helper(
-        &[STARTS_ANOTHER_THREAD, "begin one", "ask a.txt", "end one", "begin two", "ask b.txt", "end two"],
+        &[&STARTS_ANOTHER_THREAD, "begin one", "ask a.txt", "end one", "begin two", "ask b.txt", "end two"],
         "helper-by-its-second-thread",
     );
     asks_a_helper(

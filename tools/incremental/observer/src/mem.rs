@@ -1470,7 +1470,7 @@ pub(crate) mod tests {
                     pin();
                     let last = sched_param { sched_priority: 0 };
                     assert_eq!(unsafe { sched_setscheduler(0, SCHED_IDLE, &raw const last) }, 0);
-                    say.send(unsafe { gettid() }).unwrap();
+                    say.send(crate::guard::gettid()).unwrap();
                     let file = unsafe { syscall(SYS_openat, args[0], args[1], args[2], args[3], args[4], args[5]) };
                     is_made.store(true, SeqCst);
                     unsafe { close(file as i32) };
@@ -1782,8 +1782,10 @@ pub(crate) mod tests {
             }
         }
         let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
-        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
-        let (path, mut stack) = (std::ffi::CString::new(file).unwrap(), vec![0u128; 4096]);
+        let file = std::env::temp_dir().join(format!("observer-open-{}", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        let (path, mut stack) =
+            (std::ffi::CString::new(file.as_os_str().as_encoded_bytes()).unwrap(), vec![0u128; 4096]);
         let top = stack.as_mut_ptr_range().end;
         let before = now();
         let pid = forked(|| unsafe {
@@ -1812,7 +1814,8 @@ pub(crate) mod tests {
         assert_eq!(is_there, (false, false));
         assert!(left.iter().any(|(one, _)| *one == pid), "{left:?}");
         use std::os::unix::fs::MetadataExt;
-        let of = std::fs::metadata(file).unwrap();
+        let of = std::fs::metadata(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
         assert!(open.is_some_and(|open| open.contains(&(of.dev(), of.ino()))), "what it has open");
         assert!(has_ended(pid) && is_over(pid));
     }

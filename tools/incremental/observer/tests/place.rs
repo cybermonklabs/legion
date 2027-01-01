@@ -8,8 +8,9 @@ use observer::{Ask, Settings};
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::Path;
+use std::sync::LazyLock;
 
-const ODD: &str = env!("CARGO_BIN_EXE_odd");
+static ODD: LazyLock<&str> = LazyLock::new(|| common::program(env!("CARGO_BIN_EXE_odd")));
 
 /// Whether this program has the question, started in `dir` with this in `WHERE`.
 fn knows(root: &Path, dir: &Path, words: &[&str], given: &str) -> bool {
@@ -33,27 +34,29 @@ fn all_of(root: &Path, dir: &Path, words: &[&str], given: &str, places: &[(&str,
 }
 
 /// Each way to the variables that a process was started with. No library call shows what the kernel hands out.
-const ENVIRON: &[&[&str]] = &[
-    &["/bin/cat", "/proc/self/environ"],
-    &["/bin/cat", "/proc/thread-self/environ"],
-    &["/usr/bin/env", "-C", "/proc/self", "cat", "environ"],
-    &[ODD, "raw", "openat", "/proc/self/environ"],
-    // By its number.
-    &[ODD, "own-reads", "environ"],
-    &[ODD, "own-reads", "task", "environ"],
-];
+static ENVIRON: LazyLock<[Vec<&str>; 6]> = LazyLock::new(|| {
+    [
+        vec!["/bin/cat", "/proc/self/environ"],
+        vec!["/bin/cat", "/proc/thread-self/environ"],
+        vec!["/usr/bin/env", "-C", "/proc/self", "cat", "environ"],
+        vec![*ODD, "raw", "openat", "/proc/self/environ"],
+        // By its number.
+        vec![*ODD, "own-reads", "environ"],
+        vec![*ODD, "own-reads", "task", "environ"],
+    ]
+});
 
 #[test]
 fn who_reads_its_variables_knows_the_root_that_one_holds() {
     let scratch = Scratch::new("place-environ");
     let below = scratch.at.join("x").display().to_string();
-    for words in ENVIRON {
+    for words in ENVIRON.iter() {
         assert!(knows(&scratch.at, &scratch.at, words, &below), "{words:?}");
         assert!(!knows(&scratch.at, &scratch.at, words, "/nowhere/x"), "the control, with no root in it: {words:?}");
     }
     assert!(!knows(&scratch.at, &scratch.at, &["/bin/cat", "/proc/self/limits"], &below), "the control: another file");
     assert!(
-        !knows(&scratch.at, &scratch.at, &[ODD, "own-reads", "limits"], &below),
+        !knows(&scratch.at, &scratch.at, &[*ODD, "own-reads", "limits"], &below),
         "the control: another file, by its number"
     );
 }
@@ -62,9 +65,9 @@ fn who_reads_its_variables_knows_the_root_that_one_holds() {
 fn a_program_that_reads_the_variables_of_who_started_it_knows_the_root_that_one_holds() {
     let scratch = Scratch::new("place-another");
     let below = scratch.at.join("x").display().to_string();
-    assert!(knows(&scratch.at, &scratch.at, &[ODD, "child-reads", "environ"], &below));
-    assert!(!knows(&scratch.at, &scratch.at, &[ODD, "child-reads", "environ"], "/nowhere"), "the control");
-    assert!(!knows(&scratch.at, &scratch.at, &[ODD, "child-reads", "status"], &below), "nothing of it is there");
+    assert!(knows(&scratch.at, &scratch.at, &[*ODD, "child-reads", "environ"], &below));
+    assert!(!knows(&scratch.at, &scratch.at, &[*ODD, "child-reads", "environ"], "/nowhere"), "the control");
+    assert!(!knows(&scratch.at, &scratch.at, &[*ODD, "child-reads", "status"], &below), "nothing of it is there");
 }
 
 #[test]
@@ -88,7 +91,7 @@ fn the_root_counts_by_the_name_that_the_client_gave_and_by_its_real_one() {
     std::os::unix::fs::symlink("real", scratch.at.join("link")).unwrap();
     let (real, link) = (scratch.at.join("real"), scratch.at.join("link"));
     for given in [&real, &link] {
-        assert!(knows(&link, &real, ENVIRON[0], given.to_str().unwrap()), "{given:?}");
+        assert!(knows(&link, &real, &ENVIRON[0], given.to_str().unwrap()), "{given:?}");
     }
 }
 
@@ -98,7 +101,7 @@ fn who_reads_its_map_knows_the_root_by_each_file_there() {
     let scratch = Scratch::new("place-maps");
     scratch.write("data.txt", "data");
     std::fs::create_dir(scratch.at.join("bin")).unwrap();
-    common::copy_program(ODD, &scratch.at.join("bin/odd"));
+    common::copy_program(*ODD, &scratch.at.join("bin/odd"));
     for name in ["maps", "smaps", "numa_maps"] {
         let at = format!("/proc/self/{name}");
         if !Path::new(&at).exists() {
@@ -106,11 +109,11 @@ fn who_reads_its_map_knows_the_root_by_each_file_there() {
             continue;
         }
         let knows = |words: &[&str]| knows(&scratch.at, &scratch.at, words, "/nowhere/x");
-        assert!(knows(&[ODD, "mapped", ".", &at, "data.txt"]), "{name}");
-        assert!(knows(&[ODD, "mapped", "/proc/self", name, "data.txt"]), "{name}, by its relative name");
+        assert!(knows(&[*ODD, "mapped", ".", &at, "data.txt"]), "{name}");
+        assert!(knows(&[*ODD, "mapped", "/proc/self", name, "data.txt"]), "{name}, by its relative name");
         assert!(knows(&["bin/odd", "mapped", ".", &at]), "{name}: its own file");
-        assert!(!knows(&[ODD, "mapped", ".", &at]), "the control, which maps nothing of the root: {name}");
-        assert!(!knows(&[ODD, "mapped", ".", &at, "/bin/cat"]), "the control, which maps another file: {name}");
+        assert!(!knows(&[*ODD, "mapped", ".", &at]), "the control, which maps nothing of the root: {name}");
+        assert!(!knows(&[*ODD, "mapped", ".", &at, "/bin/cat"]), "the control, which maps another file: {name}");
         assert!(!knows(&["bin/odd", "mapped", ".", "/proc/self/status"]), "the control, which reads no map: {name}");
     }
 }
@@ -122,7 +125,7 @@ fn who_reads_its_map_knows_the_root_by_each_file_there() {
 fn what_the_c_library_reads_in_the_map_tells_nobody_and_what_anybody_else_reads_there_does() {
     let (scratch, elsewhere) = (Scratch::new("place-stack"), Scratch::new("place-stack-library"));
     std::fs::create_dir(scratch.at.join("bin")).unwrap();
-    common::copy_program(ODD, &scratch.at.join("bin/odd"));
+    common::copy_program(*ODD, &scratch.at.join("bin/odd"));
     for of in [&scratch, &elsewhere] {
         of.write("libc.so.7", "/proc/self/maps\0");
         of.write("other.so.7", "/proc/self/maps\0");
@@ -180,7 +183,7 @@ fn a_program_that_is_started_with_the_root_in_a_variable_is_told_where_it_is() {
     let many: Vec<String> = (0..100).map(|n| format!("N{n}={n}")).chain([set.clone()]).collect();
     for call in ["execve", "execveat"] {
         let told = |words: &[&str], given: &str| {
-            told(&scratch.at, &[&[ODD, "becomes", call, "/bin/true"][..], words].concat(), given, &[])
+            told(&scratch.at, &[&[*ODD, "becomes", call, "/bin/true"][..], words].concat(), given, &[])
         };
         assert_eq!(told(&[&set], "/nowhere"), one, "{call}");
         assert_eq!(told(&[&format!("WHERE={far}")], "/nowhere"), one, "{call}, after much else in the value");
@@ -191,13 +194,13 @@ fn a_program_that_is_started_with_the_root_in_a_variable_is_told_where_it_is() {
         assert!(told(&[], &below).is_empty(), "{call}, the control: the client's own");
         assert_eq!(told(&[&format!("OTHER={below}")], &below), [("OTHER".to_owned(), String::new())], "{call}");
     }
-    assert!(told(&scratch.at, &[ODD, "becomes", "execve-none", "/bin/true"], &below, &[]).is_empty(), "it gets none");
+    assert!(told(&scratch.at, &[*ODD, "becomes", "execve-none", "/bin/true"], &below, &[]).is_empty(), "it gets none");
 }
 
 #[test]
 fn another_place_is_told_by_its_path_from_the_root() {
     let scratch = Scratch::new("place-other");
-    let words = [ODD, "becomes", "execve", "/bin/true", "WHERE=build/lib/x"];
+    let words = [*ODD, "becomes", "execve", "/bin/true", "WHERE=build/lib/x"];
     let places = [("lib", "build/lib"), ("doc", "build/doc")];
     assert_eq!(told(&scratch.at, &words, "/nowhere", &places), [("WHERE".to_owned(), "lib".to_owned())]);
     assert!(told(&scratch.at, &words, "/nowhere", &[]).is_empty(), "the control: nobody named that place");
@@ -240,7 +243,7 @@ fn who_reads_what_holds_another_place_has_the_question_for_it() {
 #[test]
 fn a_start_with_variables_that_nobody_can_read_counts_as_one_with_the_root() {
     let scratch = Scratch::new("place-bad");
-    let knows = |call| knows(&scratch.at, &scratch.at, &[ODD, "becomes", call, "/bin/true"], "/nowhere");
+    let knows = |call| knows(&scratch.at, &scratch.at, &[*ODD, "becomes", call, "/bin/true"], "/nowhere");
     assert!(knows("execve-bad"));
     assert!(!knows("execve"), "the control");
 }

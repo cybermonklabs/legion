@@ -66,7 +66,7 @@ fn killed(what: &str, many: usize, later: u64, way: Way) -> Found {
     let looks = common::run(&scratch.at, &common::settings(&scratch.at), "cat d0/f; [ -L d0/g ]; :").1;
     let before = common::asked(&common::all(&looks), &ask(0)).expect("it looks there");
     let settings = Settings { way, variables: vec!["PATH".to_owned()], ..common::settings(&scratch.at) };
-    let words = [env!("CARGO_BIN_EXE_odd"), "killed", what, &many.to_string(), &later.to_string()];
+    let words = [common::program(env!("CARGO_BIN_EXE_odd")), "killed", what, &many.to_string(), &later.to_string()];
     let mut worker = Worker::start(&words, &scratch.at, &settings);
     let mut never_made = Vec::new();
     for number in 0..many {

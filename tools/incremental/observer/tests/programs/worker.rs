@@ -358,7 +358,7 @@ fn main() {
                 assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
                 let (say, said) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
-                    say.send(unsafe { libc::gettid() }).expect("somebody waits");
+                    say.send(unsafe { libc::syscall(libc::SYS_gettid) as libc::pid_t }).expect("somebody waits");
                     std::fs::File::open(&what)
                 });
                 let tid = said.recv().expect("its number");

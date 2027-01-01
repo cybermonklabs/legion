@@ -65,13 +65,13 @@ pub fn cases() -> Vec<Case> {
         }),
         sh(
             "a call to a server whose socket it only gave a mode",
-            &format!("chmod 700 sock; {} unix sock", super::ODD),
+            &format!("chmod 700 sock; {} unix sock", *super::ODD),
             gap("network: unix sock"),
         )
         .setup(serve),
         sh(
             "a call through a link of its own",
-            &format!("ln -s sock mine; {} unix mine", super::ODD),
+            &format!("ln -s sock mine; {} unix mine", *super::ODD),
             gap("network: unix mine"),
         )
         .setup(serve),
@@ -97,7 +97,7 @@ pub fn cases() -> Vec<Case> {
         has(
             sh(
                 "the priority of its own child",
-                &format!("sleep 5 & {} probe getpriority $!; kill $!", super::ODD),
+                &format!("sleep 5 & {} probe getpriority $!; kill $!", *super::ODD),
                 Want::Same,
             ),
             NICE,
@@ -226,11 +226,11 @@ pub fn cases() -> Vec<Case> {
         odd("a signal after which the kernel makes the call again", &["ended", "restart", ALARM], Want::Same),
         odd(
             "the same below a program that has a handler and waits",
-            &["waits", super::ODD, "ended", "restart", ALARM, "later"],
+            &["waits", *super::ODD, "ended", "restart", ALARM, "later"],
             Want::Same,
         )
         .only_by("notify"),
-        sh("the same below a shell", &format!("{} ended restart {ALARM} later; echo", super::ODD), Want::Same)
+        sh("the same below a shell", &format!("{} ended restart {ALARM} later; echo", *super::ODD), Want::Same)
             .only_by("notify"),
         // What a program is born with.
         sh("a pipe that nobody reads any more", "yes 2> said | head -n 1 > first; cat said", Want::Same)
@@ -273,7 +273,7 @@ pub fn cases() -> Vec<Case> {
     all.push(others.setup(file("s/b", "old")));
     // The same where a call goes on by the link at the end of its path, and more is asked than what is there.
     let odd_by = |name: &'static str, to: &str, how: &str, want: Want| {
-        let line = format!("ln -s /proc/self/cwd/{to} l; cd s; {} {how}; cd ..; rm l", super::ODD);
+        let line = format!("ln -s /proc/self/cwd/{to} l; cd s; {} {how}; cd ..; rm l", *super::ODD);
         sh(name, &line, want).setup(file("s/f", "old"))
     };
     all.push(odd_by("a server by a link that it made", "../sock", "unix ../l", gap("network: unix")).setup(|d| {
@@ -283,7 +283,8 @@ pub fn cases() -> Vec<Case> {
     all.push(odd_by("the free space by a link that it made", "f", "statfs ../l", gap("how much space is free")));
     all.push(odd_by("an attribute by a link that it made", "f", "xattr ../l", gap("attribute: ")).setup(|d| {
         file("s/f", "old")(d);
-        let set = std::process::Command::new(super::ODD).args(["raw", "setxattr"]).arg(d.join("s/f")).output().unwrap();
+        let set =
+            std::process::Command::new(*super::ODD).args(["raw", "setxattr"]).arg(d.join("s/f")).output().unwrap();
         assert!(set.status.success(), "{set:?}");
     }));
     let rights = "ln -s /proc/self/cwd/g l; cd s; echo mine > g; chmod 600 ../l; touch -d @1 ../l; rm g ../l";
@@ -295,7 +296,7 @@ pub fn cases() -> Vec<Case> {
     let threads = "{odd} thread s/f > /dev/null; ln -s /proc/self/cwd l; cd s; cat ../l/b; rm ../l";
     let threads = sh(
         "such a link after a program with a second thread",
-        &threads.replace("{odd}", super::ODD),
+        &threads.replace("{odd}", *super::ODD),
         changed("file s/b"),
     );
     all.push(threads.setup(both(file("s/b", "old"), file("s/f", "old"))).change(file("s/b", "new")));

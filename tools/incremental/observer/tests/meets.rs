@@ -38,7 +38,8 @@ fn not_named(
         variables: vec!["PATH".to_owned()],
         ..common::settings(&scratch.at)
     };
-    let line = format!("{} meets {shape} {} {ROUNDS} > said", env!("CARGO_BIN_EXE_odd"), dir.display());
+    let line =
+        format!("{} meets {shape} {} {ROUNDS} > said", common::program(env!("CARGO_BIN_EXE_odd")), dir.display());
     let (ended, seen) = common::run(&scratch.at, &settings, &line);
     assert_eq!(ended, 0, "{shape}");
     let facts = common::all(&seen);
@@ -246,7 +247,7 @@ fn a_file_that_another_process_holds_is_a_gap_and_no_standstill() {
     let scratch = Scratch::in_memory("meets-lease");
     scratch.write("f", "x");
     let settings = Settings { variables: vec!["PATH".to_owned()], ..common::settings(&scratch.at) };
-    let line = format!("{} leases f g", env!("CARGO_BIN_EXE_odd"));
+    let line = format!("{} leases f g", common::program(env!("CARGO_BIN_EXE_odd")));
     let began = std::time::Instant::now();
     let (ended, seen) = common::run(&scratch.at, &settings, &line);
     let took = began.elapsed().as_secs();

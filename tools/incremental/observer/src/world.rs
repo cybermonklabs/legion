@@ -4826,7 +4826,7 @@ mod tests {
                 // The kernel leaves it in this call until somebody opens the other end. What it is about is said below.
                 let args = [AT_FDCWD as u64, pipe.as_ptr() as u64, flags(earlier_makes), 0o600, 0, 0];
                 threads.spawn(move || {
-                    say.send(unsafe { gettid() }).unwrap();
+                    say.send(crate::guard::gettid()).unwrap();
                     let fd = unsafe { syscall(SYS_openat, args[0], args[1], args[2], args[3], args[4], args[5]) };
                     unsafe { close(fd as c_int) };
                 });
@@ -4839,7 +4839,7 @@ mod tests {
                 order::is_of(one.tid, target);
                 order::goes_by(&bytes(earlier));
                 let later = threads.spawn(|| {
-                    let tid = unsafe { gettid() };
+                    let tid = crate::guard::gettid();
                     let args = [0, 0, flags(later_makes), 0, 0, 0];
                     world.order.comes(&Call { tid, nr: SYS_openat as i32, arch: ARCH_X86_64, args });
                     world.waits_for_earlier(tid, &bytes(later));
@@ -5408,7 +5408,7 @@ mod tests {
                 if let Some(error) = error {
                     tests::plant(what, path, error);
                 }
-                world.take(&Call { tid: unsafe { gettid() }, nr: nr as i32, arch: 0xc000_003e, args });
+                world.take(&Call { tid: crate::guard::gettid(), nr: nr as i32, arch: 0xc000_003e, args });
                 let seen = world.seen_of(None, &[], &[]);
                 tests::unplant(path);
                 let about = |word: &str| {
@@ -5459,7 +5459,7 @@ mod tests {
             };
             at_look(bytes("l/f"), number, Box::new(turns));
             let world = World::new(Settings::default(), &[], String::new());
-            let tid = unsafe { gettid() };
+            let tid = crate::guard::gettid();
             let args = [asked.as_ptr() as u64, O_RDWR as u64, 0, 0, 0, 0];
             world.take(&Call { tid, nr: SYS_open as i32, arch: ARCH_X86_64, args });
             if has_come.load(SeqCst) {
@@ -5507,7 +5507,7 @@ mod tests {
                 world.state().spans.span_of(unit).expect("the unit began")
             });
             let opens = |world: &World, unit, how: c_int| {
-                let tid = unsafe { gettid() };
+                let tid = crate::guard::gettid();
                 world.state().spans.starts(tid, Some(unit));
                 let args = [asked.as_ptr() as u64, how as u64, 0, 0, 0, 0];
                 world.take(&Call { tid, nr: SYS_open as i32, arch: 0xc000_003e, args });
@@ -5596,7 +5596,7 @@ mod tests {
             world.begins(me);
             let says = |what: &str| drop(world.state().mark(me, format!("{MARK}/{what}").as_bytes()));
             fn makes(world: &World, of: usize, nr: c_long, args: [u64; 2]) {
-                let tid = unsafe { gettid() };
+                let tid = crate::guard::gettid();
                 world.state().spans.starts(tid, Some(of));
                 let args = [args[0], args[1], 0, 0, 0, 0];
                 world.take(&Call { tid, nr: nr as i32, arch: ARCH_X86_64, args });
@@ -5678,7 +5678,7 @@ mod tests {
             let had = answer::file(asked.as_bytes(), &answer::stat(asked.as_bytes(), true));
             let world = Arc::new(World::new(Settings::default(), &[], String::new()));
             let call = |nr, more: [u64; 2]| Call {
-                tid: unsafe { gettid() },
+                tid: crate::guard::gettid(),
                 nr: nr as i32,
                 arch: 0xc000_003e,
                 args: [asked.as_ptr() as u64, more[0], more[1], 0, 0, 0],
@@ -5689,7 +5689,7 @@ mod tests {
             let change = move || {
                 let another_thread = || {
                     if let Some(call) = changes {
-                        other.take(&Call { tid: unsafe { gettid() }, ..call });
+                        other.take(&Call { tid: crate::guard::gettid(), ..call });
                     }
                     match what {
                         "nothing" => {}
@@ -5745,7 +5745,7 @@ mod tests {
                 tests::plant(what, on_way, error);
             }
             let args = [AT_FDCWD as u64, asked.as_ptr() as u64, 0, 0, 0, 0];
-            world.take(&Call { tid: unsafe { gettid() }, nr: SYS_newfstatat as i32, arch: 0xc000_003e, args });
+            world.take(&Call { tid: crate::guard::gettid(), nr: SYS_newfstatat as i32, arch: 0xc000_003e, args });
             let gaps = world.seen_of(None, &[], &[]).gaps;
             tests::unplant(on_way);
             let is_told = gaps.iter().any(|gap| gap.contains("when the recorder looked"));

@@ -23,8 +23,8 @@ fn a_signal_ends_no_call_of_a_process_that_has_its_handler_from_another_one() {
         settings.variables = vec!["PATH".to_owned(), observer::MARK.to_owned()];
         settings.mark = Some(scratch.at.join("marks"));
         settings.accepted = accepted.clone();
-        let mut worker = Worker::start(&[env!("CARGO_BIN_EXE_toy-worker")], &scratch.at, &settings);
-        let starts = format!("starts {} loses {shape} said", env!("CARGO_BIN_EXE_odd"));
+        let mut worker = Worker::start(&[common::program(env!("CARGO_BIN_EXE_toy-worker"))], &scratch.at, &settings);
+        let starts = format!("starts {} loses {shape} said", common::program(env!("CARGO_BIN_EXE_odd")));
         let mut gaps = |unit: &str, orders: [&str; 4]| {
             for order in orders {
                 assert_eq!(worker.ask(order), "ok", "{shape}: {order}");

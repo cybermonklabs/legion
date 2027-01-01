@@ -15,7 +15,8 @@ fn record(words: &[&str], way: Way) -> (BTreeSet<String>, Vec<String>) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let scratch = Scratch::new(&format!("ways-{}", NEXT.fetch_add(1, Relaxed)));
     std::fs::create_dir(scratch.at.join("below")).unwrap();
-    let command: Vec<OsString> = [env!("CARGO_BIN_EXE_odd")].iter().chain(words).map(OsString::from).collect();
+    let command: Vec<OsString> =
+        [common::program(env!("CARGO_BIN_EXE_odd"))].iter().chain(words).map(OsString::from).collect();
     let settings =
         Settings { root: scratch.at.clone(), way, variables: vec!["PATH".to_owned()], ..common::settings(&scratch.at) };
     let env = [("PATH".to_owned(), OsString::from("/usr/bin:/bin"))];
@@ -181,7 +182,8 @@ fn between(name: &str, words: &str, way: Way) -> (String, Vec<observer::Fact>, V
         ..common::settings(&scratch.at)
     };
     let words = words.replace("{d}", scratch.at.to_str().unwrap());
-    let (ended, seen) = common::run(&scratch.at, &settings, &format!("{} {words} > said", env!("CARGO_BIN_EXE_odd")));
+    let (ended, seen) =
+        common::run(&scratch.at, &settings, &format!("{} {words} > said", common::program(env!("CARGO_BIN_EXE_odd"))));
     assert_eq!(ended, 0, "{words}");
     (std::fs::read_to_string(scratch.at.join("said")).unwrap(), common::all(&seen), seen.gaps)
 }
@@ -243,7 +245,8 @@ fn a_unit_has_the_same_questions_by_either_way() {
             settings.variables = vec!["PATH".to_owned(), observer::MARK.to_owned()];
             settings.mark = Some(scratch.at.join("marks"));
             settings.accepted = accepted.clone();
-            let mut worker = Worker::start(&[env!("CARGO_BIN_EXE_toy-worker")], &scratch.at, &settings);
+            let mut worker =
+                Worker::start(&[common::program(env!("CARGO_BIN_EXE_toy-worker"))], &scratch.at, &settings);
             assert_eq!(worker.ask("read early.txt"), "ok");
             let mut lists = Lists::default();
             let mut units = Vec::new();

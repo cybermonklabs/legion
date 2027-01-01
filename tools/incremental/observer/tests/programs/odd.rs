@@ -1030,7 +1030,7 @@ pub fn main() {
     }
     // Reads its map by its own number, and by the number of its thread.
     if s(0) == "reads-its-map-by-number" {
-        let (own, thread) = (std::process::id(), unsafe { gettid() });
+        let (own, thread) = (std::process::id(), unsafe { syscall(SYS_gettid) as pid_t });
         let names = [format!("/proc/{own}/maps"), format!("/proc/self/task/{thread}/maps")];
         drop(std::fs::read(&names[s(1).parse::<usize>().unwrap()]).unwrap());
         return;

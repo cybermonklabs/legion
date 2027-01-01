@@ -47,7 +47,7 @@ fn recorded_at(scratch: &Scratch, at: &std::path::Path, rows: Option<u16>, is: b
     let has = rows.is_some();
     let log = std::fs::File::create(scratch.at.join("log")).unwrap();
     let errors = if is { Stdio::from(its.try_clone().unwrap()) } else { log.into() };
-    let mut recorder = Command::new(env!("CARGO_BIN_EXE_incremental-observe"));
+    let mut recorder = Command::new(common::program(env!("CARGO_BIN_EXE_incremental-observe")));
     recorder.args(["run", "-o", "../record", "--variable", "PATH", "--", "/bin/sh", "-c", work]);
     recorder.current_dir(at).stdin(Stdio::null()).stdout(Stdio::null()).stderr(errors);
     let its = std::os::fd::AsRawFd::as_raw_fd(&its);
