@@ -594,7 +594,10 @@ func TestWhatAnEndEnds(t *testing.T) {
 		for name, cred := range staying {
 			goOn["a session of "+name] = r.session(t, cred, "box-"+cred.ID.String())
 		}
-		goingOn := r.grantWithAPassword(t, goOn["a session of the account with a newer token"])
+		enrolledLater := goOn["a session of the account with a newer token"]
+		_, err = r.svc.Store.Pool.Exec(t.Context(), `update enrollments set created_at = now() + interval '1 minute' where id = $1`, enrolledLater.ID)
+		require.NoError(t, err)
+		goingOn := r.grantWithAPassword(t, enrolledLater)
 		machine := r.svc.Subjects.MachinePrincipal(machineAccountEmail)
 		for session, registrar := range map[string]string{
 			"second-pane": machine, "first-pane": machine, "released-pane": machine, "neighbours-pane": r.svc.Subjects.MachinePrincipal(neighbourAccount),
@@ -642,6 +645,24 @@ func TestWhatAnEndEnds(t *testing.T) {
 		require.Equal(t, 1, readCarryState(t, r.svc, again.ID).LiveGrants, "the session's approved secret was revoked")
 		require.Equal(t, r.session(t, newer, "dormant-box").ID, grantHolder(t, r.svc, kept), "the dormant session has lost its approved secret")
 		require.Zero(t, passwords(approved, kept), "an airlock password came back with the session")
+		require.NoError(t, r.svc.RetireCredential(t.Context(), newer.ID.String(), "broker"))
+		require.True(t, r.isLive(t, again), "a session from after the end was ended once its login was retired")
+	})
+	t.Run("an account whose session enrolls again before its row was reached", func(t *testing.T) {
+		t.Parallel()
+		r := newEndRig(t)
+		box := newLoginKey(t)
+		own := r.session(t, r.issue(t, machineLoginOf(box, time.Now().Add(59*time.Minute))), "box")
+		approved := insertLiveGrant(t, r.svc, own.ID)
+		require.NoError(t, pgx.BeginFunc(t.Context(), r.svc.Store.Pool, func(tx pgx.Tx) error {
+			_, err := serviceends.StoreEnd(t.Context(), tx, accountEnd())
+			return err
+		}))
+		require.False(t, r.isLive(t, own), "the session is served while the end waits for its row")
+		again := r.session(t, r.issue(t, machineLoginOf(box, time.Now().Add(time.Hour+5*time.Minute))), "box")
+		require.NotEqual(t, own.ID, again.ID, "the session got its ended enrollment back")
+		require.True(t, r.isLive(t, again), "the session that enrolled again is refused")
+		require.Equal(t, again.ID, grantHolder(t, r.svc, approved), "the session has lost its approved secret")
 	})
 	t.Run("an account with a login that somebody holds", func(t *testing.T) {
 		t.Parallel()

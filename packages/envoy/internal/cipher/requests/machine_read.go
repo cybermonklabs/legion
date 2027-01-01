@@ -2526,7 +2526,7 @@ func (m *Machine) lockForInsert(ctx context.Context, set *policy.Set, scope requ
 	if err != nil {
 		return nil, err
 	}
-	if fresh, err := lockedForInsert(ctx, tx, scope, sorted, lifetime, named, target, narrowing, replaces, read); err != nil || !fresh {
+	if fresh, err := m.lockedForInsert(ctx, tx, scope, sorted, lifetime, named, target, narrowing, replaces, read); err != nil || !fresh {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
@@ -2537,12 +2537,12 @@ func (m *Machine) lockForInsert(ctx context.Context, set *policy.Set, scope requ
 // under its locks. The names lock is the enrollment's and name's alone, so requests for other
 // targets queue on it and write grants of those targets, which the reuse never takes
 // (reuseUnder): it reads again only for a grant of its own target and github_app field.
-func lockedForInsert(ctx context.Context, tx pgx.Tx, scope requestScope, sorted []string, lifetime *int, named bool, target record.Target, narrowing *GitHubAppNarrowing, replaces string, read []liveMatch) (bool, error) {
+func (m *Machine) lockedForInsert(ctx context.Context, tx pgx.Tx, scope requestScope, sorted []string, lifetime *int, named bool, target record.Target, narrowing *GitHubAppNarrowing, replaces string, read []liveMatch) (bool, error) {
 	enrollmentID := scope.enrollmentID
 	if err := lockPendingNames(ctx, tx, enrollmentID, sorted); err != nil {
 		return false, err
 	}
-	if err := lockLiveEnrollment(ctx, tx, enrollmentID); err != nil {
+	if err := m.lockLiveEnrollment(ctx, tx, enrollmentID); err != nil {
 		return false, err
 	}
 	if replaces != "" {

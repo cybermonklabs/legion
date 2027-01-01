@@ -26,6 +26,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -747,16 +748,17 @@ func releasedNames(read []releasedName) []string {
 // or moves the grant waits on before it commits: a revoke and an adoption update the row, and
 // every end of the enrollment holding it takes the row (enroll's endEnrollment). Only then does a
 // statement of its own read that the grant is unrevoked, unexpired and still held by the
-// enrollment checkRelease read, and that the enrollment is unrevoked and its lease live
-// (enrollment_lease_live). So a revoke, an end of the enrollment or an adoption that committed
-// during the reads, or that commits while the lock is waited on, and a lease that lapsed during the
-// reads, answers ErrGrantNotLive and writes no row, and the caller gives back what it minted; a
-// writer that comes after the lock waits for this commit. enrollment_lease_live measures the lease
-// from now(), the transaction's start, so a lease that lapses only during the lock wait is not
-// caught. The grant's expiry is compared with clock_timestamp(), the statement's own moment, so a
-// grant that expires while the lock is waited on is not released. It locks no enrollment row: an
-// end of a claim's pod hands what it held to a live pod of the claim that no other transaction
-// holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
+// enrollment checkRelease read, and that the enrollment is unrevoked, its lease live
+// (enrollment_lease_live) and no stored end takes it (enroll.EndTakes). So a revoke, an end of the
+// enrollment or an adoption that committed during the reads, or that commits while the lock is
+// waited on, and a lease that lapsed during the reads, answers ErrGrantNotLive and writes no row,
+// and the caller gives back what it minted; a writer that comes after the lock waits for this
+// commit. enrollment_lease_live measures the lease from now(), the transaction's start, so a lease
+// that lapses only during the lock wait is not caught. The grant's expiry is compared with
+// clock_timestamp(), the statement's own moment, so a grant that expires while the lock is waited
+// on is not released. It locks no enrollment row: an end of a claim's pod hands what it held to a
+// live pod of the claim that no other transaction holds (enroll's handOver), and a pod in the
+// middle of a release must stay one it can hand to.
 // The line follows the commit, so a release whose row or commit failed logs nothing.
 //
 // What the transaction reads does not say whether the person still sees the grant's projects, has
@@ -803,8 +805,9 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 
 // lockHeldGrant holds grant grantID for share until tx, which is READ COMMITTED, ends, and answers
 // ErrGrantNotLive unless the grant is live and the live enrollment enrollmentID holds it then. Each writer
-// that ends or moves the grant, or takes its placeholders away, waits for tx.
-func lockHeldGrant(ctx context.Context, tx pgx.Tx, grantID, enrollmentID string) error {
+// that ends or moves the grant waits for tx. The end of a pod or an account takes the placeholders away without
+// that wait, so a stored one counts here at once (enroll.EndTakes).
+func (m *Machine) lockHeldGrant(ctx context.Context, tx pgx.Tx, grantID, enrollmentID string) error {
 	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
 		return err
 	}
@@ -815,7 +818,13 @@ func lockHeldGrant(ctx context.Context, tx pgx.Tx, grantID, enrollmentID string)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
 		return ErrGrantNotLive
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if ended, err := enroll.EndTakes(ctx, tx, m.Subjects, enrollmentID); err != nil || ended {
+		return cmp.Or(err, ErrGrantNotLive)
+	}
+	return nil
 }
 
 // commitGrantUsed is auditGrantUsed's transaction, which writes detail as the grant.used row and
@@ -838,7 +847,7 @@ func (m *Machine) commitGrantUsed(ctx context.Context, grantID string, checked g
 	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
 		return tx.finish(ctx, err)
 	}
-	if err := lockHeldGrant(ctx, tx.Tx, grantID, checked.enrollmentID); err != nil {
+	if err := m.lockHeldGrant(ctx, tx.Tx, grantID, checked.enrollmentID); err != nil {
 		return err
 	}
 	for _, released := range read {

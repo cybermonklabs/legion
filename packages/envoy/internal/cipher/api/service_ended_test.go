@@ -1,8 +1,10 @@
 package api_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -10,10 +12,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -249,5 +253,94 @@ func TestAnEndedServiceIsRefusedOnEveryRoute(t *testing.T) {
 	}
 	if got := releasesAPane(t, soundPod); got != unread {
 		t.Errorf("a pane's release while nobody can read the ends = %s, want %s", got, unread)
+	}
+}
+
+func TestAnEndedServiceGetsNothingWhileItsRowIsHeld(t *testing.T) {
+	t.Parallel()
+	const account = ciphertest.GoogleMachineAccount
+	for name, end := range map[string]serviceends.End{
+		"a pod":                   {Kind: serviceends.KindPod, Record: leakedPod},
+		"a session of an account": {Kind: serviceends.KindAccount, Record: account},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			ts := newTestServer(t)
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := ts.Store.Pool.Exec(ctx, sql, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			type holder struct {
+				prover
+				grant string
+			}
+			enrolled := func(kind, runtime string) holder {
+				id, key := ts.newSessionEnrollment(t, runtime, testApprover)
+				grant := ts.askForGrant(t, id, key, "WORKER_TOKEN", 0, false).GrantID
+				exec(`insert into airlock_placeholders (placeholder_sha256, placeholder, grant_id, name, slot) values ($1, $1, $2, 'WORKER_TOKEN', 'value')`, "password-of-"+*grant, *grant)
+				exec(`update enrollments set kind = $2 where id = $1`, id, kind)
+				exec(`update launcher_credentials set service = 'example-fleet', subject = $2, expires_at = now() + interval '59 minutes'
+					where id = (select launcher_credential_id from enrollments where id = $1)`, id, google.MachineSubject(google.Identity{Account: account}, id))
+				return holder{prover{id, key}, *grant}
+			}
+			gets := func(who holder) [2]string {
+				t.Helper()
+				return [2]string{
+					statusAndCode(ts.session(t, who.key, who.id, http.MethodPost, "/v1/grants/"+who.grant+"/values", nil)),
+					statusAndCode(ts.session(t, who.key, who.id, http.MethodPost, "/v1/requests", map[string]any{
+						"request": signAgentSecretRequest(t, who.key, ts.URL, "read it once more", "WORKER_TOKEN"), "session_id": "session-a", "fresh_grant": true,
+					})),
+				}
+			}
+			passwords := func(who holder) (left int) {
+				t.Helper()
+				if err := ts.Store.Pool.QueryRow(ctx, `select count(*) from airlock_placeholders where grant_id = $1`, who.grant).Scan(&left); err != nil {
+					t.Fatal(err)
+				}
+				return left
+			}
+			kind := "session"
+			if end.Kind == serviceends.KindPod {
+				kind = "pod"
+			}
+			ending, staying := enrolled(kind, leakedPod), enrolled("pod", soundPod)
+			served := [2]string{"200", "200"}
+			for _, who := range []holder{ending, staying} {
+				if got := gets(who); got != served {
+					t.Fatalf("before the end the values and a new request = %q, want %q", got, served)
+				}
+			}
+
+			conn, err := pgx.ConnectConfig(ctx, ts.Store.Pool.Config().ConnConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close(context.Background()) })
+			if _, err := conn.Exec(ctx, `begin`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Exec(ctx, `select from enrollments where id = $1 for share`, ending.id); err != nil {
+				t.Fatal(err)
+			}
+			end.Reason, end.By = "its token leaked", holdOperatorAccount
+			if _, err := ts.deps.Enroll.EndService(ctx, end); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("the end whose row somebody holds answered %v; want it to run out of time", err)
+			}
+			if got, want := gets(ending), [2]string{"401 PROOF_INVALID", "401 PROOF_INVALID"}; got != want {
+				t.Errorf("after the end the values and a new request = %q, want %q", got, want)
+			}
+			if left := passwords(ending); left != 0 {
+				t.Errorf("the ended service keeps %d airlock passwords", left)
+			}
+			if got := gets(staying); got != served {
+				t.Errorf("for a pod that goes on the values and a new request = %q, want %q", got, served)
+			}
+			if left := passwords(staying); left != 1 {
+				t.Errorf("a pod that goes on has %d airlock passwords, want 1", left)
+			}
+		})
 	}
 }
