@@ -138,8 +138,9 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //     for SEEN, their agent whose token lists no project and their personal token; the shared
 //     token, which has no person; and the outsider's agent whose token names HIDDEN, although its
 //     person does not see it. No answer holds a planted word, an id or a key of HIDDEN beyond what
-//     the call itself sent, none is an error where the member gets an answer, and none differs from
-//     the answer at names that nobody holds;
+//     the call itself sent, none is an error where the member gets an answer, but the 404 of a
+//     search coverage, which counts every project, and none differs from the answer at names that
+//     nobody holds;
 //   - a GET row proves this only where the member gets a planted word or a planted id from it.
 //     Every other row stands in sightBlindExempt with its reason: it reads no row of a project, or
 //     the test named there covers it. sightKinds names the kinds of hidden entry that a list gives

@@ -44,7 +44,7 @@ func TestTheRUMForwardAnswersTheSameAtBothItsAddresses(t *testing.T) {
 	}
 	batch := []byte("{\"type\":\"view\"}\n{\"type\":\"action\"}")
 	const target = "/api/v2/rum?ddsource=browser&batch_time=123"
-	ofToday := strings.NewReplacer("/api/internal/rum/forward", "/api/v2/rum/forward",
+	asThePublic := strings.NewReplacer("/api/internal/rum/forward", "/api/v2/rum/forward",
 		"GET /api/internal/openapi describes every call", "GET /api/v2 lists every route")
 	for _, sent := range []struct {
 		name, method, query, origin, site, code string
@@ -98,24 +98,24 @@ func TestTheRUMForwardAnswersTheSameAtBothItsAddresses(t *testing.T) {
 				}
 				return response, taken
 			}
-			today, before := send("/api/v2/rum/forward")
-			internal, now := send("/api/internal/rum/forward")
-			if today.Code != sent.status || len(before) != sent.batches {
-				t.Errorf("today's address answered %d %s and sent %d batches, want %d and %d", today.Code, today.Body.String(), len(before), sent.status, sent.batches)
+			public, sentByPublic := send("/api/v2/rum/forward")
+			internal, sentByInternal := send("/api/internal/rum/forward")
+			if public.Code != sent.status || len(sentByPublic) != sent.batches {
+				t.Errorf("the public address answered %d %s and sent %d batches, want %d and %d", public.Code, public.Body.String(), len(sentByPublic), sent.status, sent.batches)
 			}
 			if sent.code != "" {
-				requireCodedRefusal(t, sent.name, today, sent.status, sent.code)
+				requireCodedRefusal(t, sent.name, public, sent.status, sent.code)
 			}
-			if got := ofToday.Replace(internal.Body.String()); internal.Code != today.Code || got != today.Body.String() {
-				t.Errorf("the internal address answered %d %s, want %d %s", internal.Code, internal.Body.String(), today.Code, today.Body.String())
+			if got := asThePublic.Replace(internal.Body.String()); internal.Code != public.Code || got != public.Body.String() {
+				t.Errorf("the internal address answered %d %s, want %d %s", internal.Code, internal.Body.String(), public.Code, public.Body.String())
 			}
 			for _, header := range []string{"Content-Type", "Cache-Control", "Retry-After"} {
-				if got, want := internal.Header().Values(header), today.Header().Values(header); !slices.Equal(got, want) {
+				if got, want := internal.Header().Values(header), public.Header().Values(header); !slices.Equal(got, want) {
 					t.Errorf("the internal address answered %s %q, want %q", header, got, want)
 				}
 			}
-			if !slices.Equal(now, before) {
-				t.Errorf("the internal address sent the intake %q, want %q", now, before)
+			if !slices.Equal(sentByInternal, sentByPublic) {
+				t.Errorf("the internal address sent the intake %q, want %q", sentByInternal, sentByPublic)
 			}
 		})
 	}

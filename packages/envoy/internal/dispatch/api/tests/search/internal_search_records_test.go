@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 )
 
@@ -36,7 +37,7 @@ func splitCoverage(t *testing.T, response *httptest.ResponseRecorder) (list, cov
 	return string(body[:at]) + "}", string(members["coverage"])
 }
 
-func TestTheInternalSearchRecordsAreTodaysListWithTheCoverageAskedFor(t *testing.T) {
+func TestTheInternalSearchRecordsAreThePublicListWithTheCoverageAskedFor(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}})
 	rig.Broker.Says("daemon", testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.BrokerTestProject))
@@ -46,6 +47,8 @@ func TestTheInternalSearchRecordsAreTodaysListWithTheCoverageAskedFor(t *testing
 	open := rig.Issue(t, apitest.BrokerTestProject, "Of the public project", nil)
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "Of the hidden project", nil)
 	rig.MakePrivate(t)
+	const restricted = "restricted@other.example"
+	testserver.SeedMember(t, rig.Database, rig.Deps, restricted, string(model.MemberRestricted), apitest.BrokerTestProject)
 	from := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
 	seeded := func(hour int, caller, issue, filters string) apitest.SeededSearchRecord {
 		return apitest.SeededSearchRecord{At: from.Add(time.Duration(hour) * time.Hour), CallerID: caller, Filters: filters,
@@ -88,6 +91,7 @@ func TestTheInternalSearchRecordsAreTodaysListWithTheCoverageAskedFor(t *testing
 	}{
 		{"the owner of the hidden project", person(apitest.BrokerTestPerson), http.StatusOK, http.StatusOK, records},
 		{"a person who does not see the hidden project", person("mallory@example.com"), http.StatusOK, http.StatusNotFound, []string{records[0], records[2]}},
+		{"a restricted member of the public project", person(restricted), http.StatusOK, http.StatusNotFound, []string{records[0], records[2]}},
 		{"a daemon", token("daemon"), http.StatusOK, http.StatusNotFound, nil},
 		{"another project's daemon", token("another-daemon"), http.StatusOK, 0, nil},
 		{"a read-only token", token("read-only"), http.StatusOK, 0, nil},
@@ -95,18 +99,18 @@ func TestTheInternalSearchRecordsAreTodaysListWithTheCoverageAskedFor(t *testing
 		{"nobody", person(""), http.StatusUnauthorized, http.StatusUnauthorized, nil},
 	} {
 		for _, query := range []string{with(nil), with(url.Values{"limit": {"1"}, "offset": {"1"}}), with(url.Values{"source": {"answerer"}}), "", with(url.Values{"after": {"never"}})} {
-			today, internal := sent.ask("/api/v2/search-records"+query), sent.ask("/api/internal/search-records"+query)
-			if today.Code != internal.Code || today.Body.String() != internal.Body.String() {
-				t.Errorf("%s, %q: today's address answered %d %s, and the internal one %d %s", sent.name, query,
-					today.Code, today.Body.String(), internal.Code, internal.Body.String())
+			public, internal := sent.ask("/api/v2/search-records"+query), sent.ask("/api/internal/search-records"+query)
+			if public.Code != internal.Code || public.Body.String() != internal.Body.String() {
+				t.Errorf("%s, %q: the public address answered %d %s, and the internal one %d %s", sent.name, query,
+					public.Code, public.Body.String(), internal.Code, internal.Body.String())
 			}
 		}
-		today := sent.ask("/api/v2/search-records" + with(nil))
-		if today.Code != sent.list {
-			t.Errorf("%s: the list answered %d %s, want %d", sent.name, today.Code, today.Body.String(), sent.list)
+		alone := sent.ask("/api/v2/search-records" + with(nil))
+		if alone.Code != sent.list {
+			t.Errorf("%s: the list answered %d %s, want %d", sent.name, alone.Code, alone.Body.String(), sent.list)
 		}
 		if sent.records != nil {
-			if got := searchRecordIDs(apitest.DecodeBody[searchRecordsAnswer](t, today)); !slices.Equal(got, sent.records) {
+			if got := searchRecordIDs(apitest.DecodeBody[searchRecordsAnswer](t, alone)); !slices.Equal(got, sent.records) {
 				t.Errorf("%s reads the records %v, want %v", sent.name, got, sent.records)
 			}
 		}
@@ -127,11 +131,11 @@ func TestTheInternalSearchRecordsAreTodaysListWithTheCoverageAskedFor(t *testing
 		}
 		covered++
 		list, part := splitCoverage(t, both)
-		if want := string(bytes.TrimSpace(today.Body.Bytes())); list != want {
-			t.Errorf("%s: with its coverage the list is %s, want today's: %s", sent.name, list, want)
+		if want := string(bytes.TrimSpace(alone.Body.Bytes())); list != want {
+			t.Errorf("%s: with its coverage the list is %s, want the list alone: %s", sent.name, list, want)
 		}
 		if got, want := withoutLackingSeconds([]byte(part)), withoutLackingSeconds(bytes.TrimSpace(coverage.Body.Bytes())); got != want {
-			t.Errorf("%s: the coverage is %s, want today's: %s", sent.name, got, want)
+			t.Errorf("%s: the coverage is %s, want the coverage alone: %s", sent.name, got, want)
 		}
 	}
 	if covered == 0 {
@@ -150,7 +154,7 @@ func TestTheInternalSearchRecordsAreTodaysListWithTheCoverageAskedFor(t *testing
 	}
 	if refused := owner("/api/v2/search-records" + with(url.Values{"include": {"coverage"}})); refused.Code != http.StatusBadRequest ||
 		apitest.GateRefusalOf(refused).Code != apicode.QueryKeyUnknown.Name() {
-		t.Errorf("today's address answered an include %d %s, want %s", refused.Code, refused.Body.String(), apicode.QueryKeyUnknown.Name())
+		t.Errorf("the public address answered an include %d %s, want %s", refused.Code, refused.Body.String(), apicode.QueryKeyUnknown.Name())
 	}
 }
 
