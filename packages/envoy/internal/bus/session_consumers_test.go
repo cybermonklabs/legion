@@ -199,7 +199,7 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 	}
 
 	ctx := testwait.Context(t)
-	err := consumers.Publish(ctx, frame(limit-headerBytes+1))
+	err := consumers.Publish(ctx, frame(limit-headerBytes+1), nil)
 	if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
 		t.Fatalf("publish of a frame one byte past the max payload = %v, want ErrTooLarge, an ErrRefused", err)
 	}
@@ -209,7 +209,7 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 	if !consumers.client.Connection().IsConnected() {
 		t.Fatalf("the refusal left the connection %v, want it connected", consumers.client.Connection().Status())
 	}
-	if err := consumers.Publish(ctx, frame(limit-headerBytes)); err != nil {
+	if err := consumers.Publish(ctx, frame(limit-headerBytes), nil); err != nil {
 		t.Fatalf("publish of a frame at the max payload: %v", err)
 	}
 }
@@ -267,7 +267,7 @@ func pullSession(t *testing.T, consumers *SessionConsumers, sessionID string, op
 	ctx := testwait.Context(t)
 	var pull *SessionPull
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		pull, err = consumers.Pull(ctx, sessionID, fixedName(t, sessionID), options...)
+		pull, err = consumers.Pull(ctx, sessionID, fixedName(t, sessionID), nil, options...)
 		return err
 	}); err != nil {
 		t.Fatalf("pull %s: %v", sessionID, err)
@@ -1428,6 +1428,31 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	}
 }
 
+// Leave the pull clock frozen so only the caller's real-time bound can release Next.
+func TestAPullOnAHeldPullClockStillEndsAtItsBound(t *testing.T) {
+	t.Parallel()
+	_, consumers := sessionConsumersOnStream(t)
+	consumers.pullClock = clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	consumers.pullExpires, consumers.pullHeartbeat = time.Hour, 20*time.Minute
+	ctx := context.Background()
+	const session = "ses_pull_bound_on_held_clock"
+	if _, err := consumers.Ensure(ctx, session, []string{contracts.LegacyAgentSubject(session)}, 0); err != nil {
+		t.Fatalf("ensure %s: %v", session, err)
+	}
+	deadline := time.Now().Add(300 * time.Millisecond)
+	pull, err := consumers.Pull(ctx, session, fixedName(t, session), func() time.Duration { return time.Until(deadline) })
+	if err != nil {
+		t.Fatalf("pull %s: %v", session, err)
+	}
+	t.Cleanup(func() { pull.Stop() })
+	if _, err := pull.Next(testwait.Context(t)); !errors.Is(err, ErrSessionConsumerBound) {
+		t.Fatalf("Next of the pull on a held pull clock answered %v, want ErrSessionConsumerBound once its bound passed", err)
+	}
+	if time.Now().Before(deadline) {
+		t.Fatalf("Next of the pull ended with ErrSessionConsumerBound before its bound passed")
+	}
+}
+
 func TestASetPullStallHoldsAPullPastTwiceItsHeartbeat(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -1678,7 +1703,7 @@ func TestReleaseReturnsTheMessagesThePullHoldsUnread(t *testing.T) {
 	waitForQueued(t, pull, 2)
 	held := waitForAckPending(t, consumers, session, 2)
 	t.Logf("before Release the consumer has NumWaiting %d and NumAckPending %d", held.NumWaiting, held.NumAckPending)
-	if returned, err := pull.Release(ctx); returned != 2 || err != nil {
+	if returned, err := pull.Release(ctx, nil); returned != 2 || err != nil {
 		t.Fatalf("Release returned %d messages, %v; want the two the pull held unread and no error", returned, err)
 	}
 	again := pullSession(t, consumers, session)
@@ -1730,7 +1755,7 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 	t.Cleanup(mine.Close)
 	var pull *SessionPull
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		pull, err = mine.Pull(ctx, session, fixedName(t, session), PullRequeued(3))
+		pull, err = mine.Pull(ctx, session, fixedName(t, session), nil, PullRequeued(3))
 		return err
 	}); err != nil {
 		t.Fatalf("pull %s: %v", session, err)
@@ -1746,7 +1771,7 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 	if !strings.Contains(detachErr.Error(), "could not be drained") {
 		t.Fatalf("Detach reported %q, want it naming the drain that failed", detachErr)
 	}
-	returned, err := pull.Release(ctx)
+	returned, err := pull.Release(ctx, nil)
 	if returned != 0 {
 		t.Fatalf("Release returned %d messages on a closed connection, want none: no nak of it reached the server", returned)
 	}
@@ -1797,7 +1822,7 @@ func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) 
 	answered := make(chan answer, 1)
 	started := time.Now()
 	go func() {
-		returned, err := pull.Release(t.Context())
+		returned, err := pull.Release(t.Context(), nil)
 		answered <- answer{returned, err}
 	}()
 	got := testwait.Receive(t, "Release on a link that stopped answering to end", answered)
@@ -2821,6 +2846,189 @@ func TestDeleteRemovesTheConsumerAndIsNoErrorWithoutOne(t *testing.T) {
 	}
 }
 
+func TestADeleteOwesNoMessageThatTheServerHasStillToCount(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		listed   bool
+		counting bool
+		want     uint64
+	}{
+		{name: "read while the server counts", counting: true},
+		{name: "listed while the server counts", listed: true, counting: true},
+		{name: "read once the server has counted", want: 2},
+		{name: "listed once the server has counted", listed: true, want: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const session, counted = "ses_deleted_while_counted", "answers.counted"
+			owner, observer := sessionConsumersOnStream(t)
+			ctx, agent := testwait.Context(t), contracts.LegacyAgentSubject(session)
+			if err := madeAgainOnceBack(ctx, func() error {
+				_, err := observer.Ensure(ctx, session, []string{agent}, 0)
+				return err
+			}); err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			publishStored(t, owner, agent, "owed 1")
+			publishStored(t, owner, agent, "owed 2")
+			var made time.Time
+			waitUntil(t, "the consumer of "+session+" to count both messages stored for it as pending", func() (bool, string) {
+				info := consumerInfo(t, observer, session)
+				made = info.Created
+				return info.NumPending == 2, fmt.Sprintf("it counted %d", info.NumPending)
+			})
+			read := consumerAPI("INFO", fixedName(t, session))
+			if row.listed {
+				read = sessionConsumerListSubject
+			}
+			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), read)
+			consumers := sessionConsumersOn(relayedClient(t, relay, withLossAtOnce()), 0, nil)
+			if row.counting {
+				testnats.CountOn(t, testnats.Connect(t, testnats.URL(t)), counted, read)
+				relay.Misdirect(0, 1<<10, counted)
+			}
+			var listed *jetstream.ConsumerInfo
+			if row.listed {
+				all, complete, err := consumers.ListSessionConsumers(ctx)
+				if err != nil || !complete || all[session] == nil {
+					t.Fatalf("the list = %v, complete %t, %v; want the consumer of %s", all, complete, err, session)
+				}
+				listed = all[session]
+			}
+			deleted, err := deleteOnceBack(ctx, consumers, session, listed)
+			if want := (SessionConsumerDelete{CreatedAt: made, Deleted: true, Owed: row.want}); err != nil || differ(deleted, want) {
+				t.Errorf("Delete = %+v, %v; want %+v", deleted, err, want)
+			}
+		})
+	}
+}
+
+type unansweredCreate struct {
+	consumers, observer *SessionConsumers
+	relay               *testnats.UnansweredRelay
+	fake                *clocktest.Fake
+	sent                time.Time
+	session             string
+	subjects            []string
+	create              *SentCreate
+}
+
+func newUnansweredCreate(t *testing.T, session string) *unansweredCreate {
+	t.Helper()
+	c := &unansweredCreate{fake: clocktest.New(time.Now()), session: session, subjects: []string{contracts.LegacyAgentSubject(session)}}
+	_, c.observer = sessionConsumersOnStream(t)
+	c.relay = testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("CREATE", fixedName(t, session)))
+	c.consumers = sessionConsumersOn(relayedClient(t, c.relay, WithClock(c.fake), withLossAtOnce()), 0, nil)
+	c.consumers.ackWait = c.observer.ackWait
+	c.relay.Arm(1)
+	c.sent = c.fake.Now()
+	ctx, cancel := clock.WithShownTimeout(c.fake, testwait.Context(t), 5*time.Second)
+	defer cancel()
+	create := runCall(func() (SessionConsumerStart, error) { return c.consumers.Ensure(ctx, session, c.subjects, 0) })
+	awaitSent(t, c.relay, 1, "the create, which no server answers")
+	moveTo(t, c.fake, c.sent.Add(5*time.Second), "the create's bound")
+	start, err := create.await(t, "the create to end at its bound")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the create no server answers = %+v, %v; want its deadline", start, err)
+	}
+	if !c.consumers.CreateUnderWay(session) {
+		t.Fatal("no create is under way once its bound has passed with no answer")
+	}
+	c.create = createIn(t, start.Steps)
+	return c
+}
+
+func createIn(t *testing.T, steps []SessionConsumerStep) *SentCreate {
+	t.Helper()
+	at := slices.IndexFunc(steps, func(step SessionConsumerStep) bool { return step.Kind == ConsumerCreateSent })
+	if at < 0 {
+		t.Fatalf("the call's steps are %+v, want its create among them", steps)
+	}
+	return steps[at].Create
+}
+
+func (c *unansweredCreate) ensure(t *testing.T) error {
+	t.Helper()
+	_, err := c.consumers.Ensure(testwait.Context(t), c.session, c.subjects, 0)
+	return err
+}
+
+// The listener takes the next consumer that it finds for the one that an open create made. So a
+// create that was never sent has to end as not sent, and the one that the server can still make has
+// to stay open beside it. Control: count ErrSessionConsumerCreating as no answer (neverServed).
+func TestACreateThatIsNotSentBesideAnUnansweredOneIsNotOpen(t *testing.T) {
+	t.Parallel()
+	c := newUnansweredCreate(t, "ses_create_beside")
+	start, err := c.consumers.Ensure(testwait.Context(t), c.session, c.subjects, 0)
+	if !errors.Is(err, ErrSessionConsumerCreating) || c.relay.Sent() != 1 {
+		t.Fatalf("the create beside the unanswered one = %+v, %v with %d creates sent; want ErrSessionConsumerCreating and one", start, err, c.relay.Sent())
+	}
+	if beside := createIn(t, start.Steps); beside == c.create || beside.Open() {
+		t.Errorf("the create that was not sent is the unanswered one: %t, open: %t; want another create, and not open", beside == c.create, beside.Open())
+	}
+	if !c.create.Open() {
+		t.Error("the unanswered create is not open, though the server can still make it")
+	}
+}
+
+func TestAnUnansweredCreateIsSentAgainOnlyOnceTheServerCanNoLongerMakeIt(t *testing.T) {
+	t.Parallel()
+	c := newUnansweredCreate(t, "ses_create_unanswered")
+	for _, after := range []time.Duration{6 * time.Second, unansweredCreateSettles - time.Millisecond} {
+		c.fake.Set(c.sent.Add(after))
+		if err := c.ensure(t); !errors.Is(err, ErrSessionConsumerCreating) || c.relay.Sent() != 1 {
+			t.Fatalf("%s after the create, the next one = %v with %d creates sent; want ErrSessionConsumerCreating and one", after, err, c.relay.Sent())
+		}
+	}
+	c.fake.Set(c.sent.Add(unansweredCreateSettles))
+	if err := c.ensure(t); err != nil || c.relay.Sent() != 2 || c.consumers.CreateUnderWay(c.session) {
+		t.Fatalf("%s after the create, the next one = %v with %d creates sent, under way %t; want the consumer made by a second create",
+			unansweredCreateSettles, err, c.relay.Sent(), c.consumers.CreateUnderWay(c.session))
+	}
+}
+
+func TestACreateThatWasNeverSentLeavesNoneUnderWay(t *testing.T) {
+	t.Parallel()
+	const session = "ses_create_never_sent"
+	sessionConsumersOnStream(t)
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("CREATE", fixedName(t, session)))
+	consumers := sessionConsumersOn(relayedClient(t, relay, withLossAtOnce()), 0, nil)
+	_, create, err := consumers.Prepare(testwait.Context(t), session, []string{contracts.LegacyAgentSubject(session)}, 0, 0, false)
+	if err != nil || create == nil {
+		t.Fatalf("plan the consumer = %+v, %v; want a create to send", create, err)
+	}
+	ended, end := context.WithCancel(testwait.Context(t))
+	end()
+	if _, err := create.Send(ended); !errors.Is(err, context.Canceled) || relay.Sent() != 0 || consumers.CreateUnderWay(session) {
+		t.Fatalf("a create whose context had ended = %v with %d sent, under way %t; want its cancellation, none sent and none under way", err, relay.Sent(), consumers.CreateUnderWay(session))
+	}
+	if _, err := create.Send(testwait.Context(t)); err != nil || relay.Sent() != 1 {
+		t.Fatalf("the create sent next = %v with %d sent, want the consumer made by one", err, relay.Sent())
+	}
+}
+
+func TestAReadThatFindsTheConsumerSettlesItsUnansweredCreate(t *testing.T) {
+	t.Parallel()
+	c := newUnansweredCreate(t, "ses_create_landed_late")
+	ctx := testwait.Context(t)
+	if _, err := c.consumers.Info(ctx, c.session); !errors.Is(err, ErrSessionConsumerNotFound) || !c.consumers.CreateUnderWay(c.session) {
+		t.Fatalf("a read before the consumer exists = %v, under way %t; want ErrSessionConsumerNotFound and the create under way", err, c.consumers.CreateUnderWay(c.session))
+	}
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := c.observer.Ensure(ctx, c.session, c.subjects, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("make the consumer, as the server does late: %v", err)
+	}
+	if _, err := c.consumers.Info(ctx, c.session); err != nil || c.consumers.CreateUnderWay(c.session) {
+		t.Fatalf("a read of the consumer = %v, under way %t; want it found and the create settled", err, c.consumers.CreateUnderWay(c.session))
+	}
+	if err := c.ensure(t); err != nil || c.relay.Sent() != 1 {
+		t.Fatalf("the next registration = %v with %d creates sent; want the consumer adopted and one create", err, c.relay.Sent())
+	}
+}
+
 type unansweredRead struct {
 	name   string
 	owner  *Client
@@ -3591,6 +3799,81 @@ func deleteOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID 
 		return err
 	})
 	return deleted, err
+}
+
+type returnAcker struct {
+	naks int
+	err  error
+}
+
+func (a *returnAcker) Ack() error        { return nil }
+func (a *returnAcker) InProgress() error { return nil }
+func (a *returnAcker) NakWithDelay(time.Duration) error {
+	a.naks++
+	return a.err
+}
+
+// ReturnMessages reads its bound just before each nak, and once the bound has run out it naks none
+// of the messages left and says how many it left (ErrSessionConsumerBound), beside any nak that
+// failed. A nil bound bounds nothing.
+func TestReturnMessagesNaksOnlyWhileItsBoundHolds(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("nats: connection closed")
+	for _, row := range []struct {
+		name       string
+		left       []time.Duration
+		failFirst  bool
+		naked      []int
+		returned   int
+		pastBound  bool
+		naksFailed bool
+	}{
+		{name: "no bound", naked: []int{1, 1, 1}, returned: 3},
+		{name: "a bound that holds", left: []time.Duration{time.Second, time.Second, time.Second}, naked: []int{1, 1, 1}, returned: 3},
+		{name: "a bound that runs out after the first nak", left: []time.Duration{time.Second}, naked: []int{1, 0, 0}, returned: 1, pastBound: true},
+		{name: "a bound already run out", left: []time.Duration{}, naked: []int{0, 0, 0}, pastBound: true},
+		{name: "a failed nak before the bound runs out", left: []time.Duration{time.Second, time.Second}, failFirst: true, naked: []int{1, 1, 0}, returned: 1, pastBound: true, naksFailed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ackers := []*returnAcker{{}, {}, {}}
+			if row.failFirst {
+				ackers[0].err = refused
+			}
+			var bound ConsumerBound
+			if row.left != nil {
+				reads := 0
+				bound = func() time.Duration {
+					reads++
+					if reads > len(row.left) {
+						return 0
+					}
+					return row.left[reads-1]
+				}
+			}
+			held := make([]SessionAcker, len(ackers))
+			for i, acker := range ackers {
+				held[i] = acker
+			}
+			returned, err := ReturnMessages("the row's relay", held, bound)
+			naked := make([]int, len(ackers))
+			for i, acker := range ackers {
+				naked[i] = acker.naks
+			}
+			if !slices.Equal(naked, row.naked) || returned != row.returned {
+				t.Fatalf("ReturnMessages naked %v and returned %d, want %v and %d", naked, returned, row.naked, row.returned)
+			}
+			if past := errors.Is(err, ErrSessionConsumerBound); past != row.pastBound {
+				t.Fatalf("ReturnMessages answered %v, past its bound %t, want %t", err, past, row.pastBound)
+			}
+			if failed := errors.Is(err, refused); failed != row.naksFailed {
+				t.Fatalf("ReturnMessages answered %v, naming the failed nak %t, want %t", err, failed, row.naksFailed)
+			}
+			if !row.pastBound && !row.naksFailed && err != nil {
+				t.Fatalf("ReturnMessages answered %v, want no error", err)
+			}
+		})
+	}
 }
 
 func TestGitHubWildcardNarrowingNamesPatternsThatLoseCoverage(t *testing.T) {

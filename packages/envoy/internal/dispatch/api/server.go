@@ -367,9 +367,9 @@ type RouteMux interface {
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
 // websocket. Both run under DecideBrokerToken. The document socket separately restricts the
 // credentials it admits (DocumentSocketHandler). The server also holds the event stream relay,
-// which every events subscription reads and which starts its own listening connection on the
-// first of them, also on lifetime. lifetime is the process's own context, cancelled when the
-// server is shutting down (server.lifetime says what else it ends).
+// which every events subscription reads and which starts on the first of them, also on lifetime.
+// Deps.Notices wakes it. lifetime is the process's own context, cancelled when the server is
+// shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooks on and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Stop and Wait are shutdown's one stop and one join of the work the server counts (Background
@@ -510,9 +510,11 @@ type Background struct {
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
 	// StartSocketAccessRefresh starts the loop that asks, every socketAccessRefreshInterval while a
-	// live socket is open, whether anything is restricted, and has each socket read its reader again
-	// if something is or was at the check before. It ends with the server's lifetime. Each process
-	// that serves live sockets calls it once, on a server registered with a Store.
+	// live socket is open, whether anything is restricted. Where something was at the check before, it
+	// has each socket read its reader again before it asks, so a check that gets no answer holds
+	// nothing up, and where the answer changed, it does so after it. It ends with the server's
+	// lifetime. Each process that serves live sockets calls it once, on a server registered with a
+	// Store.
 	StartSocketAccessRefresh func()
 }
 
@@ -828,6 +830,9 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
 	handler := requestkit.Of(s.Server).RouteOwnHandler(route.Handler)
+	if route.Deadline != 0 {
+		handler = withReadBound(route.Deadline, handler)
+	}
 	if route.RefusalFormForAPI() == apirefusal.V2Problem {
 		handler = withinHandlerScope(handler)
 	}

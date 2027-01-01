@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func TestContextRecordFamiliesAnswerNoProject(t *testing.T) {
+func TestContextAndRetirementFamiliesAnswerNoProject(t *testing.T) {
 	t.Parallel()
 	head, err := native.ContextSubject("INFRA", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace")
 	if err != nil {
