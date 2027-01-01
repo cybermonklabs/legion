@@ -1282,18 +1282,9 @@ var AwaitedAPIV1Routes = []string{
 	"POST /api/v1/comments/{id}/direct-replies",
 }
 
-var awaitedAPIV1 = func() *http.ServeMux {
-	mux := http.NewServeMux()
-	for _, route := range AwaitedAPIV1Routes {
-		mux.Handle(route, http.NotFoundHandler())
-	}
-	return mux
-}()
+var awaitedAPIV1Route = RouteMatcher(slices.Values(AwaitedAPIV1Routes))
 
-func awaitsAPIV1Route(req *http.Request) bool {
-	_, pattern := awaitedAPIV1.Handler(req)
-	return pattern != ""
-}
+func awaitsAPIV1Route(req *http.Request) bool { return awaitedAPIV1Route(req) != "" }
 
 func underAPIV1(req *http.Request) bool {
 	return strings.HasPrefix(req.URL.Path, "/api/v1") && underAPI(req, apiV1Roots)
