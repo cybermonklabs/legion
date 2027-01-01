@@ -7,13 +7,15 @@ import {
 } from "@legion/contracts/check-results-words";
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
 import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { focusLost, focusOwnStop } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   card,
@@ -465,40 +467,67 @@ function Checks({
     enabled: active,
     staleTime: 0,
   });
+  const holder = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const leftRetry = useRef(false);
+  const line = useCallback(
+    (element: HTMLDivElement | null) =>
+      element === null
+        ? undefined
+        : () => {
+            leftRetry.current = element.contains(document.activeElement);
+          },
+    []
+  );
+  const failed = results.isError || (results.isPending && results.errorUpdateCount > 0);
+  useLayoutEffect(() => {
+    if (failed || !leftRetry.current) return;
+    leftRetry.current = false;
+    const landing = list.current?.firstElementChild ?? holder.current;
+    if (landing instanceof HTMLElement && focusLost()) focusOwnStop(landing);
+  });
 
-  if (results.isPending) {
+  if (results.isPending && !failed) {
     return (
       <p className={textMutedOnCanvas} data-testid="verification-loading">
         Loading checks…
       </p>
     );
   }
-  if (results.isError) {
-    return (
-      <p className={dangerText} data-testid="verification-error">
-        Could not load the checks.
-      </p>
-    );
-  }
-  if ((results.data.checks ?? []).length === 0) {
-    return (
-      <div data-testid="verification-no-checks">
-        <EmptyState
-          elementTiming={markEmpty ? "issue-panel-empty" : undefined}
-          key={markEmpty ? "marked" : "unmarked"}
-          label="Verification checks empty state"
-          message="This Verification document marks no checks."
-        />
-      </div>
-    );
-  }
-
+  const read = results.data;
+  const checks = read?.checks ?? [];
   return (
-    <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks">
-      {(results.data.checks ?? []).map((check) => (
-        <Check active={active} check={check} issueKey={issueKey} key={check.block_id} />
-      ))}
-    </ul>
+    <div className="space-y-3" ref={holder}>
+      {failed ? (
+        <div data-testid="verification-error" ref={line}>
+          <QueryError
+            error={results.error}
+            failure={results.errorUpdateCount}
+            message={
+              read === undefined ? "Could not load the checks." : "Could not refresh the checks."
+            }
+            onRetry={() => results.refetch()}
+            retrying={results.fetchStatus !== "idle"}
+          />
+        </div>
+      ) : null}
+      {read === undefined ? null : checks.length === 0 ? (
+        <div data-testid="verification-no-checks">
+          <EmptyState
+            elementTiming={markEmpty ? "issue-panel-empty" : undefined}
+            key={markEmpty ? "marked" : "unmarked"}
+            label="Verification checks empty state"
+            message="This Verification document marks no checks."
+          />
+        </div>
+      ) : (
+        <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks" ref={list}>
+          {checks.map((check) => (
+            <Check active={active} check={check} issueKey={issueKey} key={check.block_id} />
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 

@@ -1,18 +1,21 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { inABrowser } from "../../__tests__/app-query-client";
+import { disarm } from "../../__tests__/armed-press";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type {
   Artifact,
   CheckBasis,
   CheckBlock,
   CheckResult,
+  IssueCheckResults,
   ResultCommitStands,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -115,7 +118,8 @@ const verification: Artifact = {
 function renderTab(
   artifact: Artifact | undefined,
   checks: CheckBlock[],
-  history: CheckBlock[] = []
+  history: CheckBlock[] = [],
+  firstRefusal?: ApiError
 ) {
   const getIssueResults = spyOn(api, "getIssueResults").mockImplementation(
     async (_issue, query) => ({
@@ -124,6 +128,7 @@ function renderTab(
       verification_artifact_id: artifact?.id ?? "",
     })
   );
+  if (firstRefusal !== undefined) getIssueResults.mockRejectedValueOnce(firstRefusal);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tab = (active: boolean) => (
     <MemoryRouter>
@@ -133,7 +138,7 @@ function renderTab(
     </MemoryRouter>
   );
   const view = render(tab(true));
-  return { getIssueResults, show: (active: boolean) => view.rerender(tab(active)), view };
+  return { client, getIssueResults, show: (active: boolean) => view.rerender(tab(active)), view };
 }
 
 let restore: (() => void) | undefined;
@@ -1012,4 +1017,75 @@ test("an issue with no Verification document shows the command that makes one", 
   expect(empty.textContent).toContain("dispatch artifact --issue CORE-1 --name verification.md");
   expect(within(empty).getByTestId("replacing-upload-note")).not.toBeNull();
   expect(getIssueResults).not.toHaveBeenCalled();
+});
+
+test("a read of the checks that fails after they were drawn keeps them drawn, with Retry", async () => {
+  const { client, getIssueResults, view } = renderTab(verification, [
+    check("c1", [result()]),
+    check("c2", []),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+    client.clear();
+  };
+
+  await screen.findByTestId("verification-checks");
+  getIssueResults.mockRejectedValue(new ApiError(500, { code: "INTERNAL", error: "boom" }));
+  await act(() => client.refetchQueries());
+
+  const line = await screen.findByTestId("verification-error");
+  expect(getIssueResults).toHaveBeenCalledTimes(2);
+  expect(
+    screen
+      .queryAllByTestId("verification-check")
+      .map((row) => row.textContent?.includes("Check c")),
+    "the failed read took the drawn checks away"
+  ).toEqual([true, true]);
+  expect(within(line).getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(within(line).getByText("Could not refresh the checks.")).toBeTruthy();
+});
+
+test("a first read of the checks that was refused offers Retry, which the keyboard presses to read again and land on the first check", async () => {
+  const drawn = [check("c1", [result()]), check("c2", [])];
+  const { client, getIssueResults, view } = renderTab(
+    verification,
+    drawn,
+    [],
+    new ApiError(503, { code: "UNAVAILABLE", error: "down" })
+  );
+  restore = () => {
+    disarm();
+    getIssueResults.mockRestore();
+    view.unmount();
+    client.clear();
+  };
+
+  const line = await screen.findByTestId("verification-error");
+  expect(within(line).getByText("Could not load the checks.")).toBeTruthy();
+  expect(screen.queryByTestId("verification-checks")).toBeNull();
+  const retry = within(line).getByRole("button", { name: "Retry" });
+  const answer = Promise.withResolvers<IssueCheckResults>();
+  getIssueResults.mockImplementationOnce(() => answer.promise);
+
+  act(() => retry.focus());
+  await userEvent.setup().keyboard("{Enter}");
+  await afterFrameAndTasks();
+  expect(getIssueResults).toHaveBeenCalledTimes(2);
+  expect(retry, "the read Retry sent is not held on Retry").toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+  expect(document.activeElement, "the read Retry sent took the focus off Retry").toBe(retry);
+
+  await act(async () =>
+    answer.resolve({ checks: drawn, issue: "CORE-1", verification_artifact_id: "artifact-1" })
+  );
+  await afterFrameAndTasks();
+  expect(screen.queryByTestId("verification-error")).toBeNull();
+  const rows = screen.getAllByTestId("verification-check");
+  expect(rows).toHaveLength(2);
+  expect(document.activeElement, "the answered read left the focus off the first check").toBe(
+    rows[0]
+  );
 });
