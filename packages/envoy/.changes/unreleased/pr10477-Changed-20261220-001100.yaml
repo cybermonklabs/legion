@@ -26,9 +26,7 @@ body: |-
   An empty `DISPATCH_LISTEN_FD` from a failed socket hand-over therefore never falls back to
   binding a port. A sign (`+5`), a point, an exponent, a hexadecimal prefix or any other character that is not a digit refuses startup, `NAME="<value>" (expected …)`. The same rule
   reads the numbers inside `DISPATCH_MERGE_WINDOW_QUEUE_CAPS`, `DISPATCH_MERGE_BOT_GROUP_SIZES` and
-  `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`. `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` is an integer setting
-  of its own, from 1 to 2147483647, and any other value refuses startup in that one form, where the
-  refusal named both approval check settings. `DISPATCH_APP_ID` is read, by the same rule (including
+  `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`. `DISPATCH_APP_ID` is read, by the same rule (including
   trimming whitespace and reading a whitespace-only value as unset), only where
   `DISPATCH_APP_CLIENT_ID` is set, as before: where `app.json` names the App, a value left in
   `DISPATCH_APP_ID` is not read and refuses no start.

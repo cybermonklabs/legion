@@ -4,19 +4,16 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"path"
 	"slices"
-
 	"strings"
 	"time"
 
@@ -24,20 +21,17 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -106,22 +100,23 @@ func (s *Server) jsonArtifactUpload(r *http.Request) (input ArtifactUploadInput,
 }
 
 func ReadJSONArtifactUpload(source io.Reader) (body JsonArtifactUpload, raw []byte, err error) {
-	var read bytes.Buffer
-	decoder := json.NewDecoder(io.TeeReader(source, &read))
+	read, decoder, err := core.ReadWholeJSON(source)
+	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong {
+		return body, nil, core.ErrUploadTooLarge
+	}
+	if err != nil {
+		return body, nil, core.Errorf(apicode.InvalidJSON, "invalid JSON body")
+	}
 	if err := decoder.Decode(&body); err != nil {
-		var maxBytesError *http.MaxBytesError
-		if errors.As(err, &maxBytesError) {
-			return body, nil, core.ErrUploadTooLarge
-		}
 		return body, nil, core.Errorf(apicode.InvalidJSON, "invalid JSON body")
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return body, nil, core.Errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
-	if refusal := core.UnstorableJSON("", read.Bytes()); refusal != nil {
+	if refusal := core.UnstorableJSON("", read); refusal != nil {
 		return body, nil, refusal
 	}
-	return body, read.Bytes(), nil
+	return body, read, nil
 }
 
 func JsonUploadInput(body JsonArtifactUpload) (ArtifactUploadInput, error) {
@@ -171,6 +166,9 @@ func (s *Server) MultipartArtifactUpload(r *http.Request) (input ArtifactUploadI
 		queryErr = r.ParseForm()
 	}
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		return ArtifactUploadInput{}, nil, false, MultipartArtifactUploadError(err)
+	}
+	if err := core.ReadPastForm(r.Body); err != nil {
 		return ArtifactUploadInput{}, nil, false, MultipartArtifactUploadError(err)
 	}
 	input, header, actorRead, err := multipartArtifactUploadInput(r, queryErr)
@@ -288,7 +286,8 @@ func (s *Server) LockUploadDestination(ctx context.Context, tx pgx.Tx, target co
 		err = lockAgentArtifacts(ctx, tx, target.Session)
 	case target.IssueKey != nil:
 		if issueStatus, err = s.RequireOpenOwnerStatus(ctx, tx, core.IssueOwner(*target.IssueKey)); err == nil {
-			err = tx.QueryRow(ctx, `select project_key from issues where key = $1`, *target.IssueKey).Scan(&project)
+			project = new(string)
+			*project, err = issues.ProjectOf(ctx, tx, *target.IssueKey)
 		}
 	default:
 		var loaded model.Project
@@ -339,15 +338,8 @@ func (destination UploadDestination) Uploaded(target core.ArtifactTarget, kind s
 	return artifact
 }
 
-func (destination UploadDestination) Standing() model.Version {
-	if count := len(destination.Artifact.Versions); count > 0 {
-		return destination.Artifact.Versions[count-1]
-	}
-	return model.Version{}
-}
-
 func (s *Server) UploadDestinationOf(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name, kind string) (UploadDestination, error) {
-	artifact, err := s.FindArtifactByNameOrSlug(ctx, q, target, name)
+	artifact, err := LookupArtifactByNameOrSlug(ctx, q, target, name)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		if refusal := NewArtifactNameRefusal(name); refusal != nil {
@@ -889,15 +881,18 @@ type artifactLookup func(ctx context.Context, q core.Queryer, id string) (model.
 type artifactSlugLookup func(ctx context.Context, q core.Queryer, target core.ArtifactTarget, slug string) (model.Artifact, error)
 
 func (s *Server) LoadArtifactForRequest(ctx context.Context, q core.Queryer, r *http.Request) (model.Artifact, error) {
-	return core.LiveArtifact(s.loadArtifactOfPath(ctx, q, r))
+	return core.LiveArtifact(s.artifactForRequest(ctx, q, r, s.LoadArtifactAtSlug, s.LoadArtifact,
+		func(matched model.Artifact) (model.Artifact, error) { return s.LoadArtifact(ctx, q, matched.ID) }))
 }
 
-func (s *Server) loadArtifactOfPath(ctx context.Context, q core.Queryer, r *http.Request) (model.Artifact, error) {
-	return s.ArtifactForRequest(ctx, q, r, s.LoadArtifactAtSlug, s.LoadArtifact,
-		func(matched model.Artifact) (model.Artifact, error) { return s.LoadArtifact(ctx, q, matched.ID) })
+// LoadArtifactRowForRequest is LoadArtifactForRequest with no version and no approval read.
+func (s *Server) LoadArtifactRowForRequest(ctx context.Context, q core.Queryer, r *http.Request) (model.Artifact, error) {
+	return core.LiveArtifact(s.artifactForRequest(ctx, q, r, LoadArtifactRowAtSlug, core.LoadArtifactRowByID, MatchedArtifactRow))
 }
 
-func (s *Server) ArtifactForRequest(
+func MatchedArtifactRow(matched model.Artifact) (model.Artifact, error) { return matched, nil }
+
+func (s *Server) artifactForRequest(
 	ctx context.Context,
 	q core.Queryer,
 	r *http.Request,
@@ -1160,17 +1155,7 @@ const artifactAtSlugSelect = `
 		from artifacts` + docs.ArtifactDeletionJoin + ` where `
 
 func (s *Server) LoadArtifactAtSlug(ctx context.Context, q core.Queryer, target core.ArtifactTarget, slug string) (model.Artifact, error) {
-	where, args := target.AtSlug(slug)
-	return s.LoadArtifactRow(ctx, q, q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
-}
-
-func LoadArtifactRowAtSlug(ctx context.Context, q core.Queryer, target core.ArtifactTarget, slug string) (model.Artifact, error) {
-	where, args := target.AtSlug(slug)
-	return core.ScanArtifactOrNotFound(q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
-}
-
-func (s *Server) LoadArtifactRow(ctx context.Context, q core.Queryer, row pgx.Row) (model.Artifact, error) {
-	artifact, err := core.ScanArtifactOrNotFound(row)
+	artifact, err := LoadArtifactRowAtSlug(ctx, q, target, slug)
 	if err != nil {
 		return model.Artifact{}, err
 	}
@@ -1180,22 +1165,13 @@ func (s *Server) LoadArtifactRow(ctx context.Context, q core.Queryer, row pgx.Ro
 	return artifact, nil
 }
 
-func LoadLiveArtifactRowByID(ctx context.Context, q core.Queryer, id string) (model.Artifact, error) {
-	return core.LiveArtifact(core.LoadArtifactRowByID(ctx, q, id))
+func LoadArtifactRowAtSlug(ctx context.Context, q core.Queryer, target core.ArtifactTarget, slug string) (model.Artifact, error) {
+	where, args := target.AtSlug(slug)
+	return core.ScanArtifactOrNotFound(q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
 }
 
-func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name string) (model.Artifact, error) {
-	artifact, err := LookupArtifactByNameOrSlug(ctx, q, target, name)
-	if err != nil {
-		return model.Artifact{}, err
-	}
-	versions, err := s.loadVersions(ctx, q, artifact.ID)
-	if err != nil {
-		return model.Artifact{}, err
-	}
-	artifact.Versions = versions
-	model.StateFileTokens(artifact.Kind, artifact.Versions)
-	return artifact, nil
+func LoadLiveArtifactRowByID(ctx context.Context, q core.Queryer, id string) (model.Artifact, error) {
+	return core.LiveArtifact(core.LoadArtifactRowByID(ctx, q, id))
 }
 
 func LookupArtifactByNameOrSlug(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name string) (model.Artifact, error) {
@@ -1208,11 +1184,11 @@ var (
 	NewestListedVersionNumber = core.SelectListedVersions(`v.number`, `artifacts.id`) + ` order by v.number desc limit 1`
 )
 
-func (s *Server) loadVersions(ctx context.Context, q core.Queryer, artifactID string) ([]model.Version, error) {
+func LoadVersions(ctx context.Context, q core.Queryer, artifact model.Artifact) ([]model.Version, error) {
 	rows, err := q.Query(ctx, `
 		select `+core.VersionColumns+`
 		from artifact_versions v where v.artifact_id = $1 order by v.number
-	`, artifactID)
+	`, artifact.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1226,6 +1202,7 @@ func (s *Server) loadVersions(ctx context.Context, q core.Queryer, artifactID st
 		}
 		versions = append(versions, version)
 	}
+	model.StateFileTokens(artifact.Kind, versions)
 	return versions, rows.Err()
 }
 

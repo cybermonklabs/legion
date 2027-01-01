@@ -19,6 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and reads its children in tree order. Each page holds at most 50 children of a node, " +
 			"and each node names its visible child_count and a children_cursor where more remain. " +
 			"Send that cursor beside the same branch to read its next children. " +
+			"A node of a document carries document.position, which rises through the document: sort by it, but it has gaps and is no index. " +
 			"The page's cursor and remaining describe its requested branch. kind=issue reads at most 20 " +
 			"direct child issues with status, claim holder and direct-child counts. " +
 			"Each child's plan_needs names the stored qualified needs of its selected plan whose issue the reader may see; " +
@@ -27,8 +28,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Use the response's comments_before to request the next older window. " +
 			"To continue paging within that window, send its cursor and the same comments_before. " +
 			"Do not send comments_before with branch. " +
-			"Dispatch-Trees: 1 adds text_tree and attribute_trees for known prose attributes; " +
-			"the serialized trees and continuation cursors count inside the 1,000,000-byte page limit. " +
+			"Dispatch-Trees: 1 adds text_tree, attribute_trees for known prose attributes, " +
+			"selected_trees for the labels an ask's answer chose, and reason_tree for the reason an ask was closed with; " +
+			"the serialized trees and continuation cursors count inside the page limit, which is 1,000,000 bytes, and 2,000,000 with view=conversation. " +
 			"view=plan lists tasks in dependency order using each task's issue and plan document, " +
 			"and names cycles and issue start and done positions. A plan_needs tuple runs from a task, or its issue " +
 			"where the Plan holds no row of the task, to each issue the reader may see that a stored qualified need " +
@@ -74,6 +76,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.TreeBranchMissing, Code: apicode.NotFound},
 			{Condition: apicode.TreeNodeTooLargeForPage, Code: apicode.TreeNodeTooLarge},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
+			core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 		},
 	}
 })

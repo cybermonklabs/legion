@@ -1,0 +1,19 @@
+# policy-parked-app-check-every-name: once the check of the App and Cloud KMS key version a
+# github-app-kms value names is parked, every secret naming them is parked, its own check failed or
+# not, so a secret that copies a bound value, which only its own check refuses for its binding, is
+# not refused while the park lasts. Applied with patch -p1 from a copy.
+# must fail: TestAParkedKMSAppStillRefusesAnUnboundCopy
+# must fail: TestAnUnboundCopyDoesNotDelayAParkedKMSAppCheck
+
+--- a/packages/envoy/internal/cipher/policy/current.go
++++ b/packages/envoy/internal/cipher/policy/current.go
+@@ -1646,7 +1646,8 @@
+ 		run = &appCheckRun{names: map[string]bool{}}
+ 		c.checks[check] = run
+ 	}
+-	if !run.parkedAt.IsZero() && run.names[name] {
++	// MUTANT: every secret of a parked App and key version is parked, its own check failed or not.
++	if !run.parkedAt.IsZero() {
+ 		switch {
+ 		case passed:
+ 		case cause.activation != nil:

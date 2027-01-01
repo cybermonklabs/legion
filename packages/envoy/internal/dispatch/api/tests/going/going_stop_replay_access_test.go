@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -23,24 +24,25 @@ func TestARepeatedStopGivesNoPlanThatItsOwnerNoLongerSees(t *testing.T) {
 	testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessAlice, "full", project)
 	path, _ := w.Propose(t, "Rename the chart", apitest.E4Rename(t, issue, after))
 
-	stop := func() (body []byte, replayed bool) {
+	stop := func(status int) (body []byte, replayed bool) {
 		t.Helper()
 		answer := apitest.KeyedRequest(t, w.Alice, http.MethodPut, path+"/state", map[string]string{"state": "stopped"}, "", key)
-		apitest.RequireCommandStatus(t, "stop the run", answer, http.StatusOK)
+		apitest.RequireCommandStatus(t, "stop the run", answer, status)
 		return answer.Body.Bytes(), apitest.Replayed(answer)
 	}
-	first, replayed := stop()
+	first, replayed := stop(http.StatusOK)
 	if replayed || !bytes.Contains(first, []byte(before)) || !bytes.Contains(first, []byte(after)) {
 		t.Fatalf("the first stop (replayed %t) answers %s, want the plan with both titles", replayed, first)
 	}
-	if again, replayed := stop(); !replayed || !bytes.Contains(again, []byte(before)) || !bytes.Contains(again, []byte(after)) {
+	if again, replayed := stop(http.StatusOK); !replayed || !bytes.Contains(again, []byte(before)) || !bytes.Contains(again, []byte(after)) {
 		t.Errorf("a repeat by somebody who sees the project (replayed %t) answers %s, want the plan with both titles", replayed, again)
 	}
 	apitest.SeedExec(t, w.Db, "the owner of the run loses the project", `delete from project_access where project_key = $1 and principal = $2`, project, apitest.CommandWitnessAlice)
-	again, replayed := stop()
+	again, replayed := stop(http.StatusNotFound)
 	run := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
-	if !replayed || !apitest.JsonEqual(t, again, run.Body.String()) {
-		t.Errorf("the repeat (replayed %t) answers %s, want what a read of the run answers now: %s", replayed, again, run.Body.String())
+	if code, _ := testserver.RefusalOf(t, run); !replayed || code != apicode.GoingRunNotFound.Name() || !apitest.JsonEqual(t, again, run.Body.String()) {
+		t.Errorf("the repeat (replayed %t) answers %s, want %s, which a read of the run answers now: %s",
+			replayed, again, apicode.GoingRunNotFound.Name(), run.Body.String())
 	}
 	for _, name := range []string{issue, before, after} {
 		if bytes.Contains(again, []byte(name)) {

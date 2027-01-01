@@ -7,11 +7,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/brokercontract"
+	"github.com/sjawhar/envoy/internal/cipher/dispatchread/dispatchreadtest"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -231,6 +236,53 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 			t.Fatalf("the ordinary diagnostic returned %v; want both reads refused before reaching Dispatch, with no credential in the output", err)
 		}
 	})
+}
+
+func TestTheBrokersProgramChecksTheJudgesReadsOfADispatchWithoutTheOldRoutes(t *testing.T) {
+	t.Parallel()
+	const (
+		account  = "system:serviceaccount:example:judge"
+		audience = "judge-check-exchange"
+
+		public, publicAsk           = "BRK-1", "00000000-0000-4000-8000-000000000001"
+		private, privateAsk         = "PRIV-1", "00000000-0000-4000-8000-000000000002"
+		unspecified, unspecifiedAsk = "BRK-2", "00000000-0000-4000-8000-000000000003"
+	)
+	issuer := oidctest.New(t)
+	projected := mintPodToken(t, issuer, issuer.PublishKey(t, "judge-check"), account, audience, "judge-pod")
+	broker := brokercontract.NewExchangeBroker(t, brokercontract.ExchangeConfig{
+		IssuerURL: issuer.URL(), Audience: audience,
+		Reads: []brokercontract.ExchangeRead{{Account: account, Service: oauthwire.DispatchJudge, Session: oauthwire.DispatchJudge}},
+	})
+	binary, giveUp := brokerGivingUp(t)
+	env := []string{
+		"BROKER_JUDGE_DISPATCH_URL=" + dispatchreadtest.Recorded(t, "judge-dispatch-check-answers.json"),
+		"BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE=" + writeTempFile(t, "exchange-token", []byte(projected)),
+		"BROKER_PUBLIC_URL=" + broker, "BROKER_LISTEN_ADDR=" + strings.TrimPrefix(broker, "http://"),
+		"BROKER_SECRETS_STORE=memory", giveUp,
+	}
+	line := regexp.MustCompile(`resource=(\S*) status=(\d+)`)
+	for _, tc := range []struct {
+		name, issue, ask string
+		reads            []string
+		exit             int
+	}{
+		{"a public issue with a spec and an answered ask", public, publicAsk, []string{"issue 200", "spec 200", "ask 200"}, 0},
+		{"an issue the judge may not read", private, publicAsk, []string{"issue 404", "ask 200"}, 1},
+		{"an ask the judge may not read", public, privateAsk, []string{"issue 200", "spec 200", "ask 404"}, 1},
+		{"an issue with no spec document", unspecified, unspecifiedAsk, []string{"issue 200", "spec 200", "ask 200"}, 1},
+	} {
+		cmd := exec.CommandContext(testwait.Context(t), binary, judgeDispatchCheckCommand, "--issue", tc.issue, "--ask", tc.ask)
+		cmd.Env = env
+		output, err := cmd.CombinedOutput()
+		var reads []string
+		for _, read := range line.FindAllSubmatch(output, -1) {
+			reads = append(reads, string(read[1])+" "+string(read[2]))
+		}
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.exit || !slices.Equal(reads, tc.reads) {
+			t.Errorf("%s: the program ended with %v and the reads %q; want exit %d and %q:\n%s", tc.name, err, reads, tc.exit, tc.reads, output)
+		}
+	}
 }
 
 func TestLocalJudgeExchangeTurnsAnEndpointPanicIntoAnError(t *testing.T) {
