@@ -66,6 +66,30 @@ func TestMCPServeListsTheToolsAndStopsAtTheEndOfItsInput(t *testing.T) {
 	}
 }
 
+func TestMCPServeGivesTheVersionThatEnvoyVersionOfTheSameBinaryPrints(t *testing.T) {
+	cmd := mcpServe(t, "ENVOY_URL="+clitest.NewRecorder(t).URL())
+	version := exec.Command(cmd.Path, "--version")
+	version.Env = cmd.Env
+	out, err := version.Output()
+	if err != nil {
+		t.Fatalf("%s --version: %v", cmd.Path, err)
+	}
+	printed, named := strings.CutPrefix(strings.TrimSuffix(string(out), "\n"), "envoy ")
+	if !named || printed == "" || strings.ContainsAny(printed, " \n") {
+		t.Fatalf("envoy --version printed %q; want one line, the name envoy and the build's version", out)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "envoy-test", Version: "1"}, nil).Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatalf("connect: %v; stderr %s", err, stderr.String())
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	if init := session.InitializeResult(); init == nil || init.ServerInfo == nil || init.ServerInfo.Name != "envoy" || init.ServerInfo.Version != printed {
+		t.Errorf("serverInfo %+v; want the name envoy and the version %q that %s --version prints (NC-6, r5/rulings-nc.md item 2)", init, printed, cmd.Path)
+	}
+}
+
 func TestMCPServePostsToSlackThroughTheBrokerAndItsOwnPoster(t *testing.T) {
 	slack := slackposttest.NewSlack(t, slackposttest.Fixed(slackposttest.JSON(map[string]any{"ok": true, "channel": "C00000000", "ts": "1700000000.000300"})), nil)
 	broker := slackposttest.NewBroker(t)
