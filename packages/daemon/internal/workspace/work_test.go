@@ -106,13 +106,15 @@ func TestALocalTagOrBranchThatOriginHoldsAtTheSameObjectIsNoWork(t *testing.T) {
 	}
 
 	originAnswers := append(setupEnvironment(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url."+run.remote+".insteadOf", "GIT_CONFIG_VALUE_0=https://github.com/acme/widgets")
+	noOrigin := append(setupEnvironment(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url.file://"+filepath.Join(t.TempDir(), "no-origin.git")+".insteadOf",
+		"GIT_CONFIG_VALUE_0="+inClone("config", "--get", "remote.origin.url"))
 	for _, tc := range []struct {
 		name string
 		env  []string
 		want []string
 	}{
 		{name: "origin answers", env: originAnswers, want: local},
-		{name: "control: origin does not answer, so the clone's refs alone decide", env: setupEnvironment(), want: slices.Concat(fetched, local)},
+		{name: "control: origin does not answer, so the clone's refs alone decide", env: noOrigin, want: slices.Concat(fetched, local)},
 	} {
 		_, changed, work, err := ReadWork(func(args ...string) (string, error) {
 			return RunCommand(context.Background(), procgroup.NoReaper, testTimeout, time.Now(), tc.env, f.issue.Dir, nil, args)
