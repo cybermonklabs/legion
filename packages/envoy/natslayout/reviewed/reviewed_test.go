@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -349,13 +350,16 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 	wantReleasedAlone := []string{
 		"$KV.envoy_fanout.behind", "$KV.envoy_fanout.checkpoint", "$KV.envoy_fanout.loss", "$KV.envoy_fanout.mail", "$KV.envoy_fanout.newest", "$KV.envoy_fanout.owner", "$KV.envoy_fanout.place", "$KV.envoy_fanout.projects", "$KV.envoy_fanout.readiness",
 		"$KV.envoy_presence._listeners", "$KV.envoy_presence._read_service", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff",
-		"notifications.envoy.control", "notifications.envoy.control.fanout", "notifications.envoy.kept.cutoff",
+		"notifications.envoy.control", "notifications.envoy.control.fanout",
 		"notifications.envoy.kept.fence", "notifications.envoy.kept.for.*.role", "notifications.envoy.mailbox.role.*.*",
-		"notifications.envoy.mailbox.role.*.cutoff", "notifications.envoy.mailbox.role.*.hold.barrier",
+		"notifications.envoy.mailbox.role.*.cutoff", "notifications.envoy.mailbox.role.hold.barrier",
 		"notifications.envoy.mark.*", "notifications.envoy.mark.owner", "notifications.envoy.ownerwake",
 		"private.*.notifications.legion.*.wake",
 	}
 	captures := map[string]string{"notifications.envoy.fanout.>": "notifications.envoy.fanout.owner.>"}
+	for _, barrier := range natsgrant.RoleMailBarriers() {
+		captures[barrier] = native.RoleMailboxPrefix + "*.hold.barrier"
+	}
 	identities := map[string]string{
 		"Listener": IdentityListener, "ListenerHost": IdentityListener,
 		"WebhookListener": IdentityWebhookListener, "WebhookListenerHost": IdentityWebhookListener,
@@ -390,6 +394,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		released[stem(family.Capture)] = slices.Compact(writers)
 	}
 	var alone []string
+	paired := map[string]bool{}
 	for _, family := range Families() {
 		var writers []string
 		for _, writer := range family.Writers {
@@ -410,8 +415,9 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		if _, named := wanted[family.Pattern]; named == slices.Equal(writers, denied) {
 			t.Errorf("%s has the writers %q here and %q in natsgrant, and this test names it as a difference: %t", family.Pattern, writers, denied, named)
 		}
-		delete(released, stem(capture))
+		paired[stem(capture)] = true
 	}
+	maps.DeleteFunc(released, func(capture string, _ []string) bool { return paired[capture] })
 	slices.Sort(alone)
 	if !slices.Equal(alone, wantReviewedAlone) {
 		t.Errorf("this table alone holds %q, not %q", alone, wantReviewedAlone)
