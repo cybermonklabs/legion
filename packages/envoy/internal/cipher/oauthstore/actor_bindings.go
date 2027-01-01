@@ -150,5 +150,8 @@ func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
 	)`), id); err != nil {
 		return err
 	}
+	if err := writeEndedRight(ctx, db, "binding", id, "binding_ended"); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }

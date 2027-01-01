@@ -81,7 +81,7 @@ func newCutMetrics(registry *metrics.Registry) *cutMetrics {
 }
 
 type cutLooks struct {
-	losses       *oauthstore.Store
+	rights       *oauthstore.Store
 	ends         ends.Store
 	lists        sessionlist.Store
 	servers      []string
@@ -93,7 +93,7 @@ type cutLooks struct {
 	unknown      map[int64]bool
 	unheld       string
 	listsFailing bool
-	lostFailing  bool
+	endsFailing  bool
 }
 
 func (l *cutLooks) look(ctx context.Context) error {
@@ -107,8 +107,8 @@ func (l *cutLooks) look(ctx context.Context) error {
 	if since > lookLate {
 		l.metrics.late.Inc([2]string{"part", hubPart})
 	}
-	lostErr := l.writeLost(ctx)
-	l.logLost(lostErr)
+	endsErr := l.writeEnded(ctx)
+	l.logEnded(endsErr)
 	open, err := l.ends.Open(ctx)
 	if err != nil {
 		return err
@@ -125,20 +125,24 @@ func (l *cutLooks) look(ctx context.Context) error {
 		}
 	}
 	l.logLists(listsErr)
-	if lostErr != nil {
+	if endsErr != nil {
 		return nil
 	}
 	return l.ends.Looked(ctx, hubPart)
 }
 
-// writeLost writes the end of each token that a loss of access ended. It forgets the tokens only after
-// that, so a process that stops in between leaves them to the next look, and a row that stands two times
-// does no harm.
-func (l *cutLooks) writeLost(ctx context.Context) error {
+// writeEnded writes the end of each token that a loss of access ended and of each right that was revoked.
+// It forgets them only after that, so a process that stops in between leaves them to the next look, and a
+// row that stands two times does no harm.
+func (l *cutLooks) writeEnded(ctx context.Context) error {
 	ctx, cancel := l.clock.WithTimeout(ctx, lostNamesLate)
 	defer cancel()
-	lost, err := l.losses.UnwrittenEnds(ctx)
-	if err != nil || len(lost) == 0 {
+	lost, err := l.rights.UnwrittenEnds(ctx)
+	if err != nil {
+		return err
+	}
+	revoked, err := l.rights.EndedRights(ctx)
+	if err != nil || len(lost)+len(revoked) == 0 {
 		return err
 	}
 	losses := make([]string, len(lost))
@@ -149,23 +153,31 @@ func (l *cutLooks) writeLost(ctx context.Context) error {
 			ended = append(ended, ends.End{Kind: "token", Record: token, Cause: "access_lost"})
 		}
 	}
+	numbers := make([]int64, len(revoked))
+	for i, right := range revoked {
+		numbers[i] = right.Number
+		ended = append(ended, ends.End{Kind: right.Kind, Record: right.Record, Cause: right.Cause})
+	}
 	err = logindb.InTx(ctx, l.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
 		return true, l.ends.WriteAll(ctx, tx, ended)
 	})
 	if err != nil {
 		return err
 	}
-	return l.losses.EndsWritten(ctx, losses)
+	if err := l.rights.EndsWritten(ctx, losses); err != nil {
+		return err
+	}
+	return l.rights.EndedRightsWritten(ctx, numbers)
 }
 
-func (l *cutLooks) logLost(err error) {
+func (l *cutLooks) logEnded(err error) {
 	switch {
-	case err != nil && !l.lostFailing:
-		slog.Error("broker: the tokens that ended with a loss of access could not be read or written down for the cut of their NATS connections, so those connections stay until that succeeds", "error", err)
-	case err == nil && l.lostFailing:
-		slog.Info("broker: the NATS connections of tokens that end with a loss of access are cut again")
+	case err != nil && !l.endsFailing:
+		slog.Error("broker: the tokens, credentials and bindings that ended could not be read or written down for the cut of their NATS connections, so those connections stay until that succeeds", "error", err)
+	case err == nil && l.endsFailing:
+		slog.Info("broker: the NATS connections of tokens, credentials and bindings that end are cut again")
 	}
-	l.lostFailing = err != nil
+	l.endsFailing = err != nil
 }
 
 func (l *cutLooks) withoutUnknown(open []ends.Row) []ends.Row {
@@ -320,9 +332,9 @@ type connectionCut struct {
 	login  *loginDatabase
 }
 
-func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpool.Pool, losses *oauthstore.Store, registry *metrics.Registry) (*connectionCut, error) {
+func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpool.Pool, rights *oauthstore.Store, registry *metrics.Registry) (*connectionCut, error) {
 	looks := &cutLooks{
-		losses: losses, ends: ends.Store{Pool: pool, Schema: login.Schema}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
+		rights: rights, ends: ends.Store{Pool: pool, Schema: login.Schema}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
 		servers: cfg.ServerNames, clock: clock.Real(), metrics: newCutMetrics(registry),
 	}
 	signIn, _ := natscred.ConnectionCut(natscred.ServiceFile(cfg.ServiceTokenFile, natscred.ServiceTokenFileEnvVar))
