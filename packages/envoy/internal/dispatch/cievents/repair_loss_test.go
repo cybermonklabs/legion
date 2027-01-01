@@ -562,8 +562,10 @@ func TestTheReceiptCoverageTakesNoAnswerFromACopyThatIsBehind(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created,ledger_from)
-			values ($1,0,$2,$3,now(),now(),$4,0) on conflict (durable,worker) do update set last_applied_seq = excluded.last_applied_seq`,
+		if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,
+			consumer_created,ledger_from,ledger_checked_epoch,ledger_checked_consumer_created,ledger_checked_seq)
+			values ($1,0,$2,$3,now(),now(),$4,0,$2,$4,$3) on conflict (durable,worker) do update
+			set last_applied_seq = excluded.last_applied_seq, ledger_checked_seq = excluded.ledger_checked_seq`,
 			cievidence.ReceiptsDurable, state.Epoch, int64(through), consumer.Created); err != nil {
 			t.Fatal(err)
 		}
