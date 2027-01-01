@@ -1135,7 +1135,7 @@ So each partition sets `vacuum_index_cleanup = on`, because by default a vacuum 
 Each also sets `autovacuum_vacuum_scale_factor = 0.05`, because at PostgreSQL's default of 20% dead rows the vacuums of the largest partition can come more than a day apart (`dispatch://INFRA-8556/artifact/meaning-vector-vacuum-test-md`).
 The partition pass sets both on each partition that lacks one of them, so a value that someone else sets does not last.
 In a smaller partition 5% of the rows can take weeks to die, and 150 of them are enough for a trap.
-So the hourly HNSW freeze pass also vacuums each partition that holds 150 dead rows or more and has had no vacuum for 20 hours (`hnswfreeze/clean.go`).
+So the hourly HNSW freeze pass also vacuums each partition that holds 150 dead rows or more and has had no vacuum for 20 hours, and it freezes a partition only together with its graphs (`hnswfreeze/clean.go`).
 PostgreSQL does not cancel that VACUUM for another session's lock: a step of the partition pass that meets it gives up, and a later pass goes on.
 Until a vacuum's index pass, such a group of deletes costs every reader alike the meaning hits near its topic, because no part of the server rebuilds a valid graph.
 

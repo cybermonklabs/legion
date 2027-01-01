@@ -75,6 +75,8 @@ type table struct {
 	OID    uint32 `json:"-"`
 	Schema string `json:"-"`
 	Name   string `json:"-"`
+	// meaning is whether the heap is a partition of meaning_vectors, which cleanMeaningGraphs freezes.
+	meaning bool
 }
 
 const Population = `c.relkind in ('r', 'm') and c.relpersistence <> 't' and exists (
@@ -85,7 +87,9 @@ const Population = `c.relkind in ('r', 'm') and c.relpersistence <> 't' and exis
 	)`
 
 const catalog = `select c.oid, n.nspname, c.relname,
-	pg_catalog.format('%I.%I', n.nspname, c.relname), pg_catalog.age(c.relfrozenxid)::bigint
+	pg_catalog.format('%I.%I', n.nspname, c.relname), pg_catalog.age(c.relfrozenxid)::bigint,
+	exists (select 1 from pg_catalog.pg_inherits h
+		where h.inhrelid = c.oid and h.inhparent = pg_catalog.to_regclass('public.meaning_vectors'))
 	from pg_catalog.pg_class c
 	join pg_catalog.pg_namespace n on n.oid = c.relnamespace
 	where ` + Population + ` order by n.nspname, c.relname`
@@ -152,7 +156,7 @@ func (w *Worker) Pass(ctx context.Context) {
 	tables := make([]table, 0)
 	for rows.Next() {
 		var t table
-		if err = rows.Scan(&t.OID, &t.Schema, &t.Name, &t.Table, &t.Age); err != nil {
+		if err = rows.Scan(&t.OID, &t.Schema, &t.Name, &t.Table, &t.Age, &t.meaning); err != nil {
 			break
 		}
 		tables = append(tables, t)
@@ -166,9 +170,13 @@ func (w *Worker) Pass(ctx context.Context) {
 		return
 	}
 	ordinary = true
-	var froze []uint32
+	var due []uint32
 	for _, t := range tables {
 		if t.Age <= threshold {
+			continue
+		}
+		if t.meaning {
+			due = append(due, t.OID)
 			continue
 		}
 		target, report = database+"."+t.Schema+"."+t.Name, ""
@@ -191,7 +199,6 @@ func (w *Worker) Pass(ctx context.Context) {
 			w.log().Error("dispatch: HNSW freeze", append(fields, "outcome", "error", "error", err)...)
 			continue
 		}
-		froze = append(froze, t.OID)
 		fields = append(fields, "outcome", "done", "age_after", result.age,
 			"relfrozenxid", result.xid, "cutoff", heap.cutoff, "cutoff_age", heap.cutoffAge,
 			"index_scans", heap.scans)
@@ -211,9 +218,9 @@ func (w *Worker) Pass(ctx context.Context) {
 	if ctx.Err() != nil || conn.IsClosed() {
 		return
 	}
-	cleaned := w.cleanMeaningGraphs(ctx, conn, froze, func(t table) (string, bool, error) {
+	cleaned := w.cleanMeaningGraphs(ctx, conn, due, func(command string, t table) (string, bool, error) {
 		target, report, locked = database+"."+t.Schema+"."+t.Name, "", false
-		_, err := runVacuum(ctx, conn, cleanCommand, t, w.lockTimeout())
+		_, err := runVacuum(ctx, conn, command, t, w.lockTimeout())
 		return report, locked, err
 	})
 	ordinary = ordinary && cleaned

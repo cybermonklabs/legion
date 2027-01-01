@@ -1840,7 +1840,7 @@ The four share one module, which pins their dependency versions, and one image; 
   They need no answer of GitHub, so a repository that the App has lost still gets them.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
-  The same pass then vacuums, with index cleanup, the partitions of `meaning_vectors` whose dead rows autovacuum leaves for too long, so no two VACUUMs of the server run at a time.
+  The same pass then vacuums, with index cleanup and on the same connection, the partitions of `meaning_vectors` whose dead rows autovacuum leaves for too long or whose freeze is due, so the two never run at a time.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
 
 - The meaning graph builds (`store.BuildMeaningVectorIndexes`) are the only index builds that take memory and parallel workers of their own, within a budget that the deployment sets (`DISPATCH_MEANING_GRAPH_BUILD_*`).

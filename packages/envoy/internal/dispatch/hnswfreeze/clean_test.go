@@ -98,7 +98,7 @@ func TestThePassVacuumsTheWornMeaningPartitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `lock table public.`+locked+` in share update exclusive mode`); err != nil {
+	if _, err := holder.Exec(ctx, `lock table public.`+locked+` in access exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -119,38 +119,57 @@ func TestThePassVacuumsTheWornMeaningPartitions(t *testing.T) {
 	pass("with no worn partition left", time.Nanosecond)
 }
 
-// TestAPassCleansTheMeaningPartitionItFroze: the freeze leaves the dead entries in a partition's
-// graph and the statistics without a dead row, so the same pass vacuums the partition again.
-func TestAPassCleansTheMeaningPartitionItFroze(t *testing.T) {
+// TestAPassFreezesAMeaningPartitionWithItsGraph: one vacuum freezes a partition whose freeze is due
+// and cleans its graph, whatever its counts say. A pass that cannot end that vacuum leaves the
+// partition as due as it was, so the next pass takes it.
+func TestAPassFreezesAMeaningPartitionWithItsGraph(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := storetest.Open(t)
-	const frozen = "meaning_vectors_p_frozen"
+	const due = "meaning_vectors_p_due"
 	partitions := newWornPartitions(t, db)
-	partitions.make(frozen, 50)
-	partitions.remove(frozen, 10)
-	var output logtest.Buffer
-	w := Worker{Pool: db.Pool, Threshold: 1, Logger: slog.New(slog.NewTextHandler(&output, nil))}
-	w.Pass(ctx)
-	var froze bool
-	for _, line := range dispatchlog.ServerLinesEitherForm(output.String()) {
-		table, _ := line.Field("table")
-		if table != "public."+frozen {
-			continue
+	partitions.make(due, 50)
+	partitions.remove(due, 10)
+	frozenXID := func() (xid string) {
+		t.Helper()
+		if err := db.Pool.QueryRow(ctx, `select relfrozenxid::text from pg_class where oid = $1::text::regclass`, "public."+due).Scan(&xid); err != nil {
+			t.Fatal(err)
 		}
-		switch line.Message {
-		case "dispatch: HNSW freeze":
-			outcome, _ := line.Field("outcome")
-			scans, _ := line.Field("index_scans")
-			froze = outcome == "done" && scans == "0"
-		case "dispatch: meaning graph vacuum":
-			if dead, _ := line.Field("dead_rows"); dead != "0" {
-				t.Errorf("control: after the freeze the statistics count %s dead rows, want 0", dead)
+		return xid
+	}
+	before := frozenXID()
+	pass := func(when, want string) {
+		t.Helper()
+		var output logtest.Buffer
+		w := Worker{Pool: db.Pool, Threshold: 1, Logger: slog.New(slog.NewTextHandler(&output, nil))}
+		w.Pass(ctx)
+		if got := cleanings(output.String()); !slices.Equal(got, []string{"public." + due + want}) {
+			t.Fatalf("%s the pass vacuumed %q, want %s%s:\n%s", when, got, due, want, output.String())
+		}
+		for _, line := range dispatchlog.ServerLinesEitherForm(output.String()) {
+			if table, _ := line.Field("table"); line.Message == "dispatch: HNSW freeze" && table == "public."+due {
+				t.Fatalf("%s the pass also froze the partition without its graph:\n%s", when, output.String())
 			}
 		}
 	}
-	if !froze || !slices.Contains(cleanings(output.String()), "public."+frozen+" done 1") {
-		t.Fatalf("the pass froze the partition: %t, and vacuumed %q; want the partition frozen and its graph cleaned:\n%s", froze, cleanings(output.String()), output.String())
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `lock table public.`+due+` in share update exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	pass("with the partition locked", " lock_not_taken")
+	if after := frozenXID(); after != before {
+		t.Fatalf("control: a pass that left the locked partition moved its relfrozenxid from %s to %s", before, after)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pass("with the lock free", " done 1")
+	if after := frozenXID(); after == before {
+		t.Fatalf("the vacuum left the partition's relfrozenxid at %s", after)
 	}
 }
 
