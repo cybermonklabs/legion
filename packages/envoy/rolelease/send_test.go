@@ -216,6 +216,9 @@ func TestASendersAnswerNamesAHolderThatItSees(t *testing.T) {
 	onlyAcme := func(in *rolelease.SendInput) {
 		in.By.Projects, in.Public = nil, answers(map[string]rolelease.Answer{"ACME": rolelease.Yes, "CORE": rolelease.No})
 	}
+	before := func(in *rolelease.SendInput) {
+		in.Recorded = &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendDelivered, Holder: live}, Mailbox: "stream-1"}
+	}
 	for _, row := range []struct {
 		what string
 		in   rolelease.SendInput
@@ -231,6 +234,11 @@ func TestASendersAnswerNamesAHolderThatItSees(t *testing.T) {
 		{"stored", sending(t, facts(heldBy(), seen(time.Hour)), fromSession), nil},
 		{"unclaimed", sending(t, facts(leaseless()), fromDaemon), nil},
 		{"lapsed, and stored before", sending(t, facts(heldBy(), seen(time.Hour)), fromDaemon, alreadyThere), nil},
+		{"delivered before, to a holder that it sees", sending(t, facts(heldBy(), seen(time.Hour)), fromSession, before), live},
+		{"delivered before, to a holder that it sees no more", sending(t, facts(elsewhere, seen(0)), fromSession, before), nil},
+		{"delivered before, while nobody can say of the holder's project", sending(t, facts(elsewhere, seen(0)), fromSession, before, nobodySays), nil},
+		{"delivered before, to a session that holds the role no more", sending(t, facts(leaseless()), fromSession, before), nil},
+		{"a daemon's, delivered before to a session of another project", sending(t, facts(elsewhere, seen(0)), fromDaemon, before), live},
 	} {
 		if d := rolelease.Send(row.in); !reflect.DeepEqual(d.Answer.Holder, row.want) {
 			t.Errorf("%s: %+v names %+v", row.what, d.Answer, d.Answer.Holder)

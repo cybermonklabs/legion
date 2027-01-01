@@ -44,11 +44,13 @@ type Bucket interface {
 }
 
 // Record is what a read saw of a key. A key without a record has the revision 0, for the write that makes
-// the record.
+// the record. LostAt is the last loss of the leases that the process has read of when it gives a lease, which can
+// be later than the one in the group's record that an act goes by.
 type Record struct {
 	Found    bool
 	Value    []byte
 	Revision uint64
+	LostAt   time.Time
 }
 
 // HeldLeases is a copy of the bucket of the leases, of whatever kind each record is. It is an error while the

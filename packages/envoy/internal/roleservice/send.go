@@ -71,17 +71,19 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 	if in.Mailbox, err = e.mail.Identity(ctx, rolemailbox.Name(role.Mailbox())); err != nil {
 		return rolelease.SendAnswer{}, err
 	}
-	handed := false
 	for range writeTries {
 		answer, landed, err := e.try(ctx, group, role, m, &in)
-		if handed = handed || in.Found; err != nil && handed {
+		switch {
+		case in.Found && err != nil:
 			err = fmt.Errorf("%w: %w", errMaybeStored, err)
+		case in.Found && answer.Result == rolelease.SendUnavailable:
+			answer.Reason = native.RoleUnavailableMaybeStored
 		}
 		if landed || err != nil {
 			return answer, err
 		}
 	}
-	if handed {
+	if in.Found {
 		return rolelease.SendAnswer{}, fmt.Errorf("%w: %w", errMaybeStored, errContended)
 	}
 	return rolelease.SendAnswer{}, errContended

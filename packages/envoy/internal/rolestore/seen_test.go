@@ -79,6 +79,13 @@ func (s *memoryScene) refuses(record roleservice.Record, err error) {
 	}
 }
 
+func (s *memoryScene) wroteNothingAfter(revision uint64) {
+	s.Helper()
+	if now := s.last(s.T, leasesStream); now != revision {
+		s.Errorf("the older lease was put back: the stream is at %d, want %d", now, revision)
+	}
+}
+
 func (s *memoryScene) notes(lostAt time.Time) {
 	group := roleservice.Group{Side: roleservice.SideService, LeasesLostAt: lostAt}
 	s.serve(s.T, roleservice.Groups{Small: group, Rest: group})
@@ -130,6 +137,40 @@ func TestWhatAProcessKnowsOfALease(t *testing.T) {
 		relay.Arm(0)
 		got := testwait.Receive(t, "the read to end", ended)
 		s.refuses(got.record, got.err)
+	})
+	t.Run("an older one is not put back since another call learned of the newer one meanwhile", func(t *testing.T) {
+		s := newMemoryScene(t, r)
+		if _, err := s.stores.Leases.Read(t.Context(), role); err != nil {
+			t.Fatal(err)
+		}
+		var once sync.Once
+		leases := s.opens(testnats.StartPublishRewriteRelayOn(t, r.cluster.Servers[0].URL(), leaseReads, func(data []byte) ([]byte, error) {
+			once.Do(func() {
+				s.writesTheNewer()
+				s.hidesTheNewest()
+				r.spoil(t, leasesStream, role, "an error")
+			})
+			return data, nil
+		}).URL()).Leases
+		s.refuses(leases.Read(t.Context(), role))
+		s.wroteNothingAfter(s.olderRevision + 2)
+	})
+	t.Run("an older one is refused after one of a later release", func(t *testing.T) {
+		s := newMemoryScene(t, r)
+		if _, err := s.stores.Leases.Read(t.Context(), role); err != nil {
+			t.Fatal(err)
+		}
+		r.put(t, bus.RoleLeasesBucket, role, []byte(`{"v":2,"what":"a later release wrote"}`))
+		if _, err := s.stores.Leases.Read(t.Context(), role); err != nil {
+			t.Fatal(err)
+		}
+		s.hidesTheNewest()
+		s.refuses(s.stores.Leases.Read(t.Context(), role))
+		r.spoil(t, leasesStream, role, "an error")
+		s.refuses(s.stores.Leases.Read(t.Context(), role))
+		s.wroteNothingAfter(s.olderRevision + 2)
+		r.empty(t, leasesStream)
+		s.refuses(s.stores.Leases.Read(t.Context(), role))
 	})
 	t.Run("a value under the revision that it had in a former bucket is read by itself", func(t *testing.T) {
 		r.lose(t, leasesStream)

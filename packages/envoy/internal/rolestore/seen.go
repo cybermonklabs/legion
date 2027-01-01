@@ -20,8 +20,8 @@ var errOlder = errors.New("the leader names an older lease than this process has
 // Seen is what one process has read at the leader or written, over all its connections: the newest good lease
 // of each role, and the newest record of each group (roles.GroupMemory). A server that searches wrongly can name an
 // older record of a key, or none, and says nothing of it. A deletion leaves nothing behind, so a lease that is not
-// there any more has to show by itself that it may be gone (rolelease.Lease.MayBeGone). A lease that this release
-// cannot decode is not remembered, and takes nothing from what was seen before it.
+// there any more has to show by itself that it may be gone (rolelease.Lease.MayBeGone). A lease of a later release
+// counts as any other. Whether it may be gone, the last lease before it says that this release can decode.
 //
 // It forgets the leases when the record of a group notes a later loss or restore, and after 50 minutes without a
 // whole copy of them: a role can have been released and its lease deleted by then. A bucket that is made again
@@ -57,15 +57,6 @@ func NewSeen(now func() time.Time) *Seen {
 	return &Seen{now: now, leases: map[string]sight{}, followed: now()}
 }
 
-func sightOf(key string, revision uint64, value []byte) (sight, bool) {
-	role, err := rolelease.ParseRole(key)
-	if err != nil || revision == 0 {
-		return sight{}, false
-	}
-	lease, err := rolelease.DecodeLease(role, value)
-	return sight{revision: revision, value: value, lease: lease}, err == nil
-}
-
 func (s sight) is(l lease) bool {
 	return !s.refused && s.revision == l.revision && bytes.Equal(s.value, l.value)
 }
@@ -76,30 +67,40 @@ func (s *Seen) ask(key string) func(revision uint64, value []byte) error {
 	s.forgetIfLate()
 	before, round := s.leases[key], s.round
 	return func(revision uint64, value []byte) error {
-		read, known := sightOf(key, revision, value)
+		role, notRole := rolelease.ParseRole(key)
+		lease, notDecoded := rolelease.DecodeLease(role, value)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if round != s.round {
 			return nil
 		}
 		now := s.leases[key]
-		if revision < before.revision && (revision > 0 || !before.lease.MayBeGone(s.now(), s.lostAt(key))) {
+		if revision < before.revision && (revision > 0 || !before.lease.MayBeGone(s.now(), s.lossOf(key))) {
 			now.refused = true
 			s.leases[key] = now
 			return errOlder
 		}
 		switch {
 		case now.revision > max(before.revision, revision):
-		case known:
-			s.leases[key] = read
 		case revision == 0:
 			delete(s.leases, key)
+		case notRole == nil:
+			if notDecoded != nil {
+				lease = now.lease
+			}
+			s.leases[key] = sight{revision: revision, value: value, lease: lease}
 		}
 		return nil
 	}
 }
 
 func (s *Seen) lostAt(key string) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lossOf(key)
+}
+
+func (s *Seen) lossOf(key string) time.Time {
 	if s.inSmall[key] {
 		return s.losses.small
 	}

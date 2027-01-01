@@ -305,6 +305,18 @@ func TestASendThatFailsAfterItsFirstTryCanBeStored(t *testing.T) {
 	}
 }
 
+func TestASendWhoseMessageIsStoredSaysSoWhenItsHolderIsUnknown(t *testing.T) {
+	s := plainScene(t)
+	s.holds(agent(sessionA))
+	s.engine = s.once("Outcomes.Write", func(func() error) error {
+		s.world.LosePresence()
+		return nil
+	})
+	if got := s.send(daemon, "m-1", nil); got.Result != rolelease.SendUnavailable || got.Reason != native.RoleUnavailableMaybeStored || waiting(t, s) != 1 {
+		t.Errorf("the send = %+v with %d copies, want it unavailable for %q with one", got, waiting(t, s), native.RoleUnavailableMaybeStored)
+	}
+}
+
 func (s *scene) once(before string, then func(do func() error) error) *roleservice.Engine {
 	var reached bool
 	return s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {

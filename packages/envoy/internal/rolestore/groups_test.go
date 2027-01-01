@@ -1145,6 +1145,27 @@ func TestTwoProcessesReadTwoRecordsUnderOneNumber(t *testing.T) {
 	}
 }
 
+func TestANotedLossHoldsBesideTheRecordThatAnEngineRemembers(t *testing.T) {
+	r := start(t)
+	s := newGroupScene(t, r)
+	r.empty(t, leasesStream)
+	s.writesBoth(onService(7))
+	s.opens()
+	claims := func(session, want string) {
+		t.Helper()
+		if got := s.engine.Claim(testwait.Context(t), agent(session), claim); got.Result != want {
+			t.Errorf("the claim of %s hears %+v, want %s", session, got, want)
+		}
+	}
+	claims("ses_1", native.RoleClaimResultHeld)
+	r.empty(t, leasesStream)
+	lost := onService(8)
+	lost.LeasesLostAt = time.Now()
+	s.writesBoth(lost)
+	s.passes("after the loss was noted", false)
+	claims("ses_2", native.RoleClaimResultUnavailable)
+}
+
 func TestAProcessRemembersANumberThatTheTimeHasNotReached(t *testing.T) {
 	r := start(t)
 	r.empty(t, leasesStream, linksStream)

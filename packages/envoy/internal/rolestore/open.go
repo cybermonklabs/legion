@@ -68,7 +68,7 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 	if _, err := streamInfo(ctx, conn, bus.Stream); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	buckets[bus.RoleLeasesBucket].ask = seen.ask
+	buckets[bus.RoleLeasesBucket].memory = seen
 	held, err := follow(ctx, buckets[bus.RoleLeasesBucket], seen, logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, err

@@ -74,11 +74,11 @@ func (e ender) NoteGap(ctx context.Context, _ rolemailbox.Copy) error {
 		return nil
 	}
 	for range writeTries {
-		lease, revision, err := e.lease(ctx, e.role)
+		lease, record, err := e.lease(ctx, e.role)
 		if err != nil {
 			return err
 		}
-		landed, err := e.writeLease(ctx, lease.WithGap(e.now()), revision)
+		landed, err := e.writeLease(ctx, lease.WithGap(e.now()), record.Revision)
 		if err != nil || landed {
 			return err
 		}

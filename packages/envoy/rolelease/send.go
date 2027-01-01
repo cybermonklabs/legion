@@ -91,7 +91,8 @@ type SendDecision struct {
 
 // Send decides one send. It is delivered if a running agent holds the role and sees the message as far as its
 // lease says. A repeat gets the answer of its outcome, as long as the mailbox is the one that the outcome was
-// written for. A message that is in the mailbox already is never refused, also not when another try of it was.
+// written for, and hears of the holder in it only if that session holds the role now and the sender sees it, or if
+// the sender sees every holder. A message that is in the mailbox already is never refused, also not when another try of it was.
 //
 // A send through a listener whose ceiling leaves the role's project out is refused before all of that and
 // leaves no outcome. Else such a listener could settle what a session hears of a message that it never sent.
@@ -116,7 +117,7 @@ func Send(in SendInput) SendDecision {
 	case other:
 		answer = refuseSend(SendKeyTaken, nil)
 	case recorded:
-		return SendDecision{Answer: in.named(in.Recorded.repeat())}
+		return SendDecision{Answer: in.named(in.repeat())}
 	default:
 		answer = in.choose()
 	}
@@ -132,6 +133,21 @@ func Send(in SendInput) SendDecision {
 		d.Record = &Outcome{Answer: answer, Mailbox: in.Mailbox, Words: in.Words}
 	}
 	return d
+}
+
+func (in SendInput) repeat() SendAnswer {
+	answer := in.Recorded.repeat()
+	if answer.Holder == nil {
+		return answer
+	}
+	holder := Holder{Session: answer.Holder.Session}
+	if now := in.Lease.Holder; now != nil && now.Session == holder.Session {
+		holder = *now
+	}
+	if in.By.seesSession(holder, in.Public) != Yes {
+		answer.Holder = nil
+	}
+	return answer
 }
 
 func (in SendInput) otherWords() bool {
