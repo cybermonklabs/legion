@@ -70,6 +70,14 @@ func beforeHeldStateRead(conn *nats.Conn) {
 	}
 }
 
+var definiteAskFlushed atomic.Pointer[func(conn *nats.Conn)]
+
+func afterDefiniteAskFlush(conn *nats.Conn) {
+	if flushed := definiteAskFlushed.Load(); flushed != nil {
+		(*flushed)(conn)
+	}
+}
+
 type testHooks struct {
 	lifeEndGate           func()
 	afterInstall          func(*nats.Conn)

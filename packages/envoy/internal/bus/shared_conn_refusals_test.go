@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -306,16 +305,17 @@ func TestADefiniteDialWhoseLoginStallsEndsWithItsContext(t *testing.T) {
 
 // TestADefiniteCallWhoseCloseStallsGivesItsAnswerWithItsContext runs a call that answers and leaves a
 // synchronous subscription whose closed handler does not return while DefiniteOn's context lives:
-// nats.go calls that handler within the connection's close. DefiniteOn must give the call's answer
-// by the end of its context. It catches a DefiniteOn that waits for the close of the connection outside
-// the context.
+// nats.go calls that handler within the connection's close. DefiniteOn must give the call's answer at
+// once, well before the end of its context. It catches a DefiniteOn that waits for the close of the
+// connection, outside the context or within it: a wait within it holds the answer until the caller's
+// deadline, and a caller such as the log reader's Open then has no time left for its next request.
 func TestADefiniteCallWhoseCloseStallsGivesItsAnswerWithItsContext(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	release := make(chan struct{})
 	t.Cleanup(sync.OnceFunc(func() { close(release) }))
 	answer := &nats.Msg{Subject: "definite.close"}
-	got := definiteWithin(t, stallBudget, DialWith(url), func(_ context.Context, nc *nats.Conn) (*nats.Msg, error) {
+	got := definiteWithin(t, connectBudget, DialWith(url), func(_ context.Context, nc *nats.Conn) (*nats.Msg, error) {
 		sub, err := nc.SubscribeSync("definite.close")
 		if err != nil {
 			return nil, err
@@ -323,8 +323,8 @@ func TestADefiniteCallWhoseCloseStallsGivesItsAnswerWithItsContext(t *testing.T)
 		sub.SetClosedHandler(func(string) { <-release })
 		return answer, nil
 	})
-	if got.err != nil || got.reply != answer {
-		t.Fatalf("the call whose close stalls answered %v, %v after %s, want its own answer", got.reply, got.err, got.took)
+	if got.err != nil || got.reply != answer || got.took >= connectBudget/2 {
+		t.Fatalf("the call whose close stalls answered %v, %v after %s, want its own answer within %s", got.reply, got.err, got.took, connectBudget/2)
 	}
 }
 
@@ -534,78 +534,6 @@ func TestADefiniteAskThatEndsUnansweredAfterItsReplySubscriptionWasRefusedGivesT
 	})
 	if !errors.Is(got.err, nats.ErrPermissionViolation) || errors.Is(got.err, ErrNoDefiniteAnswer) || !strings.Contains(got.err.Error(), `Subscription to "_INBOX.`) {
 		t.Fatalf("the ask ended unanswered after the refusal of its reply subscription answered %v, %v, want that refusal", got.reply, got.err)
-	}
-}
-
-type pipeDialer struct {
-	mu   sync.Mutex
-	ends []net.Conn
-}
-
-func (d *pipeDialer) Dial(string, string) (net.Conn, error) {
-	client, server := net.Pipe()
-	d.mu.Lock()
-	d.ends = append(d.ends, client, server)
-	d.mu.Unlock()
-	go answerOnceAndStopReading(server)
-	return client, nil
-}
-
-func (d *pipeDialer) close() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for _, end := range d.ends {
-		_ = end.Close()
-	}
-}
-
-func answerOnceAndStopReading(conn net.Conn) {
-	if _, err := conn.Write([]byte(`INFO {"server_id":"pipe","version":"2.15.4","proto":1,"max_payload":1048576,"headers":true}` + "\r\n")); err != nil {
-		return
-	}
-	lines := bufio.NewReader(conn)
-	sids := map[string]string{}
-	reply := ""
-	for {
-		line, err := lines.ReadString('\n')
-		if err != nil {
-			return
-		}
-		switch fields := strings.Fields(line); {
-		case len(fields) == 3 && fields[0] == "SUB":
-			sids[fields[1]] = fields[2]
-		case len(fields) == 4 && fields[0] == "PUB":
-			reply = fields[2]
-			if _, err := lines.ReadString('\n'); err != nil {
-				return
-			}
-		case len(fields) == 1 && fields[0] == "PING":
-			answer := "PONG\r\n"
-			if reply != "" {
-				answer += fmt.Sprintf("MSG %s %s 8\r\nanswered\r\n", reply, sids[reply])
-			}
-			if _, err := conn.Write([]byte(answer)); err != nil || reply != "" {
-				return
-			}
-		}
-	}
-}
-
-// TestADefiniteAskWhoseConnectionStopsReadingAfterItsReplyGivesThatReply dials, through a plain dial with
-// a write buffer of one byte over a pipe, a server that answers the ask's PING, sends its reply and then
-// stops reading, so that each later write of the connection blocks. DefiniteOn must give that reply. It
-// catches an ask that unsubscribes its reply subject before it returns, whose UNSUB then blocks, so that
-// DefiniteOn answers nothing at its deadline though the reply came in.
-func TestADefiniteAskWhoseConnectionStopsReadingAfterItsReplyGivesThatReply(t *testing.T) {
-	t.Parallel()
-	pipes := &pipeDialer{}
-	t.Cleanup(pipes.close)
-	dial := func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
-		return nats.Connect("nats://127.0.0.1:4222", nats.SetCustomDialer(pipes), nats.WriteBufferSize(1), settings)
-	}
-	got := definiteWithin(t, connectBudget, dial, askFor("definite.pipe"))
-	if got.err != nil || got.reply == nil || string(got.reply.Data) != "answered" {
-		t.Fatalf("the ask whose connection stopped reading after its reply answered %v, %v, want that reply", got.reply, got.err)
 	}
 }
 

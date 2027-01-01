@@ -245,6 +245,7 @@ go_test(
         "credential_test.go",
         "credential_wait_test.go",
         "default_logger_test.go",
+        "definite_lock_hooks_test.go",
         "dial_reach_test.go",
         "direct_send_await_test.go",
         "dispatch_ci_durable_test.go",

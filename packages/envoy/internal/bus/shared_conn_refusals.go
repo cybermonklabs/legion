@@ -36,17 +36,17 @@ func RefusedOn[T any](ctx context.Context, conn *nats.Conn, subjects []string, s
 	})
 }
 
-// DefiniteOn runs call on a connection of its own that dial opens, which carries call's publishes alone,
-// so a refusal of a publish on it is call's own: ErrPublishDenied, returned only after the answer to a
-// PING behind the publishes. So is a refusal of one of its subscriptions that call returns, also where the
-// connection is lost after it, and a refusal of the reply subject of an AskDefinitely or PullDefinitely of
-// call's that the server sent before ctx ended, also where call has not returned. ctx bounds every wait,
-// RequestTimeout where ctx has no deadline, and DefiniteOn returns when ctx ends even where call or the
-// connection's close has not. The connection closes when call ends. Where the connection answers nothing,
-// or is lost before call's answer, the outcome matches ErrNoDefiniteAnswer. The settings that dial applies
-// last make a refusal of one of the connection's subscriptions fail its NextMsg calls
-// (nats.PermissionErrOnSubscribe), so AskDefinitely and PullDefinitely return a refusal of their reply
-// subject through any dial.
+// DefiniteOn runs call on a connection of its own that dial opens, which carries call's publishes
+// alone, so a refusal of a publish on it is call's own: ErrPublishDenied, returned only after the
+// answer to a PING behind the publishes. So is a refusal of one of its subscriptions that call returns,
+// also where the connection is lost after it, and a refusal of the reply subject of an AskDefinitely or
+// PullDefinitely of call's that the server sent before ctx ended, also where call has not returned. ctx
+// bounds every wait, RequestTimeout where ctx has no deadline, and DefiniteOn returns when ctx ends
+// even where call has not. The connection begins to close when call ends, and DefiniteOn does not wait
+// for the close. Where the connection answers nothing, or is lost before call's answer, the outcome
+// matches ErrNoDefiniteAnswer. The settings that dial applies last make a refusal of one of the
+// connection's subscriptions fail its NextMsg calls (nats.PermissionErrOnSubscribe), so AskDefinitely
+// and PullDefinitely return a refusal of their reply subject through any dial.
 func DefiniteOn[T any](ctx context.Context, dial DefiniteDial, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	if err := ctx.Err(); err != nil {
 		var none T
