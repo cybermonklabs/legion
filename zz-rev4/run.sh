@@ -10,7 +10,7 @@ psql "$DISPATCH_TEST_DATABASE_URL" -X -A -t -c "select name || ' = ' || current_
 mkdir -p /work/out
 cd "$root/packages/envoy" || exit 5
 go test $(scripts/nats-server-stamp.sh) -vet=off -v -tags testhooks -count=1 -timeout 110m -run '^TestReviewOpenDocumentTimes$' ./internal/dispatch/api/tests/documents/ 2>&1 | tee /work/out/review-open.log |
-  grep --line-buffered -E '^(SHAPE|CONTROL|EDIT|ALL-TRIES|MEDIAN|NOT-JUDGED|REVIEW|#)|_test\.go:[0-9]+|--- (FAIL|SKIP)|^panic|^FAIL|^ok|^fatal' | cut -c1-500
+  grep --line-buffered -E '^(SHAPE|CONTROL|EDIT|ALL-TRIES|MEDIAN|NOT-JUDGED|REVIEW|#)|_test\.go:[0-9]+|--- (FAIL|SKIP)|^panic|^FAIL|^ok|^fatal' | cut -c1-700
 rc=${PIPESTATUS[0]}
 echo "REVIEW exit=$rc edits=$(grep -c '^EDIT ' /work/out/review-open.log)"
 exit "$rc"

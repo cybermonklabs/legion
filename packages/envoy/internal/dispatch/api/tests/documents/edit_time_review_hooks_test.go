@@ -103,6 +103,24 @@ func typesOn(t *testing.T, page *apitest.SyncedPeer, phrase string) (stop func()
 	}
 }
 
+// lockSplit is the time under the lock by part, in seconds. The rest is the lock's time less the edit's
+// own statements and these parts.
+func lockSplit(timed timedEdit) string {
+	rest := timed.hold
+	for _, statement := range timed.statements {
+		if statement.own && statement.phase == underTheLock {
+			rest -= statement.took
+		}
+	}
+	line := fmt.Sprintf(" tries=%d", timed.bytes("split-tries", underTheLock))
+	for _, part := range []string{"point", "encode", "apply", "copy", "tree-again", "tree-after"} {
+		took := time.Duration(timed.bytes("split-"+part, underTheLock)) * time.Microsecond
+		rest -= took
+		line += fmt.Sprintf(" %s=%.3f", part, took.Seconds())
+	}
+	return line + fmt.Sprintf(" rest=%.3f", rest.Seconds())
+}
+
 func (m *editTimeMeasure) openEdits(t *testing.T, cell editCell, shape editShape, run int) {
 	t.Helper()
 	signals := docstest.NewSignalWire()
@@ -189,7 +207,7 @@ func (m *editTimeMeasure) openEdits(t *testing.T, cell editCell, shape editShape
 		}
 		logged := control.logPosition(t) - start
 		m.note(cell, run, number, stored, controlledEdit{timedEdit: timed, before: before, after: control.write(t), logged: logged},
-			fmt.Sprintf("%s copies=%d decode-under=%d render-under=%d", more, copies.Load(), timed.bytes(workDecode, underTheLock), timed.bytes(workRender, underTheLock)))
+			fmt.Sprintf("%s copies=%d decode-under=%d render-under=%d%s", more, copies.Load(), timed.bytes(workDecode, underTheLock), timed.bytes(workRender, underTheLock), lockSplit(timed)))
 	}
 }
 
@@ -207,23 +225,25 @@ func TestReviewOpenDocumentTimes(t *testing.T) {
 	}
 	cells := []editCell{
 		{"blocks", editListBeside, situationPageTyping},
+		{"blocks", editListBeside, situationPage},
 		{"blocks", editChange, situationPageTyping},
+		{"blocks", editChange, situationPage},
 		{"table", editChange, situationPageTyping},
+		{"table", editChange, situationPage},
 		{"table", editRow, situationPageTyping},
+		{"table", editRow, situationPage},
+		{"prose", editListBeside, situationPageTyping},
+		{"prose", editListBeside, situationPage},
+		{"prose", editChange, situationPageTyping},
+		{"prose", editChange, situationPage},
 		{"blocks", editListBeside, situationPageWrite},
+		{"table", editRow, situationPageWrite},
 		{"blocks", editListBeside, situationPageTypes},
-		{"table", editDeleteRow, situationPage},
-		{"table", editDeleteRow, situationNone},
+		{"table", editRow, situationPageTypes},
 		{"blocks", editListBeside, situationSilent},
 		{"table", editRow, situationSilent},
-		{"blocks", editChange, situationPageWrite},
-		{"blocks", editChange, situationPageTypes},
-		{"table", editRow, situationPageWrite},
-		{"table", editRow, situationPageTypes},
-		{"table", editChange, situationPageWrite},
-		{"prose", editListBeside, situationPageTyping},
-		{"prose", editChange, situationPageTyping},
-		{"prose", editListBeside, situationPageWrite},
+		{"table", editDeleteRow, situationPage},
+		{"table", editDeleteRow, situationNone},
 	}
 	for run := 1; run <= measure.runs+repeats; run++ {
 		for _, cell := range cells {

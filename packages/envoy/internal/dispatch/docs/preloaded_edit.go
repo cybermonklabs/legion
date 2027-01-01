@@ -171,7 +171,10 @@ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, p
 		return roomPoint{}, pointRead{}, nil
 	}
 	for range openCatchUps {
+		splitCount("tries")
+		reached := splitWork("point")
 		point, read, settles, err := s.atPoint(edit.artifactID, live, func(roomPoint, *crdt.ApplyView) {})
+		reached()
 		if settles {
 			s.scheduleSettle(edit.artifactID)
 		}
@@ -182,8 +185,13 @@ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, p
 			read.mark.noPendingDeletes = true
 			return point, read, nil
 		}
+		encoded := splitWork("encode")
 		later := crdt.EncodeStateAsUpdateV1(live, edit.loaded.Doc.StateVector())
-		if crdt.ApplyUpdateV1(edit.loaded.Doc, later, nil) != nil || parks(edit.loaded.Doc) {
+		encoded()
+		applied := splitWork("apply")
+		failed := crdt.ApplyUpdateV1(edit.loaded.Doc, later, nil) != nil || parks(edit.loaded.Doc)
+		applied()
+		if failed {
 			break
 		}
 		edit.open, edit.read, edit.rendered = point, markedTree{}, nil

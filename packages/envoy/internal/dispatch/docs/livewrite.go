@@ -463,7 +463,10 @@ func (s *Service) warmFork(ctx context.Context, write *liveWrite, live *crdt.Doc
 	}
 	fork := copied.loaded.Doc
 	if fork == nil {
-		if fork, point, read, err = s.forkPoint(write.artifactID, live, write.clientID, nil); err != nil {
+		copiedWhole := splitWork("copy")
+		fork, point, read, err = s.forkPoint(write.artifactID, live, write.clientID, nil)
+		copiedWhole()
+		if err != nil {
 			return nil, err
 		}
 	}
