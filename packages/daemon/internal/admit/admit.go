@@ -1308,7 +1308,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		reopened := *stored
 		reopened.ClosedOnChecksAt = nil
 		return a.readmit(ctx, tx, reopened, observed{
-			Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved, PrioritySeq: summary.Seq,
+			Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
 			Status: summary.Status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: summary.Seq,
 			ReadmittedSeq: summary.AncestorReopenSeq, ActiveReopen: true,
 		}, false)
