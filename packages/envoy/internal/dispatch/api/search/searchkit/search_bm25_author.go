@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -22,7 +21,7 @@ var searchAuthorCountScan, searchAuthorCountReset = func() (set, reset []string)
 		set = append(set, "set local "+setting.name+" to default")
 		reset = append(reset, "set local "+setting.name+" = "+setting.value)
 	}
-	return append(set, searchCountWorkMem, searchCustomPlans), reset
+	return append(set, searchCountWorkMem, SearchCustomPlans), reset
 }()
 
 func (p SearchParameters) countsAuthorFirst() bool {
@@ -57,11 +56,18 @@ func countAuthorFirst(ctx context.Context, tx pgx.Tx, parameters SearchParameter
 	if !parameters.countsAuthorFirst() {
 		return nil, nil
 	}
-	return countMatched(ctx, tx, parameters, engine, deadline, "")
+	matched, err := countMatched(ctx, tx, parameters, engine)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(parameters.boundClock().Now()))); err != nil {
+		return nil, err
+	}
+	return matched, nil
 }
 
 func searchBM25AuthorFirst(kind, anyWord, filters, author, must, ordered string, cutoff int) (cte, scan string) {
-	return searchBM25AuthorMatches(kind, anyWord, filters, author, must, cutoff+1), core.SearchBM25MatchesOrScan("author_"+kind, author+" <> ''", "("+ordered+")", cutoff)
+	return searchBM25AuthorMatches(kind, anyWord, filters, author, must, cutoff+1), SearchBM25MatchesOrScan("author_"+kind, author+" <> ''", "("+ordered+")", cutoff)
 }
 
 func searchBM25AuthorMatches(kind, anyWord, filters, author, must string, limit int) string {
@@ -69,5 +75,5 @@ func searchBM25AuthorMatches(kind, anyWord, filters, author, must string, limit 
 	authored := fmt.Sprintf(`s.ctid = any(array(select w.item from public.%[1]s(%[2]s, %[3]s, %[4]s) w
                              where %[2]s <> '' and numnode(plainto_tsquery('english', $1)) > 0))`,
 		searchAuthorWordsFunction, author, store.QuoteLiteral(kind), words)
-	return core.SearchBM25Matching("author_"+kind, authored, kind, anyWord, filters, strconv.Itoa(limit))
+	return SearchBM25Matching("author_"+kind, authored, kind, anyWord, filters, strconv.Itoa(limit))
 }

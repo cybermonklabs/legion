@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type keepDecisionInput struct {
@@ -39,7 +40,7 @@ func (s *Server) keepDecision(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input keepDecisionInput) {
-	document, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	document, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -63,5 +64,5 @@ func (s *Server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, keep)
+	routing.WriteJSON(w, http.StatusOK, keep)
 }

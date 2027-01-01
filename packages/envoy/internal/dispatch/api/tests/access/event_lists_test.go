@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -560,6 +561,12 @@ func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 		{plantedEvent{name: "a message that a visible agent refused", kind: "message.delivery",
 			payload: map[string]any{"message_id": uuid.NewString(), "target": "session:" + seen, "session_id": seen, "title": "A visible title", "state": "failed", "error": "a visible reason"}},
 			nil, []string{seen, "A visible title", "a visible reason"}, ""},
+		{plantedEvent{name: "a direct message that a hidden agent failed in a visible one's place", kind: "message.delivery", direct: true, actor: agent,
+			payload: map[string]any{"message_id": plantMessage(t, f, "person:alice", "session:"+seen), "target": "session:" + seen, "session_id": seen, "state": "failed", "error": "the hidden agent's reason"}},
+			[]string{"the hidden agent's reason"}, []string{seen}, failed},
+		{plantedEvent{name: "a direct message that a hidden agent tried again in another mode", kind: "message.delivery", direct: true, actor: agent,
+			payload: map[string]any{"message_id": plantMessage(t, f, "person:alice", "session:"+seen), "target": "session:" + seen, "session_id": seen, "state": "failed", "error": core.PossiblySentReplacedText}},
+			nil, []string{seen, core.PossiblySentReplacedText}, ""},
 		{plantedEvent{name: "a mention that a hidden agent refused", kind: "comment.delivery", payload: delivery("session:"+f.HiddenSession, f.HiddenSession, refused)},
 			[]string{title}, []string{`"session_id":"` + f.HiddenSession + `"`, `"envelope_id":"` + envelope + `"`}, failed},
 		{plantedEvent{name: "a mention whose target alone names the hidden agent", kind: "comment.delivery", payload: delivery("session:"+f.HiddenSession, nil, "no live session")},

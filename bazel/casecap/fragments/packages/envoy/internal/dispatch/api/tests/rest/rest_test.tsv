@@ -154,7 +154,6 @@
 ["TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent"]	300
 ["TestAnUnauthenticatedReplaceCarryingAForeignMemberIsRefusedForItsIdentity"]	300
 ["TestAnUnchangedListAnswersNotModifiedToItsOwnETag"]	300
-["TestAnUnguardedReplacementIsCountedApartFromARepair"]	300
 ["TestAnUploadThatDropsAnAskBlockStillRetractsItsAsk"]	300
 ["TestAnUploadedDecisionBlockIsHeldToTheSameBoundAsAnAskRoute"]	300
 ["TestAnchorMarksCannotGrowALiveDocumentPastWhatItsMarksMayCarry"]	300

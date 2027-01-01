@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_SESSION_COPY_FORM=on`, a listener beside Dispatch that has an entry of its own in
+  `BROKER_NATS_SERVICES` (`dispatch-listener/<machine id>/*=<account>`) can store Dispatch's sends to a
+  session. Its grant (`natsgrant.DispatchListener`) denied `notifications.dispatch.>` whole, so NATS
+  refused each copy on `notifications.dispatch.agent.<project>.<session>` and the send answered
+  `403`. The grant now allows those subjects and still denies every other family of that lane.
+  Release the auth service first. Only then set `DISPATCH_SESSION_COPY_FORM=on` for a stack whose
+  listener has such an entry, or give the listener that entry where the setting is on. Go back in the
+  other order. The listener gets the new grant when it next signs in, within 15 minutes, or at once
+  after a restart.
+  In `listener-grant.json` nine denies of `dispatch-listener` take the place of one. Each lies inside the
+  one that it replaces, so none withdraws a right, but a comparison of two releases that reads each new
+  deny as a right withdrawn reports them. The other kinds keep their grants.
+time: 2027-01-01T08:45:00Z
+custom:
+  Issue: INFRA-9913

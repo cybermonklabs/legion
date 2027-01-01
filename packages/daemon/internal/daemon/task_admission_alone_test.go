@@ -174,6 +174,18 @@ func TestUpgradeDoesNotFirstLaunchAnUnstartedLegacyProductionAttempt(t *testing.
 		t.Fatalf("the upgraded daemon scheduled work for the unstarted automatic tester: %+v", got)
 	}
 
+	next := snapshot
+	next.Plan = &dispatch.WorkflowPlan{ID: "next-plan", Generation: 2, Tasks: []dispatch.WorkflowTask{
+		{ID: "new-work", Role: "implementer", Type: "implementation"},
+	}}
+	next.Tasks = append(slices.Clone(snapshot.Tasks), dispatch.WorkflowTaskSlot{
+		ID: "new-work", Key: "default/new-work", Role: "implementer", Ready: true,
+	})
+	facts, _, _ = taskGraphInputs(next, taskIssueFacts{admitted: true, generation: 2}, team, time.Time{})
+	if got, want := taskgraph.Decide(facts), []taskgraph.Action{{Kind: taskgraph.Launch, Task: "default/new-work"}}; !slices.Equal(got, want) {
+		t.Fatalf("the next change scheduled %+v, want only its new implementation %+v", got, want)
+	}
+
 	local.stoppedBy = snapshot.Issue
 	facts, _, _ = taskGraphInputs(snapshot, local, team, time.Time{})
 	want := []taskgraph.Action{{Kind: taskgraph.Release, Task: generated, Attempt: taken}}

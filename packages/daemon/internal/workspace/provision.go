@@ -564,7 +564,7 @@ func (r taskRestoreRunner) Run(ctx context.Context, command Command) (Result, er
 	result, err := r.Runner.Run(ctx, command)
 	result.Stdout = r.credential.scrub(result.Stdout)
 	result.Stderr = r.credential.scrub(result.Stderr)
-	if err == nil && result.ExitCode != 0 && gitOriginFailure(result.Stderr) {
+	if err == nil && result.ExitCode != 0 && gitOriginFailure(result) {
 		err = OutsideVolume(errors.New(strings.TrimSpace(result.Stderr)))
 	}
 	return result, err

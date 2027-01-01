@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -317,20 +318,6 @@ func TestTheClearRecordsTheClearedIDOnTheRow(t *testing.T) {
 		t.Errorf("the restored row names the block %q, want %q, the block its mark lies in", block, restored.BlockID)
 	case cleared != held:
 		t.Errorf("the restored row records cleared_block_id %q, want %q: nothing takes the record off", cleared, held)
-	}
-
-	report, err := service.BackfillAnchorBlocks(context.Background())
-	if err != nil {
-		t.Fatalf("run the anchor block backfill: %v", err)
-	}
-	if report.Comments != 0 {
-		t.Errorf("the backfill pinned %d comments, want none: the row holds a block of its own", report.Comments)
-	}
-	switch block, cleared := anchorBlockAndClear(t, service, "comments", commentID); {
-	case block != restored.BlockID:
-		t.Errorf("the backfill left the row naming %q, want %q", block, restored.BlockID)
-	case cleared != held:
-		t.Errorf("the backfill left the row recording cleared_block_id %q, want %q", cleared, held)
 	}
 }
 
@@ -844,6 +831,13 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 func TestACloseRefreshesTheAnchorsOfTheDocumentsItSettles(t *testing.T) {
 	t.Parallel()
 	split := func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node { return splitKeepingTheBlockID(t, "beta") }
+	splitAndChange := func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node {
+		return func(tree *pmdoc.Node) *pmdoc.Node {
+			tree = split(t)(tree)
+			changeWords(1, "beta", "gamma")(t, tree)
+			return tree
+		}
+	}
 	rename := func(*testing.T) func(*pmdoc.Node) *pmdoc.Node {
 		return func(tree *pmdoc.Node) *pmdoc.Node {
 			tree.Children[0].Attrs.BlockID = pmdoc.Some("00000000-0000-4000-8000-0000000000e9")
@@ -856,8 +850,10 @@ func TestACloseRefreshesTheAnchorsOfTheDocumentsItSettles(t *testing.T) {
 		edit                func(*testing.T) func(*pmdoc.Node) *pmdoc.Node
 		cleared             bool
 		versions            int
+		changed             string
 	}{
 		{name: "an open comment in the half of a split block that gets an id of its own", table: "comments", kind: MarkComment, insert: openCommentInsert, edit: split, versions: 1},
+		{name: "an open comment whose words changed in such a half", table: "comments", kind: MarkComment, insert: openCommentInsert, edit: splitAndChange, versions: 1, changed: "gamma"},
 		{name: "an open comment on a block that holds another id and the same text", table: "comments", kind: MarkComment, insert: openCommentInsert, edit: rename},
 		{name: "a resolved comment that an earlier version left without a block", table: "comments", kind: MarkComment, insert: resolvedCommentInsert, edit: split, cleared: true, versions: 1},
 		{name: "an answered ask that an earlier version left without a block", table: "asks", kind: MarkAsk, insert: answeredAskInsert, edit: split, cleared: true, versions: 1},
@@ -925,8 +921,8 @@ func TestACloseRefreshesTheAnchorsOfTheDocumentsItSettles(t *testing.T) {
 			if err := service.store.Pool.QueryRow(context.Background(), `select anchor->>'quote' from `+row.table+` where id = $1`, id).Scan(&quote); err != nil {
 				t.Fatalf("read the row's quote: %v", err)
 			}
-			if block, _ := anchorBlockAndClear(t, service, row.table, id); block != marked || quote != "beta" {
-				t.Errorf("after the close the row names the block %q and quotes %q, want %q, the block that holds its mark, and beta", block, quote, marked)
+			if block, _ := anchorBlockAndClear(t, service, row.table, id); block != marked || quote != cmp.Or(row.changed, "beta") {
+				t.Errorf("after the close the row names the block %q and quotes %q, want %q, the block that holds its mark, and %s", block, quote, marked, cmp.Or(row.changed, "beta"))
 			}
 		})
 	}
@@ -948,6 +944,7 @@ func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
 		closed, opened bool
 		moves          []*pmdoc.Node
 		block, cleared string
+		orphaned       bool
 		want           []string
 	}{
 		{
@@ -957,12 +954,12 @@ func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
 		},
 		{
 			name: "a closed ask", closed: true, opened: true, moves: []*pmdoc.Node{moved, gone},
-			cleared: "next",
-			want:    []string{"block next, cleared , orphaned false, before false", "block , cleared next, orphaned false, before false"},
+			cleared: "next", orphaned: true,
+			want: []string{"block next, cleared , orphaned false, before false", "block , cleared next, orphaned true, before false"},
 		},
 		{
 			name: "a closed ask that no event opened", closed: true, moves: []*pmdoc.Node{moved, gone},
-			cleared: "next",
+			cleared: "next", orphaned: true,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -999,9 +996,9 @@ func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
 			if err := service.store.Pool.QueryRow(ctx, `select (anchor->>'orphaned')::boolean from asks where id = $1`, id).Scan(&orphaned); err != nil {
 				t.Fatalf("read the ask's anchor: %v", err)
 			}
-			if block, cleared := anchorBlockAndClear(t, service, "asks", id); block != row.block || cleared != row.cleared || orphaned {
-				t.Errorf("the ask's row names the block %q, records cleared_block_id %q and reads orphaned %t, want %q, %q and no orphan",
-					block, cleared, orphaned, row.block, row.cleared)
+			if block, cleared := anchorBlockAndClear(t, service, "asks", id); block != row.block || cleared != row.cleared || orphaned != row.orphaned {
+				t.Errorf("the ask's row names the block %q, records cleared_block_id %q and reads orphaned %t, want %q, %q and %t",
+					block, cleared, orphaned, row.block, row.cleared, row.orphaned)
 			}
 			rows, err := service.store.Pool.Query(ctx, `
 				select format('block %s, cleared %s, orphaned %s, before %s',

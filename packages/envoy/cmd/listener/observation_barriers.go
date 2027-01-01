@@ -57,7 +57,10 @@ const (
 	observationAddrSetting       = "ENVOY_OBSERVATION_ADDR"
 	observationHoldSetting       = "ENVOY_OBSERVATION_HOLD"
 	observationClockStartSetting = "ENVOY_OBSERVATION_CLOCK_START"
+	observationKeptWalksSetting  = "ENVOY_OBSERVATION_KEPT_WALKS_CLOCK"
 )
+
+const observationKeptWalksClockName = "kept-walks"
 
 const (
 	observationReached              = "reached"

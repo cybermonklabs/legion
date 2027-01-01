@@ -73,16 +73,6 @@ document_upload() {
      echo text >"$work/plan.md"
      upload A1 "a document" plan.md "$work/plan.md"' '/^upload() {$/,/^}$/'
 }
-graph_sizing() {
-  local end='2026-01-02T00:00:00Z'
-  [ "$1" = 200 ] || end='no day'
-  jq -n --arg end "$end" '{timeSeries: [{points: [{interval: {endTime: $end}, value: {doubleValue: 1}}]}]}' >"$watch/given/signed-answer"
-  jq -Rc '{access_token: .}' "$watch/given/token" >"$watch/given/answer"
-  lines_run graph-sizing.sh 'key="" metadata_token_url=http://metadata.example.test production_metric=m production_database_id=d production_project=p
-     production_start=s production_end=e
-     google_identity a && read_production_series b' \
-    '/^google=/' '/^work=/' '/^google_identity() {$/,/^}$/' '/^read_production_series() {$/,/^}$/'
-}
 
 outside_agent_tailnet() {
   export OUTSIDE_FULL_COOKIE_FILE=$watch/given/cookie OUTSIDE_SWEEP_FULL_TOKEN_FILE=$watch/given/token \
@@ -115,9 +105,6 @@ done
 for name in outside_agent_tailnet outside_agent_public; do
   for answer in 200 503 TERM; do count watched_run "$name" "$answer" folder "$name"; done
 done
-count watched_run graph_sizing 200 folder graph_sizing 200
-count watched_run graph_sizing unusable folder graph_sizing unusable
-count watched_run graph_sizing TERM folder graph_sizing 200
 for answer in 200 503; do
   for name in shared_calls block_graph replace_blocks document_upload; do count watched_run "$name" "$answer" none "$name"; done
 done

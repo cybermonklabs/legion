@@ -1,43 +1,29 @@
 import { Tooltip } from "../ui/Tooltip";
 import { useTooltipsOn } from "../ui/TooltipsOff";
-import { Kind } from "./Kind";
 import { Link } from "./Link";
+import { PersonAvatar, personName } from "./PersonAvatar";
+import { Sign } from "./Sign";
 import { Status } from "./Status";
 import type { PersonValue, StatusValue } from "./types";
 
-const AGENT_KIND = { kind: "agent", word: "Agent" };
 const WRAP_NAME = "max-w-full [overflow-wrap:anywhere]";
 
-function Avatar({
-  value,
-  name,
-  lead,
-}: {
-  readonly value: PersonValue;
-  readonly name: string | undefined;
-  readonly lead: boolean;
-}) {
-  const agent = name !== undefined && value.kind === "agent";
-  const photo = name !== undefined && !agent ? value.avatarUrl : undefined;
-  return (
-    <span
-      aria-hidden="true"
-      className={`inline-flex shrink-0 items-center justify-center overflow-hidden bg-surface-hover font-semibold text-text-muted ${lead ? "size-9 text-sm" : "size-5 text-xs"} ${agent ? "rounded-md" : "rounded-full"}`}
-    >
-      {photo ? (
-        <img alt="" className="size-full object-cover" src={photo} />
-      ) : agent && lead ? (
-        <Kind markOnly value={AGENT_KIND} />
-      ) : (
-        (name?.slice(0, 1).toUpperCase() ?? "?")
-      )}
-    </span>
-  );
-}
+type AuthorName = "agent" | "person" | "unknown";
 
-export function PersonAvatar({ value }: { readonly value: PersonValue }) {
-  const name = value.kind === "unknown" ? undefined : value.name?.trim() || undefined;
-  return <Avatar lead name={name} value={value} />;
+const SIGN_NAMES = {
+  agent: "Written by an agent",
+  person: "Written by a person",
+  unknown: "Written by an author nobody recorded",
+} as const satisfies Readonly<Record<AuthorName, string>>;
+
+function AuthorSign({ author }: { readonly author: AuthorName }) {
+  return (
+    <Sign
+      className="size-3 shrink-0 self-center"
+      name={SIGN_NAMES[author]}
+      sign={`author-${author}`}
+    />
+  );
 }
 
 function LiveMark({
@@ -68,32 +54,40 @@ function LiveMark({
 
 export interface PersonProps {
   readonly value: PersonValue;
-  readonly className?: string;
   readonly prefix?: string;
   readonly suffix?: string;
-  readonly avatar?: boolean;
+  readonly mark?: "avatar" | "sign" | "none";
   readonly truncate?: boolean;
 }
 
-export function Person({
-  value,
-  className,
-  prefix,
-  suffix,
-  avatar = true,
-  truncate = false,
-}: PersonProps) {
+export function Person({ value, prefix, suffix, mark = "avatar", truncate = false }: PersonProps) {
   const tooltips = useTooltipsOn();
-  const name = value.kind === "unknown" ? undefined : value.name?.trim() || undefined;
+  const name = personName(value);
   const word = name ?? "Author unknown";
   const href = name === undefined ? undefined : value.href;
-  const nameClass = truncate ? "block truncate" : WRAP_NAME;
+  const nameClass = `${truncate ? "block truncate" : WRAP_NAME} ${value.reader ? "font-semibold text-page-ink" : ""}`;
+  const author = name === undefined ? "unknown" : value.kind === "person" ? "person" : "agent";
+  const drawn =
+    href === undefined ? (
+      <span
+        {...value.dataAttributes}
+        className={nameClass}
+        {...(tooltips ? { "data-design-focus": "", tabIndex: 0 } : {})}
+      >
+        {word}
+      </span>
+    ) : (
+      <Link {...value.dataAttributes} className={nameClass} href={href} onClick={value.onNavigate}>
+        {word}
+      </Link>
+    );
   return (
     <span
       {...value.containerDataAttributes}
-      className={`inline-flex min-w-0 max-w-full items-center gap-1 text-xs text-text-muted ${className ?? ""}`}
+      className={`inline-flex min-w-0 max-w-full gap-1 ${mark === "sign" ? "items-baseline" : "items-center"}`}
     >
-      {avatar ? <Avatar lead={false} name={name} value={value} /> : null}
+      {mark === "avatar" ? <PersonAvatar value={value} /> : null}
+      {mark === "sign" ? <AuthorSign author={author} /> : null}
       <span className={`min-w-0 ${WRAP_NAME}`}>
         {prefix}
         {value.status === undefined ? null : (
@@ -101,27 +95,7 @@ export function Person({
             <LiveMark status={value.status} description={value.statusDescription} />{" "}
           </>
         )}
-        <Tooltip label={value.tooltip ?? word}>
-          {href === undefined ? (
-            <span
-              {...value.dataAttributes}
-              className={nameClass}
-              data-design-focus=""
-              tabIndex={tooltips ? 0 : undefined}
-            >
-              {word}
-            </span>
-          ) : (
-            <Link
-              {...value.dataAttributes}
-              className={nameClass}
-              href={href}
-              onClick={value.onNavigate}
-            >
-              {word}
-            </Link>
-          )}
-        </Tooltip>
+        {tooltips ? <Tooltip label={word}>{drawn}</Tooltip> : drawn}
         {value.attribution === undefined ? null : (
           <>
             {" "}

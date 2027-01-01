@@ -104,7 +104,7 @@ func TestABaseAcrossRecoveryUsesThroughOrItsWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ClassifyListBase(ListBaseFacts{LogID: "new", PreviousLogID: "previous", Through: tc.through, Base: &LogPosition{tc.log, 3}, BaseWrite: "same", Finished: &entry, AtBase: tc.read})
-			if got.Status != tc.status || got.Gap != tc.gap || (got.Base != nil) != tc.kept || got.OpenStart != (tc.gap && tc.log == "older") {
+			if got.Status != tc.status || got.Gap != tc.gap || (got.Base != nil) != tc.kept || got.OpenStart != tc.gap {
 				t.Fatalf("recovery base: %+v", got)
 			}
 			if got.Base != nil && (tc.status != "unavailable" && got.Base.LogID != "new" || got.BaseWrite != "same") {
@@ -130,27 +130,27 @@ func TestListBaseLossJoinsAnOpenGap(t *testing.T) {
 	open := Gap{ID: gapOne, Kind: "lost", Session: "s", MailboxID: "m", Since: 100, LastLost: 7}
 	next := Gap{ID: gapTwo, Kind: "lost", Session: "s", MailboxID: "m", Since: 200, OpenStart: true}
 	got := AddListBaseGap([]Gap{{ID: gapFour, Kind: "move", Session: "s", Since: 90}, open}, next, gapThree)
-	if !got.Write || len(got.Gaps) != 2 || !got.Gaps[1].OpenStart || got.Gaps[1].LastLost != 7 || got.Gaps[1].Since != 100 || got.Gaps[1].ID != gapThree || open.OpenStart {
+	if len(got) != 2 || !got[1].OpenStart || got[1].LastLost != 7 || got[1].Since != 100 || got[1].ID != gapThree || open.OpenStart {
 		t.Fatalf("base loss did not extend the open loss: %+v", got)
 	}
-	if kept := ConfirmGaps(got.Gaps, gapReceipts(open)); len(kept) != 2 {
+	if kept := ConfirmGaps(got, gapReceipts(open)); len(kept) != 2 {
 		t.Fatalf("an old receipt erased the new loss: %+v", kept)
 	}
-	if kept := ConfirmGaps(got.Gaps, gapReceipts(got.Gaps[1])); len(kept) != 1 || kept[0].Kind != "move" {
+	if kept := ConfirmGaps(got, gapReceipts(got[1])); len(kept) != 1 || kept[0].Kind != "move" {
 		t.Fatalf("the new receipt did not clear only the joined loss: %+v", kept)
 	}
 	trailing := Gap{ID: gapFour, Kind: "went_to", Session: "s", MailboxID: "m", Since: 300, To: "other"}
 	ordered := AddListBaseGap([]Gap{open, trailing}, next, gapThree)
-	if !ordered.Write || len(ordered.Gaps) != 2 || ordered.Gaps[0] != trailing || ordered.Gaps[1].Since != 100 {
+	if len(ordered) != 2 || ordered[0] != trailing || ordered[1].Since != 100 {
 		t.Fatalf("joining moved a later-noted gap behind the new loss: %+v", ordered)
 	}
 	collision := Gap{ID: "ffffffffffffffffffffffffffffffff", Kind: "lost", Session: "s", MailboxID: "m", Since: 100, LastLost: 7}
 	unique := AddListBaseGap([]Gap{collision, open, trailing}, next, gapThree)
-	if !unique.Write || len(unique.Gaps) != 3 || unique.Gaps[2].Since != 100 || len(ConfirmGaps(unique.Gaps, gapReceipts(collision, open))) != 2 {
+	if len(unique) != 3 || unique[2].Since != 100 || len(ConfirmGaps(unique, gapReceipts(collision, open))) != 2 {
 		t.Fatalf("the joined loss reused a receipt id: %+v", unique)
 	}
 	fresh := AddListBaseGap([]Gap{trailing}, next, gapThree)
-	if !fresh.Write || len(fresh.Gaps) != 2 || !fresh.Gaps[1].OpenStart || fresh.Gaps[1].Since != 200 || fresh.Gaps[1].ID != gapTwo {
+	if len(fresh) != 2 || !fresh[1].OpenStart || fresh[1].Since != 200 || fresh[1].ID != gapTwo {
 		t.Fatalf("the first base loss did not use ordinary gap insertion: %+v", fresh)
 	}
 }

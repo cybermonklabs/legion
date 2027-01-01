@@ -3,11 +3,11 @@
 # must fail: TestASessionStartsAgainWithTheTopicsThatItFollowed
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -73,6 +73,7 @@ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string,
- 		}
- 		facts.LastWritten, facts.WholeWanted = state.Copy.Newest.LoggedAt, state.Mark
- 		if mailrules.RenewList(facts) {
-+			state.NewestList.Topics = []string{}
- 			if _, err := k.write(ctx, c, state, Next{List: state.NewestList, Kind: "list", Why: Renewal}); err != nil {
- 				if !errors.Is(err, ErrChanged) {
- 					k.countOld(ctx, c, session, facts, err)
+@@ -107,6 +107,7 @@
+ 	if due = dueAt(state.Copy.Newest.LoggedAt, state.Mark); !due.write {
+ 		return "", unjudged
+ 	}
++	state.NewestList.Topics = []string{}
+ 	next := Next{List: state.NewestList, Kind: last.Kind, Why: Renewal, TopicsGone: due.topicsGone}
+ 	if _, err := k.write(ctx, c, state, next); err != nil {
+ 		if !errors.Is(err, ErrChanged) {
