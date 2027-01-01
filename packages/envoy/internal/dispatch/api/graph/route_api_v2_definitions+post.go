@@ -60,7 +60,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeSession,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, defineModelRefusal,
-			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, documentkit.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,
+			definitionInputRefusal, definedAskRefusal, core.DocumentMissingRefusal, documentkit.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,
 		},
 	}
 })

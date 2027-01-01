@@ -38,7 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals: conversationkit.CommentWriteRefusals(
 			documentkit.IssueMissingRefusal, core.IssueClosedRefusal, core.RetiredDecisionsWrittenRefusal,
-			documentkit.DocumentPreconditionRefusal, core.AnchorDocumentMissingRefusal, core.AnchorBlockChangedRefusal,
+			documentkit.DocumentPreconditionRefusal, core.AnchorDocumentMissingRefusal, commentDocumentMissingRefusal, core.AnchorBlockChangedRefusal,
 			conversationkit.UnderRefusal, conversationkit.AfterRefusal, conversationkit.RespondsToRefusal,
 		),
 	}
