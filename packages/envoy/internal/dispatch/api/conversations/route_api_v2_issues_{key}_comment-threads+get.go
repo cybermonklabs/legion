@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				"names another reply included. person=in keeps each thread with an entry a person wrote, and each thread on text, whoever "+
 				"wrote it: its first comment has an anchor, or one of its comments is a reply that stores a quote. It also keeps "+
 				"each thread whose first comment was a message (moved is true) that a session wrote to nobody, whatever mention an "+
-				"edit added. It keeps no thread on "+
+				"edit added, or is one that an agent wrote for the issue's people (note is true). It keeps no thread on "+
 				"no text whose first comment the Legion daemon of the issue's project wrote, the session legion-daemon:<PROJECT> "+
 				"(legion-daemon:ACME on an ACME issue), whoever wrote its other comments. The answer carries an ETag, which moves "+
 				"for every write that a page can show, a delivery attempt that appends no event included, and for every parameter; "+

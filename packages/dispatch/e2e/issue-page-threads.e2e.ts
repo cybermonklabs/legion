@@ -3957,13 +3957,12 @@ test("Threads localizes the stored session reply and keeps the human message as 
     await expect(rootBody.locator(stamp)).toHaveCount(0);
 
     await loadThreads(page, issue.key);
-    const humanLine = threadRow(page, human.id).locator("[data-thread-first-line]");
-    await expect(humanLine).toHaveText(`The window opens at ${utc}.`);
-    await expect(humanLine.locator(stamp)).toHaveCount(0);
-    await pickChoice(page, "agents");
     const sessionLine = threadRow(page, sessionRoot.id).locator("[data-thread-first-line]");
+    const humanLine = threadRow(page, human.id).locator("[data-thread-first-line]");
     await expect(sessionLine.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
     await expect(sessionLine).toHaveText(`Window 3/8/2026, 1:30:00 AM EST with ${utc} and ${utc}.`);
+    await expect(humanLine).toHaveText(`The window opens at ${utc}.`);
+    await expect(humanLine.locator(stamp)).toHaveCount(0);
     await expectHeadlineCopy(sessionLine.locator(stamp), utc);
 
     const pinnedSession = conversationItemId("comment", sessionRoot.id);

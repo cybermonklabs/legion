@@ -298,6 +298,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	wantAboveAccessRead["20261230200017_comments_answer_target"] = map[string][]string{
 		"comments": {"AccessExclusiveLock"},
 	}
+	wantAboveAccessRead["20270101111500_comment_note"] = map[string][]string{
+		"comments": {"AccessExclusiveLock", "ShareUpdateExclusiveLock"},
+	}
 	wantAboveAccessRead["20261230200104_message_bridge"] = map[string][]string{
 		"comment_deliveries":          {"ShareRowExclusiveLock"},
 		"comments":                    {"ShareRowExclusiveLock"},

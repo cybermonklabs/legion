@@ -263,7 +263,7 @@ func CommentHistoryRowsAtCut(cut string) string {
 // author, reply_to, created_at, ask_id, artifact_id, turn, written_version, replies_to_block, answers,
 // replies_to_quote and replies_to_occurrence, which the reply's insert writes beside
 // replies_to_block and no edit changes, 20261125133328, and direct_session_id, broadcast_id,
-// broadcast_position, moved and answer_target).
+// broadcast_position, moved, answer_target and note).
 //   - node_kind and node_address: the row's, the address of the comment's node in graph_nodes
 //     (20261109022248). It names the comment, not anything it holds, so it is the same at every
 //     time; a writer of an older build left it null, and a later pass fills it.
@@ -317,7 +317,8 @@ func commentsShadow(cut string) string {
 		c.broadcast_id as broadcast_id,
 		c.broadcast_position as broadcast_position,
 		c.moved as moved,
-		c.answer_target as answer_target
+		c.answer_target as answer_target,
+		c.note as note
 	from public.comments c
 	cross join lateral (
 		select 1 from (` + postEvents("c.id", commentCreatedList) + `) r

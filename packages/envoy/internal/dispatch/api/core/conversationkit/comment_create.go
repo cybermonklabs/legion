@@ -823,6 +823,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	comment.Note = onMessageRoute && actor.Kind == "session" && comment.ReplyTo == nil && len(comment.Mentions) == 0
 	stored, err := QueueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind, reads,
 		append(threadTarget.Under.tuples(graphstore.KindComment, rowID, actor, reads.CreatedAt), ranked...)...)
 	if err != nil {
@@ -1139,6 +1140,7 @@ func (s *Server) PrepareStateReason(
 	if err != nil {
 		return nil, err
 	}
+	prepared.comment.Note = author.Kind == "session"
 	prepared.people, err = core.VisiblePersonMentions(ctx, tx, prepared.mention(), threads.PeopleIn(prepared.comment.Body, s.Deps.Origins), nil)
 	if err != nil {
 		return nil, err
@@ -1279,11 +1281,11 @@ func QueueCommentRow(
 	if err := core.QueueExec(queue, `
 		insert into comments (id, issue_key, artifact_id, direct_session_id, broadcast_id, broadcast_position, author, body, anchor, reply_to,
 		                      ask_id, turn, suggestion, replies_to_block, replies_to_quote, replies_to_occurrence, answers, node_kind,
-		                      node_address, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+		                      node_address, created_at, note)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 	`, comment.ID, comment.IssueKey, comment.ArtifactID, comment.DirectSessionID, comment.BroadcastID, comment.BroadcastPosition, author,
 		comment.Body, anchor, comment.ReplyTo, comment.AskID, comment.Turn, suggestion, comment.RepliesToBlock, quote, occurrence,
-		comment.Answers, nodeKind, nodeAddress, comment.CreatedAt); err != nil {
+		comment.Answers, nodeKind, nodeAddress, comment.CreatedAt, comment.Note); err != nil {
 		return CommentStoreWrite{}, err
 	}
 	return stored, nil

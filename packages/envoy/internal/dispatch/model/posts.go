@@ -204,6 +204,7 @@ type Comment struct {
 	DirectSessionID *string `json:"direct_session_id"`
 	BroadcastID     *string `json:"broadcast_id"`
 	Moved           bool    `json:"-"`
+	Note            bool    `json:"-"`
 	Author          Actor   `json:"author"`
 	Body            string  `json:"body"`
 	Anchor          *Anchor `json:"anchor"`

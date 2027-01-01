@@ -36,6 +36,7 @@ func newSuggestionRead(suggestion *model.Suggestion, reader *Reader) *displaymod
 
 func ShapeComment(c *displaymodel.ShapedComment, reader *Reader) {
 	c.Moved = c.Comment.Moved
+	c.Note = c.Comment.Note
 	c.AddressedTo = c.Comment.AddressedTo()
 	c.Mentions = make([]displaymodel.MentionRead, len(c.Comment.Mentions))
 	for index, mention := range c.Comment.Mentions {

@@ -58,7 +58,7 @@ describe("the choice a record opens under", () => {
     expect(records.map((record) => recordChoice(record, PROJECT))).toEqual(["agents"]);
   });
 
-  test("an agent's note that was a message opens under All, and its comment to nobody under Agents", () => {
+  test("an agent's note opens under All, and its comment to nobody under Agents", () => {
     const note = movedMessage(NOTE.message);
     const choiceOf = (comment: CommentWithTrees) =>
       threadRecords({ comment, replies: [] }).map((record) => recordChoice(record, PROJECT));
@@ -78,6 +78,7 @@ describe("the choice a record opens under", () => {
       "a mention that an edit added"
     ).toEqual(["all"]);
     expect(choiceOf({ ...note, moved: false })).toEqual(["agents"]);
+    expect(choiceOf({ ...note, moved: false, note: true })).toEqual(["all"]);
   });
 
   test("a thread a person wrote in opens under All", () => {
