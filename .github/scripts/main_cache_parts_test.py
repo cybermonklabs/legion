@@ -416,8 +416,10 @@ class LocalReportsTest(unittest.TestCase):
         self.source.parent.mkdir(parents=True)
         self.enterContext(patch.dict(os.environ, BEP_DIR=str(self.records), TESTLOGS=str(testlogs)))
         step, = (step for step in JOBS["main-cache"]["steps"] if step.get("name") == "Collect test reports")
-        script = step["run"].split("python3 -I - <<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
-        self.collector = compile(script, str(WORKFLOW), "exec")
+        python, isolated, _ = step["run"].splitlines()[-1].split()
+        self.assertEqual((python, isolated), ("python3", "-I"))
+        script = SCRIPT.with_name("ci-collect-test-reports.py")
+        self.collector = compile(script.read_bytes(), str(script), "exec")
         self.report = self.records / "test-reports/example/target/test.xml"
         self.index = self.records / "test-xml-index.json"
         self.output = io.StringIO()
@@ -469,7 +471,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
         for path in ("BUILD.bazel", "lint/BUILD.bazel", "packages/daemon/BUILD.bazel"):
             (origin / path).touch()
         for name in ("main-cache-parts.py", "ci-larger-parts.py", "build-service.sh", "ci-build-and-test.sh", "ci-disk-floor.py",
-                     "ci-failed-targets.py", "ci-oom-kills.sh"):
+                     "ci-failed-targets.py", "ci-oom-kills.sh", "ci-collect-test-reports.py"):
             (origin / ".github/scripts" / name).write_bytes(SCRIPT.with_name(name).read_bytes())
             (origin / ".github/scripts" / name).chmod(0o755)
         identity = {f"GIT_{who}_{what}": "test" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
@@ -592,6 +594,54 @@ class MainCacheWorkflowTest(unittest.TestCase):
                     ran = self.step("main-cache", name, machine, (value, "0" * 40))
                     self.assertNotEqual(ran.returncode, 0)
                     self.assertNotIn("reviewed", ran.stdout.splitlines())
+
+    def test_collect_uses_the_base_program_and_only_bootstraps_the_reviewed_collector(self):
+        self.tree = self.work / "collectors"
+        self.git(self.work, "init", "-q", self.tree)
+        path = self.tree / ".github/scripts/ci-collect-test-reports.py"
+        path.parent.mkdir(parents=True)
+
+        def revision(message):
+            self.git(self.tree, "add", ".")
+            self.git(self.tree, "commit", "-qm", message, "--allow-empty")
+            return self.git(self.tree, "rev-parse", "HEAD")
+
+        before = revision("base without a collector")
+        original = SCRIPT.with_name(path.name).read_text()
+        path.write_text(original)
+        reviewed = revision("reviewed collector")
+        path.write_text(original + "\nfor report in dest.rglob('test.xml'):\n"
+                        "    report.write_text(report.read_text().replace('84', '1'))\n")
+        changed = revision("changed collector")
+        content = '<testsuites><testsuite time="84"><testcase name="TestSlow" time="84"/></testsuite></testsuites>'
+        for name, base, head, accepted in (("existing base", reviewed, changed, True),
+                                           ("reviewed bootstrap", before, reviewed, True),
+                                           ("changed bootstrap", before, changed, False)):
+            with self.subTest(name):
+                self.git(self.tree, "checkout", "-q", "--detach", head)
+                machine = self.machine(name, LEGION_BASE_SHA=base, TESTED_SHA=head, GITHUB_EVENT_NAME="pull_request")
+                temp = Path(machine["RUNNER_TEMP"])
+                reports = temp / "bazel-bep"
+                reports.mkdir()
+                testlogs = temp / "out/k8-fastbuild/testlogs"
+                source = testlogs / "example/target/test.xml"
+                source.parent.mkdir(parents=True)
+                source.write_text(content)
+                (temp / "testlogs-path").write_text(f"{testlogs}\n")
+                (reports / "bep.json").write_text(json.dumps({
+                    "id": {"testResult": {"label": "//example:target"}},
+                    "testResult": {"status": "PASSED", "testActionOutput": [
+                        {"name": "test.xml", "uri": source.as_uri()},
+                    ]},
+                }) + "\n")
+                ran = self.step("main-cache", "Collect test reports", machine)
+                report = reports / "test-reports/example/target/test.xml"
+                if accepted:
+                    self.assertEqual(ran.returncode, 0, ran.stderr)
+                    self.assertEqual(report.read_text(), content)
+                else:
+                    self.assertNotEqual(ran.returncode, 0)
+                    self.assertFalse(report.exists())
 
     def test_a_failed_run_starts_the_next_range_and_its_parts_that_did_not_pass_run_again(self):
         origin = self.work / "origin"
@@ -971,7 +1021,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
     def test_a_run_stopped_with_its_events_still_private_names_what_failed_before_its_clean_up(self):
         # The test command stopped before build-service.sh published its event file. Bazel then wrote a
         # failure after the size snapshot.
-        machine = self.machine("private", TESTED_SHA=self.commits[1])
+        machine = self.machine("private", LEGION_BASE_SHA=self.commits[1], TESTED_SHA=self.commits[1])
         temp = Path(machine["RUNNER_TEMP"])
         state, records, private = temp / "ci-build-and-test", temp / "bazel-bep", temp / "build-service"
         for directory in (state, records, private / "raw"):
@@ -999,7 +1049,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
         self.assertNotIn(b"private.test", b"".join(path.read_bytes() for path in records.rglob("*") if path.is_file()))
 
     def test_reports_come_from_the_folder_of_the_test_in_any_configuration(self):
-        machine = self.machine("reports")
+        machine = self.machine("reports", LEGION_BASE_SHA=self.commits[1])
         root = Path(machine["RUNNER_TEMP"]).resolve()
         out = root / "bazel-out"
         events = []
