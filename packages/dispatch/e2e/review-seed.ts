@@ -18,7 +18,7 @@ import { blockId } from "./editor";
 import { uploadFixture } from "./file-kinds";
 import { awaitFact } from "./local-instance-support";
 import { sql } from "./psql";
-import type { ReviewSeed, SeededReadMarks } from "./review-routes";
+import type { ReviewSeed, SeededReadMarks } from "./review-kit";
 import { sessionIds } from "./session-ids";
 import { asWorkspaceSession, reviewSessions, seedWorkspace, workspaceSessions } from "./workspace";
 
