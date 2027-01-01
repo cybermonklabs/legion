@@ -310,6 +310,21 @@ class JudgeTest(unittest.TestCase):
             with self.subTest(outputs=outputs):
                 self.assertEqual(want, rollback.needed_jobs(workflow_jobs(), outputs))
 
+    def test_a_job_an_unknown_output_gates_must_pass_where_the_run_ran_it(self):
+        outputs = {"migrations": False, "templates": None}
+        self.assertEqual([PLAN_JOB], rollback.needed_jobs(workflow_jobs(), outputs))
+        self.assertEqual([TEMPLATE_JOB], rollback.ran_jobs(workflow_jobs(), outputs))
+        self.assertEqual([], rollback.ran_jobs(workflow_jobs(), {"migrations": False, "templates": False}))
+        self.assertEqual([], rollback.ran_jobs(workflow_jobs(), {"migrations": True, "templates": True}))
+        ran = [TEMPLATE_JOB]
+        self.assertEqual([], rollback.judge(run(), jobs(**{PLAN_JOB: "success"}), [PLAN_JOB], ran))
+        for conclusion in ("skipped", "success", "failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                found = jobs(**{PLAN_JOB: "success", TEMPLATE_JOB: conclusion})
+                want = [] if conclusion in ("skipped", "success") else [
+                    f"https://github.test/runs/7: job {TEMPLATE_JOB!r}, which the run ran for this merge, concluded {conclusion}"]
+                self.assertEqual(want, rollback.judge(run(), found, [PLAN_JOB], ran))
+
 
 class WaitTest(InRepository):
     def env(self, merge):
@@ -384,6 +399,31 @@ class WaitTest(InRepository):
         self.assertEqual(1, result)
         self.assertIn(f"job {TEMPLATE_JOB!r}, which this merge needs, concluded skipped", printed)
         self.assertIn("Push a new head also when the base moved after the Daemon rollback run", printed)
+
+    def test_a_closure_the_wait_cannot_list_needs_the_template_replay_where_the_run_ran_it(self):
+        # A cause outside the merge, such as Go's module proxy, can fail the wait's listing of a closure that
+        # the run's plan listed. That plan skips the template replay only when its listing found no change.
+        merge = self.repo.commit({"README.md": "changed\n"})
+        title = f"Daemon rollback for #5 at {self.env(merge)['PR_HEAD']}"
+
+        def unknown():
+            return patch.object(rollback, "closure_changes", side_effect=rollback.ClosureError("the module proxy is down"))
+
+        for conclusion, want in (("skipped", 0), ("success", 0), ("failure", 1)):
+            with self.subTest(conclusion=conclusion), unknown():
+                result, printed = self.wait_once(merge, title, {PLAN_JOB: "success", TEMPLATE_JOB: conclusion})
+                self.assertEqual(want, result, printed)
+                self.assertIn("the template replay's Go closure is unknown, so the wait needs the template replay "
+                              "where the Daemon rollback run ran it: the module proxy is down", printed)
+                self.assertIn(f"this merge needs 'plan', and {TEMPLATE_JOB!r} if the run ran it", printed)
+        # Controls: the plan job runs the template replay for an unknown closure, and the wait needs it for a
+        # closure it lists that changes, though the run skipped it.
+        with unknown():
+            self.assertEqual((False, True), rollback.plan(self.base, merge)[:2])
+        with patch.object(rollback, "closure_changes", return_value=["README.md"]):
+            result, printed = self.wait_once(merge, title, {PLAN_JOB: "success", TEMPLATE_JOB: "skipped"})
+        self.assertEqual(1, result, printed)
+        self.assertIn(f"job {TEMPLATE_JOB!r}, which this merge needs, concluded skipped", printed)
 
     def test_the_wait_reads_the_job_names_and_the_title_from_the_merges_workflow(self):
         # The run uses the merge's daemon-rollback.yaml: a merge that renames the jobs and the title, in the

@@ -623,15 +623,17 @@ def read_text(path):
         return file.read()
 
 
-def replayed_changes(base, merge, paths):
+def replayed_changes(base, merge, paths, unknown=True):
     """Return (whether the merge needs the template replay for its Go closure, reasons).
 
     A changed path needs it when the base's or the merge's closure holds it (closure_changes). A failure
-    to compute either closure, at any step, leaves it unknown, and the template replay runs."""
+    to compute either closure, at any step, leaves it unknown, and the result is unknown: True, so the
+    template replay runs, in the plan job; None in ci's wait (run_wait)."""
     try:
         selected = closure_changes(base, merge, paths)
     except (ClosureError, OSError, subprocess.SubprocessError, UnicodeError) as error:
-        return True, [f"the template replay's Go closure is unknown, so it runs: {error}"]
+        then = "so it runs" if unknown else "so the wait needs the template replay where the Daemon rollback run ran it"
+        return unknown, [f"the template replay's Go closure is unknown, {then}: {error}"]
     if not selected:
         return False, []
     return True, ["the template replay's Go closure changes: " + ", ".join(selected)]
@@ -667,12 +669,13 @@ def closure_changes(base, merge, paths):
     return selected
 
 
-def plan(base, merge):
+def plan(base, merge, unknown=True):
     """Return (migrations, templates, reasons): which checks the merge needs, and why, each reason on one line.
 
     The template replay runs with the migration jobs: a pull request that adds a migration usually adds
     a store test of it, which the next release's replay runs over one more migration. It also runs alone
-    for a change to the Go closure of what it builds (replayed_changes)."""
+    for a change to the Go closure of what it builds (replayed_changes). templates is unknown, None, only
+    when unknown is None and the closure is unknown."""
     paths = changed_paths(base, merge)
     reasons = []
     check = [path for path in paths if path.startswith(CHECK)]
@@ -697,9 +700,9 @@ def plan(base, merge):
     needed = bool(check or migrations)
     replayed = False
     if not needed:
-        replayed, closure = replayed_changes(base, merge, paths)
+        replayed, closure = replayed_changes(base, merge, paths, unknown)
         reasons += closure
-    templates = needed or replayed
+    templates = True if needed else replayed
     return needed, templates, [one_line(reason) for reason in reasons]
 
 
@@ -922,7 +925,8 @@ def retry_delay(error):
 
 def needed_jobs(jobs, outputs):
     """The names of the jobs that the merge needs: each job that no output gates, and each job that a true
-    output gates. outputs is {key: value} of the base's plan; jobs is parse_workflow's, of the merge."""
+    output gates. outputs is {key: value} of the base's plan; jobs is parse_workflow's, of the merge. A job
+    that a None output gates is not here: the merge needs it only where the run ran it (ran_jobs)."""
     needed = []
     for name, key in jobs:
         if key is not None and key not in outputs:
@@ -936,8 +940,18 @@ def needed_jobs(jobs, outputs):
     return needed
 
 
-def judge(run, jobs, needed):
-    """Return the problems of a completed Daemon rollback run, or [] when the merge passes."""
+def ran_jobs(jobs, outputs):
+    """The names of the jobs that an unknown (None) output gates: the merge needs each where the run ran it.
+
+    Only the template replay's output is unknown, in ci's wait, when the wait cannot list the Go closure
+    (plan). The run's plan job listed the closure of the pull request's merge: it skips the template
+    replay only when that listing succeeded and found no change, and else runs it."""
+    return [name for name, key in jobs if key is not None and key in outputs and outputs[key] is None]
+
+
+def judge(run, jobs, needed, ran=()):
+    """Return the problems of a completed Daemon rollback run, or [] when the merge passes: each needed job
+    passed, and each job of ran that the run did not skip passed."""
     url = run.get("html_url", f"run {run['id']}")
     latest = {}
     attempt = run.get("run_attempt", 1)
@@ -952,13 +966,19 @@ def judge(run, jobs, needed):
             problems.append(f"{url} has no job {name!r}, which this merge needs")
         elif (conclusion := latest[name].get("conclusion")) != "success":
             problems.append(f"{url}: job {name!r}, which this merge needs, concluded {conclusion}")
+    for name in ran:
+        if name in latest and (conclusion := latest[name].get("conclusion")) not in ("success", "skipped"):
+            problems.append(f"{url}: job {name!r}, which the run ran for this merge, concluded {conclusion}")
     if not problems and run.get("conclusion") != "success":
         problems.append(f"{url} concluded {run.get('conclusion')}")
     return problems
 
 
 def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
-    migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], env["TESTED_SHA"])
+    # Where the wait cannot list the template replay's Go closure, it takes the run's plan for that job
+    # (ran_jobs): a cause outside the merge, such as Go's module proxy, fails no pull request whose run
+    # skipped the job.
+    migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], env["TESTED_SHA"], unknown=None)
     if not reasons:
         print("The daemon rollback check does not apply: the merge changes no daemon migration, rollback check or "
               "Go closure of the template replay.")
@@ -967,12 +987,14 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
         print(f"The daemon rollback check applies: {reason}")
     try:
         title, jobs = read_workflow(env["TESTED_SHA"])
-        needed = needed_jobs(jobs, dict(zip(OUTPUTS, (migrations, templates))))
+        outputs = dict(zip(OUTPUTS, (migrations, templates)))
+        needed, ran = needed_jobs(jobs, outputs), ran_jobs(jobs, outputs)
     except WorkflowError as error:
         print(f"::error::{error}")
         return 1
     print(f"{WORKFLOW_PATH} at the merge names the jobs {', '.join(repr(name) for name, _ in jobs)}; "
-          f"this merge needs {', '.join(repr(name) for name in needed)}")
+          f"this merge needs {', '.join(repr(name) for name in needed)}"
+          + "".join(f", and {name!r} if the run ran it" for name in ran))
     call = call or client(env)
     repository, head, number = env["GITHUB_REPOSITORY"], env["PR_HEAD"], int(env["PR_NUMBER"])
     started = clock()
@@ -996,7 +1018,7 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
                             or any(job.get("run_attempt", 1) > attempt for job in jobs)):
                         print(f"Waiting for {run['html_url']}: an attempt after attempt {attempt} started")
                     else:
-                        problems = judge(run, jobs, needed)
+                        problems = judge(run, jobs, needed, ran)
                         for problem in problems:
                             print(f"::error::{problem}")
                         if problems:
@@ -1006,7 +1028,8 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
                                   "run: a re-run of ci plans the head merged into the newest base, and that merge "
                                   "can need a job that the run skipped.")
                             return 1
-                        print(f"{run['html_url']} passed: {', '.join(needed)}")
+                        print(f"{run['html_url']} passed: {', '.join(needed)}"
+                              + "".join(f", and {name} where the run ran it" for name in ran))
                         return 0
                 else:
                     print(f"Waiting for {run['html_url']} ({run['status']}), which must pass: {', '.join(needed)}")
