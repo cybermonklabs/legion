@@ -3,6 +3,7 @@ package testnats
 import (
 	"bufio"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"strconv"
@@ -17,6 +18,7 @@ type ReplyHold struct {
 	listener net.Listener
 	target   string
 	url      string
+	rewrite  map[string]func([]byte) []byte
 
 	mu          sync.Mutex
 	prefix      string
@@ -47,6 +49,18 @@ func (r *HeldReplies) Flushed() <-chan struct{} { return r.flushed }
 
 func StartReplyHold(t testing.TB, target string) *ReplyHold {
 	t.Helper()
+	return startReplyHold(t, target, nil)
+}
+
+// StartReplyRewrite relays real requests and applies each callback to the reply body for its exact
+// request subject. Returning nil preserves the reply. The NATS headers are passed through.
+func StartReplyRewrite(t testing.TB, target string, rewrite map[string]func([]byte) []byte) string {
+	t.Helper()
+	return startReplyHold(t, target, maps.Clone(rewrite)).URL()
+}
+
+func startReplyHold(t testing.TB, target string, rewrite map[string]func([]byte) []byte) *ReplyHold {
+	t.Helper()
 	server, err := url.Parse(target)
 	if err != nil || server.Host == "" {
 		t.Fatalf("read the NATS URL %q the hold relays to: %v", target, err)
@@ -57,7 +71,13 @@ func StartReplyHold(t testing.TB, target string) *ReplyHold {
 	}
 	relayed := *server
 	relayed.Host = listener.Addr().String()
-	h := &ReplyHold{listener: listener, target: server.Host, url: relayed.String(), conns: map[net.Conn]struct{}{}}
+	h := &ReplyHold{
+		listener: listener,
+		target:   server.Host,
+		url:      relayed.String(),
+		rewrite:  rewrite,
+		conns:    map[net.Conn]struct{}{},
+	}
 	t.Cleanup(h.close)
 	go h.serve()
 	return h
@@ -134,11 +154,18 @@ type flushes struct {
 	held         *HeldReplies
 	kept         int
 	keptFor      *HeldFlush
+	rewrite      map[string]func([]byte) []byte
 }
 
 func (h *ReplyHold) request(conn *flushes, subject, reply string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if transform := h.rewrite[subject]; transform != nil && reply != "" {
+		if conn.rewrite == nil {
+			conn.rewrite = make(map[string]func([]byte) []byte)
+		}
+		conn.rewrite[reply] = transform
+	}
 	if h.watched != nil && reply != "" && strings.HasPrefix(subject, h.watchPrefix) {
 		h.watched[reply] = struct{}{}
 	}
@@ -148,6 +175,14 @@ func (h *ReplyHold) request(conn *flushes, subject, reply string) {
 			conn.due, conn.held = conn.pings+1, h.held
 		}
 	}
+}
+
+func (h *ReplyHold) takeRewrite(conn *flushes, reply string) func([]byte) []byte {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	transform := conn.rewrite[reply]
+	delete(conn.rewrite, reply)
+	return transform
 }
 
 func (h *ReplyHold) sentReply(subject string) {
@@ -295,6 +330,11 @@ func (h *ReplyHold) down(conn *flushes, server, client net.Conn) {
 		if pong && h.keepPong(conn) {
 			continue
 		}
+		if isMsg && h.rewrite != nil {
+			if transform := h.takeRewrite(conn, fields[1]); transform != nil {
+				line, payload = rewriteReply(line, payload, fields, transform)
+			}
+		}
 		if _, err := client.Write(append(line, payload...)); err != nil {
 			return
 		}
@@ -305,6 +345,26 @@ func (h *ReplyHold) down(conn *flushes, server, client net.Conn) {
 			h.ponged(conn)
 		}
 	}
+}
+
+func rewriteReply(line, payload []byte, fields []string, transform func([]byte) []byte) ([]byte, []byte) {
+	end := len(payload) - len("\r\n")
+	header := 0
+	if strings.EqualFold(fields[0], "HMSG") {
+		n, err := strconv.Atoi(fields[len(fields)-2])
+		if err != nil || n < 0 || n > end {
+			return line, payload
+		}
+		header = n
+	}
+	body := transform(payload[header:end])
+	if body == nil {
+		return line, payload
+	}
+	fields[len(fields)-1] = strconv.Itoa(header + len(body))
+	line = []byte(strings.Join(fields, " ") + "\r\n")
+	payload = append(payload[:header], body...)
+	return line, append(payload, '\r', '\n')
 }
 
 func ReadMessage(lines *bufio.Reader, withPayload ...string) (line, payload []byte, fields []string, err error) {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -123,21 +124,59 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 				return answer.Config
 			}
 			own, lanes := bus.StreamCarriedSubjects(), []string{"notifications.envoy.list.*", "notifications.envoy.notice.>"}
-			run := func(word string) result {
+			run := func(word string, servers []string, stderrLine func(string)) result {
 				t.Helper()
-				args := []string{"topology", word, "--set", "one", "--servers", strings.Join(h.urls, ","), "--seed-file", h.seeds["topology"]}
-				return runCommand(t, h.bin.infra, args, append(cleanEnvironment(), "ENVOY_TOPOLOGY_ADD_LANES="+strings.Join(lanes, ",")), nil)
+				args := []string{"topology", word, "--set", "one", "--servers", strings.Join(servers, ","), "--seed-file", h.seeds["topology"]}
+				return runCommand(t, h.bin.infra, args, append(cleanEnvironment(), "ENVOY_TOPOLOGY_ADD_LANES="+strings.Join(lanes, ",")), stderrLine)
 			}
 			before := held()
-			run("check").want(t, 1, "stream ENVOY_NOTIFICATIONS lacks the lane "+lanes[0], "stream ENVOY_NOTIFICATIONS lacks the lane "+lanes[1])
-			run("apply").want(t, 0, fmt.Sprintf("stream ENVOY_NOTIFICATIONS: set subjects from %q to %q", own, append(slices.Clone(own), lanes...)))
+			run("check", h.urls, nil).want(t, 1, "stream ENVOY_NOTIFICATIONS lacks the lane "+lanes[0], "stream ENVOY_NOTIFICATIONS lacks the lane "+lanes[1])
+
+			const refusal = "update stream ENVOY_NOTIFICATIONS: the stream's leader has led it for less than 1m0s; applying again until "
+			var refused atomic.Bool
+			var acceptedUpdates atomic.Int32
+			// Keep the real stream leader below the threshold until the CLI reports its refusal.
+			replies := map[string]func([]byte) []byte{
+				jsAPI + "STREAM.INFO." + bus.Stream: func(body []byte) []byte {
+					age := 59 * time.Second
+					if refused.Load() {
+						age = time.Minute
+					}
+					return streamInfoAtLeaderAge(body, age)
+				},
+				jsAPI + "STREAM.UPDATE." + bus.Stream: func(body []byte) []byte {
+					var answer struct {
+						Config nats.StreamConfig `json:"config"`
+						Error  *json.RawMessage  `json:"error"`
+					}
+					if json.Unmarshal(body, &answer) == nil && answer.Error == nil && answer.Config.Name == bus.Stream {
+						acceptedUpdates.Add(1)
+					}
+					return nil
+				},
+			}
+			relayed := make([]string, len(h.urls))
+			for i, target := range h.urls {
+				relayed[i] = testnats.StartReplyRewrite(t, target, replies)
+			}
+			var updatesAtRefusal int32
+			applied := run("apply", relayed, func(line string) {
+				if !refused.Load() && strings.Contains(line, refusal) {
+					updatesAtRefusal = acceptedUpdates.Load()
+					refused.Store(true)
+				}
+			})
+			require.True(t, refused.Load(), "the CLI must report its leader-age refusal before the notification lane update")
+			require.Zero(t, updatesAtRefusal, "the server accepted a notification lane update before the leader-age refusal")
+			applied.want(t, 0, fmt.Sprintf("stream ENVOY_NOTIFICATIONS: set subjects from %q to %q", own, append(slices.Clone(own), lanes...)))
+			require.EqualValues(t, 1, acceptedUpdates.Load(), "the server must accept one notification lane update")
 			after := held()
 			require.NotEqual(t, before["subjects"], after["subjects"])
 			delete(before, "subjects")
 			delete(after, "subjects")
 			require.Equal(t, before, after)
-			run("apply").want(t, 0)
-			run("check").want(t, 0)
+			run("apply", h.urls, nil).want(t, 0)
+			run("check", h.urls, nil).want(t, 0)
 		})
 	})
 	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {
@@ -197,6 +236,27 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			control.run(t, bin)
 		})
 	}
+}
+
+func streamInfoAtLeaderAge(body []byte, age time.Duration) []byte {
+	var answer map[string]json.RawMessage
+	var cluster struct {
+		LeaderSince time.Time `json:"leader_since"`
+	}
+	if json.Unmarshal(body, &answer) != nil || answer["error"] != nil ||
+		answer["ts"] == nil || json.Unmarshal(answer["cluster"], &cluster) != nil || cluster.LeaderSince.IsZero() {
+		return nil
+	}
+	now, err := json.Marshal(cluster.LeaderSince.Add(age))
+	if err != nil {
+		return nil
+	}
+	answer["ts"] = now
+	amended, err := json.Marshal(answer)
+	if err != nil {
+		return nil
+	}
+	return amended
 }
 
 func stepApplyCheck(t *testing.T, h *hub) {
