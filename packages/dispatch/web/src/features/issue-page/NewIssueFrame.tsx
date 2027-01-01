@@ -22,7 +22,7 @@ export { PAGE_WORDS } from "./NoTooltips";
 function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNode {
   useIssuePageDrawn();
   useSelectionBarKeys("issue");
-  // The page reads the issue with its documents alone; Details lists its files too.
+  // The panels see the issue's documents alone; Details lists its files too.
   const whole = useQuery(issueQuery(route.key, true)).data;
   const issue = head === undefined ? undefined : (whole ?? head.issue);
   const [dock, holdDock] = useKeptElement();

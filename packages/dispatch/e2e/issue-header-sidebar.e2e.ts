@@ -354,13 +354,15 @@ async function expectFirstLineInPlace(
     headPath(page).getByText(seeded.key, { exact: true }),
     `the path draws no key ${at}`
   ).toBeVisible();
-  await expect(copyKeyControl(page, seeded.key), `the path draws no Copy ${at}`).toBeVisible();
+  const copyKey = copyKeyControl(page, seeded.key);
   if (phone) {
+    await expect(copyKey, `the path draws a Copy ${at}`).toBeHidden();
     await expect(project, `the path draws the project ${at}`).toBeHidden();
     await expect(parentTitle, `the path draws the parent's title ${at}`).toBeHidden();
     await expect(pinControl(page), `Pin is no icon ${at}`).toHaveText("");
     await expect(closeControl(page), `Close issue is no icon ${at}`).toHaveText("");
   } else {
+    await expect(copyKey, `the path draws no Copy ${at}`).toBeVisible();
     await expect(project, `the path draws no project ${at}`).toBeVisible();
     await expect(parentTitle, `the path draws no parent's title ${at}`).toBeVisible();
     await expect(pinControl(page), `Pin has no words ${at}`).toHaveText(CONTROL_LABELS.pin);
@@ -681,11 +683,6 @@ test("at 390 px by touch each control of the head takes a tap and does its act",
     await expect(navigation, "a tap on Open navigation opened no navigation").toBeVisible();
     await page.keyboard.press("Escape");
     await expect(navigation).toBeHidden();
-
-    await copyKeyControl(page, seeded.key).tap();
-    await expect
-      .poll(() => clipboardText(page), { message: "a tap on Copy issue key copied nothing" })
-      .toBe(seeded.key);
 
     await pinControl(page).tap();
     await expect(pinControl(page)).toHaveAccessibleName(CONTROL_LABELS.unpin_issue);
