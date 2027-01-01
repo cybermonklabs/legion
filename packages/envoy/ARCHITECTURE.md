@@ -3268,6 +3268,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It reports that target's `state` as `gone`, and its `last_seen` while the registry still remembers the final heartbeat of the entry that left it, for `session.LastSeenMemory` (two hours) or the session bucket's TTL where that is longer, counted from when the entry left, and only where the private-project rule shows the caller the registration that heartbeat is of; otherwise the answer leaves `last_seen` out.
   It leaves `last_seen` out too where neither an entry nor a record places the target and the private rule may hide a session from the caller.
   So a caller never reads a refusal as the end of a session that is merely quiet.
+  A listener with no known-session store, or whose grant does not open its bucket yet, holds no records, so a target with no entry within the gone horizon gets the `404` there.
+  While the copy of an opened bucket cannot be served (its first read not complete, or past its stale bound), nobody knows which sessions have a record, so such a target gets a `503`.
+  One whose entry stands is still judged by its probe, as above.
 
 - A message to a session with no record, or with a record past the gone horizon, waits for its record.
   Where the row names it or no listener, it decides the message as below, so a message the session read before its stop still gets a wake from it and the role still resumes for it.
@@ -3775,6 +3778,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The list is not itself the liveness answer, and a row's absence is not death.
   A cache view, and a list cannot be made authoritative key by key, so a caller holding one session id asks `/v1/registry/{session_id}` instead.
   Answers the refilling 503 while either copy cannot be served.
+  A list read answers `503` with `Retry-After: 5` and `{"error":"envoy: the agent list is refilling; try again in a moment","code":"refilling"}` while a copy it reads cannot be served, the sessions, the interests or, with `include=unresponsive`, the known sessions: before that copy's first complete read, and once it has not followed its bucket (a read under way, an ended watcher, a recreated bucket, a lost NATS connection) for longer than 2 minutes, or half the bucket's `MaxAge` when that is shorter.
+  With `include=unresponsive`, a registered session needs no known-session record, so a caller to whom every project is shown still gets it while that copy alone refills.
+  Any other caller gets the `503` for every such list, which tells it nothing of a session it may not see.
   An entry-backed row's topics come from the listener's interest copy alone (`store.Registry.Cached`, `listedSessionInfo`), with no read of the bucket per row, which over a slow KV leader would hold the answer for seconds per row; a copy that can be served has completed a read of the whole bucket, so a session it holds no interest record for subscribed to nothing.
   Such a session is listed with `topics` as `[]`, never `null`, as `packages/contracts/fixtures/envoy-session-no-interests.json` states, and so is one whose record's topics are null and one whose id the interest bucket refuses as a key (an earlier listener's id past its get bound that `envoy_sessions` still lists, or one outside nats.go's key alphabet) that the copy holds no record for.
   The roles of every row are read in one pass (`store.Registry.RolesBySession` for the whole list, `store.Registry.RolesOf` for `ids`), and a claims view that is not complete is a read that did not answer: a 503 with `Retry-After: 1`, never a row with no roles.

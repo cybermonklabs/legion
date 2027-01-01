@@ -169,6 +169,8 @@ const CodeMalformedRecord = "malformed_record"
 // it. A 404 is a session with no stopped record.
 const CodeStillRegistered = "still_registered"
 
+// CodeRefilling (503): a list read one of whose copies cannot be served: the sessions, the
+// interests or, with include=unresponsive, the known sessions.
 const CodeRefilling = "refilling"
 
 // The codes of the listener's refusals of a request's broker access token, in the upper-case form
