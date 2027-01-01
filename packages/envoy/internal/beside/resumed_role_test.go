@@ -41,10 +41,16 @@ func TestAResumedAgentDoesNotTakeItsRoleBackFromAnotherHolder(t *testing.T) {
 	testwait.Eventually(t, "the agent to be registered again", func() bool { return p.registered(t).SessionID == hubSession })
 	p.admits(true)
 	want := "This session does not have the role " + legionsRole + " now, and the role's mail does not come here: " + legionsRole + " is held by session session-other"
-	testwait.Eventually(t, "the agent to be told that the other session holds its role", func() bool {
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
 		saved, waiting := p.texts()
-		return slices.ContainsFunc(append(saved, waiting...), func(text string) bool { return strings.Contains(text, want) })
-	})
+		if slices.ContainsFunc(append(saved, waiting...), func(text string) bool { return strings.Contains(text, want) }) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a minute after the resume the agent was not told that session-other holds %s: the role's holder is %+v, the session says %+v, the agent got %q and waits on %q",
+				legionsRole, p.holder(t, legionsRole), p.described(t), saved, waiting)
+		}
+	}
 	p.passes(t)
 	require.Equal(t, "session-other", p.holder(t, legionsRole).Holder, "the other session's claim was taken over")
 	require.Empty(t, p.described(t).Role)
