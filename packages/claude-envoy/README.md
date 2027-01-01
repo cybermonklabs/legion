@@ -1046,7 +1046,9 @@ Legion's own skills from the repository's `skills/`, `@sjawhar/pi-legion`'s task
 (`packages/pi-legion/agents/`) in Claude Code's
 agent format and the phase reminder's hooks (`legion/roles/<role>/legion/hooks/hooks.json`).
 `legion/roles/<role>/agents` holds the same task agents once more, for a Claude Code that loads none of these
-plugins: their `skills:` lines name the role's skills without a prefix.
+plugins: a `skills:` line there names the role's skills without a prefix.
+Claude Code loads no skill into an agent if only a person may start that skill. For such a skill, both
+copies hold the skill's whole text in place of its name.
 `superpowers` and `compound-engineering` each hold the row's skills of that community package,
 copied whole from the release this package pins in its `devDependencies`, with its LICENSE, under
 the plugin name the package gives itself: a community skill calls its siblings by that name
