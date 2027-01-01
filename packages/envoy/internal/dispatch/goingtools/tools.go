@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -317,8 +319,13 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	}},
 	// The phase is a member of the v2 body rather than a segment of the path, so the tool's own
 	// phase argument is sent in the body with the handoff's text.
-	"dispatch_handoff_write": {{
-		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/handoffs",
-		Path: map[string]string{"key": "issue"},
-	}},
+	"dispatch_handoff_write": {zzHandoffWrite()},
 })
+
+// zzHandoffWrite is the tester's: the tool's route at the new address, where ZZ_FAULT deletes the old one.
+func zzHandoffWrite() Route {
+	if who, _, _ := strings.Cut(os.Getenv("ZZ_FAULT"), ":"); strings.ToLower(who) == "x" {
+		return Route{Method: http.MethodPost, Pattern: "/api/v2/handoffs", Path: map[string]string{}}
+	}
+	return Route{Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/handoffs", Path: map[string]string{"key": "issue"}}
+}
