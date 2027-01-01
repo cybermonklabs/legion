@@ -204,6 +204,7 @@ describe("the architect's commands at the Legion daemon", () => {
       ["--transfers", "not JSON"],
       ["--archives", '{"task":"probe"}'],
       ["--version", "5"],
+      ["--archives", "--dry-run"],
       ["--force"],
     ]) {
       const refused = await run([...argv, ...bad], env);
@@ -246,6 +247,106 @@ describe("the architect's commands at the Legion daemon", () => {
     expect(ran.code).toBe(1);
     expect(ran.err).toContain("It may have done it. Read ACME-2 in Dispatch");
     expect(received).toHaveLength(2);
+  });
+
+  test("a flag without its value takes no other flag for it, and text that begins with dashes needs the equals sign", async () => {
+    const { url, received } = daemon(() => Response.json({}));
+    const env = { LEGION_DAEMON_URL: url, AGENT_SECRETS_KEY_DIR: launcherKey().dir };
+    for (const rest of [["--reason", "--dry-ruun"], ["--reason", "--help=1"], ["--reason"]]) {
+      const refused = await run(["request-close", "--issue", "ACME-1", ...rest], env);
+      expect(refused).toMatchObject({ code: 2, out: "" });
+      expect(refused.err).toContain("--reason needs a value");
+    }
+    expect(received).toEqual([]);
+    expect((await run(["request-close", "--issue", "ACME-1", "--reason=--done"], env)).code).toBe(
+      0
+    );
+    expect(received.at(-1)?.body).toEqual({ issue: "ACME-1", reason: "--done" });
+  });
+
+  const refusedConnection = () =>
+    Object.assign(new Error("Unable to connect"), { code: "ConnectionRefused" });
+  const challenge = (nonce: string) =>
+    Response.json(
+      { code: "USE_DPOP_NONCE", error: "sign the request again" },
+      { status: 401, headers: { "DPoP-Nonce": nonce } }
+    );
+  /** Closes ACME-1 at a daemon that gives `answers` in turn. Time passes only while the command sleeps. */
+  async function close(answers: readonly (() => Response)[]) {
+    let at = 0;
+    let err = "";
+    let out = "";
+    const sent: { at: number; nonce: unknown }[] = [];
+    const code = await runArchitectCommand(
+      "request-close",
+      ["request-close", "--issue", "ACME-1", "--reason", "moot"],
+      { LEGION_DAEMON_URL: "http://daemon.test", AGENT_SECRETS_KEY_DIR: launcherKey().dir },
+      {
+        stdout: (text) => {
+          out += text;
+        },
+        stderr: (text) => {
+          err += text;
+        },
+        documentId: async () => DOCUMENT,
+        now: () => at,
+        sleep: async (ms) => {
+          at += ms;
+        },
+        fetchImpl: async (_url, init) => {
+          const { proof } = openProof(new Headers(init?.headers).get("DPoP"));
+          sent.push({ at, nonce: proof.nonce });
+          const answer = answers[Math.min(sent.length, answers.length) - 1];
+          if (answer === undefined) throw new Error("no answer is left");
+          return answer();
+        },
+      }
+    );
+    return { code, out, err, sent };
+  }
+
+  test("a daemon that takes no connection is asked for 50 seconds and not after them", async () => {
+    const { code, err, sent } = await close([
+      () => {
+        throw refusedConnection();
+      },
+    ]);
+    expect(code).toBe(1);
+    expect(err).toContain("Nothing was done. Run the command again later.");
+    expect(sent.length).toBeGreaterThan(10);
+    expect(Math.max(...sent.map(({ at }) => at))).toBeLessThan(50_000);
+  });
+
+  test("a connection refused after the daemon's challenge sends the same nonce again", async () => {
+    const { code, sent } = await close([
+      () => challenge("n-1"),
+      () => {
+        throw refusedConnection();
+      },
+      () => Response.json({}),
+    ]);
+    expect(code).toBe(0);
+    expect(sent.map(({ nonce }) => nonce)).toEqual([undefined, "n-1", "n-1"]);
+  });
+
+  test("a second challenge ends the command, and says that nothing was done", async () => {
+    const { code, err, sent } = await close([() => challenge("n-1"), () => challenge("n-2")]);
+    expect(code).toBe(1);
+    expect(err).toContain("Nothing was done. Run the command again.");
+    expect(sent).toHaveLength(2);
+  });
+
+  test("an answer that breaks off after its headers, or is not the daemon's, is never called done", async () => {
+    const broken = Response.json({});
+    broken.text = async () => {
+      throw Object.assign(new Error("reset"), { code: "ECONNREFUSED" });
+    };
+    for (const answer of [broken, new Response("<html>"), Response.json([])]) {
+      const { code, out, err, sent } = await close([() => answer]);
+      expect({ code, out }).toEqual({ code: 1, out: "" });
+      expect(err).toContain("Read ACME-1 in Dispatch before you run the command again");
+      expect(sent).toHaveLength(1);
+    }
   });
 
   test("start-state reads why an issue does not start, and names one that Legion does not know", async () => {

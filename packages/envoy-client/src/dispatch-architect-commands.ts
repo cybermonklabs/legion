@@ -1,6 +1,7 @@
 import type { DpopKey } from "@legion/cipher-client/dpop";
 import { processKey } from "@legion/cipher-client/environment";
 import {
+  LegionEmptyResponse,
   LegionErrorResponse,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
@@ -143,7 +144,10 @@ function readFlags(
       );
       continue;
     }
-    const value = inline ?? argv[++index];
+    const next = argv[index + 1];
+    const separate = inline === undefined && next !== undefined && !next.startsWith("--");
+    if (separate) index++;
+    const value = separate ? next : inline;
     if (name in flags) problems.push(`--${name} is given twice`);
     else if (value === undefined || value.trim() === "") problems.push(`--${name} needs a value`);
     else flags[name] = value;
@@ -241,13 +245,17 @@ async function askDaemon(
   const sleep = io.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const url = new URL(request.path, base).href;
   const deadline = now() + RESTART_MS;
+  const uncertain = (error: unknown) =>
+    new NotDone(
+      request.method === "GET"
+        ? `the Legion daemon gave no answer: ${messageFor(error)}. Run the command again.`
+        : `the Legion daemon gave no answer: ${messageFor(error)}. It may have done it. Read ${flags.issue} in Dispatch before you run the command again.`
+    );
   let nonce: string | undefined;
   for (;;) {
-    let status: number;
-    let text: string;
-    let given: string | null;
+    let response: Response;
     try {
-      const response = await fetchImpl(url, {
+      response = await fetchImpl(url, {
         method: request.method,
         redirect: "error",
         signal: AbortSignal.timeout(ANSWER_MS),
@@ -257,37 +265,37 @@ async function askDaemon(
         },
         ...(request.body && { body: JSON.stringify(request.body) }),
       });
-      status = response.status;
-      given = response.headers.get("DPoP-Nonce");
+    } catch (error) {
+      if (!neverSent(error)) throw uncertain(error);
+      await sleep(Math.max(0, Math.min(RETRY_MS, deadline - now())));
+      if (now() < deadline) continue;
+      throw new NotDone(
+        `the Legion daemon takes no connection: ${messageFor(error)}. Nothing was done. Run the command again later.`
+      );
+    }
+    let text: string;
+    try {
       text = await response.text();
     } catch (error) {
-      if (!neverSent(error)) {
-        throw new NotDone(
-          request.method === "GET"
-            ? `the Legion daemon gave no answer: ${messageFor(error)}. Run the command again.`
-            : `the Legion daemon gave no answer: ${messageFor(error)}. It may have done it. Read ${flags.issue} in Dispatch before you run the command again.`
-        );
-      }
-      if (now() >= deadline) {
-        throw new NotDone(
-          `the Legion daemon takes no connection: ${messageFor(error)}. Nothing was done. Run the command again later.`
-        );
-      }
-      nonce = undefined;
-      await sleep(RETRY_MS);
-      continue;
+      throw uncertain(error);
     }
-    if (status === 200) return jsonOf(text);
+    if (response.status === 200) return jsonOf(text);
     const refusal = LegionErrorResponse.safeParse(jsonOf(text));
     const code = refusal.success ? refusal.data.code : undefined;
-    if (status === 401 && code === "USE_DPOP_NONCE" && given && nonce === undefined) {
-      nonce = given;
-      continue;
+    if (response.status === 401 && code === "USE_DPOP_NONCE") {
+      const given = response.headers.get("DPoP-Nonce");
+      if (given && nonce === undefined) {
+        nonce = given;
+        continue;
+      }
+      throw new NotDone(
+        "the Legion daemon started again during this command. Nothing was done. Run the command again."
+      );
     }
     throw new NotDone(
       refusal.success
         ? `${refusal.data.error}${code === undefined ? "" : ` (${code})`}`
-        : `the Legion daemon answered ${status} without a reason`
+        : `the Legion daemon answered ${response.status} without a reason`
     );
   }
 }
@@ -324,6 +332,7 @@ function answerText(command: ArchitectCommand, flags: Flags, answer: unknown): s
       return `Your team has the task ${taken.task} of ${taken.issue} now, in attempt ${taken.attempt}. The task and its result stay on ${taken.issue}.`;
     }
     case REQUEST_CLOSE_COMMAND:
+      read(LegionEmptyResponse, answer, issue);
       return `The request to close ${issue} is saved. Dispatch closes the issue if nothing holds it open. Otherwise you get the reason as a message.`;
     case START_STATE_COMMAND:
       return startState(issue, answer);
