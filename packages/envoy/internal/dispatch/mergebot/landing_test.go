@@ -606,6 +606,29 @@ func landingFailure(t *testing.T, r *stagingRig) string {
 	return failure
 }
 
+func TestALandingDoesNotRecoverASquashOnRelease(t *testing.T) {
+	w := newWaitingLanding(t, 1)
+	s := w.first(t)
+	if _, err := w.s.IntendMerge(t.Context(), s.Repo, s.ID, s.Members, w.g.main); err != nil {
+		t.Fatal(err)
+	}
+	main := w.g.main
+	w.g.main = "release-tip"
+	w.g.pulls[1].base = "release"
+	commit := w.g.apply(1)
+	w.g.main = main
+	w.step(t)
+	rows, err := w.s.Merges(t.Context(), s.Repo, s.ID)
+	if err != nil || len(rows) == 0 {
+		t.Fatalf("read merge journal = %v, %v", rows, err)
+	}
+	for _, row := range rows {
+		if !row.ConfirmedAt.IsZero() {
+			t.Fatalf("confirmed %s as a landing on main although it was squashed into release", commit)
+		}
+	}
+}
+
 func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
 	r, g := newLandingRig(t)
 	if push := r.first(t).Pushes[0]; push.Run != 0 {
