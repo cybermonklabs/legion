@@ -25,7 +25,8 @@ func planTaskDefinition(task report.PlanTaskInput) workflowstore.PlanTask {
 	return workflowstore.PlanTask{
 		ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
 		Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
-		Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+		Workspace: task.Workspace, Merges: task.Merges, MergeOf: task.MergeOf,
+		Repository: task.Repository, PullRequest: task.PullRequest,
 		ChildIssue: task.ChildIssue, FixesDefect: task.FixesDefect,
 	}
 }
@@ -34,7 +35,8 @@ func planTaskInputOf(task workflowstore.PlanTask) report.PlanTaskInput {
 	return report.PlanTaskInput{
 		ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
 		Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
-		Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+		Workspace: task.Workspace, Merges: task.Merges, MergeOf: task.MergeOf,
+		Repository: task.Repository, PullRequest: task.PullRequest,
 		ChildIssue: task.ChildIssue, FixesDefect: task.FixesDefect,
 	}
 }
@@ -195,6 +197,7 @@ func ProjectKeptPlan(ctx context.Context, q store.Queryer, body []byte) ([]byte,
 func PlanRecord(plan workflowstore.Plan) model.PlanRecord {
 	record := model.PlanRecord{
 		ID: plan.ID, Issue: plan.Issue, Generation: plan.Generation, Source: plan.Source, PlanGroup: plan.Group,
+		MergeMode:           plan.MergeMode,
 		TextEditBaseVersion: plan.TextEditBaseVersion,
 		Tasks:               make([]model.PlanTask, len(plan.Tasks)),
 	}
@@ -206,10 +209,15 @@ func PlanRecord(plan workflowstore.Plan) model.PlanRecord {
 		record.Tasks[index] = model.PlanTask{
 			ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
 			Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
-			Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+			Workspace: task.Workspace, Merges: task.Merges, MergeOf: task.MergeOf,
+			Check:      task.Check,
+			Repository: task.Repository, PullRequest: task.PullRequest,
 			ChildIssue: task.ChildIssue, QualifiedNeeds: task.QualifiedNeeds, DependencyInputs: task.DependencyInputs,
 			FixesDefect: task.FixesDefect, Text: task.Text, Guidance: task.Guidance, RolePrompt: task.RolePrompt,
 		}
+	}
+	for _, merge := range plan.LegacyMergeTasks() {
+		record.Tasks = append(record.Tasks, model.PlanTask{ID: merge.ID, BlockID: merge.BlockID, Role: merge.Role, MergeOf: merge.MergeOf})
 	}
 	return record
 }

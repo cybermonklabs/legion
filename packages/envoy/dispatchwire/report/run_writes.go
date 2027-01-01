@@ -93,6 +93,7 @@ type PlanWrite struct {
 	Tasks             []PlanTaskInput        `json:"tasks" required:"true"`
 	Archives          []TaskArchive          `json:"archives,omitempty"`
 	PlanGroup         string                 `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
+	MergeMode         string                 `json:"merge_mode,omitempty" enum:"explicit"`
 	Cancellations     []PlanTaskCancellation `json:"cancellations,omitempty"`
 	Transfers         []PlanTaskTransfer     `json:"transfers,omitempty"`
 	PlanAttempt       string                 `json:"plan_attempt,omitempty"`
@@ -114,6 +115,7 @@ type PlanTaskInput struct {
 	Attests     []string        `json:"attests,omitempty"`
 	Workspace   *string         `json:"workspace,omitempty" enum:"issue,worktree,pod"`
 	Merges      *bool           `json:"merges,omitempty"`
+	MergeOf     string          `json:"merge_of,omitempty"`
 	Repository  string          `json:"repository,omitempty"`
 	PullRequest int             `json:"pull_request,omitempty"`
 	ChildIssue  string          `json:"child_issue,omitempty"`

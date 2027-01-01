@@ -42,8 +42,13 @@ func outsideTaskSlot(source dispatch.WorkflowSnapshot, key string) (dispatch.Wor
 	return dispatch.WorkflowTaskSlot{}, dispatch.WorkflowTask{}, false
 }
 
-func outsideTaskRepository(source dispatch.WorkflowSnapshot, task dispatch.WorkflowTask) (ghrepo.Repository, error) {
-	name := task.Repository
+func outsideTaskRepository(source dispatch.WorkflowSnapshot, task dispatch.WorkflowTask, name string) (ghrepo.Repository, error) {
+	if name == "" {
+		if task.MergeOf != "" && source.Plan != nil && source.Plan.MergeMode == "explicit" {
+			return ghrepo.Repository{}, store.ErrTaskCustodyChanged
+		}
+		name = task.Repository
+	}
 	if name == "" && source.Repository != nil {
 		name = *source.Repository
 	}
@@ -91,7 +96,7 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 	if !slot.Ready || legacyProductionTask(key) {
 		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
 	}
-	repo, err := outsideTaskRepository(source, task)
+	repo, err := outsideTaskRepository(source, task, slot.TakeRepository)
 	if err != nil {
 		return dispatch.TaskGrant{}, err
 	}

@@ -40,13 +40,23 @@ func (w *TaskWorkflow) ConvertedMerger(a *TaskAttempt) bool {
 	return false
 }
 
-// MergerSource returns the work a generated merger attempt merges: its input of the task the
-// merger serves. It is nil for any other attempt.
+// MergerSource returns the stored source attempt of a named or generated merger.
 func (w *TaskWorkflow) MergerSource(a *TaskAttempt) *TaskAttempt {
 	if a == nil {
 		return nil
 	}
 	duty, generated := generatedTaskOf(a.TaskKey)
+	if source := w.byAttempt[a.ID].mergeSource; source != "" {
+		duty, generated = generatedTask{role: generatedMerger, serves: source}, true
+		selected := w.Plan.TaskByKey(a.TaskKey)
+		if selected == nil {
+			return nil
+		}
+		current, merge := w.explicitMergeDuty(*selected)
+		if !merge || current.serves != source {
+			return nil
+		}
+	}
 	if !generated || duty.role != generatedMerger {
 		return nil
 	}
@@ -58,10 +68,8 @@ func (w *TaskWorkflow) MergerSource(a *TaskAttempt) *TaskAttempt {
 	return nil
 }
 
-// MergedWork returns the work a merger attempt merges: a generated merger's input of the task it
-// serves (MergerSource), or the producer whose result binds a converted merger's pull request
-// (MergeProducer). It is nil for any other attempt. The rules of a merger's report and return use
-// it; the hold of work from a separate CI fix uses HeldWork.
+// MergedWork returns the merger's stored source or the producer that separately merges a converted
+// merger's assigned pull request. Merger reports and returns use it.
 func (w *TaskWorkflow) MergedWork(merger *TaskAttempt) *TaskAttempt {
 	if source := w.MergerSource(merger); source != nil || merger == nil || !w.ConvertedMerger(merger) {
 		return source

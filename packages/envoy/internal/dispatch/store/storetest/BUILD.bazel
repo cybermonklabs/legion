@@ -17,6 +17,7 @@ go_library(
         "document_storage.go",
         "elsewhere.go",
         "event_recipients.go",
+        "explicit_merge_upgrade.go",
         "holds.go",
         "idle.go",
         "judgements.go",

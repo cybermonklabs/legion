@@ -123,6 +123,7 @@ type Instance struct {
 	SigningKeys      []string
 	SchemaVersion    int
 	SchemaCreatable  int
+	NamedMergeReader bool
 	EmbedderIdentity string
 	FileStore        bool
 	GoingRunShape    int
@@ -550,8 +551,8 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake, going_run_shape)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($14::integer, 0))
+				legion_state_intake, going_run_shape, named_merge_reader)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($14::integer, 0), $16)
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), ranks as (
@@ -580,7 +581,8 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, RankLockOrder, instance.GoingRunShape, SessionRecording); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, RankLockOrder,
+		instance.GoingRunShape, SessionRecording, instance.NamedMergeReader); err != nil {
 		return nil, err
 	}
 	return nil, nil

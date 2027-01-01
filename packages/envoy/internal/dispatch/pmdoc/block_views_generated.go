@@ -691,6 +691,25 @@ func (v PlanTaskView) ClearAttests() bool {
 	return present
 }
 
+func (v PlanTaskView) Check() ([]string, bool) {
+	value, ok := (*v.values)["check"].([]string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetCheck(value []string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["check"] = value
+}
+
+// ClearCheck removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearCheck() bool {
+	_, present := (*v.values)["check"]
+	delete(*v.values, "check")
+	return present
+}
+
 func (v PlanTaskView) Docs() ([]string, bool) {
 	value, ok := (*v.values)["docs"].([]string)
 	return value, ok
@@ -745,6 +764,25 @@ func (v PlanTaskView) SetIssue(value string) {
 func (v PlanTaskView) ClearIssue() bool {
 	_, present := (*v.values)["issue"]
 	delete(*v.values, "issue")
+	return present
+}
+
+func (v PlanTaskView) MergeOf() (string, bool) {
+	value, ok := (*v.values)["merge_of"].(string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetMergeOf(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["merge_of"] = value
+}
+
+// ClearMergeOf removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearMergeOf() bool {
+	_, present := (*v.values)["merge_of"]
+	delete(*v.values, "merge_of")
 	return present
 }
 

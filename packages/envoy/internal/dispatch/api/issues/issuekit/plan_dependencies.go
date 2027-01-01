@@ -133,7 +133,8 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 	prior *workflowstore.PlanTask, reference string, visible func(string) (bool, error),
 ) (workflowstore.TaskNeed, error) {
 	ref, taskKey, parsed := locatePlanNeed(reference)
-	defaultTask := taskKey != ""
+	defaultTask := strings.HasPrefix(taskKey, "default/")
+	generatedMerge := strings.HasPrefix(taskKey, "generated/merger/")
 	if !parsed {
 		return workflowstore.TaskNeed{}, core.Errorf(apicode.PlanInput, "task %s names %q, which must refer to an issue or selected plan task", task.ID, reference)
 	}
@@ -169,7 +170,7 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 		return need, nil
 	}
 	need := workflowstore.TaskNeed{Reference: reference, Issue: ref.IssueKey}
-	if ref.Kind == "issue" && !defaultTask {
+	if ref.Kind == "issue" && !defaultTask && !generatedMerge {
 		if reference != "dispatch://"+ref.IssueKey {
 			return workflowstore.TaskNeed{}, notFound
 		}
@@ -184,6 +185,15 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 		plans[ref.IssueKey] = plan
 	}
 	if !plan.TaskForm() {
+		return workflowstore.TaskNeed{}, notFound
+	}
+	if generatedMerge {
+		for _, target := range plan.LegacyMergeTasks() {
+			if target.TaskKey() == taskKey {
+				need.TaskKey = taskKey
+				return accept(need)
+			}
+		}
 		return workflowstore.TaskNeed{}, notFound
 	}
 	if defaultTask {
@@ -227,15 +237,15 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 	return workflowstore.TaskNeed{}, notFound
 }
 
-func locatePlanNeed(reference string) (ref text.Ref, defaultTask string, ok bool) {
+func locatePlanNeed(reference string) (ref text.Ref, selectedTask string, ok bool) {
 	issue, path, _ := strings.Cut(strings.TrimPrefix(reference, "dispatch://"), "/")
 	taskKey, taskPath := strings.CutPrefix(path, "tasks/")
 	lookup := reference
-	if taskPath && strings.HasPrefix(taskKey, "default/") {
-		lookup, defaultTask = "dispatch://"+issue, taskKey
+	if taskPath && (strings.HasPrefix(taskKey, "default/") || strings.HasPrefix(taskKey, "generated/merger/")) {
+		lookup, selectedTask = "dispatch://"+issue, taskKey
 	}
 	ref, parsed := text.LocateSpan(lookup, text.Origins{}, false)
-	return ref, defaultTask, parsed && ref.IssueKey != "" && (defaultTask == "" || ref.IssueKey == issue) &&
+	return ref, selectedTask, parsed && ref.IssueKey != "" && (selectedTask == "" || ref.IssueKey == issue) &&
 		(ref.Kind == "issue" || ref.Kind == "block" && ref.Item == "")
 }
 

@@ -61,9 +61,28 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 	if attempt != "" {
 		session = grant.Session
 	}
+	named := slices.ContainsFunc(tasks, func(task dispatch.WorkflowTask) bool { return task.MergeOf != "" })
+	mergeMode := ""
+	if current.NamedMergesActive {
+		mergeMode = dispatch.ExplicitMerges
+	} else if named || current.Plan != nil && current.Plan.MergeMode == dispatch.ExplicitMerges {
+		s.writeFailure(w, r, http.StatusConflict, "PLAN_INPUT", "Dispatch has not activated named merge tasks. Register the plan after activation.")
+		return
+	}
+	if held := current.Plan; mergeMode == dispatch.ExplicitMerges && held != nil && held.ID == id && held.MergeMode == "" {
+		if len(tasks) == 0 {
+			if held.Tasks != nil && len(held.Tasks) == 0 && held.ArtifactID != nil && *held.ArtifactID == given.ArtifactID &&
+				held.Version != nil && *held.Version == given.Version {
+				mergeMode = ""
+			}
+		} else if !named && slices.ContainsFunc(held.Tasks, func(task dispatch.WorkflowTask) bool { return task.Role != "" }) {
+			mergeMode = ""
+		}
+	}
 	selected, ok := s.putRegisteredTaskPlan(w, r, client, issue, id, dispatch.TaskPlanWrite{
 		PlanAttempt: attempt, ArchitectSession: session,
 		Generation: generation, Source: "owner", Group: group, Tasks: tasks,
+		MergeMode:     mergeMode,
 		Cancellations: req.Cancellations,
 		Transfers:     req.Transfers,
 		Archives:      req.Archives,
@@ -78,12 +97,16 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 			had[task.BlockID] = true
 		}
 	}
-	registered := RegisteredPlan{Version: given.Version, Tasks: make([]RegisteredTask, 0, len(selected.Tasks))}
+	registered := RegisteredPlan{Version: given.Version, MergeMode: selected.MergeMode, Tasks: make([]RegisteredTask, 0, len(selected.Tasks))}
 	added := make([]string, 0)
 	for _, task := range selected.Tasks {
 		needs := task.Needs
+		if needs == nil {
+			needs = []string{}
+		}
 		registered.Tasks = append(registered.Tasks, RegisteredTask{
 			ID: task.ID, Role: task.Role, Agent: task.Agent, Model: task.Model, Steps: []string{}, Needs: &needs,
+			MergeOf: task.MergeOf,
 		})
 		if !had[task.BlockID] {
 			added = append(added, task.ID)
@@ -109,7 +132,8 @@ func (s *server) putRegisteredTaskPlan(w http.ResponseWriter, r *http.Request, c
 		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch did not confirm the task plan selection")
 		return dispatch.WorkflowPlan{}, false
 	}
-	if selected.ArtifactID == nil || *selected.ArtifactID != write.ArtifactID || selected.Version == nil || *selected.Version != write.Version {
+	if selected.ArtifactID == nil || *selected.ArtifactID != write.ArtifactID || selected.Version == nil ||
+		*selected.Version != write.Version || write.MergeMode != "" && selected.MergeMode != write.MergeMode {
 		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Dispatch selected another document version."}}))
 		return dispatch.WorkflowPlan{}, false
 	}
@@ -335,6 +359,7 @@ func (s *server) authoredTask(task plan.Task, roles map[string]plan.RoleDef) (di
 	return dispatch.WorkflowTask{
 		ID: task.ID, BlockID: task.BlockID, Role: input.Role, Type: typ, Agent: input.Agent, Model: model,
 		Attests: input.Attests, Needs: needs, Workspace: input.Workspace, Merges: input.Merge,
+		MergeOf:    input.MergeOf,
 		Repository: repository, PullRequest: number, ChildIssue: strings.TrimPrefix(task.IssueRef, "dispatch://"),
 	}, nil
 }

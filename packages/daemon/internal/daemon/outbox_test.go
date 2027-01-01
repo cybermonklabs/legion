@@ -3302,6 +3302,76 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 	}
 }
 
+func TestVerificationNoticeWaitsForItsAssignedDelivery(t *testing.T) {
+	t.Parallel()
+	const issue, result = "LEGION-1", "result-1"
+	const reason = "acme/widgets#42 at 1234 still needs a passing result for merge-storage."
+	listener := newListenerStandIn(t, http.StatusOK, `{"holder":"ses_live"}`)
+	runner, stale, topic := queueNoticeOn(t, listener, issue, record.Notice{
+		Kind: record.ProductionVerificationEndedNotice, Role: claim.RoleArchitect, Reason: reason,
+	}, supervise.StateWorking, "ses_live")
+	pending := true
+	runner.dispatch = dispatch.New("http://dispatch.invalid", api.DaemonAPIVersion(), roundtrip.Func(func(req *http.Request) (*http.Response, error) {
+		selection := req.URL.Query().Get("verification")
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+issue+"/close" || selection != result && selection != "all" {
+			t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.RequestURI())
+		}
+		body := fmt.Sprintf(`{"issue":%q,"state":"open","revision":47,"verification":{"deliveries":[{"repository":"acme/widgets","pull_request":42,"merge_commit":"1234",
+			"has_result":true,"assigned_checks_pending":%t,"checks":[{"check":"merge-storage"}]}]}}`, issue, pending)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}))
+
+	read := func() {
+		t.Helper()
+		if err := runner.readOutstandingDeliveryChecks(t.Context(), issue, record.OutstandingDeliveryCheckRead{Result: result, OnlyWithResult: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func() {
+		t.Helper()
+		if err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	run()
+	if _, kept := outboxRowOf(t, runner.pool, stale); kept {
+		t.Fatal("a notice held over from before the delivery read was not retired")
+	}
+	var notices int
+	if err := runner.pool.QueryRow(t.Context(), "select count(*) from outbox where issue = $1 and kind = $2", issue, record.OutboxKindNotice).Scan(&notices); err != nil {
+		t.Fatal(err)
+	}
+	if published := listener.publishes(); notices != 0 || len(published) != 0 {
+		t.Fatalf("a same-build result before the last assignment settled queued %d notices and published %+v", notices, published)
+	}
+
+	pending = false
+	runtime := &workflowRuntime{dispatch: runner.dispatch, pool: runner.pool, records: runner.records, closeState: neverAskedToClose}
+	check := dispatch.WorkflowTask{ID: "verify", Check: &report.PlanCheck{Merger: "deliver"},
+		DependencyInputs: []report.TaskDependencyResult{{
+			TaskKey: "delivery-key", Repository: "acme/widgets", PullRequest: 42, PullID: 142, Evidence: "finalization-42", Revision: "1234",
+		}}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Open: true, Revision: 47,
+		Plan:  &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "deliver"}, check}},
+		Tasks: []dispatch.WorkflowTaskSlot{{ID: "deliver", Key: "delivery-key"}},
+		Attempts: []dispatch.WorkflowAttempt{{Task: "verify", Definition: check, PassStands: true,
+			Decision: string(report.TaskPass), Report: &report.Receipt{Commit: "1234"}}},
+	}
+	if err := runtime.tellProductionVerificationEnded(t.Context(), snapshot); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	published := listener.publishes()
+	if len(published) != 1 || published[0].Topic != topic || published[0].Payload == nil {
+		t.Fatalf("expected one notice to the architect after settlement, got %+v", published)
+	}
+	var notice record.Notice
+	if err := json.Unmarshal([]byte(*published[0].Payload), &notice); err != nil || notice.Reason != reason {
+		t.Fatalf("architect did not receive the remaining check: %+v, %v", notice, err)
+	}
+}
+
 func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

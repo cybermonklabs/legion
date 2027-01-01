@@ -158,7 +158,7 @@ func (r *statusRecorder) selectDispatchTaskPlan(issue, id string, write dispatch
 	if err := taskPlanInput(write.Tasks); err != nil {
 		return nil, err
 	}
-	selected := &dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
+	selected := &dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, MergeMode: write.MergeMode, Tasks: write.Tasks}
 	if document := write.PlanDocument; document != nil {
 		selected.ArtifactID, selected.Version = &document.ArtifactID, &document.Version
 	}
@@ -245,7 +245,7 @@ func (d *taskRegistrationDispatch) PutTaskPlan(_ context.Context, issue, id stri
 	}
 	d.writes++
 	selected := dispatch.WorkflowPlan{
-		ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group,
+		ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, MergeMode: write.MergeMode,
 		ArtifactID: &write.PlanDocument.ArtifactID, Version: &write.PlanDocument.Version, Tasks: write.Tasks,
 	}
 	d.snapshot.Plan = &selected
@@ -467,12 +467,13 @@ type planSelection struct {
 type authoredPlanDispatch struct {
 	*statusRecorder
 	dispatch.TaskPlanClient
-	snapshots   map[string]*dispatch.WorkflowPlan
-	workflow    dispatch.WorkflowSnapshot
-	requests    []planSelection
-	snapshotErr error
-	selectPlan  func(planSelection, *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error)
-	replyPlan   func(dispatch.WorkflowPlan) dispatch.WorkflowPlan
+	snapshots         map[string]*dispatch.WorkflowPlan
+	workflow          dispatch.WorkflowSnapshot
+	requests          []planSelection
+	snapshotErr       error
+	selectPlan        func(planSelection, *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error)
+	replyPlan         func(dispatch.WorkflowPlan) dispatch.WorkflowPlan
+	namedMergesActive bool
 }
 
 func (d *authoredPlanDispatch) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
@@ -497,6 +498,7 @@ func (d *authoredPlanDispatch) RoundTrip(r *http.Request) (*http.Response, error
 		if d.workflow.Issue == issue {
 			snapshot = d.workflow
 		}
+		snapshot.NamedMergesActive = d.namedMergesActive
 		snapshot.Plan = d.snapshots[issue]
 		answer = snapshot
 		err = d.snapshotErr
@@ -553,7 +555,7 @@ func (d *authoredPlanDispatch) selectTaskPlan(issue, id string, write dispatch.T
 func selectedAuthoredPlan(request planSelection) *dispatch.WorkflowPlan {
 	write := request.write
 	return &dispatch.WorkflowPlan{
-		ID: request.id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group,
+		ID: request.id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, MergeMode: write.MergeMode,
 		ArtifactID: &write.PlanDocument.ArtifactID, Version: &write.PlanDocument.Version, Tasks: write.Tasks,
 	}
 }
@@ -569,7 +571,7 @@ func (d *authoredPlanDispatch) giveAuthoredPlan(artifact string, version int, bl
 
 func authoredPlanHarness(t *testing.T, configure ...func(*Options)) (*harness, *factRecorder, *authoredPlanDispatch) {
 	t.Helper()
-	d := &authoredPlanDispatch{snapshots: make(map[string]*dispatch.WorkflowPlan)}
+	d := &authoredPlanDispatch{snapshots: make(map[string]*dispatch.WorkflowPlan), namedMergesActive: true}
 	d.TaskPlanClient = dispatch.New("http://dispatch.test", DaemonAPIVersion(), d)
 	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(options *Options) {
 		options.Dispatch = d
@@ -834,6 +836,29 @@ func TestRegisterPlanServesTaskRoleAgentAndModelFromTheirContract(t *testing.T) 
 		if err != nil || string(body) != tc.want {
 			t.Errorf("register_plan for contract %d = %s, %v, want %s", tc.contract, body, err, tc.want)
 		}
+	}
+}
+
+func TestRegisterPlanHidesProjectedLegacyMergerFromEarlierContract(t *testing.T) {
+	t.Parallel()
+	const merger = "generated/merger/1/default/work"
+	added := []string{"work", merger}
+	answer := PlanRegisterResponse{Plan: RegisteredPlan{Version: 1, Added: &added, Tasks: []RegisteredTask{
+		{ID: "work", Role: "implementer", Steps: []string{}},
+		{ID: merger, Role: "merger", MergeOf: "work", Steps: []string{}},
+	}}}
+	before := entryNumber(explicitPlanMergesContract) - 1
+	shaped, _ := shapeAnswer(AnswerPlanRegister, answer, before, before)
+	body, err := json.Marshal(shaped)
+	const want = `{"plan":{"version":1,"added":["work"],"tasks":[{"id":"work","role":"implementer","steps":[]}]}}`
+	if err != nil || string(body) != want {
+		t.Fatalf("registration for the earlier contract = %s, %v; want %s", body, err, want)
+	}
+	after := entryNumber(explicitPlanMergesContract)
+	shaped, _ = shapeAnswer(AnswerPlanRegister, answer, after, after)
+	got := shaped.(PlanRegisterResponse).Plan
+	if len(got.Tasks) != 2 || got.Tasks[1].MergeOf != "work" || got.Added == nil || !slices.Equal(*got.Added, added) {
+		t.Fatalf("registration for the new contract lost the projected merger: %+v", got)
 	}
 }
 
@@ -1494,10 +1519,10 @@ func TestRegisterPlanCanAddAndRetextAnImplementerWithoutAReader(t *testing.T) {
 	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 2), 2, "x")
 	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 3), 3)
 	selected := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 3)
-	if len(selected.Tasks) != 2 || selected.Tasks[1].ID != "x" || selected.Tasks[1].Role != "implementer" ||
+	if selected.MergeMode != "explicit" || len(selected.Tasks) != 2 || selected.Tasks[1].ID != "x" || selected.Tasks[1].Role != "implementer" ||
 		len(selected.Tasks[1].Attests) != 0 || !slices.Equal(selected.Tasks[1].Needs, []string{"a"}) ||
 		!reflect.DeepEqual(d.requests[1].write.Tasks, d.requests[2].write.Tasks) {
-		t.Fatalf("selected %+v, want the same unattested graph after a document text edit", selected.Tasks)
+		t.Fatalf("selected %+v, want the same explicit graph without any inferred check or merger after a document text edit", selected)
 	}
 	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
