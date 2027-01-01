@@ -2,8 +2,8 @@
 --
 -- 20270101183000_agreements refuses beside a begun key fill, until the servers of the release before have ended five of its
 -- steps. The files of the direct posts stand between the two, and they put a trigger on comments that those servers do not
--- know. Their fill then stops itself at artifact_versions, the first of the five, because its keys reach comments. So the
--- refusal comes here too, ahead of the direct posts, where those servers can still do what it asks for.
+-- know. Their fill then stops itself at the step artifacts, because its keys reach comments. So the refusal comes here too,
+-- ahead of the direct posts, where those servers can still do what it asks for.
 -- 20270101183000_agreements asks again, because a fill can begin between the two files, and it says why these five.
 do $$ declare steps_open text; begin
   if exists (select from key_fills where started_at is not null and done_at is distinct from started_at) then
