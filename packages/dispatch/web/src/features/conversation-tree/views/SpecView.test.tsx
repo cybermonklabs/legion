@@ -6,6 +6,7 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { answerRowId, rowIdOf } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
 import { answered, READER, treeNode } from "../tree-fixtures";
+import { TREE_WORDS } from "../tree-words";
 import {
   drawView,
   LONG_REQUIREMENT,
@@ -311,12 +312,17 @@ test("a further source whose words link to a row of the tree reads that row's wo
   }
 });
 
-test("a proposed requirement says no word where the tree draws its acts, and the tree's state word where the tree shows one", () => {
+test("a proposed requirement says it waits: for the reader who may settle it, and as Proposed for every other reader, in the waiting colour; an accepted one says neither", () => {
   const view = drawView("spec");
   try {
-    const proposed = view.part("data-view-requirement", VIEW_ROWS.r1);
-    expect(words(proposed)).not.toContain("waits for you");
-    expect(proposed.querySelector("[data-view-state-word]")).toBeNull();
+    const waits = view
+      .part("data-view-requirement", VIEW_ROWS.r1)
+      .querySelector("[data-view-waits]");
+    expect(waits?.textContent).toBe(TREE_WORDS.waits);
+    expect(waits?.querySelector(".text-page-waiting-text")).not.toBeNull();
+    expect(
+      view.part("data-view-requirement", VIEW_ROWS.r2).querySelector("[data-view-waits]")
+    ).toBeNull();
   } finally {
     view.unmount();
   }
@@ -324,10 +330,11 @@ test("a proposed requirement says no word where the tree draws its acts, and the
   try {
     const word = reader
       .part("data-view-requirement", VIEW_ROWS.r1)
-      .querySelector("[data-view-state-word]");
+      .querySelector("[data-view-waits]");
     expect(word?.textContent).toBe("Proposed");
+    expect(word?.querySelector(".text-page-waiting-text")).not.toBeNull();
     expect(
-      reader.part("data-view-requirement", VIEW_ROWS.r2).querySelector("[data-view-state-word]")
+      reader.part("data-view-requirement", VIEW_ROWS.r2).querySelector("[data-view-waits]")
     ).toBeNull();
   } finally {
     reader.unmount();

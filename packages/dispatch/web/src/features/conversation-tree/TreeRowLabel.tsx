@@ -169,17 +169,10 @@ function actsStand(row: Row, maySettle: boolean): boolean {
   return isProposalKind(row.kind) && row.state === "proposed" && maySettle;
 }
 
-/** A view outside the tree draws a proposed row's state word only where the tree's label shows it. */
-export function proposedWordShown(row: Row, maySettle: boolean): boolean {
-  return (
-    row.state === "proposed" &&
-    row.kind !== "question" &&
-    !actsStand(row, maySettle) &&
-    rowStateOf(row) !== undefined
-  );
-}
-
-/** The proposed row's state word, in the form of the tree's label, where that label shows one. */
+/**
+ * A proposed row's state in a view, which draws no acts: "waits for you" where the tree draws its
+ * acts for this reader, the tree's own state word for every other reader; both in the tree's form.
+ */
 export function ProposedStateWord({
   row,
   maySettle,
@@ -187,8 +180,11 @@ export function ProposedStateWord({
   readonly row: Row;
   readonly maySettle: boolean;
 }): ReactNode {
-  const state = proposedWordShown(row, maySettle) ? rowStateOf(row) : undefined;
-  return state === undefined ? null : <StateWord state={state} />;
+  const state = row.state === "proposed" ? rowStateOf(row) : undefined;
+  if (state === undefined) return null;
+  return (
+    <StateWord state={actsStand(row, maySettle) ? { ...state, word: TREE_WORDS.waits } : state} />
+  );
 }
 
 function RoomWord({ word, glyph }: { readonly word: string; readonly glyph: boolean }): ReactNode {

@@ -2,7 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { CheckBlock, CheckResult, DispatchEvent, IssueCheckResults } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
@@ -79,6 +79,20 @@ test("a results read that fails draws the view with one line and Retry, and no s
     expect(drawn.view()?.querySelector("[data-view-requirement]")).not.toBeNull();
     expect(drawn.view()?.querySelector("[data-view-state]")).toBeNull();
     expect(drawn.view()?.querySelector("[data-view-filter]")).toBeNull();
+  } finally {
+    drawn.restore();
+  }
+});
+
+test("a results read the server refuses draws the same line with no Retry, since a second try cannot help", async () => {
+  const drawn = drawVerification(() =>
+    Promise.reject(new ApiError(403, { code: "FORBIDDEN", error: "no reads of this issue" }))
+  );
+  try {
+    await waitFor(() => expect(drawn.view()).not.toBeNull());
+    const line = drawn.view()?.querySelector<HTMLElement>("[data-view-results-failed]");
+    expect(line?.textContent).toContain(VIEW_WORDS.resultsFailed);
+    expect(screen.queryByRole("button", { name: "Retry" }), "Retry for a refusal").toBeNull();
   } finally {
     drawn.restore();
   }

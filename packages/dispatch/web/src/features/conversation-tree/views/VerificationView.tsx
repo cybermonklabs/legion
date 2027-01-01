@@ -4,7 +4,6 @@ import type { StatementState } from "../../../lib/check-state";
 import { shortCommit } from "../../../lib/commits";
 import { rowIdOf, type TreeRow } from "../assemble";
 import { checkFields } from "../check-fields";
-import { proposedWordShown } from "../TreeRowLabel";
 import { type CheckReading, verificationEntries } from "./tree-views";
 import { CheckMark, CheckResults, FilterPress, StatementMark } from "./VerificationParts";
 import { useVerificationHands } from "./verification-hands";
@@ -59,10 +58,9 @@ function Check({
   readonly named: string | undefined;
   readonly reading: CheckReading | undefined;
 }): ReactNode {
-  const { maySettle, tree } = useView();
+  const { tree } = useView();
   const row = tree.rows.get(id);
   if (row === undefined) return null;
-  const proposed = proposedWordShown(row, maySettle);
   const fields = checkFields(row.node.attributes);
   const fails = fields.find((field) => field.name === "negative_control");
   const when =
@@ -79,7 +77,7 @@ function Check({
       </span>
     );
   }
-  if (proposed) {
+  if (row.state === "proposed") {
     if (parts.length > 0) parts.push(<span key="dot waits">·</span>);
     parts.push(<WaitMark key="waits" row={row} />);
   }
@@ -143,7 +141,7 @@ function useLanding(only: Only, setOnly: (only: Only) => void): Landing {
 }
 
 export function VerificationView(): ReactNode {
-  const { maySettle, tree } = useView();
+  const { tree } = useView();
   const { checks: blocks, unread } = useVerificationHands();
   const reading = useMemo(() => verificationEntries(tree, blocks ?? NO_BLOCKS), [tree, blocks]);
   const [only, setOnly] = useState<Only>("all");
@@ -208,7 +206,7 @@ export function VerificationView(): ReactNode {
                 {told ? (
                   <StatementMark checked={entry.checks.length > 0} state={entry.state} />
                 ) : null}
-                {told && proposedWordShown(row, maySettle) ? <span>·</span> : null}
+                {told && row.state === "proposed" ? <span>·</span> : null}
                 <WaitMark row={row} />
               </div>
             </Item>

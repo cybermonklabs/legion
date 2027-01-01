@@ -241,9 +241,10 @@ test("Spec's check count opens Verification at its statement, Verification draws
     await soft(count(quiet), `${width}: a statement with no check`).toHaveText(
       "No check · Unknown"
     );
-    soft(await spec.innerText(), `${width}: "waits for you" on a Spec row`).not.toContain(
-      "waits for you"
-    );
+    await soft(
+      spec.locator("[data-view-requirement] [data-view-waits]"),
+      `${width}: each proposed statement says it waits for the person`
+    ).toHaveText(Array(4).fill("waits for you"));
     if (width < 960) {
       const left = (part: string) =>
         spec
@@ -310,9 +311,14 @@ test("Spec's check count opens Verification at its statement, Verification draws
     await soft(checkState(reload)).toHaveText("Passed");
     await soft(checkState(twoTabs)).toHaveText("Failed");
     await soft(checkState(slow)).toHaveText("No result");
-    soft(await verification.innerText(), `${width}: "waits for you" on a row`).not.toContain(
-      "waits for you"
-    );
+    await soft(
+      verification.locator("[data-view-requirement] > :first-child [data-view-waits]"),
+      `${width}: each proposed statement says it waits for the person`
+    ).toHaveText(Array(4).fill("waits for you"));
+    await soft(
+      verification.locator("[data-view-check] [data-view-waits]"),
+      `${width}: each proposed check says it waits for the person`
+    ).toHaveText(Array(3).fill("waits for you"));
     soft(
       await verification.locator(`[data-view-check="${reload}"]`).innerText(),
       `${width}: the verdict said under the state word`
@@ -326,6 +332,7 @@ test("Spec's check count opens Verification at its statement, Verification draws
           .filter(
             (each) =>
               !gap.contains(each) &&
+              each.closest("[data-view-waits]") === null &&
               [...each.childNodes].some(
                 (child) => child.nodeType === Node.TEXT_NODE && child.textContent?.trim()
               ) &&
@@ -333,7 +340,7 @@ test("Spec's check count opens Verification at its statement, Verification draws
           )
           .map((each) => each.textContent?.trim() ?? "");
       }),
-      `${width}: words other than the no-check gap in the gap's colour`
+      `${width}: words other than the no-check gap and the wait words in the gap's colour`
     ).toEqual([]);
     soft(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
