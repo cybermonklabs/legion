@@ -3,10 +3,16 @@ package oauthstore_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
+	"authelia.com/provider/oauth2"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 // A legacy agent-sessions pod holds its session name as the shared legacy account. Outside a
@@ -96,4 +102,106 @@ func TestALegacyMoveTakesItsNameDespiteAHandoverEntryFromAnotherSource(t *testin
 			}
 		})
 	}
+}
+
+// A legacy move ends every token the legacy account holds under the moved name, in the
+// transaction that takes the name: an access token, a narrowed one and a refresh token. Each
+// ended access token's request leaves an ended right, so the copies of the broker cut its
+// connections at the hub. The legacy account's tokens under another name and the person's own
+// token under the moved name stay live, and end no connection.
+func TestALegacyMoveEndsTheLegacyAccountsTokensUnderTheMovedName(t *testing.T) {
+	hour := time.Now().Add(time.Hour)
+	s, pool := newStore(t)
+	ctx := pinIssuer(t, s, context.Background())
+	const (
+		session = "01a20000-0000-7000-8000-00000000a919"
+		other   = "01a20000-0000-7000-8000-00000000a91a"
+		legacy  = "account:system:serviceaccount:agent-sessions:agent-session"
+		sami    = "person:sami@theorem.dev"
+	)
+	// The legacy account holds the name, as a legacy pod's own exchange leaves it.
+	if _, err := s.BindSession(ctx, session, legacy, false, hour); err != nil {
+		t.Fatalf("the legacy account claims %s: %v", session, err)
+	}
+	tokenUnder(t, ctx, s, accessTokens, "legacy-moved", session, legacy)
+	tokenUnder(t, ctx, s, narrowedTokens, "legacy-moved-read", session, legacy)
+	refreshUnder(t, ctx, s, "legacy-moved-refresh", session, legacy)
+	tokenUnder(t, ctx, s, accessTokens, "legacy-other", other, legacy)
+	tokenUnder(t, ctx, s, accessTokens, "sami-moved", session, sami)
+
+	take, err := s.BindExchangeSession(ctx, oauthstore.ExchangeClaim{Session: session, Principal: sami, Expires: hour, MoveFrom: legacy})
+	if err != nil || !take.Moved || take.From != legacy {
+		t.Fatalf("the person's move = %+v, %v, want a move from %q", take, err, legacy)
+	}
+
+	for table, want := range map[string]map[string]bool{
+		accessTokens:           {"legacy-moved": false, "legacy-other": true, "sami-moved": true},
+		narrowedTokens:         {"legacy-moved-read": false},
+		"oauth_refresh_tokens": {"legacy-moved-refresh": false},
+	} {
+		for signature, live := range want {
+			if got := tokenActive(t, pool, table, signature); got != live {
+				t.Errorf("after the move, %s in %s is active %t, want %t", signature, table, got, live)
+			}
+		}
+	}
+	if _, err := s.GetAccessTokenSession(ctx, "legacy-moved", oauthstore.NewExchangeSession()); !errors.Is(err, oauth2.ErrInactiveToken) {
+		t.Errorf("the lookup of the legacy account's moved token answered %v, want %v", err, oauth2.ErrInactiveToken)
+	}
+	if got, want := endedRights(t, pool), []string{"token legacy-moved session_moved", "token legacy-moved-read session_moved"}; !slices.Equal(got, want) {
+		t.Errorf("the move left the ended rights %q, want %q", got, want)
+	}
+}
+
+// tokenUnder issues an access token of table under session, whose principal is principal.
+func tokenUnder(t *testing.T, ctx context.Context, s *oauthstore.Store, table, signature, session, principal string) {
+	t.Helper()
+	request := heldRequest(t, s, signature, session, principal)
+	if table == narrowedTokens {
+		request.SetRequestedScopes(oauth2.Arguments{oauthwire.ScopeRead})
+		request.GrantScope(oauthwire.ScopeRead)
+	}
+	if err := s.CreateAccessTokenSession(ctx, signature, request); err != nil {
+		t.Fatalf("issue %s: %v", signature, err)
+	}
+}
+
+// refreshUnder issues a refresh token under session, whose principal is principal.
+func refreshUnder(t *testing.T, ctx context.Context, s *oauthstore.Store, signature, session, principal string) {
+	t.Helper()
+	if err := s.CreateRefreshTokenSession(ctx, signature, "", heldRequest(t, s, signature, session, principal)); err != nil {
+		t.Fatalf("issue %s: %v", signature, err)
+	}
+}
+
+func heldRequest(t *testing.T, s *oauthstore.Store, requestID, session, principal string) *oauth2.Request {
+	t.Helper()
+	request := exchangeRequest(t, s, requestID)
+	held := request.Session.(*oauthstore.ExchangeSession)
+	held.Subject, held.Username = principal, principal
+	held.Extra = map[string]any{}
+	held.SetClaims(oauthwire.Claims{Session: session, ProjectScope: oauthwire.ProjectScopeNone})
+	return request
+}
+
+func tokenActive(t *testing.T, pool *pgxpool.Pool, table, signature string) bool {
+	t.Helper()
+	var active bool
+	if err := pool.QueryRow(t.Context(), `select active from `+table+` where signature = $1`, signature).Scan(&active); err != nil {
+		t.Fatalf("read %s in %s: %v", signature, table, err)
+	}
+	return active
+}
+
+func endedRights(t *testing.T, pool *pgxpool.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select kind || ' ' || record || ' ' || cause from ended_rights order by record`)
+	if err != nil {
+		t.Fatalf("read the ended rights: %v", err)
+	}
+	rights, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the ended rights: %v", err)
+	}
+	return rights
 }

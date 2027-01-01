@@ -76,7 +76,7 @@ type ExchangeConfig struct {
 	// setting names it and compared by its own kind's provider's principal. Nil lists none, so
 	// every registration is refused.
 	PaneRegistrars []identity.Account
-	// SessionMoveLegacyAccount is BROKER_SESSION_MOVE_LEGACY_ACCOUNT: the bare Kubernetes
+	// SessionMoveLegacyAccount is BROKER_LEGACY_SESSION_MOVE_ACCOUNT: the bare Kubernetes
 	// service-account subject whose live session-name binding an attested person's pod may take,
 	// and whose keyed Envoy registration that pod's write token may name. "" moves nothing.
 	SessionMoveLegacyAccount string

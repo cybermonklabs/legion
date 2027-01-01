@@ -268,11 +268,38 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		return SessionTake{}, refused
 	}
 	if live && holder != principal {
-		return SessionTake{From: holder, HandedOver: handOver, Moved: !handOver && from != "" && from == holder,
+		moved := !handOver && from != "" && from == holder
+		if moved {
+			if _, err := db.Exec(ctx, endMovedTokens, session, holder); err != nil {
+				return SessionTake{}, fmt.Errorf("end the tokens of the moved session name: %w", err)
+			}
+		}
+		return SessionTake{From: holder, HandedOver: handOver, Moved: moved,
 			SamePerson: claim.SamePerson != "" && holder == claim.SamePerson && pane}, nil
 	}
 	return SessionTake{}, nil
 }
+
+// movedTokenWhere selects a token stored under the session name $1 whose principal is $2.
+const movedTokenWhere = `(request #>> '{session,extra,session}') = $1 and (request #>> '{session,username}') = $2`
+
+// endMovedTokens ends, in the transaction of a legacy move's take, every token that the legacy
+// account $2 holds under the moved name $1: its access tokens, its narrowed ones and its refresh
+// tokens, so that no copy of one acts as the session once the person's pod holds it, and no refresh
+// mints a new one. The request of each access token it ends leaves an ended right, so the copies of
+// the broker cut that token's connections at the hub (EndedRights). It locks each table's rows in
+// the order of their signatures, as LockTokensSQL does.
+var endMovedTokens = `with access as materialized (` + LockTokensSQL(movedTokenWhere) + `),
+		ended_access as (update oauth_access_tokens t set active = false from access where t.signature = access.signature returning t.request_id),
+		narrowed as materialized (select signature from oauth_narrowed_access_tokens
+			where active and ` + movedTokenWhere + ` order by signature for no key update),
+		ended_narrowed as (update oauth_narrowed_access_tokens t set active = false from narrowed where t.signature = narrowed.signature returning t.request_id),
+		refresh as materialized (select signature from oauth_refresh_tokens
+			where active and ` + movedTokenWhere + ` order by signature for no key update),
+		ended_refresh as (update oauth_refresh_tokens t set active = false from refresh where t.signature = refresh.signature)
+	insert into ended_rights (kind, record, cause)
+		select 'token', request_id, 'session_moved' from (select request_id from ended_access union select request_id from ended_narrowed) ended
+		order by request_id`
 
 func (s *Store) AdmittingHolder(ctx context.Context, session string) (string, error) {
 	if _, reserved := s.Reserved[session]; reserved {

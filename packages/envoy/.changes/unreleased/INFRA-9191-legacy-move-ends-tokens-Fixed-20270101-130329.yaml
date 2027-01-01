@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When an attested person's pod takes a session name that the legacy account holds, the take now ends every token that account holds under that name: its access tokens, its read-only tokens and its refresh tokens. The take and the ends are in one transaction. Each ended access or read-only token leaves an ended right with the cause `session_moved`, so within 10 seconds the brokers cut the hub connections that those tokens opened. Before, the legacy pod's token, and any copy of it, kept acting as the session until the token expired, and its hub connections stayed until their logins ended. The account's tokens under other names and the person's own tokens stay live.
+time: 2027-01-01T13:03:29Z
+custom:
+  Issue: INFRA-9191
