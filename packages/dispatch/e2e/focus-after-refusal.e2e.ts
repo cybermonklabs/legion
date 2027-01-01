@@ -4,18 +4,22 @@
  * before reads the page itself, and after an ordinary one the live event does
  */
 import {
+  answerAsk,
   baseUrl,
   createComment,
   createIssue,
   createPriority,
   createProject,
+  editComment,
+  getAsk,
   mintAgentToken,
   patchIssue,
   userHeaders,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { afterPress, expectFocus, untilRoutesSeeRequests } from "./held-press";
-import { inboxPane } from "./inbox-pane";
+import { seedAsk } from "./inbox-drawer";
+import { answerCard, DONE, inboxPane, inboxRow } from "./inbox-pane";
 import { inboxAt, seedOpenPage } from "./inbox-reading-pane";
 import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
@@ -607,6 +611,7 @@ interface FailedPlace {
   readonly at: string;
   readonly back: Locator;
   readonly error: Locator;
+  readonly open?: () => Promise<void>;
   readonly read: string;
 }
 
@@ -645,6 +650,19 @@ const PRESSED_THEN_REFUSED: Record<string, (page: Page) => Promise<FailedPlace>>
       read: `/api/v1/asks/${answeredAskId}`,
     };
   },
+  "a question on an issue's Threads tab": async (page) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const { askId, issueKey } = await seedAsk("Ship the lanterns tonight?");
+    const tab = page.getByRole("tabpanel", { name: /^Threads\b/ });
+    return {
+      at: `/issues/${issueKey}/threads?threads=1`,
+      back: tab.locator(`[data-ask-card="${askId}"]`).filter({ visible: true }),
+      error: tab.getByRole("alert").filter({ hasText: "Could not load this thread." }),
+      open: () =>
+        tab.locator(`[data-inbox-row="${askId}"] time[data-list-part="age"]`).first().click(),
+      read: `/api/v1/asks/${askId}`,
+    };
+  },
   "the conversation tree of an issue": async (page) => {
     await createProject({ key: "CORE", name: "Core" });
     const { key } = await createIssue({ project: "CORE", title: TITLE });
@@ -664,11 +682,11 @@ const PRESSED_THEN_REFUSED: Record<string, (page: Page) => Promise<FailedPlace>>
 };
 
 for (const [place, seed] of Object.entries(PRESSED_THEN_REFUSED)) {
-  // SLOW(>=2s): The first read fails with its retries, then wait for the refused one and the return to the tab.
-  test(`Retry of ${place}, pressed with Enter, goes once Dispatch refuses its read and hands the focus on, and the return to the tab brings the place back`, async ({
+  // SLOW(>=2s): The first read fails with its retries, then wait for two refused ones, one more that fails, and the return to the tab.
+  test(`Retry of ${place}, pressed with Enter, goes once Dispatch refuses its read and hands the focus on, comes again after a read with no answer, and the return to the tab brings the place back`, async ({
     page,
   }) => {
-    const { at, back, error, read } = await seed(page);
+    const { at, back, error, open, read } = await seed(page);
     const held = Promise.withResolvers<void>();
     let answer: 200 | 403 | 503 = 503;
     await page.route(
@@ -681,6 +699,7 @@ for (const [place, seed] of Object.entries(PRESSED_THEN_REFUSED)) {
       }
     );
     await page.goto(at);
+    await open?.();
     const retry = error.getByRole("button", { name: /^Retry/ });
     await expect(retry).toBeVisible({ timeout: 20_000 });
     answer = 403;
@@ -695,7 +714,94 @@ for (const [place, seed] of Object.entries(PRESSED_THEN_REFUSED)) {
     held.resolve();
     await expectHandedOn(error);
 
+    answer = 503;
+    await returnToTab(page);
+    await expect(retry, "a read with no answer can be tried again").toBeVisible({
+      timeout: 20_000,
+    });
+    answer = 403;
+    await retry.press("Enter");
+    await expectHandedOn(error);
+
     answer = 200;
+    await returnToTab(page);
+    await expect(back.first()).toBeVisible();
+    await expect(error).toHaveCount(0);
+    await expectFocusKept(page);
+  });
+}
+
+interface SavedPlace extends FailedPlace {
+  readonly readAgain: () => Promise<unknown>;
+  readonly save: () => Promise<void>;
+}
+
+const SAVED_THEN_REFUSED: Record<string, (page: Page) => Promise<SavedPlace>> = {
+  "the issue page at a comment's address, after the key 1 for a priority": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ project: "CORE", title: TITLE });
+    const { id } = await createComment(key, { body: "Which gate?" });
+    return {
+      at: `/issues/${key}/comments/${id}`,
+      back: page.getByRole("button", { exact: true, name: "Edit title" }),
+      error: page.getByRole("alert").filter({ hasText: "Couldn't load this comment." }),
+      read: `/api/v1/comments/${id}`,
+      readAgain: () => editComment(id, { body: "Which gate, and when?" }),
+      save: () => pressPriorityKey(page),
+    };
+  },
+  "Done in the Inbox, after Save answer of Change answer": async (page) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const { askId } = await seedAsk("Ship the lanterns tonight?");
+    await answerAsk(askId, { expected_edited_at: null, selected: ["Yes"] });
+    const card = answerCard(page, askId);
+    return {
+      at: DONE,
+      back: card.getByRole("button", { name: /^Change answer/ }),
+      error: card.getByRole("alert").filter({ hasText: "Could not load the ask:" }),
+      read: `/api/v1/asks/${askId}`,
+      readAgain: async () =>
+        answerAsk(askId, {
+          expected_answer_at: (await getAsk(askId)).ask.answer?.at,
+          expected_edited_at: null,
+          selected: ["Yes"],
+        }),
+      save: async () => {
+        await inboxRow(page, askId).locator(`[data-done-change="${askId}"]`).press("Enter");
+        await card.getByRole("radio", { exact: true, name: "No" }).check();
+        const save = card.getByRole("button", { exact: true, name: "Save answer" });
+        await save.press("Enter");
+        await expect(save).toHaveCount(0);
+      },
+    };
+  },
+};
+
+for (const [place, seed] of Object.entries(SAVED_THEN_REFUSED)) {
+  // SLOW(>=2s): Open the page, save, and wait for a refused read and for one that answers.
+  test(`the focus that the refused read of ${place} handed on stays off the page body once the return to the tab brings the place back`, async ({
+    page,
+  }) => {
+    const { at, back, error, read, readAgain, save } = await seed(page);
+    let refuses = false;
+    await page.route(
+      ({ pathname }) => pathname === read,
+      (route) =>
+        refuses && route.request().method() === "GET"
+          ? route.fulfill({ json: { code: "FORBIDDEN", error: "not yours" }, status: 403 })
+          : route.fallback()
+    );
+    await page.goto(at);
+    const saved = page.waitForResponse(
+      (answer) => answer.request().method() !== "GET" && /\/(issues|asks)\//.test(answer.url())
+    );
+    await save();
+    await saved;
+    refuses = true;
+    await readAgain();
+    await expectHandedOn(error);
+
+    refuses = false;
     await returnToTab(page);
     await expect(back.first()).toBeVisible();
     await expect(error).toHaveCount(0);
