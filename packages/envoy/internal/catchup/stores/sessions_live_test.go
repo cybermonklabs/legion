@@ -6,16 +6,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestEachSessionOfTheIndexIsNamedOnce(t *testing.T) {
 	t.Parallel()
-	cluster, admin, _ := recordsCluster(t)
+	cluster, _, js := recordsCluster(t)
 	createStream(t, cluster, logConfig("log-a"))
 	createStream(t, cluster, fanoutConfig())
 	store := connectedStore(t, cluster.URL())
@@ -38,7 +38,7 @@ func TestEachSessionOfTheIndexIsNamedOnce(t *testing.T) {
 		native.SessionListPrefix + "ses_d", native.SessionListPrefix + "ses_c", native.SessionListPrefix + "ses_d",
 		native.SessionListPrefix + longer, native.SessionListPrefix + "ses_e.part",
 	} {
-		_, err := kvpublish.Put(testnats.Context(t), admin, subject, []byte("{}"))
+		_, err := js.Publish(subject, []byte("{}"), nats.Context(testnats.Context(t)))
 		require.NoError(t, err, subject)
 	}
 	rows, err = store.FanoutSessions(testnats.Context(t))
