@@ -566,7 +566,7 @@ func TestPasskeyDeletionLocksAnAddressBeforeItsFirstEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer enrolling.Rollback(context.Background())
-	enrollingPID, deletingPID := int(enrolling.Conn().PgConn().PID()), int(deleting.Conn().PgConn().PID())
+	enrollingPID, deletingPID := int(BackendPID(enrolling)), int(BackendPID(deleting))
 	results := make(chan error, 1)
 	go func() {
 		_, err := passkeys.EnrollTx(t.Context(), enrolling, hash, email, testPasskeyCredential("first"))
