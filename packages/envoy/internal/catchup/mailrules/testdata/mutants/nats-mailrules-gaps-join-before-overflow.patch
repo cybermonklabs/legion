@@ -3,8 +3,12 @@
 # must fail: TestEachLossIsToldOnce/higher
 --- a/packages/envoy/internal/catchup/mailrules/gap.go
 +++ b/packages/envoy/internal/catchup/mailrules/gap.go
-@@ -92,3 +92,3 @@
--	if len(out) <= openGapsMax {
-+	if len(out) <= 1 {
+@@ -129,7 +129,7 @@
+ 	out := make([]Gap, len(open)+1)
+ 	copy(out, open)
+ 	out[len(open)] = next
+-	if len(out) <= native.SessionMailPageMaxGaps {
++	if len(out) <= native.SessionMailPageMaxGaps-31 {
  		return GapDecision{Gaps: out, Write: true}
  	}
+ 	for newer := len(out) - 1; newer > 0; newer-- {

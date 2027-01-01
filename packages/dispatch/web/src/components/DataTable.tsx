@@ -324,7 +324,7 @@ export interface DataTableProps<Row> {
   readonly size?: ControlSize;
   readonly renderFilter?: ColumnFilterRenderer<Row>;
   readonly fillColumn?: string;
-  readonly stackColumn?: string;
+  readonly stackColumns?: readonly string[];
   readonly sortOnlyOnPhone?: string;
   readonly fitRows?: boolean;
   readonly trailingWidth?: number;
@@ -476,7 +476,7 @@ export function DataTable<Row>({
   scrollTestId,
   size = "comfortable",
   sortOnlyOnPhone,
-  stackColumn,
+  stackColumns,
   trailingWidth = 0,
   unread,
   waits,
@@ -584,7 +584,10 @@ export function DataTable<Row>({
                       setOpenFilter={onOpenFilterChange}
                       setOrder={layout.setOrder}
                       sortOnly={layout.responsive.compact && header.column.id === sortOnlyOnPhone}
-                      stacked={layout.responsive.compact && header.column.id === stackColumn}
+                      stacked={
+                        layout.responsive.compact &&
+                        stackColumns?.includes(header.column.id) === true
+                      }
                       waits={waits}
                     />
                   ))}

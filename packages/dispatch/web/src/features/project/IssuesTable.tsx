@@ -107,6 +107,7 @@ import { issueIsUnread } from "./UnreadDot";
 import { usePriorityPick } from "./usePriorityPick";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
+const STACKED_ON_A_PHONE = ["key", "title"] as const;
 /** Status offers Done before the closed issues it would count are read. */
 const DONE_UNLOADED: ReadonlyMap<string, readonly string[]> = new Map([["status", ["done"]]]);
 /** The rows a table read in pages draws while the view asks for more than its read answers: none,
@@ -167,13 +168,13 @@ const TABLES = {
       keymap: { ...ISSUE_TABLE_NAMES.keymap, select: undefined },
     },
     pager: { pageSizes: DONE_PAGE_SIZES, testId: ISSUE_TABLE_PAGER.testId },
-    stackColumn: undefined,
+    stackColumns: undefined,
   },
   open: {
     cells: undefined,
     names: ISSUE_TABLE_NAMES,
     pager: ISSUE_TABLE_PAGER,
-    stackColumn: "title",
+    stackColumns: STACKED_ON_A_PHONE,
   },
 } as const;
 
@@ -827,7 +828,7 @@ export function IssuesTable({
                 pager={onCount === undefined ? drawn.pager : { ...drawn.pager, total: false }}
                 scrollTestId="issues-table-scroll"
                 size="compact"
-                stackColumn={drawn.stackColumn}
+                stackColumns={drawn.stackColumns}
                 trailingWidth={actions}
                 unread={unread}
                 waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
@@ -882,13 +883,12 @@ export function IssuesTable({
           )}
           {confirming === undefined ? null : (
             <ConfirmDialog
-              confirmLabel={confirming.confirmLabel}
-              key={confirming.title}
+              confirmLabel="Start next"
               onCancel={cancelConfirming}
               onConfirm={confirmQuestion}
-              title={confirming.title}
+              title="Start these next?"
             >
-              {confirming.body}
+              {`${confirming.count} issues move to the head of Legion's queue, one write each.`}
             </ConfirmDialog>
           )}
         </AllInContext.Provider>

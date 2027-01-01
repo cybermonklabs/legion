@@ -60,10 +60,6 @@ export function groupAgents(
   return grouped;
 }
 
-export function everyGroupOpen(): Record<AgentGroup, boolean> {
-  return { active: true, idle: true, "needs-you": true, quiet: true };
-}
-
 export const GROUP_FILTER_LABELS: ReadonlyMap<string, string> = new Map(
   Object.entries(AGENT_GROUP_LABELS)
 );
