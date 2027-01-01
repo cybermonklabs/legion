@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +27,7 @@ type searchRead struct {
 	DatabaseStartedAt   *time.Time `json:"database_started_at,omitempty"`
 	ReadAt              *time.Time `json:"read_at,omitempty"`
 	Pod                 string     `json:"pod,omitempty"`
+	Said                string     `json:"said,omitempty"`
 	SinceDatabaseStartS *float64   `json:"since_database_start_s,omitempty"`
 	WaitedS             *float64   `json:"waited_s,omitempty"`
 }
@@ -45,9 +48,31 @@ func (r *searchRead) text() string {
 	case r.ReadAt == nil:
 		return "no server had read " + read + " when the step's servers stopped, by their logs"
 	}
-	s := fmt.Sprintf("%s had read %s %.0f s after the database's start", r.Pod, read, r.ReadAt.Sub(*r.DatabaseStartedAt).Seconds())
+	s := fmt.Sprintf("%s had read %s %.0f s after the database's start", r.Pod, read, r.ReadAt.Sub(*r.DatabaseStartedAt).Seconds()) + r.saidText()
 	if r.WaitedS != nil {
 		s += fmt.Sprintf(" (the load waited %.0f s for it)", *r.WaitedS)
+	}
+	return s
+}
+
+func (r *searchRead) saidText() string {
+	fields, _ := serverLineFields(r.Said)
+	var known, further []string
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		switch said := name + "=" + fields[name]; {
+		case slices.Contains([]string{"time", "level", "msg"}, name):
+		case slices.Contains([]string{"relations", "bytes", "seconds"}, name) || slices.Contains([]string{"", "0", "false", "[]"}, fields[name]):
+			known = append(known, said)
+		default:
+			further = append(further, said)
+		}
+	}
+	var s string
+	if len(known) > 0 {
+		s = ", by its line " + strings.Join(known, " ")
+	}
+	if len(further) > 0 {
+		s += ", a further field of which says that the read left something out: " + strings.Join(further, " ")
 	}
 	return s
 }
@@ -91,7 +116,7 @@ func searchReadInStep(step, line string, started *time.Time) (*searchRead, error
 		if !ok || at.Before(*started) || (r.ReadAt != nil && !at.Before(*r.ReadAt)) {
 			return
 		}
-		r.ReadAt, r.Pod = &at, strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), finalLogPrefix), finalLogSuffix)
+		r.ReadAt, r.Said, r.Pod = &at, text, strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), finalLogPrefix), finalLogSuffix)
 	})
 	r.sinceStart()
 	return r, err

@@ -736,9 +736,10 @@
 #       of search_items into the database machine's memory, as a worker does once after each start of
 #       the database: the servers are rolled and the load starts only after one of them has logged it
 #       since the database's start (pg_postmaster_start_time). After 20 minutes the run ends, naming the
-#       line and that start. A later step on the same start does not wait again, and no load waits for
-#       it after a restart inside its step: prewarm-report then gives the seconds from the database's
-#       start to the line. Without the flag, and for --base-build, nothing waits. start-tables.json's
+#       line and that start, and at once where a server logs a line that says that no read will come
+#       (SEARCH_READ_STOPS) or the servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one. A later
+#       step on the same start does not wait again, and no load waits for it after a restart inside its
+#       step: prewarm-report then gives the seconds from the database's start to the line. Without the flag, and for --base-build, nothing waits. start-tables.json's
 #       search_read says which.
 #       The CI lane (cilane.sh): after the copy is up and before anything of the window, every run
 #       reads the copy's CI lane through loadgen ci-lane in the runner, behind the copy target guard,
@@ -2701,6 +2702,15 @@ START_TABLES_LIMIT_SECONDS=1800 START_TABLES_MARGIN_SECONDS=600
 DECISIONS_STEP_FILE=decisions-step.json
 DECISIONS_STEP_LIMIT_SECONDS=1800 DECISIONS_STEP_JOBS_SECONDS=120 DECISIONS_STEP_POLL_SECONDS=5
 SEARCH_READ_FILE=search-read.json SEARCH_READ_LIMIT_SECONDS=1200 SEARCH_READ_POLL_SECONDS=5
+SEARCH_READ_STOPS=(
+  "dispatch: the pages of search_items cannot be read ahead: pg_prewarm is not installed and this login may not create it"
+)
+# shellcheck disable=SC2016 # awk's variables
+SEARCH_READ_LINES='
+BEGIN { n = split(ENVIRON["SEARCH_READ_STOP_LINES"], stops, "\n") }
+read == "" && index($0, " msg=\"" ENVIRON["SEARCH_READ_SAID"] "\"") { read = $0 }
+{ for (i = 1; i <= n; i++) if (index($0, " msg=\"" stops[i] "\"")) stop = stops[i] }
+END { if (read != "") print "read", read; else if (stop != "") print "stop", stop }'
 # shellcheck disable=SC2016 # awk's variables
 DECISIONS_STEP_LINES='
 index($0, " msg=\"dispatch: jobs\" ") { runs = index($0, "decision step") ? "true" : "false" }
@@ -4960,12 +4970,14 @@ database_start() {
 }
 
 replay_search_read() {
-  local name=$1 file=$RUN_DIR/steps/$1/$SEARCH_READ_FILE kept=$RUN_DIR/$SEARCH_READ_FILE said=$RUN_DIR/tmp/search-read-$1.said line started began waited=0 pods pod at=""
+  local name=$1 file=$RUN_DIR/steps/$1/$SEARCH_READ_FILE kept=$RUN_DIR/$SEARCH_READ_FILE said=$RUN_DIR/tmp/search-read-$1.said line started began waited=0 pods pod seen="" stop
   line=$(search_read_line)
   if [ -z "$line" ]; then
     echo '{"expected": false}' >"$file" || die "replay-mix $name: writing $file failed"
     note "replay-mix $name: $([ -z "$REPLAY_BASE_BUILD" ] && echo 'no --expect-search-read was given' || echo "the base's control build is held to no --expect-search-read"), so the load waits for no read of search_items into the database machine's memory"
   else
+    keyword_list_one ||
+      die "replay-mix $name: --expect-search-read was given, but the run's servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one, without which no worker reads search_items into memory; no load was started"
     started=$(database_start) && valid rfc3339 "$started" ||
       die "replay-mix $name: when the run's database started could not be read, so whether a server has read search_items into its machine's memory since is unknown and no load was started"
     if jq -e --arg d "$started" '.database_started_at == $d' "$kept" >/dev/null 2>&1; then
@@ -4975,23 +4987,27 @@ replay_search_read() {
       note "replay-mix $name: the load starts once a Dispatch server has logged '$line' since the database's start at $started, within $SEARCH_READ_LIMIT_SECONDS s"
       began=$(now)
       while :; do
+        stop=""
         pods=$(dispatch_pods_started) || pods=""
         while IFS='|' read -r pod _; do
           [ -n "$pod" ] || continue
-          at=$(kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -since-time="$started" -timestamps 2>"$said" </dev/null |
-            awk -v said=" msg=\"$line\"" 'at == "" && index($0, said) { at = $1 } END { print at }') || at=""
-          [ -z "$at" ] || break
+          seen=$(kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -since-time="$started" -timestamps 2>"$said" </dev/null |
+            SEARCH_READ_SAID=$line SEARCH_READ_STOP_LINES=$(printf '%s\n' "${SEARCH_READ_STOPS[@]}") awk "$SEARCH_READ_LINES") || seen=""
+          [[ $seen != "read "* ]] || break 2
+          [[ $seen != "stop "* ]] || stop="$pod logged '${seen#stop }'"
         done <<<"$pods"
+        [ -z "$stop" ] ||
+          die "replay-mix $name: $stop since the database's start at $started, so no server will read search_items into the database machine's memory and a load would measure a cold start; none was started"
         waited=$(($(now) - began))
-        [ -z "$at" ] || break
         ((waited < SEARCH_READ_LIMIT_SECONDS)) ||
           die "replay-mix $name: no Dispatch server of the run logged '$line' since the database's start at $started, after $waited s of waiting, so a load would measure a cold start and none was started; servers read: $(cut -d'|' -f1 <<<"$pods" | paste -sd' ')$([ ! -s "$said" ] || echo "; $(server_log_said "$said")")"
         sleep "$SEARCH_READ_POLL_SECONDS"
       done
-      jq -n --arg l "$line" --argjson limit "$SEARCH_READ_LIMIT_SECONDS" --arg d "$started" --arg at "$at" --arg pod "$pod" --argjson w "$waited" \
-        '{expected: true, line: $l, limit_s: $limit, database_started_at: $d, read_at: $at, pod: $pod, waited_s: $w}' >"$file" && cp -f -- "$file" "$kept" ||
+      waited=$(($(now) - began)) seen=${seen#read }
+      jq -n --arg l "$line" --argjson limit "$SEARCH_READ_LIMIT_SECONDS" --arg d "$started" --arg at "${seen%% *}" --arg said "${seen#* }" --arg pod "$pod" --argjson w "$waited" \
+        '{expected: true, line: $l, limit_s: $limit, database_started_at: $d, read_at: $at, pod: $pod, said: $said, waited_s: $w}' >"$file" && cp -f -- "$file" "$kept" ||
         die "replay-mix $name: writing $file failed"
-      note "replay-mix $name: $pod had read search_items into the database machine's memory at $at, after $waited s of waiting here"
+      note "replay-mix $name: $pod had read search_items into the database machine's memory at ${seen%% *}, after $waited s of waiting here: ${seen#*\"$line\" }"
     fi
   fi
   runner_put "$file" "/work/steps/$name/$SEARCH_READ_FILE"
