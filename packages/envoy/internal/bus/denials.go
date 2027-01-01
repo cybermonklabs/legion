@@ -692,9 +692,6 @@ func definiteOn[T any](ctx context.Context, owner *Client, dial DefiniteDial, ca
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
-	if owner != nil {
-		owner.openedDefiniteForTest(nc)
-	}
 	definiteReplies.Store(nc, refusals)
 	defer definiteReplies.Delete(nc)
 	value, err := definiteVerdict(ctx, owner, nc, refused, refusals, call)
