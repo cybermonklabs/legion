@@ -749,6 +749,8 @@ filegroup(
     name = "owner_client",
     srcs = [
         "package.json",
+        "src/context-reread.ts",
+        "src/goal-context-hook.ts",
         "src/tools.ts",
     ],
     visibility = [
