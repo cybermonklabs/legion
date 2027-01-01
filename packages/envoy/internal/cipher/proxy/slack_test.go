@@ -911,6 +911,9 @@ func enrolSession(t *testing.T, st *store.Store, operator string, projects []str
 		values ($1,$2,null,'devbox-test',$3,'{}'::jsonb, now() + interval '30 days')`, credentialID, operator, uuid.NewString()); err != nil {
 		t.Fatalf("insert launcher_credentials: %v", err)
 	}
+	if projects == nil {
+		projects = []string{}
+	}
 	id := uuid.NewString()
 	if _, err := st.Pool.Exec(t.Context(), `insert into enrollments (id, kind, runtime_id, operator, thumbprint, subject, launcher_credential_id, lease_expires_at, projects)
 		values ($1,'session',$2,$3,$4,null,$5, now() + interval '1 hour', $6)`, id, "box-slack-"+id, operator, thumbprint, credentialID, projects); err != nil {
