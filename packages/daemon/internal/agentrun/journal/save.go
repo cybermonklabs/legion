@@ -65,6 +65,7 @@ type entry struct {
 	Since        time.Time          `json:"since,omitzero"`
 	Went         time.Time          `json:"went,omitzero"`
 	At           time.Time          `json:"at"`
+	Cancelled    *Cancelled         `json:"cancelled,omitempty"`
 }
 
 func (m entry) went(now time.Time) time.Time {
@@ -78,17 +79,23 @@ func (m entry) into() bool { return m.Inside && m.Proof == "" && !m.Client }
 
 func (m entry) unread() bool { return m.Inside && m.Proof != "" }
 
+func (s *state) unread(m entry) bool { return m.unread() && m.Conversation == s.Conversation.ID }
+
 func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife && !m.unread() }
 
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
-		s.Messages[message] = entry{Turn: m.Turn, Sent: m.Sent, Conversation: m.Conversation, Blocks: m.Blocks, Client: m.Client, Proof: proof, ProofTurn: turn, Inside: m.Inside, At: now}
+		s.Messages[message] = entry{Turn: m.Turn, Sent: m.Sent, Conversation: m.Conversation, Blocks: m.Blocks, Client: m.Client, Proof: proof, ProofTurn: turn, Inside: m.Inside || m.Cancelled != nil, Pointed: m.Pointed, At: now, Cancelled: m.Cancelled}
 	}
 }
 
 func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
 	well, died := reason == launcherwire.EndReasonCompleted, reason == launcherwire.EndReasonInterrupted
 	for id, m := range s.Messages {
+		if m.Cancelled != nil {
+			s.endedCancelled(id, open, well, now)
+			continue
+		}
 		if died && m.Pointed == open.ID {
 			m.Pointed = ""
 			s.Messages[id] = m
@@ -106,6 +113,26 @@ func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
 		}
 		s.Messages[id] = m
 	}
+}
+
+func (s *state) tell(conversation string, cancelled Cancelled, now time.Time) {
+	s.Messages[cancelled.Message] = entry{Conversation: conversation, Own: true, Since: now, At: now, Cancelled: &cancelled}
+}
+
+func (s *state) endedCancelled(id string, open Turn, well bool, now time.Time) {
+	m := s.Messages[id]
+	switch {
+	case well && id == open.Message:
+		m.Proof, m.ProofTurn = cmp.Or(m.Proof, launcherwire.ProofTurn), cmp.Or(m.ProofTurn, open.ID)
+	case well && open.Kind == KindCompact && s.unread(m):
+		again := *m.Cancelled
+		again.Message += "/" + open.ID
+		s.tell(m.Conversation, again, now)
+	default:
+		return
+	}
+	m.Inside, m.Cancelled, m.At = false, nil, now
+	s.Messages[id] = m
 }
 
 func (s *state) drop(dropped bool) {
@@ -139,7 +166,7 @@ func (s *state) owe(kind Kind, end End, calls []Call) {
 			s.Retry = Retry{}
 		}
 	case launcherwire.EndReasonInterrupted:
-		if len(end.Saved) == 0 {
+		if len(end.Saved) == 0 && end.Overdue == nil {
 			s.Owed = &Debt{End: end, Calls: cut(calls)}
 		}
 	case launcherwire.EndReasonFailed:

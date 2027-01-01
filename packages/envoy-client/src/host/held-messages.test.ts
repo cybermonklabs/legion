@@ -149,6 +149,23 @@ test("messages queued behind a later message that waits on the records count wit
   expect(counts()).toEqual([0, 2]);
 });
 
+test("a message that two waits hold counts once, and until the last of them ends", async () => {
+  const { counts, report } = session();
+  await turn();
+  const message = {};
+  const first = report.holds(message);
+  const second = report.holds(message);
+  await pass(10_000);
+  expect(counts()).toEqual([0, 1]);
+  first();
+  first();
+  await pass(10_000);
+  expect(counts()).toEqual([0, 1]);
+  second();
+  await pass(3_000);
+  expect(counts()).toEqual([0, 1, 0]);
+});
+
 test("turns that leave the number as it was send nothing", async () => {
   const { counts, report } = session();
   await turn();

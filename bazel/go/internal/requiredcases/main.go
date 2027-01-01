@@ -40,7 +40,8 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		return status
 	}
 
-	declarationLabel := label
+	// A test with shards = 1 has one part, which runs without a shard's lists.
+	declarationLabel := strings.TrimSuffix(label, "_shard_1")
 	shardList, declaredList := getenv("GO_TEST_SHARD_TESTS"), getenv("GO_TEST_DECLARED_TESTS")
 	var shardTests, binaryTests map[string]bool
 	sharded := shardList != "" || declaredList != ""

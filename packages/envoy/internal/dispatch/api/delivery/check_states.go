@@ -948,23 +948,29 @@ func removalWakesFollowers(head headStates, before []string, published map[check
 var errSettleOver = errors.New("the settle of an issue's check states is over")
 
 type settlePart struct {
-	ctx context.Context
-	tx  pgx.Tx
+	ctx    context.Context
+	tx     pgx.Tx
+	stored *bool
 }
 
 func (c *checkStatesSettler) turnOfEachPart(ctx context.Context, issue string, giveWay time.Duration, opening func(context.Context, pgx.Tx, int) error) iter.Seq2[settlePart, error] {
 	return func(yield func(settlePart, error) bool) {
 		for {
+			var over, stored bool
 			err := c.pool.InBackground(ctx, store.BackgroundStep{
 				Name: "check-states", Subject: issue, GiveWay: giveWay,
 				Opening: opening,
 				Work: func(ctx context.Context, tx pgx.Tx) error {
-					if !yield(settlePart{ctx, docs.FenceTransactionSchema(ctx, tx)}, nil) {
+					over = !yield(settlePart{ctx, docs.FenceTransactionSchema(ctx, tx), &stored}, nil)
+					if over && !stored {
 						return errSettleOver
 					}
 					return nil
 				},
 			})
+			if over {
+				return
+			}
 			if err != nil {
 				yield(settlePart{}, err)
 				return
@@ -985,6 +991,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 	var settled checkStatesSettled
 	owner := core.IssueOwner(issue)
 	var tx pgx.Tx
+	var stored *bool
 	var began time.Time
 	var serial int64
 	var taskWorkflow, mayHide bool
@@ -1026,9 +1033,9 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 	begin := func() error {
 		next, err, _ := nextPart()
 		if err != nil {
-			return fmt.Errorf("stop the settle of %s after %d events: %w", issue, settled.events, err)
+			return fmt.Errorf("stop the settle of %s after %d parts with %d events: %w", issue, settled.parts, settled.events, err)
 		}
-		ctx, tx = next.ctx, next.tx
+		ctx, tx, stored = next.ctx, next.tx, next.stored
 		if !taskWorkflow {
 			return nil
 		}
@@ -1042,6 +1049,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit the settle of %s: %w", issue, err)
 		}
+		*stored = true
 		settled.parts++
 		settled.events += len(part)
 		settled.longest = max(settled.longest, time.Since(began))
@@ -1057,7 +1065,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			return fmt.Errorf("store the check states serial of %s: %w", issue, err)
 		}
 		if taskWorkflow && tasks.Plan.TaskForm() {
-			notices, err := legionkit.AppendTaskDependentNotices(ctx, tx, c.events, issue, noticeBasis)
+			notices, err := legionkit.AppendTaskDependentNotices(ctx, tx, c.events, issue, legionkit.TaskWorkflowActor, noticeBasis)
 			if err != nil {
 				return err
 			}
@@ -1158,8 +1166,11 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 		}
 	}
 	for index, head := range computed.heads {
-		eventsFull := taskWorkflow && limit > 0 && len(part) > 0 && len(part)+mostEventsOf(head, published) > limit
-		if eventsFull || c.schedule.Part > 0 && quiet >= quietRowsPerEvent*c.schedule.Part {
+		ends := quiet >= quietRowsPerEvent*limit
+		if taskWorkflow {
+			ends = len(part) > 0 && len(part)+mostEventsOf(head, published) > limit
+		}
+		if limit > 0 && ends {
 			if scopeCleared {
 				if err := unstampCheckStateSets(ctx, tx, issue, computed.heads[index:]); err != nil {
 					return settled, err
@@ -1373,7 +1384,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 					part = append(part, wake)
 				}
 			}
-			notices, err := legionkit.AppendTaskDependentNotices(ctx, tx, c.events, issue, noticeBasis)
+			notices, err := legionkit.AppendTaskDependentNotices(ctx, tx, c.events, issue, legionkit.TaskWorkflowActor, noticeBasis)
 			if err != nil {
 				return settled, err
 			}
