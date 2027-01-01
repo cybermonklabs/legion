@@ -1,5 +1,5 @@
+import type { Agent, InboxRow } from "@legion/contracts";
 import { useMemo } from "react";
-import type { Agent, InboxRow } from "../../api/types";
 import {
   type AddressSpec,
   type AddressValues,
