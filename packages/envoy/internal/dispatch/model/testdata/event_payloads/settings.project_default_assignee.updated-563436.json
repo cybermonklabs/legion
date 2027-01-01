@@ -12,10 +12,7 @@
       "session": "01a13dca-e979-7264-af32-f654ef57a6f5",
       "token_id": "674c2eb2-6887-4a0a-b6a3-08a647eff2d4",
       "token_name": "lorem ipsum d",
-      "scopes": [
-        "lorem ",
-        "lorem i"
-      ]
+      "scopes": ["lorem ", "lorem i"]
     }
   },
   "notify": false,

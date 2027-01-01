@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { BroadcastChannel, isMainThread } from "node:worker_threads";
 import { grownWalk } from "@legion/pi-shared/grown-fold";
 import { readOnce } from "@legion/pi-shared/read-once";
+import { ANOTHER_ASSIGNEE, type TrialSeat } from "./vendor-base-trial";
 
 const manifestSuffix = ".arms.json";
 
@@ -357,6 +358,23 @@ export function latestVendorBaseRecord(entries: readonly unknown[]): unknown {
   return trialJournal(entries).findLast(
     (row) => recordOf(recordOf(row.data)?.live)?.transform === "vendor-base"
   )?.data;
+}
+
+export function tookPartInVendorBase(
+  entries: readonly unknown[],
+  seat: TrialSeat
+): boolean | undefined {
+  const decided = trialJournal(entries)
+    .map((row) => recordOf(recordOf(row.data)?.live))
+    .findLast(
+      (live) =>
+        live?.transform === "vendor-base" &&
+        live.experiment === seat.experiment &&
+        live.issueKey === seat.issueKey &&
+        (typeof live.arm === "string" || live.detail === ANOTHER_ASSIGNEE)
+    );
+  if (decided?.detail === ANOTHER_ASSIGNEE) return false;
+  return decided?.arm === seat.arm ? true : undefined;
 }
 
 export function readLaunchTrialPrompt(
