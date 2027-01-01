@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package session
 
 import (
@@ -230,7 +232,7 @@ func TestARegistrationWhoseLastSeenRecordFailsIsStillWritten(t *testing.T) {
 func giveSeen(reg *SessionRegistry, kv bus.KeyValue) {
 	reg.SetLastSeenBucket(kv)
 	reg.mu.Lock()
-	reg.seenBudget = time.Hour
+	reg.seenBound.set = time.Hour
 	reg.mu.Unlock()
 }
 
@@ -283,6 +285,60 @@ func TestAnUnchangedHeartbeatRecordsItsLastSeen(t *testing.T) {
 	var seen seenRecord
 	if err := json.Unmarshal(record.Value(), &seen); err != nil || seen.At != heartbeat.Created().UnixMilli() {
 		t.Fatalf("last-seen record %q (%v), want the heartbeat's timestamp %d", record.Value(), err, heartbeat.Created().UnixMilli())
+	}
+	if got := logs.String(); strings.Contains(got, "level=WARN") {
+		t.Fatalf("the registry warned:\n%s", got)
+	}
+}
+
+// A renewal, the write the registration route makes in place of a registration while a
+// private-project or repository read fails (RenewWithin), records the session's last-seen time as a
+// registration does: the server's timestamp of the renewal's write. Without it a session that kept
+// renewing through such an outage reads, once lapsed, as last seen at its last full registration.
+func TestARenewalRecordsItsLastSeen(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_renewed"
+	client := setupNATS(t)
+	var logs syncBuffer
+	state := lastSeenBucket(t, client.Conn)
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1),
+		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(reg.StopWatch)
+	giveSeen(reg, state)
+	ctx := testnats.Context(t)
+	registered, _, err := reg.PutWithin(ctx, sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil)
+	if err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
+	if err := state.Legacy().Delete(bus.LastSeenKey(sessionID)); err != nil {
+		t.Fatalf("delete the registration's last-seen record: %v", err)
+	}
+	renewedAt, err := reg.RenewWithin(ctx, sessionID, func(SessionEntry) bool { return true }, nil)
+	if err != nil || renewedAt == 0 {
+		t.Fatalf("UNKNOWN: the renewal of %s renewed nothing (at %d): %v", sessionID, renewedAt, err)
+	}
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	sessions, err := js.KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket: %v", err)
+	}
+	renewal, err := sessions.Get(sessionID)
+	if err != nil || renewal.Revision() <= registered {
+		t.Fatalf("UNKNOWN: the session bucket answers %s with %v (%v), not a renewal after the registration at revision %d", sessionID, renewal, err, registered)
+	}
+	record, err := state.Get(bus.LastSeenKey(sessionID))
+	if err != nil {
+		t.Fatalf("read the renewal's last-seen record: %v\nregistry log:\n%s", err, logs.String())
+	}
+	var seen seenRecord
+	if err := json.Unmarshal(record.Value(), &seen); err != nil || seen.At != renewal.Created().UnixMilli() {
+		t.Fatalf("last-seen record %q (%v), want the renewal's timestamp %d", record.Value(), err, renewal.Created().UnixMilli())
 	}
 	if got := logs.String(); strings.Contains(got, "level=WARN") {
 		t.Fatalf("the registry warned:\n%s", got)
@@ -398,8 +454,8 @@ func TestALastSeenReadOnAnEndedContextSendsNothingAndLogsNothing(t *testing.T) {
 // A registration through a connection holding exactly the listener's grant
 // (testnats.ListenerGrant, the grant envoy-infra renders) records the session's last-seen time,
 // with no WARN: the registration write is read back by key, a direct get on the key's subject,
-// which the grant allows. A read by revision is a direct get on the session stream's bare subject,
-// which the grant refuses, so the read waited out its budget and no record was written.
+// which the grant allows. A read by revision would be a direct get on the session stream's bare
+// subject, which the grant refuses: that read would wait out its bound and write no record.
 func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_granted"

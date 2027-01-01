@@ -1,7 +1,6 @@
 package session
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,12 +14,11 @@ import (
 
 // SetLastSeenBucket gives the registry the last-seen bucket (bus.LastSeenBucket) from here on,
 // where every registration write (PutWithin, PutSettingTold, PutAt, PutClearingGap and
-// PutClearingGapKeepingMachine) also records the session's last-seen time under
-// `seen.<session token>` (bus.LastSeenKey), the one record every listener pod answers LastSeen
-// for a lapsed session from, a pod that started after the session lapsed included. A registry is
-// opened without it and answers LastSeen from its own process until then (lastSeenLocked), which
-// a restart forgets. No listener of this build calls this; the listener of dispatch://INFRA-6344
-// will, once its open of the bucket succeeds.
+// PutClearingGapKeepingMachine) and every renewal (RenewWithin) also records the session's
+// last-seen time under `seen.<session token>` (bus.LastSeenKey), the one record every listener pod
+// answers LastSeen for a lapsed session from, a pod that started after the session lapsed included.
+// A registry is opened without it and answers LastSeen from its own process until then
+// (lastSeenLocked), which a restart forgets. No listener of this build calls it.
 //
 // The handle is on one NATS connection. A registry given the zero bus.KeyValue has no bucket and
 // answers from its own process again, as before its first call, until a later call gives it one.
@@ -121,16 +119,17 @@ type seenRecord struct {
 // the session bucket as on every bucket natsgrant.KVWrite grants), which holds every write the
 // bucket took; a leader's answer that holds neither this write nor a newer one, like a failed read,
 // is the WARN. A read back that finds a newer revision, a deregistration's delete marker among
-// them, records nothing: a newer registration records its own time, and a rewrite of the stored
-// entry (rewriteStoredEntry: a gap mark, its clear, or a renewal) records none.
+// them, records nothing: a newer registration records its own time, a renewal (RenewWithin) records
+// its own, and any other rewrite of the stored entry (rewriteStoredEntry: a gap mark, its clear, a
+// claim's credential or a narrowing) records none.
 func (r *SessionRegistry) recordSeen(ctx context.Context, kv bus.KeyValue, sessionID string, written uint64) {
 	r.mu.RLock()
-	seen, budget := r.seen, r.seenBudget
+	seen, budget := r.seen, r.seenBound.budget()
 	r.mu.RUnlock()
 	if !seen.Opened() {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, cmp.Or(budget, lastSeenRecordBudget))
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	stored, _, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
 	if errors.Is(err, nats.ErrKeyNotFound) || err == nil && stored.Revision() < written {
