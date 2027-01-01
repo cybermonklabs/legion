@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/testcheckout"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -53,6 +56,7 @@ var (
 	failedCheck   = rootStep{fails: true}
 	otherClose    = rootStep{status: record.DoneStatus, closes: true, unverified: true}
 	begunBySome   = rootStep{status: "in_progress", session: "ses_other"}
+	begunByPerson = rootStep{status: "in_progress"}
 	askedTodo     = rootStep{status: "todo", session: dispatch.DaemonSession(xpRoot), asked: true}
 	begunByPerson = rootStep{status: "in_progress"}
 	sessionTodo   = rootStep{status: "todo", session: "ses_other"}
@@ -205,10 +209,14 @@ var rootHistories = []rootHistory{
 
 type historyBoard struct {
 	*xpBoard
-	closes        int
-	reads         atomic.Int64
-	workflows     atomic.Int64
-	omitLifecycle bool
+	closes          int
+	reads           atomic.Int64
+	workflows       atomic.Int64
+	omitLifecycle   bool
+	omitReadmission bool
+	filled, asked   atomic.Int64
+	pool            *store.Pool
+	query           string
 }
 
 func (b *historyBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
@@ -235,6 +243,7 @@ func (b *historyBoard) WorkflowSnapshot(ctx context.Context, key string) (dispat
 	}
 	snapshot.People = &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: snapshot.Status, IssueRevision: snapshot.Revision}}
 	var fold lifecycleFold
+	var stored []json.RawMessage
 	for _, raw := range page.Events {
 		var event struct {
 			lifecycleInput
@@ -246,6 +255,7 @@ func (b *historyBoard) WorkflowSnapshot(ctx context.Context, key string) (dispat
 		if event.Seq > snapshot.Revision {
 			continue
 		}
+		stored = append(stored, raw)
 		if !b.omitLifecycle {
 			if err := fold.apply(key, event.lifecycleInput); err != nil {
 				return snapshot, err
@@ -264,6 +274,26 @@ func (b *historyBoard) WorkflowSnapshot(ctx context.Context, key string) (dispat
 	}
 	if !b.omitLifecycle {
 		snapshot.Lifecycle = &fold.TaskLifecycle
+		if !b.omitReadmission {
+			events, err := json.Marshal(append([]json.RawMessage{}, stored...))
+			if err != nil {
+				return snapshot, err
+			}
+			var fact report.TaskReadmission
+			if err := b.pool.QueryRow(ctx, b.query, key, dispatch.DaemonSession(key), max(fold.OwnStop, fold.CloseSeq), snapshot.Parent != nil,
+				fold.ParentSeq, events, snapshot.Revision).Scan(&fact); err != nil {
+				return snapshot, err
+			}
+			fact.ParentChangeSeq = fold.ParentSeq
+			fact.RootStartFenceSeq = max(fact.RootStartFenceSeq, fold.ParentSeq, fold.LabelSeq)
+			snapshot.Lifecycle.Readmission = &fact
+			if key == xpRoot {
+				b.asked.Add(1)
+				if fact.Close != nil && fact.Todo != nil {
+					b.filled.Add(1)
+				}
+			}
+		}
 	}
 	return snapshot, nil
 }
@@ -300,6 +330,7 @@ type lifecycleInput struct {
 
 type lifecycleFold struct {
 	report.TaskLifecycle
+	OwnStop, ParentSeq, LabelSeq int64
 }
 
 type taskLifecyclePayload struct {
@@ -340,6 +371,15 @@ func (f *lifecycleFold) apply(issue string, input lifecycleInput) error {
 		return nil
 	}
 	f.fold(issue, input.Type, event, payload)
+	if input.Type == "issue.updated" && slices.Contains(payload.Changed, "parent") {
+		f.ParentSeq = event.Seq
+	}
+	if payload.LegionLabelChange != "" {
+		f.LabelSeq = event.Seq
+	}
+	if event.By == issue && (event.Cause == "backlog" || event.Cause == "label_removed") {
+		f.OwnStop = event.Seq
+	}
 	return nil
 }
 
@@ -461,7 +501,15 @@ func historyRigOf(t *testing.T, edit rootEdit, shape xpShape) *historyRig {
 			t.Fatal(err)
 		}
 	}
-	h.served = &historyBoard{xpBoard: h.board}
+	h.served = &historyBoard{xpBoard: h.board, pool: h.pool}
+	sql, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), "packages/envoy/internal/dispatch/workflowstore/task_readmission.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.served.query = `with events as (
+		select * from jsonb_to_recordset($6::jsonb) as e(id bigint, seq bigint, type text, issue_key text, actor jsonb, payload jsonb)
+		where seq <= $7
+	) select (` + string(sql) + ")"
 	h.w.dispatch, h.queue.client, h.queue.apply = h.served, h.served, h.wakeForAdmission
 	h.board.put(liveParent, "in_progress", "", true)
 	h.board.put(idleParent, "in_progress", "", false)
