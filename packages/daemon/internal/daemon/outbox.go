@@ -2394,6 +2394,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
 		return nil
 	}
+	// Where the architect will not hold its role again, the decision is kept for the next one, as today.
+	if payload.Kind == "carried-gate-opened" && architectEnded(tree, held.State) == "" {
+		r.log.Info("outbox notice finished without publishing: the opening of a carried gate asks nothing of its architect",
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "version", payload.Version)
+		return nil
+	}
 	launch, err := r.deliveryLaunchOf(ctx, architect)
 	if err != nil {
 		return err
