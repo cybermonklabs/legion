@@ -28,8 +28,13 @@ import { type PopSide, popPlace } from "../../lib/pop-place";
 import { pageHairBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { pageInkText, pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { dateInsertion } from "../refs/date-mention";
+import {
+  NO_DRAFT_PARTIES,
+  readDraftParties,
+  useDraftPartyReader,
+} from "../refs/draft-party-reader";
 import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
-import { draftParties } from "../refs/party-references";
+import { partyReferenceCandidates } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import {
   applyInsertion,
@@ -132,6 +137,7 @@ export function MentionField({
   className,
   describedBy,
   doors,
+  draftTargets,
   extraRows,
   fieldRef,
   held = false,
@@ -168,6 +174,7 @@ export function MentionField({
   readonly className?: string;
   readonly describedBy?: readonly string[];
   readonly doors?: readonly RefPickerDoor[];
+  readonly draftTargets?: readonly string[];
   readonly extraRows?: readonly RefPickerRow[];
   readonly fieldRef?: Ref<MentionFieldHandle | null>;
   readonly held?: boolean;
@@ -252,7 +259,20 @@ export function MentionField({
     text: body,
     words,
   });
-  const parties = useMemo(() => (delivered ? draftParties(body).targets : []), [body, delivered]);
+  const candidates = useMemo(
+    () => (delivered && draftTargets === undefined ? partyReferenceCandidates(body) : []),
+    [body, delivered, draftTargets]
+  );
+  const reader = useDraftPartyReader(candidates.length > 0);
+  const parties = useMemo(
+    () =>
+      delivered
+        ? (draftTargets ??
+          readDraftParties(body, reader, candidates)?.targets ??
+          NO_DRAFT_PARTIES.targets)
+        : NO_DRAFT_PARTIES.targets,
+    [body, candidates, delivered, draftTargets, reader]
+  );
   const { open } = picker;
   const pickerNow = useRef(picker);
   pickerNow.current = picker;
@@ -357,10 +377,10 @@ export function MentionField({
 
   const list = (
     <RefPickerList
+      field={pickerFloats ? undefined : element}
       id={listboxId}
       layoutAbove={`${size} ${parties.join(" ")}`}
       onTake={takePick}
-      pageStill={pickerFloats}
       picker={picker}
       words={words}
     />

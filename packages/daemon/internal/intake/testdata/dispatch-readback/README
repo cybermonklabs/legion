@@ -451,7 +451,7 @@ The writes, with ACTOR {"kind":"session","id":"00000000-0000-7000-8000-000000000
   4 agent POST /api/v2/issues/ACME-1/status-writes
       {"status":"in_progress","expected_sequence":2,"write_id":WRITE,"actor":ACTOR}
       -> 409 WRITE_ID_TAKEN. The transaction inserted event 4, then rolled back when the UUID's
-      insert failed: queueWriteID (api/core/route_api_v2_issues_{key}_status-writes+post.go) runs just
+      insert failed: queueWriteID (api/issues/issuekit/route_api_v2_issues_{key}_status-writes+post.go) runs just
       after the event insert. No SQL created this gap. Read-only SQL confirmed max(events.id)
       stayed 3, events_id_seq.last_value became 4, and events held no row of id 4.
   5 agent PATCH /api/v2/projects/ACME {"gated_steps":["spec"],"actor":ACTOR}

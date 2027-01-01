@@ -19,8 +19,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -600,7 +600,7 @@ func (v *lapsingVerifier) VerifyClaims(ctx context.Context, raw string, into ...
 
 // A service account's write whose body ends after its token expired is refused as a new request of
 // that token is, and one as late under a token still valid is written. Its caller is decided outside
-// the layer that reads the body (decideServiceToken), so the request that the late question judges
+// the layer that reads the body (DecideServiceToken), so the request that the late question judges
 // carries the first answer.
 //
 // Control: a question answered by the caller the request carries writes the late assignment.

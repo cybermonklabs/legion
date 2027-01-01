@@ -11,9 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,15 +22,6 @@ import (
 func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	// kept for one release: decisions-step
-	owed, err := graphcensus.ObjectsOwed(ctx, database)
-	if err != nil {
-		t.Fatalf("ask graphcensus.ObjectsOwed over the seeded database: %v", err)
-	}
-	if owed {
-		t.Error("graphcensus.ObjectsOwed answers true over the seeded database, so a server's boot runs the object backfill before it serves")
-	}
-
 	var followerRows, followersUnnamed int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*), count(*) filter (
@@ -164,12 +153,12 @@ func resolutionText(t *testing.T, resolution model.AskResolution) string {
 func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	closedWithOpen, openWithWithdrawn, err := usecases.IssueAsksOwed(ctx, database)
+	closedWithOpen, openWithWithdrawn, err := issueAsksOwed(ctx, database)
 	if err != nil {
-		t.Fatalf("ask usecases.IssueAsksOwed over the seeded database: %v", err)
+		t.Fatalf("ask issueAsksOwed over the seeded database: %v", err)
 	}
 	if closedWithOpen != 0 || openWithWithdrawn != 0 {
-		t.Errorf("usecases.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask over the seeded database, so a server's ask repair (usecases.RunIssueAskRepair) acts on them",
+		t.Errorf("issueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask over the seeded database, so a server's ask repair (usecases.RunIssueAskRepair) acts on them",
 			closedWithOpen, openWithWithdrawn)
 	}
 
@@ -229,35 +218,6 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 	}
 }
 
-// kept for one release: decisions-step
-func assertSettleRefusesAnAskWithNoNode(t *testing.T, run *seedRun) {
-	t.Helper()
-	ctx := context.Background()
-	if err := run.settleOwedWork(ctx); err != nil {
-		t.Fatalf("the settle step refuses the data set the seed left: %v", err)
-	}
-	var taken string
-	if err := run.database.Pool.QueryRow(ctx, `
-		update graph_nodes set state = $2
-		where kind = $1 and id = (select id::text from asks order by id limit 1)
-		returning id
-	`, graphstore.KindAsk, graphstore.StateGone).Scan(&taken); err != nil {
-		t.Fatalf("take away the node of one ask: %v", err)
-	}
-	err := run.settleOwedWork(ctx)
-	if _, restored := run.database.Pool.Exec(ctx, `update graph_nodes set state = $3 where kind = $1 and id = $2`,
-		graphstore.KindAsk, taken, graphstore.StateLive); restored != nil {
-		t.Fatalf("put back the node of ask %s: %v", taken, restored)
-	}
-	if err == nil {
-		t.Fatalf("the settle step passed a data set whose ask %s has no node", taken)
-	}
-	if !strings.Contains(err.Error(), "graphcensus.ObjectsOwed") {
-		t.Errorf("the settle step refused the data set whose ask %s has no node without naming graphcensus.ObjectsOwed: %v",
-			taken, err)
-	}
-}
-
 func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()
@@ -275,8 +235,8 @@ func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 			t.Errorf("the settle step passed a data set holding %s", made)
 			return
 		}
-		if !strings.Contains(err.Error(), "usecases.IssueAsksOwed") {
-			t.Errorf("the settle step refused the data set holding %s without naming usecases.IssueAsksOwed: %v", made, err)
+		if !strings.Contains(err.Error(), "issueAsksOwed") {
+			t.Errorf("the settle step refused the data set holding %s without naming issueAsksOwed: %v", made, err)
 		}
 	}
 

@@ -257,6 +257,8 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
 	{natsgrant.KindRoleStorage, "role-storage/-/*", natscred.RoleStorageUser, natsgrant.RoleStorageInbox},
 	{natsgrant.KindSessionMove, "session-move/-/*", natscred.ServiceUser, natsgrant.SessionMoveInbox},
+	{natsgrant.KindFanout, "fanout/-/*", natscred.FanoutUser, natsgrant.FanoutInbox},
+	{natsgrant.KindFanoutAnswer, "fanout-answer/-/*", natscred.FanoutAnswerUser, ""},
 }
 
 // Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices.
@@ -271,8 +273,15 @@ func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 	require.Empty(t, missing, "rigServices holds no entry of these kinds the auth service admits")
 }
 
-func rigAccountOf(kind string) string { return "system:serviceaccount:envoy:" + kind }
-func rigTokenOf(kind string) string   { return "token-of-" + kind }
+func rigHolderOf(kind string) string {
+	if kind == natsgrant.KindFanoutAnswer {
+		return natsgrant.KindFanout
+	}
+	return kind
+}
+
+func rigAccountOf(kind string) string { return "system:serviceaccount:envoy:" + rigHolderOf(kind) }
+func rigTokenOf(kind string) string   { return "token-of-" + rigHolderOf(kind) }
 
 func rigService(t *testing.T, kind string) rigServiceEntry {
 	t.Helper()

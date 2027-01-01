@@ -145,8 +145,9 @@ func TestHorizonGapClosesOnAnImmediateSecondObservation(t *testing.T) {
 var horizonTestStart = time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
 
 type awaitedHorizon struct {
-	safe int64
-	err  error
+	safe   int64
+	proven bool
+	err    error
 }
 
 func startAwait(ctx context.Context, horizon *Horizon) <-chan awaitedHorizon {
@@ -1801,7 +1802,21 @@ func commitHorizonEvent(ctx context.Context, t *testing.T, database *store.Store
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit event: %v", err)
 	}
+	wakeRelays(database)
 	return id
+}
+
+var testRelays struct {
+	sync.Mutex
+	on map[string][]*EventStreamRelay
+}
+
+func wakeRelays(database *store.Store) {
+	testRelays.Lock()
+	defer testRelays.Unlock()
+	for _, relay := range testRelays.on[database.Pool.Config().ConnConfig.Database] {
+		relay.Wake()
+	}
 }
 
 func takeOne(ctx context.Context, t *testing.T, horizon *Horizon) horizonObservation {
@@ -2205,6 +2220,23 @@ func TestAFailedPersistIsTriedAgainOnlyOnceEveryPersistInterval(t *testing.T) {
 	}
 }
 
+// AwaitWithin answers from Await where an observation that started after the call is proven
+// within its wait, and says so: the scripted second observation proves the first, which the call
+// took, so H is 8 and proven, its wait still live.
+func TestHorizonAwaitWithinSaysItsHorizonIsProvenWithinItsWait(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	horizon := NewHorizon(&scriptedHorizonDB{script: []scriptedObservation{
+		{newest: 8, writer: 90, xid: 101},
+		{newest: 8, writer: 102, xid: 102},
+	}})
+	wait, endWait := context.WithCancel(ctx)
+	defer endWait()
+	if safe, proven, err := horizon.AwaitWithin(ctx, wait); err != nil || safe != 8 || !proven {
+		t.Fatalf("AwaitWithin = H %d, proven %t, %v; want H 8 proven within its wait", safe, proven, err)
+	}
+}
+
 func TestHorizonAwaitWithinAnswersItsCallersCancellation(t *testing.T) {
 	t.Parallel()
 	horizon := newHeldHorizon(&scriptedHorizonDB{})
@@ -2212,7 +2244,7 @@ func TestHorizonAwaitWithinAnswersItsCallersCancellation(t *testing.T) {
 	wait, endWait := context.WithDeadline(ctx, time.Now().Add(-time.Second))
 	defer endWait()
 	cancel()
-	if _, err := horizon.AwaitWithin(ctx, wait); !errors.Is(err, context.Canceled) {
+	if _, _, err := horizon.AwaitWithin(ctx, wait); !errors.Is(err, context.Canceled) {
 		t.Fatalf("AwaitWithin with its bounded wait past its deadline and then its context cancelled = %v, want the context's cancellation", err)
 	}
 }

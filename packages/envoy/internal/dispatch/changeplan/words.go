@@ -12,10 +12,11 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var (
-	keyPattern    = regexp.MustCompile(`(?i)\b[a-z][a-z0-9]{1,9}-[1-9][0-9]{0,8}\b`)
+	keyPattern    = regexp.MustCompile(`\b` + text.WrittenProjectShape + `-` + text.WrittenNumberShape + `\b`)
 	quotePattern  = regexp.MustCompile("[\"“”`]([^\"“”`]{2,300})[\"“”`]|(?:^|[\\s(])['‘]([^'‘’]{2,300})['’](?:$|[\\s,.;)])")
 	labelPattern  = regexp.MustCompile(`[\p{L}\p{N}][\p{L}\p{N}_:/.-]*`)
 	fileSaid      = regexp.MustCompile(`(?i)^\s*file\s*:`)
@@ -52,7 +53,7 @@ func sharedWords(asked, held string) int {
 func issueKeys(words string) []string {
 	var keys []string
 	for _, found := range keyPattern.FindAllString(words, -1) {
-		if key := strings.ToUpper(found); !slices.Contains(keys, key) {
+		if key, ok := text.WrittenIssueKey(found); ok && !slices.Contains(keys, key) {
 			keys = append(keys, key)
 		}
 	}
@@ -91,7 +92,12 @@ func newTitles(words string) []string {
 }
 
 func labelWords(words string) []string {
-	bare := keyPattern.ReplaceAllString(words, " ")
+	bare := keyPattern.ReplaceAllStringFunc(words, func(found string) string {
+		if _, isKey := text.WrittenIssueKey(found); isKey {
+			return " "
+		}
+		return found
+	})
 	var found []string
 	for _, word := range labelPattern.FindAllString(bare, -1) {
 		word = strings.TrimRight(word, ".:/-_")

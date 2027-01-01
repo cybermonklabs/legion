@@ -32,7 +32,7 @@ Keep the file outside this checkout: every file of the checkout is an input of t
 
 ## GitHub Actions
 
-On a pull request, the GitHub Actions workflow runs the small tests of each changed Bazel package on the head merged into its base branch; on a merge bot staging push, and in `Main cache` after a merge, the workflows build affected targets and run their small tests.
+On a pull request, the GitHub Actions workflow runs the small tests that the comparison base's `.github/scripts/ci-required.py` selects for the change, on the head merged into its base branch; [Running tests with Bazel](../../docs/testing/running-tests-with-bazel.md) says what a merge bot staging push and `Main cache` run.
 When the step has the secret below and an OIDC token, the comparison base's `.github/scripts/ci-required.py` also selects the docs site's checks on each pull request that is not a draft, as `CONTRIBUTING.md` says under "Pull requests and merging".
 Without the secret, as on a pull request from a fork or from Dependabot, it adds none of them to every pull request, since the runner has no cache for the build's inputs; a change in `docs/site` still selects that package's small tests.
 Once the secret is set, a docs site build that fails on `main` fails the `ci` of every such pull request until a change takes `//docs/site:build` out with `KNOWN_FAILURES`, as `CONTRIBUTING.md` says.
@@ -42,7 +42,8 @@ The secret holds the identity provider, the service account, the project of the 
 The `ci`, `package-part` and `main-cache` jobs and the larger tests grant `id-token: write`. Without the secret (a fork's pull request), or in a job without that permission, the step says so and the actions run on GitHub's runner, with no remote cache. Once both are there, a sign-in that fails fails the step.
 A job that signs in also needs the repository secret `BUILD_SERVICE_TAILNET`: with it, the job joins the build service's private network before "Build and test" (`build-service.sh tailnet`, then `tailscale/github-action`), and the sign-in reaches the build service by its private name, which it asks the resolver that the secret names for. Without it, such a job's sign-in fails the step and names the missing secret. A run without `BUILD_SERVICE` does not join. Only those two steps read `BUILD_SERVICE_TAILNET`, since Bazel writes its whole environment into its event file: `tailnet` leaves the resolver in a private directory for the sign-in, and `check-ci-workflow-steps.sh` refuses the secret in any other step.
 Bazel writes its options into the event files and execution logs that CI uploads as a public artifact. So once the job signs in, Bazel writes those files into a private directory, and the script moves each into the upload directory only as a finished copy with each private value replaced by x's.
-The merge bot runs the full suite on the deployment's runners. Configure that suite's build service in the deployment.
+The deployment runs [the full suite](../../docs/deployment.md#the-full-run-of-main) with its own build service.
+Configure that suite's build service in the deployment.
 
 ## The platforms and the property sets
 

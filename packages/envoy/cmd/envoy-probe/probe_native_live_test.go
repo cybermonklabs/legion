@@ -65,7 +65,7 @@ type readService struct {
 	heard  chan native.HeartbeatRequest
 }
 
-func startReadService(t *testing.T, stack *brokerStack, session, context string) *readService {
+func startReadService(t *testing.T, hub brokerHub, session, context string) *readService {
 	t.Helper()
 	subject, err := native.SessionServiceSubject(native.HeartbeatVerb, session, context)
 	if err != nil {
@@ -75,7 +75,7 @@ func startReadService(t *testing.T, stack *brokerStack, session, context string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := testnats.ConnectSeed(t, stack.natsURL, stack.adminSeed)
+	conn, err := testnats.ConnectSeed(t, hub.natsURL, hub.adminSeed)
 	if err != nil {
 		t.Fatalf("connect the read service's stand-in: %v", err)
 	}
@@ -131,27 +131,21 @@ func heartbeatGrant(session, context string) (natsgrant.Permissions, error) {
 	}, nil
 }
 
-// The built probe holds its third session on the native path at a hub that admits each session by the
-// auth service: its trade asks for the path, and a stand-in for the read service answers its heartbeat
-// there. The login's rights are this test's own (heartbeatGrant), not those that the auth service gives
-// a session of the native path: its own heartbeat, its own answers and its own live subject. A read
-// service that falls silent shows in the gauge from the send of the first heartbeat with no answer. A
-// message of each of today's paths that the probe sends after it has said so still arrives. A read
-// service that answers again takes the gauge back to 0. At SIGTERM the probe says goodbye as the
-// process it is and exits 0.
-func TestTheProbeHoldsASessionOnTheNativePath(t *testing.T) {
-	t.Parallel()
-	const session, sender, nativeSession = "ses_probe_native", "ses_probe_native_sender", "ses_probe_native_third"
+func nativeContext(t *testing.T, session string) string {
+	t.Helper()
 	var authority native.TokenAnswer
 	if err := json.Unmarshal([]byte(nativeAuthority), &authority); err != nil {
 		t.Fatal(err)
 	}
-	contextID, err := authority.ContextID(nativeSession)
+	contextID, err := authority.ContextID(session)
 	if err != nil {
 		t.Fatal(err)
 	}
-	broker := ciphertokentest.NewTradeBroker(t, clock.Real())
-	s := startBrokerStack(t, "probe-native", broker, natscallout.Deps{
+	return contextID
+}
+
+func admitsNative(broker *ciphertokentest.TradeBroker, nativeSession string) natscallout.Deps {
+	return natscallout.Deps{
 		Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 			answer, err := broker.Introspect(ctx, token)
 			if answer.Session == nativeSession {
@@ -170,14 +164,32 @@ func TestTheProbeHoldsASessionOnTheNativePath(t *testing.T) {
 		Lists: func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error) {
 			return strings.Repeat("b", 64), nil, nil
 		},
-	})
-	service := startReadService(t, s, nativeSession, contextID)
+	}
+}
+
+func namesNative(w http.ResponseWriter, traded map[string]any) {
+	traded["envoy_path"], traded["authority"] = "native", json.RawMessage(nativeAuthority)
+	_ = json.NewEncoder(w).Encode(traded)
+}
+
+// The built probe holds its third session on the native path at a hub that admits each session by the
+// auth service: its trade asks for the path, and a stand-in for the read service answers its heartbeat
+// there. The login's rights are this test's own (heartbeatGrant), not those that the auth service gives
+// a session of the native path: its own heartbeat, its own answers and its own live subject. A read
+// service that falls silent shows in the gauge from the send of the first heartbeat with no answer. A
+// message of each of today's paths that the probe sends after it has said so still arrives. A read
+// service that answers again takes the gauge back to 0. At SIGTERM the probe says goodbye as the
+// process it is and exits 0.
+func TestTheProbeHoldsASessionOnTheNativePath(t *testing.T) {
+	t.Parallel()
+	const session, sender, nativeSession = "ses_probe_native", "ses_probe_native_sender", "ses_probe_native_third"
+	contextID := nativeContext(t, nativeSession)
+	broker := ciphertokentest.NewTradeBroker(t, clock.Real())
+	s := startBrokerStack(t, "probe-native", broker, admitsNative(broker, nativeSession))
+	service := startReadService(t, s.brokerHub, nativeSession, contextID)
 	p := startProbe(t, probeOptions{
 		binary: probeBinary(t, true), listenerURL: s.listener.URL, natsURL: s.natsURL, session: session, sender: sender, role: "probe-native", observed: true,
-		env: append(tradesWith(t, brokerBeside(t, broker, nativeSession, func(w http.ResponseWriter, traded map[string]any) {
-			traded["envoy_path"], traded["authority"] = "native", json.RawMessage(nativeAuthority)
-			_ = json.NewEncoder(w).Encode(traded)
-		})), probe.NativeSessionSetting+"="+nativeSession),
+		env: append(tradesWith(t, brokerBeside(t, broker, nativeSession, namesNative)), probe.NativeSessionSetting+"="+nativeSession),
 	})
 	p.await(t, "that it is ready", func(l probeLine) bool { return l.Event == "ready" })
 	start := p.clock(t).Now
@@ -264,6 +276,55 @@ func TestTheProbeHoldsASessionOnTheNativePath(t *testing.T) {
 	}
 	if output := p.Output.String(); strings.Contains(output, "tok-") {
 		t.Fatalf("the probe wrote a token:\n%s", output)
+	}
+}
+
+func TestTheNativeSessionDialsTheServersOfItsOwnSetting(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, slug, result, state string
+		own                       bool
+	}{
+		{"set", "own", probe.NativeStands, probe.NativeStands, true},
+		{"empty", "one", probe.NativeUnanswered, probe.NativeLost, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			session := "ses_probe_" + row.slug
+			nativeSession := session + "_third"
+			contextID := nativeContext(t, nativeSession)
+			broker := ciphertokentest.NewTradeBroker(t, clock.Real())
+			admits := admitsNative(broker, nativeSession)
+			first := startBrokerStack(t, "probe-"+row.slug, broker, admits)
+			second := startBrokerHub(t, "probe-"+row.slug, admits)
+			service := startReadService(t, second, nativeSession, contextID)
+			servers := ""
+			if row.own {
+				servers = second.natsURL
+			}
+			p := startProbe(t, probeOptions{
+				binary: probeBinary(t, true), listenerURL: first.listener.URL, natsURL: first.natsURL, session: session, sender: session + "_sender", role: "probe-" + row.slug, observed: true,
+				env: append(tradesWith(t, brokerBeside(t, broker, nativeSession, namesNative)), probe.NativeSessionSetting+"="+nativeSession, probe.NativeNATSURLsSetting+"="+servers),
+			})
+			p.await(t, "that it is ready", func(l probeLine) bool { return l.Event == "ready" })
+			start := p.clock(t).Now
+			missing := 0.0
+			if !row.own {
+				p.step(t, start.Add(10*time.Second))
+				missing = unix(start)
+			}
+			p.await(t, "what became of the first heartbeat", func(l probeLine) bool { return l.Event == "native" && l.Result == row.state })
+			p.step(t, start.Add(probe.DefaultInterval))
+			for _, path := range []string{probe.PathDirect, probe.PathRole} {
+				p.await(t, "the receipt of "+path, received(path, 1))
+			}
+			body := p.scrape(t)
+			require(t, body, probe.NativeMissingSinceMetric, missing)
+			require(t, body, probe.NativeHeartbeatsMetric+`{result="`+row.result+`"}`, 1)
+			if heard := len(service.heard); heard > 0 != row.own {
+				t.Errorf("the read service on the second server heard %d heartbeats", heard)
+			}
+		})
 	}
 }
 

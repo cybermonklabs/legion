@@ -6,7 +6,7 @@ import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { ROW_SELECTOR } from "../../components/row-marker";
 import { pressStillReaders } from "../writes/write-store";
 import { answerFormOf } from "./answer-form-element";
-import { useSendFormRef } from "./own-send-landing";
+import { useSendFormRef } from "./send-form-landing";
 
 export const InboxItemFocusContext = createContext(false);
 

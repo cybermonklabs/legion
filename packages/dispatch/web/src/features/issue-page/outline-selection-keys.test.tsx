@@ -316,6 +316,7 @@ function detailsModel(): MarginSheetModel {
       closedByReader: () => false,
       closeThread: () => {},
       expanded: true,
+      reply: undefined,
       replySending: false,
       thread: undefined,
       toggle: () => {},

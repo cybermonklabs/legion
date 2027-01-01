@@ -31,24 +31,13 @@
     "number": 3757,
     "parent": "ACME-2",
     "status": "triage",
-    "changed": [
-      "title",
-      "status",
-      "rank",
-      "priority",
-      "assignee",
-      "parent",
-      "repo",
-      "components"
-    ],
+    "changed": ["title", "status", "rank", "priority", "assignee", "parent", "repo", "components"],
     "project": "ACME",
     "advances": [],
     "assignee": "alice@example.com",
     "last_seq": 1,
     "priority": 2,
-    "ancestors": [
-      "ACME-2"
-    ],
+    "ancestors": ["ACME-2"],
     "closed_at": null,
     "blocked_by": [],
     "components": {
@@ -97,8 +86,6 @@
     "decisions_artifact_id": "",
     "verification_artifact_id": "",
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "ask"
-    ]
+    "references_changed_truncated_kinds": ["ask"]
   }
 }

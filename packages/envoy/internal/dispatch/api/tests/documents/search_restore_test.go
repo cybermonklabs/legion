@@ -4,11 +4,14 @@ package documents_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -24,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func completeSchemaPreparation(t *testing.T, db *store.Store, documents *docs.Service) {
+func completeUpkeepSwitch(t *testing.T, db *store.Store, documents *docs.Service) {
 	t.Helper()
 	apitest.ApplySearchUpkeep(t, db)
 	var repair docs.WindowMembershipRepair
@@ -42,14 +45,20 @@ type upkeepSource struct {
 	name     string
 	open     func(*testing.T) *store.Store
 	complete func(*testing.T, *store.Store, *docs.Service)
+	lacks    []int
 }
 
 func openCurrent(t *testing.T) *store.Store { return storetest.Open(t) }
+
+const issueBlockerDeliveriesMigration = 20261231222745
 
 func openBefore(version int) func(*testing.T) *store.Store {
 	return func(t *testing.T) *store.Store {
 		t.Helper()
 		earlier := storetest.OpenThrough(t, storetest.MigrationBefore(t, version))
+		if _, err := storetest.MigrateVersions(t.Context(), earlier, []int{issueBlockerDeliveriesMigration}); err != nil {
+			t.Fatalf("add the function that this build's issue answers call: %v", err)
+		}
 		if _, err := earlier.BuildSearchIndexes(t.Context()); err != nil {
 			t.Fatalf("build the search indexes of the schema before %d: %v", version, err)
 		}
@@ -57,7 +66,45 @@ func openBefore(version int) func(*testing.T) *store.Store {
 	}
 }
 
+func openWithout(lacks []int) func(*testing.T) *store.Store {
+	return func(t *testing.T) *store.Store {
+		t.Helper()
+		earlier := storetest.OpenThrough(t, storetest.MigrationBefore(t, lacks[0]))
+		embedded, err := store.EmbeddedMigrations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var later []int
+		for _, migration := range embedded {
+			if migration.Version > lacks[0] && !slices.Contains(lacks, migration.Version) {
+				later = append(later, migration.Version)
+			}
+		}
+		if _, err := storetest.MigrateVersions(t.Context(), earlier, later); err != nil {
+			t.Fatalf("apply every migration above %d but %v: %v", lacks[0], lacks, err)
+		}
+		if _, err := earlier.BuildSearchIndexes(t.Context()); err != nil {
+			t.Fatalf("build the search indexes of the schema without %v: %v", lacks, err)
+		}
+		return earlier
+	}
+}
+
+func recordedOf(t *testing.T, db *store.Store, versions []int) []int {
+	t.Helper()
+	rows, err := db.Pool.Query(t.Context(), `select version from schema_migrations where version = any($1) order by version`, versions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return recorded
+}
+
 func upkeepSources() []upkeepSource {
+	contraction := []int{20261230232000}
 	return []upkeepSource{
 		{name: "expand", open: openCurrent},
 		{name: "contract", open: func(t *testing.T) *store.Store {
@@ -67,8 +114,8 @@ func upkeepSources() []upkeepSource {
 			}
 			return db
 		}},
-		{name: "schema-preparation/before", open: openBefore(20261230225000)},
-		{name: "schema-preparation/after", open: openCurrent, complete: completeSchemaPreparation},
+		{name: "contraction/before", open: openWithout(contraction), lacks: contraction},
+		{name: "contraction/after", open: openCurrent, complete: completeUpkeepSwitch},
 	}
 }
 
@@ -84,8 +131,14 @@ func (s upkeepSource) serve(t *testing.T, embedder embed.Embedder) (*store.Store
 
 func (s upkeepSource) migrateCopy(t *testing.T, restored *store.Store) {
 	t.Helper()
+	if held := recordedOf(t, restored, s.lacks); len(held) != 0 {
+		t.Fatalf("the restored dump records %v, want a source that lacks %v", held, s.lacks)
+	}
 	if err := restored.Migrate(t.Context()); err != nil {
 		t.Fatalf("migrate the restored copy: %v", err)
+	}
+	if applied := recordedOf(t, restored, s.lacks); !slices.Equal(applied, s.lacks) {
+		t.Fatalf("the migrated copy records %v, want the migrations %v that its source lacks", applied, s.lacks)
 	}
 }
 
@@ -213,6 +266,64 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 				t.Errorf("the restored queue stored %d, failed %d, blocked %t: %v; want %d stored", n, failed, blocked, err, len(waiting))
 			}
 			requireWaitingTextsStored(t, restored, pending.Key, apitest.IssueEmbeddingText("Pending title", "Still waiting."))
+		})
+	}
+}
+
+const beforeSwitchPreparation = 20261230225000
+
+func TestADumpFromBeforeTheSwitchPreparationKeepsItsTextsAndVectors(t *testing.T) {
+	t.Parallel()
+	for _, activated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("activated=%t", activated), func(t *testing.T) {
+			t.Parallel()
+			source := openBefore(beforeSwitchPreparation)(t)
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := source.Pool.Exec(t.Context(), sql, args...); err != nil {
+					t.Fatalf("%v\n%s", err, sql)
+				}
+			}
+			const waiting = "OLDD-3"
+			exec(`insert into projects (key, name, default_assignee) values ('OLDD', 'An older dump', 'alice')`)
+			exec(`insert into issues (key, project_key, number, title, created_by, rank)
+				select 'OLDD-' || g, 'OLDD', g, 'An older title ' || g, '{"kind":"user","id":"alice"}', 'A'
+				from generate_series(1, 3) g`)
+			exec(`select embeddings_enqueue_window('document_block', $1, $2, array['b1'])`, waitingWindow, waitingWindowText)
+			exec(`update embeddings set embedding = $1::vector, embedded_hash = content_hash, model = $2, embedded_at = now()
+				where kind = 'issue' and id <> $3`, embed.Literal(apitest.AngledVector(0.97, 2)), embed.BedrockModel, waiting)
+			if activated {
+				exec(`insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key, pending_since)
+					select kind, id, text_snapshot, content_hash, covers, project_key, pending_since
+					from embeddings where embedded_hash is distinct from content_hash`)
+				exec(`update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
+			}
+			exec(`update issues set title = 'A renamed older title' where key = $1`, waiting)
+			vectors := func(db *store.Store) []string {
+				t.Helper()
+				var rows []string
+				if err := db.Pool.QueryRow(t.Context(), `select array_agg(concat_ws(' ', id, model, embedded_hash,
+						content_hash, embedded_at at time zone 'UTC', embedding, text_snapshot) order by id)
+					from embeddings where kind = 'issue' and id <> $1`, waiting).Scan(&rows); err != nil {
+					t.Fatal(err)
+				}
+				return rows
+			}
+			want := vectors(source)
+			var renamed string
+			if err := source.Pool.QueryRow(t.Context(), `select issue_embedding_text(title, issue_embedding_spec(key))
+				from issues where key = $1`, waiting).Scan(&renamed); err != nil {
+				t.Fatal(err)
+			}
+			restored := restoreDumpOf(t, source)
+			if err := restored.Migrate(t.Context()); err != nil {
+				t.Fatalf("migrate the restored copy: %v", err)
+			}
+			apitest.ProcessAllPending(t, restored, &apitest.FakeEmbedder{})
+			requireWaitingTextsStored(t, restored, waiting, renamed)
+			if got := vectors(restored); len(want) != 2 || !slices.Equal(got, want) {
+				t.Errorf("the restored vectors are %.200q, want the source's %.200q", got, want)
+			}
 		})
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -124,7 +125,7 @@ func TestForgetReadsTheRestoredArtifactVersionText(t *testing.T) {
 	}))
 	read := func(want string) {
 		t.Helper()
-		text, held, err := core.ServerOwedBlockTextForTest(served.Server, ctx, issue.PrimaryArtifactID, 1, "r1")
+		text, held, err := graphkit.ServerOwedBlockTextForTest(served.Server, ctx, issue.PrimaryArtifactID, 1, "r1")
 		if err != nil || !held || !strings.Contains(text, want) {
 			t.Fatalf("version 1 block text = %q, held = %t, err = %v, want %q", text, held, err, want)
 		}
@@ -148,9 +149,10 @@ func TestForgetRecordsTheSessionOwnerAgain(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
 	ctx := t.Context()
 	caller := ciphertoken.Caller{Session: "ses_forget", Person: "alice@example.com"}
+	presented := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/whoami", nil)
 	record := func() {
 		t.Helper()
-		if err := core.ServerRecordSessionTokenForTest(served.Server, ctx, caller); err != nil {
+		if err := core.ServerRecordSessionTokenForTest(served.Server, presented, caller); err != nil {
 			t.Fatal(err)
 		}
 	}

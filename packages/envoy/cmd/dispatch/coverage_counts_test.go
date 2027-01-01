@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,8 +13,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -469,9 +468,8 @@ func requireCoverageWriterLocks(t *testing.T, database *store.Store, upkeep, blo
 			t.Fatalf("release the separate coverage writer for %s: %v", table, err)
 		}
 		if blocked {
-			var pgerr *pgconn.PgError
-			if !errors.As(lockErr, &pgerr) || pgerr.Code != "55P03" {
-				t.Errorf("coverage comparison did not exclude a writer: upkeep=%t table=%s error=%v; want SQLSTATE 55P03", upkeep, table, lockErr)
+			if !store.ReadSQLState(lockErr).Is(pgerrcode.LockNotAvailable) {
+				t.Errorf("coverage comparison did not exclude a writer: upkeep=%t table=%s error=%v; want SQLSTATE %s", upkeep, table, lockErr, pgerrcode.LockNotAvailable)
 			}
 		} else if lockErr != nil {
 			t.Errorf("released comparison still blocks a coverage writer: upkeep=%t table=%s error=%v", upkeep, table, lockErr)

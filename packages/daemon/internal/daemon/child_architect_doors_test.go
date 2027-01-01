@@ -110,12 +110,12 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 		t.Fatalf("admit the tree of %s: %v", doorRoot, err)
 	}
 	rootClaims := []supervise.Claim{
-		{Token: mustClaimToken(t, doorRoot, claim.RoleArchitect), Project: "legion", Tree: doorRoot, TreeEpoch: 1, Issue: doorRoot, Role: claim.RoleArchitect,
+		{Token: mustClaimToken(t, doorRoot, claim.RoleArchitect), Project: "legion", Tree: doorRoot, Issue: doorRoot, Role: claim.RoleArchitect,
 			State: supervise.StateWorking, Generation: 1, Session: "ses-root-architect", SessionFile: "/sessions/root-architect.jsonl"},
 	}
 	if !taskNative {
 		rootClaims = append(rootClaims, supervise.Claim{
-			Token: mustClaimToken(t, doorRoot, claim.RoleImplementer), Project: "legion", Tree: doorRoot, TreeEpoch: 1, Issue: doorRoot, Role: claim.RoleImplementer,
+			Token: mustClaimToken(t, doorRoot, claim.RoleImplementer), Project: "legion", Tree: doorRoot, Issue: doorRoot, Role: claim.RoleImplementer,
 			State: supervise.StateWorking, Generation: 1, Session: "ses-root-implementer", SessionFile: "/sessions/root-implementer.jsonl",
 			Pending: &supervise.Delivery{ID: "outbox:1", Task: "Continue root. Issue: LEGION-1. Phase: implementing.", Generation: 1,
 				Phase: phase.Implementing, QueuedAt: time.Now(), DeliveredAt: time.Now(), ConfirmedAt: time.Now()}})
@@ -404,7 +404,7 @@ func (b *childArchitectBoard) refuses(move intake.DispatchIssue) bool {
 }
 
 // closeRefused answers whether Dispatch refuses move as the close of an issue with an open child
-// (R41; closeBlockers in Dispatch's api/core/issue_close.go names CLOSE_CHILD_OPEN, and
+// (R41; closeBlockers in Dispatch's api/issues/issuekit/issue_close.go names CLOSE_CHILD_OPEN, and
 // judgeVerifiedClose refuses it even for a close with a cancel reason). Dispatch reads the
 // children by parent and takes a child as open while its status is not done (openChildren). The
 // board takes each child's parent and status as openDescendants does. Dispatch commits no event for

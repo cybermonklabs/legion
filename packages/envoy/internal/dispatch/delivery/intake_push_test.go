@@ -189,18 +189,19 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, branch string
-		blocked      bool
-		comparison   string
-		oldBaseHeld  bool
-		queueRefused bool
+		name, branch, forced string
+		blocked, uncertain   bool
+		comparison           string
+		oldBaseHeld          bool
+		queueRefused         bool
 	}{
-		{name: "first_try", branch: "main"},
-		{name: "past_the_cap", branch: "main", blocked: true},
-		{name: "past_the_cap_on_another_branch", branch: "release", blocked: true},
-		{name: "past_the_cap_and_a_comparison_GitHub_fails", branch: "main", blocked: true, comparison: "refused"},
-		{name: "past_the_cap_and_a_new_base_GitHub_does_not_compare_yet", branch: "main", blocked: true, comparison: "gone", oldBaseHeld: true},
-		{name: "past_the_cap_and_a_queue_read_GitHub_fails", branch: "main", blocked: true, queueRefused: true},
+		{name: "first_try", branch: "main", forced: "true"},
+		{name: "past_the_cap", branch: "main", forced: "true", blocked: true},
+		{name: "past_the_cap_on_another_branch", branch: "release", forced: "true", blocked: true},
+		{name: "past_the_cap_without_a_force_flag", branch: "release", blocked: true, uncertain: true},
+		{name: "past_the_cap_and_a_comparison_GitHub_fails", branch: "main", forced: "true", blocked: true, comparison: "refused"},
+		{name: "past_the_cap_and_a_new_base_GitHub_does_not_compare_yet", branch: "main", forced: "true", blocked: true, comparison: "gone", oldBaseHeld: true},
+		{name: "past_the_cap_and_a_queue_read_GitHub_fails", branch: "main", forced: "true", blocked: true, queueRefused: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -236,7 +237,7 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			if row.branch != "main" {
 				after = "release-after"
 			}
-			if err := natsClient.Publish(windowTestPushEnvelope(t, row.branch, "base", after, "true")); err != nil {
+			if err := natsClient.Publish(windowTestPushEnvelope(t, row.branch, "base", after, row.forced)); err != nil {
 				t.Fatal(err)
 			}
 			if err := natsClient.Publish(pushEnvelope(t, "acme", "widgets", "refs/heads/ordinary")); err != nil {
@@ -340,6 +341,15 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			}
 			if sha, marked, owed, _, kept, current := state(); sha != wantBase || marked != 1 || owed != 0 || !kept || current {
 				t.Fatalf("after the repair pass whose GitHub reads succeed: base = %q, force-push records = %d, owed base moves = %d, #9's list kept = %t, current = %t; want %q, the force push's record, which the repair writes, none owed, and #9's list kept but read again", sha, marked, owed, kept, current, wantBase)
+			}
+			var uncertain bool
+			if err := pool.QueryRow(ctx, `select uncertain from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = $1`,
+				row.branch).Scan(&uncertain); err != nil {
+				t.Fatal(err)
+			}
+			if uncertain != row.uncertain {
+				t.Errorf("the repair pass recorded the parked push of %s with force flag %q as uncertain %t, want %t: only a push that names no force flag is a move the window cannot judge",
+					row.branch, row.forced, uncertain, row.uncertain)
 			}
 		})
 	}
@@ -460,8 +470,8 @@ func TestARepairAppliesAForcePushParkedDuringItsRead(t *testing.T) {
 			return
 		}
 		parked = true
-		if _, err := parkWindowEvent(ctx, r.pool, "acme/widgets", 0, windowRepairNotApplied,
-			&windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}, "release"); err != nil {
+		move := &windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}
+		if _, err := parkWindowEvent(ctx, r.pool, "acme/widgets", 0, windowRepairNotApplied, move, move); err != nil {
 			t.Errorf("park the release force push while the queue is read: %v", err)
 		}
 	}
@@ -486,8 +496,8 @@ func TestAForcePushThatCannotBeRecordedLeavesTheRepairReadingTheQueue(t *testing
 	t.Parallel()
 	r, fake, _ := windowRepairTestRig(t)
 	ctx := t.Context()
-	if _, err := parkWindowEvent(ctx, r.pool, "acme/widgets", 0, windowRepairNotApplied,
-		&windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}, "release"); err != nil {
+	move := &windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}
+	if _, err := parkWindowEvent(ctx, r.pool, "acme/widgets", 0, windowRepairNotApplied, move, move); err != nil {
 		t.Fatalf("park the release force push: %v", err)
 	}
 	if _, err := r.pool.Exec(ctx, `alter table merge_window_base_force_pushes add constraint blocked check (base_ref <> 'release')`); err != nil {
@@ -560,8 +570,8 @@ func TestAPassAppliesEachRepositorysOwedForcePushBeforeItReadsGitHub(t *testing.
 				t.Fatal(err)
 			}
 			park := func() error {
-				_, err := parkWindowEvent(ctx, r.pool, "acme/other", 0, windowRepairNotApplied,
-					&windowBaseMoveOwed{ref: "main", err: errWindowNotRecorded}, "main")
+				move := &windowBaseMoveOwed{ref: "main", err: errWindowNotRecorded}
+				_, err := parkWindowEvent(ctx, r.pool, "acme/other", 0, windowRepairNotApplied, move, move)
 				return err
 			}
 			snapshot := func() string { return otherForcePush(ctx, r) }
@@ -640,8 +650,8 @@ func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 		values ('acme/widgets', 9, 'head-9', 'release', '{a.go}', '', clock_timestamp() - interval '1 hour')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parkWindowEvent(ctx, r.pool, "acme/widgets", 0, windowRepairNotApplied,
-		&windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}, "release"); err != nil {
+	move := &windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}
+	if _, err := parkWindowEvent(ctx, r.pool, "acme/widgets", 0, windowRepairNotApplied, move, move); err != nil {
 		t.Fatalf("park the release force push: %v", err)
 	}
 	if _, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"},
@@ -733,8 +743,8 @@ func TestABaseLockHeldOnOneRepositoryKeepsNoOtherFromItsQueueRead(t *testing.T) 
 				values ('acme/other', 7, 'head-7', 'main', '{a.go}', '', clock_timestamp() - interval '1 hour')`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := parkWindowEvent(ctx, r.pool, "acme/other", 0, windowRepairNotApplied,
-				&windowBaseMoveOwed{ref: "main", err: errWindowNotRecorded}, "main"); err != nil {
+			move := &windowBaseMoveOwed{ref: "main", err: errWindowNotRecorded}
+			if _, err := parkWindowEvent(ctx, r.pool, "acme/other", 0, windowRepairNotApplied, move, move); err != nil {
 				t.Fatalf("park acme/other's force push: %v", err)
 			}
 			if _, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"},
@@ -827,8 +837,8 @@ func owedBranches(t *testing.T, ctx context.Context, pool *store.Pool) string {
 func parkOwedBranches(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	for _, ref := range []string{"hotfix", "release", "stable"} {
-		if _, err := parkWindowEvent(ctx, pool, "acme/widgets", 0, windowRepairNotApplied,
-			&windowBaseMoveOwed{ref: ref, err: errWindowNotRecorded}, ref); err != nil {
+		move := &windowBaseMoveOwed{ref: ref, err: errWindowNotRecorded}
+		if _, err := parkWindowEvent(ctx, pool, "acme/widgets", 0, windowRepairNotApplied, move, move); err != nil {
 			t.Fatalf("park the %s force push: %v", ref, err)
 		}
 	}

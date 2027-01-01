@@ -48,6 +48,7 @@ go_test(
         "//packages/envoy/infra/hubfile",
         "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslevel",
         "//packages/envoy/natsversion",

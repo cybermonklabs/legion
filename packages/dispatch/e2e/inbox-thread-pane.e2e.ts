@@ -22,6 +22,7 @@ import {
   putAgentState,
   replyToMessageDelivery,
 } from "./api";
+import { drawer } from "./inbox-drawer";
 import { inboxPane } from "./inbox-pane";
 import { inboxAt, restingColumn } from "./inbox-pane-scroll";
 import { seedOpenPage } from "./inbox-reading-pane";
@@ -34,6 +35,7 @@ import {
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { openInboxDrawer } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -190,6 +192,74 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
     const settled = await placement();
     expect(settled.anchored ?? 0).toBeGreaterThanOrEqual(settled.top);
     expect(settled.anchored ?? 0).toBeLessThan(settled.bottom);
+  } finally {
+    await alice.close();
+  }
+});
+
+const DIAGRAM_STEP = "Ledger --> Mirror";
+
+// SLOW(>=2s): a document that draws a diagram is opened at two comments, from two pages each.
+test("a document opened at a comment draws its diagram and shows the comment's words, in the Inbox and on an issue's Threads tab @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: [
+      "# Mirror runbook",
+      "",
+      "```mermaid",
+      "graph TD",
+      `  ${DIAGRAM_STEP}`,
+      "```",
+      "",
+      `## ${SECTION_HEADING}`,
+      "",
+      ANCHORED_LINE,
+      "",
+      ...WINDOW_NOTES,
+    ].join("\n"),
+    title: "Mirror cold start",
+  });
+  const roots = [];
+  for (const quote of [ANCHOR_QUOTE, DIAGRAM_STEP]) {
+    const root = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote },
+      body: `Does "${quote}" hold?`,
+    });
+    await createComment(issue.key, { body: ANCHORED_REPLY, reply_to: root.id }, asSession());
+    roots.push(root);
+  }
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await holdReadMarks(page);
+    for (const { anchor, id } of roots) {
+      for (const address of [
+        inboxAt(replyRowId(id)),
+        `/issues/${issue.key}/threads/${id}?threads=1`,
+      ]) {
+        await page.goto(address);
+        const pane = inboxPane(page);
+        await expect(
+          pane.getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+        ).toBeVisible();
+        const block = pane.locator(
+          `[data-dispatch-thread-anchor="${anchor?.block_id}"] > [data-block-id="${anchor?.block_id}"]`
+        );
+        await expect(block).toBeVisible();
+        await expect(
+          block.locator("xpath=following-sibling::*[1]").locator("[data-inbox-thread-body]")
+        ).toContainText(ANCHORED_REPLY);
+        await restingColumn(page);
+        await expect(
+          pane.locator(`[data-id="${anchor?.mark_id}"] .dispatch-mark-active`).first()
+        ).toBeInViewport();
+      }
+    }
   } finally {
     await alice.close();
   }
@@ -394,6 +464,52 @@ test("r puts the caret in the reply box of a thread in a document and of a decis
         ).toBeFocused();
       }
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seed a thread of six replies and open it in the drawer.
+test("by touch at 1280 px, in the drawer, a tap on the lower edge of the fold of earlier replies opens the fold and does not press Mark read under it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+  const root = await createComment(issue.key, { body: "How far back does a replay go?" });
+  let last = root;
+  for (let index = 1; index <= 6; index += 1) {
+    last = await createComment(
+      issue.key,
+      { body: `Reply ${index} about the replay budget.`, reply_to: root.id },
+      asSession()
+    );
+  }
+  await markThreadRead(root.id, last.created_at);
+
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto("/settings");
+    await openInboxDrawer(page);
+    const card = drawer(page).locator("[data-inbox-thread-card]");
+    await card.getByRole("button", { name: /^Thread order/ }).tap();
+    const fold = card.getByRole("button", { name: "Show 4 earlier replies" });
+    const markRead = card.getByRole("button", { exact: true, name: "Mark read" });
+    await markRead.scrollIntoViewIfNeeded();
+    const foldBox = await fold.boundingBox();
+    const markBox = await markRead.boundingBox();
+    if (foldBox === null || markBox === null) throw new Error("the fold or Mark read has no box");
+    expect(markBox.y, "Mark read stands under the fold").toBeGreaterThan(foldBox.y);
+    const x = markBox.x + markBox.width / 2;
+    expect(x, "the tap is over Mark read").toBeLessThan(foldBox.x + foldBox.width);
+    await page.touchscreen.tap(x, foldBox.y + foldBox.height - 2);
+    await expect(
+      card.getByRole("button", { name: "Show fewer replies" }),
+      "the tap opened the fold"
+    ).toHaveAttribute("aria-expanded", "true");
   } finally {
     await alice.close();
   }

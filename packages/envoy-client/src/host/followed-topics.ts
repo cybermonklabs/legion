@@ -1,12 +1,17 @@
 import { normalizeSubscriptionTopic, topicForms } from "@legion/contracts";
 import { expandSubscriptionTopics } from "../transport";
 
+export const removalTopics = (topics: readonly string[]): readonly string[] =>
+  expandSubscriptionTopics(topics.map(normalizeSubscriptionTopic).flatMap(topicForms));
+
 export function endedTopics(
   named: readonly string[],
   isAsked: (topic: string) => boolean
 ): readonly string[] {
-  const names = new Set(named.map(normalizeSubscriptionTopic));
-  return expandSubscriptionTopics(named).filter((topic) => names.has(topic) || !isAsked(topic));
+  const names = new Set(named.map(normalizeSubscriptionTopic).flatMap(topicForms));
+  return removalTopics(named).filter(
+    (topic) => names.has(topic) || !topicForms(topic).some((form) => isAsked(form))
+  );
 }
 
 export function noLongerFollowed(
@@ -23,7 +28,16 @@ interface AddedFollows {
 }
 
 export class FollowedTopics extends Set<string> {
-  readonly #asked = new Set<string>();
+  readonly #asked = new Map<string, number>();
+  readonly #isAskedElsewhere: (topic: string) => boolean;
+
+  constructor(
+    topics?: Iterable<string>,
+    isAskedElsewhere: (topic: string) => boolean = () => false
+  ) {
+    super(topics);
+    this.#isAskedElsewhere = isAskedElsewhere;
+  }
 
   follow(named: readonly string[], inbox: string): AddedFollows {
     const requested = expandSubscriptionTopics(named);
@@ -34,24 +48,24 @@ export class FollowedTopics extends Set<string> {
   }
 
   asked(): readonly string[] {
-    return [...this.#asked];
+    return [...this.#asked.keys()];
   }
 
-  ask(named: Iterable<string>): boolean {
+  ask(named: Iterable<string>, turn = 0): boolean {
     const before = this.#asked.size;
     for (const topic of named) {
       const full = normalizeSubscriptionTopic(topic);
-      if (this.has(full)) this.#asked.add(full);
+      if (this.has(full)) this.#asked.set(full, Math.max(turn, this.#asked.get(full) ?? 0));
     }
     return this.#asked.size > before;
   }
 
   endedBy(named: readonly string[]): readonly string[] {
-    return endedTopics(named, (topic) => this.#asked.has(topic));
+    return endedTopics(named, (topic) => this.#asked.has(topic) || this.#isAskedElsewhere(topic));
   }
 
-  unask(topic: string): boolean {
-    return this.#asked.delete(topic);
+  unask(topic: string, before = Number.POSITIVE_INFINITY): boolean {
+    return (this.#asked.get(topic) ?? before) < before && this.#asked.delete(topic);
   }
 
   override delete(topic: string): boolean {

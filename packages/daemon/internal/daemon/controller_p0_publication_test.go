@@ -109,7 +109,7 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 		t.Fatalf("publish the default controller to scratch Dispatch: %v", err)
 	}
 	var published legion.ProjectControllerRecord
-	person(http.MethodGet, "/api/v1/projects/"+project+"/controller", nil, &published)
+	person(http.MethodGet, "/api/v2/projects/"+project+"/controller", nil, &published)
 	if published.Session != nil || published.Revision == nil || *published.Revision <= 0 {
 		t.Fatalf("default publication returned %+v, want a positive revision without a P0 binding", published)
 	}

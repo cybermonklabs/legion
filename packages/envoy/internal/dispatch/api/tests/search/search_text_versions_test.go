@@ -244,12 +244,16 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	}
 }
 
+// A batch of the fill takes up to 500 events, and the test needs two batches beside the requests
+// after the first.
+const keywordBacklogOfThreeBatches = 1100
+
 // If this test fails because it is brittle, delete it.
 func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	t.Parallel()
 	filled, quiet := newKeywordServer(t), newKeywordServer(t)
-	backlog := seedKeywordBacklog(t, filled.database, filled.deps.Events, 2000)
-	seedKeywordBacklog(t, quiet.database, quiet.deps.Events, 2000)
+	backlog := seedKeywordBacklog(t, filled.database, filled.deps.Events, keywordBacklogOfThreeBatches)
+	seedKeywordBacklog(t, quiet.database, quiet.deps.Events, keywordBacklogOfThreeBatches)
 	last := backlog[len(backlog)-1].ID
 
 	turns := newKeywordBatchTurns()

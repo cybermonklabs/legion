@@ -26,15 +26,6 @@ func (s *Server) JudgedRaise(project, outcome string, attrs ...any) {
 	slog.Info(legionFenceRaiseMessage, append([]any{"project", project, "outcome", outcome}, attrs...)...)
 }
 
-// DaemonSessionProject is the project whose Legion daemon actor's credential proves the session
-// of, and whether it proves one.
-func DaemonSessionProject(actor model.Actor) (string, bool) {
-	if !CredentialProvesSession(actor) {
-		return "", false
-	}
-	return strings.CutPrefix(actor.ID, LegionDaemonSessionPrefix)
-}
-
 // DaemonWriteProject is the project whose Legion daemon writes with actor's credential, and whether
 // a daemon does: one whose session the credential proves, or one that its act names, which acts for
 // the session that the credential proves.
@@ -42,14 +33,17 @@ func DaemonWriteProject(actor model.Actor) (string, bool) {
 	if actor.Credential != nil && actor.Credential.Delegated {
 		return strings.CutPrefix(actor.Credential.ActingSession, LegionDaemonSessionPrefix)
 	}
-	return DaemonSessionProject(actor)
+	if !CredentialProvesSession(actor) {
+		return "", false
+	}
+	return strings.CutPrefix(actor.ID, LegionDaemonSessionPrefix)
 }
 
-type fencedWriteKey struct{}
+type FencedWriteKey struct{}
 
-type fencedWrite struct {
-	project     string
-	epoch       int64
+type FencedWrite struct {
+	Project     string `json:"-" dispatch:"private"`
+	Epoch       int64  `json:"-" dispatch:"private"`
 	refused     atomic.Pointer[legion.StaleEpochError]
 	callerEnded atomic.Bool
 }
@@ -64,15 +58,10 @@ func WithStaleEpochAnswered(ctx context.Context) (_ context.Context, answered *a
 	return context.WithValue(ctx, staleEpochAnsweredKey{}, answered), answered
 }
 
-// WithFencedWrite marks ctx as a write that the fence of project let through at epoch.
-func WithFencedWrite(ctx context.Context, project string, epoch int64) context.Context {
-	return context.WithValue(ctx, fencedWriteKey{}, &fencedWrite{project: project, epoch: epoch})
-}
-
 // KeepFenceRefusal keeps refused, the fence's refusal of a transaction of the write that ctx is
 // marked as (WithFencedWrite), for FenceRefusal. Work that outlives the request can call it.
 func KeepFenceRefusal(ctx context.Context, refused *legion.StaleEpochError) {
-	if write, ok := ctx.Value(fencedWriteKey{}).(*fencedWrite); ok {
+	if write, ok := ctx.Value(FencedWriteKey{}).(*FencedWrite); ok {
 		write.refused.CompareAndSwap(nil, refused)
 	}
 }
@@ -84,7 +73,7 @@ func KeepFenceRefusal(ctx context.Context, refused *legion.StaleEpochError) {
 // it first. It is nil too from the moment that the write's credential is found to have ended
 // (ForgetEndedCaller): that refusal then answers the write, and says nothing of a project's fence.
 func FenceRefusal(ctx context.Context) error {
-	if write, ok := ctx.Value(fencedWriteKey{}).(*fencedWrite); ok && !write.callerEnded.Load() {
+	if write, ok := ctx.Value(FencedWriteKey{}).(*FencedWrite); ok && !write.callerEnded.Load() {
 		if refused := write.refused.Load(); refused != nil {
 			return refused
 		}
@@ -93,22 +82,21 @@ func FenceRefusal(ctx context.Context) error {
 }
 
 // WithFenceRefusalSoFar returns ctx, whose FenceRefusal stays what it is now. A handler answers
-// under it where the outcome of its write stands before a record that follows the write, such as
-// the sweep of a closed issue's asks: the fence still refuses that record, and the refusal does not
-// change the answer.
+// under it where the outcome of its write stands before a record that follows the write: the fence
+// still refuses that record, and the refusal does not change the answer.
 func WithFenceRefusalSoFar(ctx context.Context) context.Context {
-	write, ok := ctx.Value(fencedWriteKey{}).(*fencedWrite)
+	write, ok := ctx.Value(FencedWriteKey{}).(*FencedWrite)
 	if !ok {
 		return ctx
 	}
-	decided := &fencedWrite{project: write.project, epoch: write.epoch}
+	decided := &FencedWrite{Project: write.Project, Epoch: write.Epoch}
 	decided.refused.Store(write.refused.Load())
 	decided.callerEnded.Store(write.callerEnded.Load())
-	return context.WithValue(ctx, fencedWriteKey{}, decided)
+	return context.WithValue(ctx, FencedWriteKey{}, decided)
 }
 
 func forgetFenceRefusal(ctx context.Context) {
-	if write, ok := ctx.Value(fencedWriteKey{}).(*fencedWrite); ok {
+	if write, ok := ctx.Value(FencedWriteKey{}).(*FencedWrite); ok {
 		write.callerEnded.Store(true)
 	}
 }
@@ -117,8 +105,8 @@ func staleAtOwnEpoch(r *http.Request, stale *legion.StaleEpochError) bool {
 	if r == nil {
 		return false
 	}
-	own, ok := r.Context().Value(fencedWriteKey{}).(*fencedWrite)
-	return ok && own.project == stale.Project && own.epoch == stale.Epoch
+	own, ok := r.Context().Value(FencedWriteKey{}).(*FencedWrite)
+	return ok && own.Project == stale.Project && own.Epoch == stale.Epoch
 }
 
 func writeFenceRefusal(w http.ResponseWriter, r *http.Request, instead apicode.Code) bool {

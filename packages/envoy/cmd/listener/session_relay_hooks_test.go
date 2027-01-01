@@ -189,7 +189,7 @@ func testReplacedRelayReceipt(t *testing.T, sameReceiver, originalFirst bool) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, initialEpoch))
 	send := rig.storeEnrolledSend(t, sessionID, initialEpoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4e", contracts.LegacyAgentSubject(sessionID))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	original := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{original}, send.item)
 	if original.msg.Header.Get(relayHeaderFirstHandling) != initialEpoch {
@@ -277,7 +277,7 @@ func TestARelayWhosePullEndedThenRestartedHandsOverOnlyWhatTheNewPullHeld(t *tes
 	requireFrames(t, standIn.collect(t, 1, 30*time.Second), stored)
 	awaitAckState(t, rig.consumers, sessionID, 1, 0)
 
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 
 	const whole = "session relay stopped; it gave the server back the messages it held, so they are delivered again at once rather than after the consumer's ack wait"
 	awaitLogLine(t, rig, whole)
@@ -333,7 +333,7 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 			}
 		}
 	}
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, url, sessionID, answerDone)
 	registered := time.Now()
@@ -489,7 +489,7 @@ func TestARelayReadsAnAnswerHeldUnreadBeforeItHandsItsFramesBack(t *testing.T) {
 	item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	requireFrames(t, standIn.receive(t, 1), item)
 	testwait.Receive(t, "the session's answer to reach the listener's reply handler", arrived)
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	testwait.Receive(t, "the relay's hand-over to read the replies its connection holds", reading)
 	letGo()
 
@@ -498,6 +498,6 @@ func TestARelayReadsAnAnswerHeldUnreadBeforeItHandsItsFramesBack(t *testing.T) {
 		t.Fatalf("the relay handed back a frame whose answer it held unread: %v", record)
 	}
 	awaitAckState(t, rig.consumers, sessionID, 0, seq)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	standIn.none(t, 3*time.Second)
 }

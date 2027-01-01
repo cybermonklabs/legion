@@ -24,8 +24,9 @@ var shadows = [...]shadow{
 	// An event exists at the cut when the transaction that wrote it began at or before the cut:
 	// created_at is that transaction's start. The index events_created_at (created_at, id) holds
 	// the events at the cut in its first key. The outbox columns stay as the row holds them
-	// now. No cut read uses refused_destinations. Session answers requires published_at at or
-	// before the cut to count a topic in published_destinations.
+	// now. No cut read uses refused_destinations. Session answers counts a row of
+	// event_recipients that the write did not write at the event's commit only where the event's
+	// published_at is at or before the cut.
 	{Table: "events", Definition: createdByTheCut("events")},
 	{Table: "issues", Definition: issuesShadow},
 	{Table: "delivery_rank_issue_revisions", Definition: deliveryRankIssueRevisionsShadow},
@@ -121,7 +122,7 @@ func templateOf(s shadow) shadowTemplate {
 //     version the review's carry followed, or nothing, and a carry was a carry from its insert,
 //     so the row as it stands is right at every cut.
 //   - artifact_versions.accepted_from: the transaction that inserts the version writes it, the
-//     accept of a suggestion (api/comment_actions.go).
+//     accept of a suggestion (api/core/requestkit/comment_actions.go).
 //   - artifact_versions.summary and renamed_by_delete: the delete of a comment renames the version
 //     that its accepted suggestion named (renameAcceptedVersion, api/comment_delete.go). A post
 //     deleted after the cut reads at the cut as deleted, with no part of its body (decision 14),

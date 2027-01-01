@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  After an upgrade, a step the release before left running goes on in its resumed session: the launch the import wrote
+  at that release's process generation binds to the session the new daemon resumes, while it is the claim's live session.
+time: 2026-12-30T23:58:40Z
+custom:
+  Issue: INFRA-9179
