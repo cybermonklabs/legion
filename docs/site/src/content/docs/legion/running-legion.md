@@ -458,8 +458,7 @@ unfinished or unpriced judged-caller attempts and unbounded timeout penalties pr
 each upper amount within budget, and `FAIL`/exit 3 requires a lower amount above budget. Do not
 run through `go run`, which loses those nonzero exit statuses. Other callers' evidence stays
 separate, sampled installation-wide usage is never a caller charge, and old reading-only inputs
-remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md` holds the full versioned schemas,
-result fields and the shared fixtures that the emitters' tests and the command use.
+remain `UNKNOWN`.
 
 `scripts/github-apps/create.ts` registers all three from the manifests beside it:
 `scripts/github-apps/implement.json` and `review.json` carry no webhook. The implement App
@@ -1123,6 +1122,7 @@ What each part is for:
 - **`model_key_command`** (optional) names the shell command that prints a gateway credential for Claude Code roles.
   Give it a command such as `cat /path/to/key`.
   Claude Code runs the helper when it needs to refresh the credential.
+  Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
   your own variables for every agent, and `OTEL_RESOURCE_ATTRIBUTES` is composed rather than
   refused.
@@ -1134,8 +1134,6 @@ What each part is for:
   daemon's own otherwise; the daemon's own `PATH`, and the `pane_env` `PATH` where you set one,
   must already start with `<state_dir>/bin`, and boot and `legion config check` refuse either when
   it does not.
-  `docs/deployment.md` ("The `runtime.tmux` block") lists every variable the runtime does set,
-  empty or keep out.
   Under Kubernetes it is the second such name beside `PI_CONFIG_FILES`, whose overlays
   each role's own are added after; under tmux `PI_CONFIG_FILES` is the runtime's own and refused
   in `pane_env` — the overlays there are `runtime.tmux.pi_config_files` — so the attributes are
@@ -1176,8 +1174,6 @@ What each part is for:
   write for the daemon's user; the daemon must be a member of the pane user's own group, the
   state a pane reads is given that group, and boot refuses to start while that user can read one
   of the daemon's keys.
-  `docs/deployment.md` ("Running panes as their own user") has the rule, the group and the
-  provisioning steps.
 - **`runtime.kubernetes.session_store`** is required, and must name a store that keeps every
   pod's Oh My Pi conversation in a database, with that store's key. There are two:
   `postgres`, whose `session_dsn_secret` names the key of the providers Secret
@@ -1415,7 +1411,6 @@ What each part is for:
   or does not verify fails that launch, and the pod needs to reach the npm registry.
   Give the role its model route through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
   Use `model_key_command` for a rotating credential or `provider_keys` for `ANTHROPIC_API_KEY`.
-  See `docs/deployment.md` ("Phase workers on Claude Code") and `docs/kubernetes/configuration.md`.
 - **`role_config_files`** (optional) gives one role Oh My Pi settings overlays no other role gets,
   for example a model fallback chain for the roles whose output a machine checks:
 
