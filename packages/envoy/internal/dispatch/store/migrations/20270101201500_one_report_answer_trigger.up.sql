@@ -1,5 +1,5 @@
--- One trigger on request_keys refuses the key of a report whose answer stands in
--- workflow_run_report_answers, in place of a trigger for the refusals and one for the receipts.
+-- At each of the two addresses of a report, one trigger on request_keys refuses the key of a report whose
+-- answer stands in workflow_run_report_answers, in place of a trigger for the refusals and one for the receipts.
 -- It raises the name of the constraint that legion-envoy-v65.6.0 looks for with each kind of answer.
 --
 -- request_keys gets a row for each write of a client, so this migration takes that one lock and waits
@@ -24,7 +24,8 @@ end;
 $$;
 
 drop trigger workflow_run_report_acceptance_key on public.request_keys;
+drop trigger workflow_run_report_acceptance_key_internal on public.request_keys;
 
--- The removed trigger was its only caller.
+-- The two removed triggers were its only callers.
 -- squawk-ignore ban-drop-function
 drop function public.refuse_reclaim_of_run_report_acceptance_key();
