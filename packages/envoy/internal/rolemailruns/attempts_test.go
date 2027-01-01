@@ -20,6 +20,7 @@ type scripted struct {
 	copies []native.RoleMailCopy
 	gap    uint64
 	older  uint64
+	found  uint64
 	offs   int
 
 	patience time.Duration
@@ -114,9 +115,23 @@ func claims(mode string) func(*scripted) {
 	}
 }
 
+func claimsWhatItFound(c *scripted) {
+	c.mu.Lock()
+	found := c.found
+	c.mu.Unlock()
+	body, err := native.EncodeRoleClaimRequest(native.RoleClaimRequest{Role: "reviewer", Project: "OPS", ClientInstanceID: c.env.Process, Mode: native.RoleClaimModeHard, IfEpoch: &found})
+	c.send(native.RoleCallVerbClaim, body, err, func([]byte) {})
+}
+
 func looks(c *scripted) {
 	body, err := native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: "reviewer", Project: "OPS"})
-	c.send(native.RoleCallVerbRead, body, err, func([]byte) {})
+	c.send(native.RoleCallVerbRead, body, err, func(raw []byte) {
+		if a, err := native.DecodeRoleLeaseRead(raw); err == nil {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.found = a.HolderEpoch
+		}
+	})
 }
 
 func readsAnew(c *scripted) { c.reads(0) }
@@ -187,6 +202,18 @@ func givesAll(c *scripted) {
 	}
 }
 
+func tellsSilent(c *scripted) {
+	c.w.Tell(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, rolemailruns.ToldSilent)
+}
+
+func tellsLost(c *scripted) {
+	c.w.Tell(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, rolemailruns.ToldLost)
+}
+
+func saysPending(c *scripted) {
+	c.w.Tell(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, rolemailruns.ToldPending)
+}
+
 func tellsTheGap(c *scripted) {
 	_, gap, offs := c.knows()
 	c.w.Gap(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, gap, offs, c.counts)
@@ -197,11 +224,18 @@ func tellsTheOlderGap(c *scripted) {
 	c.w.Gap(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, c.older, offs, c.counts)
 }
 
+func beats(c *scripted) { c.w.Heartbeat(false, func(rolemailruns.Beat, time.Duration) {}) }
+
 func saysHeld(c *scripted) {
 	c.w.Tell(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, rolemailruns.ToldHeld)
 }
 
 func ends(c *scripted) { c.w.Heartbeat(true, func(rolemailruns.Beat, time.Duration) {}) }
+
+func looksAndConfirmsInItsAnswer(c *scripted) {
+	body, err := native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: "reviewer", Project: "OPS"})
+	c.send(native.RoleCallVerbRead, body, err, func([]byte) { confirms(c) })
+}
 
 func confirms(c *scripted) {
 	first, _, _ := c.knows()
@@ -349,7 +383,7 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			[]rolemailruns.At{fault("host b 1", "host_not_given")},
 			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {2400 * time.Millisecond, readsMail}},
 			[]string{"catchup b: page", "the host does not get b1"},
-			"the next page of b's mail is read", false,
+			"the next page of b's mail is read", true,
 		},
 		{
 			"the answer to a message comes in before the page of a new read, and the next page is read without it",
@@ -629,6 +663,69 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			"a claim of b goes out while a claim has no answer", true,
 		},
 		{
+			"a look names a session that keeps the role while a claim of seven seconds ago has no answer, and the last one has to wait",
+			`{"steps": [{"do": "take", "role": "b"}, {"at": 1, "do": "start"}, {"at": 6, "do": "claims_wait", "for": 400}]}`, []rolemailruns.At{{Call: "claim b 1", Fault: rolemailruns.Fault{Name: "request_lost"}}},
+			[]act{soft, {5100 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {7 * time.Second, looks}},
+			[]string{"claim b: unavailable", "read b: lease"},
+			"calls for the word lost", false,
+		},
+		{
+			"a look names a session that keeps the role while a claim of eleven seconds ago has no answer, and the last one has to wait",
+			`{"steps": [{"do": "take", "role": "b"}, {"at": 1, "do": "start"}, {"at": 6, "do": "claims_wait", "for": 400}]}`, []rolemailruns.At{{Call: "claim b 1", Fault: rolemailruns.Fault{Name: "request_lost"}}},
+			[]act{soft, {5100 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {11 * time.Second, looks}},
+			[]string{"claim b: unavailable", "read b: lease"},
+			"calls for the word lost", true,
+		},
+		{
+			"a refusal names a session that keeps the role, and the host hears it only once a claim of ten seconds ago is settled",
+			`{"steps": [{"do": "take", "role": "b"}, {"at": 1, "do": "start"}]}`, []rolemailruns.At{fault("claim b 1", "request_lost")},
+			[]act{soft, {3 * time.Second, claims(native.RoleClaimModeSoft)}, {9900 * time.Millisecond, looks}, {10100 * time.Millisecond, tellsLost}},
+			[]string{"claim b: refused", "read b: lease", "host is told: b lost"},
+			"calls for the word lost", false,
+		},
+		{
+			"the host hears lost at the start of the program while a claim of two seconds ago has no answer",
+			`{"steps": [{"do": "take", "role": "b"}, {"at": 1, "do": "start"}]}`, []rolemailruns.At{fault("claim b 1", "request_lost")},
+			[]act{soft, {2 * time.Second, looks}, {2300 * time.Millisecond, tellsLost}},
+			[]string{"read b: lease", "host is told: b lost"},
+			"before can still win", true,
+		},
+		{
+			"the host hears lost after a hold and a pending while a claim has no answer",
+			`{"steps": [{"do": "start"}, {"at": 10, "do": "take", "role": "b"}]}`, []rolemailruns.At{fault("claim b 2", "request_lost")},
+			[]act{soft, {200 * time.Millisecond, saysHeld}, {11 * time.Second, claims(native.RoleClaimModeSoft)}, {11200 * time.Millisecond, saysPending}, {12 * time.Second, looks}, {12200 * time.Millisecond, tellsLost}},
+			[]string{"host is told: b held", "host is told: b pending", "host is told: b lost"},
+			"before can still win", false,
+		},
+		{
+			"the host hears lost by a look while a claim of four seconds ago has no answer, and no claim follows",
+			`{"steps": [{"do": "take", "role": "b"}, {"do": "claims_wait", "for": 20}, {"at": 1, "do": "start"}, {"at": 1.2, "do": "host_claim", "role": "b"}, {"at": 10, "do": "let_go", "role": "b"}]}`, []rolemailruns.At{{Call: "claim b 1", Fault: rolemailruns.Fault{Name: "request_lost"}}},
+			[]act{{300 * time.Millisecond, soft.do}, {3300 * time.Millisecond, soft.do}, {4300 * time.Millisecond, looks}, {4600 * time.Millisecond, tellsLost}},
+			[]string{"claim b: unavailable", "read b: lease", "host is told: b lost"},
+			"the host wants role b and nobody else holds it", true,
+		},
+		{
+			"the host hears lost by a look while a claim of six seconds ago has no answer, and no claim follows",
+			`{"steps": [{"do": "take", "role": "b"}, {"do": "claims_wait", "for": 20}, {"at": 1, "do": "start"}, {"at": 1.2, "do": "host_claim", "role": "b"}, {"at": 10, "do": "let_go", "role": "b"}]}`, []rolemailruns.At{{Call: "claim b 1", Fault: rolemailruns.Fault{Name: "request_lost"}}},
+			[]act{{300 * time.Millisecond, soft.do}, {5400 * time.Millisecond, soft.do}, {6400 * time.Millisecond, looks}, {6700 * time.Millisecond, tellsLost}},
+			[]string{"claim b: unavailable", "read b: lease", "host is told: b lost"},
+			"the host wants role b and nobody else holds it", false,
+		},
+		{
+			"a look from before the host's second word names a holder that keeps the role, and no claim follows that word",
+			`{"steps": [{"do": "take", "role": "b"}, {"do": "start"}, {"at": 6, "do": "host_claim", "role": "b"}, {"at": 7.2, "do": "host_claim", "role": "b"}, {"at": 80, "do": "let_go", "role": "b"}]}`, []rolemailruns.At{fault("claim b 2", "answer_unavailable")},
+			[]act{{0, beats}, {200 * time.Millisecond, soft.do}, {400 * time.Millisecond, tellsLost}, {6100 * time.Millisecond, soft.do}, {6900 * time.Millisecond, looks}, {7300 * time.Millisecond, tellsLost}},
+			[]string{"claim b: unavailable", "read b: lease", "host_claim b", "host is told: b lost"},
+			"no claim has gone out for it", true,
+		},
+		{
+			"a look from before the host's second word names a holder that keeps the role, and the claim for that word goes after its wait",
+			`{"steps": [{"do": "take", "role": "b"}, {"do": "start"}, {"at": 6, "do": "host_claim", "role": "b"}, {"at": 7.2, "do": "host_claim", "role": "b"}, {"at": 80, "do": "let_go", "role": "b"}]}`, []rolemailruns.At{fault("claim b 2", "answer_unavailable")},
+			[]act{{0, beats}, {200 * time.Millisecond, soft.do}, {400 * time.Millisecond, tellsLost}, {6100 * time.Millisecond, soft.do}, {6900 * time.Millisecond, looks}, {18500 * time.Millisecond, soft.do}, {18700 * time.Millisecond, tellsLost}},
+			[]string{"claim b: unavailable", "read b: lease", "host_claim b", "claim b soft", "host is told: b lost"},
+			"no claim has gone out for it", false,
+		},
+		{
 			"the host asks again, and its claim goes beside one that is out for longer than five seconds",
 			`{"slow": {"claim b": 60}, "steps": [{"do": "start"}, {"at": 6, "do": "host_claim", "role": "b"}]}`, nil,
 			[]act{{300 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {5400 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {6050 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {11200 * time.Millisecond, claims(native.RoleClaimModeSoft)}},
@@ -668,6 +765,14 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			"a claim of b goes out while a claim has no answer", false,
 		},
 		{
+			"a page shows a new gap after an earlier try of the read has been told to wait",
+			`{"slow": {"catchup b": 0.7}, "steps": [{"do": "store", "role": "b", "messages": ["plain"]}, {"do": "start"}, {"at": 8, "do": "lose_mail", "role": "b", "count": 1}, {"at": 8.1, "do": "store", "role": "b", "messages": ["plain"]}]}`,
+			[]rolemailruns.At{fault("catchup b 2", "answer_unavailable")},
+			[]act{{0, beats}, soft, {200 * time.Millisecond, saysHeld}, {2200 * time.Millisecond, readsMail}, {4400 * time.Millisecond, gives}, {8500 * time.Millisecond, readsMail}, {8900 * time.Millisecond, readsMail}},
+			[]string{"catchup b: page", "catchup b: unavailable", "that page shows a new gap of b"},
+			"later the mail is not read from its start", false,
+		},
+		{
 			"a page says claim_again and then two claims go",
 			`{"slow": {"claim b": 1}, "steps": [{"do": "start"}, {"at": 20, "do": "lose_leases"}]}`,
 			[]rolemailruns.At{fault("claim b 2", "request_lost"), fault("claim b 3", "request_lost")},
@@ -695,6 +800,328 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			[]act{soft, {10 * time.Second, looks}, {10200 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {81 * time.Second, looks}, {82 * time.Second, claims(native.RoleClaimModeSoft)}, {82200 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {82400 * time.Millisecond, claims(native.RoleClaimModeSoft)}},
 			[]string{"claim b soft", "read b: no_lease", "claim b soft", "host_claim b", "read b: no_lease", "claim b soft", "claim b: refused", "claim b soft", "claim b: refused", "claim b soft"},
 			"a claim of b follows a claim_again or no_lease", true,
+		},
+		{
+			"a claim was told to wait, the host hears that the role is lost, and the claim goes after its wait",
+			`{"steps": [{"do": "take", "role": "b"}, {"do": "claims_wait", "for": 20}, {"at": 1, "do": "start"}]}`, nil,
+			[]act{soft, {2 * time.Second, looks}, {2300 * time.Millisecond, tellsLost}, {25 * time.Second, claims(native.RoleClaimModeSoft)}},
+			[]string{"claim b: unavailable", "read b: lease", "host is told: b lost", "claim b soft"},
+			"the host was told that the role is lost, and has not asked for it again", true,
+		},
+		{
+			"a claim after a claim_again was told to wait for one second, and it goes after that",
+			`{"steps": [{"do": "start"}, {"at": 20, "do": "lose_leases"}, {"at": 20.05, "do": "claims_wait", "for": 1}]}`, nil,
+			[]act{soft, {20100 * time.Millisecond, readsMail}, {20300 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {21600 * time.Millisecond, claims(native.RoleClaimModeSoft)}},
+			[]string{"catchup b: claim_again", "claim b soft", "claim b: unavailable", "claim b soft"},
+			"follows a claim_again or no_lease", false,
+		},
+		{
+			"a claim after a claim_again was told to wait for one second, and it goes after that although a no_lease has come meanwhile",
+			`{"steps": [{"do": "start"}, {"at": 20, "do": "lose_leases"}, {"at": 20.05, "do": "claims_wait", "for": 1}]}`, nil,
+			[]act{soft, {20100 * time.Millisecond, readsMail}, {20300 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {20600 * time.Millisecond, looks}, {21600 * time.Millisecond, claims(native.RoleClaimModeSoft)}},
+			[]string{"catchup b: claim_again", "claim b soft", "claim b: unavailable", "read b: no_lease", "claim b soft"},
+			"follows a claim_again or no_lease", true,
+		},
+		{
+			"a claim waits, the host asks by force, a look names a holder, and the next look names one with a later epoch",
+			`{"steps": [{"do": "take", "role": "b"}, {"do": "claims_wait", "for": 400}, {"at": 1, "do": "start"}, {"at": 5, "do": "host_claim", "role": "b", "by_force": true}, {"at": 10, "do": "take", "role": "b"}]}`, nil,
+			[]act{soft, {5 * time.Second, looks}, {11 * time.Second, looks}, {11300 * time.Millisecond, tellsLost}},
+			[]string{"claim b: unavailable", "host_claim b", "read b: lease", "take b", "read b: lease", "host is told: b lost"},
+			"no claim by force has gone out for it", false,
+		},
+		{
+			"a claim waits, the host asks by force, and both looks name the holder with the same epoch",
+			`{"steps": [{"do": "take", "role": "b"}, {"do": "claims_wait", "for": 400}, {"at": 1, "do": "start"}, {"at": 5, "do": "host_claim", "role": "b", "by_force": true}]}`, nil,
+			[]act{soft, {5 * time.Second, looks}, {11 * time.Second, looks}, {11300 * time.Millisecond, tellsLost}},
+			[]string{"claim b: unavailable", "host_claim b", "read b: lease", "read b: lease", "host is told: b lost"},
+			"no claim by force has gone out for it", true,
+		},
+		{
+			"a claim by force that names no epoch waits, and a look names a session that has taken the role since",
+			`{"steps": [{"do": "claims_wait", "for": 120}, {"at": 1, "do": "start"}, {"at": 5, "do": "host_claim", "role": "b", "by_force": true}, {"at": 10, "do": "take", "role": "b"}]}`, nil,
+			[]act{{4100 * time.Millisecond, looks}, {4300 * time.Millisecond, claims(native.RoleClaimModeHard)}, {20 * time.Second, looks}, {20300 * time.Millisecond, tellsLost}},
+			[]string{"host_claim b", "read b: no_lease", "claim b hard", "claim b: unavailable", "take b", "read b: lease", "host is told: b lost"},
+			"no claim by force has gone out for it", false,
+		},
+		{
+			"after no_lease the claim for a word by force goes softly and has no answer, and a look names a session that has taken the role since",
+			`{"steps": [{"at": 1, "do": "start"}, {"at": 5, "do": "host_claim", "role": "b", "by_force": true}, {"at": 10, "do": "take", "role": "b"}]}`,
+			[]rolemailruns.At{fault("claim b 1", "request_lost")},
+			[]act{{4100 * time.Millisecond, looks}, {4300 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {11 * time.Second, looks}, {11300 * time.Millisecond, tellsLost}},
+			[]string{"host_claim b", "read b: no_lease", "claim b soft", "take b", "read b: lease", "host is told: b lost"},
+			"no claim by force has gone out for it", false,
+		},
+		{
+			"after no_lease the claim for a word by force goes softly and has no answer, a look names a session that has taken the role since, and that one lets it go",
+			`{"steps": [{"at": 1, "do": "start"}, {"at": 5, "do": "host_claim", "role": "b", "by_force": true}, {"at": 10, "do": "take", "role": "b"}, {"at": 100, "do": "let_go", "role": "b"}]}`,
+			[]rolemailruns.At{fault("claim b 1", "request_lost")},
+			[]act{{4100 * time.Millisecond, looks}, {4300 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {11 * time.Second, looks}, {11300 * time.Millisecond, tellsLost}},
+			[]string{"read b: no_lease", "claim b soft", "take b", "read b: lease", "host is told: b lost", "let_go b"},
+			"the host wants role b and nobody else holds it", false,
+		},
+		{
+			"a claim by force that names no epoch has no answer, and a look names a session that has taken the role since",
+			`{"steps": [{"at": 1, "do": "start"}, {"at": 5, "do": "host_claim", "role": "b", "by_force": true}, {"at": 10, "do": "take", "role": "b"}]}`,
+			[]rolemailruns.At{fault("claim b 1", "request_lost")},
+			[]act{{4100 * time.Millisecond, looks}, {4300 * time.Millisecond, claims(native.RoleClaimModeHard)}, {11 * time.Second, looks}, {11300 * time.Millisecond, tellsLost}},
+			[]string{"read b: no_lease", "claim b hard", "take b", "read b: lease", "host is told: b lost"},
+			"no claim by force has gone out for it", false,
+		},
+		{
+			"a no_lease from before the word by force lets no soft claim stand for it",
+			`{"steps": [{"at": 1, "do": "start"}, {"at": 4.5, "do": "take", "role": "b"}, {"at": 5, "do": "host_claim", "role": "b", "by_force": true}]}`, nil,
+			[]act{{3 * time.Second, looks}, {4300 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {4600 * time.Millisecond, tellsLost}},
+			[]string{"read b: no_lease", "take b", "host_claim b", "claim b soft", "claim b: refused", "host is told: b lost"},
+			"no claim by force has gone out for it", true,
+		},
+		{
+			"after no_lease a claim for a word by force goes softly, and the next one by force",
+			`{"steps": [{"at": 1, "do": "start"}, {"at": 5, "do": "host_claim", "role": "b", "by_force": true}]}`,
+			[]rolemailruns.At{fault("claim b 1", "request_lost")},
+			[]act{{4100 * time.Millisecond, looks}, {4300 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {11 * time.Second, looks}, {11200 * time.Millisecond, claims(native.RoleClaimModeHard)}},
+			[]string{"read b: no_lease", "claim b soft", "read b: no_lease", "claim b hard", "claim b: held"},
+			"goes out by force without an epoch, and none has just been refused without a name", true,
+		},
+		{
+			"a claim by force without an epoch has no answer, the next one goes softly, and its refusal names nobody",
+			`{"steps": [{"at": 1, "do": "start"}, {"at": 2, "do": "take_unseen", "role": "b"}, {"at": 5, "do": "host_claim", "role": "b", "by_force": true}, {"at": 100, "do": "let_go", "role": "b"}]}`,
+			[]rolemailruns.At{fault("claim b 1", "request_lost")},
+			[]act{{4100 * time.Millisecond, looks}, {4300 * time.Millisecond, claims(native.RoleClaimModeHard)}, {11 * time.Second, looks}, {11200 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {11500 * time.Millisecond, tellsLost}},
+			[]string{"read b: no_lease", "claim b hard", "read b: no_lease", "claim b soft", "claim b: refused", "host is told: b lost", "let_go b"},
+			"the host wants role b and nobody else holds it", true,
+		},
+		{
+			"the host asks by force, the first look finds nobody, and before a claim can go the next one names a session that has taken the role since",
+			`{"steps": [{"at": 1, "do": "start"}, {"at": 5, "do": "host_claim", "role": "b", "by_force": true}, {"at": 6, "do": "take", "role": "b"}, {"at": 100, "do": "let_go", "role": "b"}]}`, nil,
+			[]act{{4100 * time.Millisecond, looks}, {7 * time.Second, looks}, {7300 * time.Millisecond, tellsLost}},
+			[]string{"host_claim b", "read b: no_lease", "take b", "read b: lease", "host is told: b lost", "let_go b"},
+			"for it", false,
+		},
+		{
+			"a claim for a soft word has no answer, a look names a session that has taken the role since, and that one lets it go",
+			`{"steps": [{"at": 1, "do": "start"}, {"at": 5, "do": "host_claim", "role": "b"}, {"at": 10, "do": "take", "role": "b"}, {"at": 100, "do": "let_go", "role": "b"}]}`,
+			[]rolemailruns.At{fault("claim b 1", "request_lost")},
+			[]act{{4300 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {11 * time.Second, looks}, {11300 * time.Millisecond, tellsLost}},
+			[]string{"host_claim b", "claim b soft", "take b", "read b: lease", "host is told: b lost", "let_go b"},
+			"the host wants role b and nobody else holds it", false,
+		},
+		{
+			"a claim by force that names an epoch has no answer, a look names a session that has taken the role since with a later one, and that one lets it go",
+			`{"steps": [{"do": "take", "role": "b"}, {"at": 1, "do": "start"}, {"at": 5, "do": "host_claim", "role": "b", "by_force": true}, {"at": 10, "do": "take", "role": "b"}, {"at": 100, "do": "let_go", "role": "b"}]}`,
+			[]rolemailruns.At{fault("claim b 1", "request_lost")},
+			[]act{{4100 * time.Millisecond, looks}, {4300 * time.Millisecond, claimsWhatItFound}, {11 * time.Second, looks}, {11300 * time.Millisecond, tellsLost}},
+			[]string{"host_claim b", "read b: lease", "claim b hard", "take b", "read b: lease", "host is told: b lost", "let_go b"},
+			"the host wants role b and nobody else holds it", false,
+		},
+		{
+			"a claim by force that names an epoch has no answer, and a later look names the same holder",
+			`{"steps": [{"do": "take", "role": "b"}, {"at": 1, "do": "start"}, {"at": 5, "do": "host_claim", "role": "b", "by_force": true}, {"at": 100, "do": "let_go", "role": "b"}]}`,
+			[]rolemailruns.At{fault("claim b 1", "request_lost")},
+			[]act{{4100 * time.Millisecond, looks}, {4300 * time.Millisecond, claimsWhatItFound}, {11 * time.Second, looks}, {11300 * time.Millisecond, tellsLost}},
+			[]string{"host_claim b", "read b: lease", "claim b hard", "read b: lease", "host is told: b lost", "let_go b"},
+			"the host wants role b and nobody else holds it", true,
+		},
+		{
+			"a claim for a soft word has no answer, and a look names a session that has handed the role back",
+			`{"steps": [{"at": 1, "do": "start"}, {"at": 5, "do": "host_claim", "role": "b"}, {"at": 8, "do": "take", "role": "b"}, {"at": 10, "do": "hand_back", "role": "b"}]}`,
+			[]rolemailruns.At{fault("claim b 1", "request_lost")},
+			[]act{{4300 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {11 * time.Second, looks}, {11300 * time.Millisecond, tellsLost}},
+			[]string{"host_claim b", "claim b soft", "hand_back b", "read b: lease", "host is told: b lost"},
+			"the host wants role b and nobody else holds it", true,
+		},
+		{
+			"a claim for a soft word is refused by a session that hands the role back, and a look from before that refusal names one that has taken the role since",
+			`{"steps": [{"at": 1, "do": "start"}, {"at": 2, "do": "take", "role": "b"}, {"at": 3, "do": "hand_back", "role": "b"}, {"at": 5, "do": "host_claim", "role": "b"}, {"at": 5.252, "do": "take", "role": "b"}, {"at": 100, "do": "let_go", "role": "b"}]}`, nil,
+			[]act{{4200 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {4210 * time.Millisecond, looks}, {4500 * time.Millisecond, tellsLost}},
+			[]string{"claim b soft", "read b", "claim b: refused", "read b: lease", "host is told: b lost", "let_go b"},
+			"the host wants role b and nobody else holds it", true,
+		},
+		{
+			"a claim for a soft word is refused by a session that hands the role back, and a look from after that refusal names one that has taken the role since",
+			`{"steps": [{"at": 1, "do": "start"}, {"at": 2, "do": "take", "role": "b"}, {"at": 3, "do": "hand_back", "role": "b"}, {"at": 5, "do": "host_claim", "role": "b"}, {"at": 5.252, "do": "take", "role": "b"}, {"at": 100, "do": "let_go", "role": "b"}]}`, nil,
+			[]act{{4200 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {4400 * time.Millisecond, looks}, {4700 * time.Millisecond, tellsLost}},
+			[]string{"claim b soft", "claim b: refused", "read b", "read b: lease", "host is told: b lost", "let_go b"},
+			"the host wants role b and nobody else holds it", false,
+		},
+		{
+			"no claim has an answer, the host lets the role go and asks again, and hears two minutes after that word that it stands still",
+			`{"steps": [{"do": "start"}, {"at": 78, "do": "host_release", "role": "b"}, {"at": 88, "do": "host_claim", "role": "b"}]}`,
+			[]rolemailruns.At{fault("claim b 1", "request_lost"), fault("claim b 2", "request_lost")},
+			[]act{soft, {88100 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {208 * time.Second, tellsSilent}},
+			[]string{"claim b soft", "host_release b", "host_claim b", "claim b soft", "host is told: b no answer"},
+			"has no answer, and it has waited for", false,
+		},
+		{
+			"no claim has an answer, the host lets the role go and asks again, and hears two minutes after it let go that the role stands still",
+			`{"steps": [{"do": "start"}, {"at": 78, "do": "host_release", "role": "b"}, {"at": 88, "do": "host_claim", "role": "b"}]}`,
+			[]rolemailruns.At{fault("claim b 1", "request_lost"), fault("claim b 2", "request_lost")},
+			[]act{soft, {88100 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {207 * time.Second, tellsSilent}},
+			[]string{"claim b soft", "host_release b", "host_claim b", "claim b soft", "host is told: b no answer"},
+			"has no answer, and it has waited for", true,
+		},
+		{
+			"no claim has an answer, the host asks again without letting the role go, and hears two minutes after the first claim that it stands still",
+			`{"steps": [{"do": "start"}, {"at": 78, "do": "host_claim", "role": "b"}]}`,
+			[]rolemailruns.At{fault("claim b 1", "request_lost"), fault("claim b 2", "request_lost")},
+			[]act{soft, {78100 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {121 * time.Second, tellsSilent}},
+			[]string{"claim b soft", "host_claim b", "claim b soft", "host is told: b no answer"},
+			"has no answer, and it has waited for", false,
+		},
+		{
+			"a release has no answer, the host asks again, and hears two minutes after it let go that the role stands still",
+			`{"steps": [{"do": "start"}, {"at": 78, "do": "host_release", "role": "b"}, {"at": 100, "do": "host_claim", "role": "b"}]}`,
+			[]rolemailruns.At{fault("release b 1", "request_lost")},
+			[]act{soft, {78100 * time.Millisecond, releases}, {198500 * time.Millisecond, tellsSilent}},
+			[]string{"claim b: held", "host_release b", "release b epoch", "host_claim b", "host is told: b no answer"},
+			"has no answer, and it has waited for", false,
+		},
+		{
+			"new rights cut a release that is then answered, and a look goes beside the next release at once",
+			`{"slow": {"release b": 7}, "steps": [{"do": "start"}, {"at": 2, "do": "host_release", "role": "b"}, {"at": 6, "do": "rights", "rights": "other"}, {"at": 12, "do": "host_claim", "role": "b"}, {"at": 20, "do": "host_release", "role": "b"}]}`, nil,
+			[]act{{100 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {300 * time.Millisecond, saysHeld}, {2100 * time.Millisecond, releases}, {6100 * time.Millisecond, beats}, {12100 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {12400 * time.Millisecond, saysHeld}, {20100 * time.Millisecond, releases}, {20200 * time.Millisecond, looks}},
+			[]string{"release b epoch", "== rights", "release b: done", "host_release b", "release b epoch", "read b"},
+			"a read of b goes out while a release has no answer", true,
+		},
+		{
+			"new rights cut a claim that is then answered, and a look goes beside the next claim at once",
+			`{"slow": {"claim b": 7}, "steps": [{"do": "start"}, {"at": 4, "do": "rights", "rights": "other"}]}`, nil,
+			[]act{{100 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {4100 * time.Millisecond, beats}, {20 * time.Second, claims(native.RoleClaimModeSoft)}, {20100 * time.Millisecond, looks}},
+			[]string{"claim b soft", "== rights", "claim b: held", "claim b soft", "read b"},
+			"a read of b goes out while a claim has no answer", true,
+		},
+		{
+			"new rights cut a look that is then answered, and a claim goes beside the next look at once",
+			`{"slow": {"read b": 7}, "steps": [{"do": "start"}, {"at": 4, "do": "rights", "rights": "other"}]}`, nil,
+			[]act{{100 * time.Millisecond, looks}, {4100 * time.Millisecond, beats}, {20 * time.Second, looks}, {20100 * time.Millisecond, claims(native.RoleClaimModeSoft)}},
+			[]string{"read b", "== rights", "read b: no_lease", "read b", "claim b soft"},
+			"a claim of b goes out while a read has no answer", true,
+		},
+		{
+			"new rights cut a release that never arrives, and a look goes beside its next try five seconds after the first",
+			`{"slow": {"release b": 7}, "steps": [{"do": "start"}, {"at": 2, "do": "host_release", "role": "b"}, {"at": 6, "do": "rights", "rights": "other"}]}`,
+			[]rolemailruns.At{fault("release b 1", "request_lost")},
+			[]act{{100 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {300 * time.Millisecond, saysHeld}, {2100 * time.Millisecond, releases}, {6100 * time.Millisecond, beats}, {6200 * time.Millisecond, releases}, {7200 * time.Millisecond, looks}},
+			[]string{"release b epoch", "== rights", "release b epoch", "read b"},
+			"a read of b goes out while a release has no answer", false,
+		},
+		{
+			"a look names another session, and its answer brings a receipt that was ready before",
+			`{"steps": [{"do": "store", "role": "b", "messages": ["plain"]}, {"do": "start"}, {"at": 4, "do": "take", "role": "b"}]}`, nil,
+			[]act{soft, {300 * time.Millisecond, saysHeld}, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {5300 * time.Millisecond, looksAndConfirmsInItsAnswer}},
+			[]string{"host answers b1: handled", "read b: lease", "receipt b"},
+			"after an answer has named another holder", true,
+		},
+		{
+			"a look names another session in the moment in which the library hears that the host is done, and the receipt goes",
+			`{"steps": [{"do": "store", "role": "b", "messages": ["plain"]}, {"do": "start"}, {"at": 4, "do": "take", "role": "b"}]}`, nil,
+			[]act{soft, {300 * time.Millisecond, saysHeld}, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {5100 * time.Millisecond, looksAndConfirmsInItsAnswer}},
+			[]string{"host answers b1: handled", "read b: lease", "receipt b"},
+			"after an answer has named another holder", false,
+		},
+		{
+			"each claim is refused in the own name while a look still names the other process, and the host hears nothing",
+			`{"steps": [{"do": "take_own", "role": "b"}, {"do": "start"}, {"at": 20, "do": "own_name", "for": 700}, {"at": 80, "do": "take_own", "role": "b"}]}`, nil,
+			[]act{soft, {200 * time.Millisecond, saysPending}, {30 * time.Second, claims(native.RoleClaimModeSoft)}, {90 * time.Second, looks}, {200 * time.Second, claims(native.RoleClaimModeSoft)}, {350 * time.Second, looks}, {600 * time.Second, looks}},
+			[]string{"host is told: b pending", "== own_name", "claim b: refused", "read b: lease", "claim b: refused", "read b: lease", "read b: lease"},
+			"was refused in the session's own name for", false,
+		},
+		{
+			"the host has not heard pending, a look names the other process, and the host hears nothing",
+			`{"steps": [{"do": "start"}, {"do": "own_name", "for": 700}, {"at": 80, "do": "take_own", "role": "b"}]}`, nil,
+			[]act{{time.Second, claims(native.RoleClaimModeSoft)}, {90 * time.Second, looks}, {200 * time.Second, claims(native.RoleClaimModeSoft)}, {350 * time.Second, looks}, {400 * time.Second, claims(native.RoleClaimModeSoft)}},
+			[]string{"claim b: refused", "read b: lease", "claim b: refused", "read b: lease"},
+			"was refused in the session's own name for", true,
+		},
+		{
+			"a look still names the other process, and the host hears two minutes after the first claim without an answer that the role stands still",
+			`{"steps": [{"do": "take_own", "role": "b"}, {"do": "start"}]}`,
+			[]rolemailruns.At{fault("claim b 2", "request_lost")},
+			[]act{{0, beats}, {100 * time.Millisecond, soft.do}, {400 * time.Millisecond, saysPending}, {5 * time.Second, soft.do}, {80 * time.Second, looks}, {126 * time.Second, tellsSilent}},
+			[]string{"claim b: refused", "host is told: b pending", "claim b soft", "read b: lease", "host is told: b no answer"},
+			"has no answer, and it has waited for", false,
+		},
+		{
+			"a look still names the other process, and the host hears less than two minutes after the first claim without an answer that the role stands still",
+			`{"steps": [{"do": "take_own", "role": "b"}, {"do": "start"}]}`,
+			[]rolemailruns.At{fault("claim b 2", "request_lost")},
+			[]act{{0, beats}, {100 * time.Millisecond, soft.do}, {400 * time.Millisecond, saysPending}, {5 * time.Second, soft.do}, {80 * time.Second, looks}, {124 * time.Second, tellsSilent}},
+			[]string{"claim b: refused", "host is told: b pending", "claim b soft", "read b: lease", "host is told: b no answer"},
+			"has no answer, and it has waited for", true,
+		},
+		{
+			"a claim is told to wait and the next one has no answer, and the host hears two minutes after the one that had to wait that the role stands still",
+			`{"steps": [{"do": "take_own", "role": "b"}, {"do": "start"}]}`,
+			[]rolemailruns.At{fault("claim b 2", "answer_unavailable"), fault("claim b 3", "request_lost")},
+			[]act{{0, beats}, {100 * time.Millisecond, soft.do}, {400 * time.Millisecond, saysPending}, {5 * time.Second, soft.do}, {30 * time.Second, soft.do}, {80 * time.Second, looks}, {126 * time.Second, tellsSilent}},
+			[]string{"claim b: refused", "host is told: b pending", "claim b: unavailable", "claim b soft", "read b: lease", "host is told: b no answer"},
+			"has no answer, and it has waited for", true,
+		},
+		{
+			"a claim has an answer that cannot be read, and the host hears two minutes after that claim that the role stands still",
+			`{"steps": [{"do": "take_own", "role": "b"}, {"do": "start"}]}`,
+			[]rolemailruns.At{fault("claim b 2", "answer_unreadable")},
+			[]act{{0, beats}, {100 * time.Millisecond, soft.do}, {400 * time.Millisecond, saysPending}, {5 * time.Second, soft.do}, {80 * time.Second, looks}, {126 * time.Second, tellsSilent}},
+			[]string{"claim b: refused", "host is told: b pending", "claim b: an answer that cannot be read", "read b: lease"},
+			"has no answer, and it has waited for", false,
+		},
+		{
+			"a claim has an answer that cannot be read, a look names the other process, and the host hears two minutes after the look that the role stands still",
+			`{"steps": [{"do": "take_own", "role": "b"}, {"do": "start"}]}`,
+			[]rolemailruns.At{fault("claim b 2", "answer_unreadable")},
+			[]act{{0, beats}, {100 * time.Millisecond, soft.do}, {400 * time.Millisecond, saysPending}, {5 * time.Second, soft.do}, {80 * time.Second, looks}, {205 * time.Second, tellsSilent}},
+			[]string{"claim b: refused", "host is told: b pending", "claim b: an answer that cannot be read", "read b: lease"},
+			"has been settled for", false,
+		},
+		{
+			"a claim is cut off, the next one is refused without a name, a look from five seconds after the first finds nobody, and the host hears lost",
+			`{"slow": {"claim b": 3, "read b": 2}, "steps": [{"do": "take_unseen", "role": "b"}, {"do": "start"}, {"at": 1, "do": "break"}, {"at": 7, "do": "let_go", "role": "b"}]}`,
+			[]rolemailruns.At{fault("claim b 1", "request_lost")},
+			[]act{{0, beats}, {100 * time.Millisecond, soft.do}, {3050 * time.Millisecond, beats}, {3100 * time.Millisecond, soft.do}, {5200 * time.Millisecond, looks}, {7500 * time.Millisecond, tellsLost}},
+			[]string{"== the connection breaks", "claim b: refused", "read b: no_lease", "host is told: b lost"},
+			"since the refusal a read has said that nobody holds it", true,
+		},
+		{
+			"a claim is cut off, the next one is refused without a name, a look from five seconds after the first finds nobody, and one more claim goes",
+			`{"slow": {"claim b": 3, "read b": 2}, "steps": [{"do": "take_unseen", "role": "b"}, {"do": "start"}, {"at": 1, "do": "break"}, {"at": 7, "do": "let_go", "role": "b"}]}`,
+			[]rolemailruns.At{fault("claim b 1", "request_lost")},
+			[]act{{0, beats}, {100 * time.Millisecond, soft.do}, {3050 * time.Millisecond, beats}, {3100 * time.Millisecond, soft.do}, {5200 * time.Millisecond, looks}, {7500 * time.Millisecond, soft.do}, {10800 * time.Millisecond, saysHeld}},
+			[]string{"== the connection breaks", "claim b: refused", "read b: no_lease", "claim b soft", "host is told: b held"},
+			"the host wants role b and nobody else holds it", false,
+		},
+		{
+			"each answer names the other process, and the host hears that the role stands still",
+			`{"steps": [{"do": "take_own", "role": "b"}, {"do": "start"}]}`, nil,
+			[]act{soft, {200 * time.Millisecond, saysPending}, {60 * time.Second, claims(native.RoleClaimModeSoft)}, {90 * time.Second, looks}, {130 * time.Second, claims(native.RoleClaimModeSoft)}, {180 * time.Second, tellsSilent}},
+			[]string{"claim b: refused", "host is told: b pending", "claim b: refused", "read b: lease", "claim b: refused", "host is told: b no answer"},
+			"has no answer, and it has waited for", true,
+		},
+		{
+			"a look names the other process while each claim has to wait, and the host hears two minutes after the first of these claims that the role stands still",
+			`{"steps": [{"do": "take_own", "role": "b"}, {"do": "start"}, {"at": 5, "do": "claims_wait", "for": 300}]}`, nil,
+			[]act{soft, {200 * time.Millisecond, saysPending}, {10 * time.Second, claims(native.RoleClaimModeSoft)}, {90 * time.Second, looks}, {131 * time.Second, tellsSilent}},
+			[]string{"claim b: refused", "host is told: b pending", "claim b: unavailable", "read b: lease", "host is told: b no answer"},
+			"has no answer, and it has waited for", true,
+		},
+		{
+			"a look names the other process while each claim has to wait, and the host hears two minutes after the look that the role stands still",
+			`{"steps": [{"do": "take_own", "role": "b"}, {"do": "start"}, {"at": 5, "do": "claims_wait", "for": 300}]}`, nil,
+			[]act{soft, {200 * time.Millisecond, saysPending}, {10 * time.Second, claims(native.RoleClaimModeSoft)}, {90 * time.Second, looks}, {211 * time.Second, tellsSilent}},
+			[]string{"claim b: refused", "host is told: b pending", "claim b: unavailable", "read b: lease", "host is told: b no answer"},
+			"has no answer, and it has waited for", false,
+		},
+		{
+			"a look still names the other process, and the host hears less than two minutes later that the role stands still",
+			`{"steps": [{"do": "take_own", "role": "b"}, {"do": "start"}, {"at": 20, "do": "own_name", "for": 700}, {"at": 80, "do": "take_own", "role": "b"}]}`, nil,
+			[]act{soft, {200 * time.Millisecond, saysPending}, {30 * time.Second, claims(native.RoleClaimModeSoft)}, {90 * time.Second, looks}, {150 * time.Second, tellsSilent}},
+			[]string{"host is told: b pending", "claim b: refused", "read b: lease", "host is told: b no answer"},
+			"has no answer, and it has waited for", true,
+		},
+		{
+			"a look still names the other process, and the host hears two minutes later that the role stands still",
+			`{"steps": [{"do": "take_own", "role": "b"}, {"do": "start"}, {"at": 20, "do": "own_name", "for": 700}, {"at": 80, "do": "take_own", "role": "b"}]}`, nil,
+			[]act{soft, {200 * time.Millisecond, saysPending}, {30 * time.Second, claims(native.RoleClaimModeSoft)}, {90 * time.Second, looks}, {120 * time.Second, claims(native.RoleClaimModeSoft)}, {211 * time.Second, tellsSilent}},
+			[]string{"host is told: b pending", "claim b: refused", "read b: lease", "claim b: refused", "host is told: b no answer"},
+			"has no answer, and it has waited for", false,
 		},
 	} {
 		t.Run(order.name, func(t *testing.T) {

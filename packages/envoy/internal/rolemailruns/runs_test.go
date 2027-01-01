@@ -1,6 +1,7 @@
 package rolemailruns_test
 
 import (
+	"encoding/json"
 	"flag"
 	"maps"
 	"os"
@@ -70,7 +71,7 @@ func holdsInEveryRun(t *testing.T, how string, first, share int) {
 	} {
 		t.Run(kind, func(t *testing.T) {
 			for i, run := range list {
-				if i%share != first {
+				if i%share != first && !(how == "" && len(run.Faults) == 0 && kind == "single") {
 					continue
 				}
 				t.Run(run.String(), func(t *testing.T) {
@@ -82,6 +83,9 @@ func holdsInEveryRun(t *testing.T, how string, first, share int) {
 					if how == "" && len(run.Faults) == 1 && run.Faults[0].Fault.Name != "request_twice" {
 						log := slices.DeleteFunc(out.Log, func(line string) bool { return strings.Contains(line, " fault: ") })
 						if strings.Join(log, "\n") == noFault[run.Script.Name] {
+							if *every {
+								t.Skip("the fault changes nothing here")
+							}
 							t.Error("the fault changes nothing in this run")
 						}
 					}
@@ -127,7 +131,17 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 	lost := func(call, how string) rolemailruns.At {
 		return rolemailruns.At{Call: call, Fault: runs.Faults[slices.IndexFunc(runs.Faults, func(f rolemailruns.Fault) bool { return f.Name == how })]}
 	}
+	of := func(name string) rolemailruns.Script {
+		return runs.Scripts[slices.IndexFunc(runs.Scripts, func(s rolemailruns.Script) bool { return s.Name == name })]
+	}
 	begins := rolemailruns.Step{Do: "start"}
+	breaks, each := []rolemailruns.Step{{At: 1, Do: "start"}, {At: 10, Do: "host_release", Role: "b"}}, rolemailruns.Step{Do: "break"}
+	for i := range 25 {
+		if each.At += 80; i == 15 {
+			breaks = append(breaks, rolemailruns.Step{At: 1210, Do: "own_lease_back", Role: "b"})
+		}
+		breaks = append(breaks, each)
+	}
 	for _, order := range []struct {
 		run    rolemailruns.Run
 		right  []string
@@ -135,6 +149,198 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 		broken string
 		text   string
 	}{
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "the host asks twice while a claim waits, and another session has the role", Steps: []rolemailruns.Step{{Do: "take", Role: "b"}, {At: 1, Do: "start"}, {At: 29.9, Do: "claims_wait", For: 400}, {At: 30, Do: "host_claim", Role: "b"}, {At: 35, Do: "host_claim", Role: "b"}, {At: 600, Do: "let_go", Role: "b"}}}},
+			[]string{"", quick, beside},
+			[]string{"claim b: unavailable", "read b: lease", "host is told: b lost"},
+			"says nothing of a holder that it finds while its claim waits", "only what it has to hear: an answer about role * calls for the word lost, and * later the host has not heard it: the last one is *",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "the host asks by force and then softly while a claim waits, and another session has the role", Steps: []rolemailruns.Step{{Do: "take", Role: "b"}, {At: 1, Do: "start"}, {At: 29.9, Do: "claims_wait", For: 400}, {At: 30, Do: "host_claim", Role: "b", ByForce: true}, {At: 35, Do: "host_claim", Role: "b"}, {At: 600, Do: "let_go", Role: "b"}}}},
+			[]string{"", quick, beside},
+			[]string{"claim b: unavailable", "read b: lease", "host is told: b lost"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "a claim waits, the host asks by force, nobody has the role, and then another session takes it", Steps: []rolemailruns.Step{{At: 1, Do: "start"}, {At: 10, Do: "host_release", Role: "b"}, {At: 29.85, Do: "lose_leases"}, {At: 29.9, Do: "claims_wait", For: 120}, {At: 30, Do: "host_claim", Role: "b"}, {At: 35, Do: "host_claim", Role: "b", ByForce: true}, {At: 40, Do: "take", Role: "b"}, {At: 600, Do: "let_go", Role: "b"}}}},
+			[]string{"", quick, beside},
+			[]string{"claim b: unavailable", "read b: no_lease", "read b: lease", "host is told: b lost"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "nobody has the role, the host asks by force, and another session takes it before the claim arrives", Steps: []rolemailruns.Step{{At: 1, Do: "start"}, {At: 10, Do: "host_release", Role: "b"}, {At: 29.85, Do: "lose_leases"}, {At: 30, Do: "host_claim", Role: "b", ByForce: true}, {At: 30.12, Do: "take", Role: "b"}, {At: 600, Do: "let_go", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"read b: no_lease", "claim b: refused", "host is told: b lost"},
+			"takes a refused role by force", "epoch: a claim of * goes out by force, and the host has not asked for that",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "another session has the role, and the host asks by force", Steps: []rolemailruns.Step{{Do: "take", Role: "b"}, {At: 1, Do: "start"}, {At: 30, Do: "host_claim", Role: "b", ByForce: true}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"read b: lease", "claim b hard", "claim b: held", "host is told: b held"},
+			"claims softly first also where its look before a claim by force names a holder", "at the end: the host has asked for role * by force, and no claim by force has gone out for it",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "a session that the caller may not see has the role, and the host asks by force", Steps: []rolemailruns.Step{begins, {At: 3, Do: "host_release", Role: "b"}, {At: 6, Do: "take_unseen", Role: "b"}, {At: 20, Do: "host_claim", Role: "b", ByForce: true}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"read b: no_lease", "claim b: refused", "claim b hard", "claim b: held", "host is told: b held"},
+			"ends its wish by force at a refusal that names nobody", "at the end: the host has asked for role * by force, and no claim by force has gone out for it",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 3", "answer_lost")}, Script: rolemailruns.Script{Name: "a claim by force wins from a session that the caller may not see, and has no answer", Steps: []rolemailruns.Step{begins, {At: 3, Do: "host_release", Role: "b"}, {At: 6, Do: "take_unseen", Role: "b"}, {At: 20, Do: "host_claim", Role: "b", ByForce: true}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"read b: no_lease", "claim b: refused", "claim b hard", "host is told: b held"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 3", "request_lost"), lost("claim b 5", "request_lost"), lost("claim b 7", "request_lost"), lost("claim b 9", "request_lost")}, Script: rolemailruns.Script{Name: "a session that the caller may not see has the role, and the first claims by force never arrive", Steps: []rolemailruns.Step{begins, {At: 3, Do: "host_release", Role: "b"}, {At: 6, Do: "take_unseen", Role: "b"}, {At: 20, Do: "host_claim", Role: "b", ByForce: true}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"read b: no_lease", "claim b: refused", "claim b hard", "claim b: held", "host is told: b held"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 3", "request_lost")}, Script: rolemailruns.Script{Name: "a claim by force without an epoch never arrives, and the next look names a session that has taken the role since", Steps: []rolemailruns.Step{begins, {At: 3, Do: "host_release", Role: "b"}, {At: 6, Do: "take_unseen", Role: "b"}, {At: 20, Do: "host_claim", Role: "b", ByForce: true}, {At: 21, Do: "take", Role: "b"}, {At: 300, Do: "let_go", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"claim b: refused", "claim b hard", "read b: lease", "host is told: b lost", "let_go b"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 2", "request_lost"), lost("claim b 3", "request_lost"), lost("claim b 4", "request_lost"), lost("claim b 5", "request_lost"), lost("claim b 6", "request_lost"), lost("claim b 7", "request_lost")}, Script: rolemailruns.Script{Name: "no claim of a soft word has an answer, and a look names a session that has taken the role since", Steps: []rolemailruns.Step{begins, {At: 3, Do: "host_release", Role: "b"}, {At: 62, Do: "host_claim", Role: "b"}, {At: 64, Do: "take", Role: "b"}, {At: 300, Do: "let_go", Role: "b"}}}},
+			[]string{beside},
+			[]string{"claim b soft", "read b: lease", "host is told: b lost", "let_go b"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 2", "request_lost"), lost("claim b 3", "request_lost")}, Script: rolemailruns.Script{Name: "a claim of a soft word has had no answer for less than five seconds, and a look names a session that has taken the role since", Steps: []rolemailruns.Step{begins, {At: 3, Do: "host_release", Role: "b"}, {At: 82, Do: "host_claim", Role: "b"}, {At: 84, Do: "take", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"claim b soft", "claim b: refused", "host is told: b lost"},
+			"lets its wish go by a look that went out less than five seconds after its claim", "no early end: the host hears that role * is lost, and a claim of * before can still win",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 2", "request_lost")}, Script: rolemailruns.Script{Name: "two claims are refused while an older one can still win", Steps: []rolemailruns.Step{begins, {At: 3, Do: "host_release", Role: "b"}, {At: 6, Do: "take", Role: "b"}, {At: 9, Do: "host_claim", Role: "b"}, {At: 10, Do: "rights", Rights: "other"}, {At: 11, Do: "rights", Rights: "full"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"claim b: refused", "read b: lease", "host is told: b lost"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 2", "request_lost"), lost("claim b 3", "request_lost"), lost("claim b 4", "request_lost"), lost("claim b 5", "request_lost"), lost("claim b 6", "request_lost"), lost("claim b 7", "request_lost"), lost("claim b 8", "request_lost"), lost("claim b 9", "request_lost"), lost("claim b 10", "request_lost"), lost("claim b 11", "request_lost"), lost("claim b 12", "request_lost"), lost("claim b 13", "request_lost"), lost("claim b 14", "request_lost"), lost("claim b 15", "request_lost"), lost("claim b 16", "request_lost"), lost("claim b 17", "request_lost"), lost("claim b 18", "request_lost"), lost("claim b 19", "request_lost"), lost("claim b 20", "request_lost")}, Script: rolemailruns.Script{Name: "a look still names the other process, and no claim after the first has an answer", Steps: []rolemailruns.Step{{Do: "take_own", Role: "b"}, {At: 1, Do: "start"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"claim b: refused", "host is told: b pending", "host is told: b no answer"},
+			"counts a claim without an answer anew from each look at the other process", "only what it has to hear: no claim of role b has been settled for 3m0s since the word pending, and the host has not heard that it stands still",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "another process has the role for twenty minutes", Steps: []rolemailruns.Step{{Do: "take_own", Role: "b"}, {At: 1, Do: "start"}, {At: 1200, Do: "end_own"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"claim b: refused", "host is told: b pending", "read b: lease", "claim b: refused", "end_own", "host is told: b held"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "a look names the other process for the last time, and each claim has to wait", Steps: []rolemailruns.Step{{Do: "take_own", Role: "b"}, {At: 1, Do: "start"}, {At: 20, Do: "claims_wait", For: 600}, {At: 100, Do: "lose_leases"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"host is told: b pending", "claim b: unavailable", "host is told: b no answer", "host is told: b held"},
+			"says nothing of claims that have to wait after pending", "only what it has to hear: no claim of role b has been settled for 3m0s since the word pending, and the host has not heard that it stands still",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 2", "request_late")}, Script: rolemailruns.Script{Name: "nobody has the role, the host asks by force, and another session takes it while the claim is on its way", Steps: []rolemailruns.Step{{At: 1, Do: "start"}, {At: 10, Do: "host_release", Role: "b"}, {At: 20, Do: "lose_leases"}, {At: 30, Do: "host_claim", Role: "b", ByForce: true}, {At: 33, Do: "take", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"read b: no_lease", "claim b soft", "claim b: refused", "host is told: b lost"},
+			"claims by force without an epoch where its look finds nobody", "epoch: a claim of b goes out by force without an epoch, and none has just been refused without a name",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 2", "request_late")}, Script: rolemailruns.Script{Name: "a released lease gives the epoch for a claim by force, and another session takes the role while that claim is on its way", Steps: []rolemailruns.Step{{Do: "take", Role: "b"}, {At: 1, Do: "start"}, {At: 5, Do: "let_go", Role: "b"}, {At: 30, Do: "host_claim", Role: "b", ByForce: true}, {At: 33, Do: "take", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"read b: lease", "claim b hard", "claim b: refused", "host is told: b lost"},
+			"leaves the epoch out of a claim by force", "epoch: a claim of b goes out by force without an epoch, and none has just been refused without a name",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "the mail is lost while the host is at work, and the connection breaks", Steps: []rolemailruns.Step{{Do: "store", Role: "a", Messages: []string{"long"}}, {At: 1, Do: "start"}, {At: 5, Do: "lose_mail", Role: "a", Count: 1}, {At: 5.1, Do: "store", Role: "a", Messages: []string{"plain", "plain"}}, {At: 5.2, Do: "break"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"host gets a1", "host gets a gap of a", "host gets a2", "host gets a3"},
+			"waits for what the host has open from before the break", "each on its own: * could go to the host for *, and has not",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "an older lease comes back long after the host gave the role up, and each connection lasts eighty seconds", Steps: breaks}},
+			[]string{"", quick, slow, beside},
+			[]string{"own_lease_back b", "read b: lease", "release b: done"},
+			"counts its slow looks from each connection", "the end: role b stands for the session * after an older lease of it has come back, and the host does not have it",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("read b 1", "host_lets_go")}, Script: rolemailruns.Script{Name: "the host lets a role go while a look names another holder, and is done with a message of before", Steps: []rolemailruns.Step{{At: 1, Do: "start"}, {At: 49.25, Do: "store", Role: "b", Messages: []string{"long"}}, {At: 70, Do: "take", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"host answers b1: handled", "the host lets role b go", "read b: lease", "release b epoch"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 2", "request_lost")}, Script: rolemailruns.Script{Name: "the host lets a role go and asks again while a claim for new rights has no answer", Steps: []rolemailruns.Step{begins, {At: 10, Do: "rights", Rights: "other"}, {At: 12, Do: "host_release", Role: "b"}, {At: 14, Do: "host_claim", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"claim b soft", "== rights", "claim b soft", "host_release b", "host_claim b", "claim b soft", "claim b: held"},
+			"releases a role that the host has asked for again", "at the end: the host wants role * and nobody else holds it, and the session does not hold it",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "a claim by force waits, and the rights change", Steps: []rolemailruns.Step{begins, {At: 3, Do: "host_release", Role: "b"}, {At: 6, Do: "take", Role: "b"}, {At: 8.9, Do: "claims_wait", For: 60}, {At: 9, Do: "host_claim", Role: "b"}, {At: 10, Do: "host_claim", Role: "b", ByForce: true}, {At: 11, Do: "rights", Rights: "other"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"claim b: unavailable", "read b: lease", "== rights", "claim b hard", "host is told: b held"},
+			"forgets under new rights that its claim was by force", "at the end: the host has asked for role * by force, and no claim by force has gone out for it",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 2", "answer_lost")}, Script: rolemailruns.Script{Name: "a claim by force wins without an answer, and the host asks once more and hands the role back", Steps: []rolemailruns.Step{begins, {At: 3, Do: "host_release", Role: "b"}, {At: 6, Do: "take", Role: "b"}, {At: 9, Do: "host_claim", Role: "b", ByForce: true}, {At: 10, Do: "host_claim", Role: "b", ByForce: true}, {At: 11, Do: "host_hand_back", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"claim b hard", "host_hand_back b", "release b epoch"},
+			"keeps its wish by force after the host gave the role up", "at the end: the session still holds role *, which it should not",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("host b 1", "host_not_given")}, Script: rolemailruns.Script{Name: "the last message of a page cannot be given", Steps: []rolemailruns.Step{begins, {At: 5, Do: "store", Role: "b", Messages: []string{"plain"}}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"the host does not get b1", "host gets b1"},
+			"reads on in the very moment in which a handing over fails", "the limits: the next page of *'s mail is read, and the host has not had * of the page before",
+		},
+		{
+			rolemailruns.Run{Stuck: "claim b", Script: rolemailruns.Script{Name: "no claim has an answer, and the host lets the role go and asks again at once", Steps: []rolemailruns.Step{begins, {At: 78, Do: "host_release", Role: "b"}, {At: 78, Do: "host_claim", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"host_release b", "host_claim b", "host is told: b no answer"},
+			"counts the two minutes on from before the host let the role go", "only what it has to hear: the host is told that role * has no answer, and it has waited for *",
+		},
+		{
+			rolemailruns.Run{Stuck: "claim b", Script: rolemailruns.Script{Name: "no claim has an answer, and the host hands the role back and asks by force ten seconds later", Steps: []rolemailruns.Step{begins, {At: 78, Do: "host_hand_back", Role: "b"}, {At: 88, Do: "host_claim", Role: "b", ByForce: true}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"host_hand_back b", "host_claim b", "host is told: b no answer"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Stuck: "claim b", Script: rolemailruns.Script{Name: "the host has heard that no claim has an answer, lets the role go and asks again", Steps: []rolemailruns.Step{begins, {At: 300, Do: "host_release", Role: "b"}, {At: 310, Do: "host_claim", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"host is told: b no answer", "host_release b", "host_claim b"},
+			"says only once for a claim that it has no answer, also where the host let the role go in between", "at the end: a call of role * has had no answer for *, and the host has not heard it",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "the host asks for a role that another session has, and no claim waits", Steps: []rolemailruns.Step{{Do: "take", Role: "b"}, {At: 1, Do: "start"}, {At: 30, Do: "host_claim", Role: "b"}, {At: 600, Do: "let_go", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"claim b: refused", "host is told: b lost"},
+			"asks who has the role before a soft claim, and lets its wish go by the answer", "epoch: the host has asked for role *, no other call on its holder is open, and no claim has gone out for it",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "the host asks once more while a look is out beside a claim that waits", Steps: []rolemailruns.Step{{Do: "take", Role: "b"}, {At: 1, Do: "start"}, {At: 29.9, Do: "claims_wait", For: 400}, {At: 30, Do: "host_claim", Role: "b"}, {At: 91.05, Do: "host_claim", Role: "b"}, {At: 600, Do: "let_go", Role: "b"}}}},
+			[]string{"", quick, beside},
+			[]string{"claim b: unavailable", "read b: lease", "host is told: b lost"},
+			"lets its wish go by a look from before the host's last word", "epoch: the host has asked for role *, no other call on its holder is open, and no claim has gone out for it",
+		},
+		{
+			rolemailruns.Run{Script: of("a session has handed the role back a minute before the host claims it")},
+			[]string{"", quick, slow, beside},
+			[]string{"claim b: refused", "host is told: b pending", "claim b: held"},
+			"claims once more at once where a role is being given up", "no spin: the same claim of b goes again after *, and nothing had moved",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "the service refuses each claim in the own name, and the host lets the role go for a while", Steps: []rolemailruns.Step{begins, {At: 5, Do: "own_name", For: 300}, {At: 6, Do: "host_claim", Role: "b"}, {At: 100, Do: "host_release", Role: "b"}, {At: 250, Do: "host_claim", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"claim b: refused", "host_release b", "claim b: refused", "claim b: held"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "the host has heard that the role stands still, lets it go and asks again, and each claim is still refused in the own name", Steps: []rolemailruns.Step{begins, {At: 5, Do: "own_name", For: 700}, {At: 6, Do: "host_claim", Role: "b"}, {At: 200, Do: "host_release", Role: "b"}, {At: 250, Do: "host_claim", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"claim b: refused", "host is told: b no answer", "host_release b", "claim b: refused", "host is told: b no answer", "claim b: held"},
+			"counts the refusals in its own name on after the host gave the role up", "only what it has to hear: each claim of role b was refused in the session's own name for *, and the host has not heard that it stands still",
+		},
 		{
 			rolemailruns.Run{Stuck: "read b", Script: rolemailruns.Script{Name: "a role is given up behind a look", Steps: []rolemailruns.Step{begins, {At: 100, Do: "host_release", Role: "b"}}}},
 			[]string{"", quick, slow, beside},
@@ -291,6 +497,24 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 			nil,
 			"", "",
 		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("catchup a 5", "answer_unreadable")}, Script: of("two pages in a row show a new gap")},
+			[]string{"", quick, slow, beside},
+			[]string{"catchup a: an answer that cannot be read"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("catchup a 2", "answer_lost")}, Script: of("the mail is lost while a message is put off")},
+			[]string{"", quick, slow, beside},
+			nil,
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("catchup a 2", "request_late")}, Script: of("a page shows a new gap, and the next one comes after a whole read")},
+			[]string{"", quick, slow, beside},
+			nil,
+			"", "",
+		},
 	} {
 		t.Run(order.run.Script.Name, func(t *testing.T) {
 			for _, how := range order.right {
@@ -308,6 +532,32 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 				t.Errorf("%q fails by %q, want %q\n%s", order.broken, out.Broken, order.text, strings.Join(out.Log, "\n"))
 			}
 		})
+	}
+}
+
+func TestAReleaseGoesAgainBehindTheReceiptsOnANewConnection(t *testing.T) {
+	runs := read(t)
+	lost := runs.Faults[slices.IndexFunc(runs.Faults, func(f rolemailruns.Fault) bool { return f.Name == "request_lost" })]
+	for _, gives := range []string{"host_release", "host_hand_back"} {
+		for answered, after := range map[string]string{"after a second": `1`, "after four seconds": `4`, "never": `600`} {
+			t.Run(gives+", the receipt is answered "+answered, func(t *testing.T) {
+				t.Parallel()
+				run := rolemailruns.Run{Faults: []rolemailruns.At{{Call: "receipt b 1", Fault: lost}, {Call: "receipt b 2", Fault: lost}, {Call: "receipt b 3", Fault: lost}, {Call: "release b 1", Fault: lost}}}
+				script := `{"slow": {"receipt b": ` + after + `}, "steps": [{"do": "store", "role": "b", "messages": ["plain"]}, {"at": 1, "do": "start"}, {"at": 4.5, "do": "` + gives + `", "role": "b"}, {"at": 26, "do": "host_claim", "role": "b"}, {"at": 27, "do": "break"}]}`
+				if err := json.Unmarshal([]byte(script), &run.Script); err != nil {
+					t.Fatal(err)
+				}
+				for _, how := range []string{"", quick, slow, beside} {
+					if out := rolemailruns.Play(t, runs, run, sampleWaits, start(how)); len(out.Broken) > 0 || out.Missed {
+						t.Errorf("%q fails by %q, or misses a fault: %t\n%s", how, out.Broken, out.Missed, strings.Join(out.Log, "\n"))
+					}
+				}
+				out := rolemailruns.Play(t, runs, run, sampleWaits, start("sends its release beside its receipts on a new connection"))
+				if !slices.ContainsFunc(out.Broken, func(b string) bool { return strings.Contains(b, "has had no answer there for less than") }) {
+					t.Errorf("a release beside the receipt is not found: %q\n%s", out.Broken, strings.Join(out.Log, "\n"))
+				}
+			})
+		}
 	}
 }
 
@@ -415,7 +665,7 @@ var brokenClients = []struct{ how, run, text string }{
 	{"takes a pending role by force", "gaps beside a loss/as it stands", "epoch: a claim of * goes out by force, and the host has not asked for that"},
 	{"takes a refused role by force", "a lost role/as it stands", "epoch: a claim of * goes out by force, and the host has not asked for that"},
 	{"claims again without a pause", "the leases are lost/as it stands", "no spin: a claim of * follows a claim_again or no_lease * after the last such claim"},
-	{"ends the pause of a claim at a new connection", "the leases are lost/as it stands", "no spin: a claim of * follows a claim_again or no_lease * after the last such claim"},
+	{"forgets the pauses of its claims at a new connection", "the leases are lost/as it stands", "no spin: a claim of * follows a claim_again or no_lease * after the last such claim"},
 	{"claims a role that is not allowed on a new connection", "hidden mail in front/as it stands", "only what it may get: a claim of * goes out after a not_allowed for the present rights"},
 	{"goes on after not_allowed", "the rights shrink/claim b 1, answer_late", "only what it may get: a claim of * goes out after a not_allowed for the present rights"},
 	{"releases at once a role whose lease is gone", "gaps beside a loss/host a, never answered", "the end: role * is released * after the host gave it up, while * is open"},
@@ -453,6 +703,28 @@ var brokenClients = []struct{ how, run, text string }{
 	{"does not repeat a heartbeat without an answer", "the rights change twice/heartbeat, never answered", "heartbeat again: the * without an answer has not gone again after *"},
 	{"sends the end only once", "the program ends/end 1, answer_lost", "heartbeat again: the * without an answer has not gone again after *"},
 	{"takes an old heartbeat's answer for the newest one's", "the rights change twice/heartbeat 3, request_late", "heartbeat again: the * without an answer has not gone again after *"},
+	{"waits for a push while no heartbeat is answered", "the host puts off/heartbeat, never answered", "at the end: * is still in the mailbox; the host's record of it is *"},
+	{"reads the mail every 30 seconds while no heartbeat is answered", "the host puts off/heartbeat, never answered", "no spin: the mail of * is read again * after the last time while no heartbeat is answered, and nothing asked for either"},
+	{"reads the mail every 85 seconds while no heartbeat is answered", "the host puts off/heartbeat, never answered", "no spin: the mail of * is read again 1m25* after the last time while no heartbeat is answered, and nothing asked for either"},
+	{"looks no more once its quick looks are over", "an older lease comes back long after the host gave the role up/as it stands", "the end: role b stands for the session * after an older lease of it has come back, and the host does not have it"},
+	{"frees a late epoch that the host has handed back", "an older lease comes back long after the host handed the role back/as it stands", "the end: role b goes by release, and it should by hand_back"},
+	{"ends its wish by the newest refusal", "a claim without an answer can still win when its holder lets go/claim b 2, request_lost", "no early end: the host hears that role b is lost, and a claim of * before can still win"},
+	{"looks with each heartbeat for as long as it runs", "an older lease comes back long after the host gave the role up/as it stands", "no spin: a read asks who holds role b * after the last answer, and nothing has moved for *"},
+	{"reads on after a page with a new gap", "the mail is lost, and a page after a push shows it/as it stands", "only a new read: the host gets *, which no page brought in the present hold, connection and rights"},
+	{"leaves out a page with a new gap and waits for the next push", "the mail is lost, and a page after a push shows it/as it stands", "only a new read: a page has shown a new gap of a, and * later the mail is not read from its start"},
+	{"leaves out a page with a new gap and reads on from there", "the mail is lost, and a page after a push shows it/as it stands", "only a new read: the mail of a is read on, and the last page has shown a new gap"},
+	{"gives the page that shows a new gap", "the mail is lost between two pages, and a new message has a lower number/as it stands", "only a new read: the host gets *, which no page brought in the present hold, connection and rights"},
+	{"takes a gap for new until the host has saved it", "the mail is lost between two pages, and a new message has a lower number/as it stands", "each on its own: * could go to the host for *, and has not"},
+	{"sorts by number across a loss of the mail", "the mail is lost while messages from before still wait in the library/as it stands", "order: the host gets * before *"},
+	{"takes an open gap for a later one once the connection has broken", "the mail is lost twice, and the connection breaks while the host has the first gap/as it stands", "each on its own: * could go to the host for *, and has not"},
+	{"gives a gap only once the host has saved the older one", "the mail is lost twice, and the connection breaks while the host has the first gap/as it stands", "each on its own: gap a * could go to the host for *, and has not"},
+	{"says nothing of a standstill once the host has heard pending", "another process has the role, and then the service refuses each claim in the own name/as it stands", "only what it has to hear: each claim of role b was refused in the session's own name for *, and the host has not heard that it stands still"},
+	{"counts a standstill from the first answer that named the other process", "another process has the role, and then the service refuses each claim in the own name/as it stands", "only what it has to hear: the host is told that role b has no answer, and it has waited for *"},
+	{"sends its release beside its receipts on a new connection", "the host hands a role back behind a receipt without an answer, and asks for it again before a new connection/as it stands", "the end: the release of role b goes again on a new connection, and the receipt or refusal of b1 has had no answer there for less than 5s"},
+	{"forgets its receipts with the release", "the host hands a role back behind a receipt without an answer, and asks for it again before a new connection/as it stands", "the end: the release of role b goes again on a new connection, and the receipt or refusal of b1 has had no answer there for less than 5s"},
+	{"gives a new gap before what was put off", "the mail is lost while a message is put off/as it stands", "order: the host gets a gap of a before *"},
+	{"reads from the start at once after a second dropped page", "two pages in a row show a new gap/as it stands", "no spin: the mail of a is read from its start again * before the pause after a second dropped page is over"},
+	{"counts two dropped pages as in a row whatever comes between them", "a page shows a new gap, and the next one comes after the end of the mail/as it stands", "only a new read: a page has shown a new gap of a, and * later the mail is not read from its start"},
 	{"waits for more than 30 seconds with a heartbeat", "the rights shrink/heartbeat 2, answer_unavailable", "heartbeat again: the * without an answer has not gone again after *"},
 	{"waits with the end as long as the service names", "the program ends/end 1, answer_unavailable", "heartbeat again: the * without an answer has not gone again after *"},
 	{"sends a heartbeat every 200 seconds", "gaps/as it stands", "heartbeat again: no heartbeat has gone out for *"},

@@ -114,6 +114,7 @@ type world struct {
 	run    Run
 	bound  time.Duration
 	make   Start
+	real   Service
 	client Client
 	log    []string
 	broken []string
@@ -124,14 +125,17 @@ type world struct {
 	ownUntil   time.Time
 	claimsWait time.Time
 	otherGone  bool
+	otherCame  bool
 	seq        uint64
 
-	calls     int
-	count     map[string]int
-	went      []*at
-	inOrder   int
-	missed    bool
-	acted     map[string]int
+	calls   int
+	count   map[string]int
+	went    []*at
+	inOrder int
+	missed  bool
+	acted   map[string]int
+	// held are the faults that wait for an answer on the connection that stands, and free them for a later call when it breaks.
+	held      []func()
 	lastFault time.Time
 
 	out       *Outside
@@ -140,6 +144,7 @@ type world struct {
 	stopping  bool
 	ended     bool
 	beat      map[string]time.Time
+	stoodAt   time.Time
 	up        bool
 	conn      int
 	rights    string
@@ -160,13 +165,20 @@ type world struct {
 }
 
 type role struct {
-	lease *lease
-	mail  []*stored
-	gapAt uint64
+	shown   Shown
+	lease   *lease
+	written []lease
+	mail    []*stored
+	gapAt   uint64
+
+	losses, next uint64
+	lossesAt     map[uint64]uint64
 
 	wanted bool
 	forced time.Time
 	gaveUp time.Time
+	// askedAgain is when the host last asked for the role after it had let it go.
+	askedAgain time.Time
 
 	gapsSaved []uint64
 
@@ -183,12 +195,16 @@ type role struct {
 type reading struct {
 	reached uint64
 	over    bool
+	losses  uint64
 }
 
 type namedGap struct {
 	after, bound uint64
 	came         bool
+	isPassed     bool
 }
+
+type openClaim struct{ at, told time.Time }
 
 type present struct {
 	told Told
@@ -200,16 +216,18 @@ type present struct {
 	worksUntil time.Time
 
 	gapsGiven []uint64
+	gapsShown []uint64
 	gapsKnown map[uint64]namedGap
 	gapsDue   []uint64
 	reading   reading
-	unhanded  map[string]time.Time
+	unhanded  map[string]bool
 	savedHere []uint64
 
 	back, taken, carried, onWay int
 	putOff                      *hostCall
 	gapsOff                     []*hostCall
-	lastOff                     time.Time
+	olderGapOff                 bool
+	lastOff, takenAt            time.Time
 
 	heard, goes   uint64
 	readFor       int
@@ -226,6 +244,7 @@ type present struct {
 	toldToClaim   bool
 	claimDueAt    time.Time
 	claimedAsTold time.Time
+	claimedOn     int
 	lost          bool
 	askMode       string
 	askAt         time.Time
@@ -233,8 +252,13 @@ type present struct {
 	twiceAt       time.Time
 	isUp          bool
 	claimMode     string
+	claimsOut     []time.Time
+	unsettled     []openClaim
+	keptOpen      bool
+	noneSince     bool
 	askSent       bool
 	heldSinceAsk  bool
+	isGranted     bool
 	askUnclear    bool
 	mayLose       bool
 	mayPend       bool
@@ -249,9 +273,14 @@ type present struct {
 	mayReadAt     time.Time
 	notAllowedAt  time.Time
 	otherAt       time.Time
+	isOthers      bool
+	unreadAt      time.Time
+	unreadEndAt   time.Time
 	readAt        time.Time
 	ownAt, whoAt  time.Time
 	claimedAgain  time.Time
+	// returnedAt is when a soft claim was last refused in the name of a session that has handed the role back.
+	returnedAt time.Time
 
 	holdOpen, mailOpen *sent
 	unanswered, owed   map[string]time.Time
@@ -259,14 +288,33 @@ type present struct {
 	besideFrom         time.Time
 	steppedAt          time.Time
 	ownSince           time.Time
-	yields             bool
-	givenUp            bool
-	keeper             bool
-	keeperRead         bool
-	ifEpoch            *uint64
-	toldAt             time.Time
-	newerTold          int
-	pushedAt           time.Time
+	// pendsBy is when an answer last named another process of this session, or a live session that has handed the role back: a host that has
+	// heard pending knows why the role stands until then.
+	pendsBy    time.Time
+	yields     bool
+	givenUp    bool
+	keeper     bool
+	keeperRead bool
+	ifEpoch    *uint64
+	// found is the epoch that the first read after the host's last word has named, none where it says no_lease: a claim by force names it.
+	found   *uint64
+	isFound bool
+	// foundNone says that the last read since that word said no_lease, mayForce that the claim for a word by force went softly for it, and
+	// namelessAt is when that one was refused without a name: one claim by force without an epoch may follow.
+	foundNone    bool
+	mayForce     bool
+	namelessAt   time.Time
+	toldAt       time.Time
+	newerTold    int
+	pushedAt     time.Time
+	beatCauses   int
+	readCauses   int
+	droppedAt    time.Time
+	rowMayBeOver bool
+	dropOpen     bool
+	startFrom    time.Time
+	idleAt       time.Time
+	movedAt      time.Time
 }
 
 type known struct {
@@ -286,8 +334,10 @@ type known struct {
 
 	sentAt   map[string]going
 	lastSent map[string]time.Time
-	notUntil map[string]time.Time
-	dead     map[string]bool
+	// firstHere is when each call first went out on the connection that stands.
+	firstHere map[string]time.Time
+	notUntil  map[string]time.Time
+	dead      map[string]bool
 }
 
 func (w *world) say(format string, args ...any) {
@@ -362,14 +412,19 @@ func (w *world) fault(kind, l string) *at {
 
 func (w *world) meetsAfter(a *at, name string, d time.Duration, holds func() bool, then func()) {
 	due := a.due.Fault.Name == name && w.isDue(a.due)
+	free := func() {
+		if due {
+			w.acted[a.due.Call]--
+			due = false
+		}
+	}
 	if due {
 		w.acted[a.due.Call]++
+		w.held = append(w.held, free)
 	}
 	w.later(d, func() {
 		w.mu.Lock()
-		if due {
-			w.acted[a.due.Call]--
-		}
+		free()
 		acts := holds() && w.meets(a, name)
 		w.mu.Unlock()
 		if acts && then != nil {
@@ -428,6 +483,9 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 	w.judgeCall(c, rights)
 	r, k, sentAt := w.of[c.l], c.key(), time.Now()
 	c.period = r.period
+	if _, open := r.unanswered[k]; !open && verb == native.RoleCallVerbClaim {
+		w.judgeStill(c.l)
+	}
 	for _, open := range []map[string]time.Time{r.unanswered, r.owed} {
 		if _, ok := open[k]; !ok {
 			open[k] = sentAt
@@ -435,6 +493,9 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 	}
 	if _, ok := r.began[k]; !ok {
 		r.began[k] = sentAt
+	}
+	if w.lastSent[k].Before(w.upAt) {
+		w.firstHere[k] = sentAt
 	}
 	w.lastSent[k] = sentAt
 	if !w.up {
@@ -564,6 +625,10 @@ func (w *world) breakConnection() {
 	w.say("== the connection breaks")
 	w.up = false
 	w.conn++
+	for _, free := range w.held {
+		free()
+	}
+	w.held = nil
 	w.giveUpOpen()
 	client, out := w.client, w.out
 	w.mu.Unlock()
@@ -642,6 +707,9 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 			} else {
 				w.beat[key] = time.Now()
 			}
+			if w.real != nil {
+				w.real.Beat(o.env.Session, o.env.Process, end)
+			}
 		})
 	}
 	reply := func(b Beat, retry, after time.Duration) {
@@ -652,6 +720,9 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 				return
 			}
 			w.say("     %s: %s", kind, b)
+			if b == Stands {
+				w.stoodAt = time.Now()
+			}
 			if (b == Stands || b == Ended || b == Refused) && under == w.reconnects {
 				w.beatOwed = false
 			}
@@ -699,11 +770,11 @@ func (w *world) standing() standing { return standing{w.conn, w.reconnects} }
 
 func (w *world) forget() {
 	for _, r := range w.of {
-		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, unhanded: map[string]time.Time{}, gapsKnown: map[uint64]namedGap{}, began: map[string]time.Time{}, steppedAt: time.Now()}
+		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, unhanded: map[string]bool{}, gapsKnown: map[uint64]namedGap{}, began: map[string]time.Time{}, steppedAt: time.Now()}
 	}
 	w.known = known{
 		waits: map[string]bool{}, untaken: map[string]bool{}, decidedAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, firstPages: map[string]int{}, heldAtStop: map[string]bool{}, ready: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
-		sentAt: map[string]going{}, lastSent: map[string]time.Time{}, notUntil: map[string]time.Time{}, dead: map[string]bool{},
+		sentAt: map[string]going{}, lastSent: map[string]time.Time{}, firstHere: map[string]time.Time{}, notUntil: map[string]time.Time{}, dead: map[string]bool{},
 	}
 }
 
@@ -730,6 +801,7 @@ func (w *world) start(previous string) {
 		}
 	}
 	w.up, w.stopping, w.ended, w.beaten, w.upAt = true, false, false, false, time.Now()
+	w.stoodAt = w.upAt
 	w.say("== %s starts in session %d", env.Process, w.sessions+1)
 	o := &Outside{world: w, env: env}
 	w.out = o
