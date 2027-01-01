@@ -921,7 +921,7 @@ What each part is for:
   `owner-alone`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` normally runs the project's `default_steps`.
-  Put a `tester` or `reviewer` after each implementation in `default_steps` so the default plan checks its work.
+  Arrange `default_steps` so a later task checks each implementation in the generated plan.
   `legion config check` reports a missing check.
   At startup Legion logs the same warning and continues work on plans it has already selected.
   It tells an issue's architect why it cannot select an unchecked default plan.

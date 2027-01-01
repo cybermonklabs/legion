@@ -1686,7 +1686,7 @@ func TestRegisterPlanRelaysDispatchAttestationRefusalOnce(t *testing.T) {
 		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, Task: "@plan", Current: true}},
 	}
 	d.giveAuthoredPlan(planDoc, 1, authoredPlanBlock("work", "implementer"))
-	const reason = "plan input: task work has no independent attester. Add a testing or review task whose attests names work."
+	const reason = "plan input: no task checks work. Add a task whose attests names work."
 	d.selectPlan = func(request planSelection, _ *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error) {
 		if request.write.PlanAttempt != attempt || request.write.ArchitectSession != architect.session {
 			t.Fatalf("Dispatch did not receive the held plan attempt and architect's session: %+v", request.write)
