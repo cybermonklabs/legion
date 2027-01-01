@@ -3,6 +3,7 @@ package prompts
 import (
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -139,10 +140,13 @@ func TestOnlyTheFixAgentPushesToTheBranchDuringACIFix(t *testing.T) {
 	}
 }
 
-// The reviewer sends `pass` or `fail` to Dispatch, and its GitHub review decides nothing. So no
-// sentence of the reviewer's composed text, in either review mode, uses a form of the word approve,
-// or the words request changes or changes requested in any spelling. The one exception is a sentence
-// about the approvals that Dispatch records for a spec or a plan.
+// The reviewer sends `pass` or `fail` to Dispatch as its verdict. So no sentence of the reviewer's
+// composed text, in either review mode and with either backend's part, uses a form of the word
+// approve, or the words request changes or changes requested in any spelling
+// (dispatch://INFRA-4192/spec#b-r-reviewer-verdict). The one exception is a sentence about the
+// approvals that Dispatch records for a spec or a plan. The rule for a merge of the base keeps its
+// words until INFRA-4192's B rewrites it (R5: "Both branches of the forward-merge rule key on the
+// verdict that the reviewer sent at the earlier head"), and B deletes forwardMergeUntilB.
 func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 	t.Parallel()
 	specOrPlanApprovals := []string{
@@ -152,9 +156,18 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 		"If no approval applies, use the spec at the issue's entry to `in_progress`.",
 		"Act on those requests only after the new spec version is approved.",
 		"The issue's architect decides scope, approved design, plan authority and departures.",
-		"Check the edit against what a standing decision depended on: an approval that Dispatch records for a spec or a plan, or a review's `pass`.",
+		"A standing decision is an approval that Dispatch records for a spec or a plan, or a review that passed.",
 	}
-	words := regexp.MustCompile(`(?i)approv\w*|request\w*[\s_-]+changes|changes[\s_-]+request\w*`)
+	forwardMergeUntilB := []string{
+		"A merge of the base under a standing approval.",
+		"Compare the pull request's own changes with the changes that the earlier approval covered.",
+		"A resolution that only combines the approved changes with the changes from the base adds no new pull request change.",
+		"If the merge introduces a defect, or loses required work from either parent, post `REQUEST_CHANGES`.",
+		"If `reviewDecision` is `APPROVED` and the earlier approval covers all of the pull request's own changes, post one `COMMENT` review that names the merge you read.",
+		"Do not post a new `APPROVE`.",
+		"This includes a repository that requires a fresh approval after a push.",
+	}
+	words := regexp.MustCompile(`(?i)approv\w*|\brequest(?:s|ed|ing)?[\s\pZ_*-]*(?:for[\s\pZ_*-]+)?changes\b|\bchanges[\s\pZ_*-]*request(?:s|ed|ing)?\b`)
 	for _, review := range reviews {
 		t.Run(string(review), func(t *testing.T) {
 			t.Parallel()
@@ -171,18 +184,23 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := string(body)
-			for _, part := range []string{"reviewer.md", "pod.md", "common.md"} {
-				if first, _, _ := strings.Cut(rolePart(t, part), "\n"); !strings.Contains(text, first+"\n") {
-					t.Fatalf("the reviewer's text in %s mode lacks the first line of %s, %q, so it cannot show what that part says", review, part, first)
+			for _, backend := range []string{"claude-mechanics.md", "codex-mechanics.md"} {
+				part, err := os.ReadFile(composer.Part(backend))
+				if err != nil {
+					t.Fatal(err)
 				}
+				text += "\n" + string(part)
 			}
-			for _, sentence := range specOrPlanApprovals {
-				text = strings.ReplaceAll(text, sentence, "")
-			}
-			for number, line := range strings.Split(text, "\n") {
-				if found := words.FindAllString(line, -1); len(found) != 0 {
-					t.Errorf("the reviewer's text in %s mode, line %d, uses %q; want no form of approve and no request changes outside a sentence on a spec or plan approval: %s", review, number+1, found, line)
+			for _, sentence := range slices.Concat(specOrPlanApprovals, forwardMergeUntilB) {
+				if count := strings.Count(text, sentence); count != 1 {
+					t.Errorf("the reviewer's text in %s mode holds %q %d times; want it once, the one copy the list exempts", review, sentence, count)
 				}
+				text = strings.Replace(text, sentence, "", 1)
+			}
+			lines := strings.Split(text, "\n")
+			for _, at := range words.FindAllStringIndex(text, -1) {
+				number := strings.Count(text[:at[0]], "\n")
+				t.Errorf("the reviewer's text in %s mode, line %d, uses %q; want no form of approve and no request changes outside a listed sentence: %s", review, number+1, text[at[0]:at[1]], lines[number])
 			}
 		})
 	}
