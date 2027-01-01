@@ -290,7 +290,6 @@ interface FirstPlace {
   readonly height: number;
 }
 
-/** From the first paint on, the page keeps where each row and statement was first drawn. */
 async function keepFirstPlaces(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const first: Record<string, FirstPlace> = {};

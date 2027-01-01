@@ -49,10 +49,6 @@ export function furtherSources(tree: AssembledTree, row: TreeRow): readonly stri
   return found;
 }
 
-/** The row above a statement that decided it: the nearest answered question or person's post,
- *  past agents' posts and other statements; a question answered after the statement was written
- *  gives its answer, and a constraint is what forced the statement. An open question, a check or
- *  the top of the tree above it gives none. */
 function decisionAbove(tree: AssembledTree, row: TreeRow): string | undefined {
   for (let up = row.parent; up !== null; ) {
     const above = tree.rows.get(up);
@@ -69,8 +65,6 @@ function decisionAbove(tree: AssembledTree, row: TreeRow): string | undefined {
   return undefined;
 }
 
-/** The decisions of a statement, each once: the one above it in the tree, then each node its
- *  `informed_by` names, in that order. */
 export function decisionsOf(tree: AssembledTree, row: TreeRow): readonly string[] {
   return decisionsWith(decisionAbove(tree, row), tree, row);
 }
@@ -84,14 +78,10 @@ function decisionsWith(
   return above === undefined ? further : [above, ...further];
 }
 
-/** What the Spec draws beside a statement: its decisions, and where no decision is above it, the
- *  row it stands under in that place, as the Spec drew it before. */
 export function besideOf(tree: AssembledTree, row: TreeRow): readonly string[] {
   return decisionsWith(decisionAbove(tree, row) ?? row.parent ?? undefined, tree, row);
 }
 
-/** The decisions of a statement that the tree does not already draw it under: neither a row above
- *  it nor the answer of a question above it. */
 export function decisionsNotAbove(tree: AssembledTree, row: TreeRow): readonly string[] {
   const above = new Set<string>();
   for (let up = row.parent; up !== null; up = tree.rows.get(up)?.parent ?? null) above.add(up);
@@ -106,8 +96,6 @@ export interface SpecGroup {
   readonly requirements: readonly string[];
 }
 
-/** The standing statements in the tree's order, each run with the same rows beside it as one
- *  group. */
 export function specGroups(tree: AssembledTree): readonly SpecGroup[] {
   const groups: { beside: readonly string[]; requirements: string[] }[] = [];
   for (const row of rowsOf(tree, "requirement")) {
@@ -121,8 +109,6 @@ export function specGroups(tree: AssembledTree): readonly SpecGroup[] {
   return groups;
 }
 
-/** Each statement's and check's address with its first words, so that a row's words that cite it
- *  read those words from the tree and not from a read. */
 export function rowWordsOf(tree: AssembledTree, max: number): ReadonlyMap<string, string> {
   const words = new Map<string, string>();
   for (const id of tree.order) {

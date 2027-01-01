@@ -12,9 +12,6 @@ const DecidedContext = createContext<DecidedShape | null>(null);
 
 export const DecidedProvider = DecidedContext.Provider;
 
-/** Under a statement, one quiet line for each decision of it that the tree does not already draw
- *  it under; the line names the decision's question and opens its row. A statement with none draws
- *  nothing. */
 export function TreeDecided({ row }: { readonly row: TreeRow }): ReactNode {
   const shape = useContext(DecidedContext);
   if (shape === null || row.kind !== "requirement") return null;
