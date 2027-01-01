@@ -642,7 +642,7 @@ export function AskBody({
     const replyControl = (look: "card-secondary" | "secondary" | "secondary-small") => (
       <RefusableButton
         busy={askReplyOut ? ASK_FORM_WORDS.sending : uploading ? ASK_FORM_WORDS.reply : undefined}
-        held={refusing}
+        held={refusing || submitGuard.holds("ask reply")}
         look={look}
         onPress={() => sendClarification()}
         onRefusedPress={refusedPress.reply}
@@ -673,7 +673,7 @@ export function AskBody({
                 ? ASK_FORM_WORDS.answer_anyway
                 : undefined
           }
-          held={refusing}
+          held={refusing || submitGuard.holds("answer")}
           look={outline ? "secondary-small" : "secondary"}
           onPress={() => sendAnswer(words.read(), answerPress.take())}
           onRefusedPress={refusedPress.anyway}
@@ -797,7 +797,7 @@ export function AskBody({
                       ? ASK_APPROVAL_WORDS.send_changes
                       : undefined
                 }
-                held={refusing}
+                held={refusing || submitGuard.holds("answer")}
                 look="card"
                 onRefusedPress={refusedPress.answer}
                 refusal={answerRefusal}
@@ -819,7 +819,7 @@ export function AskBody({
                       ? ASK_APPROVAL_WORDS.reply
                       : undefined
                 }
-                held={refusing}
+                held={refusing || submitGuard.holds("ask reply")}
                 look="card-secondary"
                 onPress={() => sendClarification()}
                 onRefusedPress={refusedPress.reply}
@@ -831,7 +831,7 @@ export function AskBody({
               </RefusableButton>
               <AskMenuButton look="card" menu={menu} menuOnly />
               {approvalFoot({
-                held: askReplyOut || uploading,
+                held: askReplyOut || uploading || submitGuard.holds("approve"),
                 note: words.read,
                 onRefusedPress: refusedPress.approve,
                 refusal: approveRefusal,

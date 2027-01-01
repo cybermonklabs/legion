@@ -33,6 +33,7 @@ import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
+import { SECOND_PRESS_MS } from "../features/writes/second-press";
 import { commentDeliveryFields } from "./comment-fixture";
 import { realClock, tick } from "./fake-clock";
 import { afterFrameAndTasks } from "./frames";
@@ -895,6 +896,100 @@ test("AskCard sends the answer on Ctrl+Shift+Enter but not on plain Enter", asyn
         { selected: [], text: "Take the third path\n", expected_edited_at: null },
       ])
     );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("AskCard on a free-text ask posts Ctrl+Enter as a reply, and Ctrl+Shift+Enter after it records the new words as the answer", async () => {
+  const user = userEvent.setup();
+  const answerCalls: AnswerAskInput[] = [];
+  const replyCalls: CreateCommentInput[] = [];
+  const input = ask();
+  answerAskAnswers().mockImplementation(async (_id, submission) => {
+    answerCalls.push(submission);
+    return answered(input, submission.selected, submission.text ?? null);
+  });
+  answerIssueComments().mockImplementation(async (_issueKey, replyInput) => {
+    replyCalls.push(replyInput);
+    return reply({ ask_id: replyInput.ask_id, body: replyInput.body });
+  });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+
+  try {
+    const field = view.getByLabelText("Reply or answer");
+    await user.click(field);
+    await user.paste("Which runs are there?");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() =>
+      expect(replyCalls).toEqual([{ ask_id: "ask-1", body: "Which runs are there?" }])
+    );
+    await waitFor(() => expect(field).toHaveProperty("value", ""));
+    await waitFor(
+      () => expect(view.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-busy"),
+      { timeout: SECOND_PRESS_MS + 1_000 }
+    );
+    await user.click(field);
+    await user.paste("Use run 7.");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
+    await waitFor(() =>
+      expect(answerCalls).toEqual([{ selected: [], text: "Use run 7.", expected_edited_at: null }])
+    );
+    expect(replyCalls).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("AskCard holds Answer busy, visibly and to assistive tech, for the second after a reply lands, so a press in that second is not dropped unseen, and frees it after", async () => {
+  const user = userEvent.setup();
+  const answerCalls: AnswerAskInput[] = [];
+  const replyCalls: CreateCommentInput[] = [];
+  const input = ask();
+  answerAskAnswers().mockImplementation(async (_id, submission) => {
+    answerCalls.push(submission);
+    return answered(input, submission.selected, submission.text ?? null);
+  });
+  answerIssueComments().mockImplementation(async (_issueKey, replyInput) => {
+    replyCalls.push(replyInput);
+    return reply({ ask_id: replyInput.ask_id, body: replyInput.body });
+  });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+
+  try {
+    const field = view.getByLabelText("Reply or answer");
+    const answer = view.getByRole("button", { name: "Answer" });
+    expect(answer).not.toHaveAttribute("aria-busy");
+    await user.click(field);
+    await user.paste("Which runs are there?");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() =>
+      expect(replyCalls).toEqual([{ ask_id: "ask-1", body: "Which runs are there?" }])
+    );
+    await waitFor(() => expect(field).toHaveProperty("value", ""));
+    await user.paste("Use run 7.");
+    expect(field, "the field takes words while Answer is held").toHaveProperty(
+      "value",
+      "Use run 7."
+    );
+    expect(answer, "Answer reads busy in the second after the reply lands").toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    expect(answer).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
+    await user.click(answer);
+    expect(answerCalls, "a press on the held Answer sends nothing").toEqual([]);
+
+    await waitFor(() => expect(answer).not.toHaveAttribute("aria-busy"), {
+      timeout: SECOND_PRESS_MS + 1_000,
+    });
+    expect(answer).not.toHaveAttribute("aria-disabled");
+    await user.click(answer);
+    await waitFor(() =>
+      expect(answerCalls).toEqual([{ selected: [], text: "Use run 7.", expected_edited_at: null }])
+    );
+    expect(replyCalls).toHaveLength(1);
   } finally {
     view.unmount();
   }

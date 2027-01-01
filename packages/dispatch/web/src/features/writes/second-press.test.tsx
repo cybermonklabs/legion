@@ -1944,7 +1944,7 @@ test("a late answer moves the next question up under a card that stays", async (
   await tick(5_000);
   await press("Answer first");
   await tick(3_000);
-  box.landing.get("first")?.();
+  act(() => box.landing.get("first")?.());
   await tick(300);
   await press("Answer second");
   expect(box.sent).toEqual(["first"]);

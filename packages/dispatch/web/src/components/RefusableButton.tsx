@@ -81,9 +81,11 @@ export function RefusableButton({
   return (
     <>
       <button
+        aria-busy={busy !== undefined || (held && refusal === null) ? true : undefined}
         aria-describedby={reasonId}
         aria-disabled={refusal === null && busy === undefined && !held ? undefined : true}
         className={`${(tooltips ? LOOKS : PAGE_LOOKS)[look]} ${className}`}
+        data-busy={busy === undefined ? undefined : ""}
         onClick={(event) => {
           if (busy !== undefined) {
             event.preventDefault();

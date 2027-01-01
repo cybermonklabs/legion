@@ -1,5 +1,5 @@
 import { notifyManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { inboxKey } from "../../api/queries";
 import {
@@ -366,11 +366,12 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
         start(action);
         fn();
       },
-      restart: () => {
+      restart: (): { readonly action?: PressAction | undefined } | undefined => {
         const { sent } = presses;
-        if (sent?.item !== item) return;
+        if (sent?.item !== item) return undefined;
         sent.at = performance.now();
         sent.startedBy = "press";
+        return { action: sent.action };
       },
       send: (action: PressAction, fn: () => void) => {
         start(action);
@@ -428,6 +429,10 @@ export interface AskSubmitGuard extends Omit<SubmitGuard, "guard" | "retryLast">
   guard: (action: PressAction, fn: () => void) => boolean;
   press: (action: PressAction, fn: () => void) => void;
   retryLast: (action: PressAction, mutation: RetryableMutation) => boolean;
+  /** For SECOND_PRESS_MS after a write of this item lands, a press of another action would be
+   *  taken for a second press of the first: true for those actions, whose controls the card holds,
+   *  busy, until then. */
+  readonly holds: (action: PressAction) => boolean;
 }
 
 export function useAskSubmitGuard(
@@ -439,7 +444,10 @@ export function useAskSubmitGuard(
   const readHeld = useCardReadHold();
   const submitGuard = useSubmitGuard();
   const press = useItemPresses(askId, held, version, documents);
-  return useMemo(() => {
+  const [landed, setLanded] = useState<{ readonly action?: PressAction | undefined }>();
+  const settled = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(settled.current), []);
+  const guarded = useMemo(() => {
     const guard = (action: PressAction, fn: () => void) =>
       !readHeld() && !press.isSecond(action) && submitGuard.guard(() => press.send(action, fn));
     return {
@@ -447,13 +455,25 @@ export function useAskSubmitGuard(
       held: submitGuard.held,
       release: () => {
         submitGuard.release();
-        press.restart();
+        const write = press.restart();
+        if (write === undefined) return;
+        setLanded(write);
+        clearTimeout(settled.current);
+        settled.current = setTimeout(() => setLanded(undefined), SECOND_PRESS_MS);
       },
       press: (action: PressAction, fn: () => void) => {
         if (!readHeld()) press.press(action, fn);
       },
       cancelled: press.cancelled,
-      retryLast: (action, { retry, variables }) => variables !== undefined && guard(action, retry),
+      retryLast: (action: PressAction, { retry, variables }: RetryableMutation) =>
+        variables !== undefined && guard(action, retry),
     };
   }, [press, readHeld, submitGuard]);
+  return useMemo(
+    () => ({
+      ...guarded,
+      holds: (action: PressAction) => landed !== undefined && landed.action !== action,
+    }),
+    [guarded, landed]
+  );
 }

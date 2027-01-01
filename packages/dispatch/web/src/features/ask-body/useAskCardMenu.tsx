@@ -346,7 +346,7 @@ export function useAskCardMenu({
     split: {
       action: ASK_FORM_WORDS.answer,
       actionBusy,
-      actionHeld: refusing,
+      actionHeld: refusing || form.submitGuard.holds("answer"),
       actionMark: { "data-dd-action-name": TIMING_ACTION.askAnswer, "data-timing-submit": "" },
       actionRefusal: answerRefusal,
       groups: menuGroups,
