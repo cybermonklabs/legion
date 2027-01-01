@@ -204,7 +204,7 @@ func TestStepsWithholdRosterOnlyConversation(t *testing.T) {
 					apitest.RequireRefused(t, get, http.StatusConflict, apicode.AgentHistoryNoAnswer.Name())
 				})
 			}
-			if want := []string{liveSession, firstSession, secondSession}; version == "/api/v1" && !slices.Equal(eligible, want) {
+			if want := []string{liveSession, firstSession, secondSession}; !slices.Equal(eligible, want) {
 				t.Errorf("conversation_sessions = %v, want %v; roster-only %s and unknown %s have empty destinations", eligible, want, rosterOnly, unknown)
 			}
 		})
@@ -254,7 +254,7 @@ func checkStepsWithholdPrivateExecutingTeamConversation(t *testing.T) {
 		if len(records) != 1 || records[0].ID != attempt || records[0].Session != session {
 			t.Fatalf("%s after granting team access returned %+v, want run %s for session %s", version, records, attempt, session)
 		}
-		if version == "/api/v1" && !slices.Equal(eligible, []string{session}) {
+		if !slices.Equal(eligible, []string{session}) {
 			t.Errorf("%s after granting team access: conversation_sessions = %v, want [%s]", version, eligible, session)
 		}
 		checkStepConversationDestination(t, source.Handler, version, login, records[0].Session, root)
@@ -297,19 +297,21 @@ func TestStepsNameAConversationOnlyToAReaderWhoMayOpenIt(t *testing.T) {
 
 	check := func(t *testing.T, login string, want []string) {
 		t.Helper()
-		records, named := readStepConversations(t, rig.Handler, "/api/v1", issue, login)
-		if len(records) != 2 {
-			t.Fatalf("Steps as %s returned %+v, want the two runs", login, records)
-		}
-		if !slices.Equal(named, want) {
-			t.Errorf("Steps as %s names conversation_sessions %v, want %v", login, named, want)
-		}
-		for _, session := range []string{publicWorker, bothWorker} {
-			root := ""
-			if slices.Contains(want, session) {
-				root = roots[session]
+		for _, version := range stepRouteVersions {
+			records, named := readStepConversations(t, rig.Handler, version, issue, login)
+			if len(records) != 2 {
+				t.Fatalf("%s as %s returned %+v, want the two runs", version, login, records)
 			}
-			checkStepConversationDestination(t, rig.Handler, "/api/v1", login, session, root)
+			if !slices.Equal(named, want) {
+				t.Errorf("%s as %s names conversation_sessions %v, want %v", version, login, named, want)
+			}
+			for _, session := range []string{publicWorker, bothWorker} {
+				root := ""
+				if slices.Contains(want, session) {
+					root = roots[session]
+				}
+				checkStepConversationDestination(t, rig.Handler, version, login, session, root)
+			}
 		}
 	}
 	t.Run("while no project is private", func(t *testing.T) {
@@ -355,7 +357,14 @@ func readStepConversations(t *testing.T, handler http.Handler, version, issue, l
 	}) {
 		t.Fatalf("v2 Steps and step-tasks disagree on the recorded runs: %+v, %+v", steps, tasks)
 	}
-	return steps.Items, nil
+	runs := apitest.DecodeBody[apiissues.IssueRuns](t, get(base+"/runs?include=conversation_sessions"))
+	if got, want := sortedRunIDs(runs.Runs), sortedRunIDs(steps.Items); !slices.Equal(got, want) {
+		t.Fatalf("v2 runs answers the runs %v, want those of v2 Steps %v", got, want)
+	}
+	if runs.ConversationSessions == nil {
+		t.Fatalf("v2 runs with include=conversation_sessions answers no conversation_sessions: %+v", runs)
+	}
+	return steps.Items, *runs.ConversationSessions
 }
 
 func checkStepConversationDestination(t *testing.T, handler http.Handler, version, login, session, root string) {

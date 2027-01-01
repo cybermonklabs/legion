@@ -40,7 +40,9 @@ import (
 
 var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: apicode.StepNotFound}
 
-const stepRecordText = "attempt its place from 1 among the issue's runs of the same task, step and kind that the caller sees, rating and " +
+const stepRecordText = "attempt its place from 1 among the issue's runs of the same task, step and kind that the caller sees, " + stepMembersText
+
+const stepMembersText = "rating and " +
 	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +
 	"variant it drew there, start_commit, end_commit and fix_check the commits the run's task's head was at " +
 	"when it started and when it ended and the block id of the CI check a fix run fixes, and repo and " +
