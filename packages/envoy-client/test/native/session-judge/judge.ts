@@ -2,7 +2,7 @@ import type { HeartbeatMail, SessionLiveCopy } from "@legion/contracts/envoy-nat
 import { beatSent, heartbeatFacts, regularSent } from "./beats";
 import { sentFacts } from "./calls";
 import { connectedFacts, disconnectedFacts } from "./connection";
-import { deliveryFacts, losses, mailMissing } from "./delivery";
+import { deliveryFacts, isOnlyLive, losses, mailMissing, turnsAwayFacts } from "./delivery";
 import { claimDemands, demandFaults, owedMail } from "./demands";
 import { hearsElsewhere } from "./elsewhere";
 import { endAnswered, presenceEnds } from "./ending";
@@ -214,9 +214,17 @@ export class Judge extends Sides {
       this.fail(fault);
   }
 
-  /** @internal Whether an answer that counts has called this kind of call malformed. */
+  /** @internal Whether an answer has called this kind of call malformed. */
   isUnfit(verb: string): boolean {
-    return this.ways.some(({ bad }) => [...bad.keys()].some((key) => key.split("/")[0] === verb));
+    return this.ways.some(
+      ({ bad, isListMalformed }) =>
+        (verb === "list" && isListMalformed) ||
+        [...bad.keys()].some((key) => key.split("/")[0] === verb)
+    );
+  }
+
+  tellsUnfit(verb: string): void {
+    if (verb === "list") this.turns((facts) => ({ ...facts, isListMalformed: false }));
   }
 
   standsStill(since: number, now: number): void {
@@ -245,6 +253,14 @@ export class Judge extends Sides {
 
   said(name: string, word: "done" | "not-now", isGap: boolean, now: number): void {
     this.parts((facts) => saidIn(facts, name, word, isGap, now));
+  }
+
+  turnsAway(id: string, seen: Seen): void {
+    this.plays((facts) => turnsAwayFacts(facts, id, seen));
+  }
+
+  isOnlyLive(id: string): boolean {
+    return isOnlyLive(this.plain, id);
   }
 
   placed(seq: bigint, level: number, seen: Seen): void {
