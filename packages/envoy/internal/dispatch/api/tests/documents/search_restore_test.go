@@ -50,10 +50,15 @@ type upkeepSource struct {
 
 func openCurrent(t *testing.T) *store.Store { return storetest.Open(t) }
 
+const issueBlockerDeliveriesMigration = 20261231222745
+
 func openBefore(version int) func(*testing.T) *store.Store {
 	return func(t *testing.T) *store.Store {
 		t.Helper()
 		earlier := storetest.OpenThrough(t, storetest.MigrationBefore(t, version))
+		if _, err := storetest.MigrateVersions(t.Context(), earlier, []int{issueBlockerDeliveriesMigration}); err != nil {
+			t.Fatalf("add the function that this build's issue answers call: %v", err)
+		}
 		if _, err := earlier.BuildSearchIndexes(t.Context()); err != nil {
 			t.Fatalf("build the search indexes of the schema before %d: %v", version, err)
 		}

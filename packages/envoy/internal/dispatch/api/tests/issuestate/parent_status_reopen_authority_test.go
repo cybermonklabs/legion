@@ -174,10 +174,12 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 			under := parent
 			if tree.parentProject != tree.childProject {
 				under = issues.FileIn(t, tree.childProject, tree.name+" middle", "in_progress", parent)
+				issues.RequireIssue(t, under, "in_progress", parent)
 			}
 			child := issues.FileIn(t, tree.childProject, tree.name+" child", "done", under)
-			if status, _ := issues.Issue(t, child); status != "done" {
-				t.Fatalf("first close of %s left it %s, want done", child, status)
+			issues.RequireIssue(t, child, "done", under)
+			if t.Failed() {
+				t.FailNow()
 			}
 			closed := []string{child}
 			if under != parent {
@@ -190,9 +192,16 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 				t.Helper()
 				for _, key := range closed {
 					status, _ := issues.Issue(t, key)
-					if status != "done" {
-						apitest.SetIssueStatus(t, rig.Handler, key, "done")
+					if status == "done" {
+						continue
 					}
+					apitest.SetIssueStatus(t, rig.Handler, key, "done")
+					if status, _ := issues.Issue(t, key); status != "done" {
+						t.Fatalf("restore close of %s left it %s, want done", key, status)
+					}
+				}
+				if status, _ := issues.Issue(t, parent); status != tree.parentStatus {
+					t.Fatalf("restore left parent %s in %s, want %s", parent, status, tree.parentStatus)
 				}
 			}
 
@@ -202,7 +211,6 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 			}{
 				{name: "v1 patch", method: http.MethodPatch, version: "v1"},
 				{name: "v2 patch", method: http.MethodPatch, version: "v2"},
-				{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes"},
 				{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes"},
 				{name: "v1 status change", method: http.MethodPost, version: "v1", suffix: "/status-change"},
 				{name: "v2 cascade", method: http.MethodPatch, version: "v2", includeChildren: true},

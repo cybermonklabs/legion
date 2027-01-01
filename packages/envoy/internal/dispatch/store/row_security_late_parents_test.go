@@ -39,7 +39,7 @@ var judgedEdges = []judgedEdge{
 		children: []string{"issue_facts", "issue_filings"},
 		parents:  []string{"issues"},
 		on:       "nullif(",
-		why:      "a filer is an issue of the row's own project, and a root is an issue that the daemon or a parent link names once it exists",
+		why:      "a row that names no issue takes the marker '!', and its next write after the issue exists takes it away",
 	},
 	{
 		children: []string{"going_requests", "going_runs"},

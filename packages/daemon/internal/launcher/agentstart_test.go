@@ -51,7 +51,7 @@ func environmentIn(dir string) []string {
 }
 
 func heldRunner(m *manager, run func(context.Context, agentrun.Host, agentrun.Daemon) error) {
-	m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, daemon agentrun.Daemon) error {
+	m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, daemon agentrun.Daemon, _ agentrun.Dispatch) error {
 		return run(ctx, host, daemon)
 	}
 }
@@ -189,7 +189,7 @@ func TestOnlyOhMyPiFindsItsStateDirectoryInTheStateHome(t *testing.T) {
 			active.sessions = "postgres://unused"
 			state := filepath.Join(shimwire.EnvValue(env, "XDG_STATE_HOME"), "omp", "profiles", "legion")
 			found := make(chan error, 1)
-			m.cfg.runAgent = func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
+			m.cfg.runAgent = func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon, agentrun.Dispatch) error {
 				_, err := os.Stat(state)
 				found <- err
 				return nil

@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
+const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `', '` + model.CheckInReminded + `')`
 
 func workflowRecordVisibilitySQL(parameter string) string {
 	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
@@ -87,7 +87,7 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, events)
+	core.WriteTreesJSON(w, r, events)
 }
 
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
@@ -127,7 +127,7 @@ const directConversationEventSQL = `(e.issue_key is null and (e.type like 'messa
 // reader to (directConversationEventVisibleSQL).
 const directConversationEventsText = "A credential that names a person and lacks the person scope - a personal token " +
 	"without it, or a secrets-broker token that names a person and holds no person scope - reads no event of a " +
-	"direct conversation (a message event on no issue) with a session a secrets-broker token proved last for another " +
+	"direct conversation (a message event on no issue) with a session that now acts for another " +
 	"person, as it may not read the conversation itself (GET /api/v1/messages/{id}), unless its own session took part " +
 	"in it: the conversation is with that session, that session wrote the event, or a delivery of the message reached " +
 	"it. A credential with the person scope, the shared token and a service-account token read every such event."

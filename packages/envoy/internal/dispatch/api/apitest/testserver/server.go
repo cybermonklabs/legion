@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -57,12 +58,13 @@ import (
 	"github.com/sjawhar/envoy/listenerservertest"
 )
 
-// runTests sets the package's default -parallel (apiTestParallelism), sends the default log to
+// RunTests sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
-// first makes each filled template that a test this run selects opens (first), and afterwards
-// waits for their databases to drop and drops the templates the binary made for itself (Open's,
-// the server's, stays on the server). Each merge-window harness's origin is a copy of
-// the one built for the binary (mergewindowtest.Main). The contract rows' broker databases are each a
+// first makes each filled template that a test this run selects opens (first), and the issue-list
+// corpora, before the tests (storetest.RunEagerFrom), and afterwards waits for their databases to drop
+// and drops the templates the binary made for itself (Open's, the server's, stays on the server).
+// Each merge-window harness's origin is a copy of the one built for the binary
+// (mergewindowtest.Main). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Before the tests start it sets every route policy's Report to recordRoutePolicyViolation
 // (routePolicyReport). DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the
@@ -78,6 +80,19 @@ import (
 // its status and its code (takeHeldV2Refusals).
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
+	return runTests(m, storetest.RunEagerFrom, first...)
+}
+
+// RunTestsBeside is RunTests, except that it also makes the templates beside names beside the
+// package's parallel tests, from the first test that asks for one of them
+// (storetest.RunBesideFrom).
+func RunTestsBeside(m *testing.M, first, beside func() []storetest.Filled) int {
+	return runTests(m, func(run func() int, from []storetest.From, filled ...storetest.Filled) int {
+		return storetest.RunBesideFrom(run, from, filled, beside())
+	}, first)
+}
+
+func runTests(m *testing.M, storeRun func(run func() int, from []storetest.From, filled ...storetest.Filled) int, first ...func() []storetest.Filled) int {
 	if !flag.Parsed() {
 		if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
@@ -85,11 +100,13 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 		flag.Parse()
 	}
 	accesslog.SetOutput(io.Discard)
-	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnARefusalAtACut)
-	if err := apitest.SendDefaultLoggerToFile(); err != nil {
+	storetest.SetDefaultDecorators(apitest.KeepUnnamedBatches, asof.Decorate, apitest.PanicOnARefusalAtACut)
+	stopLogger, err := apitest.SendDefaultLoggerToFile()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		return 1
 	}
+	defer stopLogger()
 	(*api.RoutePolicyReportForTest) = apitest.RecordRoutePolicyViolation
 	(*api.HeldV2AnswersForTest) = holdV2Answers
 	filled, from, err := apitest.EagerIssueListCorpora()
@@ -102,7 +119,7 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 		for _, templates := range first {
 			filled = append(filled, templates()...)
 		}
-		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
+		return storeRun(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
 	guards := 0
 	if violations := apitest.LeftRoutePolicyViolations(); len(violations) > 0 {
@@ -170,7 +187,7 @@ type TestServerOptions struct {
 	Store               *store.Store
 	Telemetry           *telemetry.Reader
 	Settle              time.Duration
-	// recipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
+	// RecipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
 	RecipientsAtCommit     bool
 	DocumentClock          clock.Clock
 	Identity               identity.Identity
@@ -194,6 +211,7 @@ type TestServerOptions struct {
 	GoingStreamPollClock   clock.Clock
 	BodyDrainClock         clock.Clock
 	HorizonClock           clock.Clock
+	CheckInClock           checkins.Clock
 	routeRequests          *apitest.RouteRequests
 	LiveKinds              map[string]core.LiveKindForTest
 	DashboardEntry         string
@@ -415,6 +433,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	deps.GoingStreamPollClock = options.GoingStreamPollClock
 	deps.BodyDrainClock = options.BodyDrainClock
 	deps.HorizonClock = options.HorizonClock
+	if options.CheckInClock != nil {
+		deps.CheckInClock = options.CheckInClock
+	}
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.Relay && options.Notices == nil
 	var notices *apitest.NoticeHub
@@ -786,4 +807,10 @@ func storeServing(handler http.Handler) (*store.Store, bool) {
 		}
 	}
 	return nil, false
+}
+
+func AnotherProcess(t *testing.T, database *store.Store) http.Handler {
+	t.Helper()
+	handler, _, _ := NewTestServer(t, TestServerOptions{Store: storetest.SecondProcess(t, database), Settle: time.Hour})
+	return handler
 }

@@ -90,7 +90,10 @@ func (s *Connections) Unlink(ctx context.Context, principal auth.Principal, prov
 	if _, err := endConnections(ctx, tx, unlinkedByItsPrincipal, principal.Issuer, principal.Subject); err != nil {
 		return Connection{}, fmt.Errorf("end the GitHub connection of the principal: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
+	if err := store.AsOwner(ctx, tx, OwnerEndsReaderProofs, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject)
+		return err
+	}); err != nil {
 		return Connection{}, fmt.Errorf("delete the principal's GitHub reader proofs: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -132,12 +135,13 @@ func (s *Connections) sealTokens(owner string, tokens githuboauth.Tokens) (strin
 	return access, &refresh
 }
 
+const currentConnection = ` from github_connections
+	where issuer = $1 and subject = $2 and github_user_id = $3 and connection_generation = $4 and token_generation = $5
+	and state = 'connected' and (access_expires_at is null or clock_timestamp() < access_expires_at)`
+
 func (s *Connections) AccessToken(ctx context.Context, c Connection) (string, error) {
 	var sealed string
-	err := s.pool.QueryRow(ctx, `select access_token from github_connections
-		where issuer = $1 and subject = $2 and github_user_id = $3 and connection_generation = $4
-		and token_generation = $5 and state = 'connected'
-		and (access_expires_at is null or clock_timestamp() < access_expires_at)`,
+	err := s.pool.QueryRow(ctx, `select access_token`+currentConnection,
 		c.Issuer, c.Subject, c.GitHubUserID, c.ConnectionGeneration, c.TokenGeneration).Scan(&sealed)
 	if err != nil {
 		return "", fmt.Errorf("the GitHub connection is not current: %w", err)

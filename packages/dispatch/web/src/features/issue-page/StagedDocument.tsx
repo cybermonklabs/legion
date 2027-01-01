@@ -16,7 +16,7 @@ import { STAGED_DOCUMENT_LABEL } from "../../components/scroller-labels";
 import { HOST_WRITES_ATTRIBUTE } from "../conversation/textarea-edit";
 import type { EditorHandle } from "../doc/editor";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { useReportAdmission } from "./document-admission";
 import { DocumentStage } from "./document-stage";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";

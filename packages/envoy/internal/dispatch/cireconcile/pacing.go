@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -60,7 +61,7 @@ func (r *Reconciler) requestBudget(ctx context.Context, startBy time.Time) (cont
 	ctx, cancel := context.WithCancelCause(context.WithValue(ctx, takenUpKey{}, clock.Now()))
 	budget := clock.AfterFunc(verifyRequestTimeout, func() { cancel(errVerifyRequestTimeout) })
 	var started sync.Once
-	permitted := githubapp.WithRESTRequestPermit(ctx, func(attempt context.Context) error {
+	permitted := githubapp.WithRESTRequestPermit(ctx, func(attempt context.Context, _ githubapp.RequestAttempt, _ func() error) (func(bool), *githubrate.Ticket, error) {
 		r.verifyTurn(attempt)
 		started.Do(func() {
 			if !startBy.IsZero() && clock.Now().After(startBy) {
@@ -72,9 +73,9 @@ func (r *Reconciler) requestBudget(ctx context.Context, startBy time.Time) (cont
 			}
 		})
 		if err := context.Cause(ctx); err != nil {
-			return err
+			return nil, nil, err
 		}
-		return attempt.Err()
+		return func(bool) {}, nil, attempt.Err()
 	})
 	return permitted, func() {
 		budget.Stop()

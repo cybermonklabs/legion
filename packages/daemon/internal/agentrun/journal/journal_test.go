@@ -57,14 +57,14 @@ func (r *rig) reopen() {
 
 func (r *rig) begin(message string) string {
 	r.t.Helper()
-	turn, err := r.BeginTurn(KindWork, message, "", 0, false)
+	turn, err := r.BeginTurn(KindWork, message, "", 0, false, true)
 	r.must(err)
 	return turn.ID
 }
 
 func (r *rig) compact() string {
 	r.t.Helper()
-	turn, err := r.BeginTurn(KindCompact, "", "", 0, false)
+	turn, err := r.BeginTurn(KindCompact, "", "", 0, false, true)
 	r.must(err)
 	return turn.ID
 }
@@ -188,7 +188,7 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	r := newRig(t)
 	r.must(r.NewRun("run-1"))
 	r.must(r.SetLaunch(launch(3)))
-	begun, err := r.BeginTurn(KindWork, "message-1", "", 0, false)
+	begun, err := r.BeginTurn(KindWork, "message-1", "", 0, false, true)
 	r.must(err)
 	r.busy("message-2")
 	r.reopen()
@@ -298,7 +298,7 @@ func TestOneOfManyTurnsStarts(t *testing.T) {
 	errs := make([]error, requests)
 	var asked sync.WaitGroup
 	for i := range requests {
-		asked.Go(func() { _, errs[i] = r.BeginTurn(KindWork, fmt.Sprintf("message-%d", i), "", 0, false) })
+		asked.Go(func() { _, errs[i] = r.BeginTurn(KindWork, fmt.Sprintf("message-%d", i), "", 0, false, true) })
 	}
 	asked.Wait()
 	started := 0
@@ -325,7 +325,7 @@ func TestATurnNeedsAConversation(t *testing.T) {
 	t.Parallel()
 	r := &rig{t: t, dir: t.TempDir(), at: start}
 	r.reopen()
-	if _, err := r.BeginTurn(KindWork, "message-1", "", 0, false); !errors.Is(err, ErrNoConversation) {
+	if _, err := r.BeginTurn(KindWork, "message-1", "", 0, false, true); !errors.Is(err, ErrNoConversation) {
 		t.Errorf("BeginTurn = %v, want ErrNoConversation", err)
 	}
 }
@@ -371,12 +371,15 @@ func TestAMessageStaysStoppedAfterASecondStop(t *testing.T) {
 	r.end(first, launcherwire.EndReasonStopped)
 	r.wantMessage("after the end of the first turn", "message-2", Message{State: MessageStopped})
 
-	second := r.begin("message-3")
-	r.wantMessage("in the second turn", "message-1", Message{State: MessageOwed, Turn: first})
-	r.wantMessage("in the second turn", "message-2", Message{State: MessageOwed})
+	second := r.beginUnasked("message-3")
+	r.wantMessage("in the second turn", "message-1", Message{State: MessageStopped, Turn: first})
+	r.must(r.Asked(second))
+	r.wantMessage("when the model is asked", "message-1", Message{State: MessageOwed, Turn: first})
+	r.wantMessage("when the model is asked", "message-2", Message{State: MessageOwed})
 	r.must(r.Stop(second))
 	r.wantMessage("after the second stop", "message-1", Message{State: MessageStopped, Turn: first})
-	r.wantMessage("after the second stop", "message-2", Message{State: MessageStopped})
+	r.must(r.Asked(second))
+	r.wantMessage("after a request that came behind the second stop", "message-2", Message{State: MessageStopped})
 	r.end(second, launcherwire.EndReasonStopped)
 
 	third := r.begin("message-2")
@@ -448,7 +451,15 @@ func TestAStopHoldsBackAWaitingMessageWhoseOwnTurnWasInterrupted(t *testing.T) {
 
 func (r *rig) beginForClient(message string) string {
 	r.t.Helper()
-	turn, err := r.BeginTurn(KindWork, message, "", 2, true)
+	turn, err := r.BeginTurn(KindWork, message, "", 2, true, true)
+	r.must(err)
+	return turn.ID
+}
+
+// beginUnasked begins the turn of a message of a client in a program that says when it asks the model.
+func (r *rig) beginUnasked(message string) string {
+	r.t.Helper()
+	turn, err := r.BeginTurn(KindWork, message, "", 2, true, false)
 	r.must(err)
 	return turn.ID
 }
@@ -629,7 +640,7 @@ func TestAnUnreadMessageIsKeptUntilTheModelAnswered(t *testing.T) {
 
 func (r *rig) points() string {
 	r.t.Helper()
-	turn, err := r.BeginTurn(KindPointing, "", "", 0, false)
+	turn, err := r.BeginTurn(KindPointing, "", "", 0, false, true)
 	r.must(err)
 	if turn.Kind != KindWork {
 		r.t.Errorf("the turn is of the kind %q, want %q", turn.Kind, KindWork)
@@ -685,7 +696,7 @@ func TestNoTurnIsDueAfterAStopUntilATurnOfAPromptEnded(t *testing.T) {
 				r.unread(turn, "inside")
 				if kind == KindCompact {
 					r.end(turn, launcherwire.EndReasonCompleted)
-					compaction, err := r.BeginTurn(kind, "", "", 0, false)
+					compaction, err := r.BeginTurn(kind, "", "", 0, false, true)
 					r.must(err)
 					turn = compaction.ID
 				}
@@ -693,7 +704,7 @@ func TestNoTurnIsDueAfterAStopUntilATurnOfAPromptEnded(t *testing.T) {
 				r.must(err)
 				r.compacts(launcherwire.EndReasonCompleted)
 				r.compacts(launcherwire.EndReasonFailed)
-				program, err := r.BeginTurn(KindProgram, "", "", 0, false)
+				program, err := r.BeginTurn(KindProgram, "", "", 0, false, true)
 				r.must(err)
 				r.end(program.ID, launcherwire.EndReasonCompleted)
 				r.reopen()
@@ -725,7 +736,7 @@ func TestAStartedMessageStaysStarted(t *testing.T) {
 	r.wantMessage("after two stops", "message-2", Message{State: MessageStarted, Turn: first, Proof: launcherwire.ProofRead})
 	r.wantMessage("read before the stop, and known after it", "message-3", Message{State: MessageStarted, Turn: first, Proof: launcherwire.ProofRead})
 	r.end(second, launcherwire.EndReasonStopped)
-	if _, err := r.BeginTurn(KindWork, "message-2", "", 0, false); !errors.Is(err, ErrStarted) {
+	if _, err := r.BeginTurn(KindWork, "message-2", "", 0, false, true); !errors.Is(err, ErrStarted) {
 		t.Errorf("BeginTurn for a started message = %v, want ErrStarted", err)
 	}
 }
@@ -837,7 +848,7 @@ func TestATurnOfTheProgramAfterAStopOwesNoNewTry(t *testing.T) {
 				_, err := r.EndTurn(turn, halts, nil)
 				r.must(err)
 				for i, kind := range append(tc.first, KindProgram) {
-					begun, err := r.BeginTurn(kind, "", "", 0, false)
+					begun, err := r.BeginTurn(kind, "", "", 0, false, true)
 					r.must(err)
 					if tc.message {
 						r.steer("message-2", "")
@@ -1202,7 +1213,7 @@ func TestEachTryOfAMessageHasItsID(t *testing.T) {
 	r.must(r.Shown(own, "message-1"))
 	want("with its proof", "conversation-2", 2, steered, again, own)
 	r.end(own, launcherwire.EndReasonCompleted)
-	other, err := r.BeginTurn(KindWork, "of no client", "", 3, false)
+	other, err := r.BeginTurn(KindWork, "of no client", "", 3, false, true)
 	r.must(err)
 	if got := r.Blocks(other.ID); got != 3 {
 		t.Errorf("a message that is of no client has %d blocks, want 3", got)
@@ -1320,7 +1331,7 @@ func TestAMessageKeepsItsActor(t *testing.T) {
 			t.Errorf("%s: %s is from %q, want %q", when, message, got, actor)
 		}
 	}
-	turn, err := r.BeginTurn(KindWork, "message-1", "person:ana@example.com", 0, false)
+	turn, err := r.BeginTurn(KindWork, "message-1", "person:ana@example.com", 0, false, true)
 	r.must(err)
 	r.steer("message-2", "person:ben@example.com")
 	want("in the turn", "message-1", "person:ana@example.com")
@@ -1581,7 +1592,7 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 			r := newRig(t)
 			turns := map[string]string{"": ""}
 			end := func(name string, kind Kind, ending Ending, keys []string) {
-				turn, err := r.BeginTurn(kind, "", "", 0, false)
+				turn, err := r.BeginTurn(kind, "", "", 0, false, true)
 				r.must(err)
 				turns[name] = turn.ID
 				_, err = r.EndTurn(turn.ID, ending, keys, call...)
@@ -1618,7 +1629,7 @@ func TestADebtBelongsToItsConversation(t *testing.T) {
 		t.Fatal("back in the first conversation, nothing is owed")
 	}
 	r.must(r.SetConversation(Conversation{ID: "another one", Directory: "/work"}))
-	own, err := r.BeginTurn(KindProgram, "", "", 0, false)
+	own, err := r.BeginTurn(KindProgram, "", "", 0, false, true)
 	r.must(err)
 	r.fail(own.ID, start.Add(time.Minute))
 	if debt, _ := r.Owed(); debt.End.Turn != own.ID {
@@ -1654,7 +1665,7 @@ func TestATurnThatCompletedBeforeAStopFreesNoMessage(t *testing.T) {
 	r.must(r.Stop(stopped))
 	r.end(stopped, launcherwire.EndReasonStopped)
 	for _, before := range []bool{true, false} {
-		own, err := r.BeginTurn(KindProgram, "", "", 0, false)
+		own, err := r.BeginTurn(KindProgram, "", "", 0, false, true)
 		r.must(err)
 		if before {
 			r.must(r.Settle(own.ID))
@@ -1678,7 +1689,7 @@ func TestWorkThatAStopHadEndedStartsNoWork(t *testing.T) {
 	r.must(r.Stop(stopped))
 	r.end(stopped, launcherwire.EndReasonInterrupted)
 
-	late, err := r.BeginTurn(KindProgram, "", "", 0, false)
+	late, err := r.BeginTurn(KindProgram, "", "", 0, false, true)
 	r.must(err)
 	r.must(r.Settle(late.ID))
 	r.reopen()
@@ -1700,5 +1711,167 @@ func TestWorkThatAStopHadEndedStartsNoWork(t *testing.T) {
 		if got := r.Message(message).State; got != MessageOwed {
 			t.Errorf("%s is %q after the next turn of the launcher, want that it is owed", message, got)
 		}
+	}
+}
+
+// Only a request to the model is work, and the journal saves the first one of a turn. A turn that asked the model
+// nothing, such as /context that a person types after a stop, leaves the stop and the messages that it holds as they
+// are: Stopped and Dropped. When it completed or was interrupted, nothing is owed for it. When it failed, it is a failed
+// turn as each other one is. The fact outlasts a restart of the launcher in the turn.
+func TestATurnThatAsksNoModelLiftsNoStop(t *testing.T) {
+	t.Parallel()
+	again := start.Add(time.Hour)
+	overflow := TurnError{Code: CodeContextOverflow, Message: "Prompt is too long"}
+	proved, owed, lost := Message{State: MessageStarted, Proof: launcherwire.ProofTurn}, Message{State: MessageOwed}, Message{State: MessageOwed, Lost: 1}
+	for name, tc := range map[string]struct {
+		asks    bool
+		restart bool
+		ending  Ending
+		lifts   bool
+		own     Message
+		held    bool
+		owes    bool
+		tries   Retry
+	}{
+		"it completed":                             {ending: Ending{Reason: launcherwire.EndReasonCompleted}, own: proved},
+		"the program died in it":                   {ending: Ending{Reason: launcherwire.EndReasonInterrupted}, own: lost},
+		"the launcher died in it":                  {restart: true, ending: Ending{Reason: launcherwire.EndReasonInterrupted}, own: lost},
+		"it failed":                                {ending: Ending{Reason: launcherwire.EndReasonFailed}, own: owed, held: true, tries: Retry{Failures: 1}},
+		"it failed, and is tried again":            {ending: Ending{Reason: launcherwire.EndReasonFailed, NextTry: again}, own: owed, owes: true, tries: Retry{Failures: 1, Due: again}},
+		"the conversation is full":                 {ending: Ending{Reason: launcherwire.EndReasonFailed, Error: overflow}, own: owed, held: true, tries: Retry{Failures: 1}},
+		"it asked the model":                       {asks: true, ending: Ending{Reason: launcherwire.EndReasonCompleted}, lifts: true, own: proved},
+		"it asked the model, and the program died": {asks: true, ending: Ending{Reason: launcherwire.EndReasonInterrupted}, lifts: true, own: lost, owes: true},
+		"it asked the model, and the launcher died": {
+			asks: true, restart: true, ending: Ending{Reason: launcherwire.EndReasonInterrupted}, lifts: true, own: lost, owes: true,
+		},
+		"it asked the model, and failed": {
+			asks: true, ending: Ending{Reason: launcherwire.EndReasonFailed, NextTry: again}, lifts: true, own: owed, owes: true, tries: Retry{Failures: 1, Due: again},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			stopped := r.begin("message-1")
+			r.must(r.Stop(stopped))
+			r.end(stopped, launcherwire.EndReasonStopped)
+			command := r.beginUnasked("command")
+			r.wantMessage("at the start of the command", "message-1", Message{State: MessageStopped, Turn: stopped})
+			if tc.asks {
+				r.must(r.Asked(command))
+				r.wantMessage("when the model is asked", "message-1", Message{State: MessageOwed, Turn: stopped})
+			}
+			if tc.restart {
+				r.reopen()
+			}
+			_, err := r.EndTurn(command, tc.ending, nil)
+			r.must(err)
+			r.reopen()
+			if halted := r.Halted(); halted == tc.lifts {
+				t.Errorf("after it the launcher halts: %t, want %t", halted, !tc.lifts)
+			}
+			want := Message{State: MessageStopped, Turn: stopped}
+			if tc.asks {
+				want.State = MessageOwed
+			}
+			r.wantMessage("after it", "message-1", want)
+			dropped := !tc.asks || tc.ending.Reason != launcherwire.EndReasonCompleted
+			if got := r.Message("message-1").Dropped; got != dropped {
+				t.Errorf("after it the message of the stopped turn is dropped: %t, want %t", got, dropped)
+			}
+			tc.own.Turn = command
+			r.wantMessage("after it", "command", tc.own)
+			if got := r.Message("command").Dropped; got != tc.held {
+				t.Errorf("its own message is held: %t, want %t", got, tc.held)
+			}
+			if debt, owes := r.Owed(); owes != tc.owes || owes && debt.End.Turn != command {
+				t.Errorf("after it the debt is %+v, %t; want a debt for it: %t", debt, owes, tc.owes)
+			}
+			if tries, _ := r.Retry(); tries != tc.tries {
+				t.Errorf("after it the tries are %+v, want %+v", tries, tc.tries)
+			}
+			if last, _ := r.LastWork(); tc.asks != (last.Turn == command) {
+				t.Errorf("after it the last work is %s; want it: %t", last.Turn, tc.asks)
+			}
+		})
+	}
+}
+
+// A turn that asked the model nothing settles no debt and counts as no try, also when the program dies in it: the failed
+// turn is still owed its new try. But a report that the agent saved settles it and its count, also when the end of such a
+// turn is the first one after it. A failed command, asked or not, is a failed compaction: it takes away no try and counts
+// as none.
+func TestATurnThatAsksNoModelSettlesNoDebt(t *testing.T) {
+	t.Parallel()
+	tried := Retry{Failures: 1, Due: start.Add(time.Minute)}
+	for name, tc := range map[string]struct {
+		asks    bool
+		command bool
+		reason  launcherwire.EndReason
+		keys    []string
+		owed    bool
+		tries   Retry
+	}{
+		"it asked the model nothing":                   {reason: launcherwire.EndReasonCompleted, owed: true, tries: tried},
+		"the program died in it":                       {reason: launcherwire.EndReasonInterrupted, owed: true, tries: tried},
+		"it asked the model nothing, and a report":     {reason: launcherwire.EndReasonCompleted, keys: []string{"report-1"}},
+		"it asked the model":                           {asks: true, reason: launcherwire.EndReasonCompleted},
+		"a command that asked the model nothing fails": {command: true, reason: launcherwire.EndReasonFailed, owed: true, tries: tried},
+		"a command that asked the model fails":         {asks: true, command: true, reason: launcherwire.EndReasonFailed, owed: true, tries: tried},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			failed := r.fail(r.begin("message-1"), start.Add(time.Minute))
+			command := r.beginUnasked("command")
+			if tc.asks {
+				r.must(r.Asked(command))
+			}
+			_, err := r.EndTurn(command, Ending{Reason: tc.reason, Command: tc.command}, tc.keys)
+			r.must(err)
+			r.reopen()
+			if debt, owed := r.Owed(); owed != tc.owed || owed && debt.End.Turn != failed.Turn {
+				t.Errorf("after it the debt is %+v, %t; want it owed: %t", debt, owed, tc.owed)
+			}
+			if tries, _ := r.Retry(); tries != tc.tries {
+				t.Errorf("after it the tries are %+v, want %+v", tries, tc.tries)
+			}
+		})
+	}
+}
+
+// A stop wins: a person stopped the turn, so the launcher halts, also when the program asked the model nothing in it.
+func TestAStopOfATurnThatAsksNoModelHalts(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	command := r.beginUnasked("command")
+	r.must(r.Stop(command))
+	end, err := r.EndTurn(command, Ending{Reason: launcherwire.EndReasonCompleted}, nil)
+	r.must(err)
+	if last, _ := r.LastWork(); end.Reason != launcherwire.EndReasonStopped || !r.Halted() || last.Turn != command {
+		t.Errorf("the end is %+v, the launcher halts: %t, and the last work is %s; want an end as stopped, a halt and that end", end, r.Halted(), last.Turn)
+	}
+}
+
+// The launcher reads after each restart whether its last work was stopped. So that end stays beside the newest one, which
+// is the end of a command that asked the model nothing.
+func TestTheEndOfTheLastWorkStays(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	stopped := r.begin("message-1")
+	r.must(r.Stop(stopped))
+	r.end(stopped, launcherwire.EndReasonStopped)
+	r.must(r.Confirm(stopped))
+	for range confirmedEnds {
+		command, err := r.EndTurn(r.beginUnasked(""), Ending{Reason: launcherwire.EndReasonCompleted}, nil)
+		r.must(err)
+		r.must(r.Confirm(command.Turn))
+	}
+	r.must(r.NewRun("run-2"))
+	r.reopen()
+	if last, known := r.LastWork(); !known || last.Turn != stopped {
+		t.Errorf("after a stop, commands and a restart the last work is %+v, %t; want the stopped turn %s", last, known, stopped)
+	}
+	if got := len(r.state.Ends); got != 2 {
+		t.Errorf("the journal keeps %d ends, want the newest one and the one of the last work", got)
 	}
 }

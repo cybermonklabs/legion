@@ -162,7 +162,11 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 		t.Errorf("the node reads back with %s %q, want %q", attribute, got, newest)
 	}
 
-	for _, written := range steps {
+	for number, written := range steps {
+		want := 0
+		if number == 0 {
+			want = 1
+		}
 		var edges int
 		if err := pool.QueryRow(ctx, `
 			select count(*) from graph_edges
@@ -170,9 +174,9 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 			nodeKind, nodeID, written.far).Scan(&edges); err != nil {
 			t.Fatalf("read graph_edges for the far end %q: %v", written.far, err)
 		}
-		if edges != 1 {
-			t.Errorf("graph_edges holds %d part_of edges from %s/%s to artifact/%q, want the one its %s tuple states: the tuple arm answers that relation",
-				edges, nodeKind, nodeID, written.far, relation)
+		if edges != want {
+			t.Errorf("graph_edges holds %d part_of edges from %s/%s to artifact/%q, want %d: the block's document_blocks row holds its document, and no %s tuple does",
+				edges, nodeKind, nodeID, written.far, want, relation)
 		}
 	}
 	for _, written := range steps {
@@ -183,6 +187,89 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 		if edges != 0 {
 			t.Errorf("graph_edges holds %d edges whose far end is the value %q, want none: the tuple arm excludes a literal far end",
 				edges, written.value)
+		}
+	}
+}
+
+// A tuple that holds no writer answers the actor of its event. One that holds a writer answers that one, also where
+// its event has another actor or it has no event. One that has neither answers an actor that names nobody, and no
+// read of it fails. A reader who sees the tuple, and whom a row policy keeps from its event, gets the same without a
+// writer in the tuple, and the right one with it.
+func TestATupleWithoutAWriterAnswersTheActorOfItsEvent(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	pool := database.Pool
+	for _, statement := range []string{
+		`alter table graph_tuples alter column who drop not null`,
+		`insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice'), ('OTHER', 'Other', 'alice')`,
+		`alter table events enable row level security`,
+		`create policy seen_projects on events for select to dispatch_app
+			using (project_key = any((select dispatch_viewer_projects())::text[]))`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("prepare the store with %s: %v", statement, err)
+		}
+	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	eventOf := func(project string) (id int64) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `
+			insert into events (project_key, seq, type, actor, payload, notify) values ($1, 1, 'test.tuple', $2, '{}', false) returning id
+		`, project, agent).Scan(&id); err != nil {
+			t.Fatalf("write the agent's event in %s: %v", project, err)
+		}
+		return id
+	}
+	event, other := eventOf("CORE"), eventOf("OTHER")
+	readers := []struct {
+		name string
+		ctx  context.Context
+		pool *store.Pool
+	}{
+		{"the server", ctx, pool},
+		{"a reader of CORE alone", store.WithViewer(ctx, store.Viewer{Person: "carol", Sees: []string{"CORE"}}), storetest.Request(t, database).Pool},
+	}
+	for number, row := range []struct {
+		name  string
+		who   *model.Actor
+		event int64
+		want  [2]model.Actor
+	}{
+		{"no writer beside the agent's event", nil, event, [2]model.Actor{agent, agent}},
+		{"alice beside the agent's event", &alice, event, [2]model.Actor{alice, alice}},
+		{"alice without an event", &alice, NoEvent, [2]model.Actor{alice, alice}},
+		{"no writer and no event", nil, NoEvent, [2]model.Actor{}},
+		{"no writer beside an event that is not stored", nil, other + 1000000, [2]model.Actor{}},
+		{"alice beside the agent's event in OTHER", &alice, other, [2]model.Actor{alice, alice}},
+		{"no writer beside the agent's event in OTHER", nil, other, [2]model.Actor{agent, agent}},
+	} {
+		block, issue := fmt.Sprintf("CORE/writers#b%d", number), fmt.Sprintf("CORE-%d", number+1)
+		var who any
+		if row.who != nil {
+			who = *row.who
+		}
+		if _, err := pool.Exec(ctx, `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('block', $1, 'mentions', 'issue', $2, now(), $3, $4)
+		`, block, issue, who, row.event); err != nil {
+			t.Fatalf("write the tuple with %s: %v", row.name, err)
+		}
+		for index, reader := range readers {
+			for read, answer := range map[string]func() ([]Tuple, error){
+				"CurrentOut": func() ([]Tuple, error) { return CurrentOut(reader.ctx, reader.pool, "block", block, nil) },
+				"CurrentIn":  func() ([]Tuple, error) { return CurrentIn(reader.ctx, reader.pool, "issue", issue, nil) },
+				"History":    func() ([]Tuple, error) { return History(reader.ctx, reader.pool, "block", block, "mentions") },
+			} {
+				tuples, err := answer()
+				if err != nil {
+					t.Errorf("%s of the tuple with %s for %s: %v", read, row.name, reader.name, err)
+					continue
+				}
+				if len(tuples) != 1 || !reflect.DeepEqual(tuples[0].Who, row.want[index]) {
+					t.Errorf("%s of the tuple with %s answers %s %+v, want one tuple written by %+v", read, row.name, reader.name, tuples, row.want[index])
+				}
+			}
 		}
 	}
 }

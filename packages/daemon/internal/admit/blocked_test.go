@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -322,7 +323,7 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 			carried.HandedOverFrom = "LEGION-700"
 		}
 		putIssue(t, pool, carried)
-		seedMirror(t, pool, recorded, "todo", "LEGION-UNKNOWN")
+		seedMirrorChildAt(t, pool, recorded, "todo", "", 2, "LEGION-UNKNOWN")
 	}
 	seedOrphan := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase, shown string, seq int64) record.Issue {
 		t.Helper()
@@ -438,8 +439,8 @@ func TestABlockedRootThatLeftTheQueueAndCameBackIsStillChecked(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedWaiting(t, pool, root, "A")
-	seedMirror(t, pool, root, "todo", blocker)
-	seedMirror(t, pool, blocker, "backlog")
+	seedMirrorChildAt(t, pool, root, "todo", "", 2, blocker)
+	seedMirrorChildAt(t, pool, blocker, "backlog", "", 2)
 	moved := func(seq int64, status string) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
 			Status: status, StatusChanged: true, Title: root, Rank: "A", HandedOver: handed, Blockers: []string{blocker}}
@@ -449,10 +450,10 @@ func TestABlockedRootThatLeftTheQueueAndCameBackIsStillChecked(t *testing.T) {
 	assertSlots(t, pool, nil)
 	assertWaiting(t, pool, []string{root})
 
-	applyMirrored(t, pool, admission, "to-backlog", moved(2, "backlog"), admission.engine)
+	applyMirrored(t, pool, admission, "to-backlog", moved(3, "backlog"), admission.engine)
 	assertWaiting(t, pool, nil)
 
-	applyMirrored(t, pool, admission, "back-to-todo", moved(3, "todo"), admission.engine)
+	applyMirrored(t, pool, admission, "back-to-todo", moved(4, "todo"), admission.engine)
 	if got := issue(t, pool, root); got.TakenBack {
 		t.Fatalf("the root back in todo = %#v, marked taken back though it never ran", got)
 	}
@@ -514,6 +515,106 @@ func TestAHeldChildThatRanBeforeHandedOverFromAFinishedTreeIsStillChecked(t *tes
 		Seq: 5, Type: "issue.closed", Status: "done", StatusChanged: true, Title: blocker, Rank: "Z"}, engineStub{})
 
 	assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
+}
+
+// A child set back to todo inside a running tree keeps its slot through its waits. The close of its
+// root gives back every slot of the finished tree, and the hand-over then admits the child as a root of
+// its own, which takes its place in the waiting line behind its open blocker. A pass that reads the
+// child while the linger's end hands it over finds it changed and leaves its slot to the next pass, so
+// the hand-over can arrive first: this test holds every pass until then, as the daemon's pass order did
+// in the main CI run 53048535857 (TestBlockedIssuesAreNotStartedAgainstScratchDispatch). A child whose
+// Dispatch parent is taken away while the root of its tree still runs leaves that tree as a root of its
+// own and keeps the slot it holds there, beside the slot of the root it left: that tree gives back no slot.
+func TestAChildLeavingItsTreeGivesBackTheSlotItHeldThereOnlyIfTheTreeFinished(t *testing.T) {
+	t.Parallel()
+	const root, child, blocker = "LEGION-208", "LEGION-209", "LEGION-BLOCKER"
+	grantedInTree := fixedNow.Add(-time.Hour)
+	for _, door := range []struct {
+		name   string
+		shown  string
+		runs   bool
+		arrive func(*testing.T, *pgxpool.Pool, *Admission)
+	}{
+		{name: "the outbox's direct consumption", shown: "in_progress",
+			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover",
+					intake.Handover{Issue: child, Tree: root, Generation: 1, Seq: 4, TodoMoveSeq: 4}, admission.engine, admission); err != nil {
+					t.Fatalf("consume the hand-over: %v", err)
+				}
+			}},
+		{name: "the hand-over's own Dispatch event", shown: "in_progress",
+			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				fact := handOverEvent(child, root, 4)
+				fact.Blockers = []string{blocker}
+				applyMirrored(t, pool, admission, "handover", fact, admission.engine)
+			}},
+		{name: "a person's labelling of an orphan", shown: "todo",
+			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				applyMirrored(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
+					Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: handed, PersonActor: "smoke", Blockers: []string{blocker}}, admission.engine)
+			}},
+		{name: "its Dispatch parent taken away while the root of its tree still runs", shown: "in_progress", runs: true,
+			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				applyMirrored(t, pool, admission, "moved-out", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
+					Status: "in_progress", Title: child, ParentKnown: true, Ancestors: []string{}, AncestorsKnown: true, Rank: "B", HandedOver: handed}, admission.engine)
+			}},
+	} {
+		t.Run(door.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			capacity, held, waits := 1, record.Slot{Issue: child, Index: 0, AdmittedAt: grantedInTree}, []string{blocker}
+			if door.runs {
+				seedSlottedInPhase(t, pool, testProject, root, "A", phase.Planning, nil)
+				parent := root
+				putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+					Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1, HandedOver: true})
+				capacity, held.Index, waits = 2, 1, nil
+			} else {
+				seedLingeringHandovers(t, pool, root, child)
+			}
+			admission := quiet(t, capacity)
+			seedMirrorChildAt(t, pool, child, door.shown, root, 3, waits...)
+			seedMirrorChildAt(t, pool, blocker, "in_progress", "", 3)
+			waiting := issue(t, pool, child)
+			waiting.Phase, waiting.DispatchStatus, waiting.LastDispatchSeq = phase.Admitted, door.shown, 3
+			if door.shown == "todo" {
+				waiting.Status, waiting.TodoMoveSeq = "todo", 3
+			}
+			putIssue(t, pool, waiting)
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().PutSlot(context.Background(), tx, held); err != nil {
+					t.Fatalf("seed the slot %s holds in its tree: %v", child, err)
+				}
+			})
+
+			door.arrive(t, pool, admission)
+
+			if got := issue(t, pool, child); got.Tree != child || got.Phase != phase.Admitted {
+				t.Fatalf("the child that left its tree = %#v, want a root of its own at admitted", got)
+			}
+			if door.runs {
+				if got := slots(t, pool); !slices.ContainsFunc(got, func(slot record.Slot) bool { return slot.Issue == child && slot.AdmittedAt.Equal(grantedInTree) }) {
+					t.Fatalf("Legion took back the slot %s holds in %s when it left that tree, whose root still runs; slots = %#v, want it kept as granted there at %v",
+						child, root, got, grantedInTree)
+				}
+				assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}, held})
+				assertWaiting(t, pool, nil)
+				return
+			}
+			if got := slots(t, pool); len(got) != 0 {
+				t.Fatalf("Legion granted %s a slot once its finished tree handed it over while it waits on %s; slots = %#v, want none: "+
+					"the close of %s gave back the slot it held in that tree", child, blocker, got, root)
+			}
+			assertWaiting(t, pool, []string{child})
+			if reading := tickReadingOf(t, pool, admission); !reflect.DeepEqual(reading.blocked, []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}}) {
+				t.Fatalf("blocked = %#v, want %s named as waiting on %s", reading.blocked, child, blocker)
+			}
+
+			applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets",
+				Seq: 6, Type: "issue.closed", Status: "done", StatusChanged: true, Title: blocker, Rank: "Z"}, engineStub{})
+
+			assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
+		})
+	}
 }
 
 func TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun(t *testing.T) {

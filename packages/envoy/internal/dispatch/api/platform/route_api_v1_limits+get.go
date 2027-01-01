@@ -24,8 +24,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"limit, in UTF-8 bytes. document_bytes is the maximum size of a Markdown document, in UTF-8 bytes. " +
 		"handoff_bytes is the maximum size of the decoded handoff body, in UTF-8 bytes. The dispatch limits " +
 		"command prints these values so clients do not need to copy the server's limits.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getLimits(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getLimits(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/limit-set"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

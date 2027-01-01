@@ -1,6 +1,6 @@
 /** @stack real the panels' script is a file of the served build, and the pages under test are the
  *  Inbox drawer over a project's issues, whose rows and asks the server holds, and the pages whose
- *  buttons open a dialog */
+ *  buttons open a dialog or a form */
 import type { Locator, Page } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
@@ -1107,15 +1107,6 @@ const PAGE_DIALOGS: readonly PageDialog[] = [
     },
   },
   {
-    field: "Name",
-    name: "Name the new epic",
-    opener: async (page) => {
-      await page.getByRole("checkbox", { name: /^Select CORE-/ }).check();
-      return page.getByRole("button", { name: "New epic from these" });
-    },
-    path: async () => "/projects/CORE/issues",
-  },
-  {
     field: "Search agents",
     first: "Recipients",
     name: "New message",
@@ -1259,14 +1250,12 @@ for (const { field, first, name, opener: openerOf, path } of PAGE_DIALOGS) {
 }
 
 for (const end of ["comes", "is refused once", "comes after Back"] as const) {
-  // SLOW(>=2s): the epic's actions wait for a held script, and its dialog is opened and typed in.
-  test(`Rename the epic, whose button comes in Epic actions with the panels' script, takes each letter from the key that opens it, when the script ${end} @webkit @firefox`, async ({
+  // SLOW(>=2s): the bar's More waits for a held script, and the form that its item opens is typed in.
+  test(`New document, whose item comes in the bar's More with the panels' script, takes each letter from the key that opens it, when the script ${end} @webkit @firefox`, async ({
     browser,
   }) => {
-    const epic = await createIssue({ project: "CORE", title: "Release" });
-    await patchIssue(epic.key, { labels: ["epic"] });
-    await createIssue({ parent: epic.key, project: "CORE", title: "Under the epic" });
-    const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+    const issue = await createIssue({ project: "CORE", title: "A document to name" });
+    const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
     try {
       const page = await context.newPage();
       const asked = Promise.withResolvers<void>();
@@ -1281,52 +1270,50 @@ for (const end of ["comes", "is refused once", "comes after Back"] as const) {
       await asked.promise;
       const before = page.getByRole("heading", { level: 1, name: "Priorities" });
       await expect(before).toBeVisible();
-      await navigateInApp(page, "/projects/CORE/issues?group=epic");
-      const actions = page
-        .getByRole("row")
-        .filter({ has: page.getByRole("button", { name: /Release/ }) })
-        .getByRole("button", { name: "Epic actions" });
-      await actions.focus();
+      await navigateInApp(page, `/issues/${issue.key}/artifacts`);
+      const more = page.getByRole("button", { exact: true, name: "More" });
+      await more.focus();
       await page.keyboard.press("Enter");
-      await expect(actions).toHaveAttribute("aria-expanded", "true");
+      await expect(more).toHaveAttribute("aria-expanded", "true");
       await page.keyboard.type("cn2");
       await expect(page.getByRole("dialog"), "a letter typed in the wait opened one").toHaveCount(
         0
       );
 
-      const panel = page.getByRole("dialog", { exact: true, name: "Epic actions" });
+      const menu = page.getByRole("menu", { exact: true, name: "More" });
       if (end === "comes after Back") {
         await page.goBack();
         await expect(before).toBeVisible();
         await bringPanels(page, { asked: asked.promise, release: ended.resolve });
-        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect(menu).toHaveCount(0);
         await page.goForward();
-        await actions.focus();
+        await more.focus();
         await page.keyboard.press("Enter");
       } else {
         ended.resolve();
       }
+      const form = page.getByRole("form", { exact: true, name: "New document" });
       if (end === "is refused once") {
-        const alert = page.getByRole("alert").filter({ hasText: "the Epic actions panel" });
+        const alert = page.getByRole("alert").filter({ hasText: "the More panel" });
         await expect(alert).toBeVisible();
-        await expect(page.getByRole("dialog", { name: "Rename the epic" })).toHaveCount(0);
+        await expect(form).toHaveCount(0);
         refuse = false;
         await page.keyboard.press("Escape");
         await expect(alert).toHaveCount(0);
         await page.keyboard.press("Enter");
       }
-      await expect(panel).toBeVisible();
-      await panel.getByText("Rename", { exact: true }).focus();
+      await expect(menu).toBeVisible();
+      await menu.getByRole("menuitem", { name: "New document" }).focus();
       await page.keyboard.press("Enter");
       await page.keyboard.type("2nd nme");
-      const dialog = page.getByRole("dialog", { exact: true, name: "Rename the epic" });
-      const box = dialog.getByLabel("Name", { exact: true });
-      await expect(box).toHaveValue(/2nd nme/);
+      const box = form.getByRole("textbox", { exact: true, name: "Title" });
+      await expect(box).toHaveValue("2nd nme");
       await expect(box).toBeFocused();
-      await expect(page.getByRole("dialog")).toHaveCount(1);
-      await page.keyboard.press("Escape");
-      await expect(dialog).toHaveCount(0);
-      await expect(actions).toBeFocused();
+      await expect(menu).toHaveCount(0);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await form.getByRole("button", { exact: true, name: "Cancel" }).press("Enter");
+      await expect(form).toHaveCount(0);
+      await expect(more).toBeFocused();
     } finally {
       await context.close();
     }
@@ -1435,7 +1422,7 @@ test("Name this version opened before the panels' script has come leaves with it
     await expect(box).toHaveValue("Half typed");
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Current version" })).toBeFocused();
+    await expect(page.getByRole("button", { name: "Name version" })).toBeFocused();
   } finally {
     await context.close();
   }

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The secrets broker finds a token, and what it keeps about a person, quickly after its tables filled up.
+  PostgreSQL could keep a plan from the time when they were nearly empty, and then read the whole table for each token that was looked up.
+  A copy of the broker that serves no NATS hub now finds the mail path of a token's session quickly in that case too.
+time: 2027-01-01T07:30:00.000000000Z
+custom:
+    Issue: INFRA-9351

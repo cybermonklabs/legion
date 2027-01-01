@@ -29,9 +29,7 @@
     "answer": {
       "at": "2026-10-30T00:32:25.528034648Z",
       "id": "b4",
-      "selected": [
-        "lorem ips"
-      ],
+      "selected": ["lorem ips"],
       "text": null,
       "user": "alice@example.com"
     },
@@ -73,9 +71,7 @@
     "referenced_by_count": 0,
     "revision": 1,
     "state": "answered",
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "urgency": "high"
   }
 }

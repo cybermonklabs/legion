@@ -26,9 +26,39 @@ func (r *runner) heard(signal Signal) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.apply(signal)
+	if signal.Asked {
+		r.asks()
+	}
 	if r.runsOn(running(r.program.Background())) && (r.free() || r.turn != nil && r.turn.kind == journal.KindProgram) {
 		r.saveRunning()
 	}
+}
+
+// asks saves that the program asked the model in the turn that runs, at the first request of the turn.
+func (r *runner) asks() {
+	t := r.work
+	if t == nil {
+		t = r.prompted()
+	}
+	r.modelAsked(t)
+}
+
+// modelAsked saves that the program asked the model in the turn t. A turn of the program that the journal does not have yet gets
+// it with its start.
+func (r *runner) modelAsked(t *turn) {
+	if t == nil || t.asked {
+		return
+	}
+	if t != r.turn {
+		t.asked = true
+		return
+	}
+	if err := r.failure(r.journal.Asked(t.id)); err != nil {
+		r.log.Error("the journal does not say that the model is asked, so the turn counts as no work", "turn", t.id, "error", err)
+		return
+	}
+	t.asked = true
+	r.notify()
 }
 
 func (r *runner) apply(signal Signal) {
@@ -37,6 +67,7 @@ func (r *runner) apply(signal Signal) {
 	}
 	if signal.ofJobs() {
 		if signal.Died {
+			r.came()
 			r.cut, r.dead = append(r.cut, r.cutOff(running(signal.Lost)...)...), true
 			r.notify()
 		}
@@ -53,11 +84,6 @@ func (r *runner) apply(signal Signal) {
 	switch {
 	case signal.Idle:
 		r.leave()
-	case signal.Working:
-		if r.session == nil || r.work != nil {
-			return
-		}
-		r.enter()
 	case r.work == nil || r.work.resulted:
 		r.leave()
 		r.enter()
@@ -75,6 +101,12 @@ func (r *runner) apply(signal Signal) {
 }
 
 func (r *runner) enter() {
+	// saveStart counts each turn of the program's own as input when the journal has its start. A turn that the
+	// program begins behind one of its own, whose end the journal does not have yet, counts now: its start waits
+	// for that end.
+	if t := r.turn; t != nil && t.kind == journal.KindProgram {
+		r.came()
+	}
 	r.work = &turn{kind: journal.KindProgram, done: make(chan struct{})}
 	r.queue = append(r.queue, r.work)
 	if len(r.queue) > unsavedTurns {
@@ -130,6 +162,9 @@ func (r *runner) took(id string) {
 		return
 	default:
 		r.queue = slices.DeleteFunc(r.queue, func(queued *turn) bool { return queued == r.work })
+		if r.work.asked {
+			r.modelAsked(t)
+		}
 		r.work = t
 	}
 	t.took = append(t.took, id)
@@ -181,14 +216,14 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.countEarly(t)
-	if !t.stopped {
-		maps.DeleteFunc(r.gave, func(_ string, sent *turn) bool { return !sent.stopped })
-		r.halted = false
-	}
 	if t.resulted && r.work == t {
 		r.work = nil
 	}
 	t.ending, t.reason = r.ending(t, response, failure), response.StopReason
+	if !t.stopped && t.asked {
+		maps.DeleteFunc(r.gave, func(_ string, sent *turn) bool { return !sent.stopped })
+		r.halted = false
+	}
 	if !t.resulted && t.ending.Reason != launcherwire.EndReasonInterrupted {
 		r.calls = nil
 	}
@@ -336,16 +371,20 @@ func (r *runner) saveNext() (more bool, err error) {
 
 func (r *runner) saveStart(t *turn) error {
 	_, client := r.messages[t.message]
-	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), r.program.Size(t.blocks), client)
+	asked := t.asked || !r.program.Asks()
+	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), r.program.Size(t.blocks), client, asked)
 	if err := r.failure(err); err != nil {
 		return err
 	}
-	t.id, t.conversation, t.started, t.kind = begun.ID, begun.Conversation, begun.Started, begun.Kind
+	t.id, t.conversation, t.started, t.kind, t.asked = begun.ID, begun.Conversation, begun.Started, begun.Kind, asked
 	r.turn = t
 	if t.settled {
 		r.settleTurn(t)
 	}
 	r.steps++
+	if t.kind == journal.KindProgram {
+		r.came()
+	}
 	r.hub.TurnStarted(t.id, t.messageID())
 	r.announce()
 	return nil
@@ -358,7 +397,8 @@ func (r *runner) saveEnd(t *turn) error {
 		return err
 	}
 	ending := *t.ending
-	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact {
+	ending.Command = r.commands[commandIn(t.blocks)]
+	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact && !ending.Command {
 		ending.NextTry, ending.LastTry = r.nextTry(ending.Error)
 	}
 	r.saveRunning()
@@ -367,11 +407,17 @@ func (r *runner) saveEnd(t *turn) error {
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
 		return err
 	}
+	r.readItems(ending)
 	for _, later := range r.queue {
 		if later.counted {
 			later.keys = slices.Concat(later.keys, t.keys)
 			slices.Sort(later.keys)
 			later.keys = slices.Compact(later.keys)
+		}
+	}
+	if t.answered() {
+		for _, it := range t.notes {
+			r.release(it)
 		}
 	}
 	r.ended = append(r.ended, end)
