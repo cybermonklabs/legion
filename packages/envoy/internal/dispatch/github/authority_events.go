@@ -1,28 +1,33 @@
-package store
+package github
 
 import (
 	"context"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const GitHubAuthorityChannel = "dispatch_github_authority"
+// AuthorityChannel is notified when EndAuthority moves a repository's generation.
+const AuthorityChannel = "dispatch_github_authority"
 
-type GitHubAuthorityChange struct {
+type AuthorityChange struct {
 	RepositoryIDs   []int64
 	Repositories    []string
 	EveryRepository bool
 	GitHubUserID    int64
 }
 
-type GitHubAuthorityEnded struct {
+type AuthorityEnded struct {
 	Repositories int64
 	Connections  int64
 }
 
-func EndGitHubAuthority(ctx context.Context, tx pgx.Tx, change GitHubAuthorityChange) (GitHubAuthorityEnded, error) {
-	var ended GitHubAuthorityEnded
+// EndAuthority ends what change names in its caller's transaction, so that the event that says so
+// commits with it.
+func EndAuthority(ctx context.Context, tx pgx.Tx, change AuthorityChange) (AuthorityEnded, error) {
+	var ended AuthorityEnded
 	if change.EveryRepository || len(change.RepositoryIDs) > 0 || len(change.Repositories) > 0 {
 		tag, err := tx.Exec(ctx, `update github_repository_generations set generation = generation + 1
 			where $3 or repository_id = any($1::bigint[]) or repository = any($2::text[])
@@ -33,15 +38,13 @@ func EndGitHubAuthority(ctx context.Context, tx pgx.Tx, change GitHubAuthorityCh
 		}
 		ended.Repositories = tag.RowsAffected()
 		if ended.Repositories > 0 {
-			if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, GitHubAuthorityChannel); err != nil {
+			if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, AuthorityChannel); err != nil {
 				return ended, fmt.Errorf("announce the repository generations: %w", err)
 			}
 		}
 	}
 	if change.GitHubUserID > 0 {
-		tag, err := tx.Exec(ctx, `update github_connections set state = 'reconnect_required', access_token = null,
-			refresh_token = null, connection_generation = connection_generation + 1, updated_at = clock_timestamp()
-			where github_user_id = $1 and state <> 'unlinked'`, change.GitHubUserID)
+		tag, err := endConnections(ctx, tx, revokedAtGitHub, change.GitHubUserID)
 		if err != nil {
 			return ended, fmt.Errorf("end the GitHub connections of user %d: %w", change.GitHubUserID, err)
 		}
@@ -53,9 +56,10 @@ func EndGitHubAuthority(ctx context.Context, tx pgx.Tx, change GitHubAuthorityCh
 	return ended, nil
 }
 
-func (s GitHubSnippets) Generations(ctx context.Context, repositories []string) (map[string]int64, error) {
+// GenerationsForNobody reads for the server alone: a generation says nothing of who may see its repository.
+func GenerationsForNobody(ctx context.Context, q store.Queryer, repositories []string) (map[string]int64, error) {
 	generations := make(map[string]int64, len(repositories))
-	err := AsOwnerIn(ctx, s.Pool, OwnerReadsGitHubSnippetGenerations, func(q Queryer) error {
+	err := store.AsOwnerIn(ctx, q, OwnerReadsSnippetGenerations, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, `select repository, generation from github_repository_generations
 			where repository = any($1::text[])`, repositories)
 		if err != nil {
