@@ -4,6 +4,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -95,14 +96,27 @@ func TestAStoredPassBehindABusyPullRequestStillJudgesItsWholeBatch(t *testing.T)
 	}
 }
 
-func TestAStoredPassLeavesAPullRequestThatStaysBusyToItsNextRun(t *testing.T) {
+func TestAStoredPassGoesOnWithWhatABusyPullRequestKeptFromIt(t *testing.T) {
 	t.Parallel()
-	p := startBusyStoredPass(t, 2335, 2331, 2332, 2333, 2334, 2335)
-	if err := testwait.Receive(t, "the pass, beside a pull request that stays busy", p.ended); err != nil {
+	p := startBusyStoredPass(t, 2333, 2331, 2332, 2333, 2334, 2335)
+	testwait.Eventually(t, "the pass to store the two rows before the busy pull request", func() bool { return p.checked() == 2 })
+	beside, err := p.pool.Begin(p.ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if rows := p.checked(); rows < 1 || rows > 4 {
-		t.Errorf("the pass judged %d rows, want one to four: it ends before the busy pull request", rows)
+	for _, number := range []int{2334, 2335} {
+		if err := LockPullRequestHead(p.ctx, beside, "acme/gadgets", number); err != nil {
+			t.Fatalf("take the head of #%d while the pass waits for another one: %v", number, err)
+		}
+	}
+	if err := errors.Join(beside.Rollback(p.ctx), p.holder.Commit(p.ctx)); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the pass, once the busy pull request is free", p.ended); err != nil {
+		t.Fatal(err)
+	}
+	if rows := p.checked(); rows != len(p.numbers) {
+		t.Errorf("the pass judged %d of %d rows, want all in the same run", rows, len(p.numbers))
 	}
 }
 

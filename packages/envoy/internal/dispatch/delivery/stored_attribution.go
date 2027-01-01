@@ -14,10 +14,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (int64, error) {
+func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (changed int64, err error) {
+	ctx = store.WithBackgroundPass(ctx)
+	besideBusy := false
+	for limit > 0 {
+		stored, left, err := a.attributeUpTo(ctx, pool, broker, limit, besideBusy)
+		if err != nil {
+			return changed, fmt.Errorf("attribute stored pull requests: %w", err)
+		}
+		changed, limit, besideBusy = changed+stored, left, left > 0
+	}
+	return changed, nil
+}
+
+func (a *Attributor) attributeUpTo(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int, oneWrite bool) (changed int64, left int, err error) {
 	var moved, finalized []model.Event
 	var writes storedRowWrites
-	err := pool.InBackground(ctx, store.BackgroundStep{
+	err = pool.InBackground(ctx, store.BackgroundStep{
 		Name:    "stored-attribution",
 		Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
 		Opening: func(ctx context.Context, tx pgx.Tx, most int) (err error) {
@@ -25,9 +38,14 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 			if err != nil {
 				return err
 			}
+			batch := len(judged)
+			if oneWrite {
+				most = 1
+			}
 			if most > 0 {
 				judged = upToLocks(judged, most)
 			}
+			left = batch - len(judged)
 			if err := lockStoredPullRequests(ctx, tx, judged); err != nil {
 				return err
 			}
@@ -54,10 +72,10 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		Work: func(context.Context, pgx.Tx) error { return nil },
 	})
 	if err != nil {
-		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
+		return 0, 0, err
 	}
 	broker.Publish(append(moved, finalized...)...)
-	return writes.changed, nil
+	return writes.changed, left, nil
 }
 
 func writeStoredAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement, moved []model.Event, writes storedRowWrites) error {
