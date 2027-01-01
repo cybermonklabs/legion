@@ -5,8 +5,9 @@ body: |-
   `POST /api/v2/hosted-ci/facts` answers a run attempt's or job's stored outcome from the runs and
   jobs that Dispatch's CI intake already keeps of every repository from `ENVOY_CI_COPIES`. It is
   terminal only inside the copy lane's coverage, which begins when the intake starts reading the
-  stream and ends at any recorded loss, parked run or job copy, or left-out body of the repository;
-  anything else is pending or unknown, with a reason. The census routes let jobs that list the same
+  stream, begins again after an older release moves the lane's position, and ends at any recorded
+  loss, parked run or job copy, or left-out body of the repository; anything else is pending or
+  unknown, with a reason. The census routes let jobs that list the same
   workflow's dispatched runs share one listing. The hosted routes admit only a GitHub Actions OIDC
   token from a protected `main`, a GitHub-hosted runner and a `push`, `schedule` or
   `workflow_dispatch` event that one grant of `DISPATCH_HOSTED_CI_GRANTS` names. A granted

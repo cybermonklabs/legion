@@ -56,9 +56,8 @@ func (g Grant) CountsScope(repository, workflow string) bool {
 var GrantedEvents = []string{"push", "schedule", "workflow_dispatch"}
 
 var (
-	repositoryForm         = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9._-]*$`)
-	deliveryRepositoryForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$`)
-	digitsForm             = regexp.MustCompile(`^[0-9]+$`)
+	repositoryForm = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9._-]*$`)
+	digitsForm     = regexp.MustCompile(`^[0-9]+$`)
 )
 
 // ParseGrants reads DISPATCH_HOSTED_CI_GRANTS: a JSON array of grants, each named once. An empty

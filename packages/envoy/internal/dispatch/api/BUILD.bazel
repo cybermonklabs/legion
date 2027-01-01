@@ -123,6 +123,7 @@ go_library(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",

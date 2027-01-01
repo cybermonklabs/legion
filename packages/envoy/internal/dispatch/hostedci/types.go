@@ -132,8 +132,9 @@ type JobFact struct {
 }
 
 // Coverage is what the CI copy lane's copy covers: since when it applies every delivery (the
-// coverage start of ci_event_positions' row of the lane), the publish time of the newest message it
-// applied, and whether the asked run attempt lies wholly inside the copy.
+// coverage start of ci_event_positions' row of the lane; null while none holds, as after an older
+// release moved the position), the publish time of the newest message it applied, and whether the
+// asked run attempt lies wholly inside the copy.
 type Coverage struct {
 	Since    *time.Time `json:"since"`
 	Through  *time.Time `json:"through"`

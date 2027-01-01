@@ -98,6 +98,25 @@ func cover(t *testing.T, db *store.Pool, since time.Time) {
 	}
 }
 
+// breakCoverage moves the CI copy lane's position as an older release does when it applies a
+// batch: it sets last_commit_at and leaves coverage_commit_at.
+func breakCoverage(t *testing.T, db *store.Pool) {
+	t.Helper()
+	if _, err := db.Exec(t.Context(), `update ci_event_positions set last_applied_seq = last_applied_seq + 1,
+			last_commit_at = last_commit_at + interval '1 second' where durable = $1 and worker = 0`, bus.DispatchCICopiesPosition); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// uncover takes the CI copy lane's coverage start away, as before this release's first batch.
+func uncover(t *testing.T, db *store.Pool) {
+	t.Helper()
+	if _, err := db.Exec(t.Context(), `update ci_event_positions set coverage_since = null where durable = $1 and worker = 0`,
+		bus.DispatchCICopiesPosition); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // addGap stores a stretch of the CI copy stream that the lane lost, from from to to, closed or not.
 func addGap(t *testing.T, db *store.Pool, from, to time.Time, closed bool) {
 	t.Helper()

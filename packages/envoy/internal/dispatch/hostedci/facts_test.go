@@ -88,6 +88,8 @@ func TestReadFactsAnswersEachStateAndReason(t *testing.T) {
 		name       string
 		copies     []copyOf
 		coverage   *time.Time
+		broken     bool // an older release wrote the position after this release's last write
+		uncovered  bool // the position holds no coverage start
 		gaps       []gap
 		parked     []parked
 		request    FactsRequest
@@ -115,6 +117,10 @@ func TestReadFactsAnswersEachStateAndReason(t *testing.T) {
 			request: runRequest(), state: StatePending, complete: true},
 		{name: "a run whose start GitHub does not name", copies: []copyOf{runStarted(30000001, 1, "completed", "success", nil)},
 			request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
+		{name: "a completed run after an older release applied copies", copies: []copyOf{run(30000001, 1, "completed", "success")}, broken: true,
+			request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
+		{name: "a completed run while the position holds no coverage", copies: []copyOf{run(30000001, 1, "completed", "success")}, uncovered: true,
+			request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
 		{name: "a run in progress after a stream loss", copies: []copyOf{run(30000001, 1, "in_progress", "")},
 			gaps: []gap{{to: after}}, request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
 		{name: "a run in progress after a closed stream loss", copies: []copyOf{run(30000001, 1, "in_progress", "")},
@@ -122,6 +128,9 @@ func TestReadFactsAnswersEachStateAndReason(t *testing.T) {
 		{name: "a run in progress after a loss before it began", copies: []copyOf{run(30000001, 1, "in_progress", "")},
 			gaps: []gap{{to: before}}, request: runRequest(), state: StatePending, complete: true},
 		{name: "a run in progress after a left-out body of its repository", copies: []copyOf{run(30000001, 1, "in_progress", ""), leftOut(exampleRepo)},
+			request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
+		{name: "a run in progress after a left-out body of its repository named in another case",
+			copies:  []copyOf{run(30000001, 1, "in_progress", ""), leftOut("Example-Org/Example-Repo")},
 			request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
 		{name: "a run in progress after a left-out body of another repository", copies: []copyOf{run(30000001, 1, "in_progress", ""), leftOut(otherRepo)},
 			request: runRequest(), state: StatePending, complete: true},
@@ -146,6 +155,10 @@ func TestReadFactsAnswersEachStateAndReason(t *testing.T) {
 		{name: "a rerun whose copies name its own start", coverage: &after,
 			copies:  []copyOf{run(30000001, 1, "completed", "failure"), runStarted(30000001, 2, "completed", "success", "2026-12-30T10:20:00Z")},
 			request: secondAttempt(), state: StateTerminal, conclusion: "success", complete: true},
+		{name: "a rerun whose own start comes after a copy that named the attempt before's", coverage: &after,
+			copies: []copyOf{run(30000001, 1, "completed", "failure"), runStarted(30000001, 2, "in_progress", "", "2026-12-30T10:00:00Z"),
+				runStarted(30000001, 2, "completed", "success", "2026-12-30T10:20:00Z")},
+			request: secondAttempt(), state: StateTerminal, conclusion: "success", complete: true},
 		{name: "a completed job of the run", copies: []copyOf{run(30000001, 1, "in_progress", ""), job(40000001, 30000001, 1, "completed", "success")},
 			request: jobRequest(40000001), state: StateTerminal, conclusion: "success", complete: true},
 		{name: "a job in progress", copies: []copyOf{run(30000001, 1, "in_progress", ""), job(40000001, 30000001, 1, "in_progress", "")},
@@ -159,6 +172,8 @@ func TestReadFactsAnswersEachStateAndReason(t *testing.T) {
 		{name: "no copy yet of a job of a running run", copies: []copyOf{run(30000001, 1, "in_progress", "")},
 			request: jobRequest(40000001), state: StatePending, complete: true},
 		{name: "no copy of a job after a stream loss", copies: []copyOf{run(30000001, 1, "in_progress", "")},
+			gaps: []gap{{to: after}}, request: jobRequest(40000001), state: StateUnknown, reason: ReasonOutsideCoverage},
+		{name: "a completed job after a stream loss", copies: []copyOf{run(30000001, 1, "in_progress", ""), job(40000001, 30000001, 1, "completed", "success")},
 			gaps: []gap{{to: after}}, request: jobRequest(40000001), state: StateUnknown, reason: ReasonOutsideCoverage},
 		{name: "a job whose completed copies disagree", copies: []copyOf{run(30000001, 1, "in_progress", ""),
 			job(40000001, 30000001, 1, "completed", "success"), job(40000001, 30000001, 1, "completed", "failure")},
@@ -182,6 +197,12 @@ func TestReadFactsAnswersEachStateAndReason(t *testing.T) {
 				since = *row.coverage
 			}
 			cover(t, db, since)
+			if row.broken {
+				breakCoverage(t, db)
+			}
+			if row.uncovered {
+				uncover(t, db)
+			}
 			for _, lost := range row.gaps {
 				addGap(t, db, lost.to.Add(-time.Minute), lost.to, lost.closed)
 			}
