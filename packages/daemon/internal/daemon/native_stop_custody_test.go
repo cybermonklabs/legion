@@ -131,6 +131,18 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 				t.Fatalf("premise: the person stopped %s but its record names %q", key, got.StoppedBy)
 			}
 			approvals := approvalBoard(key, spec, tc.reviewed, person, tc.moved)
+			// Dispatch's log of the root holds the approval and any later round trip too. The native
+			// worker reads the begun root's history through the daemon's todo that the person's approval
+			// asked for, as admission needs it, so the board serves those events as Dispatch would.
+			for _, raw := range approvals.events {
+				var event struct {
+					ID int64 `json:"id"`
+				}
+				if err := json.Unmarshal(raw, &event); err != nil {
+					t.Fatalf("decode an event of %s's approval board: %v", key, err)
+				}
+				board.events[event.ID] = raw
+			}
 			write := queuedHandover(t, pool, records, engine, key, spec, person)
 			if write.ApprovalSeq != 3 {
 				t.Fatalf("premise: the handover that the approval at sequence 3 queued carries approvalSeq %d, want 3", write.ApprovalSeq)

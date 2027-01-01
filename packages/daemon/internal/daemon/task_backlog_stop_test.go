@@ -172,6 +172,16 @@ func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatc
 
 func (d *backlogStopDispatch) moveWithStatusRole(t *testing.T, key, changed string, by dispatch.Actor, role string, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
 	t.Helper()
+	return d.moveWith(t, 0, key, changed, by, role, change)
+}
+
+func (d *backlogStopDispatch) moveWithEventID(t *testing.T, id int64, key, changed string, by dispatch.Actor, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
+	t.Helper()
+	return d.moveWith(t, id, key, changed, by, "", change)
+}
+
+func (d *backlogStopDispatch) moveWith(t *testing.T, id int64, key, changed string, by dispatch.Actor, role string, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
+	t.Helper()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
@@ -203,7 +213,10 @@ func (d *backlogStopDispatch) moveWithStatusRole(t *testing.T, key, changed stri
 		eventType = "issue.closed"
 		payload["closed_at"] = time.Date(2026, 10, 23, 17, 0, int(summary.LastSeq), 0, time.UTC)
 	}
-	raw := issueEvent(key, summary.LastSeq, eventType, by, payload)
+	if id == 0 {
+		id = 1000 + summary.LastSeq
+	}
+	raw := issueEventWithID(id, key, summary.LastSeq, eventType, by, payload)
 	if d.logs == nil {
 		d.logs = map[string][]json.RawMessage{}
 	}
@@ -1461,7 +1474,7 @@ func (r *backlogStopRig) walk(t *testing.T) {
 		t.Fatalf("read the workflow of %s: %v", backlogStopRoot, err)
 	}
 	var scan missedStopScan
-	if err := r.w.taskIssues.recoverMissedTaskStop(t.Context(), snapshot, snapshot.Revision, 0, &scan); err != nil {
+	if err := r.w.taskIssues.recoverMissedTaskStop(t.Context(), snapshot, snapshot.Revision, 0, &scan, fromScanEnd); err != nil {
 		t.Fatalf("the issue worker's walk of the events of %s it missed: %v", backlogStopRoot, err)
 	}
 }
@@ -1699,7 +1712,7 @@ func (r *backlogStopRig) read(t *testing.T, key string, people bool) {
 	if err != nil {
 		t.Fatalf("read the workflow of %s: %v", key, err)
 	}
-	if err := r.w.taskIssues.recoverTaskStopFromRead(t.Context(), snapshot); err != nil {
+	if err := r.w.taskIssues.recoverTaskStopFromRead(t.Context(), snapshot, &missedStopScan{}); err != nil {
 		t.Fatalf("the stop taken from the read of %s: %v", key, err)
 	}
 	r.settle(t)

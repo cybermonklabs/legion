@@ -4,7 +4,7 @@ import { newFormKey, type PendingKey, type RowWriter } from "@legion/proof-edito
 import * as pendingStore from "@legion/proof-editor/pending-store";
 import {
   discardPendingEdits,
-  listKeptDocuments,
+  listKeptForInbox,
   openPendingEdits,
 } from "@legion/proof-editor/pending-store";
 import {
@@ -43,6 +43,7 @@ import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactText } from "../../api/types";
 import { ConnectionDot } from "../doc/ConnectionDot";
+import { DISPATCH_BUSY } from "../doc/DispatchBusy";
 import { createEditor } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -58,7 +59,7 @@ function documentId(): string {
 const written: string[] = [];
 afterEach(async () => {
   for (const login of ["alice", "bob"]) {
-    const held = await listKeptDocuments(login);
+    const held = (await listKeptForInbox(login)).documents;
     await discardPendingEdits(
       held
         .filter((document) => written.includes(document.artifactId))
@@ -102,7 +103,7 @@ async function parkAll(artifactId: string, login: string): Promise<void> {
   const store = await openPendingEdits(artifactId, -1, 0, { document: undefined, login });
   if (store === undefined) throw new Error("fake-indexeddb refused to open");
   try {
-    const held = await listKeptDocuments(login);
+    const held = (await listKeptForInbox(login)).documents;
     await store.park(
       held.find((document) => document.artifactId === artifactId)?.rows.map((row) => row.key) ?? []
     );
@@ -305,7 +306,11 @@ test("an entry that applies to the current document offers Apply, which saves it
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
 
   try {
-    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const { queryClient } = renderSignedIn(
+      "alice",
+      <KeptEditsPanel artifactId={artifactId} />,
+      transport.runtime
+    );
     const panel = await screen.findByTestId("kept-edits");
     expect(within(panel).queryByRole("button", { name: "Apply to this document" })).toBeNull();
     await waitFor(() => expect(transport.connections).toHaveLength(1));
@@ -317,21 +322,29 @@ test("an entry that applies to the current document offers Apply, which saves it
 
     await waitFor(() => expect(transport.connections).toHaveLength(2));
     expect(transport.connections[0]?.destroyed).toBe(true);
-    const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+    await waitFor(() => {
+      expect(screen.queryByTestId("kept-edits")).toBeNull();
+      expect(queryClient.isFetching({ queryKey: ["kept-edits"] })).toBe(0);
+    });
+    const held = (await listKeptForInbox("alice")).documents.find(
+      (each) => each.artifactId === artifactId
+    );
     expect(held?.rows.map((row) => [row.deletes, row.login, row.parked])).toEqual([
       [1, "alice", false],
     ]);
     expect(held?.rows[0]?.update).toEqual(source?.update);
     expect(held?.rows[0]?.key).not.toEqual(source?.key);
-    await waitFor(() => expect(screen.queryByTestId("kept-edits")).toBeNull());
 
     const waiting: PendingState = { count: 1, kept: 0, readOnly: false, stored: true };
     expect(transport.connections[1]?.destroyed).toBe(false);
     act(() => transport.connections[1]?.callbacks.onPending(waiting));
     expect(transport.connections[1]?.destroyed).toBe(false);
+    act(() => transport.connections[1]?.callbacks.onBusy(true));
+    expect(screen.getByText(DISPATCH_BUSY)).toHaveAttribute("role", "status");
     const sent: PendingState = { count: 0, kept: 0, readOnly: false, stored: true };
     act(() => transport.connections[1]?.callbacks.onPending(sent));
     await waitFor(() => expect(transport.connections[1]?.destroyed).toBe(true));
+    expect(screen.queryByText(DISPATCH_BUSY)).toBeNull();
   } finally {
     getArtifactText.mockRestore();
   }
@@ -742,7 +755,7 @@ test("a refused edit and a whole copy of one client, which only this tab holds, 
   } finally {
     failing.mockRestore();
   }
-  expect((await listKeptDocuments("alice")).map((each) => each.artifactId)).not.toContain(
+  expect((await listKeptForInbox("alice")).documents.map((each) => each.artifactId)).not.toContain(
     artifactId
   );
 });
@@ -806,7 +819,9 @@ test("an Apply the store refuses keeps the entry's rows and says so", async () =
       random.mockRestore();
     }
 
-    const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+    const held = (await listKeptForInbox("alice")).documents.find(
+      (each) => each.artifactId === artifactId
+    );
     expect(held?.rows.map((row) => row.key)).toContainEqual(source?.key);
     expect(transport.connections).toHaveLength(1);
   } finally {
@@ -933,7 +948,41 @@ test("Discard removes that entry's rows and no other row", async () => {
     expect(queryClient.isFetching({ queryKey: ["kept-edits"] })).toBe(0);
   });
   expect(within(panel).getByTestId("kept-edit").textContent).toContain("“ second”");
-  const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+  const held = (await listKeptForInbox("alice")).documents.find(
+    (each) => each.artifactId === artifactId
+  );
+  expect(held?.rows).toHaveLength(1);
+});
+
+test("where the storage fails after a Discard, the document's list says that stored edits may be missing", async () => {
+  const user = userEvent.setup();
+  const artifactId = documentId();
+  await save(artifactId, alice, [" first"]);
+  await save(artifactId, alice, [" second"]);
+  quietConsoleError();
+  let failing: { mockRestore(): void } | undefined;
+  const discardRows = pendingStore.discardPendingEdits;
+  const discarding = spyOn(pendingStore, "discardPendingEdits").mockImplementation(async (keys) => {
+    await discardRows(keys);
+    failing = failEveryTransaction();
+  });
+  try {
+    renderSignedIn(
+      "alice",
+      <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
+    );
+    const panel = await screen.findByTestId("kept-edits");
+    const [first] = await within(panel).findAllByRole("button", { name: "Discard" });
+    await user.click(first as HTMLElement);
+
+    expect(await screen.findByText(STORAGE_FAILED)).toBeVisible();
+  } finally {
+    discarding.mockRestore();
+    failing?.mockRestore();
+  }
+  const held = (await listKeptForInbox("alice")).documents.find(
+    (each) => each.artifactId === artifactId
+  );
   expect(held?.rows).toHaveLength(1);
 });
 
@@ -1095,7 +1144,7 @@ test("the panel shows a login's own rows and rows with no login, and none of ano
   expect(panel.textContent).toContain("“ an old tab typed”");
   expect(panel.textContent).toContain("“ bob typed”");
   expect(panel.textContent).not.toContain("alice typed");
-  const aliceRows = (await listKeptDocuments("alice")).find(
+  const aliceRows = (await listKeptForInbox("alice")).documents.find(
     (each) => each.artifactId === artifactId
   );
   expect(aliceRows?.rows.filter((row) => row.login === "alice")).toHaveLength(1);
@@ -1222,6 +1271,70 @@ test("while the storage fails, the list names each document this tab keeps an ed
   }
 });
 
+test.each([
+  ["fails", failEveryTransaction],
+  [
+    "cannot be opened",
+    () =>
+      spyOn(indexedDB, "open").mockImplementation(() => {
+        throw new DOMException("this test refuses it", "SecurityError");
+      }),
+  ],
+])(
+  "while the storage %s and this tab keeps no edit, the list says so and loads no more",
+  async (_how, fail) => {
+    await save(documentId(), alice, [" stored"], 0);
+    quietConsoleError();
+    const failing = fail();
+    try {
+      renderSignedIn("alice", <KeptEditsView artifactId={undefined} waitingReadOnly={false} />);
+
+      await screen.findByText(STORAGE_FAILED);
+      expect(screen.queryByText("Loading unsent edits…")).toBeNull();
+      expect(screen.queryByText("No unsent edits are kept in this browser.")).toBeNull();
+    } finally {
+      failing.mockRestore();
+    }
+  }
+);
+
+test.each([
+  ["the list of documents", "listKeptForInbox", () => screen.findByRole("link", { name: "Notes" })],
+  ["a document's list", "listKeptRows", () => screen.findByTestId("kept-edit")],
+] as const)(
+  "%s that fails for another reason than the storage says so, and its Retry loads it",
+  async (_which, read, loaded) => {
+    const user = userEvent.setup();
+    const artifactId = documentId();
+    await save(artifactId, alice, [" gone"]);
+    const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+      new ApiError(404, { code: "ARTIFACT_TEXT_NOT_FOUND", error: "removed" })
+    );
+    const listing = spyOn(pendingStore, read).mockRejectedValueOnce(
+      new Error("this test refuses the list")
+    );
+    try {
+      renderSignedIn(
+        "alice",
+        <KeptEditsView
+          artifactId={read === "listKeptRows" ? artifactId : undefined}
+          waitingReadOnly={false}
+        />
+      );
+
+      await screen.findByText("Could not load the unsent edits.");
+      expect(screen.queryByText(STORAGE_FAILED)).toBeNull();
+      expect(screen.queryByText("No unsent edits are kept in this browser.")).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      expect(await loaded()).toBeVisible();
+      expect(screen.queryByText("Could not load the unsent edits.")).toBeNull();
+    } finally {
+      listing.mockRestore();
+      getArtifactText.mockRestore();
+    }
+  }
+);
+
 test("while the storage fails, a list with no document to name does not say that no edit is kept", async () => {
   const artifactId = documentId();
   written.push(artifactId);
@@ -1336,7 +1449,9 @@ test("a refused read of the document still shows the signed-in person's own rows
     await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(1));
     expect(panel.textContent).toContain("“ alice typed”");
     expect(panel.textContent).not.toContain("an old tab typed");
-    const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+    const held = (await listKeptForInbox("alice")).documents.find(
+      (each) => each.artifactId === artifactId
+    );
     expect(held?.rows).toHaveLength(2);
   } finally {
     getArtifactText.mockRestore();
@@ -1362,7 +1477,9 @@ test("a Discard the browser refuses says so, and the entry stays", async () => {
       "These edits are still here: the browser refused to discard them."
     );
     expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(1);
-    const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+    const held = (await listKeptForInbox("alice")).documents.find(
+      (each) => each.artifactId === artifactId
+    );
     expect(held?.rows).toHaveLength(1);
   } finally {
     refusing.mockRestore();
