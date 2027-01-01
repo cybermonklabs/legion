@@ -13,18 +13,6 @@
   },
   {
     "Package": "cmd/listener",
-    "Function": "createListenerDurable",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "durableReceiver.prepare reads the durable again before creating it after a lost answer",
-    "Kind": "write",
-    "OnLoss": "reads-back",
-    "Holds": "none",
-    "Test": "cmd/listener.TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers",
-    "Source": "main"
-  },
-  {
-    "Package": "cmd/listener",
     "Function": "durableInfo",
     "Helper": "bus.namedRequests",
     "Calls": 1,
