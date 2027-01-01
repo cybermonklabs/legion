@@ -208,6 +208,45 @@ test("a refusal that is the first thing heard of a question still keeps a list r
   }
 });
 
+test("a first attempt refused while the read will try again already takes the copy away and keeps a list read begun before it from showing the question", async () => {
+  const client = newClient();
+  const ask = openAsk();
+  offerAskRead(client, readOf(ask), askReadsFrom(client), "list");
+  const held = heldList();
+  const attempts: ReturnType<typeof Promise.withResolvers<AskRead>>[] = [];
+  try {
+    const listing = client.fetchInfiniteQuery(issueAskThreadsQuery("CORE-1"));
+    await waitFor(() => expect(held.list).toHaveBeenCalledTimes(1));
+    void client
+      .fetchQuery({
+        ...askThreadQuery("ask-1"),
+        queryFn: () => {
+          const attempt = Promise.withResolvers<AskRead>();
+          attempts.push(attempt);
+          return attempt.promise;
+        },
+        retry: 1,
+        retryDelay: 5_000,
+      })
+      .catch(() => undefined);
+    await waitFor(() => expect(attempts).toHaveLength(1));
+    await act(async () => {
+      attempts[0]?.reject(new ApiError(403, { error: "refused" }));
+    });
+    await waitFor(() =>
+      expect(client.getQueryState(askThreadQuery("ask-1").queryKey)?.fetchFailureCount).toBe(1)
+    );
+    expect(dataOf(client), "the copy after the first refused attempt").toBeUndefined();
+    held.answer(ask);
+    expect(listedIds(await listing), "the late list").toEqual([]);
+    expect(dataOf(client)).toBeUndefined();
+    expect(attempts, "the read has not tried again yet").toHaveLength(1);
+  } finally {
+    held.list.mockRestore();
+    await client.cancelQueries();
+  }
+});
+
 test("a list read and a lookup begun after the refusal show the question's words again", async () => {
   const client = newClient();
   const ask = openAsk();

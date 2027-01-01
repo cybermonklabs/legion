@@ -3227,6 +3227,7 @@ async function drawKeyedThreads(
   );
   if (record === undefined || width >= 1_000) await rowDrawn("reply:c-3");
   return {
+    client,
     editLabels,
     focused: () =>
       document.activeElement?.getAttribute("data-inbox-row") ??
@@ -3500,6 +3501,82 @@ test("r reaches the reply box of an open thread that the list has not loaded", a
     page.restore();
   }
 });
+
+for (const status of [403, 404]) {
+  test(`a question opened by its address whose read is refused with ${status} while the lookup is out shows none of it, also when opened again, until a read begun after the refusal`, async () => {
+    const id = "ask-9";
+    const { last_activity_at: _at, last_reply: _reply, thread, ...ask } = othersAsk(id, 6);
+    const read = { ...thread, ask } as unknown as AskRead;
+    const gates: ReturnType<typeof Promise.withResolvers<AskRead>>[] = [];
+    const reads = spyOn(api, "getAsk").mockImplementation(() => {
+      const gate = Promise.withResolvers<AskRead>();
+      gates.push(gate);
+      return gate.promise;
+    });
+    const others = [
+      spyOn(api, "getComment").mockRejectedValue(absent()),
+      spyOn(api, "getMessage").mockRejectedValue(absent()),
+      spyOn(api, "getHandoff").mockRejectedValue(absent()),
+    ];
+    const page = await drawKeyedThreads(1_440, { record: id });
+    const refuseNext = async (read: () => Promise<unknown>) => {
+      const next = gates.length;
+      const full = read();
+      await waitFor(() => expect(gates).toHaveLength(next + 1));
+      await act(async () => {
+        gates[next]?.reject(new ApiError(status, { error: "refused" }));
+        await full.catch(() => undefined);
+      });
+    };
+    const held = () => {
+      expect(page.client.getQueryData(askQuery(id).queryKey), "the lookup").toBeUndefined();
+      expect(
+        page.client.getQueryData(askThreadQuery(id).queryKey),
+        "the full read"
+      ).toBeUndefined();
+      expect(screen.queryByText(ask.question), "the words").toBeNull();
+      expect(screen.queryByText("bob"), "the author").toBeNull();
+      expect(screen.queryByRole("textbox", { name: "Your answer" }), "the answer box").toBeNull();
+      expect(screen.queryByRole("button", { name: "Decline" }), "Decline").toBeNull();
+    };
+    try {
+      await waitFor(() => expect(gates).toHaveLength(1));
+      await refuseNext(() => page.client.fetchQuery({ ...askThreadQuery(id), retry: false }));
+      await act(async () => {
+        gates[0]?.resolve(read);
+        await afterFrameAndTasks();
+      });
+      held();
+      act(() => {
+        void page.client.refetchQueries({ exact: true, queryKey: askQuery(id).queryKey });
+      });
+      await waitFor(() => expect(gates).toHaveLength(3));
+      await act(() => afterFrameAndTasks());
+      held();
+      await act(async () => {
+        gates[2]?.resolve(read);
+        await afterFrameAndTasks();
+      });
+      expect(await screen.findByText(ask.question), "the words").toBeTruthy();
+      expect(screen.getAllByText("bob").length, "the author").toBeGreaterThan(0);
+      expect(screen.getByRole("textbox", { name: "Your answer" }), "the answer box").toBeTruthy();
+      await refuseNext(() =>
+        page.client.refetchQueries({ exact: true, queryKey: askThreadQuery(id).queryKey })
+      );
+      await act(() => afterFrameAndTasks());
+      expect(
+        page.client.getQueryData(askQuery(id).queryKey),
+        "the lookup after a refusal"
+      ).toBeUndefined();
+      expect(screen.queryByText(ask.question), "the words after a refusal").toBeNull();
+      expect(screen.queryByRole("textbox", { name: "Your answer" })).toBeNull();
+    } finally {
+      reads.mockRestore();
+      for (const spy of others) spy.mockRestore();
+      page.restore();
+    }
+  });
+}
 
 test("in the single-item layout, Enter opens a question at its answer box", async () => {
   const page = await drawKeyedThreads(700, { asks: [othersAsk("ask-1", 6)] });

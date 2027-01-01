@@ -24,15 +24,21 @@ interface ListedCopy {
   readonly version: string;
 }
 
+interface Refusal {
+  readonly at: number;
+  readonly error: unknown;
+}
+
 interface Copies {
   readonly landings: Map<string, number>;
   readonly listeners: Set<() => void>;
   readonly pending: Map<string, ListedCopy>;
   readonly pressed: Set<string>;
-  readonly refusedAt: Map<string, number>;
+  readonly refusals: Map<string, Refusal>;
 }
 
 const ASK_READ = askThreadQuery("").queryKey[0];
+const ASK_LOOKUP = "ask";
 
 const copiesOf = new WeakMap<QueryClient, Copies>();
 
@@ -74,18 +80,33 @@ function copiesIn(client: QueryClient): Copies {
     listeners: new Set(),
     pending: new Map(),
     pressed: new Set(),
-    refusedAt: new Map(),
+    refusals: new Map(),
   };
   copiesOf.set(client, copies);
   client.getQueryCache().subscribe((event: QueryCacheNotifyEvent) => {
     const [kind, id] = event.query.queryKey;
-    if (kind !== ASK_READ || typeof id !== "string") return;
-    const refused =
+    if ((kind !== ASK_READ && kind !== ASK_LOOKUP) || typeof id !== "string") return;
+    const refusal =
       event.type === "updated" &&
-      event.action.type === "error" &&
-      isMissingOrForbidden(event.action.error);
-    if (refused) copies.refusedAt.set(id, performance.now());
-    if (!copies.pending.has(id)) return;
+      (event.action.type === "error" || event.action.type === "failed") &&
+      isMissingOrForbidden(event.action.error)
+        ? event.action.error
+        : undefined;
+    const refused = refusal !== undefined;
+    if (refused) {
+      copies.refusals.set(id, { at: performance.now(), error: refusal });
+      const lookup = client.getQueryCache().find({ exact: true, queryKey: [ASK_LOOKUP, id] });
+      if (lookup !== undefined && lookup.state.data !== undefined) {
+        lookup.setState({
+          data: undefined,
+          dataUpdatedAt: 0,
+          error: refusal,
+          errorUpdatedAt: Date.now(),
+          status: "error",
+        });
+      }
+    }
+    if (kind !== ASK_READ || !copies.pending.has(id)) return;
     if (event.type === "removed") {
       land(copies, id, undefined);
       return;
@@ -107,8 +128,13 @@ export function askReadsFrom(client: QueryClient): number {
   return performance.now();
 }
 
+export function askRefusalSince(client: QueryClient, id: string, from: number): unknown {
+  const refusal = copiesIn(client).refusals.get(id);
+  return refusal !== undefined && from <= refusal.at ? refusal.error : undefined;
+}
+
 export function askRefusedSince(client: QueryClient, id: string, from: number): boolean {
-  return from <= (copiesIn(client).refusedAt.get(id) ?? Number.NEGATIVE_INFINITY);
+  return askRefusalSince(client, id, from) !== undefined;
 }
 
 export function offerAskRead(

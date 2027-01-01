@@ -560,11 +560,8 @@ for (const layout of BESIDE) {
     await openList(page, layout, seeded.key);
     await openCard(page, layout, seeded.first);
     await reads.asked;
-    const lists = await holdRequests(
-      page,
-      "GET",
-      new RegExp(`/api/v1/issues/${seeded.key}/asks(?:\\?|$)`)
-    );
+    const listUrl = new RegExp(`/api/v1/issues/${seeded.key}/asks(?:\\?|$)`);
+    const lists = await holdRequests(page, "GET", listUrl);
     await createAsk(
       seeded.key,
       { options: OPTIONS, question: "Card third: a question that makes the list read again." },
@@ -572,9 +569,16 @@ for (const layout of BESIDE) {
     );
     await expect.poll(lists.count, "the list reads again before the refusal").toBeGreaterThan(0);
     reads.release(403);
+    await page.route(listUrl, async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as { threads?: { id: string }[] | null };
+      const threads = (body.threads ?? []).filter((row) => row.id !== seeded.first);
+      await route.fulfill({ json: { ...body, threads }, response });
+    });
     await expect(threadsOf(page).getByText("Could not load this thread.")).toBeVisible({
       timeout: 30_000,
     });
+    await openCard(page, layout, seeded.second);
     await lists.release();
     await expect(
       threadsOf(page)

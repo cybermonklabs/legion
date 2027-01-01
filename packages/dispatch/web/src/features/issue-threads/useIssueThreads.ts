@@ -35,7 +35,12 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
 import { isDecisionAsk } from "../inbox/ask-decision";
-import { askReadsFrom, askRefusedSince, offerAskRead } from "../inbox/ask-read-copy";
+import {
+  askReadsFrom,
+  askRefusalSince,
+  askRefusedSince,
+  offerAskRead,
+} from "../inbox/ask-read-copy";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
 import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
@@ -122,6 +127,19 @@ function offerListedAsks(
     }
     offerAskRead(client, { ...thread, ask }, listedAt, "list");
   }
+}
+
+async function askReadUnlessRefused(
+  client: QueryClient,
+  id: string,
+  offer: boolean
+): Promise<AskRead> {
+  const from = askReadsFrom(client);
+  const read = await api.getAsk(id);
+  const refusal = askRefusalSince(client, id, from);
+  if (refusal !== undefined) throw refusal;
+  if (offer) offerAskRead(client, read, from, "lookup");
+  return read;
 }
 
 export const issueAskThreadsQuery = (key: string, author?: string) =>
@@ -273,7 +291,12 @@ export function useIssueThreads(
   const askRootReads = useQueries({
     queries: rootThreads
       .filter((thread) => thread.kind === "ask")
-      .map((thread) => ({ ...askQuery(thread.thread_id), ...EVENT_FRESH })),
+      .map((thread) => ({
+        ...askQuery(thread.thread_id),
+        ...EVENT_FRESH,
+        queryFn: ({ client }: { readonly client: QueryClient }) =>
+          askReadUnlessRefused(client, thread.thread_id, false),
+      })),
   });
   const commentRootReads = useQueries({
     queries: rootThreads
@@ -796,12 +819,7 @@ export function useIssueThread(
         enabled: look,
         meta: askRead.meta,
         queryKey: [...askRead.queryKey],
-        queryFn: async () => {
-          const from = askReadsFrom(client);
-          const read = await api.getAsk(id ?? "");
-          offerAskRead(client, read, from, "lookup");
-          return read;
-        },
+        queryFn: () => askReadUnlessRefused(client, id ?? "", true),
         retry: false,
       },
       { ...commentQuery(id), enabled: look, retry: false },
