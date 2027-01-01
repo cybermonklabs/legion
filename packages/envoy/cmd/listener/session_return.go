@@ -291,6 +291,6 @@ func letterOfReturn(sessionID string, change native.TransferChange, at time.Time
 		Payload: joinLines(
 			"Envoy changed how your session gets its messages back to the way it was before. On the way, some messages can have been lost or left behind:",
 			lines,
-			"Your session gets new messages as usual. To find what is missing, look at what your session follows, such as issues, pull requests and channels, from the earliest time above on, and ask a sender to send again what you need."),
+			"Your session gets new messages as usual. To find what is missing, look at what your session follows, such as issues, pull requests and channels, from some time before the earliest time above on, and ask a sender to send again what you need."),
 	}, true
 }
