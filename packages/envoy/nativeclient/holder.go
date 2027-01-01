@@ -59,9 +59,11 @@ type holder struct {
 	anewAsked  bool
 	next       uint64
 	startedAt  time.Time
+	readAt     time.Time
 	doneSince  map[string]bool
 	newer      map[string]bool
-	savedGap   time.Time
+	shownGaps  []uint64
+	drops      int
 
 	unheardAt time.Time
 	isActive  bool
@@ -164,6 +166,11 @@ func (h *holder) step() (next time.Time) {
 	h.takeAnswers(now)
 	h.takes(h.lease.waited(now), now)
 	due := h.asks(now)
+	unpushed := h.unpushedAt()
+	if !unpushed.IsZero() && !unpushed.After(now) {
+		h.readOn(now, true)
+		unpushed = time.Time{}
+	}
 	if h.link != nil {
 		if h.reading == nil && h.mayRead() {
 			h.stopOldRead()
@@ -185,6 +192,7 @@ func (h *holder) step() (next time.Time) {
 	}
 	sooner(due.at)
 	sooner(h.still.next)
+	sooner(unpushed)
 	if h.link != nil {
 		for _, c := range h.calls() {
 			sooner(h.due(c))
@@ -336,13 +344,19 @@ func (h *holder) takes(out leaseOut, now time.Time) {
 	if out.mail != leaseNoStep {
 		h.owes = out.mail != leaseDrop && (h.owes || out.epoch != 0)
 	}
-	for _, n := range out.words {
-		h.tell(n)
-	}
 	if len(out.words) > 0 || !h.isUnheld() {
 		h.unheardAt = time.Time{}
 	}
-	h.endSilences(slices.ContainsFunc(out.words, func(n leaseNotice) bool { return n.kind == heardLost }), now)
+	isLost := slices.ContainsFunc(out.words, func(n leaseNotice) bool { return n.kind == heardLost })
+	h.endSilences(isLost, now)
+	if len(out.words) > 0 {
+		due := h.lease.next(now, h.mail()).next
+		h.report(now, h.longest(now, due), due, h.row.oldest())
+	}
+	for _, n := range out.words {
+		h.tell(n)
+	}
+	h.endStill(isLost, now)
 }
 
 func (h *holder) tell(n leaseNotice) {
@@ -367,6 +381,13 @@ func (h *holder) tell(n leaseNotice) {
 func (h *holder) isReading() bool { return h.lease.given.step == leaseHold }
 
 func (h *holder) mayRead() bool { return h.readWanted && h.isReading() && !h.row.holds() }
+
+func (h *holder) unpushedAt() time.Time {
+	if !h.s.unpushed.Load() || !h.isReading() || h.reading != nil || h.readWanted || h.more {
+		return time.Time{}
+	}
+	return h.readAt.Add(h.s.times.Heartbeat)
+}
 
 func (h *holder) flow() {
 	h.next, h.anewAsked = 0, false
@@ -423,11 +444,7 @@ func (h *holder) takeAnswers(now time.Time) {
 	for _, a := range answers {
 		item := a.entry.item
 		switch {
-		case item.isGap():
-			if item.Gap.After(h.savedGap) {
-				h.savedGap = item.Gap
-			}
-		case !h.owes:
+		case item.isGap(), !h.owes:
 		case item.Unreadable != nil:
 			h.log().Error("a message cannot be read and is refused", "copy", a.entry.id)
 			h.end(a.entry.id, a.entry.place.seq, &native.DeadLetterReason{Kind: unreadableBody})
@@ -448,6 +465,14 @@ func (h *holder) takeAnswers(now time.Time) {
 func (h *holder) end(id string, seq uint64, reason *native.DeadLetterReason) {
 	if h.ends[id] == nil {
 		h.ends[id] = h.newEnd(id, seq, reason)
+	}
+}
+
+func (h *holder) dropsPage(now time.Time) {
+	h.readWanted, h.fromStart = true, true
+	if h.drops++; h.drops > 1 {
+		pause := h.s.spread(doubled(h.s.times.Repeat, h.drops-2, h.s.times.RepeatMost*4/5))
+		h.pause(native.RoleCallVerbCatchup, now.Add(pause), now)
 	}
 }
 
@@ -498,6 +523,7 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 	}
 	h.row.add(copies, reached, anew)
 	if !a.More {
+		h.drops = 0
 		h.row.readToTheEnd()
 	}
 }

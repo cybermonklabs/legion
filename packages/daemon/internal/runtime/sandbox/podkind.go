@@ -632,7 +632,7 @@ func roleHomesVolumes() []corev1.Volume {
 
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	var review []corev1.EnvVar
-	if l.spec.ReviewHead != "" {
+	if l.spec.ReviewHead != "" && (l.spec.TaskWorktree == nil || l.spec.ReviewsRecordedCommits()) {
 		review = []corev1.EnvVar{
 			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
 			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},

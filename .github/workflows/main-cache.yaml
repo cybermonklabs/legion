@@ -925,6 +925,7 @@ jobs:
           if [[ -n $collect_parts ]]; then phases=(); fi
           result=0
           for phase in "${phases[@]}"; do
+            bazel_flags+=("--profile=$BEP_DIR/$phase.profile.gz")
             status=0
             if [[ $phase == test-build ]]; then
               ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" "--keep_going=$keep_going" --build_tests_only --test_tag_filters=-manual \

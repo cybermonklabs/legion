@@ -396,7 +396,7 @@ func TestSessionLockSenderBindsArgumentsWithoutPreprepare(t *testing.T) {
 		text []string
 	}{
 		{"integer", `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, []any{int64(7287471)}, []string{"7287471"}},
-		{"decision step", `select pg_advisory_lock($1)`, []any{int64(7287479)}, []string{"7287479"}},
+		{"unqualified integer", `select pg_advisory_lock($1)`, []any{int64(7287479)}, []string{"7287479"}},
 		{"boolean", `select pg_advisory_lock(` + graphQLSlotSQLKey + `)`, []any{int64(7287472), false}, []string{"7287472", "f"}},
 		{"text", sessionLegacyRoomSQL, []any{"bound:'; select 1; --"}, []string{"bound:'; select 1; --"}},
 	} {

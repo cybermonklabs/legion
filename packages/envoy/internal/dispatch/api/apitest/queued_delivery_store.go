@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
@@ -16,7 +15,7 @@ var QueuedModes = []string{"aside", "btw", "steer"}
 
 func RequireStoreCensusZero(t *testing.T, database *store.Store, what string) {
 	t.Helper()
-	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, docs.ReturnDeclined)
+	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false)
 	if err != nil {
 		t.Fatalf("take the store census %s: %v", what, err)
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/visible"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 	"github.com/nats-io/nats.go"
 )
 
@@ -538,6 +539,20 @@ func (p *privateProjects) current() ([]string, bool) {
 		return nil, false
 	}
 	return view.projects, true
+}
+
+func (p *privateProjects) public(project string) rolelease.Answer {
+	if p == nil {
+		return rolelease.Yes
+	}
+	private, known := p.current()
+	switch {
+	case !known:
+		return rolelease.Unknown
+	case slices.Contains(private, project):
+		return rolelease.No
+	}
+	return rolelease.Yes
 }
 
 func (p *privateProjects) visibilityList() visible.PrivateList {

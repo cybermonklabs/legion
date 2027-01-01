@@ -430,15 +430,9 @@ func requireKilledIssueStateCommit(t *testing.T, state killedIssueState, issue s
 	var point struct {
 		Finished bool            `json:"finished"`
 		Answer   json.RawMessage `json:"answer"`
-		Sweeps   []struct {
-			Issue string      `json:"issue"`
-			Actor model.Actor `json:"actor"`
-		} `json:"sweeps"`
 	}
-	if err := json.Unmarshal(state.recovery, &point); err != nil || !point.Finished || len(point.Answer) == 0 ||
-		len(point.Sweeps) != 1 || point.Sweeps[0].Issue != issue || point.Sweeps[0].Actor.Kind != "user" ||
-		point.Sweeps[0].Actor.ID != dispatchTestLogin {
-		t.Fatalf("completed state recovery = %s (%v), want the original answer and this caller's close-sweep metadata", state.recovery, err)
+	if err := json.Unmarshal(state.recovery, &point); err != nil || !point.Finished || len(point.Answer) == 0 {
+		t.Fatalf("completed state recovery = %s (%v), want the original answer", state.recovery, err)
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(state.recovery, &fields); err != nil {

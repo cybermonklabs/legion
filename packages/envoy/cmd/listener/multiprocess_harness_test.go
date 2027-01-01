@@ -93,7 +93,7 @@ func mpStartPodAt(t *testing.T, binary, natsURL, dial, instance string, env ...s
 	return pod
 }
 
-func mpReceiveConnection(instance string) string { return "envoy-listener " + instance }
+func mpReceiveConnection(instance string) string { return listenerConnectionName(instance, noSettings) }
 
 const mpSessionConsumerConnection = "envoy-session-consumers"
 

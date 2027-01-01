@@ -26,6 +26,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/blockwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/httpanswer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
@@ -37,6 +38,7 @@ import (
 )
 
 func (s *Server) getReferences(w http.ResponseWriter, r *http.Request) {
+	httpanswer.DeclareReadBound(w, referencesReadBound)
 	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return

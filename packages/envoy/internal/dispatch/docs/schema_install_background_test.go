@@ -330,20 +330,6 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 				return err
 			})
 		}},
-		{"live edit under a sealed queue", func(t *testing.T, service *Service, id string) error {
-			ctx := context.Background()
-			tx, err := service.store.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			joined, ledger := service.joinAtOnce(ctx, tx)
-			defer ledger.Discard()
-			if _, err := service.ApplyOps(joined, id, []model.EditOp{edit}, reuseAgent, nil); err != nil {
-				return err
-			}
-			return ledger.Commit(ctx)
-		}},
 		{"upload", func(t *testing.T, service *Service, id string) error {
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 				_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)

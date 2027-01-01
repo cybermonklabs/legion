@@ -20,7 +20,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -187,7 +186,7 @@ func requireTheSameAnswers(t *testing.T, what string, want, got map[string]strin
 
 func requireTheCensusAgrees(t *testing.T, what string, database *store.Store) {
 	t.Helper()
-	report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString(), false, docs.ReturnDeclined)
+	report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString(), false)
 	if err != nil {
 		t.Fatalf("take the census of %s: %v", what, err)
 	}

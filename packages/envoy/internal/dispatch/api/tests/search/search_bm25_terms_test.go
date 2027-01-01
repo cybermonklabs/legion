@@ -278,7 +278,7 @@ func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithoutOnTheOneKeywordL
 	theReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t, oneList)
 }
 
-func theReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T, lists core.SearchKeywordListsForTest) {
+func theReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	w := newTermsWorld(t, "TERMREAD")
 	ctx := context.Background()

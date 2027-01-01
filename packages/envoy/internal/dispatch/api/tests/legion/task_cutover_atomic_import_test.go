@@ -62,6 +62,81 @@ func TestTaskCutoverCannotIntroduceAnUncertifiedQualifiedNeed(t *testing.T) {
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 0)
 }
 
+func TestTaskCutoverReplaysAnImportWithARetiredPlanRole(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	importID, planID := uuid.NewString(), uuid.NewString()
+	reported, active, teamID, receiptID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	reporter := rig.Worker(t, "session-import-reported")
+	worker := rig.Worker(t, "session-import-active")
+	plan := map[string]any{
+		"id": planID, "source": "default", "generation": 2, "production_check_role": "tester",
+		"tasks": []map[string]any{
+			{"id": "verified", "role": "tester", "merges": false},
+			{"id": "work", "role": "implementer"},
+		},
+	}
+	body := map[string]any{
+		"import_id": importID, "plan": plan,
+		"attempts": []map[string]any{
+			{"id": reported, "task": "verified", "team_run": teamID, "current": true,
+				"launches": []map[string]any{{"number": 1, "session": reporter.Token,
+					"binding_id": uuid.NewString(),
+					"placement":  map[string]any{"workspace": "issue", "place_key": "default/verified"}}},
+				"report": map[string]any{"id": receiptID, "issue": rig.Issue.Key, "run": reported, "launch": 1,
+					"summary": "Checked the published result", "session": reporter.Token, "status": "applied"}},
+			{"id": active, "task": "work", "team_run": teamID, "current": true,
+				"launches": []map[string]any{{"number": 1, "session": worker.Token,
+					"binding_id": uuid.NewString(),
+					"placement":  map[string]any{"workspace": "issue", "place_key": "default/work"}}}},
+		},
+	}
+	importPlan := func() *httptest.ResponseRecorder {
+		return rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body)
+	}
+	checkRetainedWork := func() {
+		t.Helper()
+		response := rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil)
+		snapshot := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read imported work", response, http.StatusOK))
+		if len(snapshot.Attempts) != 2 {
+			t.Fatalf("import left %d attempts, want the original two: %+v", len(snapshot.Attempts), snapshot.Attempts)
+		}
+		reportedAttempt := apitest.TaskAttemptIn(t, snapshot, reported)
+		if reportedAttempt.Report == nil || reportedAttempt.Report.ID != receiptID {
+			t.Fatalf("import lost the saved report: %+v", reportedAttempt)
+		}
+		activeAttempt := apitest.TaskAttemptIn(t, snapshot, active)
+		if !activeAttempt.Current || activeAttempt.Report != nil ||
+			len(activeAttempt.Launches) != 1 || activeAttempt.Launches[0].Retired || activeAttempt.Launches[0].Session != worker.Token {
+			t.Fatalf("import changed the active attempt or launch: %+v", activeAttempt)
+		}
+		var automatic bool
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			select exists (select 1 from workflow_task_slots
+				where issue_key = $1 and task_key like 'generated/production/%')
+		`, rig.Issue.Key).Scan(&automatic); err != nil || automatic {
+			t.Fatalf("import created an automatic tester: %t, %v", automatic, err)
+		}
+	}
+	apitest.CheckImportReceipt(t, importPlan(), importID, planID, 1)
+	var savedRole *string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select contents #>> '{plan,production_check_role}' from workflow_task_imports where issue_key = $1
+	`, rig.Issue.Key).Scan(&savedRole); err != nil || savedRole != nil {
+		t.Fatalf("a new import did not discard the retired plan role: %v, %v", savedRole, err)
+	}
+	checkRetainedWork()
+	apitest.SeedExec(t, rig.Database, "retain the retired field in a pre-upgrade import receipt", `
+		update workflow_task_imports set contents = jsonb_set(contents, '{plan,production_check_role}', '"tester"')
+		where issue_key = $1
+	`, rig.Issue.Key)
+	apitest.CheckImportReceipt(t, importPlan(), importID, planID, 0)
+	delete(plan, "production_check_role")
+	apitest.CheckImportReceipt(t, importPlan(), importID, planID, 0)
+	checkRetainedWork()
+	plan["generation"] = 3
+	apitest.WantStatus(t, "a different generation must still be refused", importPlan(), http.StatusConflict)
+}
+
 func TestTaskCutoverStartsFromBaseAfterACarriedTaskWithoutACommit(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	importID, planID := uuid.NewString(), uuid.NewString()

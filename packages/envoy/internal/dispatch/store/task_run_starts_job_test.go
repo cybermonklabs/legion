@@ -417,40 +417,37 @@ func TestALongRunOfVersionsThatWaitForAValueTakesFewSelectionsAndTheDocumentAfte
 	requireRunStarts(t, db, after, []runStartsVersion{runStartsTask("review")}, nil, "the document after a run of 1,025 versions that wait for a value")
 }
 
-func TestARunOfVersionsThatWaitForAValueWhoseWalkTakesMuchOfAPassOrMoreLetsTheDocumentsAfterItFill(t *testing.T) {
+func TestARunOfVersionsThatWaitForAValueWhoseWalkTakesMuchOfAPassLetsTheDocumentsAfterItFill(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name      string
-		selection time.Duration
-		reads     []time.Duration
-		passes    int
-	}{
-		{"its 15 selections take 6 s, and a 25 s read follows it", 400 * time.Millisecond, []time.Duration{25 * time.Second, time.Second}, 3},
-		{"its 15 selections take 45 s", 3 * time.Second, []time.Duration{time.Second, time.Second}, 8},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			db := store.OpenLatestMigratedTestStore(t)
-			filler := seedRunStartsWaitingRun(t, db, runStartsDoc(1))
-			costs := map[string]time.Duration{}
-			for i, read := range row.reads {
-				document := runStartsDoc(2 + i)
-				seedRunStartsHistory(t, db, document, []runStartsVersion{runStartsTask("review")})
-				costs[document] = read
-			}
-			clock := newRunStartsClock(30*time.Second, func(position runStartsPosition) time.Duration { return costs[position.artifactID] })
-			clock.selection = row.selection
-			traced, trace := tracedRunStarts(t, db)
-			var filled []int64
-			for range row.passes {
-				fill, _, _ := clock.pass(t, filler, traced, trace, nil)
-				filled = append(filled, fill.Filled)
-			}
-			for _, document := range slices.Sorted(maps.Keys(costs)) {
-				requireRunStarts(t, db, document, []runStartsVersion{runStartsTask("review")}, nil,
-					fmt.Sprintf("after %d passes of 30 s whose selections take %v each, which filled %v versions", row.passes, row.selection, filled))
-			}
-		})
+	requireDocumentsAfterAWaitingRunFill(t, 400*time.Millisecond, []time.Duration{25 * time.Second, time.Second}, 3)
+}
+
+func TestARunOfVersionsThatWaitForAValueWhoseWalkTakesMoreThanAPassLetsTheDocumentsAfterItFill(t *testing.T) {
+	t.Parallel()
+	requireDocumentsAfterAWaitingRunFill(t, 3*time.Second, []time.Duration{time.Second, time.Second}, 8)
+}
+
+func requireDocumentsAfterAWaitingRunFill(t *testing.T, selection time.Duration, reads []time.Duration, passes int) {
+	t.Helper()
+	db := store.OpenLatestMigratedTestStore(t)
+	filler := seedRunStartsWaitingRun(t, db, runStartsDoc(1))
+	costs := map[string]time.Duration{}
+	for i, read := range reads {
+		document := runStartsDoc(2 + i)
+		seedRunStartsHistory(t, db, document, []runStartsVersion{runStartsTask("review")})
+		costs[document] = read
+	}
+	clock := newRunStartsClock(30*time.Second, func(position runStartsPosition) time.Duration { return costs[position.artifactID] })
+	clock.selection = selection
+	traced, trace := tracedRunStarts(t, db)
+	var filled []int64
+	for range passes {
+		fill, _, _ := clock.pass(t, filler, traced, trace, nil)
+		filled = append(filled, fill.Filled)
+	}
+	for _, document := range slices.Sorted(maps.Keys(costs)) {
+		requireRunStarts(t, db, document, []runStartsVersion{runStartsTask("review")}, nil,
+			fmt.Sprintf("after %d passes of 30 s whose selections take %v each, which filled %v versions", passes, selection, filled))
 	}
 }
 

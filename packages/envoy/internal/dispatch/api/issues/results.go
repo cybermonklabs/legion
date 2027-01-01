@@ -30,6 +30,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/httpanswer"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/apiform"
@@ -636,6 +637,7 @@ func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, req
 }
 
 func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
+	httpanswer.DeclareReadBound(w, checkResultsReadBound)
 	credential, ok := s.AdmittedCredential(w, r)
 	if !ok {
 		return

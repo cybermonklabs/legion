@@ -981,6 +981,54 @@ func TestCase_R16(t *testing.T) {
 	})
 }
 
+func TestCase_R17_WhatAPutOffItemWaitsFor(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name     string
+		isGap    bool
+		alsoPuts bool
+		want     []string
+	}{
+		{"an older message is open", false, false, []string{"two"}},
+		{"and then the older one is put off as well", false, true, []string{"one", "two"}},
+		{"an older gap is open", true, false, []string{"two"}},
+		{"and then the older gap is put off as well", true, true, []string{"gap", "two"}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return nil }
+				if run.isGap {
+					r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Add(-time.Hour).Truncate(time.Millisecond) })
+				} else {
+					r.svc.store(reviewer, "one")
+				}
+				r.svc.store(reviewer, "two")
+				r.start(t)
+				after(20 * time.Second)
+				open := r.host.open(reviewer)
+				if len(open) != 2 || open[1].Text != "two" {
+					t.Fatalf("the host has %q, want two items, the second message behind the other", r.host.texts(reviewer))
+				}
+				r.host.answer(open[1], nativeclient.NotNow)
+				if run.alsoPuts {
+					after(time.Second)
+					r.host.answer(open[0], nativeclient.NotNow)
+				}
+				after(5*time.Second - time.Millisecond)
+				if got := r.host.texts(reviewer); len(got) != 2 {
+					t.Errorf("before the 5 seconds are over the host has got %q", got)
+				}
+				after(time.Second)
+				if got := r.host.texts(reviewer)[2:]; !slices.Equal(got, run.want) {
+					t.Errorf("after the 5 seconds the host gets %q again, want %q", got, run.want)
+				}
+			})
+		})
+	}
+}
+
 func TestCase_R17(t *testing.T) {
 	t.Parallel()
 	setup := func(t *testing.T, way time.Duration) (*rig, *numberedHost) {
@@ -2676,6 +2724,50 @@ func TestCase_G2_AGapOutlivesAHoldThatNeverComesBack(t *testing.T) {
 		r.End(t.Context())
 		pushWithin(t, "the end takes", time.Since(begun), 0, time.Second)
 	})
+}
+
+func TestCase_G1_AGapThatTheHostHasNotHeardOutlivesTheRead(t *testing.T) {
+	t.Parallel()
+	for name, ends := range map[string]func(t *testing.T, r *rig){
+		"the connection breaks": func(_ *testing.T, r *rig) { r.svc.lose(nil) },
+		"the rights change":     func(_ *testing.T, r *rig) { r.SetRights(rights("other")) },
+		"the role is lost and claimed again": func(t *testing.T, r *rig) {
+			r.svc.take(reviewer)
+			pushRaw(r, reviewer.Name, r.svc.nth(native.RoleCallVerbCatchup, reviewer, 1).Epoch)
+			after(5 * time.Second)
+			wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+			tenureClaim(t, r, reviewer, true)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = nil
+				for _, text := range readingTexts(1, 16) {
+					r.svc.store(reviewer, text)
+				}
+				r.start(t)
+				after(2 * time.Second)
+				gap := time.Now()
+				r.svc.with(func() { r.svc.gaps[reviewer] = gap })
+				r.svc.push(reviewer)
+				after(2 * time.Second)
+				wantTexts(t, r, reviewer, readingTexts(1, 16)...)
+				ends(t, r)
+				after(5 * time.Second)
+				readingWantsGaps(t, r, reviewer)
+
+				hostAnswers(r, handles)
+				for _, g := range r.host.open(reviewer) {
+					r.host.answer(g, nativeclient.Handled)
+				}
+				after(5 * time.Minute)
+				readingWantsGaps(t, r, reviewer, gap)
+				readingUnread(t, r, reviewer, 0)
+			})
+		})
+	}
 }
 
 func TestCase_G1_TheGapOutlivesALossOfTheRole(t *testing.T) {

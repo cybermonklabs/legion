@@ -1,6 +1,8 @@
 package core
 
 import (
+	"time"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
@@ -16,4 +18,5 @@ type ServerDeliveryState struct {
 	EventRelay            *events.EventStreamRelay `json:"-" dispatch:"private"`
 	RelayJoin             duty.Work                `json:"-" dispatch:"private"`
 	Detached              duty.Work                `json:"-" dispatch:"private"`
+	ForwardMergeReadBound time.Duration            `json:"-" dispatch:"private"`
 }

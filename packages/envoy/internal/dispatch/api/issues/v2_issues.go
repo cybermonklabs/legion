@@ -653,7 +653,7 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
-	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
+	document, decision, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -676,7 +676,7 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, onNode)
+	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

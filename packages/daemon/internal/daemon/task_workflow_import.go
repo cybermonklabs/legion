@@ -57,9 +57,6 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 		if err != nil {
 			return err
 		}
-		if input.Plan != nil {
-			input.Plan.ProductionCheckRole = new(w.productionCheckRole())
-		}
 		body, err := json.Marshal(input)
 		if err != nil {
 			return err

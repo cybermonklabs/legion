@@ -371,6 +371,63 @@ func TestClearingAnUnstartedTaskProcessNamesItsExactLaunch(t *testing.T) {
 	}
 }
 
+func TestSandboxTaskCheckoutUsesRecordedProcessOrImportedSession(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	seedTaskCustodyIssue(t, st)
+	worker := tmuxClaim("legion-legion-legion-209-implementer")
+	worker.State, worker.Locator = supervise.StateLaunching, nil
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	take, err := st.ReserveTaskTake(ctx, worker.Issue, "work", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := claim.TaskLaunch{Issue: worker.Issue, Task: take.Task, Attempt: uuid.NewString(), Launch: 1}
+	saved, err := st.ReserveTaskLaunch(ctx, attempt, take.TeamRun, worker.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := runtime.Locator{Claim: worker.Token, Runtime: runtime.RuntimeSandbox,
+		Incarnation: runtime.SandboxIncarnation("pod", worker.Generation),
+		Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "issue-sandbox", PodUID: "pod",
+			Container: runtime.IssuePodContainer, Generation: worker.Generation}}
+	if err := loc.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	saved.SandboxWorktree = "legion/task-copy"
+	if err := st.BindTaskProcessAt(ctx, saved, loc); err != nil {
+		t.Fatal(err)
+	}
+	if name, err := st.FirstSandboxTaskWorktree(ctx, attempt); name != nil || err != nil {
+		t.Fatalf("the pre-start bind answered checkout %v, %v, want no recorded process", name, err)
+	}
+	imported := attempt
+	imported.Attempt = uuid.NewString()
+	if err := CompleteTaskWorkflowImport(ctx, st.Pool(), worker.Issue, uuid.NewString(), nil, []ImportedTaskProcess{{
+		TaskLaunch: imported, TaskLaunchProof: claim.TaskLaunchProof{TeamRun: take.TeamRun, BindingID: uuid.NewString()},
+		Claim: string(worker.Token), Session: worker.Session, Generation: worker.Generation,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := st.ReadTaskLaunch(ctx, imported, take.TeamRun)
+	if err != nil || kept.Session != worker.Session || kept.ProcessGeneration != 0 || kept.ProcessLocator != nil {
+		t.Fatalf("the import must carry only the task's session, got %+v, %v", kept, err)
+	}
+	if name, err := st.FirstSandboxTaskWorktree(ctx, imported); name == nil || *name != "" || err != nil {
+		t.Fatalf("the imported session answered checkout %v, %v, want the shared checkout", name, err)
+	}
+	worker.Locator = &loc
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	if name, err := st.FirstSandboxTaskWorktree(ctx, attempt); name == nil || *name != saved.SandboxWorktree || err != nil {
+		t.Fatalf("the recorded process answered checkout %v, %v, want %q", name, err, saved.SandboxWorktree)
+	}
+}
+
 func TestUnstartedOutsideReleaseKeepsTheExactParkAndLaunch(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

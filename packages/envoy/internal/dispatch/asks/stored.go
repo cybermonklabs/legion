@@ -81,11 +81,11 @@ func NodeAnswersUnchecked(ctx context.Context, q store.Queryer, ids []string) (m
 }
 
 // EndedUnchecked reads the asks of a closed issue whose documents show how they ended: those that
-// blocks ask and those with the ids withdrawn, in the order of their ids.
-func (r *Reads) EndedUnchecked(ctx context.Context, issueKey string, withdrawn []string) ([]Ask, error) {
+// blocks ask, in the order of their ids.
+func (r *Reads) EndedUnchecked(ctx context.Context, issueKey string) ([]Ask, error) {
 	found, err := r.db.Query(ctx, `select `+placedColumns+` `+placedFrom+`
-		where a.issue_key = $1 and (a.id = any($2::uuid[]) or (a.state in ('resolved', 'answered') and a.block_id is not null))
-		order by a.id`, issueKey, withdrawn)
+		where a.issue_key = $1 and a.state in ('resolved', 'answered') and a.block_id is not null
+		order by a.id`, issueKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the issue's asks: %w", err)
 	}

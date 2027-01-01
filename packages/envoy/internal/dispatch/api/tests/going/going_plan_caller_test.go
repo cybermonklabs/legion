@@ -33,15 +33,14 @@ func TestCommandBarClosesAnIssueOnceTheNewerElementOfItsDocumentIsGone(t *testin
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
-	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "newer.md", "content": "before\n"}, "")
+	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "newer.md", "content": apitest.AskSpec}, "")
 	apitest.RequireCommandStatus(t, "attach a document", created, http.StatusCreated)
 	document := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, created).Artifact.ID
-	apitest.RequireCommandStatus(t, "ask on the issue", apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues/"+issue+"/asks", map[string]any{
-		"question": "Ship it?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
-	}, ""), http.StatusCreated)
 	service := api.ServerDepsForTest(w.Server).Docs.(testserver.ContentWriteRecorder).Service
+	apitest.SettleNow(t, service, w.Db, document)
+	apitest.RequireBlockAsk(t, w.Alice, issue, document, "a1")
 	if err := service.InjectUnknownElementForTest(t.Context(), document); err != nil {
 		t.Fatalf("write an element a newer build knows: %v", err)
 	}

@@ -43,7 +43,7 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 				t.Fatalf("claim the role: %v", err)
 			}
 			subject := contracts.LegacyAgentSubject(tc.holder)
-			forwardThrough := startRoleForward(harness.client, clock.Real())
+			forwardThrough := startRoleForward(harness.client, clock.Real(), servesEachRole)
 
 			for index, item := range tc.sends {
 				cfg := harness.config

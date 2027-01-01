@@ -338,6 +338,10 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		_, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact, &missedStopScan{})
 		return err
 	}
+	if snapshot.Open && snapshot.Parent != nil {
+		_, _, err := w.taskIssues.foldTaskChildTodo(ctx, snapshot, false)
+		return err
+	}
 	if snapshot.Open || fact.Status != record.DoneStatus {
 		return nil
 	}
@@ -455,8 +459,12 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 	if snapshot.Issue != fact.Key || snapshot.Project != w.dispatchProject || snapshot.Revision < fact.Seq {
 		return false, fmt.Errorf("Dispatch workflow does not cover the listed todo of %s at revision %d", fact.Key, fact.Seq)
 	}
-	if !snapshot.Open || snapshot.Status != "todo" || snapshot.Parent != nil && snapshot.Parent.Issue != fact.Parent {
+	if !snapshot.Open || snapshot.Parent != nil && snapshot.Parent.Issue != fact.Parent {
 		return true, nil
+	}
+	if snapshot.Status != "todo" {
+		_, _, err := w.taskIssues.foldTaskChildTodo(ctx, snapshot, false)
+		return true, err
 	}
 	if snapshot.Parent == nil {
 		return snapshot.Revision > fact.Seq, nil
@@ -620,10 +628,6 @@ func (w *workflowRuntime) readAdmittedTask(issue string) {
 	if !queue.offer(w.life, hint, queue.retryAfter(w.life, hint)) && w.life.Err() == nil {
 		queue.deferRead(hint)
 	}
-}
-
-func (w *workflowRuntime) productionCheckRole() string {
-	return string(w.engine.ProductionCheckRole())
 }
 
 func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, bool, error) {

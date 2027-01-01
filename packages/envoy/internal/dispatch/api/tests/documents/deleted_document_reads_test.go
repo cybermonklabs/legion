@@ -36,7 +36,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
-const deletedDecisionsHeading = "## Keep the store"
+const deletedDecisionsBlock = "keep_the_store"
 
 type deletedSubjectKind int
 
@@ -131,14 +131,11 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	f.issueDoc = build(deletedIssueDocument, issueOwner, issue.Key, "design.md", "design_ask")
 	f.projDoc = build(deletedProjectDocument, projectOwner, key, "notes.md", "notes_ask")
 	documents := deps.Docs.(*docs.Service)
-	decisions := apitest.SeedDecisionsDocument(t, database, documents, issue.Key, "# Decisions\n\n"+deletedDecisionsHeading+"\n\nWe keep Postgres.\n")
+	decisions := apitest.SeedDecisionsDocument(t, database, documents, issue.Key,
+		"# Decisions\n\n::::decision{#"+deletedDecisionsBlock+"}\nWe keep Postgres.\n::::\n")
 	apitest.SettleIssue(t, documents, issue.Key)
-	heading := testserver.BlockIDsByText(t, handler, decisions)[deletedDecisionsHeading]
-	if heading == "" {
-		t.Fatalf("decisions.md's heading %q has no block id", deletedDecisionsHeading)
-	}
 	f.decisions = deletedSubject{kind: deletedDecisionsDocument, name: "decisions.md",
-		ref: "dispatch://" + issue.Key + "/artifact/" + refs.RetiredDecisionsSlug, decision: heading,
+		ref: "dispatch://" + issue.Key + "/artifact/" + refs.RetiredDecisionsSlug, decision: deletedDecisionsBlock,
 		artifact: model.Artifact{ID: decisions, Slug: refs.RetiredDecisionsSlug, Name: "decisions.md"}}
 	testserver.AwaitSettled(t, database, f.issueDoc.artifact.ID, f.projDoc.artifact.ID, decisions)
 

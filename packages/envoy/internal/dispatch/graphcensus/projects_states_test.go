@@ -67,6 +67,27 @@ func TestARowWhoseNodeIsGoneIsNamedAndTheBackfillMakesItLive(t *testing.T) {
 	}
 }
 
+func TestTheGoneNodeOfARetiredDocumentIsNoFindingAndTheBackfillLeavesItGone(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedGoneRow(t, database, time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC), model.Actor{Kind: "user", ID: "alice"})
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_retirements (artifact_id, retired_at, last_retired_at)
+		select id, now(), now() from artifacts where ref_key = 'GONE-1/notes-md'
+	`); err != nil {
+		t.Fatalf("retire the document: %v", err)
+	}
+	requireComplete(t, ctx, database, "before the backfill")
+	if _, err := Backfill(ctx, database, &bytes.Buffer{}); err != nil {
+		t.Fatalf("run the backfill: %v", err)
+	}
+	requireComplete(t, ctx, database, "after the backfill")
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
+	if err != nil || !held || node.State != graphstore.StateGone {
+		t.Fatalf("after the backfill the retired document's node is %+v (held %t, %v), want it gone", node, held, err)
+	}
+}
+
 func TestARowMadeAgainAtAnAddressTakesNoVisibilityOfTheRowBefore(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

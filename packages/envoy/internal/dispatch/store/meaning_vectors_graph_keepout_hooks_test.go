@@ -16,12 +16,11 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
-// TestAGraphPassThatGetsNoConnectionEnds: on the smallest shared pool that serves a graph pass, the
-// decisions step holds one connection for its session lock and other callers hold all the others,
-// but the one that the pass takes for its own session where the roles leave out worker. With no
-// build in flight, the pass waits for a build connection only the store's Timeout, on the store's
-// clock, then ends, answering nothing built and no error, and gives its session's connection back
-// to the pool it came from, so without worker the step's transaction gets it.
+// TestAGraphPassThatGetsNoConnectionEnds: on the smallest shared pool that serves a graph pass,
+// other callers hold every connection but the one that the pass takes for its own session where the
+// roles leave out worker. With no build in flight, the pass waits for a build connection only the
+// store's Timeout, on the store's clock, then ends, answering nothing built and no error, and gives
+// its session's connection back to the pool it came from, so without worker the next caller gets it.
 func TestAGraphPassThatGetsNoConnectionEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

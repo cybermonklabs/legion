@@ -20,7 +20,7 @@ import (
 
 func TestARefusedStartOpensAndReplacesItsPodBeforeTheSweepsTick(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{podRoundWanted: true}, readyWorker(claim.RoleImplementer))
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	token := rig.tokens[claim.RoleImplementer]
 	machine := rig.machineOf(claim.RoleImplementer)
 	rig.drifts(podUpdateExchangeDrift)

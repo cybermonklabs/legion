@@ -1115,7 +1115,7 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	}
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
-	apitest.SettleAskAsTheCatchUp(t, fixture.database, fixture.asks["closed"], retracted)
+	apitest.SettleAskAsRecorded(t, fixture.database, fixture.asks["closed"], retracted)
 	results := []displaymodel.SearchResult{
 		{Kind: "ask", ID: fixture.asks["twice"]}, {Kind: "ask", ID: fixture.asks["closed"]},
 	}

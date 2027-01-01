@@ -28,6 +28,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
+func servesEachRole(string) error { return nil }
+
 func TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOutcomes(t *testing.T) {
 	t.Parallel()
 	const perHolder = 50

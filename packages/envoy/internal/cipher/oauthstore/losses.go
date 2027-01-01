@@ -83,13 +83,19 @@ func (s *Store) storeGrant(ctx context.Context, claims oauthwire.Claims, write f
 	return s.Commit(ctx)
 }
 
-// EndTokensSQL ends the active rows of oauth_access_tokens for which where holds. It locks them in
-// the order of their signatures, as each statement does that ends several tokens, so that two that
-// end the same tokens never wait for each other.
+// EndTokensSQL ends the active rows of oauth_access_tokens for which where holds, once it has locked
+// them (LockTokensSQL).
 func EndTokensSQL(where string) string {
-	return `with named as materialized (select signature from oauth_access_tokens
-			where active and ` + where + ` order by signature for no key update)
+	return `with named as materialized (` + LockTokensSQL(where) + `)
 		update oauth_access_tokens t set active = false from named where t.signature = named.signature`
+}
+
+// LockTokensSQL locks the active rows of oauth_access_tokens for which where holds in the order of
+// their signatures, as each statement does that ends several tokens, so that two that end the same
+// tokens never wait for each other.
+func LockTokensSQL(where string) string {
+	return `select signature from oauth_access_tokens
+			where active and ` + where + ` order by signature for no key update`
 }
 
 // EndLost ends the stored grants and the tokens that each of losses names, hides the lost projects in
@@ -200,18 +206,18 @@ const limitMembers = `insert into person_member_kind (person, member_kind, as_of
 	select person, 'restricted', max(recorded_at) from unnest($1::text[], $2::timestamptz[]) as limited (person, recorded_at) group by person
 	on conflict (person) do update set member_kind = excluded.member_kind, as_of = excluded.as_of`
 
-// hideLostProjects turns each kept answer that shows a lost project into one that hides it. Without the
-// row, an older answer that it outdates would count again (store.KeptProjectStanding): that the project
-// is public, or that there is none, which hides nothing.
+// hideLostProjects turns each kept answer that shows a lost project into one that hides it, and so the one
+// that there is no such project, which hides nothing. Without the row, an older answer that it outdates
+// would count again (store.KeptProjectStanding): that the project is public, or that there is none.
 const hideLostProjects = `with named as materialized (select project, person from project_standing
-			where visible and (project, person) in (
+			where (visible or visibility is null) and (project, person) in (
 				select kept.project, kept.person from unnest($1::text[], $2::text[]) as loss (person, project)
-					join project_standing kept on kept.project = loss.project and loss.person in (kept.person, '')
+					join project_standing kept on kept.project = loss.project and (loss.person in (kept.person, '') or kept.visibility is null)
 				union all
 				select kept.project, kept.person from unnest($1::text[], $2::text[]) as loss (person, project)
 					join project_standing kept on kept.person = loss.person and loss.project = '')
 			order by project, person for no key update)
-		update project_standing kept set visible = false from named where kept.project = named.project and kept.person = named.person`
+		update project_standing kept set visibility = coalesce(kept.visibility, 'private'), visible = false from named where kept.project = named.project and kept.person = named.person`
 
 // lossOfEach joins each row of live, by its person and its projects, with the losses that name it: a
 // loss names a row where each part that the loss has fits. No loss has neither part.

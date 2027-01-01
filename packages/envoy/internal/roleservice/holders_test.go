@@ -93,6 +93,22 @@ func TestTheHoldersAreThoseOfTheGroupsThatTheServiceServes(t *testing.T) {
 	}
 }
 
+func TestTheHoldersComeWithTheNumberOfEachGroupsRecord(t *testing.T) {
+	s := newPassScene(t)
+	groups := roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService, Number: 9}, Rest: roleservice.Group{Side: roleservice.SideListener, Number: 7}}
+	for _, want := range []native.RoleHoldersAnswer{
+		{Small: native.RoleGroupState{Side: native.RoleGroupSideService, Number: 9}, Rest: native.RoleGroupState{Side: native.RoleGroupSideListener, Number: 7}},
+		{Small: native.RoleGroupState{Side: native.RoleGroupSideService, Number: 10}, Rest: native.RoleGroupState{Side: native.RoleGroupSideListener, Number: 7}},
+	} {
+		groups.Small.Number = want.Small.Number
+		s.world.Serve(groups)
+		s.world.Pass(time.Minute)
+		if _, _, page := s.holders(s.engine, dispatch, 1<<20); page.Small != want.Small || page.Rest != want.Rest {
+			t.Errorf("the page says %+v and %+v of the groups, want %+v and %+v", page.Small, page.Rest, want.Small, want.Rest)
+		}
+	}
+}
+
 func TestTheHoldersComeInOrderInPagesThatFit(t *testing.T) {
 	s := newPassScene(t)
 	by := agent("ses_a")

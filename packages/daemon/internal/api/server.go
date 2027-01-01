@@ -60,7 +60,6 @@ type Options struct {
 	Controller           ControllerStore
 	Steps                []record.DesignStep
 	Deployment           plan.Deployment
-	ProductionCheckRole  *string
 	RepositoryRoles      func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	ControllerRepository func(ctx context.Context) (ControllerRepository, error)
 	ControllerSkills     func() []RepositorySkillFile
@@ -156,7 +155,6 @@ type server struct {
 	controller           ControllerStore
 	steps                []record.DesignStep
 	deployment           plan.Deployment
-	productionCheckRole  *string
 	repositoryRoles      func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	controllerRepository func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills     func() []RepositorySkillFile
@@ -262,7 +260,6 @@ func newServer(opts Options) *server {
 		controller:           opts.Controller,
 		steps:                opts.Steps,
 		deployment:           opts.Deployment,
-		productionCheckRole:  opts.ProductionCheckRole,
 		repositoryRoles:      opts.RepositoryRoles,
 		controllerRepository: opts.ControllerRepository,
 		controllerSkills:     opts.ControllerSkills,

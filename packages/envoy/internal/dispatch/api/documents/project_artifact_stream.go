@@ -16,6 +16,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/httpanswer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
@@ -49,6 +50,7 @@ type projectArtifactStream struct {
 }
 
 func (s *Server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, query, project string) {
+	httpanswer.DeclareReadBound(w, (&issues.Server{Server: s.Server}).IssueStreamReadBound())
 	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(r.Context()), (&issues.Server{Server: s.Server}).IssueStreamBound())
 	defer cancel()
 	deadline, _ := ctx.Deadline()

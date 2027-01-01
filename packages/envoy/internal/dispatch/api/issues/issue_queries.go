@@ -24,6 +24,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/httpanswer"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/issuelist"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/issuetree"
@@ -323,6 +324,7 @@ var issueSubjectsJoins = `left join (
 	) open_asks on true`
 
 func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, issueListingAtCutReadBound)
 	if refuseListingFilterAtCut(w, r) {
 		return
 	}
@@ -332,9 +334,15 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "order must be status or rank")
 		return
 	}
+	page, pageErr := parseIssuePage(query)
+	cut, atCut := asof.CutFrom(r.Context())
+	streamed := pageErr == nil && page == nil && !atCut
 	pinned := query.Get("pinned") == "true"
 	login := ""
 	if pinned {
+		if streamed {
+			httpanswer.DeclareReadBound(w, s.IssueStreamReadBound())
+		}
 		actor, ok := s.ActingPersonWithCredential(w, r)
 		if !ok {
 			return
@@ -401,9 +409,8 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	page, err := parseIssuePage(query)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	if pageErr != nil {
+		s.WriteHandlerError(w, r, pageErr)
 		return
 	}
 	open := query.Get("open") == "true" || routeStatus != ""
@@ -436,8 +443,10 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if pinned {
 		arguments = append(arguments, login)
 	}
-	cut, atCut := asof.CutFrom(r.Context())
 	deadline := time.Now().Add(s.IssueStreamBound())
+	if streamed {
+		httpanswer.DeclareReadBound(w, s.IssueStreamReadBound())
+	}
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
 		if page == nil {
 			listing, viewerArgument := textsForViewer(r.Context(), priorityListings, priorityListingsLimited)
@@ -456,7 +465,6 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	read := texts.now.pick(pinned)
-	streamed := page == nil && !atCut
 	var roster *core.RouteRoster
 	if routeStatus != "" {
 		bounded := r
@@ -887,6 +895,9 @@ func (s *Server) ScanIssuePage(ctx context.Context, listQuery string, arguments 
 }
 
 func (s *Server) getIssue(w http.ResponseWriter, r *http.Request) {
+	if !core.DeclareReadBoundAtCut(w, r, IssueReadAtCutReadBound) {
+		httpanswer.DeclareReadBound(w, issueReadReadBound)
+	}
 	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return

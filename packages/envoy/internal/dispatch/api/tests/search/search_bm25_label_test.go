@@ -11,7 +11,6 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -66,7 +65,7 @@ func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbesOnTh
 	theBM25ReadRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t, oneList)
 }
 
-func theBM25ReadRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *testing.T, lists core.SearchKeywordListsForTest) {
+func theBM25ReadRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()

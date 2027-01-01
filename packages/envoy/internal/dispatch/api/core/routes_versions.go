@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
@@ -282,7 +283,7 @@ type RouteRow struct {
 	RefusesCut             bool
 	AbsentFields           []asof.AbsentField
 	Freshness              Freshness
-	Deadline               Deadline
+	Deadline               time.Duration
 	GoingExempt            string
 }
 

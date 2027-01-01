@@ -21,7 +21,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingtools"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -34,7 +33,7 @@ func TestTheCapabilityRouteNamesNoDeclarationForAToolTheCatalogueLeavesOut(t *te
 	t.Parallel()
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
 	writer := rig.Class(t, "person-broker")
-	for _, command := range []string{"dispatch_review", "dispatch_finding", "dispatch_no_such_tool"} {
+	for _, command := range []string{"dispatch_review", "dispatch_no_such_tool"} {
 		t.Run(command, func(t *testing.T) {
 			answer := rig.Ask(t, writer, command, map[string]string{"issue": apitest.CapabilityTitled}, nil).Answer
 			if answer.Command != command || answer.Decision != "at-call" || answer.Steps == nil || len(answer.Steps) != 0 ||
@@ -800,56 +799,6 @@ func TestACallWithoutItsProseIsJudged(t *testing.T) {
 	}
 	arguments := callArguments(targets, map[string]any{"body": "The prose the client never sends to a check."})
 	requirePairedWithCall(t, "a comment with no body", step, rig.MakeCall(t, writer, "dispatch_comment", arguments, nil))
-}
-
-func TestALensCheckRefusesInvalidInputBeforeReadingItsNodes(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
-	missingLens := graphkit.LensAddressForTest(capabilityMissingID)
-	otherActor := map[string]any{"kind": "session", "id": "ses-another-lens-writer"}
-	for _, row := range []struct {
-		name, class, code string
-		policy, added     map[string]any
-	}{
-		{
-			name:   "blank finding with missing on",
-			class:  "person-broker",
-			code:   "LENS_INPUT",
-			policy: map[string]any{"on": missingLens, "kind": "trade-off", "findings": []any{"   "}},
-		},
-		{
-			name:   "blank finding with missing triggered_by",
-			class:  "person-broker",
-			code:   "LENS_INPUT",
-			policy: map[string]any{"on": "dispatch://" + apitest.CapabilityTitled, "kind": "trade-off", "triggered_by": missingLens, "findings": []any{"   "}},
-		},
-		{
-			name:   "actor mismatch with missing on",
-			class:  "person-broker",
-			code:   "ACTOR_SESSION_MISMATCH",
-			policy: map[string]any{"on": missingLens, "kind": "trade-off", "actor": otherActor},
-			added:  map[string]any{"actor": otherActor},
-		},
-		{
-			name:   "author visibility with no person and missing on",
-			class:  "shared-agent",
-			code:   "AUTHOR_NAMES_NOBODY",
-			policy: map[string]any{"on": missingLens, "kind": "botec", "visibility": "author"},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			caller := rig.Class(t, row.class)
-			targets := map[string]string{"issue": apitest.CapabilityTitled}
-			answer := rig.Ask(t, caller, "dispatch_lens", targets, row.policy).Answer
-			step := apitest.OneStep(t, row.name, answer)
-			if answer.Decision != "denied" || step.Verdict != "denied" || step.Code != row.code {
-				t.Errorf("%s answered %+v, want denied %s", row.name, answer, row.code)
-			}
-			args := callArguments(targets, row.policy)
-			delete(args, "actor")
-			requirePairedWithCall(t, row.name, step, rig.MakeCall(t, caller, "dispatch_lens", args, row.added))
-		})
-	}
 }
 
 func TestABlankUploadPastTheRenderingBoundIsDenied(t *testing.T) {

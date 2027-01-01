@@ -397,8 +397,6 @@ func leftOutDrives(t *testing.T, rig testserver.CapabilityRig) []leftOutDrive {
 				"actor": map[string]any{"kind": "session", "id": apitest.CapabilityActingSession}}},
 		{route: "POST /api/v2/issues/{key}/handoffs", values: issue, body: map[string]any{"phase": "implement", "body": `{"note":"done"}`},
 			defers: []string{"phase"}, prose: []string{"body"}},
-		{route: "POST /api/v2/issues/{key}/lenses", values: core.StepPathForTest{"key": matrixRecord(matrixLenses)},
-			body: map[string]any{"on": matrixLensSpec, "kind": "trade-off"}, defers: []string{"on", "kind"}},
 		{route: "POST /api/v2/issues/{key}/artifacts", values: issue, body: upload, defers: []string{"name"}},
 		{route: "POST /api/v2/projects/{key}/artifacts", values: core.StepPathForTest{"key": apitest.BrokerTestProject}, body: upload, defers: []string{"name"}},
 	}

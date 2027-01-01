@@ -201,29 +201,4 @@ func TestAWriteKeepsTheLinkOfEachPictureThatItBrings(t *testing.T) {
 			t.Errorf("after the write the document reads %q (%v), want the new wording and both links", stored, err)
 		}
 	})
-	// kept for one release: decisions-step
-	t.Run("a question that the decisions step puts back into a spec that holds no picture", func(t *testing.T) {
-		const spec = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n"
-		question := fmt.Sprintf(ask, linked+" Ship it?")
-		issue := newRestoreIssue(t, spec+"\n"+question)
-		issue.answer(issue.spec, "flip", "Ship")
-		issue.replace(issue.spec, spec)
-		if result := issue.run(false); len(result.Restored) != 1 {
-			t.Fatalf("the decisions step did %+v, want its one ask put back", result)
-		}
-		if stored := issue.latest(issue.spec); !strings.Contains(stored, linked+" Ship it?") {
-			t.Errorf("the spec's newest version reads\n%s\nwant the question with its picture's link", stored)
-		}
-	})
-	// kept for one release: decisions-step
-	t.Run("a section that the decisions step moves into a spec that holds no picture", func(t *testing.T) {
-		issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
-		issue.document("decisions-md", "decisions.md", false, "decisions", "## The badge stands first\n\nWe show "+linked+" above the text.\n")
-		if result := issue.run(true); result.Decisions != 1 || result.Left != 0 || !result.Retired {
-			t.Fatalf("the decisions step did %+v, want its one section a decision and the document retired", result)
-		}
-		if stored := issue.latest(issue.spec); !strings.Contains(stored, "We show "+linked+" above the text.") {
-			t.Errorf("the spec's newest version reads\n%s\nwant the decision with its picture's link", stored)
-		}
-	})
 }

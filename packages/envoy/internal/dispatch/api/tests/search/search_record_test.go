@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
@@ -1602,7 +1603,7 @@ func TestASearchRecordNamesItsCandidateReadsPathOnTheOneKeywordList(t *testing.T
 	aSearchRecordNamesItsCandidateReadsPath(t, oneList)
 }
 
-func aSearchRecordNamesItsCandidateReadsPath(t *testing.T, lists core.SearchKeywordListsForTest) {
+func aSearchRecordNamesItsCandidateReadsPath(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(lists))
 	apitest.CreateInteractionIssue(t, handler, "PATHS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
@@ -1655,9 +1656,10 @@ func aSearchRecordNamesItsCandidateReadsPath(t *testing.T, lists core.SearchKeyw
 // total time; the same failure landing as its client goes away, which the request's line names
 // 500, since the failure is not the client's cancel, and so does the record (canceled, 500); a
 // statement its bound ended, as endSearchStatementsAt makes it end (timed_out, 503
-// SEARCH_TIMEOUT); and a search whose client went away while its statement waited (canceled, 499,
-// the access log's status for it). A search that failed after its page was found keeps that page
-// in its record, though its own answer, a 500, is no page.
+// SEARCH_TIMEOUT); a search whose client went away while its statement waited (canceled, 499,
+// the access log's status for it); and one that the read deadline ended while its statement
+// waited (canceled, and the 503 its client got). A search that failed after its page was found
+// keeps that page in its record, though its own answer, a 500, is no page.
 // If this test fails because it is brittle, delete it.
 func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 	t.Parallel()
@@ -1783,6 +1785,26 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		release()
 		record := requireRecord(t, "lighthouse dawn", searchkit.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed)
 		requireSearchRecordFields(t, "the search whose client went away", record, keywordRecord(agent, "lighthouse dawn", nil, nil), before, after)
+	})
+
+	t.Run("a read that the read deadline ended", func(t *testing.T) {
+		const agent = "pi-envoy/1.4.0 (route-read-deadline)"
+		release := holdKeywordStatements(t, database)
+		fake := clocktest.New(time.Now())
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		request := apitest.SearchAs(keywords("lighthouse dusk"), "alice", agent)
+		before := time.Now()
+		go func() { answered <- apitest.ReadOnClock(handler, fake, request) }()
+		apitest.AwaitLockWaiters(t, database, 1)
+		fake.Advance(time.Minute)
+		ended := apitest.AwaitAnswer(t, answered, "the search that the read deadline ended")
+		after := time.Now()
+		release()
+		if ended.Code != http.StatusServiceUnavailable || !strings.Contains(ended.Body.String(), "REQUEST_TIMEOUT") {
+			t.Fatalf("the search that the read deadline ended answered %d %s, want 503 REQUEST_TIMEOUT", ended.Code, ended.Body.String())
+		}
+		record := requireRecord(t, "lighthouse dusk", searchkit.SearchOutcomeCanceledForTest, http.StatusServiceUnavailable)
+		requireSearchRecordFields(t, "the search that the read deadline ended", record, keywordRecord(agent, "lighthouse dusk", nil, nil), before, after)
 	})
 }
 

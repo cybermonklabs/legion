@@ -356,6 +356,7 @@ func TestMailJudge_NF6_OnlyDirectMailChecksTheHostsModes(t *testing.T) {
 	}{
 		{"topic", "notifications.github.acme.repo.issue.created", false},
 		{"team topic", "notifications.team.builds", false},
+		{"event of a private project", "private.ACME.notifications.github.acme.repo.issue.created", false},
 		{"legacy direct", "notifications.agent.ses_a", true},
 		{"project direct", "notifications.agent.ACME.ses_a", true},
 		{"direct without a project", "notifications.agent._.ses_a", true},
@@ -387,6 +388,8 @@ func TestMailJudge_NF6_OnlyDirectMailChecksTheHostsModes(t *testing.T) {
 						}
 					} else if !slices.Equal(w.heard, []string{"copy 1"}) || len(w.refusals) != 0 {
 						t.Fatalf("host heard %q, refusals %+v", w.heard, w.refusals)
+					} else if got := w.b.items[0].copy.OriginSubject; got != run.subject {
+						t.Fatalf("the host is given the subject %q, want %q", got, run.subject)
 					}
 				})
 			}

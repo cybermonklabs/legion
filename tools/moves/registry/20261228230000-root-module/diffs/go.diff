@@ -296,7 +296,7 @@ index a5f3f58f4adaadb0a7813d0b4a869c57a7f00465..241910a410f30d4a6be9c5ab2eb28215
  	}
  	settings := make(map[string]string, len(info.Settings))
 diff --git a/packages/daemon/internal/dispatch/api_coverage_test.go b/packages/daemon/internal/dispatch/api_coverage_test.go
-index cf56ae4ca4adec3573e194d367c8fadce2afd3f9..160fa337575b3702426e41e543dd65f6ff359de0 100644
+index b0409646d030c141d4357d81cce319e345c79ac5..895a098978f108ee624084b4b4131b0b331e30b0 100644
 --- a/packages/daemon/internal/dispatch/api_coverage_test.go
 +++ b/packages/daemon/internal/dispatch/api_coverage_test.go
 @@ -21,8 +21,8 @@ import (
@@ -414,7 +414,7 @@ index 0f73383b1f98507f2fdf8bfa7d438bda0684a970..68487ad7bbab891335a7e4e20774251b
  			if name == "legion" {
  				args = append(args, "-ldflags", leakguardtest.NoNetworkLinked)
 diff --git a/packages/daemon/internal/stream/integration_test.go b/packages/daemon/internal/stream/integration_test.go
-index f2fbcfbf187f8fb027f1d024f85c02259fc59c8b..c2c648b990ce83e4aa6698222b18cdddb9cab500 100644
+index a76bd67f423f2d856d440b05a0cd5f81df3c20d8..6cc681ea8429fbafc4d7ae1b065e65f794d55bd0 100644
 --- a/packages/daemon/internal/stream/integration_test.go
 +++ b/packages/daemon/internal/stream/integration_test.go
 @@ -177,7 +177,7 @@ func buildLegion(t *testing.T) string {

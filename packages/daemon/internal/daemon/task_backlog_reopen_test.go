@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
@@ -174,11 +175,16 @@ func (r *backlogReopenRig) attempts() (all []string, current, team string) {
 
 func (r *backlogReopenRig) move(status string) intake.IssueHint {
 	r.t.Helper()
+	return r.patch(map[string]string{"status": status})
+}
+
+func (r *backlogReopenRig) patch(fields map[string]string) intake.IssueHint {
+	r.t.Helper()
 	before, err := r.client.IssueRow(r.ctx, r.issue)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	dispatchCallAs(r.t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]any{"status": status}, nil, asPerson)
+	dispatchCallAs(r.t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue, fields, nil, asPerson)
 	events, err := r.client.EventsAfter(r.ctx, r.issue, before.LastSeq)
 	if err != nil {
 		r.t.Fatal(err)
@@ -196,7 +202,7 @@ func (r *backlogReopenRig) move(status string) intake.IssueHint {
 			return intake.IssueHint{Issue: r.issue, Event: event.ID, Revision: event.Seq, Kind: event.Type, Lifecycle: true}
 		}
 	}
-	r.t.Fatalf("Dispatch recorded no issue.updated for the move of %s to %s", r.issue, status)
+	r.t.Fatalf("Dispatch recorded no issue.updated for patch of %s: %v", r.issue, fields)
 	return intake.IssueHint{}
 }
 
@@ -204,6 +210,91 @@ func (r *backlogReopenRig) receive(hint intake.IssueHint) {
 	r.t.Helper()
 	if err := r.queue.reconcile(r.ctx, hint); err != nil {
 		r.t.Fatalf("apply the committed move of %s at %d: %v", r.issue, hint.Revision, err)
+	}
+}
+
+func TestRepositoryCorrectionStartsOneTaskWorkerAfterDaemonRestart(t *testing.T) {
+	t.Parallel()
+	const before, after = "acme/widgets", "acme/gadgets"
+	for _, tc := range []struct {
+		name, corrected string
+		running         bool
+	}{
+		{name: "running worker", corrected: after, running: true},
+		{name: "confirmed launch without a worker", corrected: after},
+		{name: "duplicate unchanged update", corrected: "ACME/Widgets", running: true},
+		{name: "duplicate exact update", corrected: before, running: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)})
+			r.patch(map[string]string{"repo": before})
+			st := r.w.bootStore
+			r.w.outbox.supervisor.deps.TaskClaim = st.HasTaskClaim
+			r.reconcile("to take the task")
+			snapshot, slot := r.read()
+			attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+			if !found || len(attempt.Launches) != 0 {
+				t.Fatalf("before the first launch, selected attempt = %+v, found %t", attempt, found)
+			}
+			if tc.running {
+				r.reconcile("to start the old worker")
+			} else {
+				worker, err := claim.AgentToken(r.w.projectID, r.issue, claim.Agent(taskSlotName(taskAgentKey(snapshot, attempt))))
+				if err != nil {
+					t.Fatal(err)
+				}
+				launch, err := st.ReserveTaskLaunch(r.ctx, claim.TaskLaunch{
+					Issue: r.issue, Task: slot.Key, Attempt: slot.Attempt, Launch: 1,
+				}, slot.TeamRun, worker)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.client.ConfirmTaskLaunch(r.ctx, r.issue, launch.Attempt, launch.Launch,
+					taskLaunchBinding(snapshot, attempt, slot, launch, taskAgentKey(snapshot, attempt))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old, held, err := st.LatestTaskLaunch(r.ctx, r.issue, slot.Key, slot.Attempt)
+			if err != nil || !held || (old.ProcessLocator != nil) != tc.running {
+				t.Fatalf("first launch = %+v, found %t, error %v", old, held, err)
+			}
+			runtime := r.rt
+			spawns, resumes := len(runtime.CallsOf("Spawn")), len(runtime.CallsOf("Resume"))
+			hint := r.patch(map[string]string{"repo": tc.corrected})
+			r.restart()
+			r.w.outbox.supervisor.deps.Runtime = runtime
+			r.w.outbox.supervisor.deps.TaskClaim = st.HasTaskClaim
+			r.queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+				return r.w.applyTaskSnapshot(ctx, snapshot, r.client, nil)
+			}
+			for range 3 {
+				r.receive(hint)
+			}
+			seen, selected, _ := r.attempts()
+			got := runtime.CallsOf("Spawn")[spawns:]
+			if resumed := len(runtime.CallsOf("Resume")) - resumes; resumed != 0 {
+				t.Fatalf("the repository update resumed %d worker processes in addition to %d fresh starts", resumed, len(got))
+			}
+			if tc.corrected != after {
+				if len(seen) != 1 || selected != old.Attempt || len(got) != 0 {
+					t.Fatalf("same repository left attempts %v, selected %s, and started %d workers", seen, selected, len(got))
+				}
+				return
+			}
+			if len(seen) != 2 || selected == old.Attempt || len(got) != 1 || got[0].Spec.Repository.String() != after {
+				t.Fatalf("correction left attempts %v, selected %s, and started %+v; want one new worker in %s", seen, selected, got, after)
+			}
+			ended, err := st.ReadTaskLaunch(r.ctx, old.TaskLaunch, old.TeamRun)
+			if err != nil || ended.EndedAt == nil {
+				t.Fatalf("the original local launch did not end: %+v, %v", ended, err)
+			}
+			stops := runtime.CallsOf("Stop")
+			if tc.running && (len(stops) != 1 || stops[0].Locator.Incarnation != old.ProcessLocator.Incarnation) ||
+				!tc.running && len(stops) != 0 {
+				t.Fatalf("stopped %+v after correcting the original launch %+v", stops, old)
+			}
+		})
 	}
 }
 
@@ -521,12 +612,14 @@ func TestAClosedIssuesReleaseLeavesItsTaskClosed(t *testing.T) {
 func TestAnUnlabeledChildsClosedTaskOpensOnlyAfterAStopSinceItsStart(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		opens bool
-		stop  bool
+		name        string
+		opens       bool
+		stop        bool
+		removeLabel bool
 	}{
 		{name: "closed for itself"},
 		{name: "parked and resumed before the close", opens: true, stop: true},
+		{name: "label removed before the close", opens: true, removeLabel: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -541,6 +634,18 @@ func TestAnUnlabeledChildsClosedTaskOpensOnlyAfterAStopSinceItsStart(t *testing.
 			if row.stop {
 				r.move("backlog")
 				r.move("todo")
+			}
+			if row.removeLabel {
+				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue,
+					map[string]any{"labels": []string{dispatch.LegionLabel}}, nil, asPerson)
+				if labeled, _ := r.read(); !labeled.Labeled {
+					t.Fatal("premise: the child did not get the legion label")
+				}
+				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue,
+					map[string]any{"labels": []string{}}, nil, asPerson)
+				if unlabeled, _ := r.read(); unlabeled.Labeled || unlabeled.Parent == nil {
+					t.Fatal("premise: the child must lose the label and keep its parent")
+				}
 			}
 			_, slot := r.read()
 			closed, err := r.client.CloseTaskRelease(r.ctx, r.issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: slot.TeamRun, Attempt: slot.Attempt})

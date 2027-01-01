@@ -76,7 +76,7 @@ func (startup *startupState) prepareServices() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := newBroker(boot)
-	broker.Count(startup.met)
+	startup.stopCount = broker.Count(startup.met, database.Pool)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
@@ -98,8 +98,6 @@ func (startup *startupState) prepareServices() {
 		startup.exitBoot()
 	}
 	publishRoomFigures(documentService)
-	// kept for one release: decisions-step
-	startup.decisionStep.UseDocuments(documentService)
 	startup.signIn = signIn
 	startup.people = people
 	startup.signingKey = signingKey

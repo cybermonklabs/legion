@@ -97,6 +97,12 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 		{name: "Backlog waits for the authored retro while the generated retro stays ready on replay",
 			snapshots: []func(*dispatch.WorkflowSnapshot){withRetros(false), withRetros(true), withRetros(true)},
 			refused:   -1, rows: []int{0, 1, 1}, status: "backlog"},
+		{name: "Backlog closes with a passing check while legacy production remains untaken",
+			snapshots: []func(*dispatch.WorkflowSnapshot){func(s *dispatch.WorkflowSnapshot) {
+				joined(true)(s)
+				const production = "generated/production/1/implement"
+				s.Tasks = append(s.Tasks, dispatch.WorkflowTaskSlot{ID: production, Key: production, Role: "tester", Ready: true})
+			}}, refused: -1, rows: []int{1}, status: "backlog"},
 		{name: "Backlog uses the selected result after custody ends", snapshots: []func(*dispatch.WorkflowSnapshot){released}, refused: -1, rows: []int{1}, status: "backlog"},
 		{name: "Backlog refuses ambiguous released results", snapshots: []func(*dispatch.WorkflowSnapshot){
 			func(s *dispatch.WorkflowSnapshot) {

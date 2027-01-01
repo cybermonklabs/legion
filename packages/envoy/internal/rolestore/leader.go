@@ -45,6 +45,12 @@ func (c onConn) RequestWithContext(ctx context.Context, subject string, data []b
 }
 
 func streamInfo(ctx context.Context, conn *nats.Conn, stream, subjects string) (jetstream.StreamInfo, error) {
+	info, err := askStreamInfo(ctx, conn, stream, subjects)
+	eventline.APIError("streamInfo", "STREAM.INFO", err)
+	return info, err
+}
+
+func askStreamInfo(ctx context.Context, conn *nats.Conn, stream, subjects string) (jetstream.StreamInfo, error) {
 	request, err := json.Marshal(struct {
 		Subjects string `json:"subjects_filter,omitempty"`
 	}{subjects})
@@ -64,7 +70,6 @@ func streamInfo(ctx context.Context, conn *nats.Conn, stream, subjects string) (
 			return jetstream.StreamInfo{}, err
 		}
 		if answer.Error != nil {
-			eventline.APIError("streamInfo", "STREAM.INFO", answer.Error)
 			return jetstream.StreamInfo{}, answer.Error
 		}
 		return answer.StreamInfo, bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas)

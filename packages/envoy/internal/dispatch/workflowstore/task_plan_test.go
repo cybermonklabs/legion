@@ -9,7 +9,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
-func TestAReaddedTaskLosesItsPreviousCancellationReason(t *testing.T) {
+func TestAReaddedTaskKeepsItsCancellationReason(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	const issue = "LEG-1"
@@ -32,30 +32,40 @@ func TestAReaddedTaskLosesItsPreviousCancellationReason(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	read := func() (bool, *string) {
+	type slotRow struct {
+		cancelled bool
+		reason    *string
+		version   string
+	}
+	read := func() slotRow {
 		t.Helper()
-		var cancelled bool
-		var reason *string
-		if err := pool.QueryRow(t.Context(), `select cancelled, cancel_reason from workflow_task_slots
-			where issue_key = $1 and task_key = 'default/returning'`, issue).Scan(&cancelled, &reason); err != nil {
+		var slot slotRow
+		if err := pool.QueryRow(t.Context(), `select cancelled, cancel_reason, xmin::text from workflow_task_slots
+			where issue_key = $1 and task_key = 'default/returning'`, issue).Scan(&slot.cancelled, &slot.reason, &slot.version); err != nil {
 			t.Fatal(err)
 		}
-		return cancelled, reason
+		return slot
 	}
 	sync(nil, prior, nil)
 	const firstReason = "The original work was settled elsewhere."
 	sync(prior, removed, map[string]string{"returning": firstReason})
-	if cancelled, stored := read(); !cancelled || stored == nil || *stored != firstReason {
-		t.Fatalf("original cancellation: cancelled=%t reason=%v, want true and %q", cancelled, stored, firstReason)
+	cancelled := read()
+	if !cancelled.cancelled || cancelled.reason == nil || *cancelled.reason != firstReason {
+		t.Fatalf("original cancellation: %+v, want true and %q", cancelled, firstReason)
 	}
 	sync(removed, prior, nil)
-	if cancelled, stored := read(); cancelled || stored != nil {
-		t.Errorf("re-added task: cancelled=%t reason=%v, want active with no reason", cancelled, stored)
+	restored := read()
+	if restored.cancelled || restored.reason == nil || *restored.reason != firstReason || restored.version == cancelled.version {
+		t.Fatalf("re-added task: %+v, want a new row version with cancelled=false and reason %q", restored, firstReason)
+	}
+	sync(prior, prior, nil)
+	if unchanged := read(); unchanged.version != restored.version {
+		t.Fatalf("an unchanged plan rewrote the restored slot: row version %s became %s", restored.version, unchanged.version)
 	}
 	const nextReason = "The new work was superseded."
 	sync(prior, removed, map[string]string{"returning": nextReason})
-	if cancelled, stored := read(); !cancelled || stored == nil || *stored != nextReason {
-		t.Errorf("second cancellation: cancelled=%t reason=%v, want true and %q", cancelled, stored, nextReason)
+	if next := read(); !next.cancelled || next.reason == nil || *next.reason != nextReason {
+		t.Errorf("second cancellation: %+v, want true and %q", next, nextReason)
 	}
 }
 

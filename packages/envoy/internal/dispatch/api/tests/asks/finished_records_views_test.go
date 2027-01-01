@@ -267,7 +267,7 @@ func testFinishedPlanVersionFields(t *testing.T) {
 	handler, db := testserver.NewTestHandlerWithStore(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "Historical plan fields")
 	planID, artifact, secondPlanID := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	write := func(id string, generation int64, version int, role *string, base *int, text string) {
+	write := func(id string, generation int64, version int, base *int, text string) {
 		t.Helper()
 		ctx := t.Context()
 		tx, err := db.Pool.Begin(ctx)
@@ -278,8 +278,8 @@ func testFinishedPlanVersionFields(t *testing.T) {
 		_, _, err = workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 			ID: id, Issue: issue, Generation: &generation, Source: new("owner"),
 			Document:            workflowstore.PlanDocument{ArtifactID: artifact, Version: version},
-			ProductionCheckRole: role, TextEditBaseVersion: base,
-			Tasks: []workflowstore.PlanTask{{ID: "build", Role: "implementer", Text: text}},
+			TextEditBaseVersion: base,
+			Tasks:               []workflowstore.PlanTask{{ID: "build", Role: "implementer", Text: text}},
 		}, model.Actor{Kind: "user", ID: "alice"}, apitest.At(int(generation)*10+version))
 		if err != nil {
 			t.Fatal(err)
@@ -288,11 +288,11 @@ func testFinishedPlanVersionFields(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(planID, 1, 1, nil, nil, "First selection")
-	write(planID, 1, 2, new("tester"), new(1), "Second selection")
-	write(planID, 1, 3, new(""), new(2), "Third selection")
-	write(planID, 1, 3, new(""), nil, "Third selection")
-	write(secondPlanID, 2, 1, new("tester"), nil, "Next generation")
+	write(planID, 1, 1, nil, "First selection")
+	write(planID, 1, 2, new(1), "Second selection")
+	write(planID, 1, 3, new(2), "Third selection")
+	write(planID, 1, 3, nil, "Third selection")
+	write(secondPlanID, 2, 1, nil, "Next generation")
 	apitest.CloseIssue(t, handler, issue)
 
 	for _, api := range []string{"v1", "v2"} {
@@ -302,20 +302,20 @@ func testFinishedPlanVersionFields(t *testing.T) {
 				t.Fatalf("finished response lost a generation or duplicated a repeated write: %s", apitest.AsJSON(t, row))
 			}
 			for i, want := range []struct {
-				id, role, text string
-				version        int
-				base           *int
+				id, text string
+				version  int
+				base     *int
 			}{
-				{secondPlanID, "tester", "Next generation", 1, nil},
-				{planID, "", "Third selection", 3, new(2)},
-				{planID, "tester", "Second selection", 2, new(1)},
-				{planID, "", "First selection", 1, nil},
+				{secondPlanID, "Next generation", 1, nil},
+				{planID, "Third selection", 3, new(2)},
+				{planID, "Second selection", 2, new(1)},
+				{planID, "First selection", 1, nil},
 			} {
 				plan := row.Plans[i]
-				if plan.ID != want.id || plan.Version == nil || *plan.Version != want.version || plan.ProductionCheckRole != want.role ||
+				if plan.ID != want.id || plan.Version == nil || *plan.Version != want.version ||
 					(plan.TextEditBaseVersion == nil) != (want.base == nil) || (want.base != nil && plan.TextEditBaseVersion != nil && *plan.TextEditBaseVersion != *want.base) ||
 					len(plan.Tasks) != 1 || plan.Tasks[0].Text != want.text {
-					t.Errorf("selection %d = %s, want version %d, role %q, base %v, text %q", i, apitest.AsJSON(t, plan), want.version, want.role, want.base, want.text)
+					t.Errorf("selection %d = %s, want version %d, base %v, text %q", i, apitest.AsJSON(t, plan), want.version, want.base, want.text)
 				}
 			}
 		})

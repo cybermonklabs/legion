@@ -343,7 +343,7 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	}
 	caller, _, admitted := core.AdmittedCallerOf(r)
 	if admitted && core.RouteScopeRefusal(caller.Credential, core.RouteScopeSet{model.ScopePerson}) == nil {
-		read.ConversationSessions, err = s.stepConversationSessions(r.Context(), key, read.Tasks)
+		read.ConversationSessions, err = s.stepConversationSessions(r.Context(), w, key, read.Tasks)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -352,7 +352,7 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *Server) stepConversationSessions(ctx context.Context, key string, tasks []model.StepTask) ([]string, error) {
+func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWriter, key string, tasks []model.StepTask) ([]string, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil || viewer.Restricted {
 		return nil, err
@@ -416,7 +416,7 @@ func (s *Server) stepConversationSessions(ctx context.Context, key string, tasks
 			}
 		}
 	}
-	visible, err := s.AgentRosterVisibility(ctx, listed, false)
+	visible, err := s.AgentRosterVisibility(ctx, w, listed, false)
 	if err != nil {
 		return nil, err
 	}

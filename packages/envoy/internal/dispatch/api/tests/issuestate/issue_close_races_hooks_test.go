@@ -174,6 +174,9 @@ func TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved(t *testing.T) {
 	if repair := testserver.RepairNow(t, f); repair.Withdrawn != 0 || repair.Restored != 0 {
 		t.Fatalf("repair = %+v, want no ask withdrawn or restored", repair)
 	}
+	if err := f.Documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
+		t.Fatalf("settle the copy that the repair left owed: %v", err)
+	}
 	requireResolvedDecisionAndCopy(t, f.Handler, f.Database, issue.PrimaryArtifactID, decision, copied)
 	requireLiveTree(t, f.Documents, copied, `#close-decision urgency="med" multiple="false" state="resolved" copied_from="`+decision+`"`)
 }
@@ -190,9 +193,8 @@ func TestTheRepairSweepLeavesTheCopyOfAnAnsweredDecisionAnswered(t *testing.T) {
 	if repair := testserver.RepairNow(t, f); repair.Withdrawn != 0 || repair.Restored != 0 {
 		t.Fatalf("repair = %+v, want no ask withdrawn or restored", repair)
 	}
-	requireAnsweredDecisionAndCopy(t, f.Handler, f.Database, f.Documents, issue.PrimaryArtifactID, decision, copied, answered)
 	if err := f.Documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
-		t.Fatalf("settle the copy the sweep left owed: %v", err)
+		t.Fatalf("settle the copy that the repair left owed: %v", err)
 	}
 	requireAnsweredDecisionAndCopy(t, f.Handler, f.Database, f.Documents, issue.PrimaryArtifactID, decision, copied, answered)
 }

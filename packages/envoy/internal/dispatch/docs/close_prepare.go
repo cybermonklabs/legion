@@ -9,7 +9,6 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -40,7 +39,8 @@ func (s CloseSnapshot) blockIDs() func() string {
 }
 
 // ClosePreparationError leaves this exact snapshot, which the close cannot read or has no room to
-// write into, to a bounded retry or sweep.
+// write into, to a bounded retry, and then to the settlement that the document still owes after the
+// close.
 // The caller must discard its entire transaction and ledger before trying again.
 type ClosePreparationError struct {
 	Snapshot CloseSnapshot
@@ -90,13 +90,13 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 	ctx = withOwnerVerified(ctx)
 	mark := ledger.writes.Mark()
 	tx := ledger.tx
-	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
+	listed, err := listDocuments(ctx, tx, issueDocumentIDs, issueKey)
 	if err != nil {
-		return fmt.Errorf("list the issue's close documents: %w", err)
+		return err
 	}
-	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	documents, err := listDocuments(ctx, tx, owingIssueDocuments, issueKey, append(s.appendingRooms(listed), ledger.changedDocuments()...))
 	if err != nil {
-		return fmt.Errorf("read the issue's close documents: %w", err)
+		return err
 	}
 	writes := make([]*liveWrite, 0, len(documents))
 	for _, document := range documents {

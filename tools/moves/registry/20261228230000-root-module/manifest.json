@@ -204,10 +204,11 @@
     "packages/envoy/internal/cipher/natscallout/testdata/mutants/nats-session-path-too-old-with-todays-rights.patch",
     "packages/envoy/internal/cipher/natscallout/testdata/mutants/nats-session-path-too-old-with-wider-rights.patch",
     "packages/envoy/internal/cipher/oauth/testdata/mutants/nats-loss-sign-in-needs-dispatch.patch",
+    "packages/envoy/internal/cipher/oauth/testdata/mutants/nats-session-path-member-unread-is-full.patch",
     "packages/envoy/internal/cipher/projectaccess/testdata/mutants/nats-loss-dispatch-redirect-followed.patch",
     "packages/envoy/internal/cipher/sessionpath/testdata/mutants/nats-session-path-holder-by-its-capitals.patch",
     "packages/envoy/internal/cipher/sessionpath/testdata/mutants/nats-session-path-login-pool-lends-a-silent-connection-again.patch",
-    "packages/envoy/internal/dispatch/access/testdata/mutants/nats-loss-redirect-followed.patch",
+    "packages/envoy/internal/dispatch/access/testdata/mutants/nats-loss-revoke-redirect-followed.patch",
     "packages/envoy/internal/dispatch/pmdoc/gen/differential-build.sh",
     "packages/envoy/internal/dispatch/pmdoc/gen/differential.sh",
     "packages/envoy/internal/dispatch/specgraph/testdata/gotest/make-reports.sh",
@@ -300,6 +301,6 @@
     "diffs/readers.diff",
     "diffs/documents.diff"
   ],
-  "patches_base": "449bc74532e765c09dd9c1cbb76367de3ac6c965",
+  "patches_base": "ad8c7bf714c95ca43f2ac9582e45e73fe28c167e",
   "bazel_format": true
 }

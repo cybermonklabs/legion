@@ -298,7 +298,7 @@ index 291f11f79313f325e02f03c670da0808e45e0c32..ed9e677fcecbe630d04bce6aae0b18fe
  
  func main() {}
 diff --git a/bazel/go/BUILD.bazel b/bazel/go/BUILD.bazel
-index d5faec6b8ce8de691a1b3c865de88f47f1eac86b..6be05565cd97d5d8dd05d53cc25d86a40aa281bf 100644
+index dcb794c8acb5f81a2a75183e0b139f8d5d692895..24ab94385565f08b87c74b1a3bb246f25debb5b2 100644
 --- a/bazel/go/BUILD.bazel
 +++ b/bazel/go/BUILD.bazel
 @@ -4,9 +4,8 @@ load("//bazel:tree_files.bzl", "tree_files")
@@ -312,7 +312,7 @@ index d5faec6b8ce8de691a1b3c865de88f47f1eac86b..6be05565cd97d5d8dd05d53cc25d86a4
  load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test")
  
  _TRACKED_GO_MOD_FILES = "@legion_workspace_packages//:tracked-go-mod-files"
-@@ -176,7 +175,7 @@ harness_test(
+@@ -177,7 +176,7 @@ harness_test(
      size = "small",
      src = "module-proxy.test.sh",
      data = [
@@ -321,7 +321,7 @@ index d5faec6b8ce8de691a1b3c865de88f47f1eac86b..6be05565cd97d5d8dd05d53cc25d86a4
          "module-proxy.sh",
          "//bazel/tools:go-module-pinned.sh",
      ],
-@@ -249,40 +248,18 @@ exports_files(
+@@ -250,40 +249,18 @@ exports_files(
      visibility = ["//visibility:public"],
  )
  
@@ -368,7 +368,7 @@ index d5faec6b8ce8de691a1b3c865de88f47f1eac86b..6be05565cd97d5d8dd05d53cc25d86a4
      env = {"LEGION_HARNESS_READONLY_RUNFILES": "yes"},
      tags = ["block-network"],
  )
-@@ -297,11 +274,6 @@ tree_files(
+@@ -298,11 +275,6 @@ tree_files(
      name = "go_pins",
      srcs = ["//:tree"],
      name_suffixes = ["Dockerfile"],
@@ -380,7 +380,7 @@ index d5faec6b8ce8de691a1b3c865de88f47f1eac86b..6be05565cd97d5d8dd05d53cc25d86a4
  )
  
  harness_test(
-@@ -312,23 +284,22 @@ harness_test(
+@@ -313,23 +285,22 @@ harness_test(
      data = [
          ":go_pins",
          "//:.github/actions/setup-bazel/go-version.sh",
@@ -409,7 +409,7 @@ index d5faec6b8ce8de691a1b3c865de88f47f1eac86b..6be05565cd97d5d8dd05d53cc25d86a4
      ],
      tags = ["block-network"],
      tools = [
-@@ -338,16 +309,16 @@ tool_harness_test(
+@@ -339,16 +310,16 @@ tool_harness_test(
  )
  
  tool_harness_test(
@@ -429,7 +429,7 @@ index d5faec6b8ce8de691a1b3c865de88f47f1eac86b..6be05565cd97d5d8dd05d53cc25d86a4
          "testdata/node_modules/hidden/go.mod",
          ":go_mod_files",
      ],
-@@ -357,34 +328,3 @@ tool_harness_test(
+@@ -358,34 +329,3 @@ tool_harness_test(
          "jq",
      ],
  )
@@ -2295,7 +2295,7 @@ index 48f9c1243b5d8f0f70e1f0258c33754da7f74bf8..50f9abdce93a8f064368c277513333f2
  The skew test reads these trees and not @go_module_proxy, which holds the modules of main's module
  files: a module bump on main drops the versions that a pack's commit pins.
 diff --git a/bazel/test-inventory.sh b/bazel/test-inventory.sh
-index 68e4a0b7ee3276200c7be86dd1c54345b1b6cb9d..cf1ae98df6310cf2ee3f4c1b6b068e1b248f58f3 100755
+index 5a47fb11d78c4acc53e39e41015a9383794258ff..df99a8eba7a73fd31fae392ac48f68e9fc3c5e4d 100755
 --- a/bazel/test-inventory.sh
 +++ b/bazel/test-inventory.sh
 @@ -31,10 +31,10 @@ while read -r pattern _; do

@@ -250,7 +250,7 @@ func TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing(t *testing.T) {
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
-		return service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, false)
+		return service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, nil, CopiesAtSettlement)
 	})
 	if !errors.Is(err, ErrIssueClosed) {
 		t.Fatalf("the ask-state write over a run the close cuts = %v, want ErrIssueClosed", err)
@@ -1239,6 +1239,7 @@ func TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newHeldAppendsServiceWithCloseMargin(t, database, time.Hour)
+	service.srv.OnLastPeer = nil
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
@@ -2824,10 +2825,9 @@ func TestAnIssuesCloseLeavesTheNewestStoredEditorOnTheRow(t *testing.T) {
 					taskA.issueOpenChanged(poolguard.WithTransactionTracking(ctx), "DOC-1")
 				}
 				requirePendingSettlementActor(t, taskB, artifactID, bob, "task A heard that the issue closed")
-				if state := taskA.lockExistingState(artifactID); state != nil {
-					taskA.unlockState(artifactID, state)
-					t.Fatal("task A kept a record of a closed document that has no room and no browser")
-				}
+				taskA.SettleNow(artifactID)
+				waitForNoPendingSettlement(t, taskA, artifactID, "the settlement after the close")
+				waitForStateToFollowLiveRooms(t, taskA)
 			})
 		}
 	}
@@ -2896,6 +2896,7 @@ func TestACloseDuringASettlementLosesNoQueuedEdit(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service, server := newHeldAppendsService(t, database)
 	service.storeDelivery = time.Hour
+	service.srv.OnLastPeer = nil
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext.\n")
 	settleCurrentGeneration(t, service, artifactID)

@@ -35,14 +35,6 @@ func (s *Service) noteStoredUpdates(room string, head int64) {
 	s.compactions.note(room)
 }
 
-// kept for one release: decisions-step
-func (s *Service) SchedulesCompaction() bool {
-	q := s.compactions
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return !q.shut
-}
-
 type compactionCheck struct {
 	later    int64
 	due      bool

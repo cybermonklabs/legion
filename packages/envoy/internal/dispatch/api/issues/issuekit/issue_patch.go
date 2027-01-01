@@ -27,7 +27,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
 	askrows "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/rows"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/boardrank"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
@@ -112,8 +111,6 @@ type IssueWriteResult struct {
 	Wrote           bool                      `json:"-" dispatch:"private"`
 	Appended        []*model.Event            `json:"-" dispatch:"private"`
 	NamedEvents     []int64                   `json:"-" dispatch:"private"`
-	Closed          bool                      `json:"-" dispatch:"private"`
-	Withdrawn       []asks.Ask                `json:"-" dispatch:"private"`
 	Moved           *core.StatusChangeMove    `json:"-" dispatch:"private"`
 	NeedsChange     *core.IssueNeedsChange    `json:"-" dispatch:"private"`
 	ReopenedAbove   reopenedIssues            `json:"-" dispatch:"private"`
@@ -997,6 +994,17 @@ func (s *Server) PrepareIssueWrite(
 		if err := boardrank.WriteRun(ctx, tx, rankPlaced.Rewritten); err != nil {
 			return IssueWriteResult{}, err
 		}
+		if repoProvided && !closing && before.ClosedAt == nil {
+			corrected, err := refs.IssueRepositoryAfter(ctx, tx, key, true, repo, read.ParentNamed, afterParent)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			if corrected != nil && (before.ResolvedRepo == nil || !strings.EqualFold(*before.ResolvedRepo, *corrected)) {
+				if err := workflowstore.RestartTasksForRepository(ctx, tx, key, *corrected); err != nil {
+					return IssueWriteResult{}, err
+				}
+			}
+		}
 		if changed {
 			sets = append(sets, "updated_at = "+issueUpdatedNow)
 			if _, err := tx.Exec(ctx, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args...); err != nil {
@@ -1135,10 +1143,9 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
-		var withdrawn []asks.Ask
 		appended := append([]*model.Event{}, restoredEvents...)
 		if closing {
-			if withdrawn, appended, err = closingAsks.Write(documentCtx, ledger); err != nil {
+			if appended, err = closingAsks.Write(documentCtx, ledger); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1378,10 +1385,6 @@ func (s *Server) PrepareIssueWrite(
 		if step != nil {
 			switch {
 			case step.Claim != nil:
-				var closedAsks []string
-				if closing && key == step.Named {
-					closedAsks = AskIDs(withdrawn)
-				}
 				if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 					answered := after
 					answered.LastSeq = appendedIssueLastSeq(key, appended)
@@ -1389,7 +1392,7 @@ func (s *Server) PrepareIssueWrite(
 					entries = movedAbove.AppendEntries(ctx, entries, call.Writer.CallerProject, func(key string) int {
 						return appendedIssueLastSeq(key, appended)
 					})
-					return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, closedAsks, &namedEvents)
+					return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, &namedEvents)
 				}); err != nil {
 					return IssueWriteResult{}, err
 				}
@@ -1430,7 +1433,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 			return IssueWriteResult{
 				Issue: after, Advice: advice, PreviousLastSeq: before.LastSeq, Wrote: true, Appended: appended,
-				NamedEvents: namedEvents, Closed: closing, Withdrawn: withdrawn, Moved: moved, NeedsChange: needsChange,
+				NamedEvents: namedEvents, Moved: moved, NeedsChange: needsChange,
 				ReopenedAbove: movedAbove, Displays: displays,
 			}, nil
 		}
@@ -1486,12 +1489,9 @@ func (s *Server) PrepareIssueWrite(
 		for _, moved := range above.keys() {
 			conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, moved, aboveComments[moved])
 		}
-		if closing && (step == nil || !step.SweepsLater) {
-			s.SweepClosedIssueAsks(call.Outliving, key, withdrawn, actor)
-		}
 		return IssueWriteResult{
 			Issue: after, Advice: advice, PreviousLastSeq: before.LastSeq, Wrote: true, Appended: appended,
-			NamedEvents: namedEvents, Closed: closing, Withdrawn: withdrawn, Moved: moved, NeedsChange: needsChange,
+			NamedEvents: namedEvents, Moved: moved, NeedsChange: needsChange,
 			ReopenedAbove: movedAbove, AdmissionReply: admissionReply,
 		}, nil
 	})
@@ -1648,14 +1648,6 @@ func (s *Server) queueInheritedPriorityEvents(
 		queued = append(queued, event)
 	}
 	return queued, nil
-}
-
-func AskIDs(asks []asks.Ask) []string {
-	ids := make([]string, 0, len(asks))
-	for _, ask := range asks {
-		ids = append(ids, ask.ID)
-	}
-	return ids
 }
 
 func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {

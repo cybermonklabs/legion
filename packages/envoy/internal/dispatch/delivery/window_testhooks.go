@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
@@ -54,6 +55,21 @@ func (r *WindowReconcile) RecordEnvelope(ctx context.Context, payload string) (b
 // CaughtUp gives r a feed whose events are all applied (CaughtUpWindowEventFeed).
 func (r *WindowReconcile) CaughtUp() *WindowReconcile {
 	return r.WithEventFeed(CaughtUpWindowEventFeed())
+}
+
+// SweepGitHubReadinessForTest runs one GitHub readiness sweep.
+func (r *WindowReconcile) SweepGitHubReadinessForTest(ctx context.Context) error {
+	return r.sweepGitHubReadiness(ctx)
+}
+
+// ApplyWindowEnvelopeForTest applies a GitHub envelope through the window intake.
+func ApplyWindowEnvelopeForTest(ctx context.Context, pool *store.Pool, repo string, envelope *contracts.Envelope) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(envelope.Payload), &fields); err != nil {
+		return err
+	}
+	intake := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{repo}}
+	return intake.applyWindow(ctx, envelope, flatPayload(fields), fields)
 }
 
 // RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
