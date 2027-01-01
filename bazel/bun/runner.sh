@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ ${LEGION_CASE_CAP_TARGET:-} = //packages/pi-legion:bun_test_judge_docker &&
+  -n ${TEST_UNDECLARED_OUTPUTS_DIR:-} ]]; then
+  export PI_LEGION_JUDGE_TIMING_FILE=$TEST_UNDECLARED_OUTPUTS_DIR/judge-clock.tsv
+fi
+
+judge_clock() {
+  if [ -n "${PI_LEGION_JUDGE_TIMING_FILE:-}" ]; then
+    printf '%s\t%s\t%s\n' "$EPOCHREALTIME" runner "$1" >>"$PI_LEGION_JUDGE_TIMING_FILE"
+  fi
+}
+
+judge_clock "entry:${LEGION_ACTION_DEADLINE_MS:-unset}:${TEST_TIMEOUT:-unset}"
+
 if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${LEGION_ACTION_DEADLINE_MS:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
   stamp=$LEGION_ACTION_DEADLINE_MS
   if ! [[ $stamp =~ ^[1-9][0-9]*$ && $((stamp)) == "$stamp" ]]; then
@@ -169,17 +182,21 @@ else
     esac
   done
   for relative in "${overlays[@]}"; do excludes+=("--exclude=./$relative"); done
+  judge_clock copy-start
   if [ "${#excludes[@]}" = 0 ]; then
     cp -RL "$TEST_SRCDIR/_main/." "$ws/"
   else
     tar --dereference --no-wildcards "${excludes[@]}" -C "$TEST_SRCDIR/_main" -cf - . |
       tar -C "$ws" -xf -
   fi
+  judge_clock copy-end
   chmod -R u+w "$ws"
+  judge_clock chmod-end
   for relative in "${overlays[@]}"; do
     cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
   done
 fi
+judge_clock workspace-ready
 
 if [ -n "$git_index" ]; then
   [ -f "$git_index" ] || { echo "runner.sh: --git-index: no list at $git_index" >&2; exit 2; }
@@ -198,6 +215,7 @@ if [ -n "$git_index" ]; then
       git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
     fi
 fi
+judge_clock git-index-ready
 
 if [ "$install" != - ]; then
   if [ "$store_in_copy" = true ]; then
@@ -226,6 +244,7 @@ if [ "$install" != - ]; then
     done < "$TEST_SRCDIR/$install"
   fi
 fi
+judge_clock install-ready
 
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
@@ -246,9 +265,11 @@ done
 PATH=$absolute
 export PATH
 
+judge_clock before-hook-start
 if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
   (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
 fi
+judge_clock before-hook-end
 
 capped_command() {
   local script literal_bun blackhole
@@ -299,6 +320,7 @@ if [ "$junit" = true ]; then
   export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws"
 fi
 
+judge_clock bun-start
 trap '' TERM INT HUP
 status=0
 if [ "$junit" = true ]; then
@@ -306,6 +328,7 @@ if [ "$junit" = true ]; then
 else
   env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 fi
+judge_clock "bun-end:$status"
 trap - TERM INT HUP
 if [ "$junit" = true ]; then
   if [ "$status" -eq 0 ]; then

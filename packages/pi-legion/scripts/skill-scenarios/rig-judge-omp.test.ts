@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -17,6 +18,14 @@ import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { SYSTEMCTL_USER_MANAGER } from "./rig-test-fixtures";
 import { JUDGE_OMP, JUDGE_OMP_ENVIRONMENT, rowLimit } from "./test-limit";
 
+const judgeTimingFile = process.env.PI_LEGION_JUDGE_TIMING_FILE;
+function judgeClock(scope: string, event: string) {
+  if (judgeTimingFile) {
+    appendFileSync(judgeTimingFile, `${(Date.now() / 1000).toFixed(3)}\t${scope}\t${event}\n`);
+  }
+}
+
+judgeClock("bun", "module-start");
 rowWaits(fileLimit(rowLimit(JUDGE_OMP)));
 
 const scratch = temporaryDirectory("skill-scenarios-judge", {
@@ -42,6 +51,7 @@ beforeAll(() => {
   mkdirSync(path.join(operatorHome, ".ssh"), { recursive: true });
   writeFileSync(path.join(operatorHome, ".ssh", "id_ed25519"), "not a key\n", { mode: 0o600 });
   Object.assign(childEnv, callerMiseEnvironment(path.join(scratch, "mise-state")));
+  judgeClock("bun", "outer-fixture-ready");
 });
 
 let dirs = 0;
@@ -109,6 +119,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
 `,
       { mode: 0o755 }
     );
+    judgeClock("bun", "judge-fixture-ready");
   });
   const judge = (
     kind: string,
@@ -118,26 +129,36 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
   ) => {
     const bwrap = env.SKILL_SCENARIOS_JUDGE_BWRAP ?? bubblewrap;
     if (bwrap == null) throw new Error("judge-omp needs Bubblewrap (LEGION_TEST_BWRAP in Bazel)");
-    return spawnWithin(
-      { ...JUDGE_OMP, part: `rig.sh judge-omp ${kind}` },
-      ["bash", path.join(import.meta.dir, "rig.sh"), "judge-omp", kind, dir, output],
-      {
-        cwd: scratch,
-        env: {
-          ...childEnv,
-          ...JUDGE_OMP_ENVIRONMENT,
-          PATH: `${capBin}:${callerPath}`,
-          USER: "rig",
-          SKILL_SCENARIOS_WORK: work,
-          SKILL_SCENARIOS_JUDGE_BWRAP: bwrap,
-          SKILL_SCENARIOS_JUDGE_OMP: omp,
-          SKILL_SCENARIOS_JUDGE_ENV: `OUTSIDE=${outside} OPERATOR_HOME=${operatorHome} WORK=${work}`,
-          LEGION_E2E_MODEL_ROUTE: "key-file",
-          LEGION_E2E_ANTHROPIC_KEY_FILE: key,
-          ...env,
-        },
-      }
-    );
+    const spawn = `${path.basename(dir)}:${kind}`;
+    judgeClock(spawn, "spawn-start");
+    try {
+      return spawnWithin(
+        { ...JUDGE_OMP, part: `rig.sh judge-omp ${kind}` },
+        ["bash", path.join(import.meta.dir, "rig.sh"), "judge-omp", kind, dir, output],
+        {
+          cwd: scratch,
+          env: {
+            ...childEnv,
+            ...JUDGE_OMP_ENVIRONMENT,
+            PATH: `${capBin}:${callerPath}`,
+            USER: "rig",
+            SKILL_SCENARIOS_WORK: work,
+            SKILL_SCENARIOS_JUDGE_BWRAP: bwrap,
+            SKILL_SCENARIOS_JUDGE_OMP: omp,
+            SKILL_SCENARIOS_JUDGE_ENV: `OUTSIDE=${outside} OPERATOR_HOME=${operatorHome} WORK=${work}`,
+            LEGION_E2E_MODEL_ROUTE: "key-file",
+            LEGION_E2E_ANTHROPIC_KEY_FILE: key,
+            ...env,
+            ...(judgeTimingFile && {
+              PI_LEGION_JUDGE_TIMING_FILE: judgeTimingFile,
+              PI_LEGION_JUDGE_TIMING_SPAWN: spawn,
+            }),
+          },
+        }
+      );
+    } finally {
+      judgeClock(spawn, "spawn-end");
+    }
   };
   let jobs = 0;
   function judgeDir(): string {
@@ -205,6 +226,7 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
 `,
         { mode: 0o755 }
       );
+      judgeClock("bun", "gateway-fixture-ready");
     });
     const gatewayJudge = (kind: string, dir: string, env: Record<string, string> = {}) =>
       judge(kind, dir, "answer.json", {

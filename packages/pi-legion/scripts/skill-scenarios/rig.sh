@@ -616,6 +616,15 @@
 # removed. When the run ends, the rig saves its session's sends since launch from the batch's Envoy
 # stream to envoy-sent.jsonl and reads back each issue's priority.
 set -euo pipefail
+
+judge_clock() {
+  if [ -n "${PI_LEGION_JUDGE_TIMING_FILE:-}" ]; then
+    printf '%s\t%s\t%s\n' "$EPOCHREALTIME" "$PI_LEGION_JUDGE_TIMING_SPAWN" "$1" >>"$PI_LEGION_JUDGE_TIMING_FILE"
+  fi
+}
+
+judge_clock rig-start
+
 for name in $(compgen -e); do
   case $name in DISPATCH_* | ENVOY_* | NATS_* | PLAYWRIGHT_BASE_URL | E2E_AGENT_TOKEN | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;; esac
 done
@@ -2115,16 +2124,20 @@ judge_profiles() {
   mkdir -p "$dir"
   exec 9>"$dir.lock"
   flock 9
+  judge_clock profile-lock-acquired
   if [ ! -f "$dir/ready" ]; then
+    judge_clock profile-cold
     on_exit "$(printf 'drop_unready_keys %q %q %q' "$dir/ready" "$dir/ste/model-key" "$dir/bare/model-key")"
     [ -f "$root/skills/asd-ste100/SKILL.md" ] || fail "$root has no skills/asd-ste100, the judge's one skill"
     commit=$(checkout_commit "$root") || fail "cannot read the commit of $root with jj or git"
+    judge_clock profile-checkout-read
     for kind in ste bare; do
       P=$dir/$kind
       rm -rf "$P"
       mkdir -p "$P/home/.omp"
       install_model_route "$root" "judge-$kind" "$P" >"$P/install.log" 2>&1 ||
         fail "the judge's model route (${LEGION_E2E_MODEL_ROUTE:-gateway}) could not be installed; see $P/install.log"
+      judge_clock "profile-$kind-installed"
     done
     mkdir -p "$dir/ste/home/.omp/profiles/judge-ste/agent/skills"
     cp -RL "$root/skills/asd-ste100" "$dir/ste/home/.omp/profiles/judge-ste/agent/skills/asd-ste100"
@@ -2268,6 +2281,7 @@ judge_hard_grace() {
 
 judge_run_bwrap() {
   local view=() bound=() index
+  judge_clock view-start
   system_view
   judge_check_system_view
   view+=(--perms 01777 --tmpfs /tmp --perms 0700 --tmpfs "$h")
@@ -2288,15 +2302,19 @@ judge_run_bwrap() {
   ((hard_timeout > omp_timeout)) ||
     fail "judge-omp: SKILL_SCENARIOS_TIMEOUT plus SKILL_SCENARIOS_JUDGE_GRACE is too large for a hard timeout"
   late_refusal="bwrap did not end within its bound of $hard_timeout s (SKILL_SCENARIOS_TIMEOUT plus $grace s)"
+  judge_clock bwrap-start
   bounded_call "$hard_timeout" "${cap[@]}" env -i "$bwrap" --args 3 -- env PATH=/usr/bin:/bin "${judge_env[@]}" \
     "${judge_command[@]}" 3< <(printf '%s\0' "${view[@]}") </dev/null >"$dir/out.txt" 2>&1 || status=$?
+  judge_clock "bwrap-end:$status"
 }
 
 # shellcheck disable=SC2329 # on_exit's trap runs it
 stop_judge() {
   local cleanup_status=0
+  judge_clock cleanup-start
   memory_cap_remove || cleanup_status=1
   [ $# = 0 ] || rm -rf -- "$1" || cleanup_status=1
+  judge_clock "cleanup-end:$cleanup_status"
   return "$cleanup_status"
 }
 
@@ -2331,15 +2349,20 @@ cmd_judge_omp() {
     fi
     run_judge=judge_run_bwrap
     on_exit stop_judge
+    judge_clock memory-cap-start
     memory_cap 4G "judge-$$" judge 'judge-omp: ' ". $judge_isolation"
+    judge_clock memory-cap-end
     (judge_profiles)
+    judge_clock profiles-end
   fi
   P=$work/judge-profiles/$kind
   agent=$P/home/.omp/profiles/judge-$kind/agent
   keys=$dir.key
   rm -rf -- "$keys"
   on_exit "$(printf 'stop_judge %q' "$keys")"
+  judge_clock keys-start
   key_file=$(judge_keys "$P" "$agent" "$keys") || exit 1
+  judge_clock keys-end
   printf 'model %s\nthinking %s\n' "$judge_model" "$judge_thinking" >"$dir/judge-model.txt"
   mkdir -p "$dir/sessions"
   : >>"$dir/$output"
