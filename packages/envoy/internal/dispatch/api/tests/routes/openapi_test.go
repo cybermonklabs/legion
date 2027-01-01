@@ -938,32 +938,3 @@ func TestNoDocumentRequiresAMemberThatAnEmbeddedPointerCarries(t *testing.T) {
 		}
 	})
 }
-
-func TestNoDocumentRequiresTheBlockCountsThatAWriteAdviceCanLeaveOut(t *testing.T) {
-	t.Parallel()
-	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
-		schemas := apitest.OpenAPIAt(tree.(map[string]any), "components", "schemas")
-		for name, kept := range map[string][]string{
-			"WriteAdvice":         {"issue_status", "your_open_asks"},
-			"DocumentWriteAdvice": nil,
-		} {
-			schema := apitest.OpenAPIAt(schemas, name)
-			properties, _ := schema["properties"].(map[string]any)
-			required := openAPIRequiredOf(t, name, schema)
-			for _, member := range []string{"decision_blocks", "decision_blocks_added"} {
-				if properties[member] == nil {
-					t.Errorf("%s declares no %s, so this test reads nothing of it", name, member)
-				}
-				if slices.Contains(required, member) {
-					t.Errorf("%s requires %s (%v), which a write that changes no document leaves out", name, member, required)
-				}
-			}
-			for _, member := range kept {
-				if !slices.Contains(required, member) {
-					t.Errorf("%s requires %v, want %s among them", name, required, member)
-				}
-			}
-		}
-	})
-}

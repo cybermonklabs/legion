@@ -93,6 +93,12 @@ Which transport?
 	if err := json.Unmarshal(projectAdvice["decision_blocks"], &projectCount); err != nil || projectCount != 2 {
 		t.Fatalf("project decision_blocks = %d err=%v", projectCount, err)
 	}
+	if _, added := projectAdvice["decision_blocks_added"]; added {
+		t.Fatalf("project upload included decision_blocks_added: %s", projectUpload.Body.String())
+	}
+	contract := testserver.NewTourContractOf(t, core.ApiV1ForTest)
+	contract.Hold(t, testserver.TableRoute(t, "POST /api/v1/projects/{key}/artifacts"), projectUpload)
+
 	issueUpload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+with.Key+"/artifacts", map[string]string{
 		"name": "questions.md", "content": withBlocks,
 	}, "alice")
@@ -103,6 +109,10 @@ Which transport?
 	if issueUploadAdvice.IssueStatus != "triage" {
 		t.Fatalf("issue artifact status = %q, want triage", issueUploadAdvice.IssueStatus)
 	}
+	if issueUploadAdvice.DecisionBlocksAdded != nil {
+		t.Fatalf("issue upload included decision_blocks_added: %s", issueUpload.Body.String())
+	}
+	contract.Hold(t, testserver.TableRoute(t, "POST /api/v1/issues/{key}/artifacts"), issueUpload)
 }
 
 func TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed(t *testing.T) {
@@ -507,6 +517,10 @@ func TestWriteAdviceReportsIssueStatusAtWriteTime(t *testing.T) {
 	if editAdvice.IssueStatus != "in_progress" || editAdvice.DecisionBlocks != nil {
 		t.Fatalf("edit advice = %#v, want in-progress status without decision_blocks", editAdvice)
 	}
+	if editAdvice.DecisionBlocksAdded == nil || *editAdvice.DecisionBlocksAdded != 0 {
+		t.Fatalf("edit advice = %#v, want zero added ask blocks after replacing text", editAdvice)
+	}
+	testserver.NewTourContractOf(t, core.ApiV1ForTest).Hold(t, testserver.TableRoute(t, "POST /api/v1/artifacts/{id}/edits"), edited)
 	inProgress := apitest.SessionRequest(t, handler, http.MethodPost, path, map[string]any{"body": "in-progress write", "actor": actor})
 	if advice := testserver.AdviceFromResponse(t, inProgress.Code, inProgress.Body.String()); advice.IssueStatus != "in_progress" {
 		t.Fatalf("post-patch message status = %q", advice.IssueStatus)
