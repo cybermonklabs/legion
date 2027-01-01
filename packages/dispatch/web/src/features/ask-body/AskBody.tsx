@@ -107,7 +107,7 @@ import {
 import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
 import { BlockQuestionSlot, useBlockQuestionPlacement } from "./block-question";
 import { EarlierApproval } from "./EarlierApproval";
-import { HeldFoot, ReplySent, useReplySent } from "./held-foot";
+import { HeldFoot, HeldFootBox, ReplySent, useReplySent } from "./held-foot";
 import { useQuestionHeading } from "./question-heading";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
@@ -1126,15 +1126,17 @@ export function AskBody({
       )}
     </form>
   );
+  const footThread = inFoot ? thread : undefined;
   const heldForm = framed ? (
-    <HeldFoot held={holdsFoot} key="answer">
-      {answerForm}
+    <HeldFoot held={holdsFoot} key="answer" replySent={replySent}>
+      {footThread}
+      <HeldFootBox>{answerForm}</HeldFootBox>
     </HeldFoot>
   ) : (
     answerForm
   );
   const threadBlock =
-    thread === undefined ? null : (
+    thread === undefined || footThread !== undefined ? null : (
       <div
         className={`${outline ? "mt-1" : "mt-3"} [&:not(:has(:not(:empty)))]:hidden`}
         data-ask-answer-thread=""

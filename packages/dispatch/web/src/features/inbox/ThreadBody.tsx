@@ -29,7 +29,7 @@ import type {
   OpenAskOwner,
 } from "../../api/types";
 import { afterComponents } from "../../components/after-components";
-import { dsMinHeight } from "../../components/design-controls";
+import { dsHeight, dsMinHeight } from "../../components/design-controls";
 import { ownStopOf } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -64,7 +64,7 @@ import { agentReplyTo, newestAttempt, unreadAgentReplyTo } from "../agents/excha
 import { useMarkShownRepliesRead } from "../agents/unread";
 import type { AskFrame } from "../ask-body/AskCompletionCard";
 import { BYLINE_NAME } from "../ask-body/ask-agent";
-import { HeldFoot, usePaneHoldsFoot } from "../ask-body/held-foot";
+import { HeldFoot, HeldFootBox, usePaneHoldsFoot } from "../ask-body/held-foot";
 import { HeadingQuestion, SUBJECT_HEADING } from "../ask-body/question-heading";
 import type { ComposerOwner, ReplyParent } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
@@ -98,6 +98,7 @@ import { type TextSource, textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
+import { FootConversation, FootLineRoom } from "../threads/FootConversation";
 import { quoteInto } from "../threads/quote-reply";
 import { RepliesHead } from "../threads/RepliesHead";
 import { QuotableText } from "../threads/SelectedWordsBar";
@@ -473,7 +474,14 @@ interface StaleRead {
   readonly retrying: boolean;
 }
 
-const REPLY_BOX_ROOM = "h-36 touch-floor:h-38";
+function ReplyBoxRoom(): ReactNode {
+  return (
+    <div aria-hidden="true" className="flex flex-col gap-2 pt-1" data-reply-box-room="">
+      <div className="h-11" />
+      <div className={dsHeight} />
+    </div>
+  );
+}
 
 const BOX_BEFORE_READ = "data-reply-box-before-read";
 
@@ -481,6 +489,7 @@ function ThreadTurns({
   boxBeforeRead = false,
   children,
   marked,
+  onQuote,
   opening,
   stale,
   openAtFirstUnread,
@@ -493,6 +502,7 @@ function ThreadTurns({
   boxBeforeRead?: boolean;
   children?: ReactNode;
   marked?: { readonly id: string | undefined; readonly ref: DwellRef };
+  onQuote?: ((blocks: readonly string[]) => void) | undefined;
   opening: FirstRead | undefined;
   stale?: StaleRead | undefined;
   openAtFirstUnread: boolean;
@@ -527,7 +537,7 @@ function ThreadTurns({
   const openedIn = useRef({ order, threadId });
   if (openedIn.current.threadId !== threadId) openedIn.current = { order, threadId };
   const openAt =
-    opening === undefined && openAtFirstUnread && openedIn.current.order === "oldest"
+    opening === undefined && openAtFirstUnread && !held && openedIn.current.order === "oldest"
       ? threadId
       : undefined;
   useEffect(() => {
@@ -535,7 +545,7 @@ function ThreadTurns({
     const unreadFrom = firstUnread.current;
     if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
   }, [openAt]);
-  const firstUnreadId = [root, ...shown].find((turn) => unread.has(turn.id))?.id;
+  const firstUnreadId = [...(held ? [] : [root]), ...shown].find((turn) => unread.has(turn.id))?.id;
   const turnView = (turn: RootTurn): ReactNode => (
     <div
       data-inbox-reply={turn.id}
@@ -570,8 +580,75 @@ function ThreadTurns({
         {composer}
       </div>
     );
-  const inFlow = held ? null : box;
   const awaitsReplyBox = columnThread && opening?.failed === false && root.deleted === null;
+  const staleNote =
+    stale === undefined ? null : (
+      <div ref={readNoteLeft}>
+        <ReadNote>
+          <QueryError
+            message="Could not refresh this thread. Showing what was last loaded."
+            onRetry={stale.retry}
+            retryName="Retry loading this thread"
+            retrying={stale.retrying}
+          />
+        </ReadNote>
+      </div>
+    );
+  const openingNote =
+    opening === undefined ? null : (
+      <div ref={readNoteLeft}>
+        <FirstReadNote noun={thread.kind === "agent" ? "conversation" : "thread"} read={opening} />
+      </div>
+    );
+  if (held) {
+    const newest = replies.at(-1);
+    return (
+      <div
+        className={framed ? "space-y-4" : "mt-2 space-y-2"}
+        data-inbox-thread={threadId}
+        ref={turns}
+      >
+        {staleNote}
+        {turnView(root)}
+        {openingNote}
+        {newest === undefined && box === null && !awaitsReplyBox ? null : (
+          <HeldFoot held>
+            {newest === undefined ? (
+              awaitsReplyBox && thread.reply.id !== threadId ? (
+                <FootLineRoom />
+              ) : null
+            ) : (
+              <FootConversation
+                count={replies.length}
+                key={threadId}
+                newest={{
+                  author: newest.author,
+                  body: newest.body,
+                  created_at: newest.created_at,
+                  id: newest.id,
+                  tree: newest.tree,
+                }}
+                order={order}
+                threadId={threadId}
+                unread={unread.has(newest.id)}
+              >
+                <FramedThread value={true}>
+                  <QuotableText onQuote={onQuote}>
+                    <div className="space-y-4">
+                      {composerFirst ? null : fold}
+                      {shown.map(turnView)}
+                      {composerFirst ? fold : null}
+                    </div>
+                  </QuotableText>
+                </FramedThread>
+              </FootConversation>
+            )}
+            <HeldFootBox>{box ?? (awaitsReplyBox ? <ReplyBoxRoom /> : null)}</HeldFootBox>
+          </HeldFoot>
+        )}
+      </div>
+    );
+  }
   return (
     <div
       className={framed ? "space-y-4" : "mt-2 space-y-2"}
@@ -583,35 +660,14 @@ function ThreadTurns({
           <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
         </div>
       ) : null}
-      {stale === undefined ? null : (
-        <div ref={readNoteLeft}>
-          <ReadNote>
-            <QueryError
-              message="Could not refresh this thread. Showing what was last loaded."
-              onRetry={stale.retry}
-              retryName="Retry loading this thread"
-              retrying={stale.retrying}
-            />
-          </ReadNote>
-        </div>
-      )}
+      {staleNote}
       {turnView(root)}
-      {opening === undefined ? null : (
-        <div ref={readNoteLeft}>
-          <FirstReadNote
-            noun={thread.kind === "agent" ? "conversation" : "thread"}
-            read={opening}
-          />
-        </div>
-      )}
-      {composerFirst ? inFlow : fold}
+      {openingNote}
+      {composerFirst ? box : fold}
       {shown.length === 0 ? null : (
         <div className={framed ? "space-y-4" : "space-y-2"}>{shown.map(turnView)}</div>
       )}
-      {composerFirst ? fold : inFlow}
-      {held && (box !== null || awaitsReplyBox) ? (
-        <HeldFoot held>{box ?? <div aria-hidden="true" className={REPLY_BOX_ROOM} />}</HeldFoot>
-      ) : null}
+      {composerFirst ? fold : box}
     </div>
   );
 }
@@ -718,17 +774,16 @@ function QuotableReplyThread({
         : { artifact: owner.artifactId },
     newest?.created_at
   );
+  const onQuote =
+    root === undefined || root.deleted !== null || sending
+      ? undefined
+      : (blocks: readonly string[]) => quoteInto(threadSendKey(thread.thread_id), blocks);
   return (
-    <QuotableText
-      onQuote={
-        root === undefined || root.deleted !== null || sending
-          ? undefined
-          : (blocks) => quoteInto(threadSendKey(thread.thread_id), blocks)
-      }
-    >
+    <QuotableText onQuote={onQuote}>
       <ThreadTurns
         boxBeforeRead={root === undefined}
         marked={{ id: newest?.id, ref: markNewest }}
+        onQuote={onQuote}
         opening={opening}
         stale={stale}
         openAtFirstUnread={openAtFirstUnread}
@@ -1169,25 +1224,24 @@ function AgentThreadBody({
   };
   const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
+  const onQuote =
+    agent === undefined ||
+    read === undefined ||
+    newest === undefined ||
+    noDelivery !== undefined ||
+    hold.sending
+      ? undefined
+      : (blocks: readonly string[]) => {
+          if (hold.sendingNow()) return;
+          quoteInto(sendKey, blocks);
+        };
   return (
     <>
-      <QuotableText
-        onQuote={
-          agent === undefined ||
-          read === undefined ||
-          newest === undefined ||
-          noDelivery !== undefined ||
-          hold.sending
-            ? undefined
-            : (blocks) => {
-                if (hold.sendingNow()) return;
-                quoteInto(sendKey, blocks);
-              }
-        }
-      >
+      <QuotableText onQuote={onQuote}>
         <ThreadTurns
           boxBeforeRead={read === undefined}
           marked={{ id: newest?.id, ref: markNewest }}
+          onQuote={onQuote}
           opening={opening}
           openAtFirstUnread={openAtFirstUnread}
           replies={turns.slice(1)}

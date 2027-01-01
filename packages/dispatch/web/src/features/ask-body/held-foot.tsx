@@ -1,4 +1,11 @@
-import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 
 import { useFootInset } from "../../hooks/useFootInset";
@@ -16,13 +23,26 @@ export function useInHeldFoot(): boolean {
   return useContext(InHeldFoot);
 }
 
+const FootReplySent = createContext(false);
+const NoteReplySent = createContext<(sent: boolean) => void>(() => {});
+
+export function useFootReplySent(): boolean {
+  return useContext(FootReplySent);
+}
+
 export function useReplySent(text: string, landedAt: number, held: boolean): boolean {
+  const note = useContext(NoteReplySent);
   const [state, setState] = useState({ at: landedAt, sent: false });
   let next = state;
   if (landedAt !== state.at) next = { at: landedAt, sent: landedAt > 0 };
   if (next.sent && text !== "") next = { ...next, sent: false };
   if (next !== state) setState(next);
-  return held && next.sent;
+  const sent = held && next.sent;
+  useLayoutEffect(() => {
+    note(sent);
+    return () => note(false);
+  }, [note, sent]);
+  return sent;
 }
 
 export function ReplySent({
@@ -42,10 +62,19 @@ export function ReplySent({
   );
 }
 
-export function HeldFoot({ children, held }: { children: ReactNode; held: boolean }): ReactNode {
+export function HeldFoot({
+  children,
+  held,
+  replySent = false,
+}: {
+  children: ReactNode;
+  held: boolean;
+  replySent?: boolean;
+}): ReactNode {
   const slot = useContext(HeldFootSlot);
   const holds = held && slot !== null;
   const [foot, setFoot] = useState<HTMLDivElement | null>(null);
+  const [notedSent, setNotedSent] = useState(false);
   const footRef = useMemo(() => ({ current: foot }), [foot]);
   useFootInset(footRef, holds, "page");
   if (!holds) {
@@ -56,13 +85,26 @@ export function HeldFoot({ children, held }: { children: ReactNode; held: boolea
     );
   }
   const footBox = (
-    <div
-      className="border-page-hair border-t bg-page-pane px-4 py-3 max-md:px-3 [&_textarea]:max-h-[calc(6lh+1rem+2px)] touch-floor:[&_textarea]:max-h-[calc(5lh+1rem+2px)]"
-      data-held-foot=""
-      ref={setFoot}
-    >
-      <InHeldFoot value={true}>{children}</InHeldFoot>
+    <div className="border-page-hair border-t bg-page-pane" data-held-foot="" ref={setFoot}>
+      <NoteReplySent value={setNotedSent}>
+        <FootReplySent value={replySent || notedSent}>
+          <InHeldFoot value={true}>{children}</InHeldFoot>
+        </FootReplySent>
+      </NoteReplySent>
     </div>
   );
   return createPortal(footBox, slot);
+}
+
+export function HeldFootBox({ children }: { children: ReactNode }): ReactNode {
+  const inFoot = useInHeldFoot();
+  if (!inFoot || children === null || children === undefined) return children;
+  return (
+    <div
+      className="px-4 py-3 max-md:px-3 [&_textarea]:max-h-[calc(6lh+1rem+2px)] touch-floor:[&_textarea]:max-h-[calc(5lh+1rem+2px)]"
+      data-held-foot-box=""
+    >
+      {children}
+    </div>
+  );
 }
