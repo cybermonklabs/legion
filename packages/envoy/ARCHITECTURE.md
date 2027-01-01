@@ -3882,9 +3882,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One function writes both answers (`oauthwire.Authority`) from the claims that the token was minted with, and the hub's grant is computed from the introspection, so the two cannot differ for one token.
   A reader refuses a member that it does not know, because a digest over a part of the object is another digest; so a member added later, and sent to every client, leaves every session of an older client without a send to a role.
   `member` is therefore sent only to a client that asks for it in the token request (`envoy_member=true`), and the rights and the context id of every other token are without it.
-  Its word, `full` or `limited`, is no proof: for a token that names a person, a sign-in at the hub compares a `full` with what the auth service finds about the person then, and nobody acts on the word before that.
-  Whoever takes the word straight from the check of such a token compares it himself.
-  A token that names no person keeps its word until it ends: when it expires, or as soon as Dispatch tells the broker that the person it is held for became a restricted member.
+  Its word, `full` or `limited`, is what the broker found about the person when it gave the token, and a sign-in at the hub takes it as it stands.
+  The word ends with its token: when that expires, or as soon as Dispatch tells the broker that the person became a restricted member, whether the token names them or is held for them.
   `on_behalf_of` is personal data, and no log line that is written from an `authority` holds its text.
 
 - The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.
@@ -3934,15 +3933,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A look ends no connection and has no time limit: a silent server leaves the wait for the first list's end as it is.
 
 - `projectaccess.ClassifyMember` is the one place that decides whether a person is a full or a limited member, from Dispatch's answer about them.
-  The broker joins the question and the decision in one function (`projectaccess.Members`): the token exchange asks it for the word `member`, and the hub's login asks it to compare that word.
+  The broker joins the question and the decision in one function (`projectaccess.Members`), which the token exchange asks for the word `member`.
   `none` is a full member's only for an address on a configured Workspace domain, and a missing or unknown answer is an error, never a kind.
   A broker that has no Dispatch to ask takes everybody for `none`, so the address decides alone, and such a broker without a Workspace domain gives a person's token no word.
   Where Dispatch was asked and gave no answer, the address does not answer in its place.
-  `cipherd` and `envoy-broker` need the same `BROKER_PROJECT_ACCESS_URL` and the same domains (`BROKER_SIGNIN_DOMAIN` and `BROKER_SIGNIN_WORKSPACE_DOMAINS`), since one writes the word and the other compares it.
-  Without Dispatch, the one that compares refuses each sign-in with a `full` whose person is on a domain that it does not name, and the next token says `full` again: as `path_try_again` where it names no domain, and as `member_limited` where it names others.
+  Each copy of the broker that gives out tokens needs the same `BROKER_PROJECT_ACCESS_URL` and the same domains (`BROKER_SIGNIN_DOMAIN` and `BROKER_SIGNIN_WORKSPACE_DOMAINS`), since each writes the word.
+  A copy without that URL goes by the address alone, so it gives `full` to a colleague whom Dispatch restricts, and gives it again after Dispatch's message.
   `projectaccess.Restricted` asks another question, whether Dispatch restricts the person, and there `none` is no restriction for any address.
   The token exchange asks that one too, where it decides which token the person may have.
-  The text of an error of either question can hold the person's address, so the auth service's log and the error of a refused trade hold the fixed words of `projectaccess.UnreadKindError` in its place.
+  The text of an error of either question can hold the person's address, so the error of a refused trade, and that of an enrollment refused for a kind that the broker does not know, hold the fixed words of `projectaccess.UnreadKindError` in its place.
 
 - The secrets broker uses Dispatch's answer about a person before it has stored it (`projectaccess`, `keepPerson`) only where the answer takes nothing away: a full member, not held, whose answer the hold gate accepts by its deadline.
   The gate and this decision ask one function, `NotHeldDeadline`, so an answer that the gate refuses is always stored first: one that has passed its deadline, or one without a deadline where `BROKER_HOLD_REQUIRES_DEADLINE` is on.
@@ -3965,7 +3964,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A request reads the counts of all its people and projects in one statement (`projectaccess.Expect`).
   A decision that rests on several answers reads them once more at its verdict (`projectaccess.Settle`), since a loss can come while it waits for a later answer, and is made anew where one has moved.
   A list judges all its rows by the counts from its start, and stops asking 3 seconds after it has read them.
-  The sign-in at the hub compares no counts for the kind of its person (`projectaccess.EndedWithToken`), since the loss that limits a person has ended the token that the person signs in with.
+  The sign-in at the hub compares no counts for the kind of its person, since it takes the word `member` of the token, and the loss that limits a person has ended the token that the person signs in with.
   A token that has ended keeps its row until it expires, since a loss finds by the row whose connections have to go.
   A person who becomes a limited member also ends the tokens of machines that are held for them (`oauthwire.Claims.HeldFor`), but one who loses a project does not, since a machine has its projects by the operator's entry.
   It knows a loss by its id, so one that is told again ends nothing.

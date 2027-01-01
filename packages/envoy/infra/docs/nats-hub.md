@@ -911,11 +911,6 @@ first row, since the listener is the only one that serves it. For the same reaso
 told `native` for a session without a path, whatever the setting for new sessions says. If the entry
 names `nats` later, the session is on `legacy` at the hub too, until someone moves it.
 
-The hub also refuses a token whose rights say `full` when Dispatch says that its person is limited now,
-or gives no answer. A listener's word does not ask Dispatch for that, so the session gets `legacy` as in
-the first row. It needs that path all the same: the hub takes its next token, which says `limited`, and
-takes the same token again once Dispatch says that the person is a full member.
-
 Only a caller with the name `listener` in `BROKER_API_ACCOUNTS` may say it. The name `token-reader` is
 for every other service that reads tokens back.
 
@@ -1056,6 +1051,24 @@ and for secrets.
 programs: then nothing is lost. If the auth service goes back first, each token with the word fails in
 its calls until its program has a new one, after at most one token's life. No new token has the word, so
 each session counts as limited until the auth service is forward again.
+
+**On each stack, the auth service goes last.** It takes the word `member` as the token has it, so until
+the token expires only Dispatch's message about a person who became a restricted member
+(`POST /v1/access-losses`) ends a `full` that is no longer true. Before the auth service runs this
+release:
+
+- Dispatch and each copy of the broker that gives out tokens have run a release with that message. None of
+  them goes back below it afterwards.
+- Dispatch has `DISPATCH_AGENT_SECRETS_URL` set. Without it, Dispatch tells the broker nothing, and deletes
+  each such loss after a day.
+- `cipherd` and `envoy-broker` have the same `BROKER_PROJECT_ACCESS_URL`, or neither has it. One without it
+  goes by the address alone, and gives `full` to a colleague whom Dispatch restricts.
+
+A `full` that an older copy of the broker gave out, or whose person became restricted before Dispatch ran
+that release, stands until its token expires, `BROKER_ACCESS_TOKEN_SECONDS` at most.
+
+Dispatch's gauge `envoy_dispatch_access_loss_oldest_seconds` rises while there is a loss that the broker has
+not taken, also where the setting is missing.
 
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
