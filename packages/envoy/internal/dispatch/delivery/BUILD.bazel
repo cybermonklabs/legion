@@ -334,6 +334,7 @@ go_test(
         "pull_intake_grant_test.go",
         "pull_intake_writes_test.go",
         "pull_request_close_test.go",
+        "pull_request_delete_test.go",
         "pull_request_finalized_plan_test.go",
         "pull_request_finalized_test.go",
         "pull_request_heads_attribution_complete_test.go",

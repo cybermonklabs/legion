@@ -78,15 +78,16 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_fanout_away` | `sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) < ${replicas} and sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}` | `2m` | `replicas`: 1; `wanted`: 0 | One ready replica takes all the slices, so below one nothing is copied. A replica counts once it has been ready for 30 seconds. The 2 minutes leave a single replica the time to move to another node. A Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_fanout_replicas_short` | `sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) - sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) > ${missing}` | `10m` | `missing`: 0 | A rollout takes no ready replica away before the next one is ready, so none is missing in good times. The 10 minutes leave a replica the time to get a new node. The others carry its slices meanwhile |
 | `envoy_fanout_hub_refused` | `max by (login) (envoy_fanout_hub_refused) > ${refused}` | `1m` | `refused`: 0 | The gauge says how the last try to connect ended, and while it is 1 a try comes every second, so what lasts for a minute is the build of a server and no reconnect |
+| `envoy_fanout_hub_unlisted` | `max by (servers) (envoy_fanout_hub_unlisted) > ${unlisted}` | `1m` | `unlisted`: 0 | The gauge changes only when fan-out opens its next connections, at most every 10 minutes, so it says what build the servers run and no passing fault |
 | `envoy_fanout_slice_untaken` | `max by (partition) (envoy_fanout_slice_untaken) > ${refused}` | `1m` | `refused`: 0 | A process raises the gauge only after 15 seconds of refused tries, and lowers it once the slice has an owner, so what then lasts for a minute does not end by itself |
-| `envoy_fanout_ownership_lost` | `sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m])) > ${claims}` | `0s` | `claims`: 3 | A planned restart takes the three NATS servers down one after another, and each time the claims can end once, where the leader of the bucket is away for more than 5 seconds. A stop of a process gives its claims back and counts none |
-| `envoy_fanout_stopped` | `max by (partition, cause) (envoy_fanout_partition_stopped{cause!="hub_refused"}) > ${stands}` | `1m` | `stands`: 0 | A lost message and wrong settings of the log end by a person alone, and a look at the stores gets its answer within seconds, also where a leader moves; the gauge shows the cause whether or not new mail comes; a refused build of a server has a rule of its own |
+| `envoy_fanout_ownership_lost` | `sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m]))) > ${claims}` | `0s` | `claims`: 3 | A planned restart takes the three NATS servers down one after another, and each time the claims can end once, where the leader of the bucket is away for more than 5 seconds. A stop of a process gives its claims back and counts none; the rounding takes away what `increase` adds to the true number where its counter starts above 0 |
+| `envoy_fanout_stopped` | `max by (partition, cause) (last_over_time(envoy_fanout_partition_stopped{cause!="hub_refused"}[1m])) > ${stands}` | `1m` | `stands`: 0 | A lost message and wrong settings of the log end by a person alone, and a look at the stores gets its answer within seconds, also where a leader moves; the gauge shows the cause whether or not new mail comes; a refused build of a server has a rule of its own; a slice that changes hands leaves no value for some seconds, so the last value counts for a minute |
 | `envoy_fanout_late` | `max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m])) > ${seconds}` | `2m` | `seconds`: 2 | A copy is due within 2 seconds of its message; a message that the slice has not read counts too, so a slice that stands still raises the value; the 2 minutes leave out a takeover, which is done within 15 seconds; the range of a minute outlasts a failed scrape, and ends the value of a process that no longer owns the slice |
 | `envoy_fanout_unreported` | `(count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < ${slices} or absent_over_time(envoy_fanout_partition_late_seconds[1m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}` | `1m` | `slices`: 8; `wanted`: 0 | Each slice reports every 15 seconds, unless no process owns it or its owner cannot tell what it owes; the range and the minute of the rule make 2 minutes; the absent clause fires where no slice reports, also where none ever has; a Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_fanout_lag` | `max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m])) > ${seconds}` | `0s` | `seconds`: 172800 | Mail ends after 72 hours, so a day is left to put right what holds it; the value counts the sessions whose copies wait, which the value of late copies leaves out |
 | `envoy_fanout_lag_unreported` | `(count(max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1d]))) < ${slices} or absent_over_time(envoy_fanout_partition_lag_seconds[1d])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}` | `0s` | `slices`: 8; `wanted`: 0 | Mail that was not yet 48 hours old at a slice's last report ends 24 hours later, so after a day without a report some of it can be lost unseen; a Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_fanout_fault` | `sum by (partition, fault)` of `young_or_increase(envoy_fanout_partition_faults_total[10m]) > ${faults}` | `0s` | `faults`: 0 | None of these faults happens in good order, and some happen once and are over, as a lost place at a takeover, so a single one shows for 10 minutes |
-| `envoy_fanout_quiet_copies_held_down` | `max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit) > ${copies}` | `10m` | `copies`: 0 | The limit is the setting, or one where the build of the mailboxes' server does not keep each subject's newest number in memory, so a setting of one is never held down; a process takes the limit anew with each connection, which lasts 10 minutes at most |
+| `envoy_fanout_quiet_copies_held_down` | `max(envoy_fanout_quiet_copies_setting - envoy_fanout_quiet_copies_limit) > ${copies}` | `10m` | `copies`: 0 | The limit is the setting, or one where the build of the mailboxes' server does not keep each subject's newest number in memory, so a setting of one is never held down; a process takes the limit anew with each connection, which lasts 10 minutes at most |
 
 In the table, `young_or_increase(c[5m])` stands for `sum(last_over_time(c[5m]) unless c offset 5m or increase(c[5m]))`.
 A series that did not exist 5 minutes ago counts from 0 there, since `increase()` sees nothing of what its first sample holds: a replica can count a case, or refuse a whole wave of sign-ins, before its first scrape.
@@ -513,13 +514,28 @@ A pod that waits for a node needs one on which no other replica runs.
 ### envoy_fanout_hub_refused
 
 The alert's `login` says which of the two logins met the server: `fanout` copies the mail, and `fanout-answer` answers Dispatch.
-`natsversion` names the builds of the NATS server that fan-out takes, and a build outside that list can lose or repeat mail.
+The rule in `natsversion` refuses this build for fan-out, since it can lose or repeat mail there.
 The slices copy on until 5 seconds before their present connections end, at most 10 minutes after the login.
 Then each slice stores its place and stands still, so nothing is lost, and mail waits.
 
 The log line `fan-out opened no connection and tries again` has the refused build in `error`, and the body of `/readyz` names it too.
 Roll that server forward to a build that `natsversion` takes, or back to the one that it had.
 Do not roll fan-out back to an older build for this: that one may not know of the fault for which the server is refused.
+
+### envoy_fanout_hub_unlisted
+
+Mail goes on, so nothing has to be stopped or rolled back.
+The alert's `servers` says which servers run the build: those of the `log` or those of the `mailboxes`.
+The log line that ends with `and fan-out goes on` has its version and commit.
+
+Two things can be worse until the build is listed.
+A build without the repair reads a whole block for each old message.
+And fan-out writes only one copy for quiet sessions at a time, whatever `quietCopies` allows, until the build of the mailboxes' servers is listed with `newest-number-in-memory`.
+
+`hubRule` in `packages/envoy/natsversion/hubbuild.go` holds the list.
+Where the build has the repair, add its version and commit to `Patched` and its members to `Marks`, and release fan-out with that.
+`Hold`, `General` and `Minimum` stay as they are: each of them makes fan-out refuse every build that isn't listed.
+Where the build doesn't have the repair, roll the servers forward to one that has it.
 
 ### envoy_fanout_slice_untaken
 

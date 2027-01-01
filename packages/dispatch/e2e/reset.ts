@@ -659,7 +659,7 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
   agent_sessions: {
     class: "server",
     reason:
-      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/core/session_use.go)",
+      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/core/sightkit/session_use.go)",
   },
   key_fills: {
     class: "server",

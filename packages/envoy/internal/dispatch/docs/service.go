@@ -116,7 +116,6 @@ type Deps struct {
 	Metrics                *metrics.Registry
 	SettlementResumePeriod time.Duration
 	RoomIdleClock          clock.Clock
-	NoCompactionQueue      bool
 }
 
 type VersionedStore interface {
@@ -712,9 +711,7 @@ func New(deps Deps) *Service {
 	service.hooks = deps.TestHooks.state()
 	service.parkCompactions(pg)
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
-	if deps.NoCompactionQueue {
-		service.compactions.shutDown()
-	}
+	deps.shutCompactions(service.compactions)
 	note := service.noteStoredUpdates
 	persist.pgVersioned().noteStored.Store(&note)
 	adapter := &servicePersistenceAdapter{store: persist, service: service}

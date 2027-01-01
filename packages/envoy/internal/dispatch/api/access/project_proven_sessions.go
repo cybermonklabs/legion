@@ -8,13 +8,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func lockProvenSessions(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.LockAdvisory(ctx, tx, core.ProvenSessionsLock(project)); err != nil {
+	if err := store.LockAdvisory(ctx, tx, sightkit.ProvenSessionsLock(project)); err != nil {
 		return fmt.Errorf("lock the proven-sessions setting of %s: %w", project, err)
 	}
 	return nil
