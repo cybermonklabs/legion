@@ -2,6 +2,7 @@ package mergebotstore_test
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -30,19 +31,17 @@ func TestExcludedHeadsReadOnlyCurrentCandidatesWithoutExpiringOldFailures(t *tes
 	}
 }
 
-// TestStartStagingRefusesALandedHeadAndALandWhileAMergeCallMayStillLand: a head counts as landed
-// where a layer of the repository's merge journal holds it with a merge commit, GitHub's reply to
-// the bot's merge call, or as observed merged, also where the merge was outside the landing. A
-// layer that did not merge, a refused call, and another repository's journal count for nothing.
-// StartStaging starts no staging with a landed head. While a merge call of the bot may still land
-// in the repository, with a stack call, a stack request or a direct merge sent and no answer, it
-// starts no land staging of any heads, since the call can still move main under it; a stage
-// staging of the same heads starts. Once the call settles, the land staging starts.
+// TestStartStagingRefusesALandedHead: a head counts as landed where a layer of the repository's
+// merge journal holds it with a merge commit, GitHub's reply to the bot's merge call, or as observed
+// merged, also where the merge was outside the landing. A layer that did not merge, a refused call,
+// and another repository's journal count for nothing. StartStaging starts no staging with a landed
+// head, in land or in stage. A merge call that may still land holds no staging, of its own heads or
+// of others: a stack call, a stack request or a direct merge sent with no answer.
 //
 // It fails where the store starts a staging with a head the bot landed, reads a landing from a
-// layer that did not merge or from another repository, or starts a land staging while a merge call
-// may still move main.
-func TestStartStagingRefusesALandedHeadAndALandWhileAMergeCallMayStillLand(t *testing.T) {
+// layer that did not merge or from another repository, or refuses a staging for a merge call that
+// may still land.
+func TestStartStagingRefusesALandedHead(t *testing.T) {
 	t.Parallel()
 	s, p := openStore(t)
 	const repo = "acme/widgets"
@@ -83,28 +82,19 @@ func TestStartStagingRefusesALandedHeadAndALandWhileAMergeCallMayStillLand(t *te
 		}
 	}
 	if !start(mergebot.ModeLand, free...) {
-		t.Fatalf("StartStaging in land refused %+v with no landed head and no merge call that may still land", free)
+		t.Fatalf("StartStaging in land refused %+v with no landed head", free)
 	}
 	for _, call := range []struct{ name, columns, values string }{
 		{"a direct merge sent with no answer", "layers", `'[{"number":7,"head":"head-7","commit":"","direct_pending":true}]'`},
 		{"a stack call with no request", "layers,stack_call", `'[{"number":7,"head":"head-7","commit":""},{"number":8,"head":"head-8","commit":""}]',true`},
 		{"a stack request GitHub has not settled", "layers,stack_call,stack_request", `'[{"number":7,"head":"head-7","commit":""},{"number":8,"head":"head-8","commit":""}]',true,'request-8'`},
 	} {
-		var id int64
-		if err := p.QueryRow(t.Context(), `insert into merge_bot_merges(repo,action,main_before,`+call.columns+`) values ($1,'success_posted','landed-1',`+call.values+`) returning id`, repo).Scan(&id); err != nil {
+		if _, err := p.Exec(t.Context(), `insert into merge_bot_merges(repo,action,main_before,`+call.columns+`) values ($1,'success_posted','landed-1',`+call.values+`)`, repo); err != nil {
 			t.Fatal(err)
 		}
-		if start(mergebot.ModeLand, free...) {
-			t.Fatalf("with %s, StartStaging in land started %+v, heads the call does not hold", call.name, free)
-		}
-		if !start(mergebot.ModeStage, free...) {
-			t.Fatalf("with %s, StartStaging in stage refused %+v", call.name, free)
-		}
-		if _, err := p.Exec(t.Context(), `update merge_bot_merges set action='failure_posted' where id=$1`, id); err != nil {
-			t.Fatal(err)
-		}
-		if !start(mergebot.ModeLand, free...) {
-			t.Fatalf("after %s settled, StartStaging in land refused %+v", call.name, free)
+		members := append(slices.Clone(free), mergebot.Member{Number: 7, Head: "head-7"})
+		if !start(mergebot.ModeLand, members...) {
+			t.Fatalf("with %s, StartStaging in land refused %+v", call.name, members)
 		}
 	}
 }

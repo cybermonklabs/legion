@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +22,7 @@ import (
 // the other three there. Once the window reads the merge, the other three stage on the new main.
 //
 // It fails where the bot takes a pull request it landed into a group again, or stages a group on a
-// base that main has left.
+// base that main has left for another tree.
 func TestMergeBotTakesNoPullRequestItLandedAgain(t *testing.T) {
 	t.Run("a judgment after the landing that has not read it", func(t *testing.T) {
 		r, g, first := landedAlone(t, nil)
@@ -49,6 +50,44 @@ func TestMergeBotTakesNoPullRequestItLandedAgain(t *testing.T) {
 		requireNotRegrouped(t, r, first)
 		requireStagedOn(t, r, first, g.main, []int{2, 3, 4})
 	})
+}
+
+// TestMergeBotStartsWhereTheLandingWouldLand: the read of main before a start refuses only a start
+// that the landing would refuse because main moved. After #1 lands and the window reads the new
+// main, main can move again to a commit of the same tree: the landing lands a staging on the base
+// that main left where the trees are the same, and the bot starts the group of #2, #3 and #4 on
+// that base. Where GitHub does not answer the read of main, the bot starts the group as it did
+// before it read main, and says so; the landing reads main again.
+//
+// It fails where the bot refuses a start on a base whose tree main still holds, or refuses a start
+// because it could not read main.
+func TestMergeBotStartsWhereTheLandingWouldLand(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		setup func(*landingGitHub)
+		log   string
+	}{
+		{"main moved to the same tree", func(g *landingGitHub) {
+			g.commits["same-tree"] = mergebot.Commit{Tree: g.commits[g.main].Tree, Parents: []string{g.main}}
+			g.main = "same-tree"
+		}, ""},
+		{"main is unreadable", func(g *landingGitHub) { g.mainReadFails = true }, "dispatch: merge bot: read main before a start"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, g, first := landedAlone(t, nil)
+			squash := g.main
+			r.readMain(squash, 1)
+			requireGroupOn(t, r, squash, []int{2, 3, 4})
+			g.mu.Lock()
+			row.setup(g)
+			g.mu.Unlock()
+			r.step(t)
+			requireStagedOn(t, r, first, squash, []int{2, 3, 4})
+			if !strings.Contains(r.logs.String(), row.log) {
+				t.Fatalf("the bot did not say %q: logs=%s", row.log, r.logs.String())
+			}
+		})
+	}
 }
 
 func landedAlone(t *testing.T, before func(*stagingRig)) (*stagingRig, *landingGitHub, mergebot.Staging) {

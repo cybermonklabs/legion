@@ -10,9 +10,8 @@ import (
 )
 
 // TestStartStagingReadsOfTheMergeJournalUseTheirIndexes: on a journal of 5000 merges, the read of
-// landed heads finds its rows through merge_bot_merges_pull_requests, and the start's hold finds
-// the candidates' rows through that index and a merge call that may still land through
-// merge_bot_merges_open.
+// landed heads and the start's check for a landed member find their rows through
+// merge_bot_merges_pull_requests.
 //
 // It fails where a read scans the repository's journal: where its index is gone, or where the read
 // no longer matches the index's expression or predicate.
@@ -39,7 +38,7 @@ func TestStartStagingReadsOfTheMergeJournalUseTheirIndexes(t *testing.T) {
 		indexes     []string
 	}{
 		{"landed heads", landedHeadsQuery, []any{"acme/widgets", numbers, heads}, []string{"merge_bot_merges_pull_requests"}},
-		{"start hold", startHeldQuery, []any{"acme/widgets", numbers, heads, true}, []string{"merge_bot_merges_pull_requests", "merge_bot_merges_open"}},
+		{"landed member", landedMemberQuery, []any{"acme/widgets", numbers, heads}, []string{"merge_bot_merges_pull_requests"}},
 	}
 	explain := func(q stagingQuerier, query string, args []any) string {
 		rows, err := q.Query(t.Context(), "explain "+query, args...)

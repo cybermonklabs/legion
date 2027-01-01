@@ -147,10 +147,6 @@ func inDoubt(a MergeAction) bool {
 	return a.Request == "" && a.StackCall && a.Refused == "" && !a.settled()
 }
 
-func mayStillLand(a MergeAction) bool {
-	return a.Action == MergeSuccessPosted && !a.settled() && a.Refused == "" && (a.StackCall || a.Request != "" || a.directPending())
-}
-
 func (a MergeAction) landingStop() string {
 	switch {
 	case a.RefusedKind == RefusedStackMergeFailed:

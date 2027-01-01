@@ -54,11 +54,7 @@ const landedHeadRows = `from wanted w
 
 const landedHeadsQuery = wantedHeads + `select distinct w.number,w.head ` + landedHeadRows + ` order by 1,2`
 
-const mergeCallMayStillLand = `a.action='success_posted' and a.confirmed_at is null and a.refused_reason=''
- and (a.stack_call or a.stack_request<>'' or coalesce((a.layers->0->>'direct_pending')::boolean,false))`
-
-const startHeldQuery = wantedHeads + `select exists (select 1 ` + landedHeadRows + `)
- or ($4::boolean and exists (select 1 from merge_bot_merges a where a.repo=$1 and ` + mergeCallMayStillLand + `))`
+const landedMemberQuery = wantedHeads + `select exists (select 1 ` + landedHeadRows + `)`
 
 // LandedHeads is each candidate head that the bot landed: a layer of one of its merges holds the
 // head with a merge commit, GitHub's reply to the bot's merge call, or the bot's observation that
@@ -86,9 +82,9 @@ func (s *Store) LandedHeads(ctx context.Context, repo string, candidates []merge
 	return out, rows.Err()
 }
 
-func startHeld(ctx context.Context, q stagingQuerier, staging mergebot.Staging) (bool, error) {
+func holdsLandedHead(ctx context.Context, q stagingQuerier, staging mergebot.Staging) (bool, error) {
 	numbers, heads := stagingHeadKeys(staging.Members)
-	rows, err := q.Query(ctx, startHeldQuery, staging.Repo, numbers, heads, staging.StartedMode == mergebot.ModeLand)
+	rows, err := q.Query(ctx, landedMemberQuery, staging.Repo, numbers, heads)
 	if err != nil {
 		return false, err
 	}
