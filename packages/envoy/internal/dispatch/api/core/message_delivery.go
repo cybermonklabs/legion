@@ -27,8 +27,11 @@ func AttemptsWithheld(ctx context.Context, q Queryer, id string) (bool, error) {
 		return false, err
 	}
 	var withheld bool
-	err = q.QueryRow(ctx, WithheldAttemptsSQL+`select exists (select 1 from withheld)`, []string{id}, credential).Scan(&withheld)
-	return withheld, err
+	var reader []byte
+	if err := q.QueryRow(ctx, WithheldAttemptsSQL+`select exists (select 1 from withheld), `+AttemptVisibility, []string{id}, credential).Scan(&withheld, &reader); err != nil {
+		return false, err
+	}
+	return withheld, access.KeepArgument(ctx, reader)
 }
 
 // AttemptsAsCommitted is what the writer of a message knew of its attempts when the message was stored. It tells nothing of the

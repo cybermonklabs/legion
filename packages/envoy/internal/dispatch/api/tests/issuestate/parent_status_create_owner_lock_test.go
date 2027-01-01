@@ -43,7 +43,7 @@ func TestACreateUnderAnIssueTakesNoOwnerLockOfIt(t *testing.T) {
 			return true
 		default:
 		}
-		queued, err := storetest.QueuedBehind(ctx, hold, pid)
+		queued, err := storetest.QueuedBehind(ctx, hold, pid())
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -402,7 +402,7 @@ func TestTheRelayLoopRefusesForgedStoredFrames(t *testing.T) {
 						t.Fatal(err)
 					}
 					marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(reader))
-					rig.relays.setOwned(true)
+					rig.relays.setOwned(endlessTerm())
 					first := standIn.receive(t, 1)[0]
 					lines := linesIn(rig.harness.logs.String(), "listener withheld a frame from a session", map[string]any{"subject": forged.subject, "reason": copyrules.ForgedTopic})
 					if first.item.EventID != marker.EventID || len(lines) != 1 {
@@ -491,9 +491,9 @@ func TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList(t *testing.T) {
 func probeForgedFrame(t *testing.T, rig *sessionConsumerRig, reader, subject, data string) relayOutcome {
 	t.Helper()
 	rig.subscribe(t, consumerRegistration(reader, "epoch-1", "notifications.team.a"))
-	m := &sessionRelays{cfg: rig.harness.config, delivery: rig.deps.consumers, registry: rig.harness.registry,
+	m := &sessionRelays{ctx: t.Context(), cfg: rig.harness.config, delivery: rig.deps.consumers, registry: rig.harness.registry,
 		sessions: rig.harness.sessions, machineID: "test-machine", logger: rig.harness.config.logger,
-		privateWithheld: newPrivateWithheldCounter(metrics.New())}
+		privateWithheld: newPrivateWithheldCounter(metrics.New()), term: endlessTerm()}
 	m.owned.Store(true)
 	info, err := rig.consumers.Info(t.Context(), reader)
 	if err != nil {
