@@ -89,7 +89,7 @@ type resolvedRole struct {
 // The roles and their pages are written whatever a row says of their holders, because their own
 // row side is there: `comment_deliveries.target`, `messages.target` and `issues.route` each hold
 // the role something was addressed to now, and the event log holds every role an event ever
-// addressed (graphcensus's addressedRoles). A node is history and never goes, so each event's
+// addressed. A node is history and never goes, so each event's
 // own roles are written beside the routes the batch resolved (addressedRoles): the route an
 // issue event records, which an agent's write wakes nobody for and a re-route read in the same
 // batch would leave unrouted, the target of a targeted message, which no route reaches, the
@@ -259,9 +259,7 @@ func resolvedHolder(forward *roleForward) (string, time.Time, bool) {
 // it to them: the route an issue event records the issue under (model.IssueEventPayload), the
 // target of a message event (model.MessageEventPayload), the target of each mention a comment's
 // create or edit names (model.CommentEventPayload), and each role an answer's text names
-// (model.AskAnsweredEventPayload.NamedTargets). graphcensus's addressedRoles reads the same fields
-// of the same events as a role's row side, so the census holds a role to a node exactly where
-// this writes one.
+// (model.AskAnsweredEventPayload.NamedTargets).
 func addressedRoles(event model.Event) []string {
 	var roles []string
 	add := func(target string) {

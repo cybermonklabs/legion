@@ -17,8 +17,8 @@ import (
 // kept for one release: decisions-step
 type askBackfillLoggerKey struct{}
 
-// askObjectPassKey keys the name of the object pass a context runs, backfillObjectNodes or
-// WriteOwedObjectNodes, which each ask line it logs carries as object_pass.
+// askObjectPassKey keys the name of the object pass a context runs, backfillObjectNodes, which each
+// ask line it logs carries as object_pass.
 //
 // kept for one release: decisions-step
 type askObjectPassKey struct{}
@@ -118,7 +118,7 @@ func logAskBatchWrite(ctx context.Context, writer string, ids []string, pid uint
 
 // ObjectsBackfill is what one run of BackfillObjects did: what its pass did of each kind (Kinds),
 // and every row the pass left because the store holds the row's node in another project (Moved,
-// nil where there is none), as ObjectPass answers them.
+// nil where there is none).
 //
 // kept for one release: decisions-step
 type ObjectsBackfill struct {

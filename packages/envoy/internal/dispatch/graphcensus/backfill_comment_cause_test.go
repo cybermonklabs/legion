@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"testing"
 	"time"
 
@@ -62,8 +61,8 @@ func TestTheBackfillCausesACommentByTheEventThatStoredIt(t *testing.T) {
 		t.Fatalf("write the comment no event stored: %v", err)
 	}
 
-	if _, err := Backfill(ctx, writes.database, io.Discard); err != nil {
-		t.Fatalf("backfill the store: %v", err)
+	if _, _, err := WriteOwedCommentNodes(ctx, writes.database, 0); err != nil {
+		t.Fatalf("run the comment pass: %v", err)
 	}
 	requireCommentCause(t, writes.database, stored, created.ID)
 	requireCommentCause(t, writes.database, unstored, graphstore.NoEvent)
@@ -151,8 +150,8 @@ func TestTheBackfillStatesWhatAuthoredStatesOfEveryCommentAuthor(t *testing.T) {
 		comments = append(comments, writtenComment{comment.ID, author, comment.CreatedAt, created.ID})
 	}
 
-	if _, err := Backfill(ctx, writes.database, io.Discard); err != nil {
-		t.Fatalf("backfill the store: %v", err)
+	if _, _, err := WriteOwedCommentNodes(ctx, writes.database, 0); err != nil {
+		t.Fatalf("run the comment pass: %v", err)
 	}
 	var aliases int64
 	if err := writes.database.Pool.QueryRow(ctx, `
@@ -164,14 +163,14 @@ func TestTheBackfillStatesWhatAuthoredStatesOfEveryCommentAuthor(t *testing.T) {
 		  and asserted
 	`, graphstore.KindSession, graphstore.KindPerson, graphstore.TupleAliasOf, graphstore.TupleRecordedAs,
 		graphstore.KindValue).Scan(&aliases); err != nil {
-		t.Fatalf("read the aliases the backfill stated: %v", err)
+		t.Fatalf("read the aliases the comment pass stated: %v", err)
 	}
 	if aliases != 3 {
 		t.Errorf("the store holds %d of the three aliases the comments' authors carry, want all three", aliases)
 	}
 	for _, comment := range comments {
 		if added := addedByAuthored(t, writes.database, comment.id, comment.author, comment.at, comment.event); len(added) > 0 {
-			t.Errorf("graphstore.QueueAuthored over comment %s by %+v still writes %v: the backfill did not state everything QueueAuthored states of its author",
+			t.Errorf("graphstore.QueueAuthored over comment %s by %+v still writes %v: the comment pass did not state everything QueueAuthored states of its author",
 				comment.id, comment.author, added)
 		}
 	}

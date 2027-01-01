@@ -491,7 +491,6 @@
 ["TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks"]	300
 ["TestTheListsLeaveOutADeletedDocument"]	300
 ["TestTheMeaningDocumentArmAnswersMainsRowsAndDates"]	300
-["TestTheOrphanSweepTakesEveryLensOnItsDocumentGone"]	300
 ["TestTheParserReadsAPremortemBehindAByteOrderMark"]	300
 ["TestTheParserReadsTheCapturedPremortem"]	300
 ["TestThePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks"]	300
@@ -522,8 +521,6 @@
 ["TestTheStoredVersionHookIsMountedOnlyUnderTestHooks"]	300
 ["TestTheSuggestionSweepMakesNoStatementWithNoEvents"]	300
 ["TestTheSuggestionSweepTrailsTheSafeHorizon"]	300
-["TestTheSweepStatesAnEarlierBuildsOrphanGoneAndLeavesADeletedDocumentsNode"]	300
-["TestTheSweepTakesTheLensesOnADocumentAnotherBuildStatedGone"]	300
 ["TestTheTextReadsAnswerTheDocumentsCountOfDeletes"]	300
 ["TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds"]	300
 ["TestTheV2ChangeSetIsTheV1ChangeSetUnderItsOwnKeys"]	300

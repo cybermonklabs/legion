@@ -13,12 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const commentPassBatches = 4
-
-func writeCommentPass(ctx context.Context, database *store.Store, budget *int) (rows int64, more bool, err error) {
+func WriteOwedCommentNodes(ctx context.Context, database *store.Store, batches int) (rows int64, more bool, err error) {
+	var budget *int
+	if batches > 0 {
+		budget = &batches
+	}
 	written, more, commentsErr := writeCommentRows(ctx, database, budget)
 	filled, fillErr := fillDirectPostParties(ctx, database)
-	return written.Rows + filled, more, errors.Join(commentsErr, fillErr)
+	return written + filled, more, errors.Join(commentsErr, fillErr)
 }
 
 func fillDirectPostParties(ctx context.Context, database *store.Store) (int64, error) {

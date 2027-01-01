@@ -14,35 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
-	seedIdentityIssue(t, database, at, model.Actor{Kind: "user", ID: "alice"})
-	first := insertIdentityDocument(t, database, "alice", at)
-	insertCreateEvent(t, database, 1, first)
-	kind := objectKindOf(t, graphstore.KindArtifact)
-	batch, err := readObjectNodes(ctx, database, kind.kind, kind.read, kind.start, backfillBatch)
-	if err != nil || len(batch) != 1 {
-		t.Fatalf("read the first row: %d node(s), %v; want 1", len(batch), err)
-	}
-	if _, err := database.Pool.Exec(ctx, `delete from artifacts where id = $1`, first); err != nil {
-		t.Fatal(err)
-	}
-	second := insertIdentityDocument(t, database, "carol", at)
-	insertCreateEvent(t, database, 2, second)
-	written, err := writeObjectBatch(ctx, database, kind, batch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if written.Nodes != 0 {
-		t.Errorf("the stale batch wrote %d node(s) for a different document UUID with the same created_at; want none", written.Nodes)
-	}
-	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "IDEN-1/notes-md"); err != nil || held {
-		t.Errorf("the stale batch left node %+v (held %t, %v), want no node describing the removed row", node, held, err)
-	}
-}
-
 func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	database := storetest.Open(t)
 	facts.LetRowsDiffer(t, database.Pool)
@@ -60,7 +31,7 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("read the unmarked comment: %d row(s), %v; want 1", len(ids), err)
 	}
-	first, _, _, err := writeCommentBatch(ctx, database, ids, causes)
+	first, err := writeCommentBatch(ctx, database, ids, causes)
 	if err != nil {
 		t.Fatalf("write the first run's batch: %v", err)
 	}
@@ -82,7 +53,7 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("take the first run's comment away: %v", err)
 	}
-	written, _, _, err := writeCommentBatch(ctx, database, ids, causes)
+	written, err := writeCommentBatch(ctx, database, ids, causes)
 	if err != nil {
 		t.Fatalf("write the second run's cached batch: %v", err)
 	}
@@ -116,7 +87,7 @@ func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `delete from comments where id = $1`, removed); err != nil {
 		t.Fatal(err)
 	}
-	written, _, _, err := writeCommentBatch(ctx, database, ids, causes)
+	written, err := writeCommentBatch(ctx, database, ids, causes)
 	if err != nil || written != 1 {
 		t.Fatalf("the batch counts %d row(s) written (%v), want the standing comment alone", written, err)
 	}
@@ -126,33 +97,5 @@ func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	if ids[0] != removed || ids[1] != standing {
 		t.Errorf("after the write the caller's batch lists %s then %s, want %s then %s, as it read them",
 			ids[0], ids[1], removed, standing)
-	}
-}
-
-func TestObjectRowStandsReadsTheRowsOfAnAskAndAMessage(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
-	seedIdentityIssue(t, database, at, model.Actor{Kind: "user", ID: "alice"})
-	const ask, absent = "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"
-	if _, err := database.Pool.Exec(ctx, `
-		insert into asks (id, issue_key, author, question, created_at)
-		values ($1, 'IDEN-1', '{"kind":"user","id":"alice"}', 'Does it ship?', $2)
-	`, ask, at); err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range []struct {
-		kind, id string
-		want     bool
-	}{
-		{graphstore.KindAsk, "x", false},
-		{graphstore.KindMessage, "x", false},
-		{graphstore.KindAsk, absent, false},
-		{graphstore.KindAsk, ask, true},
-	} {
-		stands, err := ObjectRowStands(ctx, database.Pool, row.kind, row.id)
-		if err != nil || stands != row.want {
-			t.Errorf("ObjectRowStands(%s, %q) = %t, %v; want %t and no error", row.kind, row.id, stands, err, row.want)
-		}
 	}
 }

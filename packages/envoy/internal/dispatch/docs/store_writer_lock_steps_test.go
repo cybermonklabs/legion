@@ -34,7 +34,6 @@ func TestEveryDocsStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 			requireEachDocsStepIsWaitedAtInTurn(t, ctx, rig, writer)
 		})
 	}
-	t.Run("the roll tick's object pass", requireTheRollTicksObjectPassLockOrder)
 }
 
 type docsOrderStep int

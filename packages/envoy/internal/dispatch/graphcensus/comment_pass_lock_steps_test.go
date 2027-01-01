@@ -26,9 +26,9 @@ func TestTheCommentPassTakesTheStoreLockOrder(t *testing.T) {
 	t.Run("fillDirectPostParties takes no owner lock and no comments row, then the node row and the parties tuple", requireTheDirectPartiesFillLockOrder)
 }
 
-func fillDirectPostPartiesRun(ctx context.Context, database *store.Store) (BackfillReport, error) {
+func fillDirectPostPartiesRun(ctx context.Context, database *store.Store) error {
 	_, err := fillDirectPostParties(ctx, database)
-	return BackfillReport{}, err
+	return err
 }
 
 func requireTheDirectPartiesFillLockOrder(t *testing.T) {

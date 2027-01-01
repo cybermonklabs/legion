@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -62,9 +61,6 @@ var subcommands = []subcommand{
 			return 1
 		}
 		return backfillAnchorBlocks(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
-	}},
-	{name: "backfill-graph-store", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
-		return backfillGraphStore(ctx, env.get("DATABASE_URL"), stdout)
 	}},
 	// kept for one release: decisions-step
 	{name: "restore-answered-asks", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
@@ -447,25 +443,6 @@ func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origin
 		}
 	}
 	return exitCode
-}
-
-func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) int {
-	database, ok := openMigrated(ctx, "backfill-graph-store", databaseURL, out)
-	if !ok {
-		return 1
-	}
-	defer database.Pool.Close()
-	report, err := graphcensus.Backfill(poolguard.WithTransactionTracking(ctx), database, out)
-	if err != nil {
-		fmt.Fprintf(out, "backfill-graph-store: %v\n", err)
-		return 1
-	}
-	for _, kind := range report.Kinds {
-		if kind.Skipped > 0 || kind.Remaining > 0 {
-			return 1
-		}
-	}
-	return 0
 }
 
 // kept for one release: decisions-step

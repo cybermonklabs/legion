@@ -168,8 +168,7 @@ var projections = []projection{{
 		" answer the store took ever named, who wrote each decision and reading and their proved owners, each" +
 		" person a decision's Keep ever named, the author of each run, and the author of each lens, finding, risk" +
 		" and constraint, and of each run whose row is gone, that states its authored_by",
-	names:    `select p.login from (` + commentPeople(censusAuthors) + `) p`,
-	authored: true,
+	names: `select p.login from (` + commentPeople(censusAuthors) + `) p`,
 	rows: `
 		select 'person ' || p.login, '` + graphstore.KindPerson + `', p.login, ''
 		from unnest($1::text[]) p (login)`,
@@ -185,8 +184,7 @@ var projections = []projection{{
 		" each lens, finding, risk and constraint, and of each run whose row is gone, that states its" +
 		" authored_by, and every session an ask.opened event named as the asker, an ask.follower_added event" +
 		" named or a comment.delivery receipt says the listener took an attempt to",
-	names:    `select s.id from (` + recordedSessions(censusAuthors) + `) s`,
-	authored: true,
+	names: `select s.id from (` + recordedSessions(censusAuthors) + `) s`,
 	rows: `
 		select 'session ' || s.id, '` + graphstore.KindSession + `', s.id, ''
 		from unnest($1::text[]) s (id) where octet_length(s.id) <= ` + addressBound,
@@ -194,38 +192,6 @@ var projections = []projection{{
 		select n.id, '' from graph_nodes n where n.kind = '` + graphstore.KindSession + `'`,
 	pastBound: `
 		select count(*) from unnest($1::text[]) s (id) where octet_length(s.id) > ` + addressBound,
-}, {
-	name:     graphstore.KindRole,
-	nodeKind: graphstore.KindRole,
-	table:    "comment_deliveries.target, issues.route, events.payload",
-	note: "no table projects a role, so the row side is the roles those tables address now and every role" +
-		" an issue event's route, a message event's target, a new comment's mention or an answer's text ever named",
-	rows: `
-		select 'role ' || r.name, '` + graphstore.KindRole + `', r.name, ''
-		from unnest($1::text[]) r (name) where octet_length(r.name) <= ` + addressBound,
-	names: roleNames,
-	nodes: `
-		select n.id, '' from graph_nodes n where n.kind = '` + graphstore.KindRole + `'`,
-	pastBound: `
-		select count(*) from unnest($1::text[]) r (name) where octet_length(r.name) > ` + addressBound,
-}, {
-	name:     graphstore.KindPage,
-	nodeKind: graphstore.KindPage,
-	table:    "comment_deliveries.target, issues.route, events.payload",
-	note: "a role's page, whose id is its role's: the row side is the pages of the roles those tables address" +
-		" now and the event log ever named, and a session's own page is no part of this census",
-	rows: `
-		select 'page ' || '` + graphstore.KindRole + `/' || r.name, '` + graphstore.KindPage + `',
-		       '` + graphstore.KindRole + `/' || r.name, ''
-		from unnest($1::text[]) r (name)
-		where octet_length('` + graphstore.KindRole + `/' || r.name) <= ` + addressBound,
-	names: roleNames,
-	nodes: `
-		select n.id, '' from graph_nodes n
-		where n.kind = '` + graphstore.KindPage + `' and n.id like '` + graphstore.KindRole + `/%'`,
-	pastBound: `
-		select count(*) from unnest($1::text[]) r (name)
-		where octet_length('` + graphstore.KindRole + `/' || r.name) > ` + addressBound,
 },
 	tieProjection(refs.TupleShaped,
 		"a decision's shaped, and an ask's, which hangs on the ask's node: the row side is every shaped row of"+

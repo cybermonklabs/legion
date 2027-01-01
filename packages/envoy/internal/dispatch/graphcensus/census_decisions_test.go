@@ -3,7 +3,6 @@ package graphcensus
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +22,7 @@ import (
 
 var unmarkedAskKinds = []string{graphstore.TupleFollowedBy, "ask_parent", "ask_anchor", "ask_answer"}
 
-func TestTheCensusRefusesAskRowsNoBackfillMarked(t *testing.T) {
+func TestTheCensusRefusesAskRowsThatNameNoNode(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seeded := seedAgreeingStore(t, database)
@@ -61,7 +60,7 @@ func TestTheCensusRefusesAskRowsNoBackfillMarked(t *testing.T) {
 	}
 	if unpopulated := report.Unpopulated(); !report.Refused() || report.Differences() != 0 ||
 		strings.Join(unpopulated, ", ") != strings.Join(unmarkedAskKinds, ", ") {
-		t.Fatalf("the census over rows no backfill marked reads refused=%t, %d difference(s) and the kinds %v unpopulated, want a refusal naming %v",
+		t.Fatalf("the census over rows that name no node reads refused=%t, %d difference(s) and the kinds %v unpopulated, want a refusal naming %v",
 			report.Refused(), report.Differences(), unpopulated, unmarkedAskKinds)
 	}
 }
@@ -203,9 +202,7 @@ func TestTheCensusResolvesAMovedToIntoAnAskOnlyToAnAskNodeNotGone(t *testing.T) 
 	`).Scan(&ask); err != nil {
 		t.Fatalf("write the ask: %v", err)
 	}
-	if _, err := Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill the ask: %v", err)
-	}
+	writeTestTuples(t, database, []graphstore.Node{graphstore.AskNode(ask, "CORE", nil, censusWriter, time.Now().UTC())}, nil)
 	requireTheCensusAgrees(t, "the census of the agreeing store and the marked ask", storeCensusOf(t, database))
 	heading := seeded.document.refKey + "#removed-heading"
 	writeTestTuples(t, database, nil, []graphstore.Tuple{{
@@ -475,9 +472,10 @@ func TestTheCensusReadsAReadingInACopyAsTheCopysChildOnlyWhereTheCopyNamesItsAsk
 	for _, block := range []struct{ id, question string }{{"a1", "Which transport?"}, {"a2", "Which region?"}, {longID, "Which shelf?"}} {
 		asked[block.id] = openBlockAsk(t, database, source.artifactID, block.id, block.question)
 	}
-	if _, err := Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill the documents: %v", err)
-	}
+	writeTestTuples(t, database, []graphstore.Node{
+		graphstore.ArtifactNode(source.refKey, "CORE", "", censusWriter, time.Now().UTC()),
+		graphstore.ArtifactNode(long.refKey, "CORE", "", censusWriter, time.Now().UTC()),
+	}, nil)
 	copyBlock, reading, longReading := copied.refKey+"#a1", copied.refKey+"#g1", long.refKey+"#g2"
 	if len(long.refKey+"#"+longID) <= graphstore.MaxAddressBytes || len(longReading) > graphstore.MaxAddressBytes {
 		t.Fatalf("the long document's copy is %d bytes and its reading %d against the bound %d, want the copy past it and the reading inside, so this test would prove nothing",

@@ -87,9 +87,7 @@ type BlockIndexTick struct {
 	Marked               int
 	Comments             int
 	AnotherBuild         bool
-	ObjectNodes          int
-	OrphansGone          int
-	StaleLensesGone      int
+	PassComments         int
 	OwedDocuments        int
 	OwedTexts            int
 	OwedItems            int
@@ -114,7 +112,7 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // owed a block index (document_block_versions.version null) - each one at migration 0121, each
 // version any build writes (migration 0122's trigger) that its own writer did not index, and each
 // rebuild-refs marks - every document holding this build's own mark (store_owed_at, migration
-// 20261116221539), which the backfill and every debt this build owes beside the null version set,
+// 20261116221539), which every debt this build owes beside the null version sets,
 // whose blocks' nodes, part_of tuples and parent_block_id are this release's to state and which
 // the release before this one never clears - every comment, ask and issue message whose text
 // holds `#b-`, owed an
@@ -183,7 +181,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	tick.Full = tick.Full || repairFull
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
 		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
-		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.StaleLensesGone > 0 ||
+		tick.PassComments > 0 ||
 		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
 		tick.OwedItemBlocks != logged.OwedItemBlocks || tick.OwedTexts != logged.OwedTexts ||
@@ -191,8 +189,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
-			"comments", tick.Comments, "object_nodes", tick.ObjectNodes, "orphans_gone", tick.OrphansGone,
-			"stale_lenses_gone", tick.StaleLensesGone,
+			"comments", tick.Comments, "pass_comments", tick.PassComments,
 			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
 			"owed_items", tick.OwedItems, "owed_item_blocks", tick.OwedItemBlocks,
 			"owed_texts", tick.OwedTexts, "live_ahead", tick.LiveAhead,
@@ -236,11 +233,8 @@ type liveAheadDocuments map[string]owedDocument
 // ReconcileBlockIndex runs one tick: first the read of the events after its build's cursor, which
 // marks owed every document they name that this build's store has not stated at its version and
 // gives every comment they name whose row names no node its node (readEventsAfterCursor), then,
-// while this build owes it, the object pass: the nodes of the issues, documents and asks whose rows
-// another build wrote with none and of the comments the bridge made with none, and
-// the gone statement of each document node another build left behind no row
-// (writeObjectNodesAnotherBuildWrote), which reads the tables of those kinds whole where every
-// other read of the tick reads only what is owed; then one batch of the documents owed a block
+// while this build owes it, the comment pass: the nodes of the comments another build or the bridge
+// made with none (writeCommentNodesAnotherBuildWrote); then one batch of the documents owed a block
 // index past cursors.Documents (a document id; empty is the start), one batch of the items owed an
 // index with the block grammar, oldest first (refs.ReindexOwed), one batch of the comments and asks
 // owed a block index of their own blocks, oldest owed_at first (refs.IndexOwedItemBlocks), one
@@ -278,14 +272,14 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	case err != nil:
 		s.log().Error("dispatch: block index could not read the events after its build's cursor", "error", err)
 	}
-	objectsLeft, err := s.writeObjectNodesAnotherBuildWrote(ctx, &tick, debt)
+	commentsLeft, err := s.writeCommentNodesAnotherBuildWrote(ctx, &tick, debt)
 	switch {
 	case ctx.Err() != nil:
 		return tick, ctx.Err()
 	case err != nil:
-		s.log().Error("dispatch: block index could not write the nodes of the rows another build wrote", "error", err)
+		s.log().Error("dispatch: block index could not write the nodes of the comments another build wrote", "error", err)
 	}
-	eventsFull = eventsFull || objectsLeft
+	eventsFull = eventsFull || commentsLeft
 	owed, err := s.owedDocuments(ctx, after)
 	if err != nil {
 		return tick, err

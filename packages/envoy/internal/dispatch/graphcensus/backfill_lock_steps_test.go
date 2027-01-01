@@ -3,7 +3,6 @@ package graphcensus
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"testing"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -19,81 +17,8 @@ import (
 )
 
 func TestEveryBackfillBatchTakesTheStoreLockOrder(t *testing.T) {
-	t.Run("writeBlockRefBatch takes the owner row, the fence, its block_refs rows, then the tuple append, and no node row", requireTheBlockRefBatchLockOrder)
 	t.Run("writeCommentBatch takes its comments' owner rows, then every node row ascending, then the tuple append and the comments rows", requireTheCommentBatchLockOrder)
-	t.Run("writeRoleBatch takes no owner row, then its node rows ascending and the part_of tuple", requireTheRoleBatchLockOrder)
-	t.Run("writeSessionBatch takes no owner row, then its node rows ascending", requireTheSessionBatchLockOrder)
 	t.Run("writeObjectBatch takes its documents' owner locks in ascending owner key, then each run's node rows ascending and its tuples, and no event", requireTheObjectBatchLockOrder)
-	t.Run("writeScopeBatch over block nodes takes the owner lock, the fence, then the node rows ascending and the project tuple, and no projection row", requireTheBlockScopeBatchLockOrder)
-	t.Run("writeScopeBatch over a comment node takes no owner lock and no fence, then the node row and the project tuple", requireTheCommentScopeBatchLockOrder)
-	t.Run("writeOwedRun takes no owner row, then the run's going_requests row, then its node rows ascending and the tuple append", requireTheOwedRunLockOrder)
-	t.Run("writeRunFrames takes no owner row and no run row, then the run's interaction node row and the tuple append", requireTheRunFramesLockOrder)
-	t.Run("writeGoneRun takes no owner row, then the run's interaction node row, which it moves", requireTheGoneRunLockOrder)
-	t.Run("writeEndedPreventions takes the checks' owner row, then the tuple append, and no node row", requireTheEndedPreventionsLockOrder)
-}
-
-func requireTheBlockRefBatchLockOrder(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	document := seedPreStoreDocument(t, database, "only")
-	block := document.refKey + "#only"
-	if _, err := Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill the block before its reference exists: %v", err)
-	}
-	const sourceSeq int64 = 9500001
-	if _, err := database.Pool.Exec(ctx, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, source_seq)
-		values ($1::uuid, 'only', $2, 'issue', 'CORE-1', 'mentions', 1, $3)
-	`, document.artifactID, block, sourceSeq); err != nil {
-		t.Fatalf("write the block's reference to CORE-1: %v", err)
-	}
-
-	owner := lockstep.HoldOwner(t, database, &lockstep.Hold{
-		Name: "issue CORE-1's owner lock", Step: lockstep.StepOwner, Taken: true,
-		Statement: lockstep.OwnerLockStatement,
-		Unlocked:  []string{"document_block_versions", "block_refs", "graph_nodes", "graph_tuples"},
-	}, store.IssueOwner("CORE-1"))
-	fence := lockstep.HoldRow(t, database, &lockstep.Hold{
-		Name: "the document's document_block_versions row", Step: lockstep.StepFence, Taken: true,
-		Statement: "select 1 from document_block_versions where artifact_id = $1 for no key update",
-		Unlocked:  []string{"block_refs", "graph_nodes", "graph_tuples"},
-	}, `select 1 from document_block_versions where artifact_id = $1::uuid for update`, document.artifactID)
-	row := lockstep.HoldRow(t, database, &lockstep.Hold{
-		Name: "the block_refs row", Step: lockstep.StepHeld, Taken: true,
-		Statement: "select r.artifact_id::text, r.block_id, r.kind, r.to_kind, r.to_id from block_refs r",
-	}, `select 1 from block_refs where artifact_id = $1::uuid and block_id = 'only' for no key update`, document.artifactID)
-	tuple := holdWrite(t, database, &lockstep.Hold{
-		Name: "the reference's mentions tuple", Step: lockstep.StepTuple, Taken: true,
-		Statement: "insert into graph_tuples (",
-	}, nil, []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: block, Kind: "mentions", ToKind: "issue", ToID: "CORE-1",
-		At: time.Now(), Who: backfillActor, SourceEvent: sourceSeq, Asserted: true,
-	}})
-	node := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the block's node row", Step: lockstep.StepNode},
-		`select 1 from graph_nodes where kind = $1 and id = $2 for no key update`, refs.BlockNodeKind, block)
-	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project CORE's row", Step: lockstep.StepEvent},
-		`select 1 from projects where key = $1 for update`, "CORE")
-
-	report := followTheBackfill(t, database, "writeBlockRefBatch", []*lockstep.Hold{owner, fence, row, tuple, node, project})
-
-	var nodeKind, nodeAddress *string
-	var tuples int64
-	if err := database.Pool.QueryRow(ctx, `
-		select r.node_kind, r.node_address,
-		       (select count(*) from graph_tuples
-		        where from_kind = $2 and from_id = $3 and kind = 'mentions' and to_kind = 'issue'
-		          and to_id = 'CORE-1' and source_event = $4 and asserted)
-		from block_refs r where r.artifact_id = $1::uuid and r.block_id = 'only'
-	`, document.artifactID, refs.BlockNodeKind, block, sourceSeq).Scan(&nodeKind, &nodeAddress, &tuples); err != nil {
-		t.Fatalf("read the block reference back: %v", err)
-	}
-	if nodeKind == nil || *nodeKind != refs.BlockNodeKind || nodeAddress == nil || *nodeAddress != block || tuples != 1 {
-		t.Errorf("the block reference names (%v, %v) and has %d mentions tuple(s), want (%s, %s) and one: the run the test followed is not one that committed",
-			nodeKind, nodeAddress, tuples, refs.BlockNodeKind, block)
-	}
-	if done := reportedKind(t, report, "block_ref"); done.Rows != 1 || done.Tuples != 1 || !done.Complete {
-		t.Errorf("the backfill reports %#v for block references, want 1 row, 1 tuple and the cutover complete", done)
-	}
 }
 
 func requireTheCommentBatchLockOrder(t *testing.T) {
@@ -186,8 +111,11 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 		Statement: "update comments c set node_kind",
 	}, `select 1 from comments where id = $1::uuid for no key update`, c1.id)
 
-	report := followTheBackfill(t, database, "writeCommentBatch",
-		[]*lockstep.Hold{owner, project, firstComment, secondComment, amyNode, zedNode, sessionNode, state, amyAuthored, row})
+	var written int64
+	followTheRun(t, database, "writeCommentBatch", func(ctx context.Context, database *store.Store) (err error) {
+		written, _, err = WriteOwedCommentNodes(ctx, database, 0)
+		return err
+	}, []*lockstep.Hold{owner, project, firstComment, secondComment, amyNode, zedNode, sessionNode, state, amyAuthored, row})
 
 	for _, seeded := range comments {
 		authorKind, authorID, _ := graphstore.AuthorOf(seeded.by)
@@ -208,50 +136,8 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 				seeded.id, nodeKind, nodeAddress, authored, authorKind, authorID, graphstore.KindComment, seeded.id)
 		}
 	}
-	if done := reportedKind(t, report, graphstore.KindComment); done.Rows != 3 || !done.Complete {
-		t.Errorf("the backfill reports %#v for comments, want 3 rows and the cutover complete", done)
-	}
-}
-
-func requireTheRoleBatchLockOrder(t *testing.T) {
-	const role = "lock-steps-role"
-	writes := newAddressingWrites(t)
-	database := writes.database
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	writes.createIssue(t, "CENS-1", 1, "U", alice)
-	routed := writes.route(t, "CENS-1", role, alice)
-	page := graphstore.RolePageID(role)
-	if graphstore.KindPage >= graphstore.KindRole {
-		t.Fatalf("the page kind %q does not sort below the role kind %q; the test needs the order the batch lists its nodes in and ascending order to disagree",
-			graphstore.KindPage, graphstore.KindRole)
-	}
-	now := time.Now()
-
-	owner := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "issue CENS-1's owner lock", Step: lockstep.StepOwner},
-		store.IssueOwner("CENS-1"))
-	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project CENS's row", Step: lockstep.StepEvent},
-		`select 1 from projects where key = $1 for update`, "CENS")
-	pageNode := holdWrite(t, database, &lockstep.Hold{
-		Name: "the role's page's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindPage, ID: page,
-		Statement: "with graph_nodes_written as (",
-	}, []graphstore.Node{graphstore.PageNode(page, backfillActor, now, graphstore.NoEvent)}, nil)
-	roleNode := holdWrite(t, database, &lockstep.Hold{
-		Name: "the role's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindRole, ID: role,
-		Statement: "with graph_nodes_written as (",
-	}, []graphstore.Node{graphstore.RoleNode(role, backfillActor, now, graphstore.NoEvent)}, nil)
-	partOf := holdWrite(t, database, &lockstep.Hold{
-		Name: "the page's part_of tuple", Step: lockstep.StepTuple, Taken: true,
-		Statement: "with graph_nodes_written as (",
-	}, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.TuplePartOf, ToKind: graphstore.KindRole, ToID: role,
-		At: now, Who: backfillActor, SourceEvent: routed.ID, Asserted: true,
-	}})
-
-	report := followTheBackfill(t, database, "writeRoleBatch", []*lockstep.Hold{owner, project, pageNode, roleNode, partOf})
-
-	requireBackfilledRole(t, database, role, routed.ID)
-	if done := reportedKind(t, report, graphstore.KindRole); done.Rows != 1 || done.Nodes != 2 || !done.Complete {
-		t.Errorf("the backfill reports %#v for roles, want 1 row, 2 nodes and every role complete", done)
+	if written != 3 {
+		t.Errorf("the comment pass answers %d row(s) written, want 3", written)
 	}
 }
 
@@ -259,48 +145,6 @@ const (
 	coreDocumentID = "00000000-0000-4000-8000-0000000000d1"
 	acmeDocumentID = "00000000-0000-4000-8000-0000000000d2"
 )
-
-func TestTheBlockBatchTakesEveryOwnerRowBeforeAnyFenceRow(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	core := seedIssueDocument(t, database, "CORE", coreDocumentID, "Written before the store existed.")
-	acme := seedIssueDocument(t, database, "ACME", acmeDocumentID, "Written before the store existed.")
-	seedPreStoreBlock(t, database, core, "only")
-	seedPreStoreBlock(t, database, acme, "only")
-
-	ownerHold := func(issue string) *lockstep.Hold {
-		return lockstep.HoldOwner(t, database, &lockstep.Hold{
-			Name: "issue " + issue + "'s owner lock", Step: lockstep.StepOwner, Taken: true, Kind: "issue", ID: issue,
-			Statement: lockstep.OwnerLockStatement,
-			Unlocked:  []string{"document_block_versions", "document_blocks", "graph_nodes", "graph_tuples"},
-		}, store.IssueOwner(issue))
-	}
-	fenceHold := func(document preStoreDocument) *lockstep.Hold {
-		return lockstep.HoldRow(t, database, &lockstep.Hold{
-			Name: document.refKey + "'s document_block_versions row", Step: lockstep.StepFence, Taken: true,
-			Kind: "document", ID: document.artifactID,
-			Statement: "select 1 from document_block_versions where artifact_id = $1 for no key update",
-			Unlocked:  []string{"document_blocks", "graph_nodes", "graph_tuples"},
-		}, `select 1 from document_block_versions where artifact_id = $1::uuid for update`, document.artifactID)
-	}
-	holds := []*lockstep.Hold{ownerHold("ACME-1"), ownerHold("CORE-1"), fenceHold(core), fenceHold(acme)}
-
-	report := followTheBackfill(t, database, "writeBlockBatch", holds)
-
-	var named int64
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from document_blocks
-		where artifact_id = any($1::uuid[]) and block_id = 'only' and node_kind = $2 and node_address is not null
-	`, []string{core.artifactID, acme.artifactID}, refs.BlockNodeKind).Scan(&named); err != nil {
-		t.Fatalf("read the two blocks back: %v", err)
-	}
-	if named != 2 {
-		t.Errorf("%d of the two blocks name their node, want both: the run the test followed is not one that committed", named)
-	}
-	if done := reportedKind(t, report, refs.BlockNodeKind); done.Rows != 2 {
-		t.Errorf("the backfill reports %#v for blocks, want 2 rows", done)
-	}
-}
 
 func seedIssueDocument(t *testing.T, database *store.Store, project, id, markdown string) preStoreDocument {
 	t.Helper()
@@ -334,16 +178,6 @@ func seedIssueDocument(t *testing.T, database *store.Store, project, id, markdow
 	return document
 }
 
-func seedPreStoreBlock(t *testing.T, database *store.Store, document preStoreDocument, blockID string) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-		values ($1::uuid, $2, $3, 'paragraph', '', $4, 1, now())
-	`, document.artifactID, blockID, document.refKey+"#"+blockID, "Block "+blockID+"."); err != nil {
-		t.Fatalf("write block %s of %s: %v", blockID, document.refKey, err)
-	}
-}
-
 func holdWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes []graphstore.Node, tuples []graphstore.Tuple) *lockstep.Hold {
 	t.Helper()
 	lockstep.Begin(t, database, hold)
@@ -353,32 +187,12 @@ func holdWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes [
 	return hold
 }
 
-func followTheBackfill(t *testing.T, database *store.Store, batch string, holds []*lockstep.Hold) BackfillReport {
+func followTheRun(t *testing.T, database *store.Store, batch string, run func(context.Context, *store.Store) error, holds []*lockstep.Hold) {
 	t.Helper()
-	return followTheRun(t, database, batch, wholeBackfill, holds)
-}
-
-func followTheRun(t *testing.T, database *store.Store, batch string, run backfillRun, holds []*lockstep.Hold) BackfillReport {
-	t.Helper()
-	pid, answered := startRun(t, database, run)
+	const application = "backfill-under-test"
+	backfiller := storetest.SingleConnectionNamed(t, database, application)
 	done := make(chan error, 1)
-	var report BackfillReport
-	go func() {
-		answer := <-answered
-		report = answer.report
-		done <- answer.err
-	}()
-	lockstep.Follow(t, database, "the backfill's "+batch, pid, done, holds)
-	return report
-}
-
-func reportedKind(t *testing.T, report BackfillReport, kind string) KindBackfill {
-	t.Helper()
-	for _, done := range report.Kinds {
-		if done.Kind == kind {
-			return done
-		}
-	}
-	t.Fatalf("the backfill reports no %s kind: %#v", kind, report)
-	return KindBackfill{}
+	go func() { done <- run(context.Background(), backfiller) }()
+	pid := storetest.LockWaitingBackend(t, database, application, done)
+	lockstep.Follow(t, database, batch, pid, done, holds)
 }

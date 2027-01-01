@@ -3,7 +3,6 @@ package graphcensus
 import (
 	"context"
 	crand "crypto/rand"
-	"io"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -43,8 +42,8 @@ func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 		t.Fatalf("write the pre-store comment: %v", err)
 	}
 
-	if _, err := Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill the store: %v", err)
+	if _, _, err := WriteOwedCommentNodes(ctx, database, 0); err != nil {
+		t.Fatalf("run the comment pass: %v", err)
 	}
 	requireNoAddressPastTheBound(t, database)
 
@@ -56,7 +55,7 @@ func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 		t.Fatalf("read the comment row's node columns: %v", err)
 	}
 	if nodeKind != nil {
-		t.Fatalf("the backfill stamped the comment row with node %q, want null columns so the old arm answers it", *nodeKind)
+		t.Fatalf("the comment pass stamped the comment row with node %q, want null columns so the old arm answers it", *nodeKind)
 	}
 	var owned int
 	if err := database.Pool.QueryRow(ctx, `
@@ -112,8 +111,8 @@ func TestTheCensusHoldsNoAuthorOfACommentPastTheBound(t *testing.T) {
 			t.Fatalf("write the comment by %s: %v", author, err)
 		}
 	}
-	if _, err := Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill the store: %v", err)
+	if _, _, err := WriteOwedCommentNodes(ctx, database, 0); err != nil {
+		t.Fatalf("run the comment pass: %v", err)
 	}
 
 	for _, held := range []struct{ kind, id string }{

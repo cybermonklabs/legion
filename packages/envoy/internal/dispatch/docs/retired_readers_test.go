@@ -206,3 +206,12 @@ func restoreWorkOf(t *testing.T, database *store.Store) []string {
 	}
 	return listed
 }
+
+func refKeyOf(t *testing.T, database *store.Store, id string) string {
+	t.Helper()
+	var ref string
+	if err := database.Pool.QueryRow(context.Background(), `select ref_key from artifacts where id = $1::uuid`, id).Scan(&ref); err != nil {
+		t.Fatalf("read the address of artifact %s: %v", id, err)
+	}
+	return ref
+}

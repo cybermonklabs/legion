@@ -383,13 +383,6 @@ while :; do
 done
 pass C2 "$key's documents hold ${answer%%|*} block reference(s), and the store holds role $census_role's node and its page"
 
-backfill_code=0
-env -u DISPATCH_TOKEN -u DISPATCH_TOKEN_FILE DATABASE_URL="$database_url" \
-  envoy-dispatch backfill-graph-store >"$work/backfill" 2>&1 || backfill_code=$?
-[[ "$backfill_code" == 0 ]] ||
-  fail C2 "run the backfill before the census" "envoy-dispatch backfill-graph-store exited $backfill_code: $(tail -n 5 "$work/backfill")"
-pass C2 "envoy-dispatch backfill-graph-store ran, so every row the census reads has its node"
-
 query C3 "read the highest tuple sequence" "select coalesce(max(seq), 0) from graph_tuples"
 tuples_before="$answer"
 query C3 "count the tuples" "select count(*) from graph_tuples"

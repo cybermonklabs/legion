@@ -1548,15 +1548,6 @@ What a reader sees while two servers are serving:
   Each server serves both versions' files under `/assets`, so a page one server sent finds them whichever server answers next.
   A version older than the first that stores files stores nothing, so a roll away from one of those versions can still leave a page asking for files no server has.
 
-- A document that a server of the earlier version removes or makes again during the rollout can
-  leave this version's record of it out of step: `envoy-dispatch census --store` then names it
-  `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone`.
-- Once the rollout is done, run `envoy-dispatch backfill-graph-store`. It gives each run of the
-  command bar recorded before this version its interaction node, and it clears each `gone` line.
-- A comment that a server of the earlier version writes during the rollout, and a document block
-  it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
-  names it `unscoped`. Once every server runs this version, run
-  `envoy-dispatch backfill-graph-store` again, which gives it its project.
 - The dashboard's build check offers **A new version is available** only once every server runs
   one version, so while two versions are serving it tells nobody to reload. A page that receives
   an event it cannot read offers the same notice at once, even during the rollout; a Reload then
@@ -1882,6 +1873,13 @@ A build within the run's 30-second budget (below) waits no longer than what is l
 The `owed index build` job below waits for its builds' locks with the longest bound that Postgres takes, almost 25 days.
 If a lock holder outlasts the attempts of any other migration, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
+
+This version reads the node and tuple store as complete and has no command that fills it.
+A database that `legion-envoy-v65.6.0` or a later release created needs no fill.
+The command was `envoy-dispatch backfill-graph-store`: `legion-envoy-v79.6.0` has it, as does each later release before this one.
+Before you upgrade any other database, upgrade it to one of those releases, and once every server runs that release, run the command.
+Run it again until it exits 0, or until another run leaves its `skipped=` and `remaining=` counts as they were, since the store refuses a row that names an empty party or one that holds white space.
+After that, upgrade.
 
 This version reads what ten one-time fills of earlier releases wrote as complete, runs none of them, and drops the tables that recorded them.
 A database that `legion-envoy-v51.5.9` or a later release created has no older rows and needs no fill, whatever the query below answers.

@@ -26,8 +26,8 @@ func (rig *ReleaseOneRig) PassEachJob(t *testing.T) {
 	if err := api.ServerSettleOwedDeliveriesForTest(rig.Served, ctx); err != nil {
 		t.Errorf("the delivery sweep's pass: %v", err)
 	}
-	if _, err := graphcensus.WriteOwedObjectNodes(ctx, rig.Database, 1); err != nil {
-		t.Errorf("the graph census's object nodes: %v", err)
+	if _, _, err := graphcensus.WriteOwedCommentNodes(ctx, rig.Database, 1); err != nil {
+		t.Errorf("the comment pass: %v", err)
 	}
 	recorder, ok := api.ServerDepsForTest(rig.Served).Docs.(ContentWriteRecorder)
 	if !ok {

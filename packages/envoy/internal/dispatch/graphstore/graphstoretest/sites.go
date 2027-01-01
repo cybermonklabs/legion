@@ -111,8 +111,8 @@ func StoreWriteCallSites() map[string]string {
 		// `for no key update`, then the run's row `for key share`, then appends the frame value through
 		// Write before the going_events row. api's TestEveryApiStoreWriterTakesTheStoreLockOrder holds
 		// both to their steps. A frame of a run a pod of the release before recorded with no node
-		// writes that node first (lockGoingRun) through the writer the backfill shares
-		// (graphstore.WriteRun): it takes the run's going_requests row `for no key update` and then
+		// writes that node first (lockGoingRun) through
+		// graphstore.WriteRun: it takes the run's going_requests row `for no key update` and then
 		// writes in one Write, which the same test holds a frame of such a run to, step by step.
 		// The sweep states a run gone an hour after it was asked, in a transaction of its own and in
 		// the frame's order (goRunGone): the run's interaction node row `for no key update`, one
@@ -124,12 +124,6 @@ func StoreWriteCallSites() map[string]string {
 		"api/going.go#lockGoingRun":          "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 		"api/going.go#recordGoingRequest":    "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 		"graphstore/interaction.go#WriteRun": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
-		// The backfill's write of the node of each run a process of the release before recorded with
-		// no node (graphcensus' backfillRuns), through WriteRun in a transaction of its own: the run's
-		// going_requests row `for no key update`, then its nodes in ascending (kind, id) and their
-		// tuples, with no owner row. graphcensus' TestEveryBackfillBatchTakesTheStoreLockOrder holds it
-		// to those steps.
-		"graphcensus/backfill.go#writeOwedRun": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 		// Creating a turn holds the run row before writing its new interaction and author nodes.
 		// It never waits on an existing interaction node. The sweep instead tries the person's run
 		// lock, locks existing interaction nodes, then locks the run rows without waiting. It marks
@@ -137,21 +131,6 @@ func StoreWriteCallSites() map[string]string {
 		// to their lock order after the rows each path already holds.
 		"goingrun/interaction.go#writeGoingRunInteraction": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 		"goingrun/interaction.go#sweepGoingConversation":   "graphstore#TestEveryStoreWriteTakesOneLockOrder",
-		// The backfill's passes over what a process of the release before writes of a run during a
-		// roll (graphcensus' TestTheBackfillMendsWhatAnOlderPodWroteOfARun): a frame it appended with
-		// no value, stated through Write after the run's interaction node row `for no key update`, the
-		// frame path's own first lock, and a run whose row it deleted, whose node is written gone
-		// through Write after that same row. Neither takes an owner row, as no run stands under one;
-		// graphcensus' TestEveryBackfillBatchTakesTheStoreLockOrder holds both to those steps.
-		"graphcensus/backfill.go#writeGoneRun":   "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-		"graphcensus/backfill.go#writeRunFrames": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-		// The backfill's retraction of each prevented_by a process of the release before left asserted
-		// at a check it dropped or at a check of a document it retired (graphcensus'
-		// TestTheBackfillRetractsThePreventedByOfChecksNobodyRuns): the owner row of each such check's
-		// document first, the row the index pass and the retirement retract under, then one Write of
-		// the retractions. graphcensus' TestEveryBackfillBatchTakesTheStoreLockOrder holds it to those
-		// steps.
-		"graphcensus/backfill.go#writeEndedPreventions": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 		// The node of every issue, document and ask a request creates, in the project it belongs to:
 		// written before its row, and caused by the event the
 		// create appends after it. createIssueFrom, storeArtifact with docs' QueueNewArtifact are
@@ -209,44 +188,21 @@ func StoreWriteCallSites() map[string]string {
 		"cmd/dispatch-seed/write_items.go#writeFollowerNodes":        "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeMessages":             "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 		"going/eval/write.go#writeComment":                           "going/eval#TestTheSeededStoreHoldsTheSeed",
-		// The backfill command's five batches: the blocks, the block references and the comments
-		// written before the store existed, the role and page nodes of the roles the census holds to
-		// one (addressedRoles), and the session nodes of the sessions it holds to one
-		// (recordedSessions). The comments are written through the backfill's comment write
-		// (refs.CommentWrite.Queue), which the block-index tick queues too, for the comments
-		// the events after its build's cursor name whose rows name no node, after its cursor row and
-		// its marking statement's document_block_versions rows (docs' test holds it to that).
-		"graphcensus/backfill_blocks.go#writeBlockBatch":        "graphcensus#TestTheBlockBatchTakesEveryOwnerRowBeforeAnyFenceRow",
-		"graphcensus/backfill_block_refs.go#writeBlockRefBatch": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-		"refs/comment_nodes.go#Queue":                           "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-		"graphcensus/backfill_roles.go#writeRoleBatch":          "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-		"graphcensus/backfill_sessions.go#writeSessionBatch":    "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-		"refs/comment_anchor_spelling.go#Queue":                 "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
-		// The backfill's passes over the project of every node: the nodes of the issues, documents
-		// and asks that their marker does not mark, in one node write (PlanUncaused,
-		// QueueNodes) and Caused over each run of the batch's nodes of one cause (a row's own create
-		// event, or the sentinel), after the owner locks a document's removal takes (lockObjectOwners)
-		// and under them, and the project of the comment and block nodes written before a node named
-		// one (graphstore.FillScopes, whose lock and fill are one batch of their own), the block batch
-		// under the revision fence (lockBlockDocuments).
+		"going/eval/write.go#writeNodes":                             "going/eval#TestTheSeededStoreHoldsTheSeed",
+		// The comments another build wrote with no node: the comment pass of the block-index tick
+		// writes them in batches (graphcensus' writeCommentBatch), and the tick itself those the
+		// events after its build's cursor name, after its cursor row and its marking statement's
+		// document_block_versions rows (docs' test holds it to that).
+		"refs/comment_nodes.go#Queue":           "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+		"refs/comment_anchor_spelling.go#Queue": "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+		// The decisions step's backfill of the issues, documents and asks that their marker does not
+		// mark, in one node write (PlanUncaused, QueueNodes) and Caused over each run of the batch's
+		// nodes of one cause (a row's own create event, or the sentinel), after the owner locks a
+		// document's removal takes (lockObjectOwners) and under them.
 		"graphcensus/projects_backfill.go#writeObjectBatch": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-		"graphcensus/projects_backfill.go#writeScopeBatch":  "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-		// The comment pass of the block-index tick's object pass, beside the comment batch above: the
-		// walk of the direct posts, which fills the parties of a node that holds none
-		// (graphstore.FillScopes, as writeScopeBatch fills a comment's project).
+		// The comment pass's walk of the direct posts, which fills the parties of a node that holds
+		// none (graphstore.FillScopes).
 		"graphcensus/comment_pass.go#fillDirectPostParties": "graphcensus#TestTheCommentPassTakesTheStoreLockOrder",
-		// The block-index tick's sweep of the documents a build before this one removed, which states
-		// each orphaned node gone as a release whose removal states the node gone states it: the
-		// issue's owner lock, then the node's row, then the state tuple, under the removal's own event.
-		"graphcensus/orphans.go#StateOrphanedGone": "graphcensus#TestTheOrphanSweepTakesTheStoreLockOrder",
-		// The block-index tick's sweep of every stale lens, after its orphan sweep, in a transaction of
-		// its own: a read of the stale lenses with no lock, then the owner lock of each issue a stale
-		// lens's document names, then the read again under those locks, and one Write of the lenses it
-		// kept and the nodes beneath them in ascending (kind, id) and their state tuples at the sentinel,
-		// appending no event. Its driver sweeps a stale lens with a finding and a risk under it and holds
-		// each step in turn - the owner lock, the three node rows, the state tuples - and the project's
-		// row, which the sweep never takes.
-		"graphcensus/orphans.go#StateStaleLensesGone": "graphcensus#TestTheStaleLensSweepTakesTheStoreLockOrder",
 		// graphstore's own writers that run another of them. QueueAuthored and QueueSessionRecorded
 		// are arms of one statement, and QueueReached is QueueSessionRecorded for an attempt that was
 		// sent. Write and Caused run QueueWrite and QueueCaused as a batch of their own, and

@@ -110,10 +110,6 @@ var commentWriterPeople = writerPeople(commentWriters)
 // the store holds (commentWriterPeople), and the people an ask, a decision or a reading of the
 // store names, below.
 //
-// The backfill gives the people comments name their nodes in its comment pass (writeCommentBatch,
-// graphstore.AuthorFacts) and needs no pass of its own for them: a row names its author to that
-// pass.
-//
 // An ask whose row names its node names people too: its author, read as a comment's is
 // (actorPeople; graphstore.AskFacts states its authored_by), and the person whose answer it holds,
 // whose node its answered_by and decided_by point at (asks.Settle). A node is history and never
@@ -175,10 +171,8 @@ var reasoningAuthored = currentAuthors(`(` + kindIn("held.kind", []string{graphs
 	` or (held.kind = '` + refs.BlockNodeKind + `' and ` + graphstore.FindingIDSQL("held.id") + `))`)
 
 // goneRunsAuthored is the author every run whose row is gone states now - one the sweep stated gone
-// and removed the rows of an hour after it was asked (api's sweepGoingRequests), or one a process
-// of the release before deleted an hour old during a roll, whose interaction the sweep or the
-// backfill stated gone (backfillGoneRuns) - in the shape of reasoningAuthored. The row that named
-// the author went with the run, so the store's own record of the writer stands on the row side, as
+// and removed the rows of an hour after it was asked (api's sweepGoingRequests) - in the shape of
+// reasoningAuthored. The row that named the author went with the run, so the store's own record of the writer stands on the row side, as
 // it does for a reasoning node: an author's node is history and stays, and without this a person
 // whose one write was such a run would read as a node no row projects.
 var goneRunsAuthored = currentAuthors(`held.kind = '` + graphstore.KindInteraction + `' and held.state = '` + graphstore.StateGone + `'`)
@@ -197,7 +191,7 @@ var goneRunsAuthored = currentAuthors(`held.kind = '` + graphstore.KindInteracti
 // commentPeople leave out, while its writer states the ask's node, its authored_by and its
 // author's node all the same. Each names a node the store must hold, so a writer that stated the
 // tie and not the node is a difference here. An ask a build before the store wrote states no
-// authored_by until the backfill marks its row, so it names no author here.
+// authored_by, so it names no author here.
 //
 // A node is history and never goes: a decision or a reading deleted or retyped since takes its
 // row and its current tie away and leaves its author's node standing, so every person and session
@@ -211,8 +205,7 @@ var goneRunsAuthored = currentAuthors(`held.kind = '` + graphstore.KindInteracti
 //
 // The census reads it once for its run (readStoredAuthors) and binds what it read into the names
 // of the person and session kinds (censusAuthors), so its two reads of the log cost one statement
-// a census whatever plan the planner takes for them; the backfill's session pass reads it inside
-// its own statement (inlineAuthors).
+// a census whatever plan the planner takes for them.
 //
 // The authors of the reasoning nodes and of the runs whose row is gone (reasoningAuthored,
 // goneRunsAuthored) are read here too, so the person and session row sides read them bound as
@@ -236,7 +229,7 @@ var storedAuthors = `
 	` + answeredHistory
 
 // censusAuthors is storedAuthors as the census binds it into the names of the person and session
-// kinds, the kinds, ids and times readStoredAuthors read as $1, $2 and $3 (projection.authored),
+// kinds, the kinds, ids and times readStoredAuthors read as $1, $2 and $3 (projection.names),
 // and inlineAuthors is storedAuthors read in the statement that names it. Each is a FROM item
 // named stored, of (kind, id, at).
 const censusAuthors = `unnest($1::text[], $2::text[], $3::timestamptz[]) stored (kind, id, at)`
@@ -345,11 +338,8 @@ func storedOwners(authors string) string {
 // the author of a reasoning node, or of a run whose row is gone, where its authored_by names one
 // (storedAuthors).
 //
-// It is one definition read by two: the census's session row side and the backfill's session
-// pass (backfillSessions), so the sessions the backfill gives a node are exactly the sessions the
-// census holds to one, as addressedRoles is for roles. authors is the relation storedAuthors is
-// read as: the census binds what it read once (censusAuthors), the backfill reads it in its own
-// statement (inlineAuthors).
+// authors is the relation storedAuthors is read as: the census binds what it read once
+// (censusAuthors).
 func recordedSessions(authors string) string {
 	return recordedSessionsFrom(commentWriters, authors)
 }
@@ -399,16 +389,10 @@ func recordedSessionsFrom(writers, authors string) string {
 // still owes the first its node and its page: issues.route names only the second, and the
 // issue's own events name both.
 //
-// It is one definition read by two: the census's role and page row side (roleNames)
-// and the backfill's role pass (backfillRoles), so the roles the backfill gives a node are
-// exactly the roles the census holds to one. The publisher writes a role's node and its page from
-// those same fields of those same events (outbox.addressedRoles), whether or not it routed
-// anything to the role. Every role a row names now was named by the event its write appended, so
-// the two sides agree once the outbox has read the log; a role named by an event the outbox has
-// not read yet is a row with no node until it does.
-//
-// It reads every event of eight types, which no index narrows, so a census reads it once and binds
-// the names into every statement that reads the role and page rows (projection.names).
+// The publisher writes a role's node and its page from those same fields of those same events
+// (outbox.addressedRoles), whether or not it routed anything to the role. The sizing counts the
+// roles it dates in the window (sizingWritesWith). It reads every event of eight types, which no
+// index narrows.
 const addressedRoles = `
 	select name, min(event) as event from (
 		select substring(d.target from 6) as name, null::bigint as event
@@ -440,17 +424,12 @@ const addressedRoles = `
 	where name <> ''
 	group by name`
 
-// roleNames is the role row side as a kind binds it (projection.names): the name of every role
-// addressedRoles names, which the role kind and the page kind both read.
-const roleNames = `select addressed.name from (` + addressedRoles + `) addressed`
-
 // readNames reads the row side a kind binds (projection.names) once for a run of the census, in
 // one statement, so the event log is scanned once however many statements then read the kind's
-// rows; kind names the kind in an error, and args are what names binds, the stored authors for a
-// kind whose names read them (projection.authored). It runs inside the census's snapshot, so every
-// statement after it reads the names that snapshot holds.
-func readNames(ctx context.Context, tx pgx.Tx, kind, names string, args []any) ([]string, error) {
-	rows, err := tx.Query(ctx, names, args...)
+// rows; kind names the kind in an error, and names binds authors. It runs inside the census's
+// snapshot, so every statement after it reads the names that snapshot holds.
+func readNames(ctx context.Context, tx pgx.Tx, kind, names string, authors *storedWriters) ([]string, error) {
+	rows, err := tx.Query(ctx, names, authors.kinds, authors.ids, authors.ats)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s row side: %w", kind, err)
 	}

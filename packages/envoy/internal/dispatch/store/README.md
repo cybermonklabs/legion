@@ -1148,7 +1148,7 @@ That release also waits until each step of the key fill that reads a message tab
 
 **The graph census's comment pass states the nodes the bridge leaves.**
 A trigger writes no graph node, since every graph write goes on a write phase's batch (`graphstore/write.go`), so the bridge makes each comment with no node and no facts.
-The block-index tick's object pass (`graphcensus.WriteOwedObjectNodes`) runs a comment pass on every tick (`writeCommentPass`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a first deploy's backlog spreads over ticks.
+The block-index tick's comment pass (`graphcensus.WriteOwedCommentNodes`) reads rows, not events, and writes at most four batches of 200 comments a run, so a first deploy's backlog spreads over ticks.
 It states the node, the facts and the author of each comment that names no node.
 It also gives the node of a direct post that a build before this one stated with no parties the parties of its conversation (`graphstore.ThreadParties`), walking the direct posts from a cursor of its own (`comment_parties_cursor`).
 Until the pass states a post's node, the post resolves by its owner row's read rule and lacks its node's facts: its author, its state and its project or parties.

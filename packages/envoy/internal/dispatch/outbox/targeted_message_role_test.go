@@ -13,8 +13,8 @@ import (
 
 // TestARoleTargetedMessageGivesItsRoleANodeAndAPage is this change's R19 for a message
 // aimed at a role. POST /api/v1/issues/{key}/messages with target "role:X" stores messages.target
-// role:X, which the store census holds role X to (graphcensus's addressedRoles). Its event is a
-// targeted message, which reaches no route (eventDestinations), so no destination of its batch
+// role:X. Its event is a targeted message, which reaches no route (eventDestinations), so no
+// destination of its batch
 // names the role and no resolution reads the role's claim. The batch that records the message
 // writes role X's node, its page and the page's part_of the role all the same, each caused by the
 // message's event, and no held_by, since nothing read who holds the role (deliveredGraph,

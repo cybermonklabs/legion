@@ -10,60 +10,44 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func backfillComments(ctx context.Context, database *store.Store) (KindBackfill, error) {
-	done, _, err := writeCommentRows(ctx, database, nil)
-	if err != nil {
-		return done, err
-	}
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from comments c`+refs.CommentStoreJoins+`
-		where c.node_kind is null and `+refs.CommentInTheStore+`
-	`).Scan(&done.Remaining); err != nil {
-		return done, fmt.Errorf("count the comments still naming no node: %w", err)
-	}
-	done.Complete = done.Remaining == 0
-	return done, nil
-}
+const backfillBatch = 200
 
-func writeCommentRows(ctx context.Context, database *store.Store, budget *int) (done KindBackfill, more bool, err error) {
-	done = KindBackfill{Kind: graphstore.KindComment}
+const zeroUUID = "00000000-0000-0000-0000-000000000000"
+
+func writeCommentRows(ctx context.Context, database *store.Store, budget *int) (written int64, more bool, err error) {
 	after := zeroUUID
 	for {
 		if budget != nil && *budget == 0 {
 			left, err := writableCommentLeft(ctx, database, after)
-			return done, left, err
+			return written, left, err
 		}
 		ids, causes, refused, err := readCommentRows(ctx, database, after)
 		if err != nil {
-			return done, false, err
+			return written, false, err
 		}
 		if len(ids) == 0 {
-			return done, false, nil
+			return written, false, nil
 		}
 		after = ids[len(ids)-1]
 		writable := make([]string, 0, len(ids))
 		writableCauses := make([]int64, 0, len(ids))
 		for index, id := range ids {
-			if refused[index] {
-				done.Skipped++
-				continue
+			if !refused[index] {
+				writable, writableCauses = append(writable, id), append(writableCauses, causes[index])
 			}
-			writable, writableCauses = append(writable, id), append(writableCauses, causes[index])
 		}
 		if len(writable) > 0 {
-			rows, nodes, tuples, err := writeCommentBatch(ctx, database, writable, writableCauses)
+			rows, err := writeCommentBatch(ctx, database, writable, writableCauses)
 			if err != nil {
-				return done, false, err
+				return written, false, err
 			}
-			done.Rows += rows
-			done.Nodes += nodes
-			done.Tuples += tuples
+			written += rows
 			if budget != nil && rows > 0 {
 				*budget--
 			}
 		}
 		if len(ids) < backfillBatch {
-			return done, false, nil
+			return written, false, nil
 		}
 	}
 }
@@ -128,30 +112,35 @@ var CommentRowsStatement = `
 		limit $2
 	`
 
-func writeCommentBatch(ctx context.Context, database *store.Store, ids []string, causes []int64) (int64, int64, int64, error) {
+func writeCommentBatch(ctx context.Context, database *store.Store, ids []string, causes []int64) (int64, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		return 0, 0, 0, fmt.Errorf("begin the comment batch: %w", err)
+		return 0, fmt.Errorf("begin the comment batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	if err := refs.LockCommentOwners(ctx, tx, ids); err != nil {
-		return 0, 0, 0, err
+		return 0, err
 	}
 	write, err := refs.CommentsNamingNoNode(ctx, tx, ids, causes)
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, err
 	}
 	if write.Comments() == 0 {
-		return 0, 0, 0, nil
+		return 0, nil
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		write.Queue(b)
 		return nil
 	}); err != nil {
-		return 0, 0, 0, fmt.Errorf("write the nodes of a comment batch: %w", err)
+		return 0, fmt.Errorf("write the nodes of a comment batch: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, 0, 0, fmt.Errorf("commit a comment batch: %w", err)
+		return 0, fmt.Errorf("commit a comment batch: %w", err)
 	}
-	return int64(write.Comments()), int64(len(write.Nodes)), int64(len(write.Tuples)) + write.BaseAttributes(), nil
+	return int64(write.Comments()), nil
+}
+
+func partiesRefused(parties []string) bool {
+	_, err := graphstore.PartiesValue(parties)
+	return err != nil
 }

@@ -568,7 +568,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// The trade-off lens taken to overtaken.
 		Name: "api/reasoning_write.go#writeNodeState", Database: r.database,
-		Sites: []string{"api/reasoning_write.go#writeNodeState"},
+		Sites: []string{"api/reasoning_write.go#writeNodeState", "graphstore/write.go#WriteState"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, nodeRoute(r.issue, lens, "state"),
 				map[string]any{"state": graphstore.StateOvertaken}, "alice", http.StatusOK)
@@ -582,7 +582,7 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 	database := storetest.Open(t)
 	return graphcensus.StoreDrive{
 		Name: "command bar evaluation seed", Database: database,
-		Sites: []string{"going/eval/write.go#writeDocumentVersion", "going/eval/write.go#writeComment"},
+		Sites: []string{"going/eval/write.go#writeNodes", "going/eval/write.go#writeDocumentVersion", "going/eval/write.go#writeComment"},
 		Drive: func(t *testing.T) {
 			at := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 			seed := &eval.Seed{
@@ -594,7 +594,7 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 				t.Fatalf("write evaluation seed: wrote=%t, err=%v", wrote, err)
 			}
 		},
-		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{
+		Counts: merged(newBlockCounted, objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact), map[graphcensus.StoredKind][]string{
 			{refs.BlockNodeKind, graphstore.AttributeVisibility}:     {"block"},
 			{refs.BlockNodeKind, graphstore.AttributeProject}:        {"block"},
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {graphstore.KindComment},

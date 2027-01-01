@@ -329,10 +329,6 @@ head_commit="$(jq -r '.commit // ""' "$work/body")"
     "it serves '$head_commit', $checkout stands on '$head_sha', the base serves '$base_commit'"
 pass head "this head serves $head_commit, the commit this checkout stands on, over the base release's database, the decisions step held"
 
-dispatch_command backfill backfill-graph-store
-[[ "$command_code" == 0 ]] || fail before "envoy-dispatch backfill-graph-store" "exited $command_code: $(<"$work/backfill.out")"
-pass before "envoy-dispatch backfill-graph-store stated the rows the release before wrote"
-
 census before census-before
 grep -q '^census: store-only kind=moved_to tuples=0 unresolved=0 ' "$work/census-before.out" ||
   fail before "the moved_to kind answers, with no tuple yet" "$(grep 'kind=moved_to' "$work/census-before.out" || echo 'no line')"

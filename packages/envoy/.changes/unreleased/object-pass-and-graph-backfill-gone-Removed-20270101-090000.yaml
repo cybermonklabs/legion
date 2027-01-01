@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `envoy-dispatch backfill-graph-store` is gone. The block index tick no longer gives an issue, a document or an ask of an earlier release its node, and no longer states the node of a removed document gone; it still gives each comment that names no node its node. Every write stores its own node. A database that a release before `legion-envoy-v65.6.0` created must run the command before this upgrade: `legion-envoy-v79.6.0` has it, as does each later release before this one. `envoy-dispatch census --store` no longer reads the kinds `role` and `page`, and each of its project findings now says that no command cures it.
+time: 2027-01-01T09:00:00Z
+custom:
+  Issue: object-pass-and-graph-backfill-gone

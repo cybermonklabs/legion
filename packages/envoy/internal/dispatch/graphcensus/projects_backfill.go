@@ -6,23 +6,44 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The backfill of the project of every node: the nodes of the issues, documents and asks written
-// before their kind's writer wrote one (backfillObjectNodes), and the project of the comment and
-// block nodes written before a node named one (backfillScopes). projects.go holds what a node must
-// carry and the census that reads it.
+// The decisions step's backfill of the nodes of the issues, documents and asks written before their
+// kind's writer wrote one (backfillObjectNodes). projects.go holds what a node must carry and the
+// census that reads it.
+
+var backfillActor = model.Actor{Kind: "system", ID: "dispatch-backfill-graph-store"}
+
+type KindBackfill struct {
+	Kind                         string
+	Rows, Nodes, Tuples, Skipped int64
+	Complete                     bool
+	Remaining                    int64
+}
+
+func onlyProjectMoved(err error) bool {
+	if err == nil {
+		return false
+	}
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return errors.Is(err, graphstore.ErrProjectMoved)
+	}
+	for _, one := range joined.Unwrap() {
+		if !errors.Is(one, graphstore.ErrProjectMoved) {
+			return false
+		}
+	}
+	return true
+}
 
 // objectKind is a kind the backfill writes a node for from its rows.
 type objectKind struct {
@@ -118,30 +139,6 @@ var objectKinds = []objectKind{
 		rows: `select id::text, id::text from asks where id = any($1::text[]::uuid[])`},
 }
 
-// ObjectRowStands answers whether a row of kind stands at id, for a kind the backfill writes a
-// node for from its rows (objectKinds), and false for any other kind. The sweep of an orphaned
-// document's node reads it under the node's lock (StateOrphanedGone). An ask's row is keyed by a
-// uuid, so an id that is no uuid names no row of it; it answers false for it rather than let the
-// cast in objectKind.rows abort its caller's transaction.
-func ObjectRowStands(ctx context.Context, q store.Queryer, kind, id string) (bool, error) {
-	for _, known := range objectKinds {
-		if known.kind != kind {
-			continue
-		}
-		if known.start == zeroUUID {
-			if _, err := uuid.Parse(id); err != nil {
-				return false, nil
-			}
-		}
-		standing, err := readStanding(ctx, q, known, []string{id})
-		if err != nil {
-			return false, fmt.Errorf("read the %s row of %s: %w", kind, id, err)
-		}
-		return len(standing) > 0, nil
-	}
-	return false, nil
-}
-
 // readStanding reads each address of ids with the stable identity of its current row.
 func readStanding(ctx context.Context, q store.Queryer, kind objectKind, ids []string) (map[string]string, error) {
 	rows, err := q.Query(ctx, kind.rows, ids)
@@ -158,9 +155,6 @@ func readStanding(ctx context.Context, q store.Queryer, kind objectKind, ids []s
 	}
 	return standing, nil
 }
-
-// zeroUUID is where a walk over a uuid key starts: every id sorts after it.
-const zeroUUID = "00000000-0000-0000-0000-000000000000"
 
 // backfillObjectNodes writes a live node for every issue, document and ask written before its
 // kind's writer wrote one, and for every one a build before this one created at an address
@@ -223,67 +217,6 @@ func objectRead(sql string, args []any, read func(pgx.Rows) error) *pgx.Batch {
 	store.QueueBoundedRead(batch, objectReadStatementTimeout)
 	batch.Queue(sql, args...).Query(read)
 	return batch
-}
-
-// ObjectPass is what one run of WriteOwedObjectNodes did: how many rows it wrote a node for, or a
-// comment's parties, whether it stopped at a batch budget with rows still to read (More), and every
-// row it left because the store holds its node in another project (Moved, nil where there is
-// none).
-type ObjectPass struct {
-	Rows  int64
-	More  bool
-	Moved error
-}
-
-// WriteOwedObjectNodes is the backfill's object pass (backfillObjectNodes) without its count of
-// the rows that remain, and its comment pass (writeCommentPass), for docs' block-index tick, which
-// runs it where a build before this one may have written rows with no node (docs'
-// readEventsAfterCursor): on every tick while a process of another build serves and the first tick
-// after one did, on a tick whose events leave the store a row with no node or a node with no row
-// (EventsOweObjectPass), on each process's first tick, and once a process has finished no pass for
-// docs' objectPassInterval. That build creates an issue, a document and an ask with no node, and a
-// conversation's file with no event either, and the bridge makes the comment of each of its messages
-// with no node, so the pass reads rows, not events: it writes, through
-// writeObjectBatch alone, the node of every row its marker does not mark, as the backfill does, and
-// the node of every comment naming none, as the comment backfill does.
-//
-// It writes at most batches batches across the three kinds, and the comment pass at most
-// commentPassBatches beside them, zero being no bound for either, so one tick never holds the
-// block-index lease for the whole backlog a first deploy leaves: it answers More where either
-// stopped with rows left, and the next run reads on, from the start of each kind's key, past the
-// rows the last one marked. A kind or an arm of the comment pass that fails holds back none of the
-// others: the run goes on to them and answers every failure joined, and the next run reads the
-// failed one's rows again. A row the store refuses because it holds the row's node in another
-// project is left, before any transaction opens, and answered in Moved, and every other row of its
-// batch is written (writeObjectKind): no second run cures it, so it holds back no run, and the
-// census names that row until a person reads it.
-func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches int) (ObjectPass, error) {
-	// kept for one release: decisions-step
-	ctx = context.WithValue(ctx, askObjectPassKey{}, "WriteOwedObjectNodes")
-	var pass ObjectPass
-	var failed, moved []error
-	budget, commentBudget := &batches, new(int)
-	*commentBudget = commentPassBatches
-	if batches <= 0 {
-		budget, commentBudget = nil, nil
-	}
-	for _, kind := range objectKinds {
-		report, more, refused, err := writeObjectKind(ctx, database, kind, budget)
-		pass.Rows += report.Rows
-		pass.More = pass.More || more
-		moved = append(moved, refused...)
-		if err != nil {
-			failed = append(failed, err)
-		}
-	}
-	comments, more, err := writeCommentPass(ctx, database, commentBudget)
-	pass.Rows += comments
-	pass.More = pass.More || more
-	if err != nil {
-		failed = append(failed, err)
-	}
-	pass.Moved = errors.Join(moved...)
-	return pass, errors.Join(failed...)
 }
 
 // writeObjectKind walks kind's rows its marker does not mark, one batch at a time from the
@@ -525,8 +458,7 @@ func derefText(value *string) string {
 // read found one (readObjectNodes), and the sentinel otherwise: the batch writes its nodes in
 // ascending id, in runs of consecutive nodes of one cause, each run's nodes queued as one write
 // (graphstore.PlanUncaused and graphstore.QueueNodes) and then stated through graphstore.Caused
-// under that cause, and the report counts the tuples the store appended for those runs
-// (graphstore.Counting).
+// under that cause.
 //
 // The batch was read before this transaction opened, and a removal may commit in between: a node
 // written live then would stand behind no row. So for a kind a writer deletes rows of
@@ -538,8 +470,7 @@ func derefText(value *string) string {
 // row the batch read. A replacement document has another UUID even when its created_at is
 // identical; it is left for the next run, which the report's remaining count names. A removal
 // waiting for this batch removes a row whose node is live, and states that node gone where its
-// release states one, or leaves it standing behind no row, which the orphan sweep states gone
-// (OrphanedDocumentNodes, StateOrphanedGone). The owner locks come first and the nodes after
+// release states one, or leaves it standing behind no row. The owner locks come first and the nodes after
 // them, the order every writer of these nodes takes (a document's create and its removal). A kind
 // no writer deletes a row of takes no lock and is read again the same way.
 //
@@ -638,11 +569,9 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 			}); err != nil {
 				return err
 			}
-			var appended int64
-			if err := graphstore.Caused(ctx, tx, graphstore.Counting(made, &appended), cause); err != nil {
+			if err := graphstore.Caused(ctx, tx, made, cause); err != nil {
 				return err
 			}
-			written.Tuples += appended
 			start = end
 		}
 		// kept for one release: decisions-step
@@ -730,14 +659,6 @@ func heldNodes(ctx context.Context, tx pgx.Tx, kind string, ids []string) (map[s
 	return held, nil
 }
 
-// partiesRefused reports whether graphstore.PartiesValue refuses parties, a party that is empty
-// or holds white space: a node between them cannot be written, so every pass of the backfill
-// skips its row, counted in Skipped, rather than fail the batch it falls in and every run after it.
-func partiesRefused(parties []string) bool {
-	_, err := graphstore.PartiesValue(parties)
-	return err != nil
-}
-
 // lockObjectOwners takes the owner lock each row of ids stands under (objectKind.owners), each
 // once and in owner key order (events.LockOwnerRows, store.LockOwners).
 func lockObjectOwners(ctx context.Context, tx pgx.Tx, kind objectKind, ids []string) error {
@@ -754,153 +675,4 @@ func lockObjectOwners(ctx context.Context, tx pgx.Tx, kind objectKind, ids []str
 		return fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
 	}
 	return events.LockOwnerRows(ctx, tx, owners)
-}
-
-// scopeKinds are the kinds whose writers stored nodes before a node named its project, each with
-// the read of one batch of those nodes, after the id $1 and at most $2 of them: the comment nodes,
-// as (id, refs.CommentScopeColumns), and the block nodes, as (id, project, session), whose
-// project is their row's (scopedRows' rule).
-var scopeKinds = []struct{ kind, read string }{
-	{graphstore.KindComment, `
-		select n.id, ` + refs.CommentScopeColumns + `
-		from graph_nodes n
-		join comments c on c.id = n.id::uuid` + refs.CommentStoreJoins + refs.CommentScopeJoins + `
-		where n.kind = '` + graphstore.KindComment + `' and n.id > $1 and n.project_key is null and n.parties is null
-		order by n.id limit $2`},
-	{refs.BlockNodeKind, `
-		select n.id, a.project_key, case when a.project_key is null then a.session_id end
-		from graph_nodes n
-		join artifacts a on a.ref_key = split_part(n.id, '#', 1)
-		where n.kind = '` + refs.BlockNodeKind + `' and n.id > $1 and n.project_key is null and n.parties is null
-		order by n.id limit $2`},
-}
-
-// backfillScopes gives every comment and block node the comment and block writers stored before a
-// node named its project its project, or its conversation's party (graphstore.FillScopes), under
-// the same contract: its marker is the node's own project_key and parties, null on exactly the
-// nodes it has to fill, and the fill writes them in the transaction that states the fact. A block
-// node whose document is gone has no row to read a project from, and is left as it is: no row of
-// the census holds it, and no read answers it. A scope between a party graphstore.PartiesValue
-// refuses is skipped and counted in Skipped, as the object pass skips one (writableRows).
-func backfillScopes(ctx context.Context, database *store.Store) ([]KindBackfill, error) {
-	var done []KindBackfill
-	for _, kind := range scopeKinds {
-		report := KindBackfill{Kind: kind.kind + "_project"}
-		after := ""
-		for {
-			scopes, err := readScopes(ctx, database, kind.kind, kind.read, after, backfillBatch)
-			if err != nil {
-				return done, err
-			}
-			if len(scopes) == 0 {
-				break
-			}
-			after = scopes[len(scopes)-1].ID
-			fillable := make([]graphstore.Scope, 0, len(scopes))
-			for _, scope := range scopes {
-				if partiesRefused(scope.Parties) {
-					report.Skipped++
-					continue
-				}
-				fillable = append(fillable, scope)
-			}
-			if len(fillable) > 0 {
-				filled, err := writeScopeBatch(ctx, database, kind.kind, fillable)
-				if err != nil {
-					return done, err
-				}
-				report.Rows += int64(len(fillable))
-				report.Nodes += filled
-				report.Tuples += filled
-			}
-			if len(scopes) < backfillBatch {
-				break
-			}
-		}
-		var remaining int64
-		if err := database.Pool.QueryRow(ctx, `select count(*) from (`+kind.read+`) as remaining`, "", nil).Scan(&remaining); err != nil {
-			return done, fmt.Errorf("count the %s nodes naming no project: %w", kind.kind, err)
-		}
-		report.Remaining = remaining
-		report.Complete = report.Remaining == 0
-		done = append(done, report)
-	}
-	return done, nil
-}
-
-// writeScopeBatch fills one batch's scopes in one transaction. A block node is written under the
-// revision fence (refs.PlanBlocks), so the fill of a block's node takes the fence of each
-// document it fills first, as every other writer of a block's node does (lockBlockDocuments); a
-// comment's node is written under no fence, and its fill takes the node rows alone.
-func writeScopeBatch(ctx context.Context, database *store.Store, kind string, scopes []graphstore.Scope) (int64, error) {
-	var filled int64
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if kind == refs.BlockNodeKind {
-			documents, err := blockDocuments(ctx, tx, scopes)
-			if err != nil {
-				return err
-			}
-			if err := lockBlockDocuments(ctx, tx, documents); err != nil {
-				return err
-			}
-		}
-		var err error
-		filled, err = graphstore.FillScopes(ctx, tx, scopes)
-		return err
-	}); err != nil {
-		return 0, fmt.Errorf("fill the project of a batch of %s nodes: %w", kind, err)
-	}
-	return filled, nil
-}
-
-func readScopes(ctx context.Context, database *store.Store, kind, read, after string, limit int) ([]graphstore.Scope, error) {
-	rows, err := database.Pool.Query(ctx, read, after, limit)
-	if err != nil {
-		return nil, fmt.Errorf("read the %s nodes naming no project: %w", kind, err)
-	}
-	defer rows.Close()
-	var scopes []graphstore.Scope
-	for rows.Next() {
-		scope := graphstore.Scope{Kind: kind}
-		if kind == graphstore.KindComment {
-			var comment refs.CommentScopeRow
-			if err := rows.Scan(append([]any{&scope.ID}, comment.Targets()...)...); err != nil {
-				return nil, fmt.Errorf("read a %s node naming no project: %w", kind, err)
-			}
-			if scope.Project, scope.Parties, err = comment.Scope(); err != nil {
-				return nil, fmt.Errorf("read the scope of comment %s: %w", scope.ID, err)
-			}
-		} else {
-			var project, session *string
-			if err := rows.Scan(&scope.ID, &project, &session); err != nil {
-				return nil, fmt.Errorf("read a %s node naming no project: %w", kind, err)
-			}
-			scope.Project, scope.Parties = graphstore.SessionScope(derefText(project), derefText(session))
-		}
-		scopes = append(scopes, scope)
-	}
-	return scopes, rows.Err()
-}
-
-// blockDocuments is the ids of the documents the block scopes belong to, read in tx off each
-// block's address, which is its document's ref_key, '#' and its own id.
-func blockDocuments(ctx context.Context, tx pgx.Tx, scopes []graphstore.Scope) ([]string, error) {
-	refKeys := make([]string, len(scopes))
-	for index, scope := range scopes {
-		refKeys[index], _, _ = strings.Cut(scope.ID, "#")
-	}
-	rows, err := tx.Query(ctx, `select id::text from artifacts where ref_key = any($1)`, refKeys)
-	if err != nil {
-		return nil, fmt.Errorf("read the documents of a batch of block nodes: %w", err)
-	}
-	defer rows.Close()
-	var documents []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("read the documents of a batch of block nodes: %w", err)
-		}
-		documents = append(documents, id)
-	}
-	return documents, rows.Err()
 }

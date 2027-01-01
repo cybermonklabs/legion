@@ -14,11 +14,13 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -31,8 +33,6 @@ var typeMigrations = []string{
 }
 
 const backfillVersion = 20261121060636
-
-const commentsNamingNoNodeMigration = 20261230170058
 
 const storeMigrationsDir = "../../internal/dispatch/store"
 
@@ -326,35 +326,31 @@ func writeRowsBeforeTheStore(t *testing.T, ctx context.Context, pool *store.Pool
 
 func runTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
-	build, err := store.MigrationText(commentsNamingNoNodeMigration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(ctx, build); err != nil {
-		t.Fatalf("build the index the backfill walks comments by, by its migration %d: %v", commentsNamingNoNodeMigration, err)
-	}
 	if _, err := database.Pool.Exec(ctx, lendBackfillColumns); err != nil {
 		t.Fatalf("lend the backfill the columns of comments it reads: %v", err)
 	}
-	var out strings.Builder
-	report, err := graphcensus.Backfill(ctx, database, &out)
-	t.Logf("backfill-graph-store:\n%s", out.String())
-	if err != nil {
-		t.Fatalf("backfill-graph-store: %v", err)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		var ids []string
+		if err := tx.QueryRow(ctx, `select array_agg(id::text) from comments`).Scan(&ids); err != nil {
+			return err
+		}
+		comments, err := refs.CommentsNamingNoNode(ctx, tx, ids, make([]int64, len(ids)))
+		if err != nil {
+			return err
+		}
+		if comments.Comments() != backfillComments {
+			return fmt.Errorf("%d comments name no node, want the %d written before the store", comments.Comments(), backfillComments)
+		}
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			comments.Queue(b)
+			return nil
+		})
+	}); err != nil {
+		t.Fatalf("write the nodes of the comments: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, dropBackfillColumns); err != nil {
 		t.Fatalf("drop the columns of comments lent to the backfill: %v", err)
 	}
-	for _, kind := range report.Kinds {
-		if kind.Kind != "comment" {
-			continue
-		}
-		if kind.Rows != backfillComments || kind.Nodes == 0 || kind.Tuples == 0 || !kind.Complete {
-			t.Fatalf("the backfill gave %d comment rows a node (%d nodes, %d tuples), complete %t; want the %d comments written before the store, complete", kind.Rows, kind.Nodes, kind.Tuples, kind.Complete, backfillComments)
-		}
-		return
-	}
-	t.Fatalf("the backfill reported no comment kind: %+v", report.Kinds)
 }
 
 const (

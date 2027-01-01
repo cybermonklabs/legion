@@ -215,8 +215,10 @@ func TestTheSizingReadsTheBacklogInEachStateOfTheMarkAndTheRetirements(t *testin
 			`).Scan(&marked); err != nil {
 				t.Fatalf("index the second document's version 1 as the block index records it: %v", err)
 			}
-			if _, err := database.Pool.Exec(ctx, BlockBatchMarkStatement, []string{marked}, refs.BlockIndexMarkingRule); err != nil {
-				t.Fatalf("mark the second document owed a block index as the census's batch marks it: %v", err)
+			if _, err := database.Pool.Exec(ctx, `
+				update document_block_versions set store_owed_at = now(), store_owed_rule = $2 where artifact_id = $1::uuid
+			`, marked, refs.BlockIndexMarkingRule); err != nil {
+				t.Fatalf("mark the second document owed a block index: %v", err)
 			}
 			for _, drop := range state.drops {
 				if _, err := database.Pool.Exec(ctx, drop); err != nil {
@@ -747,28 +749,18 @@ func compareWritten(a, b writtenKind) int {
 // site of the register of the store's writers it drives (graphstoretest.StoreWriteCallSites), and
 // by what it drives that site over where the test drives one site twice.
 const (
-	archiveIndexDrive  = "refs/blocks.go#Queue, over the archive's three versions"
-	blockBatchDrive    = "graphcensus/backfill_blocks.go#writeBlockBatch"
-	blockRefBatchDrive = "graphcensus/backfill_block_refs.go#writeBlockRefBatch"
-	commentBatchDrive  = "refs/comment_nodes.go#Queue, from the backfill's comment pass"
-	roleBatchDrive     = "graphcensus/backfill_roles.go#writeRoleBatch"
-	sessionBatchDrive  = "graphcensus/backfill_sessions.go#writeSessionBatch"
-	busDeliveryDrive   = "outbox/publisher.go#recordBatch, the bus's delivery of comment.created"
-	receiptDrive       = "outbox/publisher.go#recordBatch, the receipt of the comment's mention"
-	objectBatchDrive   = "graphcensus/projects_backfill.go#writeObjectBatch"
-	scopeBatchDrive    = "graphcensus/projects_backfill.go#writeScopeBatch"
-	partiesFillDrive   = "graphcensus/comment_pass.go#fillDirectPostParties"
-	orphanSweepDrive   = "graphcensus/orphans.go#StateOrphanedGone"
+	archiveIndexDrive = "refs/blocks.go#Queue, over the archive's three versions"
+	commentBatchDrive = "refs/comment_nodes.go#Queue, from the comment pass"
+	busDeliveryDrive  = "outbox/publisher.go#recordBatch, the bus's delivery of comment.created"
+	receiptDrive      = "outbox/publisher.go#recordBatch, the receipt of the comment's mention"
+	objectBatchDrive  = "graphcensus/projects_backfill.go#writeObjectBatch"
+	partiesFillDrive  = "graphcensus/comment_pass.go#fillDirectPostParties"
 )
-
-// sweptDocument is the address of the document the orphan sweep's drive states gone: one of
-// CORE-1 whose node stands behind no row, as a build before this one leaves the node of a
-// document it removes.
-const sweptDocument = "CORE-1/swept-md"
 
 // seededDrives are the drives of the store's writers over the history seedSizedHistory wrote, one
 // after another: the block index over the archive (refsindex.IndexBlocks, then graphstore.Caused, as a
-// writer with no write phase runs it), the backfill's five passes, and the outbox, run whole,
+// writer with no write phase runs it), the comment pass, the decisions step's backfill of the
+// issues, documents and asks, the walk of the direct posts, and the outbox, run whole,
 // publishing the comment's comment.created, then the receipt of its mention, then a held copy.
 // The outbox publishes the comment and the receipt in two drives, so the delivered_to each states
 // is read apart: the bus's delivery of the comment to the role sizer, which the term bus_delivery
@@ -779,22 +771,6 @@ const sweptDocument = "CORE-1/swept-md"
 // writer, and no writer says it.
 func seededDrives(database *store.Store) []StoreDrive {
 	ctx := context.Background()
-	backfill := func(pass func(context.Context, *store.Store) (KindBackfill, error)) func(*testing.T) {
-		return func(t *testing.T) {
-			t.Helper()
-			if done, err := pass(ctx, database); err != nil {
-				t.Fatalf("backfill the %s kind: %v", done.Kind, err)
-			}
-		}
-	}
-	passes := func(pass func(context.Context, *store.Store) ([]KindBackfill, error)) func(*testing.T) {
-		return func(t *testing.T) {
-			t.Helper()
-			if _, err := pass(ctx, database); err != nil {
-				t.Fatalf("run a backfill pass: %v", err)
-			}
-		}
-	}
 	return []StoreDrive{{
 		// A version's blocks, as the index states them over the archive's three versions: the
 		// blocks it inserts afresh, each with its node's base attributes, its in_document and its
@@ -813,29 +789,14 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{refs.BlockNodeKind, "mentions"}:                     {"block_ref"},
 		},
 	}, {
-		// The backfill's passes over the rows the build before the store wrote: the blocks of the
-		// window's document, which it states a block's node and membership of and leaves the
-		// parent of to the index; that document's reference; the comment, as api's commentStored
-		// and graphstore.QueueAuthored state one (graphstore.CommentFacts,
-		// graphstore.AuthorFacts), so its kinds are the comment path's; the role sizer and its
-		// page; and the sessions the census holds to a node.
-		Name: blockBatchDrive, Sites: []string{"graphcensus/backfill_blocks.go#writeBlockBatch", "graphstore/write.go#Write"},
-		Database: database, Drive: backfill(func(ctx context.Context, database *store.Store) (KindBackfill, error) {
-			return backfillBlocks(ctx, database, refs.BlockIndexMarkingRule)
-		}),
-		Counts: map[StoredKind][]string{
-			{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
-			{refs.BlockNodeKind, graphstore.AttributeState}:      {"block"},
-			{refs.BlockNodeKind, graphstore.AttributeProject}:    {"block"},
-			{refs.BlockNodeKind, refs.TupleInDocument}:           {"block"},
-		},
-	}, {
-		Name: blockRefBatchDrive, Sites: []string{"graphcensus/backfill_block_refs.go#writeBlockRefBatch", "graphstore/write.go#Write"},
-		Database: database, Drive: backfill(backfillBlockRefs),
-		Counts: map[StoredKind][]string{{refs.BlockNodeKind, "mentions"}: {"block_ref"}},
-	}, {
+		// The comment, as api's commentStored and graphstore.QueueAuthored state one
+		// (graphstore.CommentFacts, graphstore.AuthorFacts), so its kinds are the comment path's.
 		Name: commentBatchDrive, Sites: []string{"refs/comment_nodes.go#Queue"},
-		Database: database, Drive: backfill(backfillComments),
+		Database: database, Drive: func(t *testing.T) {
+			if _, _, err := writeCommentRows(ctx, database, nil); err != nil {
+				t.Fatalf("write the nodes of the comments naming none: %v", err)
+			}
+		},
 		Counts: map[StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
 			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
@@ -851,28 +812,15 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
 	}, {
-		Name: roleBatchDrive, Sites: []string{"graphcensus/backfill_roles.go#writeRoleBatch"},
-		Database: database, Drive: backfill(backfillRoles),
-		Counts: map[StoredKind][]string{
-			{graphstore.KindRole, graphstore.AttributeVisibility}: {graphstore.KindRole},
-			{graphstore.KindRole, graphstore.AttributeState}:      {graphstore.KindRole},
-			{graphstore.KindPage, graphstore.AttributeVisibility}: {graphstore.KindPage},
-			{graphstore.KindPage, graphstore.AttributeState}:      {graphstore.KindPage},
-			{graphstore.KindPage, graphstore.TuplePartOf}:         {graphstore.KindPage},
-		},
-	}, {
-		Name: sessionBatchDrive, Sites: []string{"graphcensus/backfill_sessions.go#writeSessionBatch"},
-		Database: database, Drive: backfill(backfillSessions),
-		Counts: map[StoredKind][]string{
-			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
-			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
-		},
-	}, {
 		// The backfill's pass over the issues, documents and asks the build before the store
 		// wrote: each one's node and its visibility, state and project, as its create states
 		// them. The seeded history's are all in project CORE, so none states parties.
 		Name: objectBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeObjectBatch"},
-		Database: database, Drive: passes(backfillObjectNodes),
+		Database: database, Drive: func(t *testing.T) {
+			if _, err := backfillObjectNodes(ctx, database); err != nil {
+				t.Fatalf("backfill the nodes of the issues, documents and asks: %v", err)
+			}
+		},
 		Counts: map[StoredKind][]string{
 			{graphstore.KindIssue, graphstore.AttributeVisibility}:    {graphstore.KindIssue},
 			{graphstore.KindIssue, graphstore.AttributeState}:         {graphstore.KindIssue},
@@ -884,33 +832,6 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindAsk, graphstore.AttributeState}:           {graphstore.KindAsk},
 			{graphstore.KindAsk, graphstore.AttributeProject}:         {graphstore.KindAsk},
 		},
-	}, {
-		// The backfill's fill of the project of a node an earlier build stored with none: the
-		// comment's, which the comment pass above wrote with its project, is put back as a build
-		// before the project stored it - no project on its row and no project tuple in its log, as
-		// the column is the projection of its tuples - and the fill states its project, in the lock
-		// and fill FillScopes runs as one batch of its own (store.RunWrite), which calls no other
-		// writer of the store, so the site is writeScopeBatch alone. The comment row stays, so the
-		// sized window holds the writes it held.
-		Name: scopeBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeScopeBatch"},
-		Database: database,
-		Ready: func(t *testing.T) {
-			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, `delete from graph_tuples where from_kind = $1 and kind = $2`,
-					graphstore.KindComment, graphstore.AttributeProject); err != nil {
-					return err
-				}
-				tag, err := tx.Exec(ctx, `update graph_nodes set project_key = null where kind = $1`, graphstore.KindComment)
-				if err == nil && tag.RowsAffected() == 0 {
-					err = errors.New("no comment node to put back")
-				}
-				return err
-			}); err != nil {
-				t.Fatalf("put the comment node back to no project, as an earlier build stored it: %v", err)
-			}
-		},
-		Drive:  passes(backfillScopes),
-		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.AttributeProject}: {"comment"}},
 	}, {
 		Name: partiesFillDrive, Sites: []string{"graphcensus/comment_pass.go#fillDirectPostParties"},
 		Database: database,
@@ -941,34 +862,20 @@ func seededDrives(database *store.Store) []StoreDrive {
 		},
 		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.AttributeParties}: {"comment"}},
 	}, {
-		// The block-index tick's sweep of a document a build before this one removed, stating
-		// nothing: the node it leaves standing behind no row, stated gone as a release whose
-		// removal states the node gone states it, which the term artifact_removed counts.
-		Name: orphanSweepDrive, Sites: []string{"graphcensus/orphans.go#StateOrphanedGone"},
-		Database: database,
-		Ready: func(t *testing.T) {
-			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-				return graphstore.Write(ctx, tx, []graphstore.Node{graphstore.ArtifactNode(sweptDocument, "CORE", "",
-					model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC().Add(-time.Hour))}, nil)
-			}); err != nil {
-				t.Fatalf("write the node of %s as this build's create did, before a build before this one removed its row: %v", sweptDocument, err)
-			}
-		},
-		Drive: func(t *testing.T) {
-			if err := StateOrphanedGone(ctx, database, sweptDocument); err != nil {
-				t.Fatalf("state the orphaned node of %s gone: %v", sweptDocument, err)
-			}
-		},
-		Counts: map[StoredKind][]string{{graphstore.KindArtifact, graphstore.AttributeState}: {"artifact_removed"}},
-	}, {
 		// The outbox's record of the batch that delivers the comment's comment.created to the role
-		// sizer: the delivered_to of that delivery, which bus_delivery counts, and the holder of the
-		// role, whose held_by and whose part_of the role the session term counts.
+		// sizer: the delivered_to of that delivery, which bus_delivery counts, the role's node and its
+		// page, and the holder of the role, whose held_by and whose part_of the role the session term
+		// counts.
 		Name: busDeliveryDrive, Sites: []string{"outbox/publisher.go#recordBatch"},
 		Database: database, Drive: func(t *testing.T) { publishTheLog(t, database) },
 		Counts: map[StoredKind][]string{
 			{graphstore.KindComment, graphstore.TupleDeliveredTo}: {"bus_delivery"},
+			{graphstore.KindRole, graphstore.AttributeVisibility}: {graphstore.KindRole},
+			{graphstore.KindRole, graphstore.AttributeState}:      {graphstore.KindRole},
 			{graphstore.KindRole, graphstore.TupleHeldBy}:         {graphstore.KindSession},
+			{graphstore.KindPage, graphstore.AttributeVisibility}: {graphstore.KindPage},
+			{graphstore.KindPage, graphstore.AttributeState}:      {graphstore.KindPage},
+			{graphstore.KindPage, graphstore.TuplePartOf}:         {graphstore.KindPage},
 			{graphstore.KindSession, graphstore.TuplePartOf}:      {graphstore.KindSession},
 		},
 	}, {
@@ -979,19 +886,20 @@ func seededDrives(database *store.Store) []StoreDrive {
 		Database: database, Ready: func(t *testing.T) { appendTheMentionReceipt(t, database) },
 		Drive: func(t *testing.T) { publishTheLog(t, database) },
 		Counts: map[StoredKind][]string{
-			{graphstore.KindComment, graphstore.TupleDeliveredTo}: {"delivery"},
-			{graphstore.KindPage, graphstore.AttributeVisibility}: {graphstore.KindSession},
-			{graphstore.KindPage, graphstore.AttributeState}:      {graphstore.KindSession},
-			{graphstore.KindPage, graphstore.TuplePartOf}:         {graphstore.KindSession},
+			{graphstore.KindComment, graphstore.TupleDeliveredTo}:    {"delivery"},
+			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
+			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
+			{graphstore.KindPage, graphstore.AttributeVisibility}:    {graphstore.KindSession},
+			{graphstore.KindPage, graphstore.AttributeState}:         {graphstore.KindSession},
+			{graphstore.KindPage, graphstore.TuplePartOf}:            {graphstore.KindSession},
 		},
 	}}
 }
 
 // writeTheStore runs every drive of the store's writers: the ones over the history
 // seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
-// (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
-// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the outbox's late
-// record of a session's copy (lateCopyDrives), the seed (seedRunDrives), and the drives of the
+// (graphstoreDrives), the lens catalogue's writer (catalogueDrives), command-bar run creation and
+// expiry, the outbox's late record of a session's copy (lateCopyDrives), the seed (seedRunDrives), and the drives of the
 // sites whose packages import this one (ImportedDrives). It holds them to driving every site the
 // register of the store's writers lists (requireEveryListedSiteDriven). Each drive is the writer
 // itself and not a copy of what it writes. It answers how many tuples of each kind each drive
@@ -1001,7 +909,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, map[writtenKind][]string) {
 	t.Helper()
 	ctx := context.Background()
-	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t),
+	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), catalogueDrives(t),
 		commandBarRunDrives(t), lateCopyDrives(t), seedRunDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
@@ -1229,6 +1137,16 @@ func TestTheCensusAndItsSizingPrintTheSameWithTheMessageTablesGone(t *testing.T)
 	hideTheMessageTables(t, database)
 	if after := sizingCensus(t, database); after != before {
 		t.Errorf("with the message tables gone the census prints\n%s\nwant what it printed with them there:\n%s", after, before)
+	}
+}
+
+func hideTheMessageTables(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, table := range []string{"messages", "message_deliveries", "message_blocks", "message_block_state",
+		"message_block_refs", "message_send_request_keys", "user_agent_thread_dismissed"} {
+		if _, err := database.Pool.Exec(context.Background(), `alter table `+table+` rename to hidden_`+table); err != nil {
+			t.Fatalf("hide %s: %v", table, err)
+		}
 	}
 }
 

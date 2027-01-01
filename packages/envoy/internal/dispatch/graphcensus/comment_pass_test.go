@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type movedPost struct {
@@ -111,7 +113,7 @@ func requireCommentScope(t *testing.T, database *store.Store, id, what, project 
 	}
 }
 
-// The comment pass of the block-index tick's object pass (WriteOwedObjectNodes) states the node and
+// The comment pass of the block-index tick (WriteOwedCommentNodes) states the node and
 // the facts of every comment the bridge made from a message, rows that name no node: a moved issue
 // post, the root of a moved direct conversation and a session's reply in it, and a direct post
 // whose message has no event. Each node stands in its issue's project or between its conversation's
@@ -121,9 +123,6 @@ func requireCommentScope(t *testing.T, database *store.Store, id, what, project 
 // this one stated with no parties gets its conversation's parties too. Then the store census's
 // comparison of the comments with their nodes and the project census of the comments read no
 // difference, and the comment's own address resolves to it.
-//
-// The pass runs with a batch budget of one, which the four kinds spend on the issue the seed writes
-// with no node: the comments have a budget of their own.
 //
 // Before the pass the census reads each moved post as a row naming no node: so the test fails on a
 // pass that writes no comment, on a cause read off comment.created alone (the sentinel then causes
@@ -157,9 +156,8 @@ func TestTheCensusPassStatesEachNodelessCommentsGraphFacts(t *testing.T) {
 		t.Fatalf("before the pass the census reads %+v, want 4 moved comment rows naming no node and no row difference", comments)
 	}
 
-	pass, err := WriteOwedObjectNodes(ctx, database, 1)
-	if err != nil || pass.More {
-		t.Fatalf("the object pass of one batch answered %+v and %v, want the comments written on a budget of their own and none left", pass, err)
+	if _, more, err := WriteOwedCommentNodes(ctx, database, 1); err != nil || more {
+		t.Fatalf("the comment pass of one batch answered more %t and %v, want every comment written and none left", more, err)
 	}
 
 	requireCommentCause(t, database, issuePost.id, issueEvent)
@@ -192,5 +190,24 @@ func TestTheCensusPassStatesEachNodelessCommentsGraphFacts(t *testing.T) {
 		if err != nil || !found || node.ID != id {
 			t.Errorf("the address of moved post %s resolves to %+v (found %t, %v), want the post", id, node, found, err)
 		}
+	}
+}
+
+func TestTheCommentPassStopsAtItsBatchBound(t *testing.T) {
+	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
+	ctx := context.Background()
+	seedIdentityIssue(t, database, time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC), model.Actor{Kind: "user", ID: "alice"})
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comments (issue_key, author, body)
+		select 'IDEN-1', '{"kind":"user","id":"alice"}', 'Remark ' || n from generate_series(1, $1::int) n
+	`, backfillBatch+1); err != nil {
+		t.Fatalf("write one comment more than a batch holds, naming no node: %v", err)
+	}
+	if rows, more, err := WriteOwedCommentNodes(ctx, database, 1); err != nil || rows != backfillBatch || !more {
+		t.Fatalf("a pass of one batch answered %d row(s), more %t (%v), want %d and more", rows, more, err, backfillBatch)
+	}
+	if rows, more, err := WriteOwedCommentNodes(ctx, database, 1); err != nil || rows != 1 || more {
+		t.Fatalf("the next pass answered %d row(s), more %t (%v), want the one comment left and no more", rows, more, err)
 	}
 }

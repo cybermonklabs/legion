@@ -37,7 +37,7 @@
 ["TestTwoBuildsKeepADependencyBothWays"]	120
 ["TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk"]	120
 ["TestTwoBuildsKeepThePriorityMembersEqualToTheWalk"]	120
-["TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears"]	120
+["TestTwoBuildsLeaveNoDocumentNodeTheCensusNames"]	120
 ["TestTwoBuildsPassMessagesBothWays"]	120
 ["TestTwoBuildsReadAndEditEachOthersDocuments"]	120
 ["TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent"]	120

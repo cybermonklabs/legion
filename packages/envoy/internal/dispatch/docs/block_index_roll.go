@@ -115,7 +115,6 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 			(select event_id from block_index_event_cursors where build_commit = $1),
 			case when $2::bigint > 0 then coalesce(
 				(select max(event_id) from block_index_event_cursors where marking_rule = $3::integer),
-				(select event_id from graph_backfill_horizon where marking_rule = $3::integer),
 				$2::bigint) end),
 			coalesce((select another_build_seen from block_index_event_cursors where build_commit = $1), false)
 	`, s.buildCommit, safe, s.markingRule).Scan(&cursor, &seen); err != nil {
@@ -142,11 +141,6 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 		}
 		if full = read == blockIndexEventPage; full {
 			next = *last
-		}
-		if !owes {
-			if owes, err = graphcensus.EventsOweObjectPass(queued, tx, *cursor, next); err != nil {
-				return false, objectPassDebt{}, err
-			}
 		}
 		if len(comments) > 0 {
 			if err := refs.LockCommentOwners(queued, tx, comments); err != nil {
@@ -263,9 +257,7 @@ func (s *Service) startAgainFromTheFirstEvent(ctx context.Context, evidence bloc
 	return nil
 }
 
-const objectPassBatches = 4
-
-const orphanedNodesSwept = 20
+const commentPassBatches = 4
 
 const objectPassInterval = 10 * time.Minute
 
@@ -274,50 +266,24 @@ type objectPassDebt struct {
 	recorded *time.Time
 }
 
-func (s *Service) writeObjectNodesAnotherBuildWrote(ctx context.Context, tick *BlockIndexTick, debt objectPassDebt) (more bool, err error) {
+func (s *Service) writeCommentNodesAnotherBuildWrote(ctx context.Context, tick *BlockIndexTick, debt objectPassDebt) (more bool, err error) {
 	if !debt.owed {
 		return false, nil
 	}
-	pass, passErr := graphcensus.WriteOwedObjectNodes(ctx, s.store, objectPassBatches)
-	tick.ObjectNodes = int(pass.Rows)
-	more = pass.More
-	if pass.Moved != nil {
-		s.log().Error("dispatch: block index left rows whose node the store holds in another project", "error", pass.Moved)
-	}
-	failed := []error{passErr}
-	orphaned, err := graphcensus.OrphanedDocumentNodes(ctx, s.store.Pool, orphanedNodesSwept+1)
-	failed = append(failed, err)
-	more = more || len(orphaned) > orphanedNodesSwept
-	for _, ref := range orphaned[:min(len(orphaned), orphanedNodesSwept)] {
-		switch err := graphcensus.StateOrphanedGone(ctx, s.store, ref); {
-		case errors.Is(err, graphcensus.ErrNotOrphaned):
-			s.log().Info("dispatch: block index left a document node it read as orphaned", "node", ref, "reason", err)
-		case err != nil:
-			failed = append(failed, fmt.Errorf("state the orphaned node of %s gone: %w", ref, err))
-		default:
-			tick.OrphansGone++
-		}
-	}
-	if staleLensesGone, err := graphcensus.StateStaleLensesGone(ctx, s.store); err != nil {
-		failed = append(failed, fmt.Errorf("state the stale lenses gone: %w", err))
-	} else {
-		tick.StaleLensesGone = staleLensesGone
-	}
-	switch err := errors.Join(failed...); {
+	rows, more, err := graphcensus.WriteOwedCommentNodes(ctx, s.store, commentPassBatches)
+	tick.PassComments = int(rows)
+	switch {
 	case err != nil:
-		return more, fmt.Errorf("write the nodes of the rows another build wrote: %w", err)
-	case more:
+		return more, fmt.Errorf("write the nodes of the comments another build wrote: %w", err)
+	case more || debt.recorded == nil:
 		return more, nil
-	}
-	if debt.recorded == nil {
-		return false, nil
 	}
 	s.objectPassFinished.Store(s.now().UnixNano())
 	if _, err := s.store.Pool.Exec(ctx, `
 		update block_index_event_cursors set object_nodes_owed_at = null
 		where build_commit = $1 and object_nodes_owed_at = $2
 	`, s.buildCommit, *debt.recorded); err != nil {
-		return false, fmt.Errorf("clear this build's debt of the object pass: %w", err)
+		return false, fmt.Errorf("clear this build's debt of the comment pass: %w", err)
 	}
 	return false, nil
 }

@@ -131,12 +131,6 @@ type Uncaused struct {
 	mark     int64
 	baseAt   int
 	sentinel bool
-	appended *int64
-}
-
-func Counting(write Uncaused, appended *int64) Uncaused {
-	write.appended = appended
-	return write
 }
 
 type UncausedTuple struct {
@@ -258,7 +252,7 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	queueAppend(b, appending{
 		tuples: len(write.Tuples), tuple: stated,
 		nodes: write.Nodes, mark: write.mark, baseAt: write.baseAt,
-		cause: &event, sentinel: write.sentinel, appended: write.appended,
+		cause: &event, sentinel: write.sentinel,
 		run: b.Run(), changes: changes,
 	})
 }
