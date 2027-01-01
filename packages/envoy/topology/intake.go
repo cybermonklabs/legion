@@ -54,11 +54,11 @@ func Intake(copies int) [2]Store {
 				durable(IntakeGitHubDurable, IntakeGitHubSubjects, intakeGitHubUnacknowledged),
 				durable(IntakeSlackDurable, IntakeSlackSubjects, intakeSlackUnacknowledged),
 			},
-			Owner: owner, Source: source, Global: StandsInGlobal,
+			Owner: owner, Source: source,
 		},
 		{
 			Object: &nats.ObjectStoreConfig{Bucket: IntakeBodiesBucket, Storage: nats.FileStorage, Replicas: copies, MaxBytes: IntakeBodiesBytes},
-			Owner:  owner, Source: source, Global: StandsInGlobal,
+			Owner:  owner, Source: source,
 		},
 	}
 }

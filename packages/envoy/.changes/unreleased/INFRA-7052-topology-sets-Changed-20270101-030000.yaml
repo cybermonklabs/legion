@@ -6,7 +6,9 @@ body: |-
   readers of the log. It no longer makes or checks `envoy_session_records`, and it makes neither of fan-out's
   two stores. `--set native` takes the stores of the native servers. `--set one` takes every
   store, as a run did before, and the sixteen readers. The AWS topology job passes `--set one`. With
-  `--stores`, a run takes the sixteen readers only where `--set` is given too.
+  `--stores`, a run takes the sixteen readers only where `--set` is given too. A store that `--set one`
+  makes on a hub without accounts stays in the hub's single account, so set up planned accounts before
+  the first run with it.
 
   A run ends before it reads or changes a store where the name of the servers' cluster does not fit the
   set: a cluster is native if `native` is one of the words between the hyphens of its name. A store that

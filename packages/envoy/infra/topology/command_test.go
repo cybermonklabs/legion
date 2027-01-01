@@ -32,15 +32,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// TestMain lets an apply make every store in $G, the one account of these hubs. A test of the default
-// unsets the variable.
-func TestMain(m *testing.M) {
-	if err := os.Setenv(newStoresInGlobal, "all"); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	os.Exit(cmdtest.Main(m))
-}
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 const (
 	listedAccount   = "system:serviceaccount:envoy:topology"
