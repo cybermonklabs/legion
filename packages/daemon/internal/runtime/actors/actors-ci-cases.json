@@ -27,7 +27,8 @@
     "TestADeadAgentIsStartedOnlyAfterItsLauncherAnswersTheStop",
     "TestFailedAgentStartsAlertAfterFifteenMinutesAndEachRestartIsRecorded",
     "TestADrainSuspendsTheActorAndResumesTheSameProcess",
-    "TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate"
+    "TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate",
+    "TestAStaleCrashOrTheLossOfASleepingActorsWorkerStartsNoRecovery"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

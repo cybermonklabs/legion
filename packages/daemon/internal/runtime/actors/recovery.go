@@ -53,20 +53,21 @@ const maxRestarts = 200
 const failedStartsAlertAfter = 15 * time.Minute
 
 // Worker is the worker that the owner let the actor's activation run on, as it recorded it from the
-// ResumeActor answer before the actor ran: the activation, the template it ran under, its worker pod
-// and node, and the node's UID and Compute Engine instance, which StopProof.Locate completes. After a
-// crash the owner confirms that this exact worker stopped. It never takes a worker from a later
-// read: after a node loss Agent Substrate releases the assignment while the old execution may still
-// run.
+// ResumeActor answer: the activation, the template it ran under, its worker pod and node, the node's
+// UID and Compute Engine instance, which StopProof.Locate completes, and when the owner recorded it.
+// After a crash the owner confirms that this exact worker stopped. It never takes a worker from a
+// later read: after a node loss Agent Substrate releases the assignment while the old execution may
+// still run. A crash event from before Since is of an earlier activation, and starts no recovery.
 type Worker struct {
 	Activation string `json:"activation,omitempty"`
 	Template   string `json:"template,omitempty"`
 	substrate.Placement
-	NodeUID    string `json:"nodeUid,omitempty"`
-	Project    string `json:"project,omitempty"`
-	Zone       string `json:"zone,omitempty"`
-	Instance   string `json:"instance,omitempty"`
-	InstanceID uint64 `json:"instanceId,omitempty"`
+	NodeUID    string    `json:"nodeUid,omitempty"`
+	Project    string    `json:"project,omitempty"`
+	Zone       string    `json:"zone,omitempty"`
+	Instance   string    `json:"instance,omitempty"`
+	InstanceID uint64    `json:"instanceId,omitempty"`
+	Since      time.Time `json:"since,omitzero"`
 }
 
 // Restart is one restart that the owner recorded: of the actor (Role empty), warm or cold, or of
@@ -231,7 +232,7 @@ func refOf(owner Owner) substrate.Ref {
 }
 
 func (r *Runtime) workerOf(ctx context.Context, owner Owner, actor substrate.Actor) Worker {
-	worker := Worker{Activation: actor.ActivationUID, Template: actor.Template, Placement: actor.Placement}
+	worker := Worker{Activation: actor.ActivationUID, Template: actor.Template, Placement: actor.Placement, Since: r.now()}
 	if r.stopProof == nil || actor.Placement.PodUID == "" {
 		return worker
 	}
@@ -241,7 +242,7 @@ func (r *Runtime) workerOf(ctx context.Context, owner Owner, actor substrate.Act
 			"actor", owner.Name, "activation", actor.ActivationUID, "pod", actor.Placement.Pod, "node", actor.Placement.Node, "error", err)
 		return worker
 	}
-	located.Activation, located.Template, located.Placement = actor.ActivationUID, actor.Template, actor.Placement
+	located.Activation, located.Template, located.Placement, located.Since = actor.ActivationUID, actor.Template, actor.Placement, worker.Since
 	return located
 }
 
@@ -440,22 +441,40 @@ func (r *Runtime) MoveReleased(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// ActorCrashed takes Agent Substrate's ate.actor.crashed event of the actor uid, from the route of
-// actor events: the owner starts the actor's recovery. An actor event never ends a transition that
-// the owner started; a recovery waits for the confirmation that the recorded worker stopped.
-func (r *Runtime) ActorCrashed(ctx context.Context, uid, reason string) error {
+// ActorCrashed takes Agent Substrate's ate.actor.crashed event of the actor uid, written at at (zero
+// when the event names no time), from the route of actor events: the owner starts the actor's
+// recovery. An event for an actor recorded asleep, or from before the recorded worker's Since, is of
+// an earlier activation and starts none. An actor event never ends a transition that the owner
+// started; a recovery waits for the confirmation that the recorded worker stopped.
+func (r *Runtime) ActorCrashed(ctx context.Context, uid, reason string, at time.Time) error {
 	owner, ok, err := r.owners.ByUID(ctx, uid)
 	if err != nil || !ok || owner.Deleting() {
 		return err
 	}
-	r.log.Warn("actor runtime: Agent Substrate reports an actor crashed", "actor", owner.Name, "uid", uid, "reason", reason)
 	defer r.lock(owner.Key)()
+	if records, ok := r.recoveryRecords(); ok {
+		_, sleep, rec, err := records.Recovery(ctx, uid)
+		if err != nil {
+			return fmt.Errorf("read the record of the crashed actor %s: %w", owner.Name, err)
+		}
+		if asleep(sleep) || !at.IsZero() && at.Before(rec.Worker.Since) {
+			r.log.Info("actor runtime: a crash event names an actor that sleeps, or an earlier activation of it; it starts no recovery",
+				"actor", owner.Name, "uid", uid, "crashed", at, "since", rec.Worker.Since, "suspended", sleep.Suspended)
+			return nil
+		}
+	}
+	r.log.Warn("actor runtime: Agent Substrate reports an actor crashed", "actor", owner.Name, "uid", uid, "reason", reason, "crashed", at)
 	return r.recoverLocked(ctx, owner, CauseCrashed)
 }
 
-// WorkerGone takes a Kubernetes watch event that the worker pod podUID, or the node, was deleted:
-// each actor whose recorded worker it names starts its recovery, or checks again for the stop of
-// its old worker when its recovery waits for that.
+func asleep(sleep Sleep) bool {
+	return sleep.Suspended && sleep.Transition == ""
+}
+
+// WorkerGone takes a Kubernetes watch event that the worker pod podUID ended or was deleted, or that
+// the node was deleted: each actor whose recorded worker it names starts its recovery, or checks
+// again for the stop of its old worker when its recovery waits for that. An actor recorded asleep
+// is skipped: no activation of it runs on that worker.
 func (r *Runtime) WorkerGone(ctx context.Context, podUID, node string) error {
 	records, ok := r.recoveryRecords()
 	if !ok || podUID == "" && node == "" {
@@ -465,24 +484,36 @@ func (r *Runtime) WorkerGone(ctx context.Context, podUID, node string) error {
 	if err != nil {
 		return err
 	}
+	names := func(worker Worker) bool {
+		return podUID != "" && worker.PodUID == podUID || node != "" && worker.Node == node
+	}
 	var errs []error
 	for _, listed := range owners {
 		if listed.UID == "" || listed.Deleting() {
 			continue
 		}
-		_, _, rec, err := records.Recovery(ctx, listed.UID)
+		_, sleep, rec, err := records.Recovery(ctx, listed.UID)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if podUID != "" && rec.Worker.PodUID == podUID || node != "" && rec.Worker.Node == node {
-			func() {
-				defer r.lock(listed.Key)()
-				if err := r.recoverLocked(ctx, listed, CauseWorkerGone); err != nil && !errors.Is(err, ErrStopUnconfirmed) {
-					errs = append(errs, err)
-				}
-			}()
+		if asleep(sleep) || !names(rec.Worker) {
+			continue
 		}
+		func() {
+			defer r.lock(listed.Key)()
+			owner, sleep, rec, err := records.Recovery(ctx, listed.UID)
+			switch {
+			case err != nil:
+				errs = append(errs, err)
+				return
+			case asleep(sleep) || !names(rec.Worker):
+				return
+			}
+			if err := r.recoverLocked(ctx, owner, CauseWorkerGone); err != nil && !errors.Is(err, ErrStopUnconfirmed) {
+				errs = append(errs, err)
+			}
+		}()
 	}
 	return errors.Join(errs...)
 }

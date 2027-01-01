@@ -227,7 +227,7 @@ func TestACrashedActorIsRevertedOnlyAfterItsOldWorkerIsConfirmedStopped(t *testi
 		t.Fatal(err)
 	}
 	for range 3 {
-		if err := g.r.ActorCrashed(g.ctx, actor.UID, "the worker stopped"); !errors.Is(err, ErrStopUnconfirmed) {
+		if err := g.r.ActorCrashed(g.ctx, actor.UID, "the worker stopped", time.Now()); !errors.Is(err, ErrStopUnconfirmed) {
 			t.Fatalf("a crash with no confirmed stop answered %v, not ErrStopUnconfirmed", err)
 		}
 		if err := g.r.WorkerGone(g.ctx, worker.PodUID, worker.Node); err != nil {
@@ -246,7 +246,7 @@ func TestACrashedActorIsRevertedOnlyAfterItsOldWorkerIsConfirmedStopped(t *testi
 	}
 	proof.confirm(StopCompute)
 	from := len(g.callLog())
-	if err := g.r.ActorCrashed(g.ctx, actor.UID, "the worker stopped"); err != nil {
+	if err := g.r.ActorCrashed(g.ctx, actor.UID, "the worker stopped", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := lifecycleCalls(g, from), []string{"RevertActor", "UpdateActor " + issueColdTemplate, "ResumeActor"}; !slices.Equal(got, want) {
@@ -408,4 +408,39 @@ func TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate(t *testing.T)
 		t.Fatalf("the actor runs on template %q after the wake, not %q", rec.Worker.Template, releasedTemplate)
 	}
 	untilBoots(t, g, 2)
+}
+
+func TestAStaleCrashOrTheLossOfASleepingActorsWorkerStartsNoRecovery(t *testing.T) {
+	g, owners, proof := newRecoveryRig(t)
+	proof.confirm(StopCompute)
+	actor := spawnTester(t, g, owners)
+	worker := owners.recoveryOf(actor.UID).Worker
+	if worker.Since.IsZero() {
+		t.Fatalf("the spawn recorded no time for the worker of its activation: %+v", worker)
+	}
+	from := len(g.callLog())
+	if err := g.r.ActorCrashed(g.ctx, actor.UID, "an earlier activation", worker.Since.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if calls := lifecycleCalls(g, from); len(calls) != 0 {
+		t.Fatalf("a crash event from before the recorded activation called %q", calls)
+	}
+	if sleep := owners.sleepOf(actor.UID); sleep.Transition != "" {
+		t.Fatalf("a crash event from before the recorded activation recorded the transition %+v", sleep)
+	}
+	suspendAsleep(t, g, owners, actor, true)
+	from = len(g.callLog())
+	if err := g.r.WorkerGone(g.ctx, worker.PodUID, worker.Node); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.ActorCrashed(g.ctx, actor.UID, "a crash after the save", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if calls := lifecycleCalls(g, from); len(calls) != 0 {
+		t.Fatalf("the loss of a sleeping actor's old worker called %q", calls)
+	}
+	if sleep := owners.sleepOf(actor.UID); !sleep.Suspended || sleep.Transition != "" {
+		t.Fatalf("the sleeping actor's record is %+v, want it asleep with no transition", sleep)
+	}
+	untilBoots(t, g, 1)
 }
