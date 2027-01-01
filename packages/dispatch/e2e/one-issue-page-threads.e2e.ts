@@ -302,6 +302,7 @@ test("on the new page an agent's note stands under All and a thread between agen
   }
 
   await openDetails(page);
+  await marginShell(page).getByRole("button", { exact: true, name: "Show the history" }).click();
   const history = marginShell(page).locator("[data-history-item]");
   for (const words of ["Planning started.", "Status: the plan is written."]) {
     await expect(history.filter({ hasText: words }).first(), words).toBeVisible();

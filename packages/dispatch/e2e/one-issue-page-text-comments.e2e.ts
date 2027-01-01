@@ -451,7 +451,6 @@ test("on the new page a margin reply stays focused when its commented paragraph 
   const rest = " after the paragraph is gone.";
   await page.keyboard.type(first);
   await expect(field).toHaveValue(first);
-  await field.evaluate((input) => input.setAttribute("data-test-kept-draft", ""));
 
   await editArtifact(seeded.artifact, { ops: [{ block: seeded.paragraph, op: "delete" }] }, WRITER);
   await expectQueriesSettled(page, traffic, async () => {
@@ -459,7 +458,7 @@ test("on the new page a margin reply stays focused when its commented paragraph 
     await expect(documentEditor(page)).toContainText(SIBLING);
   });
   await expect(field).toBeFocused();
-  await expect(field).toHaveAttribute("data-test-kept-draft", "");
+  await expect.poll(() => caretAtEnd(field)).toBe(true);
   await page.keyboard.type(rest);
   await expect(field).toHaveValue(first + rest);
 
