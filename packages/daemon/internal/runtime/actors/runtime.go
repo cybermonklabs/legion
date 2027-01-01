@@ -69,6 +69,10 @@ type Options struct {
 	// MergedHeads reads the merged heads of an issue for the read of its workspace before cleanup
 	// deletes its actor; nil reads none.
 	MergedHeads func(ctx context.Context, issue string) ([]string, error)
+	// OwnJobWaits says whether an agent of the issue's actor has an open declared wait for its own
+	// job (`task_wait.own_job`), from the daemon's one read of such waits, which also keeps a Legion
+	// v2 pod from sleep; SuspendHold reads it. Nil holds every actor from a suspend.
+	OwnJobWaits func(issue string) bool
 	// Alerts delivers the runtime's alerts; nil logs them only.
 	Alerts AlertSender
 	// ProbeInterval is Observe's interval; defaultProbeInterval when zero.
@@ -94,6 +98,7 @@ type Runtime struct {
 
 	issueRoles     []claim.Role
 	mergedHeads    func(ctx context.Context, issue string) ([]string, error)
+	ownJobWaits    func(issue string) bool
 	alerts         AlertSender
 	probeInterval  time.Duration
 	provisionBound time.Duration
@@ -151,7 +156,7 @@ func New(opts Options) (*Runtime, error) {
 		project: opts.Project, projectToken: projectToken, atespace: atespace,
 		substrate: opts.Substrate, owners: opts.Owners, verifier: opts.Verifier, actors: opts.Actors, rules: rules,
 		start: opts.Start, stopGrace: opts.StopGrace,
-		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, alerts: opts.Alerts,
+		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
 		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, log: opts.Log, now: opts.Now,
 		links: launcherconn.NewLinks(),
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
