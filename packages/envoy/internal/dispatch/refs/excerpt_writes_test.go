@@ -500,7 +500,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	}
 	before = after
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		updates = writeVersion(t, tx, measured, 4, large, func(b *store.WriteBatch) { ClearExcerpts(b, measured) })
+		updates = writeVersion(t, tx, measured, 4, large, func(b *store.WriteBatch) { olderBuildClearExcerpts(b, measured) })
 	})
 	if updates != mentions {
 		t.Fatalf("version 4, too large to cut, updated %d rows of refs; want each of its %d mentions once", updates, mentions)
@@ -953,7 +953,7 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 		}, 2},
 		{"the reconciliation's record of version 2", record(2), 2},
 		{"a version 3 too large to cut", func(tx pgx.Tx) {
-			writeVersion(t, tx, checked, 3, second, func(b *store.WriteBatch) { ClearExcerpts(b, checked) })
+			writeVersion(t, tx, checked, 3, second, func(b *store.WriteBatch) { olderBuildClearExcerpts(b, checked) })
 		}, 2},
 		{"the block-index pass at version 3", func(tx pgx.Tx) {
 			writePhase(t, tx, "record version 3", func(b *store.WriteBatch) { QueueRecordExcerpts(b, checked, 3, second.excerpts) })

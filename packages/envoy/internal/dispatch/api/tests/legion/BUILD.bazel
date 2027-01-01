@@ -14,7 +14,7 @@ go_test(
     data = glob(
         ["testdata/**"],
         allow_empty = True,
-    ) + API_DATA,  # keep
+    ) + API_DATA + ["//packages/daemon/internal/dispatch:api_calls_test.go"],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
@@ -90,7 +90,6 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legiontest",
-        "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",

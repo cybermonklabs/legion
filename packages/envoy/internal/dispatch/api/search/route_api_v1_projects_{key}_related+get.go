@@ -27,7 +27,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).getRelated(arg0, arg1)
 	},
 	Successor: core.DeletedFor(http.MethodPost, "/projects/{key}/related-searches"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI, WriteNote: "Writes nothing: the related-item check reads the word counts the database keeps, or counts over search_items where those do not cover the project yet, and starts no refresh of the term statistics."},
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI, WriteNote: "Writes nothing: the related-item check reads the word counts the database keeps, or counts over search_items where those do not cover the project yet."},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.Suggestions{}, Params: apiaccess.RelatedQuery{},
 	},

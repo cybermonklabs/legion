@@ -14,7 +14,7 @@ var (
 )
 
 var (
-	InvalidRoleHolder = both("INVALID_ROLE_HOLDER", http.StatusBadRequest, "The role holders are invalid: for example holders is missing, or a holder names no role of an issue, a claim not of the issue, works_step without a claim, or an empty or malformed session, or names a role, claim or session twice.")
+	InvalidRoleHolder = v2Only("INVALID_ROLE_HOLDER", http.StatusBadRequest, "The role holders are invalid: for example holders is missing, or a holder names no role of an issue, a claim not of the issue, works_step without a claim, or an empty or malformed session, or names a role, claim or session twice.")
 )
 
 var (
@@ -28,7 +28,7 @@ var (
 
 var (
 	RoleHolderForbidden = both("ROLE_HOLDER_FORBIDDEN", http.StatusForbidden, "The caller may not make this Legion write: for example only a Legion daemon publishes an issue's role holders, only the project's own daemon publishes its controller or writes its Legion outages, and only that daemon or a person clears the controller.")
-	RoleHolderNotProven = both("ROLE_HOLDER_NOT_PROVEN", http.StatusForbidden, "The project records proven sessions, and the credential does not prove the session the daemon publishes as.")
+	RoleHolderNotProven = v2Only("ROLE_HOLDER_NOT_PROVEN", http.StatusForbidden, "The project records proven sessions, and the credential does not prove the session the daemon publishes as.")
 )
 
 var (
@@ -51,7 +51,7 @@ var (
 	EpochNotRaised = both(contracts.EpochNotRaisedCode, http.StatusConflict, "The Legion daemon's write names an epoch above its project's fence: raise the fence to that epoch before the first write that names it.")
 	FenceBusy      = v2Only(contracts.FenceBusyCode, http.StatusServiceUnavailable, "A raise of a project's Legion fence waited past its bound for a lock that another transaction holds, such as a write of the project's daemon or another raise. The fence is not raised.")
 
-	RoleHoldersChanged = both(contracts.RoleHoldersChangedCode, http.StatusConflict, "The write's expected_revision is not the revision of the issue's stored role-holder set, also where the write's holders are the stored ones. Nothing is stored.")
+	RoleHoldersChanged = v2Only(contracts.RoleHoldersChangedCode, http.StatusConflict, "The write's expected_revision is not the revision of the issue's stored role-holder set, also where the write's holders are the stored ones. Nothing is stored.")
 )
 
 // The Legion fence's refusals that name a fault of the caller's own build or credential, which no

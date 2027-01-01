@@ -165,7 +165,7 @@ var (
 			moved, _, err := ExcerptsMoved(ctx, q, fromID, version, held, excerpts)
 			return moved, err
 		},
-		clear: ClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
+		clear: olderBuildClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
 	}
 	mainBuild = excerptBuild{
 		previous: true, record: mainRecordExcerpts, queueRecord: mainQueueRecordExcerpts,
@@ -174,7 +174,7 @@ var (
 	}
 	wholeBuild = excerptBuild{
 		frozen: true, record: RecordExcerpts, queueRecord: wholeQueueRecordExcerpts, moved: wholeExcerptsMoved,
-		clear: ClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
+		clear: olderBuildClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
 	}
 )
 
@@ -1233,7 +1233,7 @@ func TestEachStampedRowHoldsTheCutOfEveryVersionSinceItsStamp(t *testing.T) {
 			s.mark(s.mains)
 			s.record(s.read(s.ours))
 		}},
-		{"main's rendered versions and ClearExcerpts among this build's versions", func(s *invariantSequence) {
+		{"main's rendered versions and an older build's clear of excerpts among this build's versions", func(s *invariantSequence) {
 			s.rendered(s.ours, 1, first)
 			s.rendered(s.mains, 2, second)
 			s.rendered(s.ours, 3, first)
@@ -2163,7 +2163,7 @@ func (twins excerptTwins) histories(t *testing.T) {
 					replacement.Queue(b)
 					OweExcerpts(b, document, number)
 					if byRow {
-						ClearExcerpts(b, document)
+						olderBuildClearExcerpts(b, document)
 					}
 				}
 			}

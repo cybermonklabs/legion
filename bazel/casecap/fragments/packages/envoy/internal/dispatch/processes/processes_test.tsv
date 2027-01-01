@@ -1,6 +1,7 @@
 ["TestAJoinARejoinAndAPruneEachNotifyMembership"]	300
 ["TestALapsedHeartbeatChecksTheKeysAgainBeforeTheProcessCountsAsLive"]	300
 ["TestALiveRowsHeartbeatChecksNoPeer"]	300
+["TestAProcessRegistersThisBuildsLegionStateIntake"]	300
 ["TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys"]	300
 ["TestARefreshAndALapsedHeartbeatAtOnceBothFinish"]	300
 ["TestARefreshWritesTheSchemaNumbersTheProcessServesNow"]	300
@@ -10,7 +11,6 @@
 ["TestARowAtTheDefaultsPredatesTheFleetColumns"]	300
 ["TestDeregisterDeletesTheRow"]	300
 ["TestDeregisterJoinsAHeartbeatCancelledBeforeRollback"]	300
-["TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned"]	300
 ["TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock"]	300
 ["TestLiveGoingRunShapeSerializesWithRegistration"]	300
 ["TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes"]	300

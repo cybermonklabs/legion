@@ -19,9 +19,8 @@
 // takes (docs.Service.authorize), its embedder's identity, and whether it stores files in a bucket;
 // and the owner lock protocol it serialises an owner's writers by (migration 20261115100924).
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
-// records whether the process takes the Legion daemons' observations from their state events
-// (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
-// project's starting point (EarlierLegionIntake), and the cutoff of a process with an enabled merge
+// records that the process takes the Legion daemons' observations from their state events
+// (LegionStateIntake, migration 20261118212431), and the cutoff of a process with an enabled merge
 // bot (Instance.MergeableReadSince, migration 20270101033000), which the delivery readers take.
 //
 // What a build must know of the builds beside it is a column of server_processes, and the question
@@ -164,29 +163,9 @@ const selectLive = `
 // LegionStateIntake is the Legion state intake this build registers in server_processes
 // (legion_state_intake, migration 20261118212431_legion_events; admit): 1, a build that writes the
 // Legion observations from each daemon's state events (legion.Intake) and reads a daemon's state
-// whole only for a reason it logs. A row at 0, the column's default, is written by a build before
-// this one, whose sampler reads each daemon's state whole every minute and writes its rows at its
-// own clock. While such a row is in the fleet (EarlierLegionIntake) the intake takes no
-// starting point, because that sampler can write over events applied after it.
+// whole only for a reason it logs. This build does not read it: an earlier release that runs beside
+// this one takes no starting point while a process is registered at 0, the column's default.
 const LegionStateIntake = 1
-
-const selectEarlierLegionIntake = `
-	select exists (
-		select from server_processes
-		where legion_state_intake = 0
-			and heartbeat_at > now() - make_interval(secs => $1))`
-
-// EarlierLegionIntake reports whether a process of a build before LegionStateIntake is in the
-// fleet: a server_processes row at legion_state_intake 0 that has heartbeated within
-// store.OwnerLockLegacyWindow of the database's now(), the same duration as PruneAge.
-// It stops counting when its heartbeat leaves that window or it is deregistered; no prune is needed.
-func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
-	var earlier bool
-	if err := pool.QueryRow(ctx, selectEarlierLegionIntake, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
-		return false, fmt.Errorf("read whether a Dispatch process of an earlier build is in the fleet: %w", err)
-	}
-	return earlier, nil
-}
 
 // SessionRecording is what this build registers in server_process_session_recording (admit): 1, each
 // use of an agent session is recorded in agent_sessions before the request writes anything. A
@@ -220,9 +199,8 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 // process's commit with it as it is: an unstamped build's empty commit is one build with every
 // other unstamped one, so a fleet of test binaries or devbox builds serves one build, and a fleet
 // that mixes stamped and unstamped processes does not. A step whose effect a process of another
-// build would undo or misread waits while this answers false: the check states settler's backlog
-// (api's checkStatesSettler.pass), the file text extractor's backlog lane (api's
-// RunFileTextExtractor) and the move of the parent pull requests
+// build would undo or misread waits while this answers false: the file text extractor's backlog lane
+// (api's RunFileTextExtractor) and the move of the parent pull requests
 // (delivery.Reconcile.ReadParentPullRequests).
 func EveryLiveServes(ctx context.Context, db store.Queryer, commit string) (bool, error) {
 	live, err := Live(ctx, db)

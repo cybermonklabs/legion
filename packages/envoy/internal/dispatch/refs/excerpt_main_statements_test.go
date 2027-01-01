@@ -92,7 +92,7 @@ func mainStoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, t
 	return excerpts, nil
 }
 
-func ClearExcerpts(b *store.WriteBatch, fromID string) {
+func olderBuildClearExcerpts(b *store.WriteBatch, fromID string) {
 	b.QueueLockWait("lock the reference excerpts of "+fromID, `
 		select 1 from refs where from_kind = 'artifact' and from_id = $1
 		order by to_kind, to_id

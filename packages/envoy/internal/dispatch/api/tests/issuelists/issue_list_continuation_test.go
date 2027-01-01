@@ -753,11 +753,12 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 // both sides of the stored priority, the pins, ref=, and the ancestor= set, alone and with key=. It
 // has no row for each key statement of the builder, since
 // TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead reads every one of them and holds its
-// keys, its order, its total and the reads of its plan. That test reads the ancestor= sets with no
-// project, so here they stand on the project route: a tree's list that lost its project would
-// answer the tree's issues of other projects. It also reads them with no named priority beside
-// own=true, so one row here has both: a list that took any priority for the one asked for would
-// answer every issue that states one.
+// keys, its order and its total, and
+// TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements the reads of its plan.
+// The first of the two reads the ancestor= sets with no project, so here they stand on the project
+// route: a tree's list that lost its project would answer the tree's issues of other projects. It
+// also reads them with no named priority beside own=true, so one row here has both: a list that
+// took any priority for the one asked for would answer every issue that states one.
 //
 // Each row reads the list without continuation=true whole by offset pages, then a first page with
 // continuation=true over continuationCorpus, and holds: the list read whole, the Go oracle's keys

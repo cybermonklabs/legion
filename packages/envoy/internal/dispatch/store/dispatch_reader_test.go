@@ -711,6 +711,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			continue
 		}
 		t.Run(history.name, func(t *testing.T) {
+			t.Parallel()
 			tx := readerTx(t, history.open(t))
 			columns := readColumnCensus(t, tx)
 			if unread := unreadColumns(columns); len(unread) > 0 {
@@ -1166,7 +1167,9 @@ func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 // per-step lock and pin are not what the test's first check is about.
 func applyTheFilesThrough(t *testing.T, st *Store, version int) {
 	t.Helper()
-	applyAboveWith(t, st, shippedMigrations(t), 0, version, applyRecheckingForTemplate)
+	if err := applyAboveWith(context.Background(), st, shippedMigrations(t), 0, version, applyRecheckingForTemplate); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestABootWithTheVersionTableGrantedWritesNoCatalogRow(t *testing.T) {
