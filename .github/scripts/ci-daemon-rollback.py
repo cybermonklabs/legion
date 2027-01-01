@@ -98,7 +98,7 @@ STAMPED_MIGRATION = re.compile(r"([0-9]{14})_.*\.up\.sql")
 # One read a minute: GITHUB_TOKEN's hourly budget is the repository's, shared by every job.
 POLL_SECONDS = 60
 START_SECONDS = 600
-WAIT_SECONDS = 79 * 60
+WAIT_SECONDS = 84 * 60
 
 # The template replay runs `go test -c` over replayPackages in the checker's module (replay.go,
 # replayMigrations), and each template those tests make takes one more migration. A change to any file
@@ -123,7 +123,9 @@ REPLAY_PACKAGES_SET = re.compile(r"(?<![\w.])replayPackages\s*(?:\[[^\]\n]*\]\s*
 # The build the replay's runner makes, whatever runs plan: ubuntu's amd64 runner with cgo.
 GO_ENV = {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOFLAGS": ""}
 GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Incomplete,Error,DepsErrors,EmbedFiles,TestEmbedFiles,XTestEmbedFiles"
-# The longest one tree's extraction or go list may take; then the closure is unknown.
+# The longest the closure of both trees may take, in the plan job and again in ci's wait; then it is
+# unknown, and the template replay runs. On GitHub's runner it took 58 to 60 s with go's module cache
+# empty, and 11 to 13 s with it full (#19718).
 CLOSURE_SECONDS = 300
 # The names of the files that state a module's or a workspace's dependencies.
 GO_MODULE_FILES = ("go.mod", "go.sum", "go.work", "go.work.sum")
@@ -227,17 +229,25 @@ def package_directory(path, packages, modules, closure=frozenset()):
         directory = posixpath.dirname(directory)
 
 
-def extract(commit, tree, beside):
+def seconds_left(deadline):
+    """The seconds before deadline, a time.monotonic() value; raise ClosureError when none are left."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise ClosureError(f"listing the closure took more than {CLOSURE_SECONDS} s")
+    return left
+
+
+def extract(commit, tree, beside, deadline):
     """Write commit's files into the new directory tree, as the replay's extractTree writes a tree."""
     # A blob:none clone, as the plan job's, holds few of the files, and fetches each file it reads by
     # itself. A diff that counts lines fetches the files that beside lacks in one request first.
     subprocess.run(["git", "--literal-pathspecs", "diff", "--numstat", "--no-renames", "--no-textconv", beside,
-                    commit], check=True, stdout=subprocess.DEVNULL, timeout=CLOSURE_SECONDS)
+                    commit], check=True, stdout=subprocess.DEVNULL, timeout=seconds_left(deadline))
     os.mkdir(tree)
     archive = subprocess.Popen(["git", "archive", "--format=tar", commit], stdout=subprocess.PIPE,
                                env=os.environ | {"GIT_NO_LAZY_FETCH": "1"})
     try:
-        unpacked = subprocess.run(["tar", "-x", "-C", tree], stdin=archive.stdout, timeout=CLOSURE_SECONDS)
+        unpacked = subprocess.run(["tar", "-x", "-C", tree], stdin=archive.stdout, timeout=seconds_left(deadline))
     finally:
         archive.stdout.close()
         archived = archive.wait()
@@ -297,12 +307,12 @@ def checker_dependencies(text):
     return sorted(directory for directory in directories if directory != CHECKER.rstrip("/"))
 
 
-def go_list(directory, *args):
+def go_list(directory, deadline, *args):
     """Run go in directory with the replay runner's build, as the replay's go finds its workspace."""
     env = {name: value for name, value in os.environ.items() if name not in ("GOWORK", *GO_ENV)} | GO_ENV
     try:
         result = subprocess.run(["go", *args], cwd=directory, env=env, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, timeout=CLOSURE_SECONDS)
+                                stderr=subprocess.PIPE, timeout=seconds_left(deadline))
     except (OSError, subprocess.SubprocessError) as error:
         raise ClosureError(f"go {args[0]}: {error}") from None
     if result.returncode:
@@ -310,7 +320,7 @@ def go_list(directory, *args):
     return os.fsdecode(result.stdout)
 
 
-def replay_closure(tree):
+def replay_closure(tree, deadline):
     """Return (directories, files) of tree: the directories of the packages in the template replay's
     closure, and the files it embeds or builds with (go.mod, go.sum, go.work, go.work.sum), as
     repository paths. Raise ClosureError when go cannot list all of them."""
@@ -321,7 +331,7 @@ def replay_closure(tree):
     except (OSError, UnicodeError, SyntaxError, ValueError) as error:
         raise ClosureError(f"the checker's source cannot be read: {error}") from None
     module = os.path.join(tree, directory)
-    out = go_list(module, "list", "-e", "-deps", "-test", "-json=" + GO_LIST_FIELDS, *roots)
+    out = go_list(module, deadline, "list", "-e", "-deps", "-test", "-json=" + GO_LIST_FIELDS, *roots)
     decoder, listed, position = json.JSONDecoder(), [], 0
     try:
         while (position := JSON_SPACE.match(out, position).end()) < len(out):
@@ -355,7 +365,7 @@ def replay_closure(tree):
                 files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
     if missing := [pattern for pattern in roots if pattern not in matched]:
         raise ClosureError(f"go list listed no package for {', '.join(missing)}")
-    workspace = go_list(module, "env", "GOWORK").strip()
+    workspace = go_list(module, deadline, "env", "GOWORK").strip()
     if workspace not in ("", "off"):
         if (work := inside(workspace)) is None:
             raise ClosureError(f"go uses the workspace {workspace}, outside the tree")
@@ -378,14 +388,14 @@ def replayed_changes(base, merge, paths):
     if not any(posixpath.basename(path) in GO_MODULE_FILES or package_directory(path, *listings[commit]) is not None
                for path in paths for commit in listings):
         return False, []
-    selected = []
+    selected, deadline = [], time.monotonic() + CLOSURE_SECONDS
     with tempfile.TemporaryDirectory() as scratch:
         beside = git("hash-object", "-t", "tree", "--stdin", data=b"").decode().strip()
         for commit in (merge, base):
             tree = os.path.join(scratch, commit)
             try:
-                extract(commit, tree, beside)
-                directories, files = replay_closure(tree)
+                extract(commit, tree, beside, deadline)
+                directories, files = replay_closure(tree, deadline)
             except (ClosureError, OSError, subprocess.SubprocessError) as error:
                 return True, [f"the template replay's Go closure at {commit} is unknown, so it runs: {error}"]
             beside = commit

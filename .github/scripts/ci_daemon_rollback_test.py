@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -1049,6 +1050,13 @@ class WorkflowTest(unittest.TestCase):
         self.assertLessEqual(jobs["plan"]["timeout-minutes"] + checks, rollback.WAIT_SECONDS // 60 + 4)
         self.assertLess(rollback.WAIT_SECONDS, wait_step()["timeout-minutes"] * 60)
 
+    def test_the_plan_job_and_the_wait_step_hold_the_closure_listing(self):
+        # plan lists the template replay's Go closure for up to CLOSURE_SECONDS: in the plan job after a
+        # checkout of up to 4 minutes, and in ci's wait before the wait starts (run_wait).
+        jobs = yaml.safe_load((WORKFLOWS / rollback.WORKFLOW).read_text())["jobs"]
+        self.assertLessEqual(4 * 60 + rollback.CLOSURE_SECONDS + 60, jobs["plan"]["timeout-minutes"] * 60)
+        self.assertLessEqual(rollback.CLOSURE_SECONDS + rollback.WAIT_SECONDS + 60, wait_step()["timeout-minutes"] * 60)
+
     def test_the_wrapper_finds_the_migrations_the_plan_selects_by(self):
         # plan selects the migration jobs by a change under MIGRATIONS; the wrapper they run finds the new
         # migrations by its own glob.
@@ -1469,8 +1477,9 @@ class ReplayClosureTest(unittest.TestCase):
         merge = self.repo.git("rev-parse", "HEAD")
         with tempfile.TemporaryDirectory() as scratch:
             tree = os.path.join(scratch, "tree")
-            rollback.extract(merge, tree, self.repo.git("hash-object", "-t", "tree", "/dev/null"))
-            directories, files = rollback.replay_closure(tree)
+            deadline = time.monotonic() + rollback.CLOSURE_SECONDS
+            rollback.extract(merge, tree, self.repo.git("hash-object", "-t", "tree", "/dev/null"), deadline)
+            directories, files = rollback.replay_closure(tree, deadline)
         listing = rollback.go_directories(merge)
         for path in (extra, helper):
             self.assertNotIn(rollback.package_directory(path, *listing, directories), directories)
@@ -1514,6 +1523,13 @@ class ReplayClosureTest(unittest.TestCase):
                         self.assertIn("is unknown, so it runs", reasons[-1])
 
     # Controls: what the closure does not hold selects nothing, and an import brings a package in.
+
+    def test_a_closure_that_outlasts_its_limit_runs_the_template_replay(self):
+        change = {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"}
+        self.assertSelectsNothing(self.base, change)
+        with patch.object(rollback, "CLOSURE_SECONDS", 0):
+            reasons = self.assertSelects(self.base, change)
+        self.assertIn("took more than 0 s", reasons[0])
 
     def test_a_change_outside_the_closure_selects_nothing(self):
         for path, text in ((UNRELATED, "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"),
