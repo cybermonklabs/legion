@@ -15,6 +15,15 @@ const OrderReadLimit = 4 * time.Second
 
 type orderReadKey struct{}
 
+type startedKey struct{}
+
+func startedAt(ctx context.Context, now time.Time) time.Time {
+	if at, ok := ctx.Value(startedKey{}).(time.Time); ok {
+		return at
+	}
+	return now
+}
+
 type orderUnread struct {
 	issue   string
 	holders []string
@@ -35,6 +44,7 @@ func (a *Admission) UseOrderRead(limit time.Duration, read func(context.Context)
 // after a read of the order. A read that fails or runs past the limit leaves the slot to the order the
 // daemon has.
 func (a *Admission) GiveByReadOrder(ctx context.Context, pass func(context.Context) error) error {
+	ctx = context.WithValue(ctx, startedKey{}, a.now())
 	var unread *orderUnread
 	err := pass(context.WithValue(ctx, orderReadKey{}, unread))
 	if !errors.As(err, &unread) {

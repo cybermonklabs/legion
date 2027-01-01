@@ -324,7 +324,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 }
 
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	op := &operation{Admission: a, fact: startFact(fact, a.now())}
+	op := &operation{Admission: a, fact: startFact(fact, startedAt(ctx, a.now()))}
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
 	switch read := fact.(type) {
 	case intake.RankOrder:
