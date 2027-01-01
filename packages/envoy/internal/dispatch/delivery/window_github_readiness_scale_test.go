@@ -818,14 +818,18 @@ func checkReadinessBatchContinuation(t *testing.T, pressure string) {
 		t.Helper()
 		if _, err := r.pool.Exec(ctx, `
 			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ($1, 'main', 'base', '{}', now()) on conflict do nothing;
+			values ($1, 'main', 'base', '{}', now()) on conflict do nothing`, repo); err != nil {
+			t.Fatal(err)
+		}
+		for _, insert := range []string{`
 			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, checked_at)
 			select $1, n, 'head-' || n, 'branch-' || n, 'main', 'open', now()
-			from generate_series($2::int, $3::int) n;
+			from generate_series($2::int, $3::int) n`, `
 			insert into pull_request_window_facts (repo, number, head_sha, github_readiness_invalidated_at)
-			select $1, n, 'head-' || n, now() from generate_series($2::int, $3::int) n`,
-			pgx.QueryExecModeSimpleProtocol, repo, first, first+count-1); err != nil {
-			t.Fatal(err)
+			select $1, n, 'head-' || n, now() from generate_series($2::int, $3::int) n`} {
+			if _, err := r.pool.Exec(ctx, insert, repo, first, first+count-1); err != nil {
+				t.Fatal(err)
+			}
 		}
 		fake.readinessRepos[repo] = true
 		for number := first; number < first+count; number++ {
