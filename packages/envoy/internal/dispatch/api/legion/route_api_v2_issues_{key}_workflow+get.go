@@ -10,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/workflow", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}},
+		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon, core.LegionTool}},
 		Sight:    core.SightPathForAPI, Read: core.ReadNoHistory,
 		Description: "Read one issue's selected plan, current custody, attempts, launches, report evidence, " +
 			"applicable check states, recorded delivery, open failure rounds, approval basis and exact asks and waits in one database snapshot. " +

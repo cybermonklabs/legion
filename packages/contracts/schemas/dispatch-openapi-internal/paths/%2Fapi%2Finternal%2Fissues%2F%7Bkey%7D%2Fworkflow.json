@@ -103,7 +103,8 @@
       "no_command": "program-only:task-workflow"
     },
     "x-programs": [
-      "the Legion daemon"
+      "the Legion daemon",
+      "the plugins' legion tool"
     ],
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,

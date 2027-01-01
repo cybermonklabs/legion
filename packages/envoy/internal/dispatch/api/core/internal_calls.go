@@ -14,6 +14,7 @@ type Program string
 const (
 	AnyProgram   Program = "any program"
 	LegionDaemon Program = "the Legion daemon"
+	LegionTool   Program = "the plugins' legion tool"
 )
 
 // InternalAddress is the address of a row under InternalPrefix. An empty Method or Pattern is the
