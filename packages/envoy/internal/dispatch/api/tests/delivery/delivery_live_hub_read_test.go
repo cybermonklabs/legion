@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"encoding/json"
 	"sync"
 	"testing"
 
@@ -120,20 +121,34 @@ func TestAChangeAfterAReadsPositionRecomputesTheViewAgain(t *testing.T) {
 	patchHubIssue(t, rig.Handler, "HUB-4", map[string]any{"title": "The first change"})
 	rig.PassQuiet(t)
 	point.Wait(t, "recompute read")
-	patchHubIssue(t, rig.Handler, "HUB-5", map[string]any{"title": "The second change"})
-	rig.WaitForEventCursor(t, apitest.EventHead(t, rig.Database), "the second change while the read is held")
+	apitest.SeedLegionObservation(t, rig.Database, "HUB", "HUB-5", legion.FieldPhase, `"implementing"`, rig.Clock.Now())
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "HUB")
+	rig.WaitFor(t, start, "the hub to take the notice of the new phase while the read is held", func(note core.DeliveryHubNoteForTest) bool {
+		return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel
+	})
 	point.proceed()
 
+	requirePhase := func(what string, columns json.RawMessage, want string) {
+		t.Helper()
+		var board core.LegionBoardResponseForTest
+		if err := json.Unmarshal(columns, &board.Columns); err != nil {
+			t.Fatalf("%s: decode the board's columns %s: %v", what, columns, err)
+		}
+		if got := testserver.LegionCard(t, board, "HUB-5").Phase; got != want {
+			t.Fatalf("%s shows HUB-5 in %q, want %q", what, got, want)
+		}
+	}
 	first := conn.Delta(t, "b")
-	testserver.RequireBoardTitles(t, "the first recompute's delta", first.Set["columns"], map[string]string{"HUB-4": "The first change", "HUB-5": "The person's root"})
+	testserver.RequireBoardTitles(t, "the first recompute's delta", first.Set["columns"], map[string]string{"HUB-4": "The first change"})
+	requirePhase("the first recompute's delta", first.Set["columns"], legion.PhaseAwaitingPerson)
 	held = testserver.ApplyLiveDelta(t, core.LegionBoardViewForTest, held, first)
 	rig.PassQuiet(t)
 	again := conn.Delta(t, "b")
-	testserver.RequireBoardTitles(t, "the second recompute's delta", again.Set["columns"], map[string]string{"HUB-4": "The first change", "HUB-5": "The second change"})
+	requirePhase("the second recompute's delta", again.Set["columns"], legion.PhaseImplementing)
 	landsOnBoard(t, rig, held, again)
 	rig.SettlePastQuiet(t)
 	if n := rig.RecomputesSince(start); n != 2 {
-		t.Fatalf("recomputes for a change and one after its read = %d, want 2", n)
+		t.Fatalf("recomputes for a change and a Legion notice after its read = %d, want 2", n)
 	}
 }
 
