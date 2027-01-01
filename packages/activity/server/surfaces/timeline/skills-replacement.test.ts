@@ -62,7 +62,7 @@ type Responses<Requests extends readonly Request[]> = { [Index in keyof Requests
 type Scenario = {
   group: Group;
   name: string;
-  run(client: Client, phase: Phase): Promise<void>;
+  run(client: Client, phase: Phase, options?: { sendAll?: boolean }): Promise<void>;
 };
 type Query = { sql: string; params: BoundParameters };
 type PhysicalEvidence = {
@@ -208,18 +208,27 @@ function scenario<const Requests extends readonly Request[]>({
   return {
     group,
     name,
-    async run(client, phase) {
-      // Every request is sent even after one fails, so the scenario still reads each recorded
-      // answer it needs and a fault in one answer fails only the rows that read it.
+    async run(client, phase, { sendAll = false } = {}) {
+      // A scenario stops at its first failed request unless `sendAll` is set. The replay rows set
+      // it, so a scenario still reads each recorded answer it needs and a fault in one answer fails
+      // only the rows that read it; the failure then names every failed request.
       const results: HttpResult[] = [];
-      let failed: { error: unknown } | undefined;
+      const failed: { request: string; error: unknown }[] = [];
       for (const req of requests)
         try {
           results.push(await client.get(req.route, req.selector));
         } catch (error) {
-          failed ??= { error };
+          if (!sendAll) throw error;
+          failed.push({ request: `${req.route}?${new URLSearchParams(req.selector)}`, error });
         }
-      if (failed) throw failed.error;
+      if (failed.length)
+        throw new AggregateError(
+          failed.map(({ error }) => error),
+          [
+            `${failed.length} of ${requests.length} requests failed in ${name}:`,
+            ...failed.map(({ request, error }) => `${request}: ${String(error)}`),
+          ].join("\n")
+        );
       assert.equal(results.length, requests.length, `Incomplete HTTP responses for ${name}`);
       check(phase, client.generation, results as Responses<Requests>);
     },
@@ -1650,7 +1659,7 @@ if (binary) {
           snapshot(entry.group, phase),
         ]);
         client.use(read);
-        await entry.run(client, phase);
+        await entry.run(client, phase, { sendAll: true });
       });
       byPhase.set(phase, run);
     }
@@ -1741,3 +1750,33 @@ if (binary) {
     }
   });
 }
+
+// A client that refuses every request shows how far a scenario goes after a failed request.
+function refusing(sent: Route[]): Client {
+  return {
+    generation: "refusing",
+    async get(route) {
+      sent.push(route);
+      throw new Error(`request ${sent.length} refused`);
+    },
+  };
+}
+
+test("Skills replacement native path stops each scenario at its first failed request", async () => {
+  const sent: Route[] = [];
+  const failures: Error[] = [];
+  await exercise(refusing(sent), "calls", "retained", failures);
+  const names = scenarios.filter(({ group }) => group === "calls").map(({ name }) => name);
+  expect(failures.map(({ message }) => message)).toEqual(names.map((name) => `retained: ${name}`));
+  expect(sent).toHaveLength(names.length);
+});
+
+test("Skills replacement scenario with send-all sends every request and names each failure", async () => {
+  const sent: Route[] = [];
+  const entry = requireValue(scenarios[0], "first scenario");
+  const error = await entry.run(refusing(sent), "retained", { sendAll: true }).catch((e) => e);
+  expect(error).toBeInstanceOf(AggregateError);
+  expect(sent.length).toBeGreaterThan(1);
+  expect(error.errors).toHaveLength(sent.length);
+  for (const index of sent.keys()) expect(error.message).toContain(`request ${index + 1} refused`);
+});
