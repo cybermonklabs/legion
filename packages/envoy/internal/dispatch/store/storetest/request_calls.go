@@ -398,6 +398,8 @@ const (
 	catalogueMessages = `insert into public.messages (id, issue_key, author, body, search, project_key, target) values
 		('` + catalogueMessageID + `', 'CAT-1', '{"kind":"user","id":"a"}', 'catalogueword', 'catalogueword', 'CAT', null),
 		('` + catalogueDirectMessageID + `', null, '{"kind":"user","id":"a"}', 'catalogueword', null, null, 'session:cat-session') on conflict do nothing`
+	catalogueDirectComment = `insert into public.comments (id, author, body, direct_session_id) values
+		('ca7a0000-0000-4000-8000-000000000009', '{"kind":"user","id":"a"}', 'A question to an agent.', 'cat-session') on conflict do nothing`
 	catalogueTextVersion = `insert into public.search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 		values ('comment', '` + catalogueCommentID + `', 'CAT', 1, 1, now(), 'catalogueword', 'event', 'catalogueword') on conflict do nothing`
 	catalogueSearchItems = `insert into public.search_items (kind, id, project_key, subject_project, author, written_at, node_kind, node_id, text, search)
@@ -565,6 +567,15 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_direct_message_keys": {
 		Rows:  []string{catalogueMessages},
 		Calls: ownerCalls(`select * from public.dispatch_direct_message_keys('a')`),
+	},
+	"dispatch_direct_root_keys": {
+		Rows:  []string{catalogueDirectComment},
+		Calls: ownerCalls(`select * from public.dispatch_direct_root_keys('a', array['cat-session'])`),
+	},
+	"dispatch_direct_root_sessions": {
+		Rows: []string{catalogueDirectComment},
+		Calls: ownerCalls(`select * from public.dispatch_direct_root_sessions('a', null)`,
+			`select * from public.dispatch_direct_root_sessions('a', array['cat-session'])`),
 	},
 	"dispatch_document_search_keys": {
 		Rows:  []string{catalogueProject, catalogueDocumentSearch},

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +26,7 @@ const (
 	keyLookupWholeDoc = `md5('the document of every block ask')::uuid`
 	keyLookupBlocks   = `array(select $1::text || label || 1 from ` + keyLookupLabels + `)`
 	keyLookupLinks    = `array(select 'https://prs.test/' || $1::text || label || 1 from ` + keyLookupLabels + `)`
+	keyLookupAgents   = `array(select 'agent ' || label from ` + keyLookupLabels + `)`
 	keyLookupNodes    = `array['SEEDA/' || $1::text, 'SEEDB/' || $1::text]`
 )
 
@@ -89,6 +91,31 @@ var keyLookupCases = []keyLookupCase{
 		call:   "public.dispatch_comment_anchor_keys(array[" + keyLookupDocument + "])",
 		rows: `select id::text from public.comments where id = any(array(
 			select found.id from public.dispatch_comment_anchor_keys(array[` + keyLookupDocument + `]) found))`,
+		held: []string{"hidden", "open", "unfilled"},
+	},
+	{
+		table: "comments", function: "dispatch_direct_root_keys", arguments: "text, text[]", result: "TABLE(id uuid)",
+		index: "comments_direct_roots", searched: "lower(", rowIndex: "comments_pkey",
+		key: "id::text",
+		insert: `insert into comments (author, body, direct_session_id)
+			select jsonb_build_object('kind', 'user', 'id', upper($1::text)), $2::text, 'agent ' || $2::text from generate_series(1, $3::int)`,
+		direct: `direct_session_id is not null and reply_to is null and author->>'kind' = 'user' and lower(author->>'id') = $1
+			and direct_session_id = any(` + keyLookupAgents + `)`,
+		call: "public.dispatch_direct_root_keys($1, " + keyLookupAgents + ")",
+		rows: `select id::text from public.comments where id = any(array(
+			select found.id from public.dispatch_direct_root_keys($1, ` + keyLookupAgents + `) found))`,
+		held: []string{"hidden", "open", "unfilled"},
+	},
+	{
+		table: "comments", function: "dispatch_direct_root_sessions", arguments: "text, text[]", result: "TABLE(direct_session_id text)",
+		index: "comments_direct_roots", searched: "lower(", rowIndex: "comments_pkey",
+		key: "direct_session_id",
+		insert: `insert into comments (author, body, direct_session_id)
+			select jsonb_build_object('kind', 'user', 'id', upper($1::text || ' to all')), $2::text, 'agent ' || $2::text || n from generate_series(1, $3::int) n`,
+		direct: `direct_session_id is not null and reply_to is null and author->>'kind' = 'user' and lower(author->>'id') = $1 || ' to all'`,
+		call:   "public.dispatch_direct_root_sessions($1 || ' to all', null)",
+		rows: `select direct_session_id from public.comments where id = any(array(select found.id from public.dispatch_direct_root_keys($1 || ' to all',
+			array(select named.direct_session_id from public.dispatch_direct_root_sessions($1 || ' to all', null) named)) found))`,
 		held: []string{"hidden", "open", "unfilled"},
 	},
 	{
@@ -352,6 +379,52 @@ func TestAKeyLookupKeepsTheIndexThatThePolicyTakesFromTheDirectCondition(t *test
 				}
 			}
 		})
+	}
+}
+
+func TestTheAgentsThatAPersonWroteToAreEachGivenOnce(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
+	index := slices.IndexFunc(keyLookupCases, func(lookup keyLookupCase) bool { return lookup.function == "dispatch_direct_root_sessions" })
+	posts := keyLookupCases[index]
+	posts.key = "id::text"
+	write := func(agent, label string, count int) {
+		posts.insert = `insert into comments (author, body, direct_session_id)
+			select jsonb_build_object('kind', 'user', 'id', $1::text), $2::text, ` + agent + ` from generate_series(1, $3::int) n`
+		posts.write(t, database, keyLookupOwner, label, count)
+	}
+	const agents, long = 150, 1000
+	write("'agent ' || to_char(n, 'FM000')", "open", agents)
+	write("'agent 070'", "open", long)
+	write("'agent 070 in secret'", "hidden", 100)
+	changeRow(t, database, "vacuum (analyze) public.comments")
+	all := make([]string, agents)
+	for n := range all {
+		all[n] = fmt.Sprintf("agent %03d", n+1)
+	}
+	readAsTextSearcher(t, database, Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, func(tx pgx.Tx) {
+		for named, want := range map[string][]string{
+			"null": all,
+			"array['agent 150', 'agent 070', 'agent 070', 'agent 070 in secret', 'agent nobody wrote to', null]": {"agent 070", "agent 150"},
+			"'{}'": nil,
+		} {
+			rows, err := tx.Query(t.Context(), "select * from public.dispatch_direct_root_sessions($1, "+named+") order by 1", keyLookupOwner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("of the agents %s the person wrote to %q, want %q", named, got, want)
+			}
+		}
+	})
+	if read := posts.reads(t, database, true, "select * from public.dispatch_direct_root_sessions($1, null)"); read.whole != 0 || read.indexRows >= long {
+		t.Errorf("the agents of %d posts are found by %+v, want a walk that passes over most posts of a long conversation", agents+long, read)
 	}
 }
 

@@ -448,6 +448,9 @@ func TestTheLastEventOfASessionIsTheNewestTheReaderMaySee(t *testing.T) {
 	newest := sessions.write(t, database, []string{"worker"}, eventSeenByAll+", created_at = '2026-12-01T12:00:00Z'")
 	sessions.write(t, database, []string{"worker"}, eventSeenByAll+", created_at = '2026-12-01T11:00:00Z'")
 	hidden := sessions.write(t, database, []string{"worker", "secret"}, eventHidden+", created_at = '2026-12-01T13:00:00Z'")
+	reminders := sessions
+	reminders.kind = "check_in.reminded"
+	reminders.write(t, database, []string{"worker", "idle", "reminded"}, eventSeenByAll+", created_at = '2026-12-01T14:00:00Z'")
 	for _, reader := range []struct {
 		name   string
 		viewer Viewer
@@ -458,7 +461,7 @@ func TestTheLastEventOfASessionIsTheNewestTheReaderMaySee(t *testing.T) {
 		{"a member of it", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, []int64{oldest[1], hidden[0], hidden[1]}},
 	} {
 		readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {
-			got := readEventIDs(t, tx, sessions.of("array['worker', 'idle', 'secret', 'unknown', 'worker']::text[]"))
+			got := readEventIDs(t, tx, sessions.of("array['worker', 'idle', 'secret', 'reminded', 'unknown', 'worker']::text[]"))
 			if !slices.Equal(got, reader.want) {
 				t.Errorf("%s: the sessions' last events are %v, want %v", reader.name, got, reader.want)
 			}

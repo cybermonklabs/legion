@@ -30,6 +30,8 @@ func matchRequestRules(t *testing.T, rendered map[string]bool) {
 		"20261229080519_content_key_lookups.down":            func() (string, error) { return RowSecurityKeyLookupDownSQL(), nil },
 		"20261231190002_missing_issue_names.up":              func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) },
 		"20261231190002_missing_issue_names.down":            func() (string, error) { return RowSecurityIssueNamesDownSQL(RowSecurityClasses) },
+		"20270101130200_agent_list_keys.up":                  RowSecurityAgentListKeysSQL,
+		"20270101130200_agent_list_keys.down":                RowSecurityAgentListKeysDownSQL,
 	} {
 		sql, err := render()
 		if err != nil {

@@ -65,17 +65,7 @@ var eventKeyReads = []eventKeyRead{
 	{"dispatch_issue_blocker_event_keys", "blocker_key text, through timestamptz", "text, timestamptz", eventsWhere(`t.type in ('issue.created', 'issue.updated', 'issue.closed')
      and t.payload->'blocked_by' @> jsonb_build_array(blocker_key)
      and t.created_at <= through`)},
-	{"dispatch_session_last_event_keys", "session_ids text[]", "text[]", `  select newest.id
-    from (select distinct s.id from unnest(session_ids) s(id)) s
-    cross join lateral (
-      select t.id
-        from public.events t
-       where t.actor->>'kind' = 'session' and t.actor->>'id' = s.id
-         and (%s)
-         and ` + ownerNamesAgentSQL("t.actor", "s.id") + `
-       order by t.created_at desc
-       limit 1
-    ) newest`},
+	sessionLastEventKeys(""),
 	{"dispatch_session_failed_delivery_event_keys", "session_id text, since timestamptz, through timestamptz", "text, timestamptz, timestamptz", eventsWhere(`t.actor->>'kind' = 'session' and t.type = 'message.delivery' and t.payload->>'state' = 'failed'
      and t.actor->>'id' = session_id
      and t.created_at >= since and t.created_at <= through`)},
@@ -102,6 +92,20 @@ var eventKeyReads = []eventKeyRead{
    where found.created_at >= since and found.created_at <= through`},
 }
 
+func sessionLastEventKeys(leftOut string) eventKeyRead {
+	return eventKeyRead{"dispatch_session_last_event_keys", "session_ids text[]", "text[]", `  select newest.id
+    from (select distinct s.id from unnest(session_ids) s(id)) s
+    cross join lateral (
+      select t.id
+        from public.events t
+       where t.actor->>'kind' = 'session' and t.actor->>'id' = s.id` + leftOut + `
+         and (%s)
+         and ` + ownerNamesAgentSQL("t.actor", "s.id") + `
+       order by t.created_at desc
+       limit 1
+    ) newest`}
+}
+
 const eventKeyHeader = `-- The operators that read inside an event's payload, its actor and its destinations are not leakproof, so a policy
 -- keeps a request's condition on them out of the indexes of events. Each function searches one of those indexes as the
 -- owner and gives only the ids of the events that the caller's policy admits. The owner's own work, which no policy
@@ -113,14 +117,18 @@ const eventKeyHeader = `-- The operators that read inside an event's payload, it
 // cannot prove from a parameter. One that takes an array of names keeps one plan, because PostgreSQL would plan its search
 // again at each call, and a read at a cut calls once a row.
 func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
+	functions, err := eventKeyFunctionsSQL(classes, eventKeyReads...)
+	return eventKeyHeader + functions, err
+}
+
+func eventKeyFunctionsSQL(classes RowSecurityList, reads ...eventKeyRead) (string, error) {
 	predicate, err := RowSecurityPredicate(classes, "events", "t", requestRowViewer.forFewRows())
 	if err != nil {
 		return "", err
 	}
 	readable := "not (select public.dispatch_request_role()) or (" + predicate + ")"
 	var sql strings.Builder
-	sql.WriteString(eventKeyHeader)
-	for _, read := range eventKeyReads {
+	for _, read := range reads {
 		plan := ""
 		if strings.HasPrefix(read.arguments, "text[]") {
 			plan = "\nset plan_cache_mode = force_generic_plan"
