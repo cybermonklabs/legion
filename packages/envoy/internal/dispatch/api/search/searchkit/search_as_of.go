@@ -40,9 +40,6 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
 		columns = "v.kind, v.id, v.issue_key, v.project_key, "
 	}
 	wanted := " and " + kinds.versionsOn("v.kind")
-	if ranksFirst {
-		wanted += SearchAsOfTextsOfProject
-	}
 	projection, ordinary, projected := "", "", ""
 	if kinds&(1<<searchCommentKind) == 0 {
 		projection = searchAsOfProjectedStatusComments(searchAsOfLiteral(versions))

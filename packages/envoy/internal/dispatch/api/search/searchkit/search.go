@@ -2088,7 +2088,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	if ranksFirst {
 		kinds, until := parameters.Kinds, deadline
 		if snapshot != "" {
-			left := func() time.Duration { return cmp.Or(s.MeaningStatementBound, until.Sub(boundClock.Now())) }
+			left := func() time.Duration { return cmp.Or(s.MeaningStatementBound, until.Add(bound).Sub(boundClock.Now())) }
 			if shared, err = s.shareSearchReads(ctx, apart, snapshot, parameters, embedding, identity, left); err != nil {
 				return searchPage{}, SearchEndedAt(err, bound)
 			}
@@ -2173,7 +2173,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		}
 	}
 	pageStarted := boundClock.Now()
-	left := deadline.Sub(pageStarted)
+	left := deadline.Add(bound).Sub(pageStarted)
 	if meaning && s.MeaningStatementBound > 0 {
 		left = s.MeaningStatementBound
 	}
@@ -2263,7 +2263,7 @@ func meaningStatementForSeveral(statements *searchMeaningForms, filtered bool) (
 }
 
 func meaningShapeAtACut(parameters SearchParameters) string {
-	if parameters.Project != "" {
+	if parameters.Project == "" {
 		return searchShapeMeaningAsOfScoped
 	}
 	return searchShapeMeaningAsOf
