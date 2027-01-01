@@ -402,7 +402,7 @@ func TestRunPublishesASystemEventOnTheIssueSubject(t *testing.T) {
 	if item.Source != "dispatch" || item.Topic != "notifications.dispatch.issue.TT.T-1.issue.pull_request_closed" {
 		t.Fatalf("source/topic = (%q, %q), want dispatch on notifications.dispatch.issue.TT.T-1.issue.pull_request_closed", item.Source, item.Topic)
 	}
-	if item.PayloadSummary != "T-1 issue pull request closed" {
+	if item.PayloadSummary != "T-1 issue pull_request_closed" {
 		t.Fatalf("payload summary = %q", item.PayloadSummary)
 	}
 	if err := item.Validate(); err != nil {
