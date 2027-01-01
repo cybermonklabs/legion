@@ -445,7 +445,7 @@ var sightUnreadOptions = map[string]string{}
 
 func sightListsKinds(route core.ApiRouteForTest) bool {
 	return slices.ContainsFunc([]string{"/me/inbox", "/me/answers", "/events", "/search", "/reference", "/nodes", "/graph"},
-		func(part string) bool { return strings.Contains(route.Pattern, part) })
+		func(part string) bool { return strings.Contains(sightRouteName(route), part) })
 }
 
 func sightKindFaults(stated map[string]string, route core.ApiRouteForTest, got []string) []string {
