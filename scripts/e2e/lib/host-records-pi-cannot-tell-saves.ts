@@ -99,6 +99,7 @@ async function requireSaid(host: PiHost, starts: number): Promise<void> {
   );
 }
 
+/** A session begins on an Oh My Pi without the function that tells when a line is saved, and starts there again. */
 export async function cannotTellSaves(scenarios: PiScenarios, dir: string): Promise<void> {
   const host = scenarios.pi(dir);
   host.extensionsBefore = [join(scenarios.rig.root, OLDER_BUILD)];
@@ -160,10 +161,12 @@ async function overAnOlderBuild(
   await host.capture("on-the-pinned-build");
 }
 
+/** A session of the base release, with its journal in a file, starts on an Oh My Pi without that function, and 73 hours after its first messages on the pinned one. */
 export function overAnOlderBuildInFiles(scenarios: PiScenarios, dir: string): Promise<void> {
   return overAnOlderBuild(scenarios, dir, "file");
 }
 
+/** The same with the journal in PostgreSQL. */
 export function overAnOlderBuildOnTheDatabase(scenarios: PiScenarios, dir: string): Promise<void> {
   return overAnOlderBuild(scenarios, dir, "sql");
 }
