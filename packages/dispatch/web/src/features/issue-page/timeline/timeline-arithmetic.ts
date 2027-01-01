@@ -121,8 +121,7 @@ export function forecasts(tasks: readonly TimelineTask[], now: number): Readonly
 export type Undated =
   | { readonly kind: "itself" }
   | { readonly kind: "circle"; readonly next: string }
-  | { readonly kind: "estimate" }
-  | { readonly kind: "date" };
+  | { readonly kind: "estimate" | "outside" | "date"; readonly cause: string };
 
 function circles(tasks: readonly TimelineTask[]): ReadonlyMap<string, Undated> {
   const open = new Map(
@@ -159,53 +158,86 @@ function circles(tasks: readonly TimelineTask[]): ReadonlyMap<string, Undated> {
 export function undatedTasks(tasks: readonly TimelineTask[]): ReadonlyMap<string, Undated> {
   const byKey = new Map(tasks.map((task) => [task.key, task]));
   const circled = circles(tasks);
-  const unestimated = (task: TimelineTask): boolean =>
-    task.done_at === null && (!task.in_plan || task.estimate_minutes === null);
   const reason = (task: TimelineTask): Undated | undefined => {
     const seen = new Set([task.key]);
     const next = [...task.needs];
-    let dateless = false;
-    for (let key = next.pop(); key !== undefined; key = next.pop()) {
+    let dateless: string | undefined;
+    for (let key = next.shift(); key !== undefined; key = next.shift()) {
       const need = byKey.get(key);
-      if (need === undefined || seen.has(key)) continue;
+      if (need === undefined || seen.has(key) || need.done_at !== null) continue;
       seen.add(key);
-      if (unestimated(need)) return { kind: "estimate" };
-      if (circled.has(key)) dateless = true;
-      if (need.done_at === null) next.push(...need.needs);
+      if (!need.in_plan) return { cause: need.label, kind: "outside" };
+      if (need.estimate_minutes === null) return { cause: need.label, kind: "estimate" };
+      if (circled.has(key)) dateless ??= need.label;
+      next.push(...need.needs);
     }
-    return dateless ? { kind: "date" } : undefined;
+    return dateless === undefined ? undefined : { cause: dateless, kind: "date" };
   };
   const undated = new Map<string, Undated>();
   for (const task of tasks) {
-    if (!task.in_plan || task.done_at !== null || task.estimate_minutes === null) continue;
-    const why = circled.get(task.key) ?? reason(task);
+    if (!task.in_plan || task.done_at !== null) continue;
+    const why =
+      circled.get(task.key) ?? (task.estimate_minutes === null ? undefined : reason(task));
     if (why !== undefined) undated.set(task.key, why);
   }
   return undated;
 }
 
 export interface Arrow {
-  readonly from: string;
-  readonly to: string;
   readonly at: number;
+  readonly from: string;
+  readonly start: number;
+  readonly to: string;
 }
 
 export function needArrows(
   tasks: readonly TimelineTask[],
-  planned: ReadonlyMap<string, Span>,
-  now: number
+  planned: ReadonlyMap<string, Span>
 ): readonly Arrow[] {
   const byKey = new Map(tasks.map((task) => [task.key, task]));
-  return tasks.flatMap((task): Arrow[] =>
-    task.done_at !== null
-      ? []
-      : [...new Set(task.needs)].flatMap((key) => {
-          const need = byKey.get(key);
-          return need === undefined || key === task.key || need.done_at !== null
-            ? []
-            : [{ at: planned.get(key)?.to ?? now, from: key, to: task.key }];
-        })
-  );
+  return tasks.flatMap((task): Arrow[] => {
+    const bar = planned.get(task.key);
+    if (task.done_at !== null || bar === undefined || bar.to <= bar.from) return [];
+    return [...new Set(task.needs)].flatMap((key) => {
+      const need = byKey.get(key);
+      const end = planned.get(key)?.to;
+      return need === undefined || key === task.key || need.done_at !== null || end === undefined
+        ? []
+        : [{ at: end, from: key, start: bar.from, to: task.key }];
+    });
+  });
+}
+
+export interface Waits {
+  readonly more: number;
+  readonly title: string;
+}
+
+export function waitsFor(
+  tasks: readonly TimelineTask[],
+  planned: ReadonlyMap<string, Span>
+): ReadonlyMap<string, Waits> {
+  const byKey = new Map(tasks.map((task) => [task.key, task]));
+  const waits = new Map<string, Waits>();
+  for (const task of tasks) {
+    const bar = planned.get(task.key);
+    if (taskState(task) !== "not_started" || bar === undefined || bar.to <= bar.from) continue;
+    const open = [...new Set(task.needs)].flatMap((key) => {
+      const need = byKey.get(key);
+      return need === undefined || key === task.key || need.done_at !== null ? [] : [need];
+    });
+    const last = open.reduce<TimelineTask | undefined>(
+      (held, need) =>
+        held === undefined ||
+        (planned.get(need.key)?.to ?? Number.NEGATIVE_INFINITY) >
+          (planned.get(held.key)?.to ?? Number.NEGATIVE_INFINITY)
+          ? need
+          : held,
+      undefined
+    );
+    if (last !== undefined) waits.set(task.key, { more: open.length - 1, title: last.label });
+  }
+  return waits;
 }
 
 export function pastDue(planned: Span | undefined, due: number | undefined): Span | undefined {
@@ -298,7 +330,11 @@ export function agentsAtOnce(
   now: number
 ): AgentsAtOnce {
   const open = new Set(
-    tasks.flatMap((task) => task.runs.filter(runOpen).flatMap((run) => run.session_id || []))
+    tasks.flatMap((task) =>
+      task.runs.flatMap((run) =>
+        runOpen(run) && (instant(run.started_at) ?? now) <= now ? run.session_id || [] : []
+      )
+    )
   ).size;
   const moments = agentMoments(tasks, now);
   const most = moments.reduce((highest, moment) => Math.max(highest, moment.total), open);

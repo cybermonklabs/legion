@@ -1,5 +1,5 @@
 import { issueRing } from "@legion/design/forms";
-import type { CSSProperties, ReactNode } from "react";
+import { type CSSProperties, type FocusEvent, Fragment, type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import type {
@@ -34,6 +34,7 @@ import {
   type TaskState,
   taskState,
   type Undated,
+  type Waits,
 } from "./timeline-arithmetic";
 import { TIMELINE_WORDS } from "./timeline-words";
 
@@ -77,7 +78,7 @@ const RINGS: Readonly<Record<TaskState, readonly [string, string]>> = {
 
 export const ROW = "grid min-w-0 min-[762px]:grid-cols-[300px_minmax(0,1fr)]";
 const NAME = "relative min-w-0 py-[7px] pr-3 pl-6 text-[13px] leading-[17px] max-[761px]:pb-0";
-const TRACK = "relative min-w-0 overflow-hidden";
+const TRACK = "relative min-w-0 overflow-x-clip overflow-y-visible";
 const FACTS = "block text-xs text-page-muted";
 const QUIET_FACTS = "block text-xs text-page-quiet";
 
@@ -269,6 +270,56 @@ export function OutputMarks({
   ));
 }
 
+function undrawn(output: TimelineOutput, now: number): output is TimelinePullRequest {
+  if (output.kind === "document" || output.state === "open") return false;
+  const marks = pullRequestMarks(output, now);
+  return marks.merged === undefined && marks.open === undefined && marks.waits === undefined;
+}
+
+function OutputLinks({
+  frame,
+  outputs,
+  tabbable,
+}: {
+  frame: Frame;
+  outputs: readonly TimelineOutput[];
+  tabbable: boolean;
+}): ReactNode {
+  const bare = outputs.filter((output) => undrawn(output, frame.now));
+  if (bare.length === 0) return null;
+  return (
+    <span className={`${FACTS} font-normal`} data-timeline-links="">
+      {bare.map((output, index) => {
+        const href = safeExternalHref(output.url);
+        const name = (
+          <>
+            <span {...authorText}>{`#${output.number} ${output.title}`}</span>
+            <span {...pageChrome}>{`, ${pullRequestState(output, frame)}`}</span>
+          </>
+        );
+        return (
+          <Fragment key={output.url}>
+            {index === 0 ? null : " · "}
+            {href === null ? (
+              name
+            ) : (
+              <a
+                className={`underline ${focusVisibleRing}`}
+                href={href}
+                rel="noreferrer"
+                tabIndex={tabbable ? undefined : -1}
+                target="_blank"
+              >
+                {name}
+              </a>
+            )}
+          </Fragment>
+        );
+      })}
+    </span>
+  );
+}
+
 function Hours({
   quiet,
   task,
@@ -329,9 +380,11 @@ function undatedWords(undated: Undated): string {
     case "circle":
       return TIMELINE_WORDS.no_date_circle(undated.next);
     case "estimate":
-      return TIMELINE_WORDS.no_date;
+      return TIMELINE_WORDS.no_date_estimate(undated.cause);
+    case "outside":
+      return TIMELINE_WORDS.no_date_outside(undated.cause);
     case "date":
-      return TIMELINE_WORDS.no_date_date;
+      return TIMELINE_WORDS.no_date_date(undated.cause);
   }
 }
 
@@ -346,8 +399,20 @@ function RunMark({
   name: string;
   style: CSSProperties | undefined;
 }): ReactNode {
+  const label = useRef<HTMLSpanElement | null>(null);
   if (style === undefined) return null;
   const rightward = Number.parseFloat(String(style.left)) > 50;
+  const fit = (event: FocusEvent<HTMLElement>) => {
+    const own = label.current;
+    const track = event.currentTarget.closest("[data-timeline-track]");
+    if (own === null || track === null) return;
+    const box = track.getBoundingClientRect();
+    own.style.transform = "";
+    own.style.maxWidth = `${box.width}px`;
+    const place = own.getBoundingClientRect();
+    const shift = Math.max(box.left - place.left, Math.min(0, box.right - place.right));
+    own.style.transform = shift === 0 ? "" : `translateX(${shift}px)`;
+  };
   return (
     <span
       className="group absolute block"
@@ -361,16 +426,18 @@ function RunMark({
         aria-label={name}
         className={`block size-full rounded-[1px] ${look} ${focusVisibleRing}`}
         data-timeline-run=""
+        onFocus={fit}
         role="img"
         tabIndex={-1}
         title={name}
       />
       <span
         aria-hidden="true"
-        className={`pointer-events-none absolute bottom-full z-4 mb-0.5 hidden rounded-xs bg-page-paper px-1 text-[11px] leading-3 whitespace-nowrap text-page-ink group-focus-within:block max-[761px]:top-full max-[761px]:bottom-auto max-[761px]:mt-0.5 max-[761px]:mb-0 ${
+        className={`pointer-events-none absolute bottom-full z-4 mb-0.5 hidden w-max rounded-xs bg-page-paper px-1 text-[11px] leading-3 text-page-ink group-focus-within:block max-[761px]:top-full max-[761px]:bottom-auto max-[761px]:mt-0.5 max-[761px]:mb-0 ${
           rightward ? "right-0" : "left-0"
         }`}
         data-timeline-run-name=""
+        ref={label}
       >
         {name}
       </span>
@@ -386,6 +453,7 @@ export function TaskRow({
   stop,
   task,
   undated,
+  waits,
 }: {
   changed: boolean;
   frame: Frame;
@@ -394,6 +462,7 @@ export function TaskRow({
   stop: boolean;
   task: TimelineTask;
   undated: Undated | undefined;
+  waits: Waits | undefined;
 }): ReactNode {
   const { axis, now } = frame;
   const state = taskState(task);
@@ -474,6 +543,11 @@ export function TaskRow({
             {agents === 0 ? null : TIMELINE_WORDS.agent_count(agents)}
           </span>
         )}
+        {waits === undefined ? null : (
+          <span className={quiet ? QUIET_FACTS : FACTS} data-timeline-waits="" {...pageChrome}>
+            {TIMELINE_WORDS.waits_for(waits.title, waits.more)}
+          </span>
+        )}
         <Hours quiet={quiet} task={task} used={used} />
         {back === 0 ? null : (
           <span
@@ -484,6 +558,7 @@ export function TaskRow({
             {TIMELINE_WORDS.sent_back(back)}
           </span>
         )}
+        <OutputLinks frame={frame} outputs={task.outputs} tabbable={false} />
       </div>
       <div
         className={`${TRACK} min-h-10 [--run-top:13px] max-[761px]:min-h-[26px] max-[761px]:[--run-top:4px]`}
@@ -595,6 +670,7 @@ export function OutputsRow({
     <div className={ROW} data-timeline-outputs="">
       <div className={`${NAME} pl-0 font-semibold`} {...pageChrome}>
         {TIMELINE_WORDS.outputs}
+        <OutputLinks frame={frame} outputs={outputs} tabbable />
       </div>
       <div className={`${TRACK} min-h-10 max-[761px]:min-h-[26px]`}>
         <Lines frame={frame} />

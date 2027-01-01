@@ -39,6 +39,7 @@ import {
   taskTimes,
   timeWindow,
   undatedTasks,
+  waitsFor,
   type Zoom,
 } from "./timeline-arithmetic";
 import { useTimelineKeys } from "./timeline-keys";
@@ -184,6 +185,7 @@ function TimelineChart({
     () => (closed === undefined ? undatedTasks(read.tasks) : undefined),
     [closed, read.tasks]
   );
+  const waits = useMemo(() => waitsFor(read.tasks, planned), [planned, read.tasks]);
   const tasks = useMemo(
     () =>
       only === undefined
@@ -214,7 +216,7 @@ function TimelineChart({
     when: (at) => `${day(at)} ${hours.format(at)}`,
   };
   const agents = agentsAtOnce(tasks, axis.from, Math.min(now, axis.to), now);
-  const arrows = needArrows(tasks, planned, now);
+  const arrows = needArrows(tasks, planned);
   const box = useRef<HTMLDivElement | null>(null);
   const head = useRef<HTMLDivElement | null>(null);
   const list = useRef<HTMLDivElement | null>(null);
@@ -247,19 +249,22 @@ function TimelineChart({
       box.current
         ?.querySelector(`[data-timeline-task="${CSS.escape(key)}"] [data-timeline-track]`)
         ?.getBoundingClientRect();
-    const drawn = arrows.flatMap(({ at, from, to }) => {
+    const place = (at: number) => Math.min(100, Math.max(0, share(axis, at))) / 100;
+    const tips = new Set<string>();
+    const drawn = arrows.flatMap(({ at, from, start, to }) => {
       const one = trackOf(from);
       const other = trackOf(to);
       if (one === undefined || other === undefined || other.top === one.top) return [];
-      const place = Math.min(100, Math.max(0, share(axis, at)));
-      const x = Math.round(one.left - frameBox.left + (one.width * place) / 100 + 5);
+      const x = Math.round(one.left - frameBox.left + one.width * place(at));
       const y = Math.round(one.top - frameBox.top + 18);
+      const toX = Math.round(other.left - frameBox.left + other.width * place(start) + 4);
       const down = other.top > one.top;
       const end = Math.round(other.top - frameBox.top + (down ? 12 : 24));
       const head = down ? end - 4 : end + 4;
-      return [`M${x - 5} ${y}H${x}V${end}M${x - 3} ${head}L${x} ${end}L${x + 3} ${head}`];
+      tips.add(`M${toX - 3} ${head}L${toX} ${end}L${toX + 3} ${head}`);
+      return [`M${x} ${y}H${toX}V${end}`];
     });
-    const next = drawn.join("");
+    const next = [...drawn, ...tips].join("");
     setPaths((held) => (held === next ? held : next));
   });
   useLayoutEffect(() => {
@@ -393,6 +398,7 @@ function TimelineChart({
               stop={task.key === stop}
               task={task}
               undated={undated?.get(task.key)}
+              waits={waits.get(task.key)}
             />
           ))}
         </div>

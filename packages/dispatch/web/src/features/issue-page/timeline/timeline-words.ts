@@ -1,6 +1,14 @@
 import type { TimelineRole } from "../../../api/types";
 import type { Since, TaskState, Zoom } from "./timeline-arithmetic";
 
+const TITLE_LENGTH = 40;
+
+function cut(title: string): string {
+  if (title.length <= TITLE_LENGTH) return title;
+  const space = title.slice(0, TITLE_LENGTH + 1).lastIndexOf(" ");
+  return `${title.slice(0, space > 0 ? space : TITLE_LENGTH).trimEnd()}…`;
+}
+
 export const TIMELINE_WORDS = {
   agents: "Agents",
   agents_most: (most: number) => `up to ${most} at once`,
@@ -19,10 +27,11 @@ export const TIMELINE_WORDS = {
   expected: (hours: string) => `${hours} expected`,
   key: "Key",
   merged_key: "Merged",
-  no_date: "no date: waits for a task without an estimate",
-  no_date_circle: (next: string) => `no date: waits in a circle with ${next}`,
-  no_date_date: "no date: waits for a task without a date",
+  no_date_circle: (next: string) => `no date: waits in a circle with ${cut(next)}`,
+  no_date_date: (cause: string) => `no date: waits for ${cut(cause)}, which waits in a circle`,
+  no_date_estimate: (cause: string) => `no date: waits for ${cut(cause)}, which has no estimate`,
   no_date_itself: "no date: waits for itself",
+  no_date_outside: (cause: string) => `no date: waits for ${cut(cause)}, which is not in the plan`,
   no_estimate: "no estimate",
   no_step: "No step running",
   not_in_plan: "not in the plan",
@@ -77,6 +86,8 @@ export const TIMELINE_WORDS = {
   stopped_key: "Stopped",
   tasks: "Tasks",
   unreadable: "Could not load the timeline.",
+  waits_for: (title: string, more: number) =>
+    more === 0 ? `waits for ${cut(title)}` : `waits for ${cut(title)} and ${more} more`,
   zoom: "Zoom",
   zooms: { all: "All", four_days: "4 days", two_weeks: "2 weeks" } satisfies Record<Zoom, string>,
 } as const;

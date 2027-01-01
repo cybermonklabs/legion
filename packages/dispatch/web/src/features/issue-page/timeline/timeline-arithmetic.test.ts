@@ -136,7 +136,7 @@ test("a task with no estimate has no forecast, and neither has a task that waits
   expect([...forecasts(tasks, NOW).keys()]).toEqual(["t3"]);
 });
 
-test("a task waits on one without an estimate through any open need, but not through a done one", () => {
+test("a task waits on the nearest task without an estimate or outside the plan through any open need, but not through a done one", () => {
   const tasks = [
     timelineTask("t1", { estimate_minutes: null }),
     timelineTask("t2", { needs: ["t1"] }),
@@ -149,21 +149,25 @@ test("a task waits on one without an estimate through any open need, but not thr
     timelineTask("t9", { needs: ["t8"] }),
     timelineTask("t10", { needs: ["x"] }),
     timelineTask("x", { estimate_minutes: null, in_plan: false }),
+    timelineTask("y", { estimate_minutes: null }),
+    timelineTask("t11", { needs: ["y", "t3"] }),
   ];
   const undated = undatedTasks(tasks);
-  expect([...undated.keys()].sort().map((key) => [key, undated.get(key)?.kind ?? "none"])).toEqual([
-    ["t10", "estimate"],
-    ["t2", "estimate"],
-    ["t3", "estimate"],
-    ["t7", "estimate"],
-    ["t8", "circle"],
-    ["t9", "circle"],
+  expect([...undated.keys()].sort().map((key) => [key, undated.get(key)])).toEqual([
+    ["t10", { cause: "Task x", kind: "outside" }],
+    ["t11", { cause: "Task y", kind: "estimate" }],
+    ["t2", { cause: "Task t1", kind: "estimate" }],
+    ["t3", { cause: "Task t1", kind: "estimate" }],
+    ["t7", { cause: "Task x", kind: "outside" }],
+    ["t8", { kind: "circle", next: "Task t9" }],
+    ["t9", { kind: "circle", next: "Task t8" }],
   ]);
 });
 
-test("a task that needs itself has no forecast and waits for itself, as a circle of any length does", () => {
+test("a task that needs itself has no forecast and waits for itself, with no estimate too, as a circle of any length does", () => {
   const tasks = [
     timelineTask("future", { label: "Future", needs: ["future"] }),
+    timelineTask("lone", { estimate_minutes: null, label: "Lone", needs: ["lone"] }),
     timelineTask("a", { label: "Build", needs: ["c"] }),
     timelineTask("b", { label: "Check", needs: ["a"] }),
     timelineTask("c", { label: "Ship", needs: ["b"] }),
@@ -173,10 +177,11 @@ test("a task that needs itself has no forecast and waits for itself, as a circle
   expect([...forecasts(tasks, NOW).keys()]).toEqual(["free"]);
   expect(Object.fromEntries(undatedTasks(tasks))).toEqual({
     a: { kind: "circle", next: "Ship" },
-    after: { kind: "date" },
+    after: { cause: "Build", kind: "date" },
     b: { kind: "circle", next: "Build" },
     c: { kind: "circle", next: "Check" },
     future: { kind: "itself" },
+    lone: { kind: "itself" },
   });
 });
 
@@ -191,7 +196,7 @@ test("a done task ends at its done time, and tasks not in the plan or in a cycle
   expect(Object.fromEntries(forecasts(tasks, NOW))).toEqual({ t2: { from: NOW, to: at(1) } });
 });
 
-test("an arrow goes from each unfinished need to each task that waits for it, at the need's forecast end", () => {
+test("an arrow goes from the forecast end of each unfinished need to the start of the bar of each task that waits for it", () => {
   const tasks = [
     timelineTask("late", { estimate_minutes: 60, needs: ["first", "second"] }),
     timelineTask("first", { estimate_minutes: 45 }),
@@ -199,15 +204,14 @@ test("an arrow goes from each unfinished need to each task that waits for it, at
     timelineTask("started", { needs: ["first"], runs: [timelineRun("plan", -1, 0)] }),
     timelineTask("x", { estimate_minutes: null, needs: ["second", "second"] }),
   ];
-  expect(needArrows(tasks, forecasts(tasks, NOW), NOW)).toEqual([
-    { at: at(0.75), from: "first", to: "late" },
-    { at: at(1), from: "second", to: "late" },
-    { at: at(0.75), from: "first", to: "started" },
-    { at: at(1), from: "second", to: "x" },
+  expect(needArrows(tasks, forecasts(tasks, NOW))).toEqual([
+    { at: at(0.75), from: "first", start: at(1), to: "late" },
+    { at: at(1), from: "second", start: at(1), to: "late" },
+    { at: at(0.75), from: "first", start: at(0.75), to: "started" },
   ]);
 });
 
-test("no arrow comes from a done need, to a done task, from a task to itself or from a task the read lacks; a need with no forecast points from now", () => {
+test("no arrow comes from a done need, to a done task, from a task to itself or from a task the read lacks, and none goes to a task with no bar; a need over its estimate points from now", () => {
   const tasks = [
     timelineTask("v", { estimate_minutes: null }),
     timelineTask("u", { estimate_minutes: 30, needs: ["v", "gone"] }),
@@ -215,8 +219,13 @@ test("no arrow comes from a done need, to a done task, from a task to itself or 
     timelineTask("e", { estimate_minutes: 30, needs: ["d"] }),
     timelineTask("f", { done_at: hoursFromNow(-1), needs: ["v"] }),
     timelineTask("s", { needs: ["s"] }),
+    timelineTask("over", { runs: [timelineRun("implement", -2, null)] }),
+    timelineTask("next", { estimate_minutes: 30, needs: ["over"] }),
+    timelineTask("spent", { needs: ["next"], runs: [timelineRun("implement", -3, -1)] }),
   ];
-  expect(needArrows(tasks, forecasts(tasks, NOW), NOW)).toEqual([{ at: NOW, from: "v", to: "u" }]);
+  expect(needArrows(tasks, forecasts(tasks, NOW))).toEqual([
+    { at: NOW, from: "over", start: NOW, to: "next" },
+  ]);
 });
 
 test("a forecast's part after the due date is past due, and one that ends by then has none", () => {
@@ -355,6 +364,13 @@ test("up to is the same whatever span the zoom draws", () => {
   const zoomed = agentsAtOnce(tasks, at(-96), NOW, NOW);
   expect([zoomed.most, agentsAtOnce(tasks, at(-121), NOW, NOW).most]).toEqual([2, 2]);
   expect(Math.max(...zoomed.slices.map((slice) => slice.total))).toBe(1);
+});
+
+test("a run that starts after now is not at work now and not among the most at once", () => {
+  const tasks = [
+    timelineTask("t1", { runs: [timelineRun("implement", 0.5, null, { session_id: "later" })] }),
+  ];
+  expect(agentsAtOnce(tasks, at(-4), NOW, NOW)).toMatchObject({ hours: 0, most: 0, open: 0 });
 });
 
 test("the agents' hours count each session's open time once, in every role, and no run without a session", () => {

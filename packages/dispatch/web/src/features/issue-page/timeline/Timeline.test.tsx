@@ -46,11 +46,11 @@ function IssueScope(): ReactNode {
 
 function renderTimeline(
   read: IssueTimeline | undefined,
-  props: Omit<TimelineProps, "issueKey"> = {}
-): RenderResult {
-  const client = new QueryClient({
+  props: Omit<TimelineProps, "issueKey"> = {},
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
+  })
+): RenderResult {
   if (read !== undefined) client.setQueryData(issueTimelineQuery(TIMELINE_KEY).queryKey, read);
   return render(
     <MemoryRouter>
@@ -154,12 +154,11 @@ test("each row says its state, its hours against its estimate, its agents and wh
     expect(says("c")).toContain(`by ${day(TIMELINE_NOW + 8 * HOUR)}`);
     expect(says("x")).toContain("1 agent");
     for (const key of ["d", "e", "x"]) expect(says(key)).not.toContain("by ");
-    expect(["c", "d", "e", "x"].map((key) => says(key).includes(TIMELINE_WORDS.no_date))).toEqual([
-      false,
-      false,
-      true,
-      false,
-    ]);
+    expect(
+      ["c", "d", "e", "x"].map((key) =>
+        says(key).includes(TIMELINE_WORDS.no_date_estimate("Task d"))
+      )
+    ).toEqual([false, false, true, false]);
     expect(
       keys.map((key) =>
         [...rowOf(view, key).querySelectorAll('[role="img"][aria-label^="Still expected"]')].map(
@@ -397,7 +396,7 @@ test("a closed issue's timeline ends at its closing, forecasts nothing, keeps it
     const says = (key: string) => rowOf(view, key).textContent ?? "";
     for (const key of keys) {
       expect(says(key)).not.toContain("by ");
-      expect(says(key)).not.toContain(TIMELINE_WORDS.no_date);
+      expect(says(key)).not.toContain("no date");
     }
     expect(view.container.querySelector('[aria-label^="Still expected"]')).toBeNull();
     expect(view.container.querySelector("[data-timeline-key]")?.textContent).not.toContain(
@@ -687,7 +686,7 @@ test("a started task with no estimate says no estimate, not that it waits for it
     expect(row.querySelector("[data-timeline-hours]")?.textContent).toBe(
       `1h · ${TIMELINE_WORDS.no_estimate}`
     );
-    expect(row.textContent).not.toContain(TIMELINE_WORDS.no_date);
+    expect(row.textContent).not.toContain("no date");
     expect(row.textContent).not.toContain("by ");
   } finally {
     view.unmount();
@@ -857,24 +856,40 @@ test("a forecast that ends by the due date draws nothing red", () => {
   }
 });
 
-test("a task that needs itself or waits in a circle has no forecast and says why, and a task after a circle waits for a task without a date", () => {
+test("a task with no date names the task it waits for and why that one has none, its title cut to fit", () => {
+  const long = "Rank the results by how often each word appears in a document";
   const view = renderTimeline(
     timelineRead([
       timelineTask("future", { label: "Future", needs: ["future"] }),
+      timelineTask("lone", { estimate_minutes: null, label: "Lone", needs: ["lone"] }),
       timelineTask("a", { label: "Build", needs: ["b"] }),
       timelineTask("b", { label: "Check", needs: ["a"] }),
       timelineTask("after", { label: "After", needs: ["b"] }),
+      timelineTask("rank", { estimate_minutes: null, label: long }),
+      timelineTask("show", { label: "Show", needs: ["rank"] }),
+      timelineTask("other", { estimate_minutes: null, in_plan: false, label: "Other work" }),
+      timelineTask("then", { label: "Then", needs: ["other"] }),
+      timelineTask("p", { estimate_minutes: null, label: "Pack", needs: ["q"] }),
+      timelineTask("q", { label: "Quote", needs: ["p"] }),
     ])
   );
   try {
     const says = (key: string) =>
       rowOf(view, key).querySelector(":scope > div > span.block.text-xs")?.textContent;
-    expect(["future", "a", "b", "after"].map(says)).toEqual([
-      TIMELINE_WORDS.no_date_itself,
-      TIMELINE_WORDS.no_date_circle("Check"),
-      TIMELINE_WORDS.no_date_circle("Build"),
-      TIMELINE_WORDS.no_date_date,
+    expect(["future", "lone", "a", "b", "after", "show", "then", "p", "q"].map(says)).toEqual([
+      "no date: waits for itself",
+      "no date: waits for itself",
+      "no date: waits in a circle with Check",
+      "no date: waits in a circle with Build",
+      "no date: waits for Check, which waits in a circle",
+      "no date: waits for Rank the results by how often each word…, which has no estimate",
+      "no date: waits for Other work, which is not in the plan",
+      "no date: waits in a circle with Quote",
+      "no date: waits in a circle with Pack",
     ]);
+    expect(rowOf(view, "lone").querySelector("[data-timeline-hours]")?.textContent).toBe(
+      TIMELINE_WORDS.no_estimate
+    );
     expect(view.container.querySelector('[aria-label^="Still expected"]')).toBeNull();
   } finally {
     view.unmount();
@@ -925,6 +940,188 @@ test("an arrow goes from each unfinished need to each task that waits for it, up
   } finally {
     view.unmount();
     rects.mockRestore();
+  }
+});
+
+test("each arrow leaves its own need's bar and runs into the start of the waiting task's bar, arrows into one task share one tip, and a task with no bar gets none", () => {
+  const keys = ["a", "b", "c", "d"];
+  const rects = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const row = this.closest("[data-timeline-task]")?.getAttribute("data-timeline-task");
+    const index = row === undefined || row === null ? -1 : keys.indexOf(row);
+    return index === -1
+      ? DOMRect.fromRect({ height: 600, width: 1300, x: 0, y: 0 })
+      : DOMRect.fromRect({ height: 40, width: 1000, x: 300, y: 100 + 50 * index });
+  });
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("a", { estimate_minutes: 60 }),
+      timelineTask("b", { estimate_minutes: 60 }),
+      timelineTask("c", { needs: ["a", "b"] }),
+      timelineTask("d", { estimate_minutes: null, needs: ["a"] }),
+    ])
+  );
+  try {
+    const d = view.container.querySelector("svg path[d]")?.getAttribute("d") ?? "";
+    const lines = [...d.matchAll(/M(-?\d+) (-?\d+)H(-?\d+)V(-?\d+)/g)].map(([, ...xy]) =>
+      xy.map(Number)
+    );
+    const tips = [...d.matchAll(/M(-?\d+) (-?\d+)L(-?\d+) (-?\d+)L/g)].map(([, , , x, y]) => [
+      Number(x),
+      Number(y),
+    ]);
+    const bar = rowOf(view, "c").querySelector<HTMLElement>('[aria-label^="Still expected"]');
+    const left = Number.parseFloat(bar?.style.left || bar?.parentElement?.style.left || "");
+    const start = Math.round(300 + (1000 * left) / 100 + 4);
+    const ends = ["a", "b"].map((key) => {
+      const need = rowOf(view, key).querySelector<HTMLElement>('[aria-label^="Still expected"]');
+      const from = Number.parseFloat(need?.style.left || need?.parentElement?.style.left || "");
+      const width = Number.parseFloat(need?.style.width || need?.parentElement?.style.width || "");
+      return Math.round(300 + (1000 * (from + width)) / 100);
+    });
+    expect(lines).toEqual([
+      [ends[0], 118, start, 212],
+      [ends[1], 168, start, 212],
+    ]);
+    expect(tips).toEqual([[start, 212]]);
+  } finally {
+    view.unmount();
+    rects.mockRestore();
+  }
+});
+
+test("a closed issue reopened in an open page reads its hours from Dispatch's time at once, not at the next minute", async () => {
+  await onFakeClock(async () => {
+    setSystemTime(TIMELINE_NOW);
+    noteDispatchTime(TIMELINE_NOW);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const read = timelineRead(
+      [timelineTask("t1", { runs: [timelineRun("implement", -1, null)] })],
+      { closed_at: hoursFromNow(0) }
+    );
+    const view = renderTimeline(read, {}, client);
+    try {
+      const name = () =>
+        rowOf(view, "t1")
+          .querySelector('[role="img"][aria-label^="Implement"]')
+          ?.getAttribute("aria-label");
+      expect(name()).toBe(`Implement 1h, started ${when(-1)}`);
+      await jump(HOUR);
+      act(() => {
+        client.setQueryData(issueTimelineQuery(TIMELINE_KEY).queryKey, {
+          ...read,
+          closed_at: null,
+        });
+      });
+      expect(name()).toBe(`Implement 2h, started ${when(-1)}, still running`);
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
+test("a run's name on focus stays inside its track, whichever side of the run it starts on", async () => {
+  const view = renderTimeline(
+    timelineRead([timelineTask("t1", { runs: [timelineRun("implement", -3, -2)] })])
+  );
+  const rects = spyOn(Element.prototype, "getBoundingClientRect");
+  try {
+    const run = rowOf(view, "t1").querySelector<HTMLElement>("[data-timeline-run]");
+    const label = run?.parentElement?.querySelector<HTMLElement>("[data-timeline-run-name]");
+    if (run === null || run === undefined || label === null || label === undefined) {
+      throw new Error("the row draws no run with a name");
+    }
+    const placed = (x: number, width: number) => {
+      rects.mockImplementation(function (this: Element) {
+        return this === label
+          ? DOMRect.fromRect({ height: 12, width, x, y: 0 })
+          : DOMRect.fromRect({ height: 40, width: 370, x: 10, y: 0 });
+      });
+      act(() => run.blur());
+      act(() => run.focus());
+      return [label.style.transform, label.style.maxWidth];
+    };
+    expect(placed(-117, 330)).toEqual(["translateX(127px)", "370px"]);
+    expect(placed(210, 330)).toEqual(["translateX(-160px)", "370px"]);
+    expect(placed(40, 200)).toEqual(["", "370px"]);
+  } finally {
+    rects.mockRestore();
+    view.unmount();
+  }
+});
+
+test("a task that has not started names what it waits for on every width: the need it starts after, and how many more", () => {
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("a", { estimate_minutes: 60, label: "Index" }),
+      timelineTask("b", {
+        estimate_minutes: 120,
+        label: "Rank the results by how often each word appears in a document",
+      }),
+      timelineTask("c", { label: "Show", needs: ["a", "b"] }),
+      timelineTask("d", {
+        label: "Cache",
+        needs: ["a"],
+        runs: [timelineRun("implement", -1, null)],
+      }),
+      timelineTask("e", { done_at: hoursFromNow(-2), label: "Done before" }),
+      timelineTask("f", { label: "After done", needs: ["e"] }),
+      timelineTask("g", { label: "After index", needs: ["a"] }),
+    ])
+  );
+  try {
+    const waits = (key: string) => rowOf(view, key).querySelector("[data-timeline-waits]");
+    expect(["c", "d", "f", "g"].map((key) => waits(key)?.textContent ?? null)).toEqual([
+      "waits for Rank the results by how often each word… and 1 more",
+      null,
+      null,
+      "waits for Index",
+    ]);
+    expect(waits("c")?.className).not.toMatch(/hidden/);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a pull request with no dates to draw keeps its link in the row's words", () => {
+  const url = (number: number) => `https://github.com/example/repo/pull/${number}`;
+  const view = renderTimeline(
+    timelineRead(
+      [
+        timelineTask("t1", {
+          outputs: [
+            pullRequest(5, { opened_at: null }),
+            pullRequest(6, { opened_at: null, state: "merged" }),
+            pullRequest(7, { closed_at: hoursFromNow(-1), opened_at: null, state: "closed" }),
+          ],
+        }),
+      ],
+      { outputs: [pullRequest(8, { opened_at: null, state: "merged" })] }
+    )
+  );
+  try {
+    const worded = (root: Element | null) =>
+      [...(root?.querySelectorAll("[data-timeline-links] a[href]") ?? [])].map((link) => [
+        link.textContent,
+        link.getAttribute("href"),
+      ]);
+    expect(worded(rowOf(view, "t1"))).toEqual([
+      ["#6 Change 6, merged", url(6)],
+      ["#7 Change 7, closed", url(7)],
+    ]);
+    expect(
+      [...rowOf(view, "t1").querySelectorAll("[data-timeline-track] a[href]")].map(
+        (link) => link.textContent
+      )
+    ).toEqual(["#5 Change 5, waits for a first review"]);
+    expect(worded(view.container.querySelector("[data-timeline-outputs]"))).toEqual([
+      ["#8 Change 8, merged", url(8)],
+    ]);
+  } finally {
+    view.unmount();
   }
 });
 
