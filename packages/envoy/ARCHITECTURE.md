@@ -567,9 +567,11 @@ The four share one module, which pins their dependency versions, and one image; 
   The version that an edit or an upload writes stores that reading beside it (`document_version_totals`), and the next edit of a document that no room holds starts from it where the text, the block schema and `pmdoc.RendererVersion` are the same.
   Two documents can have one text that only one of them reads back as, so a stored reading holds for the document at one update of its history and for no later one, and a write that sets or takes a mark and nothing else moves it along.
   A document that holds a block which reads back otherwise has nothing to remember, so each of its edits reads the whole text and logs that block.
-  An operation that writes blocks, an `insert` or a `replace` whose text is blocks, is also judged on its own, against the document before it, and that check still reads the whole text.
+  An operation that writes blocks, an `insert` or a `replace` whose text is blocks, is also judged on its own, against the document before it, so that a refusal names the operation.
+  That check reads the blocks changed since the last tree of the batch that is known to read back (`pmdoc.ReadBacksOf`), each with its neighbours and with the lists of its kind that follow, whose markers depend on it.
+  It reads the whole text, and keeps that reading for the checks of the whole edit, where those blocks make half of the text or more, since the later checks read the whole text then too, and where they read back otherwise.
   One that refers to a footnote which a later operation of its batch defines is judged at the end of the batch instead, against the document that the batch started from.
-  The move of a list item reads the whole text too, to settle the spacing of the lists that it changes.
+  The move of a list item is judged in the same way, and the spacing of the lists that it changes is settled from the blocks that were read.
 
 - No code writes into a Dispatch document tree that another holder can read: what an operation of an edit batch makes can share each block that the operation left with the tree before it (`internal/dispatch/pmdoc/path_copy.go`).
   `pmdoc.ValidDocument.Edited`, `pmdoc.BlockTexts` and `pmdoc.MarkSplits` know a block they have read by its node, so a write into that node would also make their answers stale.
