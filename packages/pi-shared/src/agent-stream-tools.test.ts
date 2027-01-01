@@ -712,7 +712,7 @@ describe("a call whose work runs on in the background", () => {
 
   const background: AgentStreamToolDescriber = {
     ...execute,
-    result: ({ details }) => {
+    work: ({ details }) => {
       const work = typeof details === "object" && details !== null && "work" in details;
       return work && Array.isArray(details.work) ? { work: details.work.map(String) } : {};
     },
@@ -732,8 +732,8 @@ describe("a call whose work runs on in the background", () => {
           false
         );
       } else if ("ended" in step) publisher.workEnded(SUBJECT, [step.ended]);
-      else if ("listed" in step) publisher.jobsListed(SUBJECT, step.listed);
-      else publisher.jobsSettled(SUBJECT, () => step.settled);
+      else if ("listed" in step) publisher.hostJobs(SUBJECT, () => step.listed, true);
+      else publisher.hostJobs(SUBJECT, () => step.settled);
     }
     const read = (frames: readonly AgentStreamFrame[]) => {
       const rows: Record<string, readonly string[]> = {};
@@ -778,7 +778,7 @@ describe("a call whose work runs on in the background", () => {
       { c1: ["in_progress@60"] },
     ],
     [
-      "is judged by the host's list: running stays running, gone reads incomplete, ended gives its end",
+      "is judged by the host's list: running stays running, gone reads incomplete, ended gives its end, at the read when it has no time",
       [
         started("c1"),
         started("c2"),
@@ -788,9 +788,9 @@ describe("a call whose work runs on in the background", () => {
       {
         c1: ["in_progress@60"],
         c2: ["in_progress@60", "incomplete@60"],
-        c3: ["in_progress@60", "failed@60"],
+        c3: ["in_progress@60", "failed@1000"],
       },
-      { c1: ["in_progress@60"], c2: ["incomplete@60"], c3: ["failed@60"] },
+      { c1: ["in_progress@60"], c2: ["incomplete@60"], c3: ["failed@1000"] },
     ],
     [
       "reads incomplete when the host runs a later job under its id",
@@ -900,6 +900,18 @@ describe("a call whose work runs on in the background", () => {
     expect(run(steps)).toEqual({ live, replay });
   });
 
+  test("when more calls wait than the ring holds, a call that ended leaves them before one that runs, which still ends live", () => {
+    const more = AGENT_STREAM_LIMITS.historyMessages - 1;
+    const steps = [
+      started("c0"),
+      started("c1"),
+      end("job-c1", 70),
+      ...Array.from({ length: more }, (_, index) => started(`c${index + 2}`)),
+      end("job-c0", 300),
+    ];
+    expect(run(steps).live.c0).toEqual(["in_progress@60", "completed@300"]);
+  });
+
   test("reads the host's list only while a call waits on its work", () => {
     const { publisher } = harness(background);
     let reads = 0;
@@ -907,14 +919,14 @@ describe("a call whose work runs on in the background", () => {
       reads += 1;
       return [{ ...job("job-c1", 55, "completed"), endedAt: 700 }];
     };
-    publisher.jobsSettled(SUBJECT, read);
+    publisher.hostJobs(SUBJECT, read);
     publisher.record(
       SUBJECT,
       result({ details: { work: ["job-c1"] }, timestamp: 60, toolCallId: "c1" }),
       false
     );
-    publisher.jobsSettled(SUBJECT, read);
-    publisher.jobsSettled(SUBJECT, read);
+    publisher.hostJobs(SUBJECT, read);
+    publisher.hostJobs(SUBJECT, read);
     expect(reads).toBe(1);
   });
 });

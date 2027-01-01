@@ -31,16 +31,13 @@ export type AgentStreamToolCallDescription = Partial<
 >;
 
 export type AgentStreamToolResultFields = Partial<
-  Pick<AgentStreamToolResult, "endedAt" | "view">
-> & {
-  readonly status?: AgentStreamToolEnd;
-  readonly work?: readonly string[];
-  readonly ends?: readonly AgentStreamWorkEnd[];
-};
-
-export type AgentStreamToolResultDescription = Partial<
   Pick<AgentStreamToolResult, "status" | "endedAt" | "view">
 >;
+
+export interface AgentStreamToolWork {
+  readonly work?: readonly string[];
+  readonly ends?: readonly AgentStreamWorkEnd[];
+}
 
 export interface AgentStreamWorkEnd {
   readonly id: string;
@@ -58,9 +55,15 @@ export interface AgentStreamHostJob {
   readonly endedAt?: number;
 }
 
+export interface AgentStreamWorkCall {
+  readonly work: readonly string[];
+  readonly time?: number;
+}
+
 export interface AgentStreamWork {
   readonly ends: Map<string, readonly AgentStreamWorkEnd[]>;
-  listed?: { readonly at: number; readonly jobs: ReadonlyMap<string, AgentStreamHostJob> };
+  readonly calls: WeakMap<object, AgentStreamWorkCall | null>;
+  listed?: { readonly at: number; readonly jobs: ReadonlyMap<string, number> };
 }
 
 export interface AgentStreamToolCall {
@@ -82,6 +85,7 @@ export interface AgentStreamToolDescriber {
   readonly call: (call: AgentStreamToolCall) => AgentStreamToolCallDescription;
   readonly started?: (toolCallId: string) => number | undefined;
   readonly result: (result: AgentStreamToolOutcome) => AgentStreamToolResultFields;
+  readonly work?: (result: AgentStreamToolOutcome) => AgentStreamToolWork;
 }
 
 interface DescribedCall {
@@ -214,52 +218,35 @@ export function noteWorkEnd(work: AgentStreamWork, end: AgentStreamWorkEnd): voi
   if (work.ends.size > TOOL_STARTS_KEPT) work.ends.delete(work.ends.keys().next().value ?? end.id);
 }
 
-export function workEndedAt(
-  end: Pick<AgentStreamWorkEnd, "at" | "endedAt" | "took">,
-  startedAt?: number
-): number {
-  const ran = startedAt === undefined || end.took === undefined ? undefined : startedAt + end.took;
-  return Math.min(end.endedAt ?? ran ?? end.at, end.at);
-}
-
 interface WorkState {
   readonly status: AgentStreamToolResultStatus;
   readonly endedAt?: number;
 }
 
-function shown(end: AgentStreamWorkEnd | undefined, startedAt?: number): WorkState | undefined {
-  return end === undefined
-    ? undefined
-    : { endedAt: workEndedAt(end, startedAt), status: end.status };
-}
-
-function workEnd(work: AgentStreamWork | undefined, id: string, time?: number): WorkState {
-  const ends = (work?.ends.get(id) ?? []).filter(
-    ({ startedAt }) => startedAt === undefined || time === undefined || startedAt <= time
+function workEnd(work: AgentStreamWork, id: string, time?: number): WorkState {
+  const listed = work.listed;
+  const listedStart = listed?.jobs.get(id);
+  const until =
+    time !== undefined &&
+    listed !== undefined &&
+    time <= listed.at &&
+    !(listedStart !== undefined && listedStart <= time)
+      ? listed.at
+      : undefined;
+  const [end] = (work.ends.get(id) ?? []).filter(
+    ({ at, startedAt }) =>
+      time === undefined || (time <= at && (startedAt ?? time) <= time && at <= (until ?? at))
   );
-  if (time === undefined) return shown(ends[0]) ?? { status: "in_progress" };
-  const listed = work?.listed;
-  if (listed !== undefined && time <= listed.at) {
-    const job = listed.jobs.get(id);
-    if (job === undefined || job.startedAt > time) {
-      const end = ends.find(({ at }) => at >= time && at <= listed.at);
-      return shown(end, time) ?? { status: "incomplete" };
-    }
-    if (job.status !== "in_progress") return job;
-  }
-  return (
-    shown(
-      ends.find(({ at }) => at >= time),
-      time
-    ) ?? { status: "in_progress" }
-  );
+  if (end === undefined) return { status: until === undefined ? "in_progress" : "incomplete" };
+  const ran = time === undefined || end.took === undefined ? undefined : time + end.took;
+  return { endedAt: Math.min(end.endedAt ?? ran ?? end.at, end.at), status: end.status };
 }
 
 function workStatus(
-  work: AgentStreamWork | undefined,
+  work: AgentStreamWork,
   ids: readonly string[],
   time?: number
-): AgentStreamToolResultDescription {
+): AgentStreamToolResultFields {
   const ends = ids.map((id) => workEnd(work, id, time));
   const has = (status: AgentStreamToolResultStatus) => ends.some((end) => end.status === status);
   if (has("in_progress")) return { status: "in_progress" };
@@ -270,53 +257,85 @@ function workStatus(
   };
 }
 
-export function waitingState(tools: AgentStreamToolFrames, stored: object): string | undefined {
-  const known = tools.results.get(storedKey(stored));
-  if (known?.work === undefined) return undefined;
-  const { endedAt, status } = workStatus(tools.work, known.work, known.endedAt);
+export function workState(work: AgentStreamWork, call: AgentStreamWorkCall): string {
+  const { endedAt, status } = workStatus(work, call.work, call.time);
   return `${status}@${endedAt}`;
 }
 
-export function waitedWork(tools: AgentStreamToolFrames, stored: object): readonly string[] {
-  const known = tools.results.get(storedKey(stored));
-  return (known?.work ?? []).filter(
-    (id) => workEnd(tools.work, id, known?.endedAt).status === "in_progress"
-  );
+export function waitedWork(work: AgentStreamWork, call: AgentStreamWorkCall): readonly string[] {
+  return call.work.filter((id) => workEnd(work, id, call.time).status === "in_progress");
+}
+
+export function noteWork(
+  tools: AgentStreamToolFrames,
+  stored: object,
+  read: () => AgentStreamToolOutcome
+): AgentStreamWorkCall | undefined {
+  const { describer, work } = tools;
+  if (describer?.work === undefined || work === undefined) return undefined;
+  const key = storedKey(stored);
+  const known = work.calls.get(key);
+  if (known !== undefined) return known ?? undefined;
+  const outcome = read();
+  let facts: AgentStreamToolWork;
+  try {
+    facts = describer.work(outcome);
+  } catch {
+    facts = {};
+  }
+  for (const end of facts.ends ?? []) noteWorkEnd(work, end);
+  const time = readAgentStreamToolTime(outcome.timestamp);
+  const call =
+    facts.work !== undefined && facts.work.length > 0
+      ? { work: facts.work, ...(time !== undefined && { time }) }
+      : null;
+  work.calls.set(key, call);
+  return call ?? undefined;
 }
 
 export function describedResult(
   tools: AgentStreamToolFrames | undefined,
   stored: object,
   read: () => AgentStreamToolOutcome
-): AgentStreamToolResultDescription {
+): AgentStreamToolResultFields {
+  let outcome: AgentStreamToolOutcome | undefined;
+  const once = () => {
+    outcome ??= read();
+    return outcome;
+  };
+  const described = resultOnce(tools, stored, once);
+  const call = tools === undefined ? undefined : noteWork(tools, stored, once);
+  return call === undefined || tools?.work === undefined
+    ? described
+    : { ...described, ...workStatus(tools.work, call.work, call.time) };
+}
+
+function resultOnce(
+  tools: AgentStreamToolFrames | undefined,
+  stored: object,
+  read: () => AgentStreamToolOutcome
+): AgentStreamToolResultFields {
   if (tools?.describer === undefined) return {};
   const key = storedKey(stored);
-  let known = tools.results.get(key);
-  if (known === undefined) {
-    const outcome = read();
-    let fields: AgentStreamToolResultFields;
-    try {
-      fields = tools.describer.result(outcome);
-    } catch {
-      fields = {};
-    }
-    const endedAt =
-      readAgentStreamToolTime(fields.endedAt) ?? readAgentStreamToolTime(outcome.timestamp);
-    const view = fitAgentStreamToolResultView(fields.view);
-    known = {
-      status: readAgentStreamToolEnd(fields.status) ?? (outcome.isError ? "failed" : "completed"),
-      ...(endedAt !== undefined && { endedAt }),
-      ...(view !== undefined && { view }),
-      ...(fields.work !== undefined && fields.work.length > 0 && { work: fields.work }),
-    };
-    tools.results.set(key, known);
-    const state = tools.work;
-    if (state !== undefined) for (const end of fields.ends ?? []) noteWorkEnd(state, end);
+  const known = tools.results.get(key);
+  if (known !== undefined) return known;
+  const outcome = read();
+  let fields: AgentStreamToolResultFields;
+  try {
+    fields = tools.describer.result(outcome);
+  } catch {
+    fields = {};
   }
-  const { work, ...described } = known;
-  return work === undefined
-    ? described
-    : { ...described, ...workStatus(tools.work, work, described.endedAt) };
+  const endedAt =
+    readAgentStreamToolTime(fields.endedAt) ?? readAgentStreamToolTime(outcome.timestamp);
+  const view = fitAgentStreamToolResultView(fields.view);
+  const described = {
+    status: readAgentStreamToolEnd(fields.status) ?? (outcome.isError ? "failed" : "completed"),
+    ...(endedAt !== undefined && { endedAt }),
+    ...(view !== undefined && { view }),
+  };
+  tools.results.set(key, described);
+  return described;
 }
 
 export function agentStreamPlan(entries: readonly AgentStreamPlanEntry[]): AgentStreamPlan {

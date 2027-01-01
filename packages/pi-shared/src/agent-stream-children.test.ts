@@ -119,7 +119,7 @@ describe("a subagent's transcript", () => {
   test("a call whose work runs on reads running while the child runs, and incomplete once the child ended with no end of that work", async () => {
     let running = true;
     const children = new AgentStreamChildren({
-      describeTools: () => ({ ...describing, result: () => ({ work: ["bg_1"] }) }),
+      describeTools: () => ({ ...describing, work: () => ({ work: ["bg_1"] }) }),
       ended: () => !running,
     });
     const cursor = children.cursor("/sessions/parent/Scout.jsonl", recorded(commandRun("make")));

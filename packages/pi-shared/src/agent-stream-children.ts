@@ -128,7 +128,9 @@ export class AgentStreamChildren {
       );
       child.pages = { publisher, sessionID };
     }
-    if (this.#ended?.(child.record) === true) child.pages.publisher.jobsListed(sessionID, []);
+    if (this.#ended?.(child.record) === true) {
+      child.pages.publisher.hostJobs(sessionID, () => [], true);
+    }
     child.pages.publisher.noteViewer();
     return child.pages.publisher;
   }

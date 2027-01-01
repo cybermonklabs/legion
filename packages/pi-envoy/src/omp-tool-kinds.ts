@@ -453,14 +453,12 @@ export function ompToolDescriber(deps: {
         return { status: "incomplete" };
       }
       const view = ompResultView(outcome, branch, now);
-      const work = runningWork(details);
-      const ends = resultEnds(outcome.toolName, details, outcome.timestamp);
-      return {
-        ...(view !== undefined && { view }),
-        ...(work !== undefined && { work }),
-        ...(ends.length > 0 && { ends }),
-      };
+      return view === undefined ? {} : { view };
     },
+    work: ({ details, timestamp, toolName }) => ({
+      ends: resultEnds(toolName, details, timestamp),
+      work: runningWork(details),
+    }),
     started: (toolCallId) => {
       const entries = branch();
       return entries === undefined ? undefined : recordedStarts(entries).get(toolCallId);

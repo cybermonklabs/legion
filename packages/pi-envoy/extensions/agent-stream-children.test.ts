@@ -1,9 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
+  AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
@@ -542,9 +543,11 @@ describe("a call whose work runs on in the background", () => {
   ) => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     testAgentRoster().length = 0;
-    for (const { id, type } of jobs) {
-      if (type === "task")
-        testAgentRoster().push(hostChild(file.replace(/\.jsonl$/, ""), id, "running"));
+    for (const { id, status, type } of jobs) {
+      if (type === "task") {
+        const state = status === "running" ? "running" : "idle";
+        testAgentRoster().push(hostChild(file.replace(/\.jsonl$/, ""), id, state));
+      }
     }
     const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
     const host = { recent: [] as AsyncJob[], running: [...jobs] };
@@ -1150,5 +1153,245 @@ describe("a call whose work runs on in the background", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
       await rm(folder, { force: true, recursive: true });
     }
+  });
+
+  test("a call whose work runs on reads one end for each source of it, in the ring or out of it, seen from the kickoff or only after the end, live, in a replay with its earlier pages and after a restart", async () => {
+    const START = Date.parse("2026-12-20T10:00:00.000Z");
+    const ENDED = START + 32_000;
+    const READ_AT = START + 40_000;
+    const LATER = START + 600_000;
+    const CALL = "toolu_table";
+    const iso = (time: number) => new Date(time).toISOString();
+    const entry = (id: string, message: Readonly<Record<string, unknown>>): Entry => ({
+      id,
+      message,
+      timestamp: iso(Number(message.timestamp)),
+      type: "message",
+    });
+    const asked = (id: string, name: string, args: unknown, timestamp: number) =>
+      entry(`ask-${id}`, {
+        content: [{ arguments: args, id, name, type: "toolCall" }],
+        role: "assistant",
+        timestamp,
+      });
+    const answered = (id: string, name: string, details: unknown, timestamp: number) =>
+      entry(`answer-${id}`, {
+        content: [{ text: "Done.", type: "text" }],
+        details,
+        isError: false,
+        role: "toolResult",
+        timestamp,
+        toolCallId: id,
+        toolName: name,
+      });
+    const during = async (now: number | undefined, act: () => Promise<unknown>) => {
+      const clock = now === undefined ? undefined : spyOn(Date, "now").mockReturnValue(now);
+      try {
+        return await act();
+      } finally {
+        clock?.mockRestore();
+      }
+    };
+    const bash = running("bg_1", START + 1_500);
+    const scout = running("Scout", START + 1_500, "task");
+    const kickoff = (tool: string, id: string) => ({
+      async: { jobId: id, state: "running", type: tool },
+      ...(tool === "task" && { progress: [{ id, status: "running" }] }),
+    });
+    type Source = {
+      readonly name: string;
+      readonly job: AsyncJob;
+      readonly recorded?: readonly Entry[];
+      readonly listed?: readonly AsyncJob[];
+      readonly readAt?: number;
+      readonly restart: readonly AsyncJob[];
+      readonly end: readonly [string, number];
+    };
+    const sources: readonly Source[] = [
+      {
+        end: ["completed", ENDED],
+        job: bash,
+        name: "async result",
+        recorded: [
+          {
+            content: "Background job bg_1 has completed.",
+            customType: "async-result",
+            details: { jobs: [{ durationMs: 30_000, id: "bg_1", status: "completed" }] },
+            display: true,
+            id: "async-end",
+            timestamp: iso(LATER),
+            type: "custom_message",
+          },
+        ],
+        restart: [],
+      },
+      {
+        end: ["completed", ENDED],
+        job: bash,
+        name: "wait",
+        recorded: [
+          asked("toolu_wait", "wait", { jobs: ["bg_1"] }, LATER - 1),
+          answered(
+            "toolu_wait",
+            "wait",
+            { jobs: [{ id: "bg_1", settledAtMs: ENDED, status: "completed" }], op: "wait" },
+            LATER
+          ),
+        ],
+        restart: [],
+      },
+      {
+        end: ["incomplete", ENDED],
+        job: bash,
+        name: "kill",
+        recorded: [
+          asked("toolu_kill", "write", { content: "", path: "proc://bg_1/kill" }, LATER - 1),
+          answered(
+            "toolu_kill",
+            "write",
+            {
+              proc: {
+                cancelled: [{ id: "bg_1", status: "cancelled" }],
+                jobs: [{ durationMs: 30_000, id: "bg_1", status: "cancelled" }],
+                op: "cancel",
+              },
+            },
+            LATER
+          ),
+        ],
+        restart: [ended(bash, "cancelled")],
+      },
+      {
+        end: ["completed", ENDED],
+        job: scout,
+        name: "subagent's end",
+        restart: [ended(scout, "completed", ENDED)],
+      },
+      {
+        end: ["completed", ENDED],
+        job: bash,
+        listed: [ended(bash, "completed", ENDED)],
+        name: "host's list with a time",
+        restart: [ended(bash, "completed", ENDED)],
+      },
+      {
+        end: ["incomplete", READ_AT],
+        job: bash,
+        listed: [ended(bash, "cancelled")],
+        name: "host's list without a time",
+        readAt: READ_AT,
+        restart: [ended(bash, "cancelled")],
+      },
+    ];
+    const sent = (frames: readonly unknown[]) =>
+      (frames as readonly AgentStreamFrame[]).flatMap((frame) =>
+        frame.kind === "tool-result" && frame.result.toolCallId === CALL ? [frame] : []
+      );
+    const walk = async (session: string, name: string) => {
+      const replay = await replayAnswer(session, `inbox-${name}`);
+      const frames = [...replay.frames];
+      let cursor = replay.earlier;
+      for (let page = 0; typeof cursor === "string"; page += 1) {
+        const inbox = `inbox-${name}-${page}`;
+        ask(session, cursor, inbox);
+        const answer = await until(`${name}'s page ${page}`, () => answerOn(inbox));
+        const earlier = JSON.parse(decoder.decode(answer.data)) as AgentStreamHistoryPage;
+        frames.push(...earlier.frames);
+        cursor = earlier.earlier;
+      }
+      return frames;
+    };
+    const once = (frames: readonly unknown[]) => {
+      const shown = sent(frames);
+      const [only] = shown;
+      return shown.length === 1 && only !== undefined
+        ? [only.result.status, only.result.endedAt]
+        : [`${shown.length} rows`];
+    };
+    const newest = (frames: readonly unknown[]) => {
+      const last = sent(frames)
+        .sort((left, right) => left.seq - right.seq)
+        .at(-1);
+      return [last?.result.status ?? "none", last?.result.endedAt];
+    };
+    const read: unknown[] = [];
+    const expected: unknown[] = [];
+    for (const source of sources) {
+      for (const dropped of [false, true]) {
+        for (const watching of [true, false]) {
+          const tool = source.job.type === "task" ? "task" : "bash";
+          const name = `table-${sources.indexOf(source)}-${dropped}-${watching}`;
+          const session = `ses_${name.replaceAll("-", "_")}`;
+          const branch: Entry[] = [
+            entry("ask", said("user", "Run it in the background.", START)),
+            asked(CALL, tool, { command: "sleep 30" }, START + 1_000),
+          ];
+          const { context, fixture, host } = await booted(
+            name,
+            session,
+            stored(session),
+            () => branch,
+            [source.job]
+          );
+          const live = async (rows: readonly Entry[]) => {
+            for (const row of rows) {
+              branch.push(row);
+              const message =
+                row.type === "message"
+                  ? row.message
+                  : { ...row, role: "custom", timestamp: Date.parse(`${row.timestamp}`) };
+              await fixture.handlers.get("message_end")?.({ message }, context);
+            }
+          };
+          const cells: Record<string, unknown> = {};
+          try {
+            if (watching) await replayAnswer(session, `inbox-${name}-first`);
+            await live([answered(CALL, tool, kickoff(tool, source.job.id), START + 2_000)]);
+            const lifecycle = (status: string) =>
+              fixture.pi.events.emit("task:subagent:lifecycle", {
+                id: "Scout",
+                parentToolCallId: CALL,
+                status,
+              });
+            if (tool === "task") lifecycle("started");
+            if (dropped) {
+              await live(
+                Array.from({ length: AGENT_STREAM_LIMITS.historyMessages }, (_, index) =>
+                  entry(`note-${index}`, said("user", `Note ${index}`, START + 3_000 + index))
+                )
+              );
+            }
+            await live(source.recorded ?? []);
+            if (tool === "task") await during(ENDED, async () => lifecycle("completed"));
+            if (source.listed !== undefined) {
+              host.running = [];
+              host.recent = [...source.listed];
+              await during(source.readAt, async () =>
+                fixture.handlers.get("turn_start")?.({}, context)
+              );
+            }
+            const first = watching ? [] : await walk(session, `${name}-attach`);
+            const replay = await walk(session, `${name}-replay`);
+            cells.live = newest([...first, ...published(session)]);
+            cells.replay = once(replay);
+          } finally {
+            await fixture.handlers.get("session_shutdown")?.({}, context);
+          }
+          const restarted = `${session}_restarted`;
+          const again = await during(source.readAt, () =>
+            booted(`${name}-restarted`, restarted, stored(restarted), () => branch, source.restart)
+          );
+          try {
+            cells.restart = once(await walk(restarted, `${name}-restarted`));
+          } finally {
+            await again.fixture.handlers.get("session_shutdown")?.({}, again.context);
+          }
+          const where = [source.name, dropped ? "dropped" : "in ring", watching ? "seen" : "cold"];
+          read.push([...where, cells]);
+          expected.push([...where, { live: source.end, replay: source.end, restart: source.end }]);
+        }
+      }
+    }
+    expect(read).toEqual(expected);
   });
 });

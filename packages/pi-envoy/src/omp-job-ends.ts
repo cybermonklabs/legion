@@ -21,7 +21,7 @@ export interface RecordedEnd {
   readonly state: AgentStreamToolEnd;
 }
 
-export type TimedEnd = RecordedEnd & { readonly at?: number; readonly took?: number };
+type TimedEnd = RecordedEnd & { readonly at?: number; readonly took?: number };
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
@@ -64,10 +64,6 @@ export const recordedJobs = readOnce((stored): unknown[] =>
   list(fields(recordOf(stored)?.details)?.jobs)
 );
 
-export function jobEnds(holder: object): TimedEnd[] {
-  return timedEnds(recordedJobs(holder) ?? []);
-}
-
 function workEnds(ends: readonly TimedEnd[], at: number): AgentStreamWorkEnd[] {
   return ends.map(({ state, at: settled, ...end }) => ({
     ...end,
@@ -78,7 +74,7 @@ function workEnds(ends: readonly TimedEnd[], at: number): AgentStreamWorkEnd[] {
 }
 
 export function jobEndsAt(holder: object, at: number): AgentStreamWorkEnd[] {
-  return workEnds(jobEnds(holder), at);
+  return workEnds(timedEnds(recordedJobs(holder) ?? []), at);
 }
 
 export function resultEnds(tool: string, details: unknown, at: unknown): AgentStreamWorkEnd[] {

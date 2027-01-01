@@ -7529,7 +7529,7 @@ function installAgentStream(
     if (tip !== undefined) agentStreamTip.set(ring, tip);
     else agentStreamTip.delete(ring);
     const jobs = context.getAsyncJobSnapshot?.();
-    if (jobs) ring.jobsListed(subject, [...jobs.recent, ...jobs.running].map(hostJob));
+    if (jobs) ring.hostJobs(subject, () => [...jobs.recent, ...jobs.running].map(hostJob), true);
     const announced = ring.restore(
       projectStreamBranch(ring, branch, branch.slice(liveStart), context, session, dispatchIdOf),
       dispatchIdOf,
@@ -7907,7 +7907,7 @@ function installAgentStream(
     if (session === "") return;
     const context = vars.activeSessionContext;
     const settled = () => (context?.getAsyncJobSnapshot?.()?.recent ?? []).map(hostJob);
-    for (const [id, ring] of agentStreams) ring.jobsSettled(agentStreamFramesSubject(id), settled);
+    for (const [id, ring] of agentStreams) ring.hostJobs(agentStreamFramesSubject(id), settled);
     if (context === undefined || typeof context.getContextUsage !== "function") return;
     let usage: ContextUsage | undefined;
     try {
