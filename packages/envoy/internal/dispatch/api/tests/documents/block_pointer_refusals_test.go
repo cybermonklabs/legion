@@ -30,15 +30,8 @@ func TestADocumentWhoseBlockPointerBreaksARuleIsRefusedOnEachRouteThatReadsIt(t 
 	}
 	patched, saved, deleted := anchored(), anchored(), anchored()
 	_, etag := testserver.CommentBodyRead(t, f.handler, saved)
-	const heading = "## The census runs first"
-	decisions := apitest.SeedDecisionsDocument(t, f.database, f.deps.Docs.(*docs.Service), f.issue, "# Decisions\n\n"+heading+"\n\nIt reads the corpus.\n")
-	headingID := testserver.BlockIDsByText(t, f.handler, decisions)[heading]
-	section, found, err := f.deps.Docs.DecisionHeading(t.Context(), f.database.Pool, decisions, headingID)
-	if err != nil || !found {
-		t.Fatalf("read the decision under %q: %t %v", heading, found, err)
-	}
 
-	for _, document := range []string{f.spec, f.projectNotes.ID, decisions} {
+	for _, document := range []string{f.spec, f.projectNotes.ID} {
 		apitest.SeedExec(t, f.database, "a stored block pointer that breaks a rule",
 			`update artifact_versions set markdown = markdown || $2 where artifact_id = $1::uuid`, document,
 			"\n:::plan_task{#stored-task serves=\"bad\"}\nA task.\n:::\n")
@@ -65,8 +58,6 @@ func TestADocumentWhoseBlockPointerBreaksARuleIsRefusedOnEachRouteThatReadsIt(t 
 		{method: http.MethodPatch, path: "comments/" + patched, body: map[string]any{"body": "Edited."}},
 		{method: http.MethodPut, path: "comments/" + saved + "/body", body: map[string]any{"body": "Saved."}, ifMatch: etag},
 		{method: http.MethodDelete, path: "comments/" + deleted},
-		{method: http.MethodPut, path: "issues/" + f.issue + "/decisions/" + headingID + "/state",
-			body: map[string]any{"state": "kept", "text_sha256": section.TextSHA256}},
 	} {
 		t.Run(row.method+" "+row.path, func(t *testing.T) {
 			request := apitest.NewDispatchRequest(t, row.method, "/api/v2/"+row.path, row.body, "alice")

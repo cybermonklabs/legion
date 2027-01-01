@@ -7,8 +7,9 @@ body: |-
   keyed write's refusal under an invocation lists the invocation's steps under `invocation_steps`.
   The Legion board, daemon and observations operations of a project, the delivery settings
   operations and the test hooks keep `ErrorBody` under `application/json`.
-  `GET /api/v2/issues/{key}/decisions` no longer lists `DOC_SERVICE_UNAVAILABLE`,
-  `DOCUMENT_UNLOADABLE`, `DOC_NEWER_CONTENT` and `DOC_SCHEMA`, which it never answers, and
+  `GET /api/v2/issues/{key}/decisions` and
+  `PUT /api/v2/issues/{key}/decisions/{block_id}/state` no longer list `DOC_SERVICE_UNAVAILABLE`,
+  `DOCUMENT_UNLOADABLE`, `DOC_NEWER_CONTENT` and `DOC_SCHEMA`, which they never answer, and
   `POST /api/v2/projects/{key}/legion-outages` lists `DOCUMENT_UNLOADABLE` and `DOC_SCHEMA`.
   Each operation that reads a stored document lists `INVALID_MARKDOWN` at 400, which it answered
   before without naming it, and `GET /api/v2/reference-rows` lists `DOC_SERVICE_UNAVAILABLE`.
