@@ -449,7 +449,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Then the claim is not sent and fails as one that reached nothing, and the next try begins with the repeat.
   A hand-back that never left needs no repeat.
   The calls for one role and session go one after another, and each has the bounds of an unsubscribe, so a waiting one begins once each call ahead of it has been answered or given up.
-  Once the stop has begun, a waiting one is refused without a call, and the stop itself sends each hand-back that is still on its way once more, without a wait.
+  Once the stop has begun, a waiting one is refused without a call.
+  The stop of Oh My Pi itself sends each hand-back that is still on its way once more, without a wait.
+  That of Claude Code sends none: the role is still in its file of roles to give back, and the next process gives it back.
   These debts are in memory, one for each role, session and process, since the listener frees a claim only for the session and process that the hand-back names.
   A claim that got no answer has no number that the host knows, so its hand-back names none, and a late one can end a newer claim until the next heartbeat takes the role again.
 

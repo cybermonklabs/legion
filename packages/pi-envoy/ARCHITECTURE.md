@@ -87,7 +87,7 @@ claude-envoy is the same design for Claude Code.
   A run that starts meanwhile writes its first entry after the read, and every other read or write of these records waits for it too.
   A session switch or a closed record runtime ends the read and its takeover at the next slice, and a write checks both directly before the host appends its entry.
 
-- A topic leaves the listener's row by one path, `releaseFollows` in `extensions/envoy.ts`, and what is owed until the listener confirms it lies in a place of its own for each kind of removal.
+- A topic leaves the listener's row by one path, `releaseAtListener` in `extensions/envoy.ts`, and what is owed until the listener confirms it lies in a place of its own for each kind of removal.
   The agent's unsubscribe and the end of a task subagent's follow are owed in the session's records, as `unfollowed`, and each resume asks for them again, also where the row no longer has the topic.
   An answer that comes after the session was left cannot be saved, so only that second question ends such a debt.
   A person's unsubscribe is owed in its own `removal` record, and the session asks for it again and again while it runs.
@@ -96,8 +96,9 @@ claude-envoy is the same design for Claude Code.
   Those of an earlier session are owed nowhere either: its records are closed, and its own next resume takes them out.
   What a resume itself could not take out, the next one does.
   A call that a killed process sent can reach the listener late and put a topic back that this process took out.
-  So the answer to a registration names the row, and a topic that this process removed at least 20 seconds before is taken out once more (`returned` in `packages/envoy-client/src/host/removals.ts`).
-  That happens once for each removal, since a second open process of the session can follow the topic.
+  So the answer to a registration names the row, and a topic that this process removed is taken out once more where such a call was possible (`expectLateCall` in `packages/envoy-client/src/host/removals.ts`).
+  The first registration at least 20 seconds after the unanswered try or the start does so (`returned` there), and only for the session that the call was for.
+  That happens once for each such call, since a second open process of the session can follow the topic.
 
 - A resume trusts the follows that the session has saved once their list has the mark `rowTaken` (`packages/envoy-client/ARCHITECTURE.md`).
   It follows those, and in one unsubscribe it takes every other topic out of the listener's row, together with the unfollows that are still owed.

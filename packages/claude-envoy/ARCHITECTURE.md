@@ -478,7 +478,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Ending a visit at its DELETE invalidates its registration even before the shared identity changes, and a retry waiting in the chain must still be owed when it sends.
   A follow is saved before its registration as well as after it, since a session that changes during the registration skips the later save.
   Each unsubscribe names exact topics, and what the listener has not confirmed is owed in the session's records or its replay file: the agent's as `unfollowed`, a person's in its own `removal` record where the session has records.
-  The next heartbeat and the next start ask for it again.
+  A person's is asked for again until the listener answers, and the next start asks for one that is still open or was refused.
+  The agent's is asked for again by the next heartbeat and the next start, but only while the row still names the topic.
   A topic that the row holds and the session does not have is owed nowhere, since each start and each heartbeat compares the two and takes it out.
   Only the first start whose saved list has no mark `rowTaken` follows such a topic instead (`packages/envoy-client/ARCHITECTURE.md`).
   The fallback server saves nothing: a new process begins with an empty list.
