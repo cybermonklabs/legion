@@ -49,8 +49,8 @@ func (p *plugin) build(ctx context.Context, of listed) (*binary, error) {
 	var b *binary
 	var failed error
 	var compiling sync.WaitGroup
-	a, err := p.analyse(ctx, of, func(source *analysis.Binary) {
-		compiling.Go(func() { b, failed = p.compile(ctx, of, source) })
+	a, err := p.analyse(ctx, of, func(source *analysis.Binary, given string) {
+		compiling.Go(func() { b, failed = p.compile(ctx, of, source, given) })
 	})
 	if err != nil {
 		stop()
@@ -78,7 +78,7 @@ func (p *plugin) build(ctx context.Context, of listed) (*binary, error) {
 }
 
 // compile builds the program. Its directory is the same each time, so the go command finds what it built there before.
-func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary) (*binary, error) {
+func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary, given string) (*binary, error) {
 	began := time.Now()
 	at := filepath.Join(p.keep, "programs", digest(p.root, of.Name)[:16])
 	out := filepath.Join(at, "flags")
@@ -102,7 +102,7 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		env = append(slices.Clip(env), "GOGC=200")
 	}
 	// go test leaves out what only a debugger reads, and go test -c does not. The names of the symbols stay, because one of them says what starts.
-	said, err := test(env, program, append(flags.Compile(source), "-overlay="+overlay, "-ldflags=-w")...)
+	said, err := test(env, program, append(flags.Compile(source, given), "-overlay="+overlay)...)
 	if err != nil {
 		// The copies with flags have other names and columns, so what somebody reads comes from a build of the files themselves.
 		if _, plain := test(nil, "go"); plain != nil {
@@ -331,10 +331,10 @@ func saysOf(r *groups.Record) string {
 	return digest(all...)
 }
 
-// straight gives a whole name without two dots in it, and the links that it went by for that: two dots behind a link lead out of the directory to
-// which the link leads, and not back. made says where a link led that a process made, which can be gone by now. With those the name can mean
-// others as well, which can have two dots in them.
-func straight(name string, made map[string][]string) (at string, links, others []string) {
+// straight gives a whole name without two dots in it, and what it went by for that: links, as two dots behind one lead out of the directory to
+// which it leads and not back, and the directories that it left by two dots, without which it means nothing. made says where a link led that a
+// process made, which can be gone by now. With those the name can mean others as well, which can have two dots in them.
+func straight(name string, made map[string][]string) (at string, by, others []string) {
 	at = "/"
 	parts := strings.Split(name, "/")
 	// The system follows at most 40 links too, and no name has more parts than this.
@@ -342,6 +342,9 @@ func straight(name string, made map[string][]string) (at string, links, others [
 		part := parts[0]
 		parts = parts[1:]
 		if part == ".." {
+			if at != "/" {
+				by = append(by, at)
+			}
 			at = filepath.Dir(at)
 			continue
 		}
@@ -353,14 +356,14 @@ func straight(name string, made map[string][]string) (at string, links, others [
 			others = append(others, to+"/"+strings.Join(parts, "/"))
 		}
 		if to, err := os.Readlink(at); err == nil {
-			links = append(links, at)
+			by = append(by, at)
 			if at = filepath.Dir(at); filepath.IsAbs(to) {
 				at = "/"
 			}
 			parts = append(strings.Split(to, "/"), parts...)
 		}
 	}
-	return at, links, others
+	return at, by, others
 }
 
 // removeAll removes a directory also where a test took the right to write away from one in it.

@@ -25,8 +25,8 @@ import (
 //go:embed told.go.txt
 var toldGo []byte
 
-// asksGo goes into each of these packages, and the others into one alone: standsGo into syscall, logGo into internal/testlog, sameGo into os and
-// outGo into testing.
+// asksGo goes into each of these packages, sameGo into os and syscall, and the others into one alone: standsGo into syscall, logGo into
+// internal/testlog and outGo into testing.
 const (
 	asksGo = `
 import _ "unsafe" // for go:linkname
@@ -36,7 +36,7 @@ func legionHears(kind, name string)
 `
 	// A child of a test that is the same program can begin in another directory, and then its names mean other files. No package opens a file
 	// before syscall is ready.
-	standsGo = `
+	standsGo = sameGo + `
 var _ = legionStands()
 
 func legionStands() bool {
@@ -53,6 +53,9 @@ func legionStarts(name string, attr *ProcAttr) {
 		if legionHears("S", attr.Dir); attr.Dir != "" && name != "" && name[0] != '/' {
 			legionHears("O", attr.Dir+"/"+name)
 		}
+		if attr.Sys != nil && attr.Sys.Chroot != "" {
+			legionHears("O", legionNowhere)
+		}
 		for _, one := range attr.Env {
 			if len(one) > len(where) && one[:len(where)] == where {
 				return
@@ -62,13 +65,36 @@ func legionStarts(name string, attr *ProcAttr) {
 	legionHears("H", name)
 }
 
-// legionWhere is the directory in which the process is, and where nobody can say that, a name that fits into no line.
+// legionNowhere is a name that fits into no line, for where nobody can say what a process asks for.
+const legionNowhere = "\n"
+
+// legionWhere is the directory in which the process is.
 func legionWhere() string {
 	var dir [PathMax]byte
 	if n, err := Getcwd(dir[:]); err == nil && n > 1 && dir[0] == '/' {
 		return string(dir[:n-1])
 	}
-	return "\n"
+	return legionNowhere
+}
+
+// legionFrom is legionHears for a call that looks for a name from a directory that is open.
+func legionFrom(kind string, dirfd int, name string) {
+	if name != "" && name[0] != '/' && dirfd != _AT_FDCWD {
+		link, digits := []byte("/proc/self/fd/"), 1
+		for dirfd/digits > 9 {
+			digits *= 10
+		}
+		for ; digits > 0; digits /= 10 {
+			link = append(link, byte('0'+dirfd/digits%10))
+		}
+		var dir [PathMax]byte
+		if n, err := readlinkat(_AT_FDCWD, string(link), dir[:]); err == nil && n > 0 && dir[0] == '/' {
+			name = string(dir[:n]) + "/" + name
+		} else {
+			name = legionNowhere
+		}
+	}
+	legionHears(kind, name)
 }
 `
 	sameGo = `
@@ -154,7 +180,8 @@ type Said struct {
 
 // Ask is what a process asked of the file system or of its variables. By is the number of the process, and 0 is the first one. The verb is one
 // of those in the test log of package testing, or one more:
-//   - getenv is for a variable, stat for a file or directory that it looked at or changed, and open for one that it opened.
+//   - getenv is for a variable, stat for a file or directory that it looked at or changed, readlink for a link that it only read, and open for
+//     a file or directory that it opened.
 //   - chdir is for a directory that it went to, and begins for the one in which a child began.
 //   - hides is for a program that it started without the variable that says where to write, so that nobody hears that one even if it could
 //     say what it uses.
@@ -180,7 +207,7 @@ const (
 	Numbers = "numbers"
 )
 
-var verbs = map[byte]string{'S': "stat", 'O': "open", 'C': "chdir", 'D': "begins", 'H': "hides", 'M': "link"}
+var verbs = map[byte]string{'S': "stat", 'R': "readlink", 'O': "open", 'C': "chdir", 'D': "begins", 'H': "hides", 'M': "link"}
 
 // hook is a statement for one function of a package of Go's own, made of the names of its receiver, its parameters and its results.
 type hook struct {
@@ -231,23 +258,39 @@ var allHooks = []hook{
 	}},
 	{"syscall", "", "Getenv", false, hearsFirst("E", 1)},
 	{"syscall", "", "Open", false, hearsFirst("O", 3)},
-	{"syscall", "", "Stat", false, hearsFirst("S", 2)},
-	{"syscall", "", "Lstat", false, hearsFirst("S", 2)},
-	{"syscall", "", "Access", false, hearsFirst("S", 2)},
-	{"syscall", "", "Readlink", false, hearsFirst("S", 2)},
-	// What these do depends on what is there, and a program can see whether they could.
-	{"syscall", "", "Mkdir", false, hearsFirst("S", 2)},
-	{"syscall", "", "Chmod", false, hearsFirst("S", 2)},
+	{"syscall", "", "Openat", false, hearsFrom("O", 4)},
+	// These give all numbers of a file. Package os takes them too, and says apart who takes them from there.
+	{"syscall", "", "Stat", false, with(`legionHears("S", %[1]s); legionSame(); `, params(2))},
+	{"syscall", "", "Lstat", false, with(`legionHears("S", %[1]s); legionSame(); `, params(2))},
+	{"syscall", "", "Fstat", false, with("legionSame(); ")},
+	{"syscall", "", "Statfs", false, hearsFirst("S", 2)},
+	{"syscall", "", "Readlink", false, hearsFirst("R", 2)},
+	// What these do depends on what is there, and a program can see whether they could. Access, Chmod, Chown, Lchown, Mkdir, Mknod and Rename
+	// call one of those that take a directory.
+	{"syscall", "", "Faccessat", false, hearsFrom("S", 4)},
+	{"syscall", "", "Mkdirat", false, hearsFrom("S", 3)},
+	{"syscall", "", "Fchmodat", false, hearsFrom("S", 4)},
 	{"syscall", "", "Truncate", false, hearsFirst("S", 2)},
+	{"syscall", "", "Utime", false, hearsFirst("S", 2)},
+	{"syscall", "", "Utimes", false, hearsFirst("S", 2)},
 	{"syscall", "", "UtimesNano", false, hearsFirst("S", 2)},
+	{"syscall", "", "Futimesat", false, hearsFrom("S", 3)},
 	{"syscall", "", "Unlink", false, hearsFirst("S", 1)},
+	{"syscall", "", "Unlinkat", false, hearsFrom("S", 2)},
 	{"syscall", "", "Rmdir", false, hearsFirst("O", 1)},
-	{"syscall", "", "Rename", false, with(`legionHears("S", %[1]s); legionHears("O", %[2]s); `, params(2))},
+	{"syscall", "", "Renameat", false, with(`legionFrom("S", %[1]s, %[2]s); legionFrom("O", %[3]s, %[4]s); `, params(4))},
+	{"syscall", "", "Getxattr", false, hearsFirst("S", 3)},
+	{"syscall", "", "Listxattr", false, hearsFirst("S", 2)},
+	{"syscall", "", "Setxattr", false, hearsFirst("S", 4)},
+	{"syscall", "", "Removexattr", false, hearsFirst("S", 2)},
+	{"syscall", "", "InotifyAddWatch", false, with(`legionHears("S", %[2]s); `, params(3))},
+	// After these a name means another file.
+	{"syscall", "", "Chroot", false, with(`legionHears("O", legionNowhere); `)},
+	{"syscall", "", "Mount", false, with(`legionHears("O", legionNowhere); `)},
 	{"syscall", "", "Link", false, with(`legionHears("O", %[1]s); legionHears("S", %[2]s); `, params(2))},
 	{"syscall", "", "Symlink", false, with(`legionHears("M", %[1]s+"`+`\x01`+`"+%[2]s); `, params(2))},
-	{"syscall", "", "Mknod", false, hearsFirst("S", 3)},
-	{"syscall", "", "Chown", false, hearsFirst("S", 3)},
-	{"syscall", "", "Lchown", false, hearsFirst("S", 3)},
+	{"syscall", "", "Mknodat", false, hearsFrom("S", 4)},
+	{"syscall", "", "Fchownat", false, hearsFrom("S", 5)},
 	{"syscall", "", "Connect", false, with("if at, ok := %[2]s.(*SockaddrUnix); ok { legionHears(\"S\", at.Name) }; ", params(2))},
 	{"syscall", "", "Bind", false, with("if at, ok := %[2]s.(*SockaddrUnix); ok { legionHears(\"S\", at.Name) }; ", params(2))},
 	{"syscall", "", "Chdir", false, with(`defer func() { if %[2]s == nil { legionHears("C", %[1]s) } else { legionHears("S", %[1]s) } }(); `, params(1), results(1))},
@@ -278,6 +321,11 @@ var allHooks = []hook{
 // hearsFirst says what the first of so many parameters is.
 func hearsFirst(kind string, of int) func(*ast.FuncDecl) (string, error) {
 	return with("legionHears(\""+kind+"\", %[1]s); ", params(of))
+}
+
+// hearsFrom says what the second of so many parameters is, where the first is a directory that is open.
+func hearsFrom(kind string, of int) func(*ast.FuncDecl) (string, error) {
+	return with("legionFrom(\""+kind+"\", %[1]s, %[2]s); ", params(of))
 }
 
 // with puts names of the function into a text.

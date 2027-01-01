@@ -93,6 +93,8 @@ func TestAllThatAProcessSeesOfAPlaceCounts(t *testing.T) {
 		"notime":      {`"os"`, `info, err := os.Stat("word.txt"); dir, _ := os.Getwd(); text, _ := os.ReadFile("word.txt"); t.Log(info.Size(), info.Mode(), err, len(dir) > 0, text)`, "", word, oldTime("word.txt"), true},
 		"samefile": {`"os"`, `a, _ := os.Stat("word.txt"); b, _ := os.Stat("twin.txt"); t.Log(os.SameFile(a, b))`, "",
 			each(word, func(dir string) error { return os.Link(filepath.Join(dir, "word.txt"), filepath.Join(dir, "twin.txt")) }), each(gone("twin.txt"), text("twin.txt", "one")), false},
+		"statbycall":  {`"syscall"`, `var is syscall.Stat_t; err := syscall.Stat("word.txt", &is); t.Log(is.Mtim.Sec, err)`, "", word, oldTime("word.txt"), false},
+		"fstatbycall": {`"os"; "syscall"`, `var is syscall.Stat_t; f, _ := os.Open("word.txt"); defer f.Close(); t.Log(syscall.Fstat(int(f.Fd()), &is), is.Mtim.Sec)`, "", word, oldTime("word.txt"), false},
 		// Links.
 		"filetolink": {`"os"`, `info, err := os.Lstat("word.txt"); t.Log(info.Mode(), err)`, "", each(word, text("same.txt", "one")), link("same.txt", "word.txt"), false},
 		"dirtolink": {`"io/fs"; "path/filepath"`, `n := 0; err := filepath.WalkDir("d", func(string, fs.DirEntry, error) error { n++; return nil }); t.Log(n, err)`, "",
@@ -101,6 +103,8 @@ func TestAllThatAProcessSeesOfAPlaceCounts(t *testing.T) {
 		"rootleaves": {`"os"`, `root, _ := os.OpenRoot("d"); defer root.Close(); text, err := root.ReadFile("now/a"); t.Log(text, err)`, "", each(text("d/v1/a", ""), link("v1", "d/now")), link("HERE/d/v1", "d/now"), false},
 		"rootdirtolink": {`"os"`, `root, _ := os.OpenRoot("d"); defer root.Close(); text, err := root.ReadFile("now/a"); t.Log(text, err)`, "",
 			each(text("d/v1/a", ""), text("d/now/a", "")), link("HERE/d/v1", "d/now"), false},
+		"rootdots":     {`"os"`, `root, _ := os.OpenRoot("."); defer root.Close(); text, err := root.ReadFile("none/../word.txt"); t.Log(text, err)`, "", word, text("none/a", ""), false},
+		"dots":         {`"os"`, `text, err := os.ReadFile("none/../word.txt"); t.Log(text, err)`, "", word, text("none/a", ""), false},
 		"rootreadlink": {`"os"`, `root, _ := os.OpenRoot("d"); defer root.Close(); to, err := root.Readlink("now"); t.Log(to, err)`, "", each(text("d/v1/a", ""), link("v1", "d/now")), link("v2", "d/now"), false},
 		// A link that the process makes itself.
 		"ownlinklist": {`"os"; "path/filepath"`, `here, _ := filepath.Abs("d"); t.Chdir(t.TempDir()); os.Symlink(here, "d"); all, err := filepath.Glob("d/*"); t.Log(len(all), err)`, "", text("d/a", ""), text("d/b", ""), false},
@@ -111,21 +115,30 @@ func TestAllThatAProcessSeesOfAPlaceCounts(t *testing.T) {
 		"rootlater":   {`"os"`, `d, _ := os.OpenRoot("d"); defer d.Close(); t.Chdir("e"); text, err := d.ReadFile("a"); t.Log(text, err)`, "", each(text("d/a", "one"), text("e/a", "")), text("d/a", "two"), false},
 		"fchdir": {`"os"; "syscall"`, `d, _ := os.Open("d"); defer d.Close(); t.Log(syscall.Fchdir(int(d.Fd()))); text, err := os.ReadFile("a"); t.Log(text, err)`, "",
 			text("d/a", "one"), text("d/a", "two"), false},
+		// A name from a directory that is open.
+		"openat": {`"os"; "syscall"`, `d, _ := os.Open("d"); defer d.Close(); var text [9]byte; f, err := syscall.Openat(int(d.Fd()), "a", syscall.O_RDONLY, 0); n, _ := syscall.Read(f, text[:]); t.Log(n, err)`, "",
+			text("d/a", "one"), text("d/a", "three"), false},
+		"accessat": {`"os"; "syscall"`, `d, _ := os.Open("d"); defer d.Close(); t.Log(syscall.Faccessat(int(d.Fd()), "a", 4, 0))`, "", text("d/b", ""), text("d/a", ""), false},
 		// What it does depends on what is there.
-		"makes":    {`"os"`, `t.Log(os.Mkdir("none/d", 0o755))`, "", nil, text("none/a", ""), false},
-		"deletes":  {`"os"`, `t.Log(os.Remove("d"))`, "", text("d/a", ""), gone("d/a"), false},
-		"changes":  {`"os"`, `t.Log(os.Chmod("word.txt", 0o644))`, "", nil, word, false},
-		"renames":  {`"os"`, `t.Log(os.Rename("none", "word.txt"))`, "", nil, text("none", ""), false},
-		"creates":  {`"os"`, `f, err := os.CreateTemp("d", "x"); if err == nil { f.Close(); os.Remove(f.Name()) }; t.Log(err)`, "", nil, text("d/a", ""), false},
-		"connects": {`"net"`, `_, err := net.Dial("unix", "socket"); t.Log(err)`, "", nil, listens("socket"), false},
-		"goes":     {`"syscall"`, `t.Log(syscall.Chdir("d"))`, "", nil, text("d/a", ""), false},
-		"startsin": {`"os"; "os/exec"`, `c := exec.Command("/bin/true"); c.Dir = "d"; t.Log(c.Run(), os.Getenv("WORD"))`, "", nil, text("d/a", ""), false},
+		"statfs":    {`"syscall"`, `var is syscall.Statfs_t; t.Log(syscall.Statfs("d", &is))`, "", nil, text("d/a", ""), false},
+		"getxattr":  {`"syscall"`, `_, err := syscall.Getxattr("word.txt", "user.none", nil); t.Log(err)`, "", nil, word, false},
+		"rootmakes": {`"os"`, `root, _ := os.OpenRoot("d"); defer root.Close(); t.Log(root.Mkdir("none/d", 0o755))`, "", text("d/a", ""), text("d/none/a", ""), false},
+		"listens":   {`"net"`, `l, err := net.Listen("unix", "socket"); if err == nil { l.Close() }; t.Log(err)`, "", nil, listens("socket"), false},
+		"makes":     {`"os"`, `t.Log(os.Mkdir("none/d", 0o755))`, "", nil, text("none/a", ""), false},
+		"deletes":   {`"os"`, `t.Log(os.Remove("d"))`, "", text("d/a", ""), gone("d/a"), false},
+		"changes":   {`"os"`, `t.Log(os.Chmod("word.txt", 0o644))`, "", nil, word, false},
+		"renames":   {`"os"`, `t.Log(os.Rename("none", "word.txt"))`, "", nil, text("none", ""), false},
+		"creates":   {`"os"`, `f, err := os.CreateTemp("d", "x"); if err == nil { f.Close(); os.Remove(f.Name()) }; t.Log(err)`, "", nil, text("d/a", ""), false},
+		"connects":  {`"net"`, `_, err := net.Dial("unix", "socket"); t.Log(err)`, "", nil, listens("socket"), false},
+		"goes":      {`"syscall"`, `t.Log(syscall.Chdir("d"))`, "", nil, text("d/a", ""), false},
+		"startsin":  {`"os"; "os/exec"`, `c := exec.Command("/bin/true"); c.Dir = "d"; t.Log(c.Run(), os.Getenv("WORD"))`, "", nil, text("d/a", ""), false},
 		"startsat": {`"os/exec"`, `c := exec.Command("./a"); c.Dir = "d"; out, err := c.Output(); t.Log(string(out), err)`, "",
 			each(text("d/a", "#!/bin/sh\necho one\n"), rights("d/a", 0o755)), text("d/a", "#!/bin/sh\necho two\n"), false},
 		// Its own program, and what package testing prints.
 		"program": {`"bytes"; "os"`, `name, _ := os.Executable(); all, _ := os.ReadFile(name); t.Log(bytes.Contains(all, []byte("two" + "-of-them")))`, "", nil,
 			text("more_test.go", another), false},
-		"programlooked": {`"os"`, `name, _ := os.Executable(); _, err := os.Stat(name); t.Log(err)`, "", nil, text("more_test.go", another), true},
+		"programlooked": {`"os"`, `name, _ := os.Executable(); info, err := os.Stat(name); t.Log(info.Size(), err)`, "", nil, text("more_test.go", another), false},
+		"programnamed":  {`"os"`, `_, err := os.Executable(); t.Log(err)`, "", nil, text("more_test.go", another), true},
 		"output": {`"fmt"; "io"; "os"; "strings"`, `t.Log("hello")`, `
 func TestMain(m *testing.M) {
 	out := os.Stdout

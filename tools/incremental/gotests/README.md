@@ -80,10 +80,12 @@ A kept result can be wrong after one of these changes, and `go test` keeps it to
 - A file that only another program reads, which a test started. A process that started a program is kept only while the built test program is the same file and everything that the process itself noted is the same.
   The file of the started program counts too, so a new `git` runs the tests again that start it. What that program reads is not known.
   In Legion this holds for 35 of 774 processes of `internal/dispatch/api`, 5 of 7 of `internal/dispatch/mergewindow/conflicts` and 1 of 132 of `internal/bus`.
-  Where a test starts its own test program again, that one is heard. Where the test gives it other variables and leaves out those that it has itself, nobody hears it, and the process runs each time.
+  Where a test starts its own test program again, the files and variables that this one asks for count too. Where the test gives it other variables and leaves out those that it has itself, nobody hears it, and the process runs each time.
 - What another program left in the shared directory for temporary files. Each process gets an empty one of its own in `TMPDIR`.
-- A variable that a test sees only by going through all of them with `os.Environ`.
-- A file that code opens with a system call of its own, past the packages `os` and `syscall`. `golang.org/x/sys/unix` does that, and so does C code.
+- A variable that a test sees only by going through all of them with `os.Environ`, or that only another program reads, which a test started.
+- A file that code opens with a system call of its own, past the packages `os` and `syscall`. `golang.org/x/sys/unix` does that.
+- What C code asks for while it runs: files, variables and shared libraries.
+- The extended attributes of a file, which `syscall.Getxattr` reads.
 - What a server answers, the time, random numbers, the number of processors, and what stands below `/proc`, `/sys` and `/dev`.
 - An edit in the module cache or in Go's own source.
 

@@ -122,6 +122,9 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 // Unlisted are the variables that change a program and that go env does not list.
 var Unlisted = golist.Unlisted
 
+// Profile is the file beside a main package that is tested by which the compiler builds the whole program. Build covers what it holds.
+const Profile = golist.Profile
+
 // Version is the hash of the running program, which an analysis by another program is never mixed with.
 func Version() (string, error) { return keys.AnalyserVersion() }
 

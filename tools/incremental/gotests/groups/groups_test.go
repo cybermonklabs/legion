@@ -123,12 +123,12 @@ func load(t *testing.T, dir string, o analysis.Options) (*analysis.Binary, *grou
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, _ := build(t, dir, b, o.Race)
+	program, _, said := buildSaid(t, dir, b, o.Race)
 	started, err := groups.Started(program)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := groups.Of(b, started, nil)
+	p, err := groups.Of(b, started, flags.Decided(said, dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,13 +168,20 @@ func record(t *testing.T, dir string, b *analysis.Binary, p *groups.Program, rac
 
 func build(t *testing.T, dir string, b *analysis.Binary, race bool) (string, *flags.Tables) {
 	t.Helper()
+	program, tables, _ := buildSaid(t, dir, b, race)
+	return program, tables
+}
+
+// buildSaid gives what the go command printed as well.
+func buildSaid(t *testing.T, dir string, b *analysis.Binary, race bool) (string, *flags.Tables, string) {
+	t.Helper()
 	out := t.TempDir()
 	overlay, tables, err := flags.Write(out, b)
 	if err != nil {
 		t.Fatal(err)
 	}
 	program := filepath.Join(out, "m.test")
-	args := []string{"test", "-c", "-vet=off", "-overlay=" + overlay, "-o", program}
+	args := append([]string{"test", "-c", "-vet=off", "-overlay=" + overlay, "-o", program}, flags.Compile(b, "")...)
 	if race {
 		args = append(args, "-race")
 	}
@@ -182,10 +189,11 @@ func build(t *testing.T, dir string, b *analysis.Binary, race bool) (string, *fl
 	cmd := exec.Command(name, append(args, ".")...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), env...)
-	if text, err := cmd.CombinedOutput(); err != nil {
+	text, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("%v\n%s", err, text)
 	}
-	return program, tables
+	return program, tables, string(text)
 }
 
 func TestAProcessSaysWhatItRan(t *testing.T) {
@@ -235,6 +243,7 @@ func TestAProcessHoldsOnlyWhileNothingItRanMoved(t *testing.T) {
 		{"a new TestMain", "m_test.go", "func TestGone", "func TestMain(m *testing.M) { m.Run() }\nfunc TestGone", neither, neither},
 		{"a new method of a type", "low/low.go", "type Kind int", "type Kind int\n\nfunc (k Kind) String() string { return \"kind\" }", holds{true, false}, holds{true, false}},
 		{"another test", "m_test.go", "func TestGone", "func TestNew(t *testing.T) {}\nfunc TestGone", both, both},
+		{"another use of a generic function of Go", "low/low.go", `return "never"`, `if _, ok := errors.AsType[interface{ error; Code() int }](ErrGone); ok { return "ever" }; return "never"`, both, both},
 		{"a test that went away", "m_test.go", `func TestSmall(t *testing.T) { t.Log(low.Small(2)) }`, "", holds{true, false}, holds{true, false}},
 		{"a package from outside that is new", "m.go", "\t\"fmt\"\n", "\t\"fmt\"\n\t_ \"expvar\"\n", neither, neither},
 		{"the version of the language", "go.mod", "go 1.26", "go 1.25", neither, neither},

@@ -15,6 +15,7 @@ import (
 	"hash/fnv"
 	"maps"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,8 +49,10 @@ type Program struct {
 	Places, Numbers map[string]string
 	// Tests are the functions that run for the name of a test. More than one package of a program can have a test of one name.
 	Tests map[string][]string
-	// at are the declarations in each file by the names that a process can be told of it, and begins those that run before the first test.
+	// at are the declarations in each file by the names that a process can be told of it, own the directories of the project's own packages, by
+	// both names as well, and begins the declarations that run before the first test.
 	at     map[string][]span
+	own    map[string]bool
 	begins []string
 }
 
@@ -149,11 +152,16 @@ func Of(b *analysis.Binary, started []string, decided []flags.Decision) (*Progra
 	return p, nil
 }
 
-// decide makes what the compiler decided in a declaration a part of its code.
+// decide makes what the compiler decided in a declaration a part of its code. It builds generic functions of other modules into the package that
+// uses them, and says there what it decides in their files. That follows from their version and from the types and functions that they get, which
+// count already.
 func (p *Program) decide(all []flags.Decision) {
 	said := map[string][]string{}
 	var nowhere []string
 	for _, one := range all {
+		if p.at[one.File] == nil && p.at[one.Named] == nil && !p.own[filepath.Dir(one.File)] && !p.own[path.Dir(one.Named)] {
+			continue
+		}
 		found := false
 		at, ok := p.at[one.File]
 		if !ok {
@@ -169,6 +177,12 @@ func (p *Program) decide(all []flags.Decision) {
 			}
 		}
 		if !found {
+			nowhere = append(nowhere, one.Text)
+		}
+	}
+	if len(said) == 0 && len(all) > 0 {
+		// The compiler names the files in a way that nobody here knows.
+		for _, one := range all {
 			nowhere = append(nowhere, one.Text)
 		}
 	}
@@ -207,11 +221,12 @@ func (r reach) add(i int32) {
 
 // stand finds where each declaration stands. A program knows a file by its path, or, built with -trimpath, by the path of its package.
 func (p *Program) stand(b *analysis.Binary) {
-	p.Places, p.Numbers, p.at = make(map[string]string, len(b.Uses)), map[string]string{}, map[string][]span{}
+	p.Places, p.Numbers, p.at, p.own = make(map[string]string, len(b.Uses)), map[string]string{}, map[string][]span{}, map[string]bool{}
 	dirs := map[string]string{}
 	for _, one := range b.Packages {
 		if one.Own {
 			dirs[one.Path] = one.Dir
+			p.own[one.Dir], p.own[strings.TrimSuffix(one.Path, "_test")] = true, true
 		}
 	}
 	names := map[string][]string{}

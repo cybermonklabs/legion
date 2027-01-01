@@ -681,16 +681,16 @@ func TestTwoDotsBehindALinkLeadOutOfTheDirectoryToWhichItLeads(t *testing.T) {
 	}
 	for name, want := range map[string][]string{
 		"a/./b//x":      {"a/b/x"},
-		"a/b/../x":      {"a/x"},
+		"a/b/../x":      {"a/x", "a/b"},
 		"near/x":        {"near/x"},
-		"near/../x":     {"a/x", "near"},
-		"a/../near/c/x": {"near/c/x"},
-		"a/far/../x":    {"a/b/x", "a/far", "near"},
-		"none/../x":     {"x"},
+		"near/../x":     {"a/x", "near", "a/b"},
+		"a/../near/c/x": {"near/c/x", "a"},
+		"a/far/../x":    {"a/b/x", "a/far", "near", "a/b/c"},
+		"none/../x":     {"x", "none"},
 	} {
-		at, links, _ := straight(dir+"/"+name, nil)
+		at, by, _ := straight(dir+"/"+name, nil)
 		got := []string{at}
-		for i, one := range append(got, links...) {
+		for i, one := range append(got, by...) {
 			if one, err = filepath.Rel(dir, one); err != nil {
 				t.Fatal(err)
 			}

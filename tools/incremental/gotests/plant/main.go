@@ -327,7 +327,7 @@ func (b *bench) build(ctx context.Context, tree string, now *analysis.Binary, ou
 	if err != nil {
 		return nil, "", err
 	}
-	args := append([]string{"test", "-c", "-vet=off", "-ldflags=-w", "-overlay=" + overlay, "-o", to}, flags.Compile(now)...)
+	args := append([]string{"test", "-c", "-vet=off", "-overlay=" + overlay, "-o", to}, flags.Compile(now, os.Getenv("GOFLAGS"))...)
 	if b.race {
 		args = append(args, "-race")
 	}

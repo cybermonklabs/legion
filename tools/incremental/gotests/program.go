@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
 	"github.com/sjawhar/legion/tools/incremental/gotests/groups"
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
 )
@@ -38,10 +39,9 @@ type program struct {
 const tick = 20 * time.Millisecond
 
 // analyse says what the test program of a package is made of, in the tree as it is now. hears gets its packages before that.
-func (p *plugin) analyse(ctx context.Context, of listed, hears func(*analysis.Binary)) (*program, error) {
+func (p *plugin) analyse(ctx context.Context, of listed, hears func(source *analysis.Binary, given string)) (*program, error) {
 	began := time.Now()
 	o := p.options.analysis(filepath.Join(p.keep, "analysis"))
-	o.Listed = hears
 	// The analysis keeps the go command from changing to another version, unless it is told how to choose
 	// one. The build chooses as go test does, so the analysis has to choose the same. The installed go command answers this
 	// question itself only where it is asked nothing else: the one that go.mod chooses answers the rest.
@@ -61,6 +61,7 @@ func (p *plugin) analyse(ctx context.Context, of listed, hears func(*analysis.Bi
 	if err := givesToTests(a.settings["GOFLAGS"]); err != nil {
 		return nil, err
 	}
+	o.Listed = func(source *analysis.Binary) { hears(source, a.settings["GOFLAGS"]) }
 	if a.source, err = analysis.Load(ctx, p.root, of.Path, o); err != nil {
 		return nil, err
 	}
@@ -214,7 +215,7 @@ func restsOn(root string, b *analysis.Binary, settings map[string]string) (rests
 		}
 		if p.Path == b.Path && p.Name == "main" {
 			// The go command gives this profile to the compiler for each package of the program.
-			add("file", filepath.Join(p.Dir, "default.pgo"))
+			add("file", filepath.Join(p.Dir, analysis.Profile))
 		}
 		rest(own(kindHeads, within(root, p.Dir)))
 		for _, file := range slices.Concat(p.GoFiles, p.Others) {
@@ -253,20 +254,17 @@ func restsOn(root string, b *analysis.Binary, settings map[string]string) (rests
 	if os.Getenv("GOWORK") == "" {
 		upwards("go.work")
 	}
-	if _, file, ok := strings.Cut(settings["GOFLAGS"], "-pgo="); ok {
-		if file, _, _ = strings.Cut(file, " "); !filepath.IsAbs(file) {
+	for name, file := range flags.Given(settings["GOFLAGS"]) {
+		if name != "pgo" && name != "modfile" {
+			continue
+		}
+		if name == "modfile" {
+			complete = "GOFLAGS names a module file of its own, which is not listed"
+		}
+		if !filepath.IsAbs(file) {
 			file = filepath.Join(root, file)
 		}
 		add("file", file)
-	}
-	if strings.Contains(settings["GOFLAGS"], "-modfile") {
-		complete = "GOFLAGS names a module file of its own, which is not listed"
-		if _, file, ok := strings.Cut(settings["GOFLAGS"], "-modfile="); ok {
-			if file, _, _ = strings.Cut(file, " "); !filepath.IsAbs(file) {
-				file = filepath.Join(root, file)
-			}
-			add("file", file)
-		}
 	}
 	add("file", filepath.Join(settings["GOROOT"], "VERSION"))
 	add("file", filepath.Join(settings["GOROOT"], "go.env"))

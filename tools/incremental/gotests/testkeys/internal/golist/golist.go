@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -174,6 +176,9 @@ type Options struct {
 // It says what some of them are where it is asked by name, from its own file of settings too, and nothing for the others.
 var Unlisted = []string{"FC", "GOCLOBBERDEADHASH", "GOCOMPILEDEBUG", "GOSSADIR", "GOSSAFUNC", "GO_EXTLINK_ENABLED"}
 
+// Profile is the file beside a main package that says which of its functions are called most.
+const Profile = "default.pgo"
+
 // Load lists the test binary of the one package pattern names, as a go test run from dir with
 // these options builds it.
 func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error) {
@@ -267,6 +272,15 @@ func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error
 		pkg := convert(p, modcache, b.Env)
 		if p.ForTest == target && pkg.Path == target+"_test" {
 			pkg.Patterns = slices.Concat(pkg.Patterns, outside)
+		}
+		if pkg.Own && pkg.Path == target && pkg.Name == "main" {
+			// The compiler builds every package of the program by this profile, those of Go too.
+			profile, err := os.ReadFile(filepath.Join(p.Dir, Profile))
+			if err == nil {
+				b.Env[Profile] = fmt.Sprintf("%x", sha256.Sum256(profile))
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
 		}
 		b.Packages = append(b.Packages, pkg)
 		if p.ForTest == target && (pkg.Path == target || pkg.Path == target+"_test") {

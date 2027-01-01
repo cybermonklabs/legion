@@ -28,7 +28,7 @@ type places struct {
 	// times and numbers say that somebody took the time of a file, or all that the system says of one.
 	times, numbers bool
 
-	// itself says that a process opened its own program, and lost why nobody knows what they asked for.
+	// itself says that a process opened its own program or looked at it, and lost why nobody knows what they asked for.
 	itself bool
 	lost   string
 	seen   map[question]bool
@@ -186,12 +186,16 @@ func (s *places) place(verb, name string) {
 				all = append(all, other)
 			}
 		}
-		for _, link := range by {
-			if !s.own(link) {
-				s.standing(link)
+		for _, one := range by {
+			if s.own(one) {
+				continue
+			}
+			s.standing(one)
+			if of := within(s.p.root, one); filepath.IsAbs(of) {
+				s.ask(question{kind: "file", of: of})
 			}
 		}
-		if verb == "open" && (at == s.b.file || ownProgram.MatchString(at)) {
+		if at == s.b.file || verb != "readlink" && ownProgram.MatchString(at) {
 			s.itself = true
 		}
 		if s.own(at) || s.leftOut(at) {

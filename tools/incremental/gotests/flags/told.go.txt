@@ -86,12 +86,12 @@ func legionHears(kind, name string) {
 	}
 	of := legionPid
 	switch kind {
-	case "O", "S", "D", "C", "H", "M":
+	case "O", "S", "R", "D", "C", "H", "M":
 	default:
 		of = -1
 	}
 	// A name that does not begin at the root means another file once the process has gone to another directory.
-	if (of < 0 || name[0] == '/' && (kind == "O" || kind == "S")) && legionKnown(legionKey(kind[0], name, 0), true) {
+	if (of < 0 || name[0] == '/' && (kind == "O" || kind == "S" || kind == "R")) && legionKnown(legionKey(kind[0], name, 0), true) {
 		return
 	}
 	legionSay(kind, name, of)
@@ -163,7 +163,8 @@ func legionKey(kind byte, text string, line int) uintptr {
 	return memhash(unsafe.Pointer(unsafe.StringData(text)), uintptr(line)<<8|uintptr(kind), uintptr(len(text)))
 }
 
-// legionSame hears that somebody asked whether two files are one. Package os asks that too, to find out where it is.
+// legionSame hears that somebody asked whether two files are one, or for all numbers of a file. Package os asks that too, to find out where it is
+// and for what it says of a file, which says there what of it somebody takes.
 //
 //go:linkname legionSame
 //go:noinline
@@ -171,11 +172,14 @@ func legionSame() {
 	if legionAt == 0 {
 		return
 	}
-	// The first is this function, the second SameFile, and the third asked.
+	// The first is this function, the second the one that was called, and the third asked.
 	var by [1]uintptr
 	if callers(2, by[:]) == 1 {
-		if name := funcname(findfunc(by[0] - 1)); len(name) > 3 && name[:3] == "os." {
-			return
+		name := funcname(findfunc(by[0] - 1))
+		for _, of := range [...]string{"os.", "internal/poll.", "testing."} {
+			if len(name) > len(of) && name[:len(of)] == of {
+				return
+			}
 		}
 	}
 	legionHears("T", "numbers")
