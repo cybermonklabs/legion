@@ -324,11 +324,9 @@ func (r *run) compare(ctx context.Context, store *stores.Store) error {
 	if err != nil {
 		return err
 	}
-	var unnamed error
-	if len(r.uncopied)+len(r.left) <= stores.DutyMaxOpen {
-		if unnamed, err = r.group(ctx, store, &r.unnamed, r.keeper.NameAgain); err != nil {
-			return err
-		}
+	unnamed, err := r.nameAgain(ctx, store)
+	if err != nil {
+		return err
 	}
 	failed := len(r.open())
 	if failed > 0 && failed != r.failed {
@@ -336,6 +334,25 @@ func (r *run) compare(ctx context.Context, store *stores.Store) error {
 	}
 	r.failed = failed
 	return nil
+}
+
+// nameAgain leaves out each session whose list is not compared yet, since its copy can be from before the handover.
+func (r *run) nameAgain(ctx context.Context, store *stores.Store) (failed, err error) {
+	uncompared := slices.Concat(r.uncopied, r.left)
+	if len(uncompared) > stores.DutyMaxOpen {
+		return nil, nil
+	}
+	var ready, waiting []string
+	for _, session := range r.unnamed {
+		if slices.Contains(uncompared, session) {
+			waiting = append(waiting, session)
+		} else {
+			ready = append(ready, session)
+		}
+	}
+	failed, err = r.group(ctx, store, &ready, r.keeper.NameAgain)
+	r.unnamed = append(ready, waiting...)
+	return failed, err
 }
 
 func (r *run) group(ctx context.Context, store *stores.Store, sessions *[]string, do func(context.Context, *stores.Store, string) error) (failed, err error) {
