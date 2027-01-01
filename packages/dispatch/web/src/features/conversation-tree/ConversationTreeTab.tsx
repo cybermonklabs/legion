@@ -1185,6 +1185,7 @@ function ReadersTree({
     },
     maySettle,
     mayWrite,
+    openUnder,
     select,
     selected,
     shown,
