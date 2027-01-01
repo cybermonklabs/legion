@@ -21,16 +21,13 @@ type TaskDependencyResult = model.TaskDependencyResult
 // DependentTaskPlans reads the selected plans that name the source issue, its tasks, or its delegation.
 func DependentTaskPlans(ctx context.Context, q store.Queryer, source string) ([]Plan, error) {
 	rows, err := q.Query(ctx, `
-		select distinct membership.to_id
-		from workflow_nodes n join workflow_tuples membership
-		  on membership.from_kind = n.kind and membership.from_id = n.id
-		where n.kind = '`+KindPlan+`' and membership.to_kind = '`+KindIssue+`'
-		  and membership.kind = '`+RelationPartOf+`' and membership.asserted
-		  and (
-		    n.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
-		        'qualified_needs', jsonb_build_array(jsonb_build_object('issue', $1::text)))))
-		    or n.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object('child_issue', $1::text)))
-		  )
+		with naming as materialized (
+			`+planNodesWhere(`n.attributes @> any(array[
+				`+taskNeedingSQL("$1::text")+`,
+				jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object('child_issue', $1::text)))])`)+`
+		)
+		select distinct membership.to_id from naming
+		`+issueOfNamingPlan+`
 		order by membership.to_id`, source)
 	if err != nil {
 		return nil, err
