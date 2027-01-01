@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -63,7 +64,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 				t.Logf("%s %s: %s", route.Method, route.Pattern, ruleText(route.Caller))
 			}
 			mux := &routing.RecordingMux{}
-			apptest.RegisterModules(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: hooks}, Docs: callerDocumentService{}})
+			apptest.RegisterModules(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: hooks}, Docs: callerfixture.CallerDocumentService{}})
 			mounted := map[string]bool{}
 			for _, mount := range mux.Mounts {
 				mounted[mount.Pattern] = true
@@ -616,7 +617,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}", reportCases(true)},
-		{reportWriteRow, reportCases(false)},
+		{callerfixture.ReportWriteRow, reportCases(false)},
 		{apitest.LatestReportReadRow, reportCases(false)},
 		{apitest.ReceiptReportReadRow, reportCases(false)},
 		{"POST /api/v2/session-moves", []callerCase{

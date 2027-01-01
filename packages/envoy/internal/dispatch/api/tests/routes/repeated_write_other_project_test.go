@@ -155,7 +155,7 @@ const otherProjectWalkParts = 4
 var otherProjectWalkChecks = []string{"POST /api/v2/issues", "POST /api/v2/issues/{key}/comments"}
 
 func walkWithOtherProjectsHidden(t *testing.T, part int) {
-	tour := witnessedTour(t)
+	tour := witnessedTour(t, tableInventory(t, apptest.ReadOnlyTable()))
 	sentByALogin, walking, walked := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	at := 0
 	for _, step := range testserver.TourSteps() {
