@@ -378,7 +378,7 @@ func TestASearchOfKeysWhoseProjectIsGivenBeforeItsAnswerCallsNoReranker(t *testi
 		id := apitest.SearchIDOf(t, path, response)
 		testserver.AwaitBackgroundWrites(t, rig.Served)
 		var reranked []string
-		for _, step := range oneSearchRecord(t, rig.Database, "id = $1::uuid", id).Steps {
+		for _, step := range testserver.OneSearchRecord(t, rig.Database, "id = $1::uuid", id).Steps {
 			if step.Name == searchkit.SearchStepRerankForTest {
 				reranked = append(reranked, step.Outcome)
 			}
