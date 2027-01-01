@@ -33,8 +33,8 @@ var commentThreadsWith = `
   having bool_or(reply_to is null)
    and ($2 = '' or bool_or(` + threadpage.AuthorMatches("author") + `))
    and ($9 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $9))
-   and ($10 = '' or bool_or(author->>'kind' = 'user' or
-    (reply_to is null and anchor is not null) or replies_to_quote is not null))
+   and ($10 = '' or ($10 = 'in') = coalesce(bool_or(author->>'kind' = 'user' or
+    (reply_to is null and anchor is not null) or replies_to_quote is not null), false))
  )`
 
 // Historical replies can point to other replies. Walk only the descendants

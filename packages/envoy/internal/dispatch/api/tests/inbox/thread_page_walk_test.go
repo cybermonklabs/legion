@@ -224,7 +224,7 @@ func walkCommentPages(t *testing.T, h http.Handler, db *store.Store, key, artifa
 	walkThreadPages(t, h, target, "comments", "&artifact="+artifact, 1, want[:2], expected)
 }
 
-func TestCommentThreadPagePersonInHoldsThePeoplesAndTheTextsThreads(t *testing.T) {
+func TestCommentThreadPagesOfPeopleAndOfNoPersonSplitTheThreads(t *testing.T) {
 	t.Parallel()
 	h, db := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, h, "PROJ", "People and selected text", "A spec with selected words.")
@@ -250,18 +250,25 @@ func TestCommentThreadPagePersonInHoldsThePeoplesAndTheTextsThreads(t *testing.T
 	create("On the words", "", apitest.WithQuote(map[string]any{"reply_to": quoted, "actor": replier}, "reply_to_block", "b1", "quoted words", 0), 6)
 	block := create("An agent's whole block", "", nil, 7)
 	create("On the block alone", "", map[string]any{"reply_to": block, "reply_to_block": "b1", "actor": replier}, 8)
-	create("An unanchored agent root", "", nil, 9)
+	unanchored := create("An unanchored agent root", "", nil, 9)
 	token := apitest.MintPersonalToken(t, h, "alice", "Thread page fixture", nil)
 	owned := apitest.AgentRequest(t, h, http.MethodPost, target, map[string]any{
 		"body": "A session with a personal token", "actor": model.Actor{Kind: "session", ID: "agent-for-alice"},
 	}, token.Token)
-	timeFixtureEntry(t, db, "comments", testserver.CreatedID(t, owned), 10)
+	ownedID := testserver.CreatedID(t, owned)
+	timeFixtureEntry(t, db, "comments", ownedID, 10)
+	agents := []string{}
 	for i := range 25 {
-		create(fmt.Sprintf("New agent comment %d", i), "", nil, 11+i)
+		agents = append([]string{create(fmt.Sprintf("New agent comment %d", i), "", nil, 11+i)}, agents...)
 	}
-	requirePageIDs(t, h, target, "comments", "&person=in", 2, quoted, anchored, answered, person)
+	people := []string{quoted, anchored, answered, person}
+	agents = append(agents, ownedID, unanchored, block)
+	requirePageIDs(t, h, target, "comments", "&person=in", 2, people...)
+	requirePageIDs(t, h, target, "comments", "&person=none", 20, agents...)
+	requirePageIDs(t, h, target, "comments", "", 20, append(slices.Clone(agents), people...)...)
 	apitest.DeleteThreadComment(t, h, quoted, "")
-	requirePageIDs(t, h, target, "comments", "&person=in", 2, quoted, anchored, answered, person)
+	requirePageIDs(t, h, target, "comments", "&person=in", 2, people...)
+	requirePageIDs(t, h, target, "comments", "&person=none", 20, agents...)
 }
 
 func TestThreadPageAuthorKeepsTheThreadsTheActorWroteIn(t *testing.T) {

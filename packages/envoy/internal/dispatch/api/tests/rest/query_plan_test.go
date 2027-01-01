@@ -69,6 +69,11 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 			args: append((threadpage.Page{Limit: 20}).Args("TEST-1"), "", "in"),
 		},
 		{
+			name: "select comment thread page of no person",
+			sql:  conversationkit.CommentThreadPageQueryForTest,
+			args: append((threadpage.Page{Limit: 20}).Args("TEST-1"), "", "none"),
+		},
+		{
 			name: "load comment reply chain",
 			sql:  fmt.Sprintf(conversationkit.ReplyChainQueryForTest, "reply_to"),
 			args: []any{"10000000-0000-0000-0000-000000000001"},

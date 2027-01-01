@@ -19,7 +19,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				"top level, with replies, oldest first, and last_activity_at.",
 			"artifact=<document id> keeps each thread whose first comment is anchored in that document, with all its replies, one that "+
 				"names another reply included. person=in keeps each thread with an entry a person wrote, and each thread on text, whoever "+
-				"wrote it: its first comment has an anchor, or one of its comments is a reply that stores a quote. The answer carries an "+
+				"wrote it: its first comment has an anchor, or one of its comments is a reply that stores a quote; person=none keeps each "+
+				"other thread, so each thread is on the pages of exactly one of the two. The answer carries an "+
 				"ETag, which moves for every write that a page can show, a delivery attempt that appends no event included, and for every "+
 				"parameter; If-None-Match answers 304.",
 			threadLogLimitText),

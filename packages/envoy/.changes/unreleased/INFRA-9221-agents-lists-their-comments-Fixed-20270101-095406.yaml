@@ -1,0 +1,5 @@
+kind: Fixed
+body: On an issue's Threads tab, Agents now lists the comment threads that agents wrote alone, tied to no text of the issue, beside the messages between agents, by last activity and 20 at a time. All does not change. The issue comment and comment thread routes take `person=none` beside `person=in`, and the two together give every thread once.
+time: 2027-01-01T09:54:06Z
+custom:
+    Issue: INFRA-9221
