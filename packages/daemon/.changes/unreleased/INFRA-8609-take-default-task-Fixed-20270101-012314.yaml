@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  An architect can take a task of another issue's default plan by the task's ID. The daemon now reads the key from the task's slot in Dispatch's workflow, also a key that an owner's plan carried over from the default plan.
+  Before, the daemon made the key from the plan's definition, which gave the bare ID where Dispatch keys the slot `default/<id>`, so `POST /legion/v1/tasks/take` answered 409 `TASK_TAKE_REFUSED` "is not ready for this team" for a ready task.
+time: 2027-01-01T01:23:14Z
+custom:
+  Issue: INFRA-8609

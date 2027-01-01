@@ -15,7 +15,11 @@ var AgentFrameWirePrepareForTest = (*agentFrameWire).prepare
 
 const AgentLastActivityQueryForTest = agentLastActivityQuery
 
+var AgentOpenAsksQueryForTest = agentOpenAsksQuery
+
 const AgentStreamBufferBytesForTest = agentStreamBufferBytes
+
+const AgentStreamReplayBoundForTest = agentStreamReplayBound
 
 func AgentStreamReplayStateForTest(v *AgentStreamReplay) replayAnswer { return v.state }
 
@@ -33,8 +37,8 @@ type ReplayAnswerForTest = replayAnswer
 
 const ReplayUnansweredForTest = replayUnanswered
 
-func RunningSubscriptionDoneForTest(v *runningSubscription) chan struct{} { return v.done }
+func RunningSubscriptionDoneForTest(v *RunningSubscription) chan struct{} { return v.done }
 
-type RunningSubscriptionForTest = runningSubscription
+type RunningSubscriptionForTest = RunningSubscription
 
 const SubscriptionSessionColumnForTest = subscriptionSessionColumn

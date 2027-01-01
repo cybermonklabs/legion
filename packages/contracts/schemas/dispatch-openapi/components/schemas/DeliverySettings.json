@@ -86,9 +86,6 @@
     },
     "updated_by": {
       "$ref": "#/components/schemas/Actor"
-    },
-    "write_recipients": {
-      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [
