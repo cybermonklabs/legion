@@ -228,6 +228,11 @@ func removeOlderUpkeepBesideEarlier(t *testing.T, run *upkeepRemovalBuilds) {
 	t.Helper()
 	migration := startLaneMigrate(t, run.executable, run.databaseURL(t), lanePage(t), nil)
 	finishLaneMigrate(t, migration, 0)
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "this build's search indexes, whose build in its server would hold the removal off for a minute", func() (string, bool) {
+		_, err := run.database.BuildSearchIndexes(reading)
+		return fmt.Sprint(err), err == nil
+	})
 	got, err := standingOlderUpkeep(t.Context(), run.database)
 	upkeepRequire(t, err)
 	if want := slices.Sorted(slices.Values(olderUpkeepObjects)); !slices.Equal(got, want) {
@@ -240,7 +245,6 @@ func removeOlderUpkeepBesideEarlier(t *testing.T, run *upkeepRemovalBuilds) {
 	earlier := run.earlier
 	go func() { failed <- writeThroughTheRemoval(earlier, run.beside.Key, done) }()
 	run.startHead(t, switchWithoutEmbedder())
-	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "this build to remove the older search upkeep", func() (olderUpkeepReading, bool) {
 		standing, err := standingOlderUpkeep(reading, run.database)
 		return olderUpkeepReading{standing, err}, err == nil && len(standing) == 0
