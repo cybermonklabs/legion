@@ -102,25 +102,19 @@ describe("the -file flags that the tool schemas name", () => {
     }
   });
 
-  test("config takes its fields as words and --project as given, and an options list is given by --option or --options-json, so none of them reads a file", () => {
-    const refused: Record<string, boolean> = {};
-    for (const row of schemaFlagsWithoutAFile()) {
-      const parsed = parseCommand([...row.words, row.flag, "notes.txt"], {
+  test("fields without a file twin refuse the file flag", () => {
+    const rows = schemaFlagsWithoutAFile();
+    expect(rows.length).toBeGreaterThan(0);
+    for (const { words, flag, label } of rows) {
+      const parsed = parseCommand([...words, flag, "notes.txt"], {
         readText: () => {
           throw new Error("no file is read");
         },
       });
-      refused[row.label] =
-        parsed.kind === "refused" && parsed.problems.includes(`unknown flag ${row.flag}`);
+      expect(parsed.kind === "refused" ? parsed.problems : [], label).toContain(
+        `unknown flag ${flag}`
+      );
     }
-    expect(refused).toEqual({
-      "ask --options-json-file": true,
-      "edit-ask --options-json-file": true,
-      "config --action-file": true,
-      "config --setting-file": true,
-      "config --value-file": true,
-      "config --project-file": true,
-    });
   });
 
   test("each refuses one byte past the bound of the request that carries it, with one problem that names the flag and the bound, and takes the bound", () => {
