@@ -38,7 +38,7 @@ const (
 )
 
 // This test restores the backup, not Keeper's log after a crash.
-const backupTestKeeperSettings = "<coordination_settings><force_sync>false</force_sync>" +
+const backupTestKeeperSettings = "<coordination_settings><force_sync>true</force_sync>" +
 	"<heart_beat_interval_ms>100</heart_beat_interval_ms><election_timeout_lower_bound_ms>400</election_timeout_lower_bound_ms>" +
 	"<election_timeout_upper_bound_ms>800</election_timeout_upper_bound_ms></coordination_settings>"
 
@@ -81,7 +81,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	signing := "<access_key_id>test</access_key_id>\n            <secret_access_key>test</secret_access_key>"
 	passwords := eventstore.Passwords{Schema: "schema0", BusWriter: "connect0", Reader: "read0", DispatchReader: "dispatch0"}
 	const backupPassword = "backup0"
-	fixtureBackups := "<backups><allowed_path>" + fixture + "/</allowed_path></backups>"
+	fixtureBackups := "<backups><allowed_path>" + fixture + "/</allowed_path></backups><zookeeper_log><database>system</database><table>zookeeper_log</table></zookeeper_log>"
 
 	starting := time.Now()
 	source := startServer(t, binary, serverFiles{
@@ -133,6 +133,10 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		})
 	}) {
 		t.FailNow()
+	}
+	for _, s := range []*server{source, writer} {
+		s.exec(t, "default", "", "SYSTEM FLUSH LOGS")
+		t.Logf("DIAG %s Keeper responses (count, sum ms, p50 ms, p90 ms, p99 ms, first to last s): %s", s.name, s.query(t, "default", "", "SELECT count(), round(sum(duration_microseconds) / 1000), round(quantile(0.5)(duration_microseconds) / 1000, 2), round(quantile(0.9)(duration_microseconds) / 1000, 2), round(quantile(0.99)(duration_microseconds) / 1000, 2), dateDiff('millisecond', min(event_time), max(event_time)) / 1000 FROM system.zookeeper_log WHERE type = 'Response' FORMAT TSV"))
 	}
 	reading := time.Now()
 	sourceTables, writerTables := tableUUIDs(t, source), tableUUIDs(t, writer)
