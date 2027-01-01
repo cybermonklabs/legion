@@ -856,12 +856,13 @@ func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
+	subscribers, incomplete, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
 	if !ok {
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, conversationkit.SubscriberPage{
-		Page: core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }),
+		Page:       core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }),
+		Incomplete: incomplete,
 	})
 }
 

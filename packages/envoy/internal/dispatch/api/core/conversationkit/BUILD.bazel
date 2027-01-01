@@ -42,6 +42,7 @@ go_library(
         "list_answers.go",
         "message_delivery.go",
         "messages.go",
+        "native_followers.go",
         "own_dismiss.go",
         "person_mentions.go",
         "post_as_of.go",

@@ -89,6 +89,7 @@ type startupState struct {
 	agentPublisher     core.AgentPublisher
 	natsAccess         natsAccesses
 	envoyDirectory     func(*dispatchenvoy.Client) dispatchenvoy.Directory
+	nativeFollowers    dispatchenvoy.NativeFollowers
 	privateCopyRefusal func(ctx context.Context, session, project string) (string, error)
 	roleSender         rolesend.Sender
 
