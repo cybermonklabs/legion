@@ -87,8 +87,9 @@ func WithMeaningVectorArms(t *testing.T, run func(*testing.T, TestServerOptions)
 				if record.KeywordsOnly {
 					continue
 				}
-				if vectors := strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest); vectors != arms {
-					t.Errorf("search %s for %q recorded shape %q, want vector arms running: %t", record.ID, record.Words, record.Shape, arms)
+				want := arms && record.Filters.AsOf == ""
+				if vectors := strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest); vectors != want {
+					t.Errorf("search %s for %q as of %q recorded shape %q, want vector arms running: %t", record.ID, record.Words, record.Filters.AsOf, record.Shape, want)
 				}
 			}
 		})

@@ -75,7 +75,7 @@ func graphs(t testing.TB, database *store.Store) {
 func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, project string) (explaintest.Statement, []string) {
 	t.Helper()
 	q := searchkit.ServerNewMeaningQueueForTest(w.served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{arm}, nil,
-		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity(), nil)
+		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity())
 	searchkit.MeaningQueueSetVectorForTest(q, t.Context(), apitest.QueryVector())
 	item := searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{Kind: kind, Arm: arm, Project: project})
 	statement := searchkit.MeaningQueueStatementForTest(q, item)

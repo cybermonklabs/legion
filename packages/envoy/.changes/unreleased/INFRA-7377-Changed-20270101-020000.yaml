@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A search by meaning at a past time (`as_of`, or a token that carries one) compares every text that
+  it may find, whatever `DISPATCH_MEANING_VECTOR_ARMS` and the header `Dispatch-Meaning-Vector-Arms`
+  say. With either on, such a search walked the vector graphs of `meaning_vectors` in a large
+  project, and a walk can miss a text that belongs in the answer. The setting and the header change
+  the searches of the present as before.
+time: 2027-01-01T02:00:00Z
+custom:
+  Issue: INFRA-7377

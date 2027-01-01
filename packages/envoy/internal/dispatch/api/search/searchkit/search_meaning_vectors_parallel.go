@@ -21,7 +21,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -178,7 +177,6 @@ type meaningRow struct {
 	Project  *string `json:"meaning_project"`
 	Distance float64 `json:"meaning_distance"`
 	project  string
-	raw      json.RawMessage
 }
 
 type meaningArmRows struct {
@@ -214,7 +212,6 @@ type meaningQueue struct {
 	arms         []*meaningVectorArmKind
 	window       searchWindow
 	form         searchProjectScope
-	cutItems     map[*meaningVectorArmKind]*[meaningCandidatesItem + 1]meaningItemStatement
 	readProjects []string
 	fillUnread   bool
 	onePro       bool
@@ -262,7 +259,7 @@ func meaningQueueArms(parameters SearchParameters, armsRun bool) []*meaningVecto
 	}
 	var arms []*meaningVectorArmKind
 	for _, arm := range meaningVectorArmKinds {
-		if arm.rankedIn(parameters.Kinds) && (parameters.Versions == nil || !slices.Contains(meaningVectorFormArms, arm)) {
+		if arm.rankedIn(parameters.Kinds) {
 			arms = append(arms, arm)
 		}
 	}
@@ -290,9 +287,9 @@ func (s *Server) meaningHelperMarks(ctx context.Context, parameters SearchParame
 	return marks
 }
 
-func (s *Server) newMeaningQueue(parameters SearchParameters, arms []*meaningVectorArmKind, readProjects []string, deadline time.Time, identity string, cutItems map[*meaningVectorArmKind]*[meaningCandidatesItem + 1]meaningItemStatement) *meaningQueue {
+func (s *Server) newMeaningQueue(parameters SearchParameters, arms []*meaningVectorArmKind, readProjects []string, deadline time.Time, identity string) *meaningQueue {
 	q := &meaningQueue{
-		s: s.Server, parameters: parameters, arms: arms, cutItems: cutItems,
+		s: s.Server, parameters: parameters, arms: arms,
 		window: searchSince, form: parameters.projectScope(),
 		readProjects: readProjects,
 		onePro:       parameters.Project != "", deadline: deadline, clock: parameters.boundClock(), identity: identity,
@@ -432,15 +429,11 @@ func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (pgx.Tx,
 }
 
 func (q *meaningQueue) importSnapshot(ctx context.Context, wait time.Duration, snapshot string, settings []string) (pgx.Tx, error) {
-	pool := q.s.Deps.Store.Pool
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return asof.BeginImport(ctx, pool, wait, snapshot, settings...)
-	}
 	behind := strings.Join(settings, "; ")
 	if q.s.BeforeMeaningArmsOpen != nil {
 		snapshot, behind = q.s.BeforeMeaningArmsOpen(snapshot, behind)
 	}
-	return pool.ImportSnapshotWithin(ctx, wait, snapshot, behind)
+	return q.s.Deps.Store.Pool.ImportSnapshotWithin(ctx, wait, snapshot, behind)
 }
 
 func (q *meaningQueue) timingHold(from time.Time, release func()) func() {
@@ -487,7 +480,7 @@ func (q *meaningQueue) released(role core.MeaningRole, err error) {
 func (q *meaningQueue) readerLost() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.cutItems != nil || q.reader != meaningFirstHelper {
+	if q.reader != meaningFirstHelper {
 		return false
 	}
 	for !q.readerReleased {
@@ -541,9 +534,6 @@ func (q *meaningQueue) lockRelations() []string {
 	for _, arm := range q.arms {
 		relations = append(relations, arm.relations...)
 	}
-	if q.cutItems != nil {
-		relations = append(relations, searchAsOfItemRelations...)
-	}
 	if q.filteredSearch() {
 		relations = append(relations, "search_items")
 	}
@@ -595,7 +585,7 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 	passes := map[*meaningVectorArmKind]*meaningFilteredPassState{}
 	exact := map[*meaningVectorArmKind][]meaningSlice{}
 	for _, slice := range read {
-		if slice.reach.State == store.MeaningReachMoving && q.cutItems == nil {
+		if slice.reach.State == store.MeaningReachMoving {
 			q.causes = append(q.causes, SearchCauseGraphMissing)
 		}
 		if filtered && meaningFilteredArm(slice.arm) && slice.reach.State != store.MeaningReachExact {
@@ -909,9 +899,6 @@ func (q *meaningQueue) statement(item *meaningItem) meaningItemStatement {
 	if item.kind == meaningPassItem || item.kind == meaningCodeItem || item.kind == meaningKeptItem {
 		return meaningFilteredSQL(item.arm, item.kind, q.window, q.form, meaningFiltersOf(q.parameters))
 	}
-	if q.cutItems != nil {
-		return q.cutItems[item.arm][item.kind]
-	}
 	return meaningItemSQL(item.arm, item.kind, q.window, q.form)
 }
 
@@ -1169,7 +1156,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 		if err := json.Unmarshal(object, &read[index]); err != nil {
 			return fmt.Errorf("read a row of a meaning %s item: %w", meaningItemMarker[item.kind], err)
 		}
-		read[index].raw, read[index].project = object, item.project
+		read[index].project = item.project
 		if read[index].Project != nil {
 			read[index].project = *read[index].Project
 		}
@@ -1257,9 +1244,6 @@ func meaningRowsOnce(rows, taken []meaningRow) []meaningRow {
 }
 
 func (q *meaningQueue) candidateArguments(walk, exact []meaningRow) []any {
-	if q.cutItems != nil {
-		return []any{meaningRawRows(walk), meaningRawRows(exact)}
-	}
 	walkProjects, walkIDs, walkOwners := make([]string, len(walk)), make([]string, len(walk)), make([]string, len(walk))
 	for index, row := range walk {
 		walkProjects[index], walkIDs[index], walkOwners[index] = row.project, row.ID, row.Owner
@@ -1271,15 +1255,6 @@ func (q *meaningQueue) candidateArguments(walk, exact []meaningRow) []any {
 		exactProjects[index], exactIDs[index], exactOwners[index], distances[index] = row.project, row.ID, row.Owner, row.Distance
 	}
 	return []any{walkProjects, walkIDs, walkOwners, append([]string{}, projects...), exactProjects, exactIDs, exactOwners, distances}
-}
-
-func meaningRawRows(rows []meaningRow) string {
-	raw := make([]json.RawMessage, len(rows))
-	for index, row := range rows {
-		raw[index] = row.raw
-	}
-	encoded, _ := json.Marshal(raw)
-	return string(encoded)
 }
 
 func (q *meaningQueue) answers(arms []*meaningVectorArmKind) []any {
