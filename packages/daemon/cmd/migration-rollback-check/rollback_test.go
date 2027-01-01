@@ -4068,7 +4068,8 @@ func WaysBackAbove(version int) ([]MigrationWayBack, error) {
 // it ran by its first line, and a probe of schema_version as "probe <version>". FIXTURE_RUNS runs the
 // chain more than once on the one database, and FIXTURE_REMIGRATE rolls one migration forward again
 // between the runs. FIXTURE_PROBE_ERROR fails each probe with that error. FIXTURE_PROJECTS holds the
-// project keys, separated by commas, so that a key can be empty.
+// project keys, separated by commas, so that a key can be empty. FIXTURE_TESTS runs the chain once in
+// each of that many subtests, each on a fresh database, and logs their blocks in order.
 const wayBackChainFixture = `package testrollback
 
 import (
@@ -4134,28 +4135,43 @@ func (d *database) exec(block string) error {
 	return nil
 }
 
-func TestChain(t *testing.T) {
+func newDatabase() *database {
 	d := &database{recorded: map[int]bool{}, outbox: strings.Split(os.Getenv("FIXTURE_OUTBOX"), ","), kept: strings.Split(os.Getenv("FIXTURE_KEPT"), ",")}
 	for _, field := range strings.Fields(os.Getenv("FIXTURE_RECORDED")) {
 		version, _ := strconv.Atoi(field)
 		d.recorded[version] = true
 	}
+	return d
+}
+
+func TestChain(t *testing.T) {
+	d := newDatabase()
 	below, _ := strconv.Atoi(os.Getenv("FIXTURE_BELOW"))
 	through, _ := strconv.Atoi(os.Getenv("FIXTURE_THROUGH"))
 	defer func() {
 		ran, _ := json.Marshal(d.ran)
 		t.Logf("ran %s", ran)
 	}()
+	var projects []string
+	if keys := os.Getenv("FIXTURE_PROJECTS"); keys != "" {
+		projects = strings.Split(keys, ",")
+	}
+	if tests, _ := strconv.Atoi(os.Getenv("FIXTURE_TESTS")); tests > 0 {
+		for test := range tests {
+			t.Run(strconv.Itoa(test), func(t *testing.T) {
+				fresh := newDatabase()
+				defer func() { d.ran = append(d.ran, fresh.ran...) }()
+				Run(t, below, through, projects, fresh.exec)
+			})
+		}
+		return
+	}
 	runs, _ := strconv.Atoi(os.Getenv("FIXTURE_RUNS"))
 	for run := range max(runs, 1) {
 		if migration := strings.Fields(os.Getenv("FIXTURE_REMIGRATE")); run > 0 && len(migration) == 2 {
 			version, _ := strconv.Atoi(migration[0])
 			d.recorded[version] = true
 			d.outbox = append(d.outbox, migration[1])
-		}
-		var projects []string
-		if keys := os.Getenv("FIXTURE_PROJECTS"); keys != "" {
-			projects = strings.Split(keys, ",")
 		}
 		Run(t, below, through, projects, d.exec)
 	}
@@ -4165,14 +4181,14 @@ func TestChain(t *testing.T) {
 // TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain builds internal/testrollback as
 // this tree has it, with the replay's overlay, beside a fixture test that runs its chain against a
 // stand-in database (wayBackChainFixture). An operator rolls back a database the candidate migrated
-// with the candidate's ways back first, so a way back of the previous release that copies outbox by
-// its live column list runs after the candidate's ways back have run. The chain asks the database
-// whether it records each candidate migration, so a database the candidate never migrated, and the
-// untouched run, run the previous release's chain alone. A candidate way back that keeps its
-// schema_version row runs once in a test, and one that deletes its row runs again after the
-// migration is rolled forward. A previous way back that still fails after the candidate's, a
-// candidate way back that fails, a project key that is no key, and a probe that fails for another
-// reason fail the test.
+// with the candidate's ways back first, so a way back of the previous release that copies outbox by its
+// live column list runs after the candidate's ways back have run. The chain asks the database whether
+// it records each candidate migration, so a database the candidate never migrated, and the untouched
+// run, run the previous release's chain alone. A candidate way back that keeps its schema_version row
+// runs once in a test, and again in another test on its own database, and one that deletes its row runs
+// again after the migration is rolled forward. A previous way back that still fails after the
+// candidate's, a candidate way back that fails, a project key that is no key, and a probe that fails
+// for another reason fail the test.
 func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *testing.T) {
 	t.Parallel()
 	base, previous := t.TempDir(), t.TempDir()
@@ -4198,9 +4214,9 @@ func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *tes
 	const newColumn = "drop outbox.first_reading;\ndelete from schema_version where version = 20270101045242;"
 	const migratedDatabase = "20261224031636 20261224031758 20270101045242"
 	for _, tc := range []struct {
-		name, wayBack, recorded, outbox, through, projects, runs, remigrate, probeError, wantFailure string
-		migrated                                                                                     bool
-		wantRan                                                                                      []string
+		name, wayBack, recorded, outbox, through, projects, runs, tests, remigrate, probeError, wantFailure string
+		migrated                                                                                            bool
+		wantRan                                                                                             []string
 	}{
 		{name: "a clone of the candidate-migrated template", wayBack: newColumn, migrated: true, recorded: migratedDatabase, outbox: "id,kind,first_reading",
 			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
@@ -4225,6 +4241,11 @@ func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *tes
 			recorded: migratedDatabase, outbox: "id,kind,first_reading", runs: "2",
 			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;",
 				"copy outbox from daemon_task_writes_removed;", "copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
+		{name: "a candidate way back that keeps its schema_version row, in two tests", wayBack: "drop outbox.first_reading;", migrated: true,
+			recorded: migratedDatabase, outbox: "id,kind,first_reading", tests: "2",
+			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;",
+				"copy outbox from daemon_task_writes_removed;", "probe 20270101045242", "drop outbox.first_reading;",
+				"copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
 		{name: "a candidate way back that deletes its row, with the migration rolled forward between two chains", wayBack: newColumn, migrated: true,
 			recorded: migratedDatabase, outbox: "id,kind,first_reading", runs: "2", remigrate: "20270101045242 first_reading",
 			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;",
@@ -4253,7 +4274,7 @@ func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *tes
 			}
 			variables := []string{"GOWORK=off", "CGO_ENABLED=0", "FIXTURE_RECORDED=" + tc.recorded, "FIXTURE_OUTBOX=" + tc.outbox, "FIXTURE_KEPT=id,kind",
 				"FIXTURE_BELOW=20261224031635", "FIXTURE_THROUGH=" + tc.through, "FIXTURE_PROJECTS=" + tc.projects, "FIXTURE_RUNS=" + tc.runs,
-				"FIXTURE_REMIGRATE=" + tc.remigrate, "FIXTURE_PROBE_ERROR=" + tc.probeError}
+				"FIXTURE_TESTS=" + tc.tests, "FIXTURE_REMIGRATE=" + tc.remigrate, "FIXTURE_PROBE_ERROR=" + tc.probeError}
 			if tc.migrated {
 				variables = append(variables, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir)
 			}
