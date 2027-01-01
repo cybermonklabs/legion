@@ -310,12 +310,17 @@ type NamedWritePress = PressState &
     | {
         readonly name: typeof TIMING_MARK.askAnswer;
         readonly answerId: string;
+        readonly panelId: string;
         readonly previousAnswerAt: string | undefined;
       }
   );
 export type NamedPress = NamedInboxPress | NamedWritePress;
 
-const CONVERSATION_PANEL = "#issue-conversation-panel";
+/** The issue page's panels an ask's answer form stands in: the conversation, and each document
+ *  drawn from it in a tab of its own. */
+const ANSWER_PANELS = ["conversation", "spec", "verification", "decisions", "plan"]
+  .map((tab) => `#main-content #issue-${tab}-panel`)
+  .join(", ");
 
 export function beginNamedPress(
   name: NamedPressName,
@@ -342,13 +347,12 @@ export function beginNamedPress(
   if (name !== TIMING_MARK.askAnswer) return { ...press, name };
 
   const form =
-    event.target instanceof Element
-      ? event.target.closest(`#main-content ${CONVERSATION_PANEL} [data-ask-answer-form]`)
-      : null;
+    event.target instanceof Element ? event.target.closest("[data-ask-answer-form]") : null;
+  const panelId = form?.closest(ANSWER_PANELS)?.id;
   const answerId = form?.getAttribute("data-ask-answer-form");
-  if (!isSavedWriteId(answerId)) return;
+  if (panelId === undefined || !isSavedWriteId(answerId)) return;
   const previousAnswerAt = form?.getAttribute("data-ask-answer-at") ?? undefined;
-  return { ...press, answerId, name, previousAnswerAt };
+  return { ...press, answerId, name, panelId, previousAnswerAt };
 }
 
 function pressInTime(press: NamedPress, at = performance.now()): boolean {
@@ -678,8 +682,8 @@ function describeSavedRow(press: NamedWritePress, main: Element): SavedRowTarget
       };
     }
     case TIMING_MARK.askAnswer: {
-      const root = main.querySelector(CONVERSATION_PANEL);
-      if (root === null) return;
+      const root = document.getElementById(press.panelId);
+      if (root === null || !main.contains(root)) return;
       const rows = `[data-ask-answer-result="${press.answerId}"]`;
       return {
         previousKey: press.previousAnswerAt,
