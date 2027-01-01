@@ -262,6 +262,8 @@ func TestTopologyRefusesWhatIsNotOnItsSetBeforeItConnects(t *testing.T) {
 		{[]string{"--set", "native", "--stores", "ENVOY_MEASURE"}, "ENVOY_MEASURE belongs on today's servers"},
 		{[]string{"--set", "native", "--webhook-intake"}, webhookHandledStream + " belongs on today's servers"},
 		{[]string{"--max-store-bytes", "-1"}, "--max-store-bytes must be 0 or greater"},
+		{[]string{"--webhook-intake", "--max-store-bytes", strconv.Itoa(topology.WebhookHandledMaxBytes - 1)}, "that the listener needs in " + webhookHandledStream},
+		{[]string{"--stores", webhookHandledStream, "--webhook-intake", "--max-store-bytes", "1"}, "that the listener needs in " + webhookHandledStream},
 	} {
 		for _, word := range []string{"apply", "check"} {
 			var stdout, stderr bytes.Buffer
@@ -270,6 +272,14 @@ func TestTopologyRefusesWhatIsNotOnItsSetBeforeItConnects(t *testing.T) {
 			require.Contains(t, stderr.String(), row.says)
 			require.Empty(t, stdout.String())
 		}
+	}
+	for _, flags := range [][]string{
+		{"--webhook-intake", "--max-store-bytes", strconv.Itoa(topology.WebhookHandledMaxBytes)},
+		{"--webhook-intake", "--stores", topology.MeasureStream, "--max-store-bytes", "1"},
+	} {
+		var stdout, stderr bytes.Buffer
+		args := append([]string{"check", "--servers", "nats://127.0.0.1:1", "--seed-file", "unread"}, flags...)
+		require.Equal(t, 1, command.Command(t.Context(), args, &stdout, &stderr), "%v: %s", args, stderr.String())
 	}
 	for says, flags := range map[string][]string{
 		"--set is today, native or one":                      {"--set", "both"},

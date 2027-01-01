@@ -178,7 +178,8 @@ No program of this release uses the two stores or the readers, so making them ch
 `envoy_fanout` has a limit of 16,558 MiB on each of three servers.
 At the limit it refuses new writes and drops nothing.
 Update the hub configuration and the NATS auth service first, since the hub refuses the new stores and readers without their grants.
-Then make room on three servers: `fileStore` in the output of `envoy-infra topology list --json` is what the declared stores need on each.
+Then make room on three servers: `fileStore` in the output of `envoy-infra topology list --json --set one` is what the declared stores need on each.
+For the native servers of a deployment with two sets, pass `--set native` instead.
 On a clustered hub, set `maxFileStoreGb` to hold it and expect the pods to roll one at a time; if the disks are too small, follow the [disk-growth order](../infra/docs/nats-hub.md#a-reload-not-a-replacement).
 
 ### Listener settings

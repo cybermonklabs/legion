@@ -67,10 +67,11 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     is one of the words between the hyphens of its name. native refuses every other cluster, also
     one without a name, and today and one refuse a native one: the run then exits 1 before it reads
     or changes a store. A store of the other servers is never made, compared or reported missing.
-    Where it stands on these servers all the same, a run without --stores names it and leaves it as
-    it is, which is no failure. A store that one makes in the single account of a hub without
-    accounts stays in that account, so a deployment that plans accounts sets them up before its
-    first run with one.
+    Where it stands on these servers all the same, a run without --stores leaves it as it is and,
+    after an apply that did not fail or a check, names it, which is no failure. one and native make
+    each store in the account where the login stands. In the single account of a hub without
+    accounts it stays there for good, so a deployment that plans accounts sets them up before its
+    first run with either.
   --stores selects comma-separated stream names from topology list, including KV_ and OBJ_ prefixes.
     Each must be a store of the run's set. Without it, apply and check use every row
     enabled by the other flags. With it, they take fan-out's readers of the notification stream only
@@ -79,7 +80,9 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     of the cap and its declared limit, and the line that names it gives both. A store that stands
     with a limit between the two stays as it is and is no difference for check, one below the cap is
     raised to it, and a store that declares no byte limit gets none. A later run without the cap
-    raises each limit to the declared one. It defaults to 0, no cap.
+    raises each limit to the declared one. KV_envoy_webhook_handled takes no cap below its 25 GiB,
+    since the listener refuses a smaller bucket and then answers each webhook with an error. It
+    defaults to 0, no cap.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google
     service identity token from the metadata server. Choose exactly one credential.
@@ -232,6 +235,9 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return usage(wrongSet(*set, "KV_"+topology.WebhookHandledBucket))
 	}
 	rows = selectedStores(rows, *webhookIntake)
+	if 0 < *maxStoreBytes && *maxStoreBytes < topology.WebhookHandledMaxBytes && slices.ContainsFunc(rows, isWebhookHandledStore) {
+		return usage(fmt.Sprintf("--max-store-bytes %d is below the %d bytes that the listener needs in KV_envoy_webhook_handled", *maxStoreBytes, topology.WebhookHandledMaxBytes))
+	}
 	for i := range rows {
 		rows[i].MaxBytesCap = *maxStoreBytes
 	}

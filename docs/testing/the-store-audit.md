@@ -194,7 +194,7 @@ Before a deployment gives a process such a value:
   Only an alert on the hub's own answers finds it.
 
 - A difference between a row of the topology table and the settings of the code that owns the store.
-  `envoy-infra topology check` against the deployment's hub shows it.
+  `envoy-infra topology check` against the deployment's hub shows it, with the `--set` that names the hub's servers.
 
 - A store that the hub's session listener makes after it serves and that `bus.ListenerBuckets()` does not list.
   The full hub can lack it, since its fill waits for that list and for the listener to serve.

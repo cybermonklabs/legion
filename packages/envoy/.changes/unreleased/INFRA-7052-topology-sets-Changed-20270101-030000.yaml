@@ -7,16 +7,19 @@ body: |-
   two stores. `--set native` takes the stores of the native servers. `--set one` takes every
   store, as a run did before, and the sixteen readers. The AWS topology job passes `--set one`. With
   `--stores`, a run takes the sixteen readers only where `--set` is given too. A store that `--set one`
-  makes on a hub without accounts stays in the hub's single account, so set up planned accounts before
-  the first run with it.
+  or `--set native` makes on a hub without accounts stays in the hub's single account, so set up planned
+  accounts before the first run with either.
 
   A run ends before it reads or changes a store where the name of the servers' cluster does not fit the
   set: a cluster is native if `native` is one of the words between the hyphens of its name. A store that
-  stands on the wrong servers is named and left as it is, and the run does not fail for it. `--stores`
+  stands on the wrong servers is left as it is, and the run does not fail for it. `check` names it, and so
+  does an `apply` that did not fail. `--stores`
   takes only stores of the run's set, and `--webhook-intake` does not go with `--set native`.
 
   `--max-store-bytes` caps the byte limit of each store that `apply` makes, for servers with small disks.
-  The line that names the store gives both limits. No store that stands gets a lower limit.
+  The line that names the store gives both limits. No store that stands gets a lower limit. A run with
+  `--webhook-intake` refuses a cap below 25 GiB, since the listener takes no smaller bucket for the webhook
+  repeat guard.
 time: 2027-01-01T03:00:00Z
 custom:
   Issue: INFRA-7052
