@@ -257,7 +257,6 @@ _PARTS = {
         ],
     )
     for group in [
-        "main_rows",
         "hidden_answers",
     ]
 } | {
@@ -465,6 +464,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    "one_source_test": _part(
+        ["one_source"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
     # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
     # run.
@@ -744,9 +748,6 @@ _PARTS = {
         env_inherit = [
             "DISPATCH_APPEND_COST",
             "DISPATCH_BENCH_DATABASE_URL",
-            "DISPATCH_BENCH_HEAD",
-            "DISPATCH_BENCH_OUT",
-            "DISPATCH_BENCH_PASS",
             "DISPATCH_BENCH_TIMING",
             "DISPATCH_MARK_COST_MEASURE",
             "DISPATCH_PRIORITIES_ANSWER_FILE",
