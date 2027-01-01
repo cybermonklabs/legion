@@ -614,9 +614,15 @@ go_srcs(
 # keep
 exports_files(
     [
+        "boot_relaunch.go",
         "issue_reconcile.go",
         "notice_exceptions.go",
         "outbox.go",
+        "pause.go",
+        "podupdate.go",
+        "task_launch.go",
+        "task_launch_observation.go",
+        "task_reconcile.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )

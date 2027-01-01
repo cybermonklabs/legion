@@ -1,0 +1,11 @@
+--- a/tests/models/owed-start/owed_start.qnt
++++ b/tests/models/owed-start/owed_start.qnt
+@@ -324,7 +324,7 @@
+       .union(roles.filter(r => claims.get(r).awaits != 0).map(r => claims.get(r).awaits))
+     val last = roles.filter(r => claims.get(r).state == QUEUED and claims.get(r).place != 0)
+       .map(r => claims.get(r).place)
+-    if (used == Set()) last else used
++    used.union(last)
+   }
+ 
+   /// Whether the walk opens an update round over the pod that a start waits for, and replaces it.

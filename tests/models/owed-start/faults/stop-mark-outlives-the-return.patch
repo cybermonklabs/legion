@@ -1,0 +1,10 @@
+--- a/tests/models/owed-start/owed_start.qnt
++++ b/tests/models/owed-start/owed_start.qnt
+@@ -128,7 +128,6 @@
+   pure def launched(c: Claim): Claim = {
+     ...c,
+     made: true, state: LAUNCHING, bootOwes: false, booting: false, place: 0, awaits: 0,
+-    stopMark: false,
+   }
+ 
+   /// The outbox runs the architect's start row. A pause holds the row. A row that finds the claim

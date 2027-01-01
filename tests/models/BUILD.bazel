@@ -377,6 +377,36 @@ with_tools_test(
 )
 
 # keep
+with_tools_test(
+    name = "formal_model_owed_start",
+    size = "small",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "owed-start",
+    ],
+    data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    deadline = 59,
+    env = {"MODELS_JOB_LIMIT": "2"},
+    tags = [
+        "block-network",
+        "cpu:2",
+        "exclusive-if-local",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "model_tools",
+        "source_tree",
+    ],
+)
+
+# keep
 exports_files(
     [
         "role-service/role_service.qnt",
@@ -457,6 +487,7 @@ filegroup(
         "agentsession/**",
         "dispatch-intake/**",
         "notice-delivery/**",
+        "owed-start/**",
         "role-epoch/**",
         "role-service/**",
         "stall-notice-envoy/**",

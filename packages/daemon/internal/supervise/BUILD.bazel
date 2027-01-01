@@ -354,3 +354,17 @@ filegroup(
         "//packages/daemon/internal/api:__pkg__",
     ],
 )
+
+# keep
+exports_files(
+    [
+        "budgets.go",
+        "end.go",
+        "machine.go",
+        "pause.go",
+        "repoint.go",
+        "table.go",
+        "wake.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

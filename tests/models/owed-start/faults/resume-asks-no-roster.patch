@@ -1,0 +1,11 @@
+--- a/tests/models/owed-start/owed_start.qnt
++++ b/tests/models/owed-start/owed_start.qnt
+@@ -235,7 +235,7 @@
+   action resume = all {
+     paused,
+     paused' = false,
+-    claims' = claims.keys().mapBy(r => { ...claims.get(r), asked: isTask(r) }),
++    claims' = claims.keys().mapBy(r => claims.get(r)),
+     out' = out,
+     pod' = pod,
+     left' = left,
