@@ -329,7 +329,9 @@ func (l phaseLoop) owed(ctx context.Context, conn *pgx.Conn, js nats.JetStreamCo
 	case js == nil:
 		err = fmt.Errorf("its owed work is on the copy's NATS, and no -nats was given")
 	default:
-		n, _, err = countNATSLoop(ctx, js, l.def)
+		var count natsLoopCount
+		count, err = countNATSLoop(ctx, js, l.def)
+		n = count.owed
 	}
 	if err != nil {
 		return 0, fmt.Errorf("%s: count its owed %s: %w", l.def.name, l.def.unit, err)

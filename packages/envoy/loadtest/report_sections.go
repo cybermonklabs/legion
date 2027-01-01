@@ -190,6 +190,7 @@ type reportBackground struct {
 	CompactionSweep  *compactionSweepReading `json:"compaction_sweep,omitempty"`
 	UpkeepRecount    *upkeepRecountReading   `json:"upkeep_recount,omitempty"`
 	OneSourceSeed    *copyOneSourceSeed      `json:"one_source_seed,omitempty"`
+	Work             *backgroundWork         `json:"work,omitempty"`
 }
 
 func renderLayoutMarkdown(b *strings.Builder, l *stepLayout) {
@@ -288,6 +289,7 @@ func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 	fmt.Fprintf(b, "\n%s\n", searchUpkeepSentence(bg.Start, bg.End))
 	fmt.Fprintf(b, "\n%s\n", upkeepRecountSentence(bg.UpkeepRecount))
 	fmt.Fprintf(b, "\n%s\n", oneSourceSeedSentence(bg.OneSourceSeed))
+	renderBackgroundWorkMarkdown(b, bg.Work)
 	out := bg.End
 	if bg.Start != nil {
 		out = bg.Start

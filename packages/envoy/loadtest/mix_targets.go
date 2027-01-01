@@ -80,7 +80,7 @@ var (
 			'commit', r.commit_sha, 'negative_control', r.negative_control, 'verdict', r.verdict, 'failed', r.failed, 'skipped', r.skipped,
 			'excluded', r.excluded) order by r.created_at, r.id)::text
 		from public.check_results r join public.artifacts a on a.id = r.check_artifact_id
-		where r.session <> '' and ` + mixVerificationDocument + ` and ` + mixLiveDocument + ` and ` + mixSharedTokenResult + `
+		where r.session <> '' and r.issue_key not in (select key from public.issues where closed_at is not null) and ` + mixVerificationDocument + ` and ` + mixLiveDocument + ` and ` + mixSharedTokenResult + `
 			and (a.issue_key = r.issue_key or a.issue_key in (select unnest(` + refs.IssueAncestorsTerm(`(select parent_key from public.issues where key = r.issue_key)`) + `)))
 			and exists (select 1 from public.document_blocks d where d.artifact_id = a.id and d.block_id = r.check_block_id and d.type = 'check')
 			and not exists (select 1 from public.issues i where i.key in (r.issue_key, r.check_issue_key) and i.closed_at is not null)
