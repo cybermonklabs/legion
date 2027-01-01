@@ -57,6 +57,12 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	roomAppendsWaitingOnTheLock(t, run.pair)
 	behind := run.sendUnansweredBurst(t)
 	held = append(held, behind[:]...)
+	beforeStop := len(run.pair.a.Output.String())
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("A's output from its stop:\n%s", run.pair.a.Output.String()[beforeStop:])
+		}
+	})
 	run.pair.a.Terminate(t)
 	run.browser.awaitEnd(t)
 	run.awaitExitHeldByTheAppends(t)
