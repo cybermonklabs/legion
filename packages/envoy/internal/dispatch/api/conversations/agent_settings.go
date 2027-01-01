@@ -34,19 +34,19 @@ func (input *agentSettingInput) ValidateJSONBody(body []byte) error {
 	names := slices.Sorted(maps.Keys(members))
 	for _, name := range names {
 		if name != agentstream.Model && name != agentstream.Thinking {
-			return core.Errorf(apicode.SettingInput, "The body names %q. It takes model or thinking, with the new value.", name)
+			return core.Errorf(apicode.InvalidBody, "The body names %q. It takes model or thinking, with the new value.", name)
 		}
 	}
 	switch len(names) {
 	case 0:
-		return core.Errorf(apicode.SettingInput, "The body names no setting. Give model or thinking, with the new value.")
+		return core.Errorf(apicode.InvalidBody, "The body names no setting. Give model or thinking, with the new value.")
 	case 2:
-		return core.Errorf(apicode.SettingInput, "The body names both model and thinking. Give one of them in each request.")
+		return core.Errorf(apicode.InvalidBody, "The body names both model and thinking. Give one of them in each request.")
 	}
 	// The raw member, not the decoded field: the decoder keeps a string under a repeated name that is null.
 	var value *string
 	if err := json.Unmarshal(members[names[0]], &value); err != nil || value == nil || *value == "" {
-		return core.Errorf(apicode.SettingInput, "The new value of %s is empty or null.", names[0])
+		return core.Errorf(apicode.InvalidBody, "The new value of %s is empty or null.", names[0])
 	}
 	*input = agentSettingInput{}
 	if names[0] == agentstream.Thinking {

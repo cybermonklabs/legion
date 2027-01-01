@@ -317,9 +317,9 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	},
 	"PATCH /api/v2/agents/{session_id}": {
 		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
-		{Name: "both model and thinking", Change: refusalBody("thinking", "high"), Code: apicode.SettingInput},
-		{Name: "an empty model", Change: refusalBody("model", ""), Code: apicode.SettingInput},
-		{Name: "a member that is no setting", Change: refusalBody("effort", "high"), Code: apicode.SettingInput},
+		{Name: "both model and thinking", Change: refusalBody("thinking", "high"), Code: apicode.InvalidBody},
+		{Name: "an empty model", Change: refusalBody("model", ""), Code: apicode.InvalidBody},
+		{Name: "a member that is no setting", Change: refusalBody("effort", "high"), Code: apicode.InvalidBody},
 		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},

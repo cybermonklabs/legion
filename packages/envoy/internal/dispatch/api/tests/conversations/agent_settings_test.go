@@ -149,7 +149,7 @@ func TestAChangeThatNamesNotExactlyOneSettingReachesNoAgent(t *testing.T) {
 		{map[string]any{"take_back_turn": "turn-1"}, `names "take_back_turn"`},
 		{map[string]any{"setting": "model", "value": "opus"}, `names "setting"`},
 	} {
-		expectSettingRefusal(t, apitest.DispatchRequest(t, handler, http.MethodPatch, agentPath, row.body, "alice"), http.StatusBadRequest, "SETTING_INPUT", row.words)
+		expectSettingRefusal(t, apitest.DispatchRequest(t, handler, http.MethodPatch, agentPath, row.body, "alice"), http.StatusBadRequest, "INVALID_BODY", row.words)
 	}
 	for _, id := range []string{"%3E", "a.b", "not-a-uuid"} {
 		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/agents/"+id, map[string]string{"model": "opus"}, "alice")
