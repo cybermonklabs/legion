@@ -213,6 +213,15 @@ func TestTheRunnerReadsWhetherAWayBackChangesWhatEveryProjectShares(t *testing.T
 		{plantedMigration(28, "0028_comment_before_a_drop", "-- once for <PROJECT>:", "alter table c drop column d;"), true},
 		{plantedMigration(29, "0029_open_quote", "delete from outbox where split_part(issue, '-', 1) = '<PROJECT>;"), true},
 		{plantedMigration(30, "0030_open_dollar_quote", "delete from outbox where project = '<PROJECT>' and kind = $$x;"), true},
+		// A block comment hides its text from PostgreSQL: this deletes the rows of every project.
+		{plantedMigration(37, "0037_block_comment_hides_the_key", "delete from outbox where true /* and project = '<PROJECT>' and */ and true;"), true},
+		// A condition on the key is a whole term: this one also takes each row whose project is null.
+		{plantedMigration(38, "0038_more_than_the_key", "delete from outbox where project = '<PROJECT>' is not false;"), true},
+		// The rule reads no BETWEEN, whose AND joins no two conditions, and no string with a prefix,
+		// whose escapes it does not read: each statement with one is shared.
+		{plantedMigration(39, "0039_between", "delete from outbox where issue between 'A' and 'Z' and project = '<PROJECT>';"), true},
+		{plantedMigration(40, "0040_escape_string", `delete from outbox where project = '<PROJECT>' and kind = E'\\';`), true},
+		{plantedMigration(41, "0041_unicode_string", `delete from outbox where project = '<PROJECT>' and kind = U&'\0041';`), true},
 	} {
 		s := stepOf(tc.migration, Kept)
 		if s.Shared != tc.shared {
