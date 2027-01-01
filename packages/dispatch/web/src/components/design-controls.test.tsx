@@ -8,7 +8,6 @@ import {
   CloseIssueIcon,
   DeclineIcon,
   MoreIcon,
-  OrderIcon,
 } from "./design-controls";
 
 test("each icon is 16 px, drawn in the text's colour and hidden from assistive technology", () => {
@@ -20,7 +19,6 @@ test("each icon is 16 px, drawn in the text's colour and hidden from assistive t
     CloseIssueIcon: <CloseIssueIcon />,
     DeclineIcon: <DeclineIcon />,
     MoreIcon: <MoreIcon />,
-    OrderIcon: <OrderIcon />,
   };
   const drawn = new Set<string>();
   for (const [name, icon] of Object.entries(icons)) {
