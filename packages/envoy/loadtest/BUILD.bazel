@@ -3447,6 +3447,7 @@ go_test(
     services = ["postgres"],
     shard_count = 4,
     shared_inner = True,
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus/bustest",
