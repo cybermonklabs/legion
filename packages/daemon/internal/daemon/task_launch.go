@@ -1140,6 +1140,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if errors.Is(err, supervise.ErrStopHolds) {
 		return nil
 	}
+	if errors.Is(err, errOwnProcessStays) && w.taskIssues != nil {
+		// As an error it would bring each notification of the issue back every second.
+		w.log.Warn("a task waits for what its agent's last process left", "error", err)
+		w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		return nil
+	}
 	if errors.As(err, &refusal) {
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
@@ -2402,6 +2408,51 @@ func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot disp
 		w.formerWaits.Delete(former.TaskLaunch)
 	}
 	return true, nil
+}
+
+// errOwnProcessStays holds the start of a claim's process while what its last process left still runs.
+var errOwnProcessStays = wait.New("what the agent's last process left still runs")
+
+// checkProcessStart is the daemon's check before a claim starts a task process. The machine makes it
+// under its lock, after it has written the end of the last process and before it lets that process go,
+// so no end can come between the check and the start.
+func (w *workflowRuntime) checkProcessStart(ctx context.Context, c supervise.Claim) error {
+	if err := w.checkArchitectProcessStart(ctx, c); err != nil {
+		return err
+	}
+	return w.ownProcessScopeEnded(ctx, c)
+}
+
+// ownProcessScopeEnded asks for the end of what the claim's last process left, in the pod where that
+// process ran. The launcher of a pod starts no process of its claim while what the last one left still
+// runs there. But the next process can start in another pod: the issue's pod of today, when the
+// Sandbox of the warm pod that the issue adopted is gone while its pod still ends.
+func (w *workflowRuntime) ownProcessScopeEnded(ctx context.Context, c supervise.Claim) error {
+	loc := c.Locator
+	if loc == nil || loc.Sandbox == nil || c.ProcessEndedAt().IsZero() || w.outbox == nil || w.outbox.supervisor == nil {
+		return nil
+	}
+	reader, inPods := w.outbox.supervisor.deps.Runtime.(runtime.NativeTaskScopeEndReader)
+	if !inPods {
+		return nil
+	}
+	launches, err := w.bootStore.TaskProcessLaunches(ctx, c.Token, c.Generation)
+	if err != nil {
+		return err
+	}
+	if err := w.formerPodScopeEnded(ctx, reader, *loc); err != nil {
+		for _, launch := range launches {
+			if launch.ProcessLocator != nil && launch.ProcessLocator.Incarnation == loc.Incarnation {
+				err = w.formerAgentStays(ctx, launch, err)
+				break
+			}
+		}
+		return fmt.Errorf("%w: %w: %w", errOwnProcessStays, supervise.ErrLaunchWaits, err)
+	}
+	for _, launch := range launches {
+		w.formerWaits.Delete(launch.TaskLaunch)
+	}
+	return nil
 }
 
 // formerPodScopeEnded asks for the pod that the launch itself names, which can have another name than

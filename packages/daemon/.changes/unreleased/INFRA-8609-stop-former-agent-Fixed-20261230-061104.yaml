@@ -8,7 +8,8 @@ body: |-
     delete, with its UID, so that a notice read late does not cost a later pod. A former agent that
     works on another task of the issue finishes that turn first. The architect is not stopped. While a
     task waits, the daemon asks again every five seconds, and at once when the launcher of the new kind
-    of agent tells its state.
+    of agent tells its state. An agent that starts again waits in the same way for what its own last
+    process left, when that process ran in another pod, such as the warm pod the issue adopted.
 time: 2026-12-30T06:11:19Z
 custom:
     Issue: INFRA-8609
