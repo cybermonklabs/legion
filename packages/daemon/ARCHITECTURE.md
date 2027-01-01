@@ -718,6 +718,26 @@ Where the disk lacks entries of that list and the transcript there holds no word
   This includes replacement for a changed worker stream and relabelling a carried issue for its new tree.
   A role that needs a different checkout waits for that pod's update round before it starts.
 
+- `runtime.kubernetes.sandbox.microvm.keep_volume_limit` acts only where a launch creates an issue Sandbox with a kept claim template, a new one or one that replaces a Sandbox without a kept claim (`keptCreateTurn` in `internal/runtime/sandbox/keptlimit.go`).
+  There the daemon counts the project's Sandboxes that own a kept claim, scoped ones included, in a list read from the API server.
+  The list names the project's label, so another project's Sandboxes in the same namespace do not count.
+  The count reads Sandboxes, not claims: a Sandbox owns its claim before Agent Sandbox makes it, and the claim goes when the Sandbox goes, so a count of claims would miss one the controller has not made yet.
+  The daemon's own record is not used, because it can disagree with the cluster.
+  A replacement of a Sandbox that owns a kept claim with another that owns one does not count: it adds no claim.
+  The count and the create are one step: the daemon holds one turn per project from the count until the API server answers the create, or until the daemon reads the Sandbox back after an answer that did not come.
+  So two launches at one below the limit cannot both pass, and a create whose answer is lost is retried under the same decision.
+  A replacement holds the same turn from the delete to the create, so no other launch counts the gap.
+  When a launch gives up while its create can still land, the daemon counts that Sandbox's name as a kept claim for one minute, the API server's default request timeout, or until a list shows the name.
+  A create can still land when no answer came, or when the answer was a timeout or another 5xx: the API server can answer 504 while it still writes the object.
+  The minute ends for a count only if the count's list started after the minute, so a list read before the create landed and answered after the minute still counts it.
+  A name counts once, also while its Sandbox is being deleted.
+  In the daemon's first minute, a launch at the limit is refused at once, and a launch that finds its Sandbox does not count, so neither waits.
+  The create itself records the refusal on the Sandbox, as the annotation `legion.dev/kept-volume-refused` with the count and the limit (`1/1`).
+  The Event's name is the Sandbox's name and UID, so a later daemon that tells the same refusal again finds that Event and writes no second one.
+  Once the Event is written, or refused for good with a 4xx answer other than 408 or 429, the daemon writes the annotation `legion.dev/kept-volume-refusal-told` in the background, so no later launch tells the refusal again.
+  If the Event write fails in another way, or the mark cannot be written, a later daemon tells the refusal again.
+  A launch under `codex_issues` that waits at the limit adds one to the counter `legion_kept_volume_limit_refusals_total` once for each wait, not at each try.
+
 - No pod is released for idle time.
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
   While its tree runs on, a separate cleanup pass closes such a pod that still stands, without reading its workspace either.
