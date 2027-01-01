@@ -117,9 +117,10 @@ type Dependencies struct {
 
 // Values are what the pass knows of the sessions that are behind.
 type Values struct {
-	// Late is the age of the oldest message that a session may still be owed, zero for none. It leaves out
-	// mail that waited for an absent session and mail that the mailbox refuses.
-	Late time.Duration
+	// Late is the stored time of the oldest message that a session may still be owed, in nanoseconds since 1970,
+	// zero for none, so that its reader counts the age by the log's clock. It leaves out mail that waited for an
+	// absent session and mail that the mailbox refuses.
+	Late int64
 	// Behind counts the sessions that are not yet served, and OnPass those of them on the running pass.
 	Behind, OnPass int
 	// Passes and Blocks count the passes begun and the log blocks charged to the budget since New.
@@ -168,6 +169,7 @@ func (p *Pass) Join(name string, mark native.FanoutBehind, turn uint64) error {
 		return nil
 	}
 	s := newSession(name, mark, turn, p.cfg.Clock.Now())
+	s.after = p.passes
 	p.sessions[name] = s
 	p.arrived = append(p.arrived, s)
 	p.wakeUp()
@@ -176,21 +178,16 @@ func (p *Pass) Join(name string, mark native.FanoutBehind, turn uint64) error {
 
 // Values can be read from any goroutine.
 func (p *Pass) Values() Values {
-	now := p.cfg.Clock.Now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	v := Values{Behind: len(p.sessions), Passes: p.passes, Blocks: p.blocks}
-	var oldest int64
 	for _, s := range p.sessions {
 		if s.on {
 			v.OnPass++
 		}
-		if at := s.owedSince(p.readSeq, p.readAt); s.late() && at != 0 && (oldest == 0 || at < oldest) {
-			oldest = at
+		if at := s.owedSince(p.readSeq, p.readAt); s.late() && at != 0 && (v.Late == 0 || at < v.Late) {
+			v.Late = at
 		}
-	}
-	if oldest != 0 {
-		v.Late = max(0, now.Sub(time.Unix(0, oldest)))
 	}
 	return v
 }

@@ -108,6 +108,7 @@ type Writer interface {
 	Recover(session string, before uint64, at int64, condition uint64) bool
 	Send(c route.Copy, m route.Message, done func(copywrite.Result))
 	TakeBack(session string)
+	Missing(seq uint64)
 }
 
 // OwnCopies judges a session's own copy where the mailboxes name a lower number; *look.Mailboxes is one.
@@ -213,6 +214,7 @@ type Start struct {
 	copies      []readMessage
 	missing     []uint64
 	copiesRead  uint64
+	stoodAt     map[string]uint64
 	right       int
 	limit       *look.Known
 	compared    []readMessage
@@ -238,12 +240,17 @@ type Counts struct {
 	// entry in twenty tries.
 	MissingCopies  int64
 	Refused, Ended int64
+	// Forged are the messages refused as forged, by route's reason. Each of the eight slices reads every
+	// message, so only the one whose number is the message's number modulo eight counts it: the sum over the
+	// slices is the number of messages.
+	Forged map[string]int64
 }
 
 type counters struct {
 	read, copies, covered, rows, olderRows, places, marks, marksEnded                      atomic.Int64
 	rowReads, rowsLost, passedNewer, looks, heldBack, missing, copyMissing, copyImpossible atomic.Int64
 	refused, ended                                                                         atomic.Int64
+	forged                                                                                 forgedCount
 }
 
 func (c *counters) endedByAge(first, last uint64) {
@@ -284,7 +291,7 @@ func (r *Runner) Counts() Counts {
 		Marks: r.count.marks.Load(), MarksEnded: r.count.marksEnded.Load(),
 		RowReads: r.count.rowReads.Load(), RowsLost: r.count.rowsLost.Load(), PassedNewer: r.count.passedNewer.Load(), Looks: r.count.looks.Load(),
 		HeldBack: r.count.heldBack.Load(), CopiesMissing: r.count.copyMissing.Load(), CopiesImpossible: r.count.copyImpossible.Load(), MissingCopies: r.count.missing.Load(),
-		Refused: r.count.refused.Load(), Ended: r.count.ended.Load(),
+		Refused: r.count.refused.Load(), Ended: r.count.ended.Load(), Forged: r.count.forged.all(),
 	}
 }
 
