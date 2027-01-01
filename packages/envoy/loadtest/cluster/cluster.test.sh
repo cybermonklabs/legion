@@ -2783,7 +2783,8 @@ case $verb in
       # clone name the instance as the tool does, the test's prefix, PART and a suffix of their own.
       # Its disk is FAKE_SCRATCH_DISK_GB or 7000 GiB, and its data cache is on where the call gives
       # --data-cache or FAKE_SCRATCH_DATA_CACHE is set. Its flags are those of FAKE_SCRATCH_FLAGS, a JSON
-      # object, which a clone has from its source, then each --flag of the call. Its track_io_timing flag
+      # object, which a clone has from its source beside CLOSED_FLAGS, then each --flag of the call, but
+      # for the flag that FAKE_LOG_FLAG_GONE names for the call's verb, as VERB:NAME. Its track_io_timing flag
       # is on, but where FAKE_SCRATCH_TRACK_IO is off (every answer but a set's, which turns it on as the
       # tool's does) or stuck (every answer).
       *" job/scratch-sql-"*)
@@ -2817,6 +2818,9 @@ case $verb in
         tier=db-custom-32-212992 edition=ENTERPRISE zone=us-west1-b disk=PD_SSD prev="" cache=${FAKE_SCRATCH_DATA_CACHE:+true} tio=on available=${FAKE_SCRATCH_AVAILABILITY:-ZONAL}
         held=${FAKE_SCRATCH_FLAGS:-} set_flags=()
         [ -n "$held" ] || held='{}'
+        [ "${sq[0]}" = create ] || held=$(jq -cn --argjson c "$CLOSED_FLAGS" --argjson h "$held" '$c + $h')
+        gone=${FAKE_LOG_FLAG_GONE:-}
+        if [ "${gone%%:*}" = "${sq[0]}" ]; then gone=${gone#*:}; else gone=""; fi
         case ${FAKE_SCRATCH_TRACK_IO:-}:${sq[0]} in
           off:set | :*) ;;
           *) tio=off ;;
@@ -2836,12 +2840,12 @@ case $verb in
         [[ ${sq[0]} != clone || ${sq[2]} != *-m1 ]] || addr=10.9.8.11
         printf 'scratch tool: %s %s: done\n' "${sq[0]}" "$inst"
         printf 'instance %s\n' "$(jq -cn --arg n "$inst" --arg a "$addr" --arg t "$tier" --arg e "$edition" --arg z "$zone" --arg d "$disk" \
-          --arg g "${FAKE_SCRATCH_DISK_GB:-7000}" --argjson c "${cache:-false}" --arg tio "$tio" --argjson held "$held" --arg av "$available" '{name: $n,
+          --arg g "${FAKE_SCRATCH_DISK_GB:-7000}" --argjson c "${cache:-false}" --arg tio "$tio" --arg gone "$gone" --argjson held "$held" --arg av "$available" '{name: $n,
           secret: ($n + "-login"), address: $a, privateNetwork: "projects/example-project/global/networks/example-network",
           databaseVersion: "POSTGRES_18", zone: $z, tier: $t, edition: $e,
           availabilityType: $av, dataDiskType: $d, dataDiskSizeGb: $g, dataDiskProvisionedIops: null,
-          dataDiskProvisionedThroughput: null, dataCacheEnabled: $c, databaseFlags: ($held
-            + ($ARGS.positional | map(capture("^(?<key>[^=]*)=(?<value>.*)$")) | from_entries) + {track_io_timing: $tio})}' --args ${set_flags[@]+"${set_flags[@]}"})"
+          dataDiskProvisionedThroughput: null, dataCacheEnabled: $c, databaseFlags: (($held
+            + ($ARGS.positional | map(capture("^(?<key>[^=]*)=(?<value>.*)$")) | from_entries) + {track_io_timing: $tio}) | del(.[$gone]))}' --args ${set_flags[@]+"${set_flags[@]}"})"
         ;;
       *" job/migrate-probe "*)
         image=$(job_image migrate-probe)
@@ -3839,7 +3843,8 @@ cat >"$bin/psql" <<'EOF'
 # lock_timeout, or of a `create index concurrently ... on T`, whose lock a write's lock is taken
 # beside (before-lock keeps which, for the write's lock that follows); any other file locks no
 # table. FAKE_BEFORE_LOCK_ERROR makes the write's lock fail otherwise. The settings read answers
-# track_io_timing FAKE_TRACK_IO_TIMING or on. The read of the server's now() answers this host's
+# track_io_timing FAKE_TRACK_IO_TIMING or on. The log settings are those of CLOSED_FLAGS, but for those of
+# FAKE_LOG_SETTINGS, a JSON object, on the database FAKE_LOG_SETTINGS_DB or on each. The read of the server's now() answers this host's
 # clock, to the millisecond, as the server's to_char writes it.
 #
 # The copy's mark (a -f of mark.sql) makes the marker FAKE_DIR/copy-marker, naming its
@@ -3893,7 +3898,16 @@ case $sql in
     wal=${FAKE_MAX_WAL_SIZE:-16384} shown=${FAKE_MAX_WAL_SIZE:-16384}MB
     ((wal % 1024)) || shown=$((wal / 1024))GB
     printf '{"max_connections": ["1000", "1000"], "max_wal_size": ["%s", "%s"], "track_io_timing": ["on", "on"], "wal_compression": ["%s", "%s"], "work_mem": ["4096", "4MB"]}\n' \
-      "$wal" "$shown" "${FAKE_WAL_COMPRESSION:-lz4}" "${FAKE_WAL_COMPRESSION:-lz4}"
+      "$wal" "$shown" "${FAKE_WAL_COMPRESSION:-lz4}" "${FAKE_WAL_COMPRESSION:-lz4}" |
+      jq -c --argjson c "$CLOSED_FLAGS" '. + ($c | map_values([., .]))'
+    ;;
+  "select string_agg(split_part(w, '=', 1) "*)
+    closed=${FAKE_LOG_SETTINGS:-}
+    [ -n "$closed" ] && [ "${FAKE_LOG_SETTINGS_DB:-$db}" = "$db" ] || closed='{}'
+    [[ $sql =~ string_to_table\(\'([^\']*)\' ]] || exit 1
+    jq -rn --arg w "${BASH_REMATCH[1]}" --argjson c "$CLOSED_FLAGS" --argjson x "$closed" \
+      '($c + {log_min_duration_sample: "-1", log_transaction_sample_rate: "0"} + $x) as $s
+      | [$w | split(" ") | sort[] | split("=") | select($s[.[0]] != .[1]) | "\(.[0]) \($s[.[0]] // "not in force"), not \(.[1])"] | join("; ")'
     ;;
   "select extname || '=' || extversion from pg_extension order by 1") printf '%s\n' pg_stat_statements=1.11 vector=0.8.1 ;;
   "select l.relation::regclass from pg_locks "*)
@@ -4226,7 +4240,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
-  FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
+  FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_LOG_FLAG_GONE FAKE_LOG_SETTINGS FAKE_LOG_SETTINGS_DB FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
@@ -11415,6 +11429,13 @@ write_prod_flags() {
     '{instance: "example-production", read_at: $at, tier: "db-custom-32-212992", edition: "ENTERPRISE", database_version: "POSTGRES_18", flags: $f}' >"${3:-$prod_flags}"
 }
 write_prod_flags '{"max_connections": "1000", "max_wal_size": "16384", "track_io_timing": "on", "wal_compression": "lz4"}'
+# The flags that keep the copy's rows out of Cloud SQL's log: prepare's instance is made with them, and a
+# clone has its source's.
+export CLOSED_FLAGS='{"cloudsql.iam_authentication": "off", "log_duration": "off", "log_error_verbosity": "terse", "log_min_duration_statement": "-1",
+  "log_min_error_statement": "panic", "log_min_messages": "log", "log_parameter_max_length": "0", "log_parameter_max_length_on_error": "0", "log_statement": "none"}'
+closed_args=$(jq -r '[to_entries[] | "--flag \(.key)=\(.value)"] | join(" ")' <<<"$CLOSED_FLAGS")
+closed_differences=$(jq -c --arg why "no statement, parameter or row of the copy may be in Cloud SQL's log" \
+  '[to_entries[] | {name: .key, production: null, instance: .value, reason: $why}]' <<<"$CLOSED_FLAGS")
 # drop_flag FLAG ARG...: the ARGs without FLAG and its value, in dropped.
 drop_flag() {
   local flag=$1
@@ -11549,12 +11570,13 @@ FAKE_EXEC_DROPPED="loadgen restore" run_cluster restore --namespace "$ns" --dump
 ((RC == 0)) || fail "restore into the Cloud SQL instance, whose exec lost its connection, exited $RC: $(cat "$tmp/out")"
 [ "$(grep -oE '^exec-ended$|delete job -l .*role=restore' "$fake/kubectl.log" | cut -d' ' -f1 | paste -sd' ')" = "exec-ended delete" ] ||
   fail "the restore's Job was deleted before the restore had ended, once its exec had lost its connection: $(grep -nE '^exec-ended$|delete job -l' "$fake/kubectl.log")"
-[ "$(sed -n 1,5p "$fake/pod-calls")" = "guard postgres restore-create
+[ "$(sed -E "/^  /d; s/^(psql postgres select string_agg).*/\1/" "$fake/pod-calls" | sed -n 1,6p)" = "guard postgres restore-create
+psql postgres select string_agg
 psql postgres create database dispatch
 guard dispatch
 restore
 psql dispatch create extension if not exists pg_stat_statements" ] ||
-  fail "the restore's pod did not run the guard on postgres before create database, then the guard on dispatch before the restore: $(cat "$fake/pod-calls")"
+  fail "the restore's pod did not run the guard on postgres and the read of the log settings before create database, then the guard on dispatch before the restore: $(cat "$fake/pod-calls")"
 [ ! -s "$fake/guard-runs" ] || fail "something opened the instance from the runner before the restore's guard: $(cat "$fake/guard-runs")"
 doc=$(awk '/^# restore.yaml:/ { on = 1; doc = "" } on { doc = doc $0 "\n" } /^---$/ { on = 0 } END { printf "%s", doc }' "$fake/created.yaml")
 for want in "name: $cloudsql_secret" 'key: user' 'key: password' "value: \"$cloudsql_host\"" 'value: require' "value: \"$cloudsql_instance\"" \
@@ -11715,7 +11737,7 @@ scratch-sql.yaml 9900" ] ||
   fail "a prepare in a run-job Job did not give its runner, restore and SQL pods that Job's deadline and its tool and migrate Jobs their own: $(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 verbs=$(scratch_verbs)
-[ "$(sed -n 1p <<<"$verbs")" = "create $part $da --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 7000 --flag max_connections=1000" ] &&
+[ "$(sed -n 1p <<<"$verbs")" = "create $part $da --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 7000 --flag max_connections=1000 $closed_args" ] &&
   [[ $(sed -n 2p <<<"$verbs") =~ ^clone\ $inst\ $part-m1\ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
   [ "$(sed -n '3,$p' <<<"$verbs")" = "delete $m1inst" ] ||
   fail "prepare's tool calls are not the create from PART with its SHAPE flags, the 1x clone PART-m1 of the instance and that clone's delete alone: $verbs"
@@ -11729,7 +11751,7 @@ in_order "create=$(head -n1 "$fake/scratch-sql-calls" | cut -d' ' -f1)" "up=$(kl
   "restore=$(kline 'exec restore-q8x4m -c restore')" "check-target=$ct" "guard-before=$(kline '-f /work/guard.sql')" "mark=$(kline '-f /work/mark.sql')" \
   "guard-after=$(kline '-f /work/guard.sql' last)" "migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch" { print $3; exit }' "$fake/job-events.log")" \
   "before-multiply-1=$(kline '/work/before-multiply-1.sql')" "before-multiply-2=$(kline '/work/before-multiply-2.sql')" \
-  "before-multiply-3=$(kline '/work/before-multiply-3.sql')" "settings=$(kline 'from pg_settings')" \
+  "before-multiply-3=$(kline '/work/before-multiply-3.sql')" "settings=$(kline "select name || '='")" \
   "fill-read=$(kline 'from public.meaning_vectors_fill where singleton')" \
   "fill-nats-off=$(kline 'set env deployment/dispatch-fill DISPATCH_NATS_DISABLED=1 ENVOY_ACCOUNT_TOKEN_FILE-')" \
   "fill-up=$(kline 'scale deployment dispatch-fill --replicas 1')" \
@@ -11848,9 +11870,10 @@ jq -e '.disk == {restored_bytes: 10737418240, data_disk_size_gb: 7000, holds_mul
   and .largest_graph == {index: "meaning_vectors_p1_hnsw", bytes: 144000000, build_took_s: 3723.5} and .largest_graph_note == null
   and .databases_before_neighbours == ["cloudsqladmin", "dispatch", "postgres", "template0", "template1"]
   and .settings == {show_all_sha256: "'"$(printf '%s\n' effective_cache_size=45GB max_connections=1000 shared_buffers=20480MB track_io_timing=on work_mem=4MB | sha256sum | cut -d' ' -f1)"'",
-    show_all_settings: 5, track_io_timing: "on", flags: [{name: "max_connections", flag: "1000", setting: "1000"}, {name: "track_io_timing", flag: "on", setting: "on"}],
-    production_flags: {reading: $production[0], not_compared: null, differences: []},
-    extensions: [{name: "pg_stat_statements", version: "1.11"}, {name: "vector", version: "0.8.1"}]}' --slurpfile production "$prod_flags" "$prep_json" >/dev/null ||
+    show_all_settings: 5, track_io_timing: "on",
+    flags: ([{name: "max_connections", flag: "1000", setting: "1000"}] + ($closed | map({name, flag: .instance, setting: .instance})) + [{name: "track_io_timing", flag: "on", setting: "on"}]),
+    production_flags: {reading: $production[0], not_compared: null, differences: $closed},
+    extensions: [{name: "pg_stat_statements", version: "1.11"}, {name: "vector", version: "0.8.1"}]}' --slurpfile production "$prod_flags" --argjson closed "$closed_differences" "$prep_json" >/dev/null ||
   fail "prepare.json does not record the disk, whether each file before the multiply blocks writes, the largest meaning graph's build, the databases or the settings: $(jq -c '{disk, before_multiply, largest_graph, largest_graph_note, databases_before_neighbours, settings}' "$prep_json")"
 in_order "databases=$(kline 'select datname from pg_database order by 1')" "search-index=$(kline "pg_get_indexdef(to_regclass('public.search_items_search'))")" \
   "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')"
@@ -12020,6 +12043,16 @@ grep -qF -- "delete $inst" "$tmp/out" || fail "prepare whose 1x reading failed d
 pass "a failed 1x reading deletes the clone once, stops prepare before the 10x count and the freeze, and leaves the instance with its delete command"
 }
 
+part_prepare_m1_log() {
+
+prepare_stop_setup "$tmp/root-prepare-m1-log"
+FAKE_LOG_FLAG_GONE=clone:log_statement run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 1)) && grep -qF "nothing connects to $m1inst" "$tmp/out" && grep -qF 'log_statement not set, not none' "$tmp/out" && ! grep -qF 'dispatch-m1' "$fake/kubectl.log" ||
+  fail "prepare started a server on a 1x clone whose log can hold statements, or did not name the flag: exit $RC: $(cat "$tmp/out")"
+[ "$(grep -cx "delete $m1inst" <(scratch_verbs))" = 1 ] || fail "the refused 1x clone was not deleted once: $(scratch_verbs)"
+pass "a 1x clone whose log can hold statements gets no server and is deleted"
+}
+
 part_prepare_copy_stops() {
 
 prepare_stop_setup "$tmp/root-prepare-copy-failed"
@@ -12119,7 +12152,27 @@ FAKE_TRACK_IO_TIMING=off run_cluster prepare "${up_args[@]}" --dispatch-commit "
 grep -qF 'database dispatch runs with track_io_timing off, not on' "$tmp/out" || fail "prepare's stop does not name track_io_timing off: $(cat "$tmp/out")"
 ! grep -qF 'meaning_vectors_fill' "$fake/kubectl.log" || fail "prepare went on to the fill with track_io_timing off"
 grep -qF -- "delete $inst" "$tmp/out" || fail "prepare on track_io_timing off does not name the instance's delete command: $(cat "$tmp/out")"
-pass "track_io_timing off stops prepare naming it before the fill, and leaves the instance with its delete command"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-log-flag
+FAKE_LOG_FLAG_GONE=create:log_duration run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 1)) && grep -qF "nothing connects to $inst" "$tmp/out" && grep -qF 'log_duration not set, not off' "$tmp/out" && [ "$(scratch_verbs | cut -d' ' -f1)" = create ] && [ ! -s "$fake/applied.yaml" ] ||
+  fail "prepare went on with an instance that lacks one of the flags that close its log, or did not name it: exit $RC, $(scratch_verbs): $(cat "$tmp/out")"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-log-setting
+FAKE_LOG_SETTINGS='{"log_statement": "all", "log_min_duration_sample": "100"}' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 1)) && grep -qF 'log_min_duration_sample 100, not -1; log_statement all, not none' "$tmp/out" && [ "$(sed -n 1p "$fake/pod-calls")" = "guard postgres restore-create" ] &&
+  ! grep -qE '^(psql postgres create database|restore)' "$fake/pod-calls" && [ ! -f "$fake/lock.json" ] ||
+  fail "prepare restored the dump's rows on an instance whose log can hold statements, or did not name the settings: exit $RC, $(cat "$fake/pod-calls"): $(cat "$tmp/out")"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-log-override
+FAKE_LOG_SETTINGS='{"log_min_error_statement": "error"}' FAKE_LOG_SETTINGS_DB=dispatch run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 1)) && grep -qF 'database dispatch does not run with the log settings it must have' "$tmp/out" && grep -qF 'log_min_error_statement error, not panic' "$tmp/out" &&
+  grep -qx restore "$fake/pod-calls" && ! grep -qF 'meaning_vectors_fill' "$fake/kubectl.log" ||
+  fail "prepare went on to the fill with a log setting that the database dispatch or the role overrides: exit $RC: $(cat "$tmp/out")"
+pass "track_io_timing off stops prepare naming it before the fill, and leaves the instance with its delete command; an instance made without a flag that closes its log stops it before up, a setting that is not in force before the restore, and one that dispatch overrides before the fill"
 }
 
 part_prepare_no_build() {
@@ -12326,7 +12379,8 @@ for want in 'serviceAccountName: dispatch-copy-restore' 'sizeLimit: 3Gi' 'epheme
   grep -qF -- "$want" <<<"$doc" || fail "the seed's restore Job lacks '$want': $doc"
 done
 cmp -s "$manifest" "$fake/restore/work/replay-2026-10-26.json" || fail "the manifest did not reach the restore's pod under its own name"
-[ "$(sed -n 1,5p "$fake/pod-calls")" = "guard postgres restore-create
+[ "$(sed -E "/^  /d; s/^(psql postgres select string_agg).*/\1/" "$fake/pod-calls" | sed -n 1,6p)" = "guard postgres restore-create
+psql postgres select string_agg
 psql postgres create database dispatch
 guard dispatch
 restore seed replay-2026-10-26.json EXAMPLE-639 60m
@@ -12901,14 +12955,14 @@ in_order "related-checks=$(kline 'from related_checks r where')" "job-files=$(aw
 jq -e --arg snap "$(jq -r .source.snapshot_time "$reuse")" --arg c "$prep" '.dump_snapshot == $snap and .copy == $c and .wave == 1 and .kind == "first"
   and (.replay_start | test("^[0-9]{4}-"))' "$fake/runner/work/steps/shape/run.json" >/dev/null ||
   fail "run.json does not record the dump's snapshot, the copy, the wave, the kind and the measured replay's start: $(cat "$fake/runner/work/steps/shape/run.json" 2>/dev/null)"
-jq -e --slurpfile c "$reuse" --slurpfile production "$prod_flags" '.void_step == null
+jq -e --slurpfile c "$reuse" --slurpfile production "$prod_flags" --argjson closed "$closed_differences" '.void_step == null
   and .hub_claim.basis == "every_byte_sent" and .hub_claim.claim_gi >= 20 and .hub_claim.write_bytes_per_second == 364140 and .hub_claim.rate_multiple == 10
   and .hub_claim.warmup_seconds == 1800 and .hub_claim.window_seconds > 120 and .hub_claim.past_60_size_seconds == null and .hub_claim.bytes > 0
   and .pause == null and .track_io_flag == {read: "on", set: false, after: "on"}
   and .dispatch_env == {DISPATCH_MEANING_VECTOR_ARMS: "on", DISPATCH_ARMS_NOTE: "a=b"}
   and .graph_bound == ["ask_part>10000", "comment_block>10000", "document_block>10000", "issue>=5100", "message_block>10000"] and (has("graph_start_bound") | not)
   and .neighbour_conns == 64 and .merges_per_day == null and .github_fake == null and .schedule == null and .settings.track_io_timing == "on" and (.settings.show_all_sha256 | test("^[0-9a-f]{64}$"))
-  and .settings.production_flags == {reading: $production[0], not_compared: null, differences: []}
+  and .settings.production_flags == {reading: $production[0], not_compared: null, differences: $closed}
   and .warmup.end_file == "/work/steps/shape/warmup-done" and .warmup.min_s == 1800 and .warmup.max_s == 7200
   and all(.steps[]; (.started_at | test("^[0-9]{4}-")) and (.ended_at | test("^[0-9]{4}-")))
   and .late == false
@@ -13489,7 +13543,13 @@ reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-inherited
 FAKE_SCRATCH_FLAGS='{"max_wal_size": "4096", "work_mem": "4096"}' FAKE_MAX_WAL_SIZE=4096 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
 shape_stopped inherited -E "$inst.*max_wal_size[^;]*16384[^;]*4096[^;]*;.*work_mem[^;]*none[^;]*4096" "clone delete"
-pass "a database that lacks two of production's flags, and a wrong flag and one of its own that a clone has from its source, each stop the run, naming each flag with both values, before any replay, and the run runs down and deletes the clone"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-log
+FAKE_LOG_FLAG_GONE=clone:log_statement run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
+shape_stopped log -E "nothing connects to $inst, .*: log_statement not set, not none" "clone delete"
+[ ! -s "$fake/applied.yaml" ] || fail "shape made a part of its run for a clone whose log can hold statements"
+pass "a clone whose log can hold statements stops the run before up; a database that lacks two of production's flags, and a wrong flag and one of its own that a clone has from its source, each stop the run, naming each flag with both values, before any replay, and the run runs down and deletes the clone"
 }
 
 part_shape_data_cache() {
@@ -14259,9 +14319,9 @@ jq -e --arg p "$prep" --arg i "$inst" '.prepared == $p and .instance.name == $i 
   and .database_size_bytes == 10737418240 and [.steps[].step] == ["clone", "set", "up", "vacuum", "checkpoint"]
   and all(.steps[]; (.started_at | test("^[0-9]{4}-")) and (.ended_at | test("^[0-9]{4}-")))
   and .dump_snapshot == "2026-12-19T03:00:00.123456Z" and .finished_at == ([.steps[] | select(.step == "checkpoint")][0].ended_at)
-  and .disk_type == "HYPERDISK_BALANCED" and .shapes == ["n4-48", "n4-48-pd"] and .settings.production_flags == {reading: $production[0], not_compared: null, differences: []}
+  and .disk_type == "HYPERDISK_BALANCED" and .shapes == ["n4-48", "n4-48-pd"] and .settings.production_flags == {reading: $production[0], not_compared: null, differences: $closed}
   and .frozen_at >= ([.steps[] | select(.step == "checkpoint")][0].ended_at) and (.frozen_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"))' \
-  --slurpfile production "$prod_flags" "$fake/runner/work/steps/derive/derive.json" >/dev/null ||
+  --slurpfile production "$prod_flags" --argjson closed "$closed_differences" "$fake/runner/work/steps/derive/derive.json" >/dev/null ||
   fail "derive.json lacks the source, the clone, the size, a step's times, the dump's snapshot, finished_at, the disk type, --shapes, or frozen_at, the copy server's now() once the checkpoint ended: $(cat "$fake/runner/work/steps/derive/derive.json" 2>/dev/null)"
 grep -qF "derive: the instance $inst holds the copy derived from $prep until $da" "$tmp/out" && grep -qF "derive: the copy $prep's prepare.json ($tmp/prepare-kept.json) keeps the search index rule" "$tmp/out" ||
   fail "derive did not name the clone it keeps, or the prepare record whose rule it held: $(cat "$tmp/out")"
@@ -14273,6 +14333,12 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-flags
 FAKE_SCRATCH_FLAGS='{"max_wal_size": "4096"}' FAKE_MAX_WAL_SIZE=4096 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
 ((RC == 1)) && grep -qE "$inst.*max_wal_size[^;]*16384[^;]*4096" "$tmp/out" && ! grep -q 'VACUUM\|CHECKPOINT' "$fake/pod-calls" ||
   fail "derive froze a clone that has a wrong flag from its source, or did not name the flag: exit $RC: $(cat "$tmp/out")"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-log
+FAKE_LOG_FLAG_GONE=set:log_statement run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
+((RC == 1)) && grep -qE "nothing connects to $inst, .*: log_statement not set, not none" "$tmp/out" && [ ! -s "$fake/applied.yaml" ] ||
+  fail "derive went on with a clone whose log can hold statements, or did not name the flag: exit $RC: $(cat "$tmp/out")"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-uncounted

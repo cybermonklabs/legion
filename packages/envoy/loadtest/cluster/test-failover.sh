@@ -83,7 +83,17 @@ failover_setup failover-flags
 FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_WAL_COMPRESSION=off run_cluster "${failover_args[@]}" --production-flags "$prod_flags"
 ((RC == 1)) && grep -qE "$run_inst.*wal_compression[^;]*lz4[^;]*off" "$tmp/out" && ! grep -q '^replay-mix-failover ' "$fake/runner-starts" ||
   fail "failover drove an instance that lacks one of production's flags, or did not name both: exit $RC: $(tail -n 40 "$tmp/out")"
-pass "failover refuses, before the tool runs, an instance off the scratch prefix, no Auth Proxy, a window too short for its lead, wait and tail, another disturbance, a schedule of another mean than 1 or for a part of its hour and commits that are none, before it makes a clone, an instance that is not regional, and, before any load, one that does not run with production's flags"
+
+failover_setup failover-log
+FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_LOG_FLAG_GONE=start:log_statement run_cluster "${failover_args[@]}"
+((RC == 1)) && grep -qE "nothing connects to $run_inst, .*: log_statement not set, not none" "$tmp/out" && [ "$(scratch_verbs)" = "start $run_inst" ] ||
+  fail "failover went on with an instance whose log can hold statements, or did not name the flag: exit $RC, $(scratch_verbs): $(tail -n 20 "$tmp/out")"
+
+failover_setup failover-log-clone
+FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_LOG_FLAG_GONE=clone:log_statement run_cluster "${failover_args[@]}"
+((RC == 1)) && grep -qF 'log_statement not set, not none' "$tmp/out" && [ ! -s "$fake/applied.yaml" ] ||
+  fail "failover went on with a clone whose log can hold statements, or did not name the flag: exit $RC: $(tail -n 20 "$tmp/out")"
+pass "failover refuses an instance or a clone whose log can hold statements before up; it refuses, before the tool runs, an instance off the scratch prefix, no Auth Proxy, a window too short for its lead, wait and tail, another disturbance, a schedule of another mean than 1 or for a part of its hour and commits that are none, before it makes a clone, an instance that is not regional, and, before any load, one that does not run with production's flags"
 }
 
 part_failover_run() {

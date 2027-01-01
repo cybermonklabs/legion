@@ -13,6 +13,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "prepare-multiplied-paused",
     "prepare-multiplied-resume-failed",
     "prepare-m1-failed",
+    "prepare-m1-log",
     "prepare-m1-life",
     "prepare-copy-stops",
     "prepare-visibility-stops",
