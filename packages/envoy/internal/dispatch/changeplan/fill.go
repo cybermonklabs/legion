@@ -327,12 +327,16 @@ func (f *filler) bodyFields(schema map[string]any) []field {
 }
 
 func (f *filler) resolved(schema map[string]any) map[string]any {
-	schema = f.catalogue.Schema(schema)
+	return resolvedSchema(f.catalogue, schema)
+}
+
+func resolvedSchema(catalogue goingapi.Catalogue, schema map[string]any) map[string]any {
+	schema = catalogue.Schema(schema)
 	for _, key := range []string{"anyOf", "oneOf"} {
 		options, _ := schema[key].([]any)
 		for _, option := range options {
-			if sub, isSchema := option.(map[string]any); isSchema && !onlyNull(f.catalogue.Schema(sub)) {
-				return f.resolved(sub)
+			if sub, isSchema := option.(map[string]any); isSchema && !onlyNull(catalogue.Schema(sub)) {
+				return resolvedSchema(catalogue, sub)
 			}
 		}
 	}
