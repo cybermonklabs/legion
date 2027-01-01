@@ -1,7 +1,7 @@
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { refusedByClosing } from "./refused-by-closing";
 import { NEW_POST_PAUSE_MS, type TreeLineStore } from "./tree-line-store";
-import { holdsNoWords, type Line, unsaved } from "./tree-lines";
+import { holdsNoWords, isAtRest, type Line, unsaved } from "./tree-lines";
 
 const NO_ANSWER_MS = REQUEST_DEADLINE_MS + 5_000;
 const WRITTEN_MS = 500;
@@ -84,8 +84,15 @@ export function closedIssueTurns(
     return true;
   };
 
+  const closeStored = () => {
+    const { leave, opened } = page.current;
+    const line = store.snapshot().lines.find(({ key }) => key === opened.key);
+    if (line !== undefined && isAtRest(line) && pauseLeft(line) <= 0) leave(line.key);
+  };
+
   const take = async () => {
     store.sync();
+    closeStored();
     const { sending } = store.snapshot();
     const due = waiting().filter(
       (line) => pauseLeft(line) <= 0 && !sending.has(line.key) && !isLetBy(line)

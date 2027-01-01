@@ -406,16 +406,36 @@ test("a line that a person opens while the lock waits stays open, and is sent on
   });
 });
 
-test("the second of two tabs sends nothing while the first has no answer, nor after the first has stored the line", async () => {
+for (const isDropped of [false, true]) {
+  test(`the second of two tabs sends nothing while the first has no answer, and closes the line once the first has stored it${isDropped ? " and no longer keeps it" : ""}`, async () => {
+    await onIssue([line()], async ({ answerAll, grant, out }) => {
+      openTab(true);
+      const second = openTab(true);
+      expect(second.now().live).toBe(IT);
+      await grant();
+      expect(out).toHaveLength(1);
+      await tick(20_000);
+      expect(out, "the first tab's request is still out").toHaveLength(1);
+      await answerAll();
+      if (isDropped) window.localStorage.removeItem(keptLinesEntry(READER, KEY));
+      await tick(NO_ANSWER_MS);
+      expect(out).toHaveLength(1);
+      expect(second.now().live, "its field is closed").toBeNull();
+    });
+  });
+}
+
+test("a line that a person types in stays open in their tab when the other tab stores the same words", async () => {
   await onIssue([line()], async ({ answerAll, grant, out }) => {
     openTab(true);
-    openTab(true);
+    const second = openTab(true);
     await grant();
-    expect(out).toHaveLength(1);
-    await tick(20_000);
-    expect(out, "the first tab's request is still out").toHaveLength(1);
+    second.type(MORE);
+    second.type(WORDS);
     await answerAll();
-    await tick(NO_ANSWER_MS);
+    await tick(AFTER_ANSWER_MS);
+    expect(second.now().lines.map(({ stored }) => stored?.kind)).toEqual(["comment"]);
+    expect(second.now().live).toBe(IT);
     expect(out).toHaveLength(1);
   });
 });
