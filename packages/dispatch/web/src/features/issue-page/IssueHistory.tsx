@@ -1,3 +1,4 @@
+import type { IssueDetails, UserState } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import {
   replaceEqualDeep,
@@ -15,7 +16,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { useReadState } from "../../api/page-error";
@@ -26,7 +26,6 @@ import {
   issueResultsQuery,
   issueStepsQuery,
 } from "../../api/queries";
-import type { IssueDetails, UserState } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { useReadAgainFocus } from "../../components/read-again-focus";
 import { abortOnReaderAct } from "../../components/reader-acts";

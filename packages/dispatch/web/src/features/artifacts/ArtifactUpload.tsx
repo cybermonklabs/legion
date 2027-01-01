@@ -52,6 +52,7 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
+import { useCardReadHold } from "../writes/read-hold";
 import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_UPLOAD_WORDS, SUMMARY_HELD_TEXT, UPLOAD_FAILED_TEXT } from "./upload-words";
 
@@ -312,6 +313,7 @@ export function useDraftUploadWithCounter<Draft = void>({
   settle,
 }: DraftUploadCounter<Draft>): DraftUpload<Draft> {
   const queryClient = useQueryClient();
+  const readHeld = useCardReadHold();
   const retried = useRef<File | null>(null);
   const [retrying, setRetrying] = useState(false);
   const drawn = useDrawn(true);
@@ -363,6 +365,7 @@ export function useDraftUploadWithCounter<Draft = void>({
     draft: Draft,
     uploadSource?: UploadSource
   ) => {
+    if (readHeld()) return;
     upload.forgetUnanswered();
     void send(files, owner, draft, uploadSource);
   };

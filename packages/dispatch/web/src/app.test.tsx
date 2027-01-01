@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { AuthenticatedUser, Comment, IssueDetails } from "@legion/contracts";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -18,7 +19,6 @@ import { ApiError, api, NetworkError } from "./api/client";
 import { githubAccountQuery } from "./api/github-account";
 import { liveSocketFor } from "./api/live-socket";
 import { readContext } from "./api/read-purpose";
-import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
 import { pageLoadedAgainFor, renderApp } from "./app-sign-out-fixture";
 import {

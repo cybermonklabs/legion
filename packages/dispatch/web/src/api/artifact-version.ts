@@ -1,8 +1,8 @@
+import type { ArtifactVersionContent, Version } from "@legion/contracts";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-
 import { api } from "./client";
 import { type PageRead, usePageRead } from "./page-error";
-import type { ArtifactVersionContent, ArtifactVersionText, Version } from "./types";
+import type { ArtifactVersionText } from "./types";
 
 export function versionsNewestFirst(versions: readonly Version[] | null): Version[] {
   return [...(versions ?? [])].sort((left, right) => right.number - left.number);

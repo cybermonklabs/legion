@@ -1,7 +1,6 @@
+import type { IssueDetails } from "@legion/contracts";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-
-import type { IssueDetails } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";

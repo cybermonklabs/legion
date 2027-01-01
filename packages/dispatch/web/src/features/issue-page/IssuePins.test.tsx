@@ -1,16 +1,15 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { CommentWithTrees, DispatchEvent } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { ApiError, api } from "../../api/client";
 import { accessSensitiveReads } from "../../api/event-refresh";
 import { issueAsksQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type { CommentWithTrees, DispatchEvent } from "../../api/types";
 import { conversationItemId, eventItemId, pinnedItemMarker } from "../issue/pins";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { historyLogKey } from "./history-log";

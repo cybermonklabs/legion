@@ -1,3 +1,4 @@
+import type { OpenAskOwner } from "@legion/contracts";
 import {
   type ReactNode,
   type RefCallback,
@@ -7,8 +8,6 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-
-import type { OpenAskOwner } from "../../api/types";
 import { putTheBoxAt } from "../../features/doc/readers-place";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "../../features/inbox/AskOwnerLink";
 import { keepAnswerVisible, theAnswerKeeperMovedIt } from "../../features/inbox/answer-place";

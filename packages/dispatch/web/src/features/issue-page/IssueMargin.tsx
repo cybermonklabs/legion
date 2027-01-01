@@ -1,12 +1,11 @@
+import type { Artifact, IssueDetails, UserState } from "@legion/contracts";
 import { PersonAvatar } from "@legion/design/forms";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api, apiErrorMessage } from "../../api/client";
 import { keptUntilFailed } from "../../api/page-error";
 import { issueQuery, type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
-import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
 import { ListMoreControl } from "../../components/ShowMore";

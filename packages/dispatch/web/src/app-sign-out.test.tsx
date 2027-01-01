@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { GraphReferences } from "@legion/contracts";
 import { discardPendingEdits, readKeptRows } from "@legion/proof-editor/pending-store";
 import { FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import { Y } from "@legion/proof-editor/testing";
@@ -18,7 +19,6 @@ import {
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { signOutItem } from "./__tests__/account-menu";
 import { commentThreadPage } from "./__tests__/comment-fixture";
 import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
@@ -42,13 +42,7 @@ import {
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
-import type {
-  ArtifactText,
-  AuthenticatedUser,
-  GraphReferences,
-  HandoffBodies,
-  Priority,
-} from "./api/types";
+import type { ArtifactText, AuthenticatedUser, HandoffBodies, Priority } from "./api/types";
 import {
   aliceWrite,
   type OtherTab,

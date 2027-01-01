@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { IssueReferenceSummary } from "@legion/contracts";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent site below needs a pointer event user-event cannot send (a pointerType and a relatedTarget).
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -9,7 +10,6 @@ import { MemoryRouter } from "react-router-dom";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
-import type { IssueReferenceSummary } from "../../api/types";
 import { useFocusAfterPress } from "../../components/press-focus";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import * as readersPlace from "../doc/readers-place";

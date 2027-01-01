@@ -1,3 +1,4 @@
+import type { Ask, Comment, IssueDetails, MessageRead } from "@legion/contracts";
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import {
@@ -15,9 +16,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { ambiguousItems } from "../../api/client";
-import type { Ask, Comment, IssueDetails, MessageRead } from "../../api/types";
 import {
   type ItemLanding,
   type ItemRoute,

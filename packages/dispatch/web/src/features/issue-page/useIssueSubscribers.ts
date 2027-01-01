@@ -1,7 +1,6 @@
+import type { Subscriber } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-
 import { api } from "../../api/client";
-import type { Subscriber } from "../../api/types";
 import { subscribedIssue, useUnsubscribe } from "../issue/useUnsubscribe";
 import { standsFailed } from "../refs/reference-target";
 import type { ListedWrite } from "../writes/useListedWrite";

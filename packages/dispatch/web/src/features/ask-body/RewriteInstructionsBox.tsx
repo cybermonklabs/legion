@@ -21,6 +21,7 @@ import {
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { held } from "../shell/typing-hold";
+import { ReadWaitLine, useCardReadHold, useReadWaitShown } from "../writes/read-hold";
 import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 
 export const INSTRUCTIONS_MAX = 2_000;
@@ -56,6 +57,8 @@ export function RewriteInstructionsBox({
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
   const [refusal, setRefusal] = useState<string | null>(null);
+  const readHeld = useCardReadHold();
+  const waitShown = useReadWaitShown();
   const openedSelected = useRef(selectAll);
   useEffect(() => {
     const node = field.current;
@@ -70,7 +73,7 @@ export function RewriteInstructionsBox({
     const words = instructions.trim();
     if (words === "") setRefusal(REWRITE_INSTRUCTIONS_WORDS.empty);
     else if ([...words].length > INSTRUCTIONS_MAX) setRefusal(REWRITE_INSTRUCTIONS_WORDS.too_long);
-    else {
+    else if (!readHeld()) {
       returnFocus();
       onSend(words);
     }
@@ -109,7 +112,11 @@ export function RewriteInstructionsBox({
       {}
       <PagePalette>
         <GrowingTextarea
-          aria-describedby={notice === null ? undefined : `${id}-refusal`}
+          aria-describedby={
+            [notice === null ? "" : `${id}-refusal`, waitShown ? `${id}-wait` : ""]
+              .join(" ")
+              .trim() || undefined
+          }
           aria-invalid={(!running && refusal !== null) || undefined}
           data-rewrite-instructions-field=""
           id={`${id}-field`}
@@ -140,6 +147,7 @@ export function RewriteInstructionsBox({
           </span>
         ) : null}
       </div>
+      <ReadWaitLine id={`${id}-wait`} />
       {notice === null ? null : (
         <p
           className={`text-xs ${running ? muted : tooltips ? dangerText : ON_PAGE.failed}`}

@@ -8,6 +8,24 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import type {
+  AskRead,
+  AskThread,
+  Comment,
+  CommentDelivery,
+  DispatchEvent,
+  HandoffSummary,
+  IssueAskRow,
+  IssueCoverage,
+  IssueDetails,
+  IssueSteps,
+  LegionIssueResponse,
+  MessageDelivery,
+  MessageRead,
+  StepRecord,
+  Subscriber,
+  UserState,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -38,24 +56,6 @@ import {
   userStateQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  AskRead,
-  AskThread,
-  Comment,
-  CommentDelivery,
-  DispatchEvent,
-  HandoffSummary,
-  IssueAskRow,
-  IssueCoverage,
-  IssueDetails,
-  IssueSteps,
-  LegionIssueResponse,
-  MessageDelivery,
-  MessageRead,
-  StepRecord,
-  Subscriber,
-  UserState,
-} from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { focusPageMain } from "../../lib/page-main";

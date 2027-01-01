@@ -19,6 +19,7 @@ interface UseAskThreadReadOptions {
   readonly getAskThread: (id: string) => Promise<AskRead>;
   readonly initialThread?: AskRead;
   readonly initialThreadUpdatedAt?: number;
+  readonly listedThread?: AskRead;
 }
 
 export function useAskThreadRead({
@@ -27,6 +28,7 @@ export function useAskThreadRead({
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
+  listedThread,
 }: UseAskThreadReadOptions): AskThreadQuery {
   const queryClient = useQueryClient();
   const refreshInitialThread =
@@ -70,5 +72,26 @@ export function useAskThreadRead({
       clearPendingAskThreadInvalidation(queryClient, ask.id);
     }
   }, [ask.id, queryClient, refreshInitialThread, threadQuery.data]);
-  return threadQuery;
+  return listedThread === undefined || threadQuery.data !== undefined
+    ? threadQuery
+    : drawnFromList(threadQuery, listedThread);
+}
+
+function drawnFromList(query: AskThreadQuery, listed: AskRead): AskThreadQuery {
+  if (query.isError) {
+    return { ...query, data: listed, isLoadingError: false, isRefetchError: true };
+  }
+  return {
+    ...query,
+    data: listed,
+    error: null,
+    isError: false,
+    isLoading: false,
+    isLoadingError: false,
+    isPending: false,
+    isPlaceholderData: true,
+    isRefetchError: false,
+    isSuccess: true,
+    status: "success",
+  };
 }

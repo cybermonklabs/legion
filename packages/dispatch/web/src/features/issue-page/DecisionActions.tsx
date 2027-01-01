@@ -1,3 +1,4 @@
+import type { Artifact, DecisionEntry, DisplayTree } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -11,7 +12,6 @@ import {
   useState,
 } from "react";
 import { api } from "../../api/client";
-import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { focusGoesTo } from "../../components/press-focus";
 import { useTooltips } from "../../components/tooltips";
