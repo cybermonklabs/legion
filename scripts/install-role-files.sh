@@ -74,6 +74,8 @@ allow_model_invocation() {
   printf '%s\n' "$text" > "$file"
 }
 
+installed=()
+
 install_skill() {
   local source_key=$1 name=$2 source_dir
   case "$source_key" in
@@ -95,22 +97,7 @@ install_skill() {
   if model_invoked "$source_key" "$name"; then
     allow_model_invocation "$dest/SKILL.md"
   fi
-
-  if [ "$host" = "codex" ]; then
-    local transform_script
-    local script_dir
-    script_dir="$(dirname "${BASH_SOURCE[0]}")"
-    if [ -f "$script_dir/codex-skill-transform.js" ]; then
-      transform_script="$script_dir/codex-skill-transform.js"
-    elif [ -f "$script_dir/codex-skill-transform.ts" ]; then
-      transform_script="$script_dir/codex-skill-transform.ts"
-    elif [ -f "$repo_root/scripts/codex-skill-transform.ts" ]; then
-      transform_script="$repo_root/scripts/codex-skill-transform.ts"
-    else
-      refuse "codex-skill-transform not found beside install-role-files or in $repo_root/scripts"
-    fi
-    bun "$transform_script" "$dest"
-  fi
+  installed+=("$dest")
 
   echo "$me: installed $name to $dest"
 }
@@ -121,6 +108,20 @@ for source_key in legion superpowers compound-engineering; do
     install_skill "$source_key" "$name"
   done
 done
+
+if [ "$host" = "codex" ] && [ "${#installed[@]}" -gt 0 ]; then
+  script_dir="$(dirname "${BASH_SOURCE[0]}")"
+  if [ -f "$script_dir/codex-skill-transform.js" ]; then
+    transform_script="$script_dir/codex-skill-transform.js"
+  elif [ -f "$script_dir/codex-skill-transform.ts" ]; then
+    transform_script="$script_dir/codex-skill-transform.ts"
+  elif [ -f "$repo_root/scripts/codex-skill-transform.ts" ]; then
+    transform_script="$repo_root/scripts/codex-skill-transform.ts"
+  else
+    refuse "codex-skill-transform not found beside install-role-files or in $repo_root/scripts"
+  fi
+  bun "$transform_script" "${installed[@]}"
+fi
 
 role_file="$roles_source/$role.md"
 if [ -f "$role_file" ]; then
