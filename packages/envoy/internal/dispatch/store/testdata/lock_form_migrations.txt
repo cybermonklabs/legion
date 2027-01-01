@@ -169,4 +169,5 @@
 20270101082501_drop_event_notifications.up.sql
 20270101111500_comment_note.up.sql
 20270101114856_check_ins.up.sql
+20270101120001_document_search_words_missing.up.sql
 20270101125500_insert_pass.up.sql

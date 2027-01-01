@@ -7,8 +7,10 @@ import (
 
 // recipientsArm is the select of S1 (reached_by_destination): the event of each row of
 // event_recipients that addresses the session $1 as a session, of a person's event of the five
-// types created since the window's start $2, by its type, the id its payload names and the
-// resolution an ask.resolved carries. Its tests of the row repeat the predicate of
+// types created since an hour before the window's start $2, by its type, the id its payload names
+// and the resolution an ask.resolved carries. An event's created_at is its transaction's now(),
+// which precedes the clock_timestamp() of the comment it names, so itemRows holds each item to the
+// window by the item's own time. Its tests of the row repeat the predicate of
 // event_recipients_session (a session's row of a person's words) and name both of its keys, the
 // addressee and the event's time, so the planner reads the session's rows in the window from that
 // index alone and each row's event by its primary key. The row alone holds the arm's tests of the
@@ -35,7 +37,7 @@ func recipientsArm(atCut bool, bound string) string {
 		from event_recipients r
 		join events e on e.id = r.event_id
 		where r.addressee_kind = '` + model.RecipientKindSession + `' and r.person_words
-		  and r.addressee = $1 and r.event_at >= $2`
+		  and r.addressee = $1 and r.event_at >= ` + deliveredSince
 	if atCut {
 		return arm + ` and r.event_at <= $3::timestamptz
 		  and (r.at_commit or (select case when d.id is not null then d.published_at else e.published_at end
