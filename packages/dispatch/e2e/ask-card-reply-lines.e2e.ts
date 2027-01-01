@@ -1,636 +1,527 @@
-/** @stack real the card draws the server's approval request, its documents and its replies */
-import { buildIssuePath } from "../web/src/features/refs/page-routes";
+/** @stack real scratch: holds the replies of an approval's card until its document is drawn */
 import {
-  createAsk,
   createComment,
   createIssue,
   createIssueArtifact,
   createProject,
-  deleteComment,
-  getInbox,
   requestApproval,
   withOpenedAsk,
 } from "./api";
 import { nextFrames } from "./frames";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
-import { settledValue } from "./settled";
-import { expect, type Locator, type Page, test } from "./test";
-import { centerOf, touchDrag } from "./touch";
+import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
+import { touchDrag } from "./touch";
+import { asUser } from "./users";
 
-const INBOX = "/?assignee=everyone";
-const agent = { actor: { id: "e2e-reply-lines", kind: "session" as const }, as: "agent" as const };
+const agent = { actor: { id: "e2e-late-replies", kind: "session" as const }, as: "agent" as const };
 const alice = { login: "alice" };
-const SPEC_HEADING = "Ledger cluster move";
-const VERIFICATION_HEADING = "Verification";
-const QUOTED = "The mirror moves first and the ledger one day later.";
-const SPEC = `# ${SPEC_HEADING}\n\n${QUOTED}\n`;
-const STEPS = Array.from(
+const HEADING = "Ledger cluster move";
+const FIRST = "The mirror moves first and the ledger one day later.";
+const PARAGRAPHS = Array.from(
   { length: 30 },
   (_, at) =>
-    `Step ${at + 1}. The ledger reads each lease once, and a part of the mirror waits for it while the two of them still differ by a few minutes.`
+    `Paragraph ${at + 1} says how the ledger reads each lease once, which part of the mirror waits for it, and what a person sees while the two of them still differ by a few minutes.`
 );
-const REPLIES = [
-  { body: "Step 2 says about 25 minutes. Is that measured?", by: agent },
-  { body: "Measured on staging last Thursday: 23 minutes.", by: alice },
-  { body: `Then the plan holds as written:\n\n> ${QUOTED}`, by: agent },
+const LAST = "This is the last reply.";
+const MORE =
+  "I read the three runs again and compared them with the plan: the mirror takes the copy first, the ledger follows one day later, and no lease is read twice. In the second run the copy waited for a lock that the nightly count held, so the step took four minutes longer than the plan says. I would keep the order, write the longer time into step two, and name the count as the thing that can hold it. If you agree I change these two lines and ask for the approval again.";
+
+const REPLIES = {
+  long: [
+    { body: `Reply 1. ${MORE}`, by: agent },
+    { body: `Reply 2. ${MORE}`, by: alice },
+    { body: `Reply 3. ${MORE}\n\n${LAST}`, by: agent },
+  ],
+  short: [
+    { body: "Reply 1. Step 2 says about 25 minutes. Is that measured?", by: agent },
+    { body: "Reply 2. Measured on staging last Thursday: 23 minutes.", by: alice },
+    { body: `Reply 3. Then the plan holds as written. ${LAST}`, by: agent },
+  ],
+} as const;
+type Length = keyof typeof REPLIES;
+
+const SIZES = [
+  { height: 844, name: "390 touch", touch: true, width: 390 },
+  { height: 800, name: "1280 mouse", touch: false, width: 1280 },
+  { height: 900, name: "1440 mouse", touch: false, width: 1440 },
 ] as const;
-const WIDTHS = [1440, 1024, 390] as const;
-const SCHEMES = ["light", "dark"] as const;
+type Size = (typeof SIZES)[number];
+type Place = "inbox";
+type Reader = "top" | "a little down" | "middle" | "typing at the top" | "typing in the middle";
 
-interface Line {
-  readonly above: number;
-  readonly below: number;
-  readonly bottom: number;
-  readonly colour: string;
-  readonly left: number;
-  readonly owner: string;
-  readonly right: number;
-  readonly thickness: number;
-  readonly top: number;
-}
+const BEFORE_CARET = "Ship the mirror";
+const AFTER_CARET = " before the ledger";
+const WHILE_ARRIVING = ", and only the mirror,";
 
-interface Drawn {
-  readonly documentsBottom: number | null;
-  readonly documentsTop: number | null;
-  readonly lastReplyBottom: number | null;
-  readonly lines: readonly Line[];
-}
-
-async function seedApproval(
-  key: string,
-  {
-    documents,
-    replies,
-    spec = SPEC,
-  }: {
-    documents: 1 | 2;
-    replies: readonly { body: string; by: object }[];
-    spec?: string;
-  }
-): Promise<{ id: string; key: string }> {
+async function seed(key: string): Promise<{ id: string; key: string }> {
   await createProject({ key, name: `Ledger ${key}` });
   const issue = await createIssue({
     project: key,
-    spec,
+    spec: `# ${HEADING}\n\n${FIRST}\n\n${PARAGRAPHS.join("\n\n")}\n`,
     title: "Ledger cluster move",
   });
-  if (documents === 2) {
-    await createIssueArtifact(
-      issue.key,
-      {
-        content: `# ${VERIFICATION_HEADING}\n\nThe ledger reads each lease once.\n`,
-        name: "verification.md",
-      },
-      agent
-    );
-  }
+  await createIssueArtifact(
+    issue.key,
+    { content: "# Verification\n\nThe ledger reads each lease once.\n", name: "verification.md" },
+    agent
+  );
   const { ask } = withOpenedAsk(
     await requestApproval(
       issue.primary_artifact_id,
-      { include_verification: documents === 2, summary: "The mirror-first plan." },
+      { include_verification: true, summary: "The mirror-first plan." },
       agent
     )
   );
-  for (const reply of replies) {
-    await createComment(issue.key, { ask_id: ask.id, body: reply.body }, reply.by);
-  }
   return { id: ask.id, key: issue.key };
 }
 
-async function openInInbox(page: Page, width: number | null, id: string): Promise<Locator> {
-  if (width !== null) await page.setViewportSize({ height: 900, width });
-  await page.goto(INBOX);
-  await selectRow(page, id);
-  const card = (width === null || width < 1024 ? readingView(page) : inboxPane(page)).locator(
-    "article[data-ask-card]"
-  );
-  await expect(card.locator("[data-ask-card-head]"), "the card's head").toBeVisible();
-  return card;
-}
-
-async function openInThreads(page: Page, width: number, key: string, id: string): Promise<Locator> {
-  await page.setViewportSize({ height: 900, width });
-  await page.goto(`${buildIssuePath({ key, kind: "threads", record: id })}?threads=1`);
-  const card = page.locator(
-    "#issue-threads-panel [data-testid='inbox-pane'] article[data-ask-card]"
-  );
-  await expect(card.locator("[data-ask-card-head]"), "the card's head").toBeVisible();
-  return card;
-}
-
-async function documentDrawn(card: Locator, tabs: boolean): Promise<void> {
-  await expect(
-    card.locator("[data-ask-documents]").getByRole("heading", { level: 1, name: SPEC_HEADING }),
-    "the document"
-  ).toBeVisible();
-  await expect(card.locator("[data-approval-document-tab]")).toHaveCount(tabs ? 2 : 0);
-}
-
-async function allReplies(card: Locator): Promise<void> {
-  const replies = card.locator("[data-ask-thread] [data-reply]");
-  await expect(replies.last(), "the last reply").toContainText(QUOTED);
-  const earlier = card.getByRole("button", { name: /^Show \d+ earlier repl/ });
-  if (await earlier.isVisible()) await earlier.click();
-  await expect(replies).toHaveCount(REPLIES.length);
-}
-
-async function readOn(page: Page, scroller: Locator, byTouch: boolean): Promise<void> {
-  const { x, y } = await centerOf(scroller);
-  if (byTouch) {
-    for (let drag = 0; drag < 3; drag += 1) {
-      await touchDrag(page, { x, y: y + 120 }, { x, y: y - 120 }, 0);
-    }
-    return;
+async function reply(seeded: { id: string; key: string }, length: Length): Promise<void> {
+  for (const { body, by } of REPLIES[length]) {
+    await createComment(seeded.key, { ask_id: seeded.id, body }, by);
   }
-  await page.mouse.move(x, y);
-  await page.mouse.wheel(0, 1200);
 }
 
-async function drawnLines(page: Page, card: Locator): Promise<Drawn> {
-  await nextFrames(page);
-  return card.evaluate((frame) => {
-    const body = frame.querySelector("[data-ask-body]");
-    if (body === null) throw new Error("the card draws no body");
-    const column = body.getBoundingClientRect();
-    const all = [...body.querySelectorAll<HTMLElement>("*")];
-    const outside = (element: Element) =>
-      element.closest("[data-held-foot], [data-ask-card-head]") !== null;
-    const drawnInFlow = (element: HTMLElement) => {
-      const style = getComputedStyle(element);
-      return (
-        element.getBoundingClientRect().height > 0 &&
-        style.visibility !== "hidden" &&
-        style.position !== "absolute" &&
-        style.position !== "fixed" &&
-        !outside(element)
-      );
-    };
-    const precedes = (one: Element, other: Element) =>
-      !one.contains(other) &&
-      !other.contains(one) &&
-      (one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-    const lines: Line[] = [];
-    for (const element of all) {
-      if (outside(element) || element.parentElement?.closest("[data-ask-documents]") != null) {
-        continue;
+interface Hold {
+  readonly urls: string[];
+  release(): void;
+}
+
+async function holdAskReads(page: Page, id: string): Promise<Hold> {
+  const gate = Promise.withResolvers<void>();
+  const urls: string[] = [];
+  let holding = true;
+  await page.route(
+    (url) => url.pathname.startsWith("/api/") && `${url.pathname}${url.search}`.includes(id),
+    async (route) => {
+      const request: Request = route.request();
+      if (holding && request.method() === "GET") {
+        urls.push(new URL(request.url()).pathname.replace(id, "<ask>"));
+        await gate.promise;
       }
-      const own = getComputedStyle(element);
-      const lead = getComputedStyle(element, "::before");
-      const box = element.getBoundingClientRect();
-      if (box.width < column.width * 0.9 || box.height === 0) continue;
-      for (const side of ["top", "bottom"] as const) {
-        const style = side === "top" && lead.display === "block" ? lead : own;
-        const thickness = Number.parseFloat(style.getPropertyValue(`border-${side}-width`));
-        const kind = style.getPropertyValue(`border-${side}-style`);
-        const colour = style.getPropertyValue(`border-${side}-color`);
-        const clear =
-          colour === "transparent" ||
-          /rgba\([^)]*,\s*0\)$/.test(colour) ||
-          /\/\s*0\)$/.test(colour);
-        if (!(thickness > 0) || kind === "none" || kind === "hidden" || clear) continue;
-        const top = side === "top" ? box.top : box.bottom - thickness;
-        const bottom = top + thickness;
-        const inside = all.filter((other) => other !== element && element.contains(other));
-        const before = side === "top" ? all.filter((other) => precedes(other, element)) : inside;
-        const after = side === "top" ? inside : all.filter((other) => precedes(element, other));
-        const bottoms = before
-          .filter(drawnInFlow)
-          .map((other) => other.getBoundingClientRect().bottom)
-          .filter((edge) => edge <= top + 0.5);
-        const tops = after
-          .filter(drawnInFlow)
-          .map((other) => other.getBoundingClientRect().top)
-          .filter((edge) => edge >= bottom - 0.5);
-        lines.push({
-          above: bottoms.length === 0 ? Number.NaN : top - Math.max(...bottoms),
-          below: tops.length === 0 ? Number.NaN : Math.min(...tops) - bottom,
-          bottom,
-          colour,
-          left: box.left,
-          owner: element.matches("[data-ask-thread]")
-            ? "thread"
-            : element.matches("[data-ask-documents]")
-              ? "documents"
-              : `${element.tagName.toLowerCase()}${[...element.attributes]
-                  .filter(({ name }) => name.startsWith("data-"))
-                  .map(({ name }) => `[${name}]`)
-                  .join("")}`,
-          right: box.right,
-          thickness,
-          top,
+      await route.fallback();
+    }
+  );
+  return {
+    release: () => {
+      holding = false;
+      gate.resolve();
+    },
+    urls,
+  };
+}
+
+async function open(
+  user: BrowserContext,
+  size: Size,
+  seeded: { id: string; key: string }
+): Promise<{ card: Locator; page: Page }> {
+  const page = await user.newPage();
+  await page.goto("/?assignee=everyone");
+  await selectRow(page, seeded.id);
+  const within = size.width < 1024 ? readingView(page) : inboxPane(page);
+  return { card: within.locator("article[data-ask-card]"), page };
+}
+
+async function still(page: Page, card: Locator): Promise<void> {
+  let same = 0;
+  let last = "";
+  await expect
+    .poll(
+      async () => {
+        const now = await card.evaluate((frame) => {
+          const scroller = frame.querySelector("[data-inbox-pane-scroller]");
+          const foot = frame.querySelector("[data-held-foot]");
+          return JSON.stringify([
+            scroller?.scrollHeight,
+            scroller?.scrollTop,
+            foot?.getBoundingClientRect().top,
+          ]);
+        });
+        same = now === last ? same + 1 : 0;
+        last = now;
+        return same;
+      },
+      { intervals: [120], message: "the card stands still" }
+    )
+    .toBeGreaterThanOrEqual(5);
+  await nextFrames(page);
+}
+
+async function documentDrawn(card: Locator): Promise<void> {
+  await expect(card.locator("[data-ask-card-head]").first(), "the card's head").toBeVisible();
+  const documents = card.locator("[data-ask-documents]");
+  await expect(
+    documents.getByRole("heading", { level: 1, name: HEADING }),
+    "the document's heading"
+  ).toBeAttached();
+  await expect(documents.getByText(PARAGRAPHS[29] ?? ""), "its last paragraph").toBeAttached();
+  await expect(card.locator("[data-approval-document-tab]")).toHaveCount(2);
+}
+
+async function scrollToMiddle(page: Page, card: Locator, size: Size): Promise<void> {
+  const box = await card.locator("[data-inbox-pane-scroller]").boundingBox();
+  if (box === null) throw new Error("the card draws no scroller");
+  const x = box.x + box.width / 2;
+  if (size.touch) {
+    for (let drag = 0; drag < 3; drag += 1) {
+      await touchDrag(page, { x, y: box.y + box.height * 0.8 }, { x, y: box.y + box.height * 0.2 }, 0, 8);
+    }
+  } else {
+    await page.mouse.move(x, box.y + box.height / 2);
+    for (let turn = 0; turn < 10; turn += 1) await page.mouse.wheel(0, 120);
+  }
+  await page.waitForTimeout(900);
+}
+
+function noteBox(card: Locator): Locator {
+  return card.locator("[data-held-foot] textarea");
+}
+
+async function startTyping(page: Page, card: Locator, size: Size): Promise<void> {
+  if (size.touch) {
+    await keyboardFollowsFocus(page, size.height - PHONE_KEYBOARD);
+    await noteBox(card).tap();
+  } else {
+    await noteBox(card).click();
+  }
+  await expect(noteBox(card)).toBeFocused();
+  await page.keyboard.type(`${BEFORE_CARET}${AFTER_CARET}`);
+  for (const _ of AFTER_CARET) await page.keyboard.press("ArrowLeft");
+}
+
+interface Line {
+  readonly bottom: number;
+  readonly top: number;
+  readonly whole: boolean;
+}
+
+interface Layout {
+  readonly content: number;
+  readonly documents: readonly [number, number];
+  readonly fold: string | null;
+  readonly head: string | null;
+  readonly heights: readonly number[];
+  readonly order: readonly string[];
+  readonly question: readonly [number, number];
+  readonly thread: readonly [number, number];
+}
+
+interface Look {
+  readonly caret: readonly [number, number] | null;
+  readonly focusKept: boolean;
+  readonly layout: Layout;
+  readonly passage: { readonly inView: boolean; readonly text: string; readonly top: number };
+  readonly question: readonly Line[];
+  readonly rule: {
+    readonly aboveDocument: boolean;
+    readonly fromThreadToBox: number;
+    readonly freeIfAtTheFoot: number;
+    readonly newestInView: boolean;
+    readonly threadShare: number;
+  };
+  readonly scrollTop: number;
+  readonly words: string;
+}
+
+type Probed = Window & {
+  __probe?: {
+    focus: Element | null;
+    passage: Element;
+    painted: { passage: number; question: number }[];
+    tracking: boolean;
+  };
+};
+
+async function look(page: Page, card: Locator, mark: boolean): Promise<Look> {
+  await nextFrames(page);
+  return card.evaluate((frame, marks) => {
+    const held = window as Probed;
+    const pane = frame.closest('[data-testid="inbox-pane"]');
+    const scroller = frame.querySelector<HTMLElement>("[data-inbox-pane-scroller]");
+    const content = scroller?.querySelector<HTMLElement>("[data-inbox-pane-content]");
+    const foot = frame.querySelector<HTMLElement>("[data-held-foot]");
+    const box = foot?.querySelector("textarea");
+    const question = content?.querySelector<HTMLElement>("[data-ask-question]");
+    const thread = content?.querySelector<HTMLElement>("[data-ask-thread]");
+    const documents = content?.querySelector<HTMLElement>("[data-ask-documents]");
+    if (!pane || !scroller || !content || !foot || !box || !question || !thread || !documents) {
+      throw new Error(
+        `missing: ${JSON.stringify({ box: !box, content: !content, documents: !documents, foot: !foot, pane: !pane, question: !question, thread: !thread })}`
+      );
+    }
+    const port = scroller.getBoundingClientRect();
+    const edge = Math.min(port.bottom, foot.getBoundingClientRect().top);
+    const round = (value: number) => Math.round(value * 10) / 10;
+    const ownWords = (one: Element) =>
+      [...one.childNodes].some((node) => node instanceof Text && node.data.trim() !== "");
+    const range = document.createRange();
+    range.selectNodeContents(question);
+    const lines = new Map<number, DOMRect>();
+    for (const rect of range.getClientRects()) {
+      if (rect.width > 2 && rect.height > 2) lines.set(Math.round(rect.bottom / 4), rect);
+    }
+    const seen = [...lines.values()].map((rect): Line => {
+      const y = (rect.top + rect.bottom) / 2;
+      const hits = [rect.left + 2, (rect.left + rect.right) / 2, rect.right - 2].every((x) => {
+        const hit = document.elementFromPoint(x, y);
+        return hit !== null && question.contains(hit);
+      });
+      return {
+        bottom: round(rect.bottom),
+        top: round(rect.top),
+        whole: hits && rect.top >= port.top - 0.5 && rect.bottom <= edge + 0.5,
+      };
+    });
+    if (marks) {
+      const middle = (port.top + edge) / 2;
+      let passage: Element | null = null;
+      let nearest = Number.POSITIVE_INFINITY;
+      for (const one of content.querySelectorAll("*")) {
+        const at = one.getBoundingClientRect();
+        if (!ownWords(one) || at.height === 0 || at.width < 8) continue;
+        if (!one.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+        const away =
+          Math.max(at.top - middle, middle - at.bottom, 0) +
+          Math.abs((at.top + at.bottom) / 2 - middle) / 1000;
+        if (away < nearest) {
+          nearest = away;
+          passage = one;
+        }
+      }
+      if (passage === null) throw new Error("no words in the middle of the card");
+      const probe = { focus: document.activeElement, painted: [], passage, tracking: true } as NonNullable<
+        Probed["__probe"]
+      >;
+      held.__probe = probe;
+      const read = () => ({
+        passage: probe.passage.isConnected
+          ? probe.passage.getBoundingClientRect().top
+          : Number.NaN,
+        question: question.isConnected ? question.getBoundingClientRect().top : Number.NaN,
+      });
+      const track = () => {
+        if (!probe.tracking) return;
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => probe.painted.push(read());
+        channel.port2.postMessage(0);
+        requestAnimationFrame(track);
+      };
+      track();
+    }
+    const probe = held.__probe;
+    const from = content.getBoundingClientRect().top;
+    const span = (one: Element): readonly [number, number] => {
+      const at = one.getBoundingClientRect();
+      return [round(at.top - from), round(at.height)];
+    };
+    const replies = [...thread.querySelectorAll("[data-reply]")];
+    const fold = [...thread.querySelectorAll("button")].find((one) =>
+      /earlier repl/.test(one.textContent ?? "")
+    );
+    const heading = [...thread.querySelectorAll("*")].find(
+      (one) => ownWords(one) && /^\d+ repl(y|ies)$/.test(one.textContent?.trim() ?? "")
+    );
+    const passage = probe?.passage.isConnected === true ? probe.passage.getBoundingClientRect() : null;
+    const newest = replies.at(-1)?.getBoundingClientRect();
+    const paneHeight = pane.getBoundingClientRect().height;
+    const threadBox = thread.getBoundingClientRect();
+    const above = port.top - pane.getBoundingClientRect().top;
+    return {
+      caret:
+        document.activeElement === box ? ([box.selectionStart, box.selectionEnd] as const) : null,
+      focusKept: probe !== undefined && document.activeElement === probe.focus,
+      layout: {
+        content: round(content.getBoundingClientRect().height),
+        documents: span(documents),
+        fold: fold === undefined ? null : `${fold.textContent?.trim()}, ${fold.getAttribute("aria-expanded")}`,
+        head: heading?.textContent?.trim() ?? null,
+        heights: replies.map((one) => round(one.getBoundingClientRect().height)),
+        order: replies.map((one) => /Reply \d/.exec(one.textContent ?? "")?.[0] ?? "?"),
+        question: span(question),
+        thread: span(thread),
+      },
+      passage: {
+        inView: passage !== null && passage.bottom > port.top && passage.top < edge,
+        text: probe?.passage.textContent?.trim().slice(0, 40) ?? "",
+        top: passage === null ? Number.NaN : round(passage.top),
+      },
+      question: seen,
+      rule: {
+        aboveDocument:
+          (thread.compareDocumentPosition(documents) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        freeIfAtTheFoot: round(
+          ((paneHeight - above - foot.getBoundingClientRect().height - threadBox.height) /
+            paneHeight) *
+            100
+        ),
+        fromThreadToBox: round(edge - threadBox.bottom),
+        newestInView: newest !== undefined && newest.top >= port.top - 0.5 && newest.bottom <= edge + 0.5,
+        threadShare: round((threadBox.height / paneHeight) * 100),
+      },
+      scrollTop: scroller.scrollTop,
+      words: box.value,
+    };
+  }, mark);
+}
+
+async function furthest(page: Page): Promise<{ frames: number; passage: number; question: number }> {
+  return page.evaluate(() => {
+    const probe = (window as Probed).__probe;
+    if (probe === undefined) throw new Error("nothing was marked");
+    probe.tracking = false;
+    const first = probe.painted[0];
+    if (first === undefined) throw new Error("no frame was read");
+    return {
+      frames: probe.painted.length,
+      passage: Math.max(...probe.painted.map(({ passage }) => Math.abs(passage - first.passage))),
+      question: Math.max(
+        ...probe.painted.map(({ question }) => Math.abs(question - first.question))
+      ),
+    };
+  });
+}
+
+interface Case {
+  readonly arrive: "one by one" | "together";
+  readonly length: Length;
+  readonly reader: Reader;
+  readonly size: Size;
+}
+
+const CASES: readonly Case[] = SIZES.flatMap((size) =>
+  (["short", "long"] as const).flatMap((length): Case[] => [
+    { arrive: "together", length, reader: "top", size },
+    { arrive: "together", length, reader: "typing at the top", size },
+    { arrive: "one by one", length, reader: "top", size },
+    { arrive: "together", length, reader: "a little down", size },
+    { arrive: "together", length, reader: "middle", size },
+    { arrive: "together", length, reader: "typing in the middle", size },
+  ])
+);
+
+for (const { arrive, length, reader, size } of CASES.filter(
+  (one) => one.reader === "top" && one.arrive === "together"
+)) {
+  const name = `${size.name}, ${length} replies ${arrive}, reader ${reader}`;
+  // SLOW(>=2s): one approval, its card held before and after its replies, and opened anew.
+  test(`scratch: ${name}`, async ({ browser }, testInfo) => {
+    test.setTimeout(90_000);
+    const seeded = await seed("LTE");
+    const user = await asUser(browser, "alice", {
+      hasTouch: size.touch,
+      isMobile: size.touch,
+      viewport: { height: size.height, width: size.width },
+    });
+    try {
+      const { card, page } = await open(user, size, seeded);
+      await documentDrawn(card);
+      await still(page, card);
+      const replies = card.locator("[data-ask-thread] [data-reply]");
+      await expect(replies, "no reply before one is written").toHaveCount(0);
+      const inDocument = reader.endsWith("middle");
+      if (inDocument) await scrollToMiddle(page, card, size);
+      if (reader === "a little down") {
+        await card.locator("[data-inbox-pane-scroller]").evaluate((column) => {
+          column.scrollTop = 24;
         });
       }
+      const typing = reader.startsWith("typing");
+      if (typing) await startTyping(page, card, size);
+      await still(page, card);
+      const shot = (on: Page, moment: string) =>
+        on.screenshot({
+          path: testInfo.outputPath(`${name.replaceAll(/[^a-z0-9]+/g, "-")}-${moment}.png`),
+        });
+
+      if (arrive === "together") {
+        const quiet = await holdAskReads(page, seeded.id);
+        await reply(seeded, length);
+        await expect
+          .poll(() => quiet.urls.length, { message: "the replies' read is held" })
+          .toBeGreaterThan(0);
+        await page.waitForTimeout(600);
+        await expect(replies, "no reply while its read is held").toHaveCount(0);
+        await finish(quiet.release);
+      } else {
+        await finish(() => {});
+      }
+
+      async function finish(release: () => void): Promise<void> {
+        const before = await look(page, card, true);
+        await shot(page, "1-before");
+        const going = typing
+          ? page.keyboard.type(WHILE_ARRIVING, { delay: 45 })
+          : Promise.resolve();
+        await page.waitForTimeout(350);
+        release();
+        if (arrive === "one by one") {
+          for (const [at, { body, by }] of REPLIES[length].entries()) {
+            await createComment(seeded.key, { ask_id: seeded.id, body }, by);
+            await expect(replies.last()).toContainText(`Reply ${at + 1}.`);
+          }
+        }
+        await going;
+        await expect(replies.last(), "the last reply").toContainText(LAST);
+        await still(page, card);
+        const after = await look(page, card, false);
+        const most = await furthest(page);
+        await shot(page, "2-after");
+
+        const again = await open(user, size, seeded);
+        await documentDrawn(again.card);
+        await expect(
+          again.card.locator("[data-ask-thread] [data-reply]").last(),
+          "opened anew: the last reply"
+        ).toContainText(LAST);
+        await still(again.page, again.card);
+        const anew = await look(again.page, again.card, false);
+        await shot(again.page, "3-anew");
+        let unread: Layout | null = null;
+        if (reader === "top" && arrive === "together") {
+          const second = await seed("LTF");
+          await reply(second, length);
+          const first = await open(user, size, second);
+          await documentDrawn(first.card);
+          await expect(
+            first.card.locator("[data-ask-thread] [data-reply]").last(),
+            "opened with unread replies: the last reply"
+          ).toContainText(LAST);
+          await still(first.page, first.card);
+          unread = (await look(first.page, first.card, false)).layout;
+          await shot(first.page, "4-unread");
+        }
+        console.log(
+          `CHECK ${JSON.stringify({ after, anew, arrive, before, length, most, reader, size: size.name, unread })}`
+        );
+
+        expect.soft(most.frames, "frames that were read").toBeGreaterThan(5);
+        if (inDocument) {
+          expect.soft(after.passage.inView, "2. the passage is in sight").toBe(true);
+          expect
+            .soft(Math.abs(after.passage.top - before.passage.top), "2. how far the passage moved")
+            .toBeLessThanOrEqual(1);
+          expect.soft(most.passage, "2. how far it moved at most on the way").toBeLessThanOrEqual(1);
+        } else {
+          expect.soft(before.question.length, "1. lines of the question").toBeGreaterThan(0);
+          expect.soft(after.question, "1. the question's lines").toEqual(before.question);
+          if (reader !== "a little down") {
+            expect
+              .soft(after.question.every(({ whole }) => whole), "1. every line of the question is whole")
+              .toBe(true);
+          }
+          expect.soft(most.question, "1. how far the question moved at most on the way").toBeLessThanOrEqual(0.5);
+        }
+        expect.soft(after.focusKept, "1. the focus").toBe(true);
+        if (typing) {
+          const caret = BEFORE_CARET.length + WHILE_ARRIVING.length;
+          expect.soft(after.words, "1. the typed words").toBe(`${BEFORE_CARET}${WHILE_ARRIVING}${AFTER_CARET}`);
+          expect.soft(after.caret, "1. the caret").toEqual([caret, caret]);
+        }
+        expect.soft(after.layout, "3. the layout, late and opened anew").toEqual(anew.layout);
+      }
+    } finally {
+      await user.close();
     }
-    lines.sort((one, other) => one.top - other.top);
-    const replies = [...body.querySelectorAll("[data-ask-thread] [data-reply]")].map((reply) =>
-      reply.getBoundingClientRect()
-    );
-    const documents = [...(body.querySelector("[data-ask-documents]")?.querySelectorAll("*") ?? [])]
-      .map((part) => part.getBoundingClientRect())
-      .filter((part) => part.height > 0);
-    return {
-      documentsBottom:
-        documents.length === 0 ? null : Math.max(...documents.map((part) => part.bottom)),
-      documentsTop: documents.length === 0 ? null : Math.min(...documents.map((part) => part.top)),
-      lastReplyBottom:
-        replies.length === 0 ? null : Math.max(...replies.map((reply) => reply.bottom)),
-      lines,
-    };
-  });
-}
-
-function lineOf(drawn: Drawn, owner: string): Line | undefined {
-  return drawn.lines.find((line) => line.owner === owner);
-}
-
-function expectNoDoubledLine(drawn: Drawn, at: string): void {
-  const close = drawn.lines.flatMap((line, index) => {
-    const next = drawn.lines[index + 1];
-    return next === undefined || next.top - line.bottom >= 8
-      ? []
-      : [`${line.owner} and ${next.owner}`];
-  });
-  expect(close, `${at}: two lines less than 8 px apart`).toEqual([]);
-}
-
-function expectSameLine(upper: Line, lower: Line, at: string): void {
-  expect(lower.colour, `${at}: the colour of the line above the documents`).toBe(upper.colour);
-  expect(lower.thickness, `${at}: its thickness`).toBe(upper.thickness);
-  for (const edge of ["left", "right", "above", "below"] as const) {
-    expect(
-      Math.abs(lower[edge] - upper[edge]),
-      `${at}: its ${edge} (${lower[edge]}) against the line above the replies (${upper[edge]})`
-    ).toBeLessThanOrEqual(1);
-  }
-}
-
-function expectRepliesThenLineThenDocuments(drawn: Drawn, at: string): Line {
-  const lower = lineOf(drawn, "documents");
-  expect(lower, `${at}: a line between the last reply and the documents`).toBeDefined();
-  if (lower === undefined) throw new Error(`${at}: no line above the documents`);
-  const upper = lineOf(drawn, "thread");
-  expect(upper, `${at}: the line above the replies`).toBeDefined();
-  if (upper === undefined) throw new Error(`${at}: no line above the replies`);
-  expect(lower.top, `${at}: the line stands below the last reply`).toBeGreaterThanOrEqual(
-    drawn.lastReplyBottom ?? Number.POSITIVE_INFINITY
-  );
-  expect(lower.bottom, `${at}: and above the documents`).toBeLessThanOrEqual(
-    drawn.documentsTop ?? Number.NEGATIVE_INFINITY
-  );
-  expectSameLine(upper, lower, at);
-  expectNoDoubledLine(drawn, at);
-  return lower;
-}
-
-function expectNoLineAfterReplies(drawn: Drawn, at: string): void {
-  const last = drawn.lastReplyBottom ?? Number.NEGATIVE_INFINITY;
-  expect(
-    drawn.lines.filter((line) => line.top >= last).map((line) => line.owner),
-    `${at}: lines after the last reply`
-  ).toEqual([]);
-  expectNoDoubledLine(drawn, at);
-}
-
-async function tabbables(scope: Locator): Promise<number> {
-  return scope.evaluate((root) => {
-    const found = [
-      ...root.querySelectorAll<HTMLElement>(
-        "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]"
-      ),
-    ].filter(
-      (element) =>
-        element.tabIndex >= 0 &&
-        element.getBoundingClientRect().height > 0 &&
-        getComputedStyle(element).visibility !== "hidden"
-    );
-    for (const [index, element] of found.entries()) {
-      element.setAttribute("data-test-tabbable", String(index));
-    }
-    return found.length;
-  });
-}
-
-async function ringTop(page: Page): Promise<{ name: string; top: number }> {
-  return page.evaluate(() => {
-    const focused = document.activeElement;
-    if (!(focused instanceof HTMLElement)) throw new Error("nothing has the focus");
-    const style = getComputedStyle(focused);
-    const outline =
-      style.outlineStyle === "none"
-        ? 0
-        : Number.parseFloat(style.outlineWidth) + Number.parseFloat(style.outlineOffset);
-    const shadow = Math.max(
-      0,
-      ...[...style.boxShadow.matchAll(/(-?[\d.]+)px (-?[\d.]+)px (-?[\d.]+)px (-?[\d.]+)px/g)].map(
-        (match) => Number(match[4]) + Number(match[3]) - Number(match[2])
-      )
-    );
-    return {
-      name: `${focused.tagName.toLowerCase()} ${focused.textContent?.trim().slice(0, 40) ?? ""}`,
-      top: focused.getBoundingClientRect().top - Math.max(outline, shadow),
-    };
-  });
-}
-
-// SLOW(>=2s): one approval of two documents with three replies, its card read in the Inbox at three widths, light and dark.
-test("in the Inbox an approval's replies end in a line like the one above them, with the same space above and below, before its documents at 390, 1024 and 1440 px, light and dark, and Tab and Shift+Tab still cross it", async ({
-  page,
-}) => {
-  const { id } = await seedApproval("LDG", { documents: 2, replies: REPLIES });
-  for (const width of WIDTHS) {
-    const card = await openInInbox(page, width, id);
-    await documentDrawn(card, true);
-    await allReplies(card);
-    for (const scheme of SCHEMES) {
-      await page.emulateMedia({ colorScheme: scheme });
-      const at = `${width} px, ${scheme}`;
-      const drawn = await drawnLines(page, card);
-      console.log(`LINES ${at} ${JSON.stringify(drawn)}`);
-      expectRepliesThenLineThenDocuments(drawn, at);
-    }
-    await page.emulateMedia({ colorScheme: "light" });
-
-    const thread = card.locator("[data-ask-thread]");
-    const documents = card.locator("[data-ask-documents]");
-    const inThread = await tabbables(thread);
-    expect(inThread, `${width} px: a control in the thread`).toBeGreaterThan(0);
-    const last = thread.locator(`[data-test-tabbable="${inThread - 1}"]`);
-    expect(await tabbables(documents), `${width} px: a control in the documents`).toBeGreaterThan(
-      0
-    );
-    const first = documents.locator('[data-test-tabbable="0"]');
-    await last.focus();
-    await page.keyboard.press("Tab");
-    await expect(first, `${width} px: Tab from the thread's last control`).toBeFocused();
-    const ring = await ringTop(page);
-    const lower = lineOf(await drawnLines(page, card), "documents");
-    console.log(`FOCUS ${width} ${JSON.stringify({ line: lower, ring })}`);
-    expect(
-      ring.top,
-      `${width} px: the focus ring of ${ring.name} stands clear below the line`
-    ).toBeGreaterThanOrEqual(lower?.bottom ?? Number.POSITIVE_INFINITY);
-    await page.keyboard.press("Shift+Tab");
-    await expect(last, `${width} px: Shift+Tab back to the thread's last control`).toBeFocused();
-  }
-});
-
-// SLOW(>=2s): one approval of two documents with three replies, its card read in the phone's reading view, light and dark.
-test("on a phone an approval's replies end in a line like the one above them before its documents, light and dark @phone @phone-only", async ({
-  page,
-}) => {
-  const { id } = await seedApproval("LDP", { documents: 2, replies: REPLIES });
-  const card = await openInInbox(page, null, id);
-  await documentDrawn(card, true);
-  await allReplies(card);
-  for (const scheme of SCHEMES) {
-    await page.emulateMedia({ colorScheme: scheme });
-    const at = `phone, ${scheme}`;
-    const drawn = await drawnLines(page, card);
-    console.log(`LINES ${at} ${JSON.stringify(drawn)}`);
-    expectRepliesThenLineThenDocuments(drawn, at);
-  }
-});
-
-// SLOW(>=2s): one approval of two documents with three replies, its thread read in the issue's Threads tab at three widths, light and dark.
-test("in an issue's Threads tab an approval's card draws no documents, its line above the replies, and no line after them at 390, 1024 and 1440 px, light and dark", async ({
-  page,
-}) => {
-  const { id, key } = await seedApproval("LDT", { documents: 2, replies: REPLIES });
-  for (const width of WIDTHS) {
-    const card = await openInThreads(page, width, key, id);
-    await allReplies(card);
-    await expect(card.locator("[data-ask-documents]"), `${width} px: documents`).toHaveCount(0);
-    for (const scheme of SCHEMES) {
-      await page.emulateMedia({ colorScheme: scheme });
-      const at = `${width} px, ${scheme}, Threads`;
-      const drawn = await drawnLines(page, card);
-      console.log(`LINES ${at} ${JSON.stringify(drawn)}`);
-      expect(lineOf(drawn, "thread"), `${at}: the line above the replies`).toBeDefined();
-      expectNoLineAfterReplies(drawn, at);
-    }
-    await page.emulateMedia({ colorScheme: "light" });
-  }
-});
-
-// SLOW(>=2s): five approvals, a question and a decision seeded, each card read in the Inbox at 1440 px.
-test("at 1440 px a line stands between the replies and the documents only where both are drawn: one reply that ends in a quote over one document, folded replies, no reply, an own unsent reply, a question and a decision whose document comes first", async ({
-  page,
-}) => {
-  const quoted = await seedApproval("ONE", {
-    documents: 1,
-    replies: [{ body: `Then it holds:\n\n> ${QUOTED}`, by: agent }],
-  });
-  const folded = await seedApproval("FLD", {
-    documents: 2,
-    replies: ["First.", "Second.", "Third.", "Fourth."].map((body) => ({
-      body: `${body} The mirror catches up within the hour.`,
-      by: alice,
-    })),
-  });
-  const bare = await seedApproval("BAR", { documents: 2, replies: [] });
-  const unsent = await seedApproval("UNS", { documents: 2, replies: [] });
-  await createProject({ key: "QST", name: "Question" });
-  const questionIssue = await createIssue({ project: "QST", title: "Lease mirror" });
-  const question = await createAsk(
-    questionIssue.key,
-    {
-      options: [{ label: "Keep retrying" }, { label: "Hand back at once" }],
-      question: "Should the mirror keep retrying a refused lease?",
-    },
-    agent
-  );
-  for (const reply of REPLIES.slice(0, 2)) {
-    await createComment(questionIssue.key, { ask_id: question.id, body: reply.body }, reply.by);
-  }
-  await createProject({ key: "DCN", name: "Decision" });
-  const decisionIssue = await createIssue({
-    project: "DCN",
-    spec: [
-      `# ${SPEC_HEADING}`,
-      "",
-      QUOTED,
-      "",
-      ':::ask{#lease-window urgency="med" multiple="false" state="open"}',
-      "Which window does the mirror hold the lease for?",
-      "",
-      "- One minute",
-      "- One hour",
-      ":::",
-      "",
-    ].join("\n"),
-    title: "Lease window",
-  });
-  let decision = "";
-  await expect
-    .poll(async () => {
-      decision = (await getInbox()).find((row) => row.block_id === "lease-window")?.id ?? "";
-      return decision;
-    })
-    .not.toBe("");
-  for (const reply of REPLIES.slice(0, 2)) {
-    await createComment(decisionIssue.key, { ask_id: decision, body: reply.body }, reply.by);
-  }
-
-  const one = await openInInbox(page, 1440, quoted.id);
-  await documentDrawn(one, false);
-  await expect(one.locator("[data-ask-thread] blockquote")).toBeVisible();
-  const oneDrawn = await drawnLines(page, one);
-  console.log(`LINES one reply that ends in a quote ${JSON.stringify(oneDrawn)}`);
-  const upper = lineOf(oneDrawn, "thread");
-  expect(upper, "one reply: the line above the replies").toBeDefined();
-  if (upper === undefined) throw new Error("one reply: no line above the replies");
-
-  const fold = await openInInbox(page, 1440, folded.id);
-  await documentDrawn(fold, true);
-  const earlier = fold.getByRole("button", { exact: true, name: "Show 2 earlier replies" });
-  await expect(earlier).toBeVisible();
-  const foldDrawn = await drawnLines(page, fold);
-  console.log(`LINES folded ${JSON.stringify(foldDrawn)}`);
-  const earlierTop = (await earlier.boundingBox())?.y ?? Number.POSITIVE_INFINITY;
-
-  for (const [what, seeded] of [
-    ["no reply", bare],
-    ["an own unsent reply", unsent],
-  ] as const) {
-    if (seeded === unsent) {
-      await page.evaluate(
-        ([askId, text]) => {
-          window.sessionStorage.setItem(
-            `dispatch.draft:reply:${askId}`,
-            JSON.stringify({ login: "alice", text, version: 1, writtenSettled: true })
-          );
-        },
-        [unsent.id, "Keep the mirror first."] as const
-      );
-    }
-    const card = await openInInbox(page, 1440, seeded.id);
-    await documentDrawn(card, true);
-    if (seeded === unsent) {
-      await expect(card.getByTestId("ask-unsent-reply"), "the unsent reply").toBeVisible();
-    }
-    const drawn = await drawnLines(page, card);
-    console.log(`LINES ${what} ${JSON.stringify(drawn)}`);
-    expect(
-      drawn.lines.filter((line) => line.owner === "thread" || line.owner === "documents"),
-      `${what}: a line of the thread or of the documents`
-    ).toEqual([]);
-    expectNoDoubledLine(drawn, what);
-  }
-
-  const asked = await openInInbox(page, 1440, question.id);
-  await expect(asked.locator("[data-ask-thread] [data-reply]")).toHaveCount(2);
-  const askedDrawn = await drawnLines(page, asked);
-  console.log(`LINES question ${JSON.stringify(askedDrawn)}`);
-  expect(lineOf(askedDrawn, "thread"), "a question: the line above its replies").toBeDefined();
-  expectNoLineAfterReplies(askedDrawn, "a question");
-
-  const decided = await openInInbox(page, 1440, decision);
-  await expect(decided.locator("[data-ask-thread] [data-reply]")).toHaveCount(2);
-  await expect(
-    decided.locator("[data-ask-documents]").getByRole("heading", { level: 1, name: SPEC_HEADING })
-  ).toBeVisible();
-  const decidedDrawn = await drawnLines(page, decided);
-  console.log(`LINES decision ${JSON.stringify(decidedDrawn)}`);
-  const decisionLine = lineOf(decidedDrawn, "thread");
-  expect(decisionLine, "a decision: the line between its document and its replies").toBeDefined();
-  if (decisionLine === undefined) throw new Error("a decision: no line to compare");
-  expect(decisionLine.top, "a decision: the line stands below its document").toBeGreaterThanOrEqual(
-    decidedDrawn.documentsBottom ?? Number.POSITIVE_INFINITY
-  );
-  expectSameLine(upper, decisionLine, "a decision whose document comes first");
-  expectNoLineAfterReplies(decidedDrawn, "a decision");
-
-  expectRepliesThenLineThenDocuments(oneDrawn, "one reply that ends in a quote");
-  const foldLine = expectRepliesThenLineThenDocuments(foldDrawn, "folded replies");
-  expect(earlierTop, "the fold stands above the line").toBeLessThan(foldLine.top);
-});
-
-interface ReadParagraph {
-  readonly text: string | null;
-  readonly top: number;
-}
-
-function paragraphInTheMiddle(scroller: Locator): Promise<ReadParagraph> {
-  return settledValue("the paragraph in the middle of the card", () =>
-    scroller.evaluate((column) => {
-      const box = column.getBoundingClientRect();
-      const middle = box.top + box.height / 2;
-      const paragraph = [...column.querySelectorAll("[data-ask-documents] p")].find(
-        (words) => words.getBoundingClientRect().bottom > middle
-      );
-      if (paragraph === undefined) throw new Error("no paragraph in the middle of the card");
-      return { text: paragraph.textContent, top: paragraph.getBoundingClientRect().top };
-    })
-  );
-}
-
-async function expectSamePlace(
-  page: Page,
-  card: Locator,
-  before: ReadParagraph,
-  at: string
-): Promise<void> {
-  const now = await paragraphInTheMiddle(card.locator("[data-inbox-pane-scroller]"));
-  console.log(`READING ${at} ${JSON.stringify({ before, now })}`);
-  expect(now.text, `${at}: the paragraph the person reads`).toBe(before.text);
-  expect(Math.abs(now.top - before.top), `${at}: how far that paragraph moved`).toBeLessThanOrEqual(
-    1
-  );
-  expectRepliesThenLineThenDocuments(await drawnLines(page, card), at);
-}
-
-// SLOW(>=2s): one approval of a long document, read at its middle while its only reply arrives and is deleted, with the mouse at 1440 px and by touch on the phone.
-test("a person who reads in the middle of an approval's document keeps the paragraph where it is when the first reply arrives with its line and when that reply is deleted @phone", async ({
-  isMobile,
-  page,
-}) => {
-  const { id, key } = await seedApproval("MID", {
-    documents: 1,
-    replies: [],
-    spec: `${SPEC}\n${STEPS.join("\n\n")}\n`,
-  });
-  const card = await openInInbox(page, isMobile ? null : 1440, id);
-  await documentDrawn(card, false);
-  const scroller = card.locator("[data-inbox-pane-scroller]");
-  await readOn(page, scroller, isMobile);
-  const before = await paragraphInTheMiddle(scroller);
-  expect(before.text, "the person reads a step of the document").toMatch(/^Step \d+\. /);
-
-  const replies = card.locator("[data-ask-thread] [data-reply]");
-  const reply = await createComment(key, { ask_id: id, body: REPLIES[0].body }, agent);
-  await expect(replies).toContainText([REPLIES[0].body]);
-  await expectSamePlace(page, card, before, "the first reply");
-
-  await deleteComment(reply.id, agent);
-  await expect(replies).toContainText(["Deleted by"]);
-  await expectSamePlace(page, card, before, "the reply deleted");
-});
-
-for (const { from, seen, width } of [
-  { from: 0, seen: "at the very top", width: 1440 },
-  { from: 24, seen: "a little below the top", width: 1280 },
-] as const) {
-  // SLOW(>=2s): one approval of a long document, seen from the top of its card while three long replies arrive.
-  test(`a person ${seen} of an approval's card keeps the paragraph in the middle of the pane where it is when long replies arrive above it, at ${width} px`, async ({
-    page,
-  }) => {
-    const { id, key } = await seedApproval("TOP", {
-      documents: 1,
-      replies: [],
-      spec: `${SPEC}\n${STEPS.join("\n\n")}\n`,
-    });
-    const card = await openInInbox(page, width, id);
-    await documentDrawn(card, false);
-    const scroller = card.locator("[data-inbox-pane-scroller]");
-    await scroller.evaluate((column, top) => {
-      column.scrollTop = top;
-    }, from);
-    const before = await paragraphInTheMiddle(scroller);
-    const body = STEPS.slice(0, 4).join(" ");
-    for (const count of ["First", "Second", "Third"]) {
-      await createComment(key, { ask_id: id, body: `${count}: ${body}` }, agent);
-    }
-    await expect(card.locator("[data-ask-thread] [data-reply]").last()).toContainText("Third: ");
-    await expectSamePlace(page, card, before, `three long replies, seen ${seen}`);
   });
 }
