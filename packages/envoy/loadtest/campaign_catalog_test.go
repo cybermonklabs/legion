@@ -286,3 +286,65 @@ func TestCampaignKeepsThePairOutOfEveryJobAndTheFilesToAttach(t *testing.T) {
 		}
 	}
 }
+
+func TestCampaignTakesAnAgedPairOnlyForTheSeedRunOfShapesAlone(t *testing.T) {
+	t.Parallel()
+	agedAt := testCampaignSnapshot.Add(time.Hour - 8*24*time.Hour)
+	start := func(t *testing.T, tc *testCampaign) []string {
+		dir := writeCatalogTestSnapshots(t, "", testCatalogSnapshotAt(agedAt, 40), testCatalogSnapshotAt(agedAt.Add(-time.Hour), 10))
+		tc.start[slices.Index(tc.start, "-catalog-snapshots")+1] = dir
+		writeTestNeighbourProfile(t, argAfter(tc.start, "-neighbour-profile"), testNeighbourProfile(testCatalogPairRefs(t, dir)))
+		return append(testSeedAloneStart(t, tc), "-no-controls")
+	}
+	for _, test := range []struct {
+		name  string
+		start func(t *testing.T, tc *testCampaign) []string
+	}{
+		{"ep-32-cache", start},
+		{"a rehearsal of ep-32-cache", func(t *testing.T, tc *testCampaign) []string {
+			return append(start(t, tc), "-rehearsal", "a first try")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, nil)
+			if err := tc.run(test.start(t, tc)...); err != nil {
+				t.Fatalf("the seed run of ep-32-cache beside an aged pair ended with %v; it printed:\n%s", err, &tc.out)
+			}
+			if p := tc.stateNow().CatalogPair; p == nil || p.None != "" || len(p.Snapshots) != 2 {
+				t.Errorf("the state keeps the pair %+v, want the aged pair", p)
+			}
+			result := testCampaignResult(t, tc)
+			for _, want := range []string{catalogTestFileName(agedAt) + " was 192h0m0s old", catalogTestFileName(agedAt.Add(-time.Hour)) + " was 193h0m0s old"} {
+				if !strings.Contains(result, want) {
+					t.Errorf("the result does not say %q:\n%s", want, result)
+				}
+			}
+		})
+	}
+	for _, test := range []struct {
+		name  string
+		start func(t *testing.T, tc *testCampaign) []string
+	}{
+		{"a shared shape", func(t *testing.T, tc *testCampaign) []string {
+			return append(start(t, tc), testShapesNamed(t, "prod-32")...)
+		}},
+		{"a shared shape beside ep-32-cache", func(t *testing.T, tc *testCampaign) []string {
+			return append(start(t, tc), testShapesNamed(t, "ep-32-cache", "prod-32")...)
+		}},
+		{"ep-32-cache at ten times", func(t *testing.T, tc *testCampaign) []string { return append(start(t, tc), "-floors", floorsTenfold) }},
+		{"ep-32-cache on a dump", func(t *testing.T, tc *testCampaign) []string { return testOnTheDump(tc, start(t, tc)) }},
+		{"a counted start of ep-32-cache", func(t *testing.T, tc *testCampaign) []string {
+			start(t, tc)
+			return append(tc.start, testShapesNamed(t, "ep-32-cache")...)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, nil)
+			if err := tc.run(test.start(t, tc)...); err == nil || !strings.Contains(err.Error(), "no usable catalog snapshot") || len(tc.cluster.creates) != 0 {
+				t.Errorf("the start beside an aged pair ended with %v and made %v, want it refused for its pair", err, tc.cluster.creates)
+			}
+		})
+	}
+}

@@ -113,6 +113,18 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 		}, "growth_bytes_per_hour"},
 		{"a hub growth beside -dry-run", func(c *testCampaign) { c.start = append(c.start, "-dry-run") }, "-hub-growth"},
 		{"no alone dry-run half", func(c *testCampaign) { c.start = dropFlags(c.start, "-dry-run-alone") }, "-dry-run-alone"},
+		{"both dry-run halves, neither with a record of the recall check", func(c *testCampaign) {
+			for _, half := range []string{"-dry-run-alone", "-dry-run-shared"} {
+				var sum shapesSummary
+				if err := readJSONFile(argAfter(c.start, half), &sum); err != nil {
+					t.Fatal(err)
+				}
+				sum.Recalls = nil
+				if err := writeIndentedJSON(argAfter(c.start, half), sum); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, "holds a record of the recall check"},
 		{"dry-run halves beside -dry-run", func(c *testCampaign) {
 			c.start = append(dropFlags(c.start, "-hub-growth", "-recall-dry-run"), "-dry-run")
 		}, "-dry-run-alone"},
@@ -485,7 +497,7 @@ func TestCampaignRehearsalRunsWithNoRecallCheckWhereItIsAskedForAndSaysSo(t *tes
 	}
 }
 
-func TestCampaignTakesNoRecallCheckForARehearsalAlone(t *testing.T) {
+func TestCampaignTakesNoRecallCheckOnlyForARehearsalOrTheSeedRunOfShapesAlone(t *testing.T) {
 	t.Parallel()
 	drop := func(args []string, name string) []string {
 		return slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == name })
@@ -498,12 +510,32 @@ func TestCampaignTakesNoRecallCheckForARehearsalAlone(t *testing.T) {
 			return append(tc.start, "-no-recall-check")
 		}},
 		{"a counted start with the flag and no check", "-no-recall-check goes with -rehearsal", func(_ *testing.T, tc *testCampaign) []string {
-			return append(slices.DeleteFunc(dropFlags(tc.start, "-recall-command", "-recall-input", "-recall-source", "-recall-commit", "-recall-goarch", "-recall-build-lock",
-				"-recall-root-issue", "-recall-time", "-depth-constant", "-recall-dry-run"), func(a string) bool { return a == "-recall-launcher" }), "-no-recall-check")
+			return append(dropRecallCheck(tc.start), "-no-recall-check")
 		}},
 		{"a dry run that is no rehearsal", "-no-recall-check goes with -rehearsal", func(_ *testing.T, tc *testCampaign) []string {
 			start := dropFlags(testNoCheckRehearsal(tc, "a first try"), "-rehearsal")
 			return append(start, "-schedule", argAfter(tc.start, "-schedule"), "-neighbour-releases", argAfter(tc.start, "-neighbour-releases"))
+		}},
+		{"a counted start of ep-32-cache", "-no-recall-check goes with -rehearsal", func(t *testing.T, tc *testCampaign) []string {
+			return append(append(dropRecallCheck(tc.start), testShapesNamed(t, "ep-32-cache")...), "-floors", "none", "-no-recall-check")
+		}},
+		{"ep-32-cache at ten times", "-no-recall-check goes with -rehearsal", func(t *testing.T, tc *testCampaign) []string {
+			return append(dropRecallCheck(testSeedAloneStart(t, tc)), "-floors", floorsTenfold, "-no-recall-check")
+		}},
+		{"ep-32-cache on a dump", "-no-recall-check goes with -rehearsal", func(t *testing.T, tc *testCampaign) []string {
+			return append(testOnTheDump(tc, dropRecallCheck(testSeedAloneStart(t, tc))), "-no-recall-check")
+		}},
+		{"a shared shape beside ep-32-cache on the seed", "-no-recall-check goes with -rehearsal", func(t *testing.T, tc *testCampaign) []string {
+			return append(append(dropRecallCheck(testSeedAloneStart(t, tc)), testShapesNamed(t, "ep-32-cache", "prod-32")...), "-no-recall-check")
+		}},
+		{"seed-shared on the seed", "-no-recall-check goes with -rehearsal", func(t *testing.T, tc *testCampaign) []string {
+			table := testShapeTable()
+			table["shapes"].([]any)[0].(map[string]any)["name"] = "seed-shared"
+			table["shapes"] = table["shapes"].([]any)[:1]
+			return append(dropRecallCheck(testSeedAloneStart(t, tc)), "-table", writeShapeTable(t, t.TempDir(), withNoLadder(table)), "-first-wave-waits", "seed-shared", "-no-recall-check")
+		}},
+		{"ep-32-cache on the seed with neither the check nor the flag", "give -recall-command", func(t *testing.T, tc *testCampaign) []string {
+			return dropRecallCheck(testSeedAloneStart(t, tc))
 		}},
 		{"a rehearsal with neither the check nor the flag", "give -recall-command", func(_ *testing.T, tc *testCampaign) []string {
 			return drop(testNoCheckRehearsal(tc, "a first try"), "-no-recall-check")

@@ -288,6 +288,7 @@ type campaignCatalogPair struct {
 	ReadAt    time.Time                 `json:"read_at"`
 	Chosen    string                    `json:"chosen,omitempty"`
 	None      string                    `json:"none,omitempty"`
+	Aged      string                    `json:"aged,omitempty"`
 	Snapshots []campaignCatalogSnapshot `json:"snapshots,omitempty"`
 	Databases []campaignCatalogDatabase `json:"databases,omitempty"`
 }
@@ -612,6 +613,9 @@ func (c *campaign) catalogText() string {
 		fmt.Fprintf(&b, "The dry run runs on the neighbour profile's seed sizes: it holds no usable catalog snapshot pair from %s: %s.\n", p.Source, p.None)
 	} else {
 		fmt.Fprintf(&b, "From %s, read at %s and kept in the campaign's state, never attached to an issue: %s.\n\n", p.Source, stampUTC(p.ReadAt), p.Chosen)
+		if p.Aged != "" {
+			b.WriteString("The pair is more than 7 days old, which the seed run of shapes alone takes: " + p.Aged + ".\n\n")
+		}
 		b.WriteString("| Snapshot | Started | Complete | SHA-256 |\n| --- | --- | --- | --- |\n")
 		for _, s := range p.Snapshots {
 			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", s.Role, stampUTC(s.StartedAt), map[bool]string{true: "complete", false: "not complete"}[s.Complete], s.SHA256)
@@ -4655,7 +4659,7 @@ func (c *campaign) recallOf(d *campaignDump, cp *campaignCopy) *campaignCopyReca
 			cp.Recall.NotRun = "no recall check given: the check did not run"
 		}
 		if c.st.Config.NoRecallCheck {
-			cp.Recall.NotRun = noRecallCheckRan
+			cp.Recall.NotRun = noRecallCheckSaid(c.st.Config.Rehearsal)
 		}
 		if checked := c.checkedCopy(d, cp); checked != cp && cp.Recall.NotRun == "" {
 			cp.Recall.NotRun = "a clone of the copy " + checked.Key + ", whose check decides its runs"
@@ -5517,6 +5521,19 @@ func readCampaignDryRunHalf(file, half, shape string, expectedCase shapeCase) (c
 		return refuse("route.*.degraded.*", err.Error())
 	}
 	return out, nil
+}
+
+func (cfg campaignConfig) refuseNoRecallRecord() error {
+	for _, file := range []string{cfg.DryRunAlone, cfg.DryRunShared} {
+		sum, _, err := readStepFile[shapesSummary](file, "dry-run half", "a shapes report", false)
+		if err != nil {
+			return err
+		}
+		if len(sum.Recalls) > 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("neither -dry-run-alone %s nor -dry-run-shared %s holds a record of the recall check: the dry run runs it with seed-shared, and a counted campaign starts only after it", cfg.DryRunAlone, cfg.DryRunShared)
 }
 
 func (cfg campaignConfig) dryRunHalves() (campaignDegraded, error) {
@@ -7811,7 +7828,9 @@ In order:
      whose snapshots is more than 7 days old, makes nothing and keeps no state: it posts what the
      store or directory holds FOR INFRA-9502'S ARCHITECT and exits 1, to be started again once a
      pair is there. A dry run with no usable pair runs on the profile's seed sizes, and its result
-     says so. -neighbour-profile must record the pair the campaign holds (sizes.older and
+     says so. Only a dry run on -seed-manifest with -floors none and a table whose every shape is
+     alone takes a pair more than 7 days old, since its runs carry no other database's load, and
+     its result says each snapshot's age. -neighbour-profile must record the pair the campaign holds (sizes.older and
      sizes.newer), or seed sizes in a dry run with none: a profile of another pair, or of seed
      sizes beside a usable pair, is refused naming both, to be made again with neighbour-profile.
      neighbour-schema runs once in
@@ -7838,6 +7857,7 @@ In order:
      Each supplied shapes report needs a completed instances-after.json beside it, listed after
      all its runs and the campaign's last instance step, with no instance of that campaign left.
      Both half flags can name one report. Their inputs and final listing are kept together.
+     One of the two reports must hold a record of the recall check, which comes with seed-shared.
      Where an outside cause alone fills a search route's 1% in either half, nothing is made (exit 5) until
      -resume -degraded-ruling brings the architect's ruling. Busy means no free search slot and
      counts outside the shape until that ruling accepts evidence that the shape alone caused it.
@@ -8281,7 +8301,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	schedule := fs.String("schedule", "", "loadgen mix-fetch -schedule-hours's schedule of the replayed hour, schedule-<day>T<HH>.json, whose minutes every run's measured step replays from the window's first minute: the busiest minute its eighth, or its last in a shorter window, the window inside the hour (required but with -rehearsal)")
 	scheduleFullCount := fs.String("schedule-full-count", "", "where the hour's full count of request lines is posted, which the result names beside the schedule's counts (with -schedule)")
 	rehearsal := fs.String("rehearsal", "", "with -dry-run, why this dry run is a rehearsal: it runs with no -schedule, and its result and shapes reports say so, so none of its records is the dry run's")
-	noRecallCheck := fs.Bool("no-recall-check", false, "with -rehearsal and -floors none, run no recall check: the state, the result and the shapes reports say so, and none of the check's own flags is taken; refused for a table that holds seed-shared (default: without -recall-command no dry run starts)")
+	noRecallCheck := fs.Bool("no-recall-check", false, "with -dry-run and -floors none, run no recall check, and take none of the check's own flags: for a -rehearsal, whose state, result and shapes reports say that it did not run, and for a run on -seed-manifest of a table whose every shape is alone, which say that it comes with seed-shared; refused for a table that holds seed-shared (default: without -recall-command no dry run starts)")
 	recallOnly := fs.Bool("recall-only", false, "with -dry-run, the dry run's recall part alone, for a check version that takes an input no dry run passed (-recall-value or -depth-constant): the dump's prepared copy, made, marked and frozen, hosts its own check with every input, and no run is made; its dry-run-check.json, written whether or not the check passed, is what -resume -recall-version-dry-run takes")
 	oneRecallCheck := fs.Bool("one-recall-check", false, "a copy derived from the prepared copy, a clone of it with the same rows and graphs, runs no recall check of its own: the prepared copy's decides its runs (default: each copy runs its own)")
 	recallHost := fs.String("recall-host", "", `with -one-recall-check, the ordered table shapes whose first runs may host the prepared copy's shared check, separated by commas.
@@ -9020,6 +9040,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		if _, err := cfg.dryRunHalves(); err != nil {
 			return err
 		}
+		if err := cfg.refuseNoRecallRecord(); err != nil {
+			return err
+		}
 	}
 	for _, steps := range []struct{ flag, file string }{{"dry-run-steps", cfg.DryRunSteps}, {"ten-times-steps", cfg.TenTimesSteps}} {
 		if _, err := readCampaignSteps(steps.file); steps.file != "" && err != nil {
@@ -9184,6 +9207,10 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if restarts && (restartAt <= warmup || restartAt >= warmup+duration) {
 		return fmt.Errorf("-prewarm-at %s gives a restart outside its step's window: it counts from the start of the step's warm-up, while the window opens after -warmup %s and lasts -prewarm-duration %s: give -prewarm-at more than %s and less than %s",
 			restartAt, warmup, duration, warmup, warmup+duration)
+	}
+	seedAlone := cfg.DryRun && in.seedManifest != "" && cfg.Floors == "none" && !shared
+	if cfg.NoRecallCheck && cfg.Rehearsal == "" && !seedAlone {
+		return errors.New("-no-recall-check goes with -rehearsal, or with -dry-run, -seed-manifest and -floors none for a table whose every shape is alone: a counted run, a run at ten times or on a dump, and the seed run of a shared shape start with the recall check")
 	}
 	if err := checkRecallInputs(cfg); err != nil {
 		return err
@@ -9381,7 +9408,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if cfg.Schedule, err = keep(cfg.Schedule, filepath.Base(cfg.Schedule)); err != nil {
 		return err
 	}
-	pair, err := c.takeCatalogPair(ctx, in, cfg, inputs)
+	pair, err := c.takeCatalogPair(ctx, in, cfg, inputs, seedAlone)
 	if err != nil {
 		return err
 	}
@@ -9437,10 +9464,8 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 func checkRecallInputs(cfg campaignConfig) error {
 	check := cfg.RecallCommand != ""
 	switch {
-	case cfg.NoRecallCheck && cfg.Rehearsal == "":
-		return errors.New("-no-recall-check goes with -rehearsal: a counted run, and the dry run whose records it needs, start with the recall check")
 	case cfg.NoRecallCheck && check:
-		return errors.New("-no-recall-check and -recall-command are refused together: the rehearsal runs its recall check, or none")
+		return errors.New("-no-recall-check and -recall-command are refused together: the dry run runs its recall check, or none")
 	case cfg.NoRecallCheck && cfg.RecallOnly:
 		return errors.New("-no-recall-check is refused with -recall-only, which is the recall check alone")
 	case cfg.NoRecallCheck && cfg.Floors != "none":
@@ -9561,19 +9586,23 @@ func (c *campaign) readCatalogPair(ctx context.Context, store, dir string) (*cat
 	return pair, bodies, abs, nil
 }
 
-func (c *campaign) takeCatalogPair(ctx context.Context, in campaignStart, cfg campaignConfig, inputs string) (*campaignCatalogPair, error) {
+func (c *campaign) takeCatalogPair(ctx context.Context, in campaignStart, cfg campaignConfig, inputs string, seedAlone bool) (*campaignCatalogPair, error) {
 	pair, bodies, source, err := c.readCatalogPair(ctx, in.catalogStore, in.catalogSnapshots)
+	held := &campaignCatalogPair{Source: source, ReadAt: c.now()}
 	var none catalogNoPair
 	switch {
 	case errors.As(err, &none):
 	case err != nil:
 		return nil, err
 	default:
-		if aged := pair.checkAge(c.now()); aged != nil {
+		aged := pair.checkAge(held.ReadAt)
+		switch {
+		case aged != nil && seedAlone:
+			held.Aged = pair.ages(held.ReadAt)
+		case aged != nil:
 			pair, none = nil, catalogNoPair{fmt.Sprintf("%s holds as its pair %s, but %v", source, pair.reason(), aged)}
 		}
 	}
-	held := &campaignCatalogPair{Source: source, ReadAt: c.now()}
 	switch {
 	case pair == nil && !cfg.DryRun:
 		c.say("FOR INFRA-9502'S ARCHITECT: the counted campaign starts no wave, makes nothing and keeps no state: it holds no usable catalog snapshot pair "+
@@ -9599,6 +9628,9 @@ func (c *campaign) takeCatalogPair(ctx context.Context, in campaignStart, cfg ca
 			held.Databases = append(held.Databases, campaignCatalogDatabase{Name: d.Name, State: d.State, Reason: d.Reason})
 		}
 		c.say("the catalog snapshot pair from %s, kept in %s: %s", source, held.Dir, held.Chosen)
+		if held.Aged != "" {
+			c.say("the catalog snapshot pair is more than 7 days old, which the seed run of shapes alone takes: %s", held.Aged)
+		}
 	}
 	if cfg.NeighbourProfile == "" {
 		return held, nil
