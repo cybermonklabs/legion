@@ -1033,24 +1033,6 @@
   },
   {
     "rule": "no-circular",
-    "from": "packages/proof-editor/src/hard-break-before-html.ts",
-    "to": "packages/proof-editor/src/remark-plugins.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/lib-headless.ts",
-    "to": "packages/proof-editor/src/hard-break-before-html.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/lib-headless.ts",
-    "to": "packages/proof-editor/src/remark-plugins.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
     "from": "packages/proof-editor/src/pending-edits.ts",
     "to": "packages/proof-editor/src/pending-memory.ts",
     "owner": "INFRA-7133"
@@ -1065,12 +1047,6 @@
     "rule": "no-circular",
     "from": "packages/proof-editor/src/pending-sync.ts",
     "to": "packages/proof-editor/src/pending-memory.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/remark-plugins.ts",
-    "to": "packages/proof-editor/src/lib-headless.ts",
     "owner": "INFRA-7133"
   },
   {

@@ -16,11 +16,39 @@ import type { RatchetEntry, RatchetReader } from "../ratchets";
 
 const IGNORE_BYTES = Buffer.from("biome-ignore");
 const scriptCache = new Map<string, { text: string; records: RatchetEntry[] }>();
-// The files other than scripts that Biome reads.
-const TEXT_FORMAT = /\.(?:jsonc?|css|graphql|gql|html|vue|svelte|astro)$/u;
+// The files other than scripts that Biome reads, and where each holds a comment: Biome obeys a
+// directive only in a comment, so text in a string, or in a tag of an HTML file, is no directive.
+interface CommentSyntax {
+  line: readonly string[];
+  block: readonly (readonly [string, string])[];
+  strings: readonly string[];
+  // An HTML tag (`<` and a letter, `/` or `!`) runs to its `>`, past quoted attribute values.
+  // Biome reads a script element's content as JavaScript, a style element's as CSS, and a
+  // textarea's as text.
+  tags?: boolean;
+}
+const CSS_SYNTAX: CommentSyntax = { line: [], block: [["/*", "*/"]], strings: ['"', "'"] };
+const TEXT_SYNTAX: readonly (readonly [RegExp, CommentSyntax])[] = [
+  [/\.css$/u, CSS_SYNTAX],
+  [/\.jsonc?$/u, { line: ["//"], block: [["/*", "*/"]], strings: ['"'] }],
+  [/\.(?:graphql|gql)$/u, { line: ["#"], block: [], strings: ['"""', '"'] }],
+  [
+    /\.(?:html|vue|svelte|astro)$/u,
+    {
+      line: [],
+      block: [
+        ["<!--", "-->"],
+        ["/*", "*/"],
+      ],
+      strings: [],
+      tags: true,
+    },
+  ],
+];
+const TAG_START = /<[A-Za-z/!]/y;
+const RAW_TEXT_START = /<(script|style|textarea)(?=[\s/>])/iy;
 const EXHAUSTIVE_DEPS = "lint/correctness/useExhaustiveDependencies";
 const COMMENT_DIRECTIVE = /^[^\S\r\n]*\*?[^\S\r\n]*(biome-ignore(?:-all|-start)?)[^\S\r\n]+/gmu;
-const TEXT_DIRECTIVE = /\b(biome-ignore(?:-all|-start)?)[^\S\r\n]+/gu;
 
 function addDirective(
   records: RatchetEntry[],
@@ -110,16 +138,112 @@ function scriptRecords(path: string, text: string): RatchetEntry[] {
   return records;
 }
 
-function textRecords(records: RatchetEntry[], path: string, text: string): void {
-  for (const [index, line] of text.split(/\r\n?|\n/u).entries()) {
-    const directives = [...line.matchAll(TEXT_DIRECTIVE)];
-    for (const [at, match] of directives.entries()) {
+// The comments of a file in a text format, as the ranges of their bodies. A string runs to its
+// closing quote, past a backslash escape, or to the end of its line. An HTML tag runs to its `>`,
+// and a script, style or textarea element's content runs to its closing tag.
+function textComments(syntax: CommentSyntax, text: string): { start: number; end: number }[] {
+  const comments: { start: number; end: number }[] = [];
+  let at = 0;
+  scan: while (at < text.length) {
+    for (const quote of syntax.strings) {
+      if (!text.startsWith(quote, at)) continue;
+      at += quote.length;
+      while (at < text.length && !text.startsWith(quote, at)) {
+        if (quote.length === 1 && text[at] === "\n") continue scan;
+        at += quote.length === 1 && text[at] === "\\" ? 2 : 1;
+      }
+      at += quote.length;
+      continue scan;
+    }
+    for (const opener of syntax.line) {
+      if (!text.startsWith(opener, at)) continue;
+      const start = at + opener.length;
+      const newline = text.indexOf("\n", start);
+      const end = newline === -1 ? text.length : newline;
+      comments.push({ start, end });
+      at = end;
+      continue scan;
+    }
+    for (const [opener, closer] of syntax.block) {
+      if (!text.startsWith(opener, at)) continue;
+      const start = at + opener.length;
+      const close = text.indexOf(closer, start);
+      const end = close === -1 ? text.length : close;
+      comments.push({ start, end });
+      at = end + closer.length;
+      continue scan;
+    }
+    TAG_START.lastIndex = at;
+    if (syntax.tags && TAG_START.test(text)) {
+      RAW_TEXT_START.lastIndex = at;
+      const element = RAW_TEXT_START.exec(text)?.[1].toLowerCase();
+      at += 2;
+      while (at < text.length && text[at] !== ">") {
+        const quote = text[at];
+        const close = quote === '"' || quote === "'" ? text.indexOf(quote, at + 1) : at;
+        at = close === -1 ? text.length : close + 1;
+      }
+      at++;
+      if (element !== undefined && at < text.length) {
+        const closeTag = new RegExp(`</${element}`, "giu");
+        closeTag.lastIndex = at;
+        const end = closeTag.exec(text)?.index ?? text.length;
+        for (const comment of embeddedComments(element, text.slice(at, end))) {
+          comments.push({ start: at + comment.start, end: at + comment.end });
+        }
+        at = end;
+      }
+      continue;
+    }
+    at++;
+  }
+  return comments;
+}
+
+// The comments of a script, style or textarea element's content, as the ranges of their bodies.
+function embeddedComments(element: string, text: string): { start: number; end: number }[] {
+  if (element === "textarea") return [];
+  if (element === "style") return textComments(CSS_SYNTAX, text);
+  const source = ts.createSourceFile(
+    "script.ts",
+    text,
+    ts.ScriptTarget.Latest,
+    false,
+    ts.ScriptKind.TS
+  );
+  return commentRanges(source).map(({ pos, end }) => ({ start: pos + 2, end }));
+}
+
+function textRecords(
+  records: RatchetEntry[],
+  path: string,
+  text: string,
+  syntax: CommentSyntax
+): void {
+  const lineStarts = [0];
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) {
+    lineStarts.push(at + 1);
+  }
+  const lineAt = (position: number) => {
+    let low = 0;
+    let high = lineStarts.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (lineStarts[middle] <= position) low = middle;
+      else high = middle - 1;
+    }
+    return low + 1;
+  };
+  for (const { start, end } of textComments(syntax, text)) {
+    const comment = text.slice(start, end);
+    const directives = [...comment.matchAll(COMMENT_DIRECTIVE)];
+    for (const [index, match] of directives.entries()) {
       addDirective(
         records,
         path,
-        index + 1,
+        lineAt(start + match.index),
         match[1],
-        line.slice(match.index + match[0].length, directives[at + 1]?.index)
+        comment.slice(match.index + match[0].length, directives[index + 1]?.index)
       );
     }
   }
@@ -141,12 +265,13 @@ export default {
       const bytes = readFileSync(join(treeRoot, path));
       if (!bytes.includes(IGNORE_BYTES)) continue;
       const script = Object.hasOwn(SCRIPT_EXTENSIONS, extname(path));
-      if (!script && !TEXT_FORMAT.test(path)) continue;
+      const syntax = script ? undefined : TEXT_SYNTAX.find(([format]) => format.test(path))?.[1];
+      if (!script && syntax === undefined) continue;
       const text = decoder.decode(bytes);
-      if (script) {
+      if (syntax === undefined) {
         for (const entry of scriptRecords(path, text)) records.push(entry);
       } else {
-        textRecords(records, path, text);
+        textRecords(records, path, text, syntax);
       }
     }
     return records;

@@ -538,7 +538,7 @@ change_base(
     paths = [
         ".dependency-cruiser-known-feature-cycles.json",
         ".dependency-cruiser-known-violations.json",
-        "lint/biome-limits/dispatch-web.json",
+        "lint/biome-limits/",
         "packages/dispatch/",
         "packages/proof-editor/",
         "tools/moves/registry/",

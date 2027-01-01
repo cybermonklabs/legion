@@ -12,7 +12,9 @@
 // or target with `*` is a hit that names the package.json and the key.
 //
 // A chunk facade is no hit either: a file that a production file of its package loads with a
-// dynamic `import()`, and that no production file imports statically. It groups modules into one
+// dynamic `import()`, and that no production file imports statically (an import, export-from or
+// import-equals statement, or a require() call). Importers are the TypeScript and JavaScript files,
+// and a relative name resolves to one file in TypeScript's order. A facade groups modules into one
 // lazily loaded chunk of the web build, so deleting it changes what the build emits. A test's
 // static import does not keep a file from being a facade.
 import { readFileSync } from "node:fs";
@@ -22,8 +24,17 @@ import { PACKAGES, TEST_FILE, trackedFiles } from "../../tree-files";
 import type { CensusGroup, CensusHit } from "../census";
 
 const TYPESCRIPT_FILE = /\.(?:ts|tsx|mts|cts)$/;
-const SCRIPT_SUFFIX = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
-const RESOLVED_SUFFIXES = [".ts", ".tsx", ".mts", ".cts", "/index.ts", "/index.tsx"];
+// The files that can import a module: TypeScript and JavaScript.
+const SCRIPT_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+// The files TypeScript tries for a relative name, in its order: a JavaScript extension maps to its
+// TypeScript sources first, then the name with each extension, then the directory's index file.
+const EXTENSION_SOURCES: Record<string, string[]> = {
+  ".js": [".ts", ".tsx", ".d.ts", ".js", ".jsx"],
+  ".jsx": [".tsx", ".d.ts", ".jsx"],
+  ".mjs": [".mts", ".d.mts", ".mjs"],
+  ".cjs": [".cts", ".d.cts", ".cjs"],
+};
+const NAME_SUFFIXES = [".ts", ".tsx", ".d.ts", ".js", ".jsx"];
 
 function isRequire(expression: ts.Expression): boolean {
   if (!ts.isCallExpression(expression) || expression.questionDotToken || expression.typeArguments) {
@@ -89,11 +100,13 @@ export function isReExport(statement: ts.Statement): boolean {
   );
 }
 
+// The text of a module name written as a string or a template with no substitution.
 function moduleName(node: ts.Node | undefined): string | undefined {
-  return node !== undefined && ts.isStringLiteral(node) ? node.text : undefined;
+  return node !== undefined && ts.isStringLiteralLike(node) ? node.text : undefined;
 }
 
-// The module names that the statements of source import statically.
+// The module names that source imports statically: each import, export-from and import-equals
+// statement, and each require("…") call.
 function staticImports(source: ts.SourceFile): string[] {
   const names: string[] = [];
   for (const statement of source.statements) {
@@ -108,6 +121,19 @@ function staticImports(source: ts.SourceFile): string[] {
     }
     if (name !== undefined) names.push(name);
   }
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "require" &&
+      node.arguments.length === 1
+    ) {
+      const name = moduleName(node.arguments[0]);
+      if (name !== undefined) names.push(name);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
   return names;
 }
 
@@ -125,12 +151,24 @@ function dynamicImports(source: ts.SourceFile): string[] {
   return names;
 }
 
-// The paths that the relative module name written in the file at from may resolve to.
-function resolutions(from: string, name: string): string[] {
-  if (!name.startsWith(".")) return [];
-  const written = posix.join(posix.dirname(from), name);
-  const stem = written.replace(SCRIPT_SUFFIX, "");
-  return [written, ...RESOLVED_SUFFIXES.map((suffix) => `${stem}${suffix}`)];
+// The tracked file that the relative module name written in the file at from resolves to, tried in
+// TypeScript's order, or undefined for a bare name or a name that resolves to no tracked file.
+function resolveRelative(
+  from: string,
+  name: string,
+  tracked: ReadonlySet<string>
+): string | undefined {
+  if (!name.startsWith(".")) return undefined;
+  const written = posix.join(posix.dirname(from), name).replace(/\/$/, "");
+  const extension = posix.extname(written);
+  const stem = written.slice(0, written.length - extension.length);
+  const candidates = [
+    ...(EXTENSION_SOURCES[extension]?.map((suffix) => `${stem}${suffix}`) ?? []),
+    ...(TYPESCRIPT_FILE.test(written) ? [written] : []),
+    ...NAME_SUFFIXES.map((suffix) => `${written}${suffix}`),
+    ...NAME_SUFFIXES.map((suffix) => `${written}/index${suffix}`),
+  ];
+  return candidates.find((candidate) => tracked.has(candidate));
 }
 
 const packageOf = (path: string): string | undefined =>
@@ -183,28 +221,36 @@ export default {
       }
     }
     let filesRead = 0;
+    const tracked = new Set(paths);
     const reExportOnly: string[] = [];
     const loaded = new Set<string>();
     const imported = new Set<string>();
     for (const path of paths) {
-      if (!TYPESCRIPT_FILE.test(path)) continue;
+      if (!SCRIPT_FILE.test(path)) continue;
+      const production = !TEST_FILE.test(path);
+      const typescript = TYPESCRIPT_FILE.test(path);
+      if (!typescript && !production) continue;
       const text = readFileSync(join(repoRoot, path), "utf8");
       const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
       filesRead++;
       const { statements } = source;
-      if (!entries.has(path) && statements.length > 0 && statements.every(isReExport)) {
+      if (
+        typescript &&
+        !entries.has(path) &&
+        statements.length > 0 &&
+        statements.every(isReExport)
+      ) {
         reExportOnly.push(path);
       }
-      if (TEST_FILE.test(path)) continue;
-      const own = packageOf(path);
+      if (!production) continue;
       for (const name of staticImports(source)) {
-        for (const target of resolutions(path, name)) imported.add(target);
+        const target = resolveRelative(path, name, tracked);
+        if (target !== undefined) imported.add(target);
       }
-      if (!text.includes("import(")) continue;
+      const own = packageOf(path);
       for (const name of dynamicImports(source)) {
-        for (const target of resolutions(path, name)) {
-          if (packageOf(target) === own) loaded.add(target);
-        }
+        const target = resolveRelative(path, name, tracked);
+        if (target !== undefined && packageOf(target) === own) loaded.add(target);
       }
     }
     const facades: string[] = [];
