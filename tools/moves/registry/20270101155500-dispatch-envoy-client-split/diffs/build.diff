@@ -1,0 +1,19 @@
+diff --git a/packages/envoy/internal/dispatch/envoy/BUILD.bazel b/packages/envoy/internal/dispatch/envoy/BUILD.bazel
+index 9554f95aef34564476413b190acb824fe25ec67f..3f3fdd0ac3f7de712fa9c86158aedd26e188f4c1 100644
+--- a/packages/envoy/internal/dispatch/envoy/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/envoy/BUILD.bazel
+@@ -16,9 +16,14 @@ go_library(
+         "client_testhooks.go",
+         "direct.go",
+         "directory.go",
++        "interests.go",
++        "listener_errors.go",
+         "nohooks.go",
+         "role_service.go",
+         "role_service_waits.go",
++        "sends.go",
++        "session_moves.go",
++        "session_reads.go",
+         "testhooks.go",
+     ],
+     importpath = "github.com/sjawhar/envoy/internal/dispatch/envoy",
