@@ -391,7 +391,7 @@ test("on a phone the selection bar stays above an open review panel that grows @
     const sheet = page.getByTestId("margin-sheet");
     await sheet.getByRole("button", { name: /Open review panel/ }).click();
     await expect(sheet).toHaveAttribute("data-expanded", "true");
-    await selectEditorText(page, "brown");
+    await selectEditorText(page, "brown", { behindDialog: true });
     await expect(actionBar(page)).toBeVisible();
     const before = await barAndSheetEdges(page);
     expect(before.barBottom).toBeLessThanOrEqual(before.sheetTop + 0.5);
@@ -457,7 +457,7 @@ async function openOnAPhone(page: Page, title: string): Promise<Locator> {
 }
 
 // SLOW(>=2s): it seeds an issue with a spec, signs in and reads the bar on five screens.
-test("on a phone every button of the selection bar is in the window, and a tap on Comment opens the composer @phone @phone-only", async ({
+test("on a phone every button of the selection bar is in the window, the bar leaves the closed review panel free, and a tap on Comment opens the composer @phone @phone-only", async ({
   browser,
 }) => {
   const alice = await asUser(browser, "alice");
@@ -471,7 +471,7 @@ test("on a phone every button of the selection bar is in the window, and a tap o
       await page.setViewportSize(screen);
       await expect
         .poll(() => readTheBar(page), { message: `${screen.width} x ${screen.height}` })
-        .toMatchObject({ buttons: everyButton, outOfReach: [] });
+        .toEqual({ buttons: everyButton, coveredInThePanel: [], outOfReach: [] });
     }
     const lines = await actionBar(page)
       .getByRole("button")
@@ -498,7 +498,7 @@ test("on a phone a full review panel leaves every button of the selection bar in
     const sheet = await openOnAPhone(page, "A bar over a full review panel");
     await sheet.getByRole("button", { name: /Open review panel/ }).click();
     await expect(sheet).toHaveAttribute("data-expanded", "true");
-    await selectEditorText(page, "brown");
+    await selectEditorText(page, "brown", { behindDialog: true });
     await growTheSheetAndReadTheEdges(page, 1000);
     for (const screen of phoneScreens) {
       await page.setViewportSize(screen);
@@ -522,11 +522,13 @@ test("on a phone a full review panel leaves every button of the selection bar in
         .poll(() => readTheBar(page), { message: `over the ${small ? "small" : "full"} panel` })
         .toEqual({ buttons: everyButton, coveredInThePanel: [], outOfReach: [] });
     }
-    await actionBar(page).getByRole("button", { exact: true, name: "Comment" }).tap();
+    await actionBar(page)
+      .getByRole("button", { exact: true, includeHidden: true, name: "Comment" })
+      .tap();
     await expect(composer(page)).toBeInViewport();
 
     await page.setViewportSize({ height: 568, width: 320 });
-    await selectEditorText(page, "lazy");
+    await selectEditorText(page, "lazy", { behindDialog: true });
     await expect.poll(() => readTheBar(page)).toMatchObject({ outOfReach: [] });
     await sheet
       .getByRole("button", { name: /Close review panel/ })

@@ -75,7 +75,7 @@ type ExchangeConfig struct {
 	// setting names it and compared by its own kind's provider's principal. Nil lists none, so
 	// every registration is refused.
 	PaneRegistrars []identity.Account
-	// SessionMoveLegacyAccount is BROKER_SESSION_MOVE_LEGACY_ACCOUNT: the bare Kubernetes
+	// SessionMoveLegacyAccount is BROKER_LEGACY_SESSION_MOVE_ACCOUNT: the bare Kubernetes
 	// service-account subject whose live session-name binding an attested person's pod may take,
 	// and whose keyed Envoy registration that pod's write token may name. "" moves nothing.
 	SessionMoveLegacyAccount string
@@ -553,9 +553,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	}
 	committed = true
 	logSessionClaim(decided.Session, session.Principal, session.Registrar, decided.SandboxUID, taken, fixed)
-	if noWord != "" {
-		logNoWord(ctx, decided.Session, noWord)
-	}
+	logNoWord(ctx, decided.Session, noWord)
 	if placeholderTrade {
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
@@ -1203,7 +1201,7 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 	}
 	if legacy := p.exchange.SessionMoveLegacyAccount; legacy != "" && decided.PersonPod && decided.SandboxUID != "" &&
 		decided.Person != "" && session.Principal == exchange.PersonPrincipal(decided.Person) {
-		claim.MoveFrom = p.exchange.Registry.PodPrincipal(legacy)
+		claim.MoveFrom, claim.LegacyMove = p.exchange.Registry.PodPrincipal(legacy), true
 	}
 	if claim.MoveFrom == "" && session.Instance != "" && !fixed {
 		if claim.MoveFrom, err = p.instanceMoveFrom(ctx, session.Principal, name); err != nil {

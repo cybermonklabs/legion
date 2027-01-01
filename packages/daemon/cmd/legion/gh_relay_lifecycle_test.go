@@ -39,7 +39,7 @@ func TestTheCacheLockHolder(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv("TEST_GH_RELAY_LOCK_PATH")
 	if path == "" {
-		t.Skip("only runs as the held-lock fixture's child")
+		t.Fatal("only runs as the held-lock fixture's child")
 	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0o600)
 	if err != nil {
