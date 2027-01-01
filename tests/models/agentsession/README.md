@@ -303,8 +303,8 @@ Run that pair again after any change to either step.
 
 ## Where each check runs
 
-At `ci`, the scripted parts typecheck the log model, run its scripted scenarios, and check their patches.
-Separate Bazel targets typecheck the inductive and simulation roots within the same 59-second deadline.
+At `ci`, each scripted part runs the clean scenarios and checks one planted fault.
+Separate Bazel targets typecheck the log, inductive, and simulation roots within the same 59-second deadline.
 The inductive parts prove the inductive holds.
 The simulator checks the holds and witnesses across 12,000 samples and searches the ten sampled fault patches separately.
 `heldToolwrapNeverStartsTest` checks the deep-only `attachedWhileStarting` witness in the scripted suite by making the second driver reconcile a still-starting call.

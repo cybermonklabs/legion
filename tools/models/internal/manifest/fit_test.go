@@ -37,15 +37,16 @@ func fixtureModel(t *testing.T, f *fixture) Model {
 	return m
 }
 
-// The serial cap includes 27 patch applications. Four slots keep the leg well within the hosted
-// time limit, even when the commands take their full caps.
+// The catalog's holds leg needs concurrent checking to fit the hosted runner.
 func TestFitReplacesSerialCap(t *testing.T) {
 	m := fitCatalogModel(t, "agentsession")
-	if serial := FitAt(m, "deep", "", HostedRunner, 1); serial.WorstMinutes != 536.25 {
-		t.Fatalf("W(1), the serial sum = %v minutes, want 536.25", serial.WorstMinutes)
+	const leg = "holds"
+	serial := FitAt(m, "deep", leg, HostedRunner, 1)
+	if serial.Fits || !strings.Contains(serial.Reason, "the time term") {
+		t.Fatalf("FitAt(1) for %s = %+v, want the serial time to exceed the hosted limit", leg, serial)
 	}
-	if got, want := Fit(m, "deep", "", HostedRunner), (FitResult{Jobs: 4, WorstMinutes: (234*time.Minute + 10*time.Second).Minutes(), HeapGiB: 10.5, Fits: true}); got != want {
-		t.Fatalf("Fit = %+v, want %+v", got, want)
+	if got := Fit(m, "deep", leg, HostedRunner); !got.Fits || got.Jobs != 4 || got.WorstMinutes >= serial.WorstMinutes {
+		t.Fatalf("Fit for %s = %+v, want a four-job fit faster than %g serial minutes", leg, got, serial.WorstMinutes)
 	}
 	f := newFixture(t)
 	delete(f.depth("deep"), "simulate")
@@ -53,6 +54,17 @@ func TestFitReplacesSerialCap(t *testing.T) {
 	f.valid(1)
 	if got := Fit(fixtureModel(t, f), "deep", "", HostedRunner); !got.Fits || got.Jobs != 4 || got.WorstMinutes >= 360 {
 		t.Fatalf("Fit = %+v, want a fit at --jobs 4 well inside the 360 serial minutes", got)
+	}
+}
+
+func TestFitIncludesSeparateTraceTypecheck(t *testing.T) {
+	m := fixtureModel(t, newFixture(t))
+	m.Depths["deep"].Simulate.TraceModule = "trace"
+	before := legSpan(m, "deep", "", 4, TranspileHeapGiB).high
+	m.Depths["deep"].Simulate.TraceMain = "separate_trace.qnt"
+	after := legSpan(m, "deep", "", 4, TranspileHeapGiB).high
+	if got, want := after-before, 10*time.Minute; got != want {
+		t.Fatalf("a separate trace root adds %v to the worst case, want one typecheck bound of %v", got, want)
 	}
 }
 
@@ -102,19 +114,24 @@ func TestFitOrderSearchReleasesJavaAfterARequest(t *testing.T) {
 	}
 }
 
-// Increasing just the simulate cap to 30m makes the leg exceed the hosted time limit.
+// Raising the simulate cap of the fitting holds leg makes the time term reject it.
 func TestFitRefusesOversizedLeg(t *testing.T) {
 	m := fitCatalogModel(t, "agentsession")
-	m.Depths["deep"].Simulate.SimulateTimeout = 30 * time.Minute
-	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 292.5 || at.Fits {
-		t.Fatalf("FitAt(4) = %+v, want W 292.5 and no fit", at)
+	const leg = "holds"
+	m.Depths["deep"].Simulate.SimulateTimeout = time.Duration(HostedRunner.LimitMinutes) * time.Minute
+	at := FitAt(m, "deep", leg, HostedRunner, 4)
+	limit := 0.8 * float64(HostedRunner.LimitMinutes)
+	total := at.WorstMinutes + SetupMinutes
+	if at.Fits || total <= limit {
+		t.Fatalf("FitAt(4) = %+v, want elapsed time with setup to exceed %g minutes", at, limit)
 	}
-	got := Fit(m, "deep", "", HostedRunner)
-	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, "at --jobs 4, the time term: 307.5 of 288 minutes") {
-		t.Fatalf("Fit = %+v, want no fit, naming the time term and 307.5 of 288 minutes", got)
+	got := Fit(m, "deep", leg, HostedRunner)
+	wantTime := "at --jobs 4, the time term: " + figure(total) + " of " + figure(limit) + " minutes"
+	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, wantTime) {
+		t.Fatalf("Fit = %+v, want no fit and %q", got, wantTime)
 	}
 	for _, jobs := range []int{3, 2, 1} {
-		if at := FitAt(m, "deep", "", HostedRunner, jobs); at.Fits || !strings.Contains(at.Reason, "the time term") {
+		if at := FitAt(m, "deep", leg, HostedRunner, jobs); at.Fits || !strings.Contains(at.Reason, "the time term") {
 			t.Fatalf("FitAt(%d) = %+v, want the time term to break", jobs, at)
 		}
 	}

@@ -218,9 +218,12 @@ const (
 	PartFaults    Part = "faults"
 )
 
-func (p Part) stages() []string {
-	switch p {
+func (l Leg) partStages() []string {
+	switch l.Part {
 	case PartScripted:
+		if len(l.Members) != 0 {
+			return []string{"test"}
+		}
 		return []string{"typecheck", "test"}
 	case PartInductive:
 		return []string{"inductive"}
@@ -472,7 +475,7 @@ func runnerDepth(o object) Depth {
 			leg.Part, leg.Members = Part(l.text("part")), texts(l, "members")
 			leg.Obligation, leg.Step = Obligation(l.text("obligation")), l.text("step")
 			if leg.Part != "" {
-				leg.Stages = leg.Part.stages()
+				leg.Stages = leg.partStages()
 			}
 			if l.has("properties") {
 				leg.Properties = texts(l, "properties")

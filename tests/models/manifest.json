@@ -475,66 +475,45 @@
             "faults": false
           },
           "legs": [
-            {
-              "name": "scripted",
-              "part": "scripted",
-              "members": ["end-after-first-result", "extra-model-call"]
-            },
+            { "name": "scripted", "part": "scripted", "members": ["end-after-first-result"] },
             {
               "name": "scripted-2",
               "part": "scripted",
-              "members": ["start-despite-refused-write", "start-without-log-refusals"]
+              "members": ["start-despite-refused-write"]
             },
-            {
-              "name": "scripted-3",
-              "part": "scripted",
-              "members": ["fork-without-ticket", "claim-after-seal"]
-            },
-            {
-              "name": "scripted-4",
-              "part": "scripted",
-              "members": ["second-claim-allowed", "drain-with-open-right"]
-            },
-            {
-              "name": "scripted-5",
-              "part": "scripted",
-              "members": ["empty-without-challenge", "turn-from-input-after-stop"]
-            },
-            {
-              "name": "scripted-6",
-              "part": "scripted",
-              "members": ["stopped-turn-calls-model", "refusal-forgotten"]
-            },
-            {
-              "name": "scripted-7",
-              "part": "scripted",
-              "members": ["result-counts-as-evidence", "complete-without-evidence"]
-            },
-            {
-              "name": "scripted-8",
-              "part": "scripted",
-              "members": ["stale-report-counts", "replacement-reaper-counts"]
-            },
-            {
-              "name": "scripted-9",
-              "part": "scripted",
-              "members": ["cgroup-report-after-settle", "fence-leaves-open-calls"]
-            },
-            {
-              "name": "scripted-10",
-              "part": "scripted",
-              "members": ["gate-omits-exit-evidence", "cgroup-report-while-alive"]
-            },
-            {
-              "name": "scripted-11",
-              "part": "scripted",
-              "members": ["start-in-retired-instance", "serial-stop-requests"]
-            },
+            { "name": "scripted-3", "part": "scripted", "members": ["fork-without-ticket"] },
+            { "name": "scripted-4", "part": "scripted", "members": ["second-claim-allowed"] },
+            { "name": "scripted-5", "part": "scripted", "members": ["empty-without-challenge"] },
+            { "name": "scripted-6", "part": "scripted", "members": ["stopped-turn-calls-model"] },
+            { "name": "scripted-7", "part": "scripted", "members": ["result-counts-as-evidence"] },
+            { "name": "scripted-8", "part": "scripted", "members": ["stale-report-counts"] },
+            { "name": "scripted-9", "part": "scripted", "members": ["cgroup-report-after-settle"] },
+            { "name": "scripted-10", "part": "scripted", "members": ["gate-omits-exit-evidence"] },
+            { "name": "scripted-11", "part": "scripted", "members": ["start-in-retired-instance"] },
             {
               "name": "scripted-12",
               "part": "scripted",
               "members": ["run-crash-admits-during-stop"]
             },
+            { "name": "scripted-13", "part": "scripted", "members": ["extra-model-call"] },
+            {
+              "name": "scripted-14",
+              "part": "scripted",
+              "members": ["start-without-log-refusals"]
+            },
+            { "name": "scripted-15", "part": "scripted", "members": ["claim-after-seal"] },
+            { "name": "scripted-16", "part": "scripted", "members": ["drain-with-open-right"] },
+            {
+              "name": "scripted-17",
+              "part": "scripted",
+              "members": ["turn-from-input-after-stop"]
+            },
+            { "name": "scripted-18", "part": "scripted", "members": ["refusal-forgotten"] },
+            { "name": "scripted-19", "part": "scripted", "members": ["complete-without-evidence"] },
+            { "name": "scripted-20", "part": "scripted", "members": ["replacement-reaper-counts"] },
+            { "name": "scripted-21", "part": "scripted", "members": ["fence-leaves-open-calls"] },
+            { "name": "scripted-22", "part": "scripted", "members": ["cgroup-report-while-alive"] },
+            { "name": "scripted-23", "part": "scripted", "members": ["serial-stop-requests"] },
             { "name": "inductive-init", "part": "inductive", "obligation": "init" },
             { "name": "inductive-false-init", "part": "inductive", "obligation": "false-init" },
             {

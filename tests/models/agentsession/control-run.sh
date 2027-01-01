@@ -157,7 +157,7 @@ case ${1:-} in
     fi
     ;;
   typecheck)
-    [[ $# -eq 2 && ( $2 == agentsession_ind.qnt || $2 == agentsession_sim.qnt ) ]] || {
+    [[ $# -eq 2 && ( $2 == agentsession.qnt || $2 == agentsession_ind.qnt || $2 == agentsession_sim.qnt ) ]] || {
       echo "$usage" >&2
       exit 2
     }

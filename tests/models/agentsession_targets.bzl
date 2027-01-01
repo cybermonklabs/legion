@@ -35,7 +35,7 @@ _AGENTSESSION_PARTS = {
     "fault-starting": ["cpu:2"],
 } | {
     "scripted-%d" % part: ["cpu:4"]
-    for part in range(2, 13)
+    for part in range(2, 24)
 } | {
     "witness-%d" % part: ["cpu:2"]
     for part in range(7, 97)
@@ -93,6 +93,7 @@ def agentsession_targets(catalog_reads):
 
     for part, model in [
         ("inductive", "agentsession_ind.qnt"),
+        ("log", "agentsession.qnt"),
         ("simulation", "agentsession_sim.qnt"),
     ]:
         with_tools_test(

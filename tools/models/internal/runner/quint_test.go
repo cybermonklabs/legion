@@ -29,8 +29,8 @@ func TestCIScriptedPartUsesSeparateTestFileAndBounds(t *testing.T) {
 	s, m := quintFixture(t)
 	const script = "checks.qnt"
 	m.Quint.Tests = []string{script}
-	m.Leg = manifest.Leg{Part: manifest.PartScripted}
-	m.Stages = []string{"typecheck", "test"}
+	m.Leg = manifest.Leg{Part: manifest.PartScripted, Members: []string{"planted"}}
+	m.Stages = []string{"test"}
 	m.Depths["ci"] = manifest.Depth{Simulate: &manifest.Search{Main: "sim.qnt", Seed: "0x9518", Samples: "300"}}
 	s.options.Jobs = 1
 	file(t, s.Root, filepath.Join(m.Dir, script), "module separate_checks { run sampleTest = true }\n")
@@ -39,15 +39,6 @@ func TestCIScriptedPartUsesSeparateTestFileAndBounds(t *testing.T) {
 	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
 		commands = append(commands, c.Args[1])
 		switch c.Args[1] {
-		case "typecheck":
-			if want := filepath.Join(c.Dir, m.Quint.Main); c.Args[2] != want {
-				t.Errorf("quint typecheck file = %q, want %q", c.Args[2], want)
-			}
-			if err := os.WriteFile(c.Args[len(c.Args)-1], []byte(`{"stage":"typechecking","modules":[{}],"types":{}}`), 0o600); err != nil {
-				t.Error(err)
-				return checker.Output{Code: -1, Problem: err.Error()}
-			}
-			return checker.Output{}
 		case "test":
 			if want := filepath.Join(c.Dir, script); c.Args[2] != want {
 				t.Errorf("quint test file = %q, want %q", c.Args[2], want)
@@ -65,11 +56,11 @@ func TestCIScriptedPartUsesSeparateTestFileAndBounds(t *testing.T) {
 	}
 
 	s.model(t.Context(), m, nil)
-	if want := []string{"typecheck", "test"}; !slices.Equal(commands, want) {
+	if want := []string{"test"}; !slices.Equal(commands, want) {
 		t.Errorf("Quint commands = %v, want %v", commands, want)
 	}
-	if got := rowsOf(s.results.Rows); !slices.Equal(got, []string{"typecheck PASS", "test PASS"}) {
-		t.Errorf("verdicts = %v, want passing typecheck and test", got)
+	if got := rowsOf(s.results.Rows); !slices.Equal(got, []string{"test PASS"}) {
+		t.Errorf("verdicts = %v, want passing scripted test", got)
 	}
 }
 

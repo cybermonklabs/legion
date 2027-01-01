@@ -476,6 +476,9 @@ func TestCIPartsDivideTheScriptedFaults(t *testing.T) {
 	f.valid(1)
 	whole := f.load().Models()[0]
 	leg, _ := whole.Depths["ci"].Leg("scripted")
+	if !slices.Equal(leg.Stages, []string{"typecheck", "test"}) {
+		t.Errorf("whole scripted part stages = %v, want typecheck and test", leg.Stages)
+	}
 	var names []string
 	for _, fault := range leg.Select(whole).Faults {
 		names = append(names, fault.Name)
@@ -492,6 +495,9 @@ func TestCIPartsDivideTheScriptedFaults(t *testing.T) {
 	m := f.load().Models()[0]
 	for name, want := range map[string]string{"scripted": "one", "scripted-two": "two"} {
 		leg, _ := m.Depths["ci"].Leg(name)
+		if !slices.Equal(leg.Stages, []string{"test"}) {
+			t.Errorf("part %s stages = %v, want only test", name, leg.Stages)
+		}
 		if got := leg.Select(m).Faults; len(got) != 1 || got[0].Name != want {
 			t.Errorf("part %s runs the faults %v, want %s alone", name, got, want)
 		}
