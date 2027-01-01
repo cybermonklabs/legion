@@ -322,7 +322,7 @@ func (j *sightJudge) status(route core.ApiRouteForTest, reader string, call apit
 		return
 	}
 	if nobodys != nil && response.Code < http.StatusInternalServerError && (response.Code != http.StatusBadRequest || route.Method != http.MethodGet) {
-		if other := nobodys(); other.Code == response.Code && j.bare(other) == j.bare(response) {
+		if other := nobodys(); other.Code == response.Code && j.sameBare(other, response) {
 			return
 		}
 	}
@@ -334,6 +334,10 @@ var sightWhoseItIs = []string{"ACTOR_SESSION_MISMATCH", "READER_WORDS_FORBIDDEN"
 
 func taken(response *httptest.ResponseRecorder) bool {
 	return response.Code >= http.StatusOK && response.Code < http.StatusMultipleChoices
+}
+
+func (j *sightJudge) sameBare(left, right *httptest.ResponseRecorder) bool {
+	return left.Body.String() == right.Body.String() || j.bare(left) == j.bare(right)
 }
 
 func (j *sightJudge) bare(response *httptest.ResponseRecorder) string {
@@ -352,7 +356,14 @@ func (j *sightJudge) tells(route core.ApiRouteForTest, reader string, call apite
 		j.leak(route, field, reader, "as at a made-up name\t"+call.Target)
 		return
 	}
-	here, there := sightFlat(j.bare(response)), sightFlat(j.bare(nobodys))
+	if response.Body.String() == nobodys.Body.String() {
+		return
+	}
+	body, missingBody := j.bare(response), j.bare(nobodys)
+	if body == missingBody {
+		return
+	}
+	here, there := sightFlat(body), sightFlat(missingBody)
 	for _, side := range []map[string]string{here, there} {
 		maps.DeleteFunc(side, func(field, _ string) bool { return sightOfTheCaller.MatchString(field) })
 	}

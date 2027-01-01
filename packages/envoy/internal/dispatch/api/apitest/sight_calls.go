@@ -124,10 +124,23 @@ func SightNormalized(body string, call SightCall) string {
 	return body
 }
 
+const sightLargeBody = 16 * 1024
+
 func HeldMarkers(markers []string, call SightCall, body string) []string {
+	originalSize := len(body)
+	ids := sightUUIDHits(body, markers)
+	var noPlantedWords, noHiddenKeys bool
+	if originalSize >= sightLargeBody {
+		noPlantedWords = !strings.Contains(body, "planted")
+		noHiddenKeys = !strings.Contains(body, SightHidden)
+	}
 	var present []string
 	for _, marker := range markers {
-		if marker != "" && strings.Contains(body, marker) {
+		if noPlantedWords && strings.HasPrefix(marker, "planted") || noHiddenKeys && strings.HasPrefix(marker, SightHidden) {
+			continue
+		}
+		found, checked := ids[marker]
+		if found || !checked && marker != "" && strings.Contains(body, marker) {
 			present = append(present, marker)
 		}
 	}
@@ -145,7 +158,8 @@ func HeldMarkers(markers []string, call SightCall, body string) []string {
 	slices.SortStableFunc(present, longest)
 	var held []string
 	for _, marker := range present {
-		if !strings.Contains(body, marker) {
+		// The replacements only delete bytes. Until one does, the first search still holds.
+		if len(body) != originalSize && !strings.Contains(body, marker) {
 			continue
 		}
 		held = append(held, marker)
@@ -154,6 +168,37 @@ func HeldMarkers(markers []string, call SightCall, body string) []string {
 		}
 	}
 	return held
+}
+
+// sightUUIDHits finds all UUID-shaped markers in one scan of a large body.
+// Each candidate has a dash at byte offset eight. Other marker shapes keep their literal searches.
+func sightUUIDHits(body string, markers []string) map[string]bool {
+	if len(body) < sightLargeBody || len(markers) < 8 {
+		return nil
+	}
+	ids := make(map[string]bool)
+	for _, marker := range markers {
+		if len(marker) == 36 && marker[8] == '-' && marker[13] == '-' && marker[18] == '-' && marker[23] == '-' {
+			ids[marker] = false
+		}
+	}
+	if len(ids) < 8 {
+		return nil
+	}
+	lastDash := len(body) - 28
+	for at := 8; at <= lastDash; at++ {
+		dash := strings.IndexByte(body[at:], '-')
+		if dash < 0 || at+dash > lastDash {
+			break
+		}
+		at += dash
+		if id := body[at-8 : at+28]; body[at+5] == '-' && body[at+10] == '-' && body[at+15] == '-' {
+			if _, tracked := ids[id]; tracked {
+				ids[id] = true
+			}
+		}
+	}
+	return ids
 }
 
 // WithoutEcho takes sent out of body where it stands by itself: in HIDDEN-12 the sent HIDDEN-1 is no echo.

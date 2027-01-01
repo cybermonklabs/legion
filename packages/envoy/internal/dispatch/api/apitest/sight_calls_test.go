@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -36,6 +37,26 @@ func TestHeldMarkersLosesNoWordToAValueThatTheCallSent(t *testing.T) {
 				t.Errorf("with %q sent, %s holds %q, want %q", row.sent, row.body, held, row.want)
 			}
 		})
+	}
+}
+
+func TestHeldMarkersKeepLiteralIDsThroughoutALargeAnswer(t *testing.T) {
+	t.Parallel()
+	const (
+		first = "00000000-0000-0000-0000-000000000001"
+		last  = "00000000-0000-0000-0000-000000000002"
+		echo  = "00000000-0000-0000-0000-000000000003"
+	)
+	markers := []string{
+		first, last, echo, "planted-detail",
+		"00000000-0000-0000-0000-000000000004", "00000000-0000-0000-0000-000000000005",
+		"00000000-0000-0000-0000-000000000006", "00000000-0000-0000-0000-000000000007",
+		"00000000-0000-0000-0000-000000000008",
+	}
+	body := first + strings.Repeat(" a visible row-a-b ", 4096) + echo + " planted-detail prefix" + last
+	want := []string{first, last, "planted-detail"}
+	if held := HeldMarkers(markers, SightCall{Sent: []string{echo}}, body); !slices.Equal(held, want) {
+		t.Errorf("large answer holds %q, want %q", held, want)
 	}
 }
 
