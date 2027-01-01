@@ -492,6 +492,7 @@ func (j *judge) dispatch(o natslayout.Occupant) bool {
 func wakeCrossing(j *judge) {
 	notifications := j.holder(bus.Stream)
 	wakes := []string{contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()}
+	shared, _ := j.family(bus.LegionWakeTopic)
 	for _, x := range j.arrivals {
 		if x.Account != notifications {
 			continue
@@ -506,7 +507,7 @@ func wakeCrossing(j *judge) {
 				j.refuse(RuleWakeCrossing, x.Account, x.Subject, "a wake crossing from %s that is no same-name service import of %s from its writers' accounts", x.From, wake)
 			}
 		}
-		writes := slices.Contains([]string{natslayout.ClientsAccount, natslayout.RoleAccount, natslayout.FanoutAccount}, x.From)
+		writes := slices.Contains(j.writerAccounts(shared), x.From)
 		if natsgrant.SubjectsOverlap(x.Subject, bus.LegionWakeTopic) && !(sameName && writes && x.Subject == bus.LegionWakeTopic) {
 			j.refuse(RuleWakeCrossing, x.Account, x.Subject, "the crossing from %s reaches the shared wake %s", x.From, bus.LegionWakeTopic)
 		}

@@ -1,6 +1,14 @@
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+_CALLOUTD_ENV = {"ENVOY_TEST_BINARIES": json.encode({
+    "command": "calloutd",
+    "binaries": [{
+        "flags": [],
+        "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+    }],
+})}
+
 # gazelle:build_tags odatrace
 
 _DRIFT_CASES = [
@@ -65,13 +73,7 @@ go_test(
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 60,  # keep
     embed = [":topology"],
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "calloutd",
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
-        }],
-    })},  # keep
+    env = _CALLOUTD_ENV,  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/eventline",
@@ -190,7 +192,6 @@ go_test_part(
         "-test.run",
         anchored(["TestFanoutsRowStoreAloneCarriesAnIdentity"]),
     ],
-    env = {},
     shared = True,
     tags = ["manual"],
 )
@@ -200,6 +201,7 @@ go_control_run_test(
     name = "control_fanout_store_without_identity",
     size = "small",
     timeout = "short",
+    env = _CALLOUTD_ENV,
     filter = "TestFanoutsRowStoreAloneCarriesAnIdentity",
     library = "//packages/envoy/topology",
     message = "apply gave the store of fan-out's rows no identity",

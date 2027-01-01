@@ -77,24 +77,31 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Diff
 		}
 		differences = append(differences, stream.differences(name, "")...)
 		for _, consumer := range store.Consumers {
-			durable := consumer.Config.Durable
-			held, found, code, err := readConfig(ctx, conn, consumerInfoSubject(name, durable), errCodeConsumerNotFound)
-			eventline.APIErrorCode("Check", "CONSUMER.INFO", code)
+			found, err := checkConsumer(ctx, conn, name, stream.deployed.Replicas, consumer)
 			if err != nil {
-				return differences, fmt.Errorf("read %s: %w", named(name, durable), err)
+				return differences, err
 			}
-			if !found {
-				differences = append(differences, Difference{Stream: name, Consumer: durable})
-				continue
-			}
-			compared, err := compareConsumer(consumer, held, stream.deployed.Replicas)
-			if err != nil {
-				return differences, fmt.Errorf("read %s: %w", named(name, durable), err)
-			}
-			differences = append(differences, compared.differences(name, durable)...)
+			differences = append(differences, found...)
 		}
 	}
 	return differences, nil
+}
+
+func checkConsumer(ctx context.Context, conn Requester, stream string, streamReplicas int, consumer topology.Consumer) ([]Difference, error) {
+	durable := consumer.Config.Durable
+	held, found, code, err := readConfig(ctx, conn, consumerInfoSubject(stream, durable), errCodeConsumerNotFound)
+	eventline.APIErrorCode("checkConsumer", "CONSUMER.INFO", code)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
+	}
+	if !found {
+		return []Difference{{Stream: stream, Consumer: durable}}, nil
+	}
+	compared, err := compareConsumer(consumer, held, streamReplicas)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
+	}
+	return compared.differences(stream, durable), nil
 }
 
 type comparison[C any] struct {

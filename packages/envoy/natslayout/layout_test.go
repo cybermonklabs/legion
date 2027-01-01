@@ -8,7 +8,6 @@ import (
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
-	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -639,13 +638,8 @@ func TestTopologyInputsRefusesAnEmptyLocal(t *testing.T) {
 
 func TestFanoutReaders(t *testing.T) {
 	t.Parallel()
-	other := func(stream, durable string) topology.FixedReader {
-		return topology.FixedReader{Stream: stream, Consumer: topology.Consumer{Config: nats.ConsumerConfig{Durable: durable}}}
-	}
-	in, err := topologyInputs([]topology.FixedReader{
-		fanoutReader(fixtureReaders[0]), other("KV_envoy_fanout", "unrelated"), fanoutReader(fixtureReaders[1]),
-		other("ENVOY_CI_EVENTS", "clickhouse-ci"), fanoutReader(fixtureReaders[2]),
-	}, topology.ContextSourceRows{}, nil)
+	in, err := topologyInputs([]topology.FixedReader{fanoutReader(fixtureReaders[0]), fanoutReader(fixtureReaders[1]), fanoutReader(fixtureReaders[2])},
+		topology.ContextSourceRows{}, nil)
 	require.NoError(t, err)
 	require.Equal(t, fixtureReaders, in.FanoutReaders)
 

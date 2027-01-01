@@ -2,6 +2,7 @@ package topology_test
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,15 +96,18 @@ func TestFanoutRows(t *testing.T) {
 		want := map[string][]string{}
 		for slice := range native.FanoutSlices {
 			n := strconv.Itoa(slice)
-			want["KV_envoy_fanout fanout-rows-"+n] = []string{"$KV.envoy_fanout.newest." + n + ".>", "$KV.envoy_fanout.behind." + n + ".>"}
+			var ofRows []string
+			for _, key := range []func(int, string) (string, error){native.FanoutRowKey, native.FanoutBehindKey} {
+				named, err := key(slice, "ses_example")
+				require.NoError(t, err)
+				ofRows = append(ofRows, "$KV.envoy_fanout."+strings.TrimSuffix(named, "ses_example")+">")
+			}
+			want["KV_envoy_fanout fanout-rows-"+n] = ofRows
 			want["ENVOY_NOTIFICATIONS fanout-log-"+n] = nil
 			want["ENVOY_NOTIFICATIONS fanout-oldlog-"+n] = nil
 		}
 		got := map[string][]string{}
-		for _, reader := range topology.FixedReaders() {
-			if !topology.FanoutReads(reader) {
-				continue
-			}
+		for _, reader := range topology.FanoutReaders() {
 			config := reader.Consumer.Config
 			name := reader.Stream + " " + config.Durable
 			require.NotContains(t, got, name, "a reader declared twice")
