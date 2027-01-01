@@ -163,7 +163,7 @@ func writerIntervalSoleFaults() []writerIntervalCase {
 			pull.UpdatedAt, pull.Head.Ref = pull.ClosedAt, "topic"
 			r.PullHistory = map[int]writerPullHistory{107: {
 				Timeline: []writerPullEvent{{ID: 1071, Event: "merged", CreatedAt: *pull.ClosedAt}},
-				Activity: []repoActivity{{ID: 1072, Before: createdFrom, After: sha("a107"), Ref: "refs/heads/topic", Timestamp: *pull.CreatedAt, ActivityType: "branch_creation"}},
+				Activity: []repoActivity{{ID: 1072, Before: strings.Repeat("0", 40), After: sha("a107"), Ref: "refs/heads/topic", Timestamp: *pull.CreatedAt, ActivityType: "branch_creation"}},
 			}}
 			r.ClosedPulls = append(r.ClosedPulls, pull)
 		}, 1, "a merge-bot success from App 5341240 (check run 9207, posted 2026-12-23T00:04:58Z) stands at the interval's end on #107's head " + sha("a107") + ", which the bot is not merging"},
@@ -378,7 +378,7 @@ func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
 	)
 	firstClose := timelineEvent(1401, "closed", beforeEnd)
 	finalClose := timelineEvent(1403, "closed", closedAtSix)
-	unmoved := []any{refActivity(1404, createdFrom, endpointHead, opened, "branch_creation")}
+	unmoved := []any{refActivity(1404, strings.Repeat("0", 40), endpointHead, opened, "branch_creation")}
 	moved := append([]any{refActivity(1405, endpointHead, laterHead, afterEnd, "push")}, unmoved...)
 	cutover := []any{version(3, "2026-12-10T05:00:00Z"), version(2, "2026-12-09T05:00:00Z"), version(1, "2026-11-01T00:00:00Z")}
 	for _, tc := range []struct {

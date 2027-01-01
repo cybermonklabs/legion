@@ -22,11 +22,8 @@ func verdictDayAt(clock string) time.Time {
 
 func TestVerdictTimeTakesNoSourceEventOrSampleFromADerivedPeerReadRow(t *testing.T) {
 	t.Parallel()
-	manifest := readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest").Events
-	plain := withoutVerdictLabelWriter(readFixture[verdictTimeRecord](t, "verdict-time", "pass"))
-	plain.SourceManifest = slices.Clone(manifest)
-	derived := withoutVerdictLabelWriter(readFixture[verdictTimeRecord](t, "verdict-time", "pass"))
-	derived.SourceManifest = slices.Clone(manifest)
+	plain := verdictRecordWithLabelCoverage(t, "pass")
+	derived := verdictRecordWithLabelCoverage(t, "pass")
 	at := time.Date(2026, 12, 7, 23, 0, 0, 0, time.UTC)
 	derived.Decisions = append(derived.Decisions, journalRow{Number: 12, Head: "h12b", Kind: peerReadDecisionKind, Source: "dispatch",
 		EventAt: at, DecidedAt: &at, Verdict: "free", Changed: true})

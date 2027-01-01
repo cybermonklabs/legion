@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"slices"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 type writerPullEvent struct {
@@ -124,10 +126,10 @@ func (p writerPull) headFromActivity(end time.Time, closed bool, activity []repo
 		if closed && change.Timestamp.After(*p.ClosedAt) {
 			continue
 		}
-		if change.After != current || len(change.Before) != 40 || len(change.After) != 40 {
+		if change.After != current || !commitid.Valid(change.Before) || !commitid.Valid(change.After) {
 			return "", errors.New("its head ref activity does not link its current head to that time")
 		}
-		if change.Timestamp.Before(end) && current != createdFrom {
+		if change.Timestamp.Before(end) && !commitid.Zero(current) {
 			return current, nil
 		}
 		current = change.Before

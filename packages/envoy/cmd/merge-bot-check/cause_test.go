@@ -332,8 +332,9 @@ func goalLandedFileRead(t *testing.T, repo string, e runEvidence, file *mergebot
 		case runPath, runPath + "/attempts/1":
 			_ = json.NewEncoder(w).Encode(e.Run)
 		case runPath + "/attempts/1/jobs":
-			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"id": leg.ID, "name": leg.Name,
-				"status": "completed", "conclusion": "failure", "check_run_url": fmt.Sprintf("https://api.github.com/check-runs/%d", leg.ID)}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []any{map[string]any{"id": leg.ID, "name": leg.Name,
+				"status": "completed", "conclusion": "failure", "check_run_url": fmt.Sprintf("https://api.github.com/check-runs/%d", leg.ID)},
+				map[string]any{"id": leg.ID + 1000, "name": "ci-ok", "status": "completed", "conclusion": "failure", "check_run_url": fmt.Sprintf("https://api.github.com/check-runs/%d", leg.ID+1000)}}})
 		case runPath + "/artifacts":
 			fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":%d,"name":"%s%d"}]}`, leg.ID, mergebot.FailedTargetsArtifactPrefix, leg.ID)
 		case fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, leg.ID):
@@ -345,7 +346,7 @@ func goalLandedFileRead(t *testing.T, repo string, e runEvidence, file *mergebot
 	}))
 	defer server.Close()
 	c := apiClient{http: server.Client(), github: server.URL}
-	read, err := c.evidence(t.Context(), repo, e.Run.ID, stagingRead{})
+	read, err := c.evidence(t.Context(), repo, e.Run.ID, *fixtureActions(t), "main", "", "", stagingRead{})
 	key := strconv.FormatInt(leg.ID, 10)
 	if err != nil || read.FailedTargets[key] == nil {
 		t.Fatalf("evidence %+v, error %v; want leg %d's failed-target file", read, err, leg.ID)

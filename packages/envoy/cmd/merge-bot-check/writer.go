@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -134,7 +135,7 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 		return err
 	}
 	r.GitHubMain = ref.Object.SHA
-	if len(r.GitHubMain) != 40 {
+	if !commitid.Valid(r.GitHubMain) {
 		return fmt.Errorf("GitHub's ref for %s names no commit", o.writer.Branch)
 	}
 	if len(history) > 0 && history[0].SHA != r.GitHubMain {

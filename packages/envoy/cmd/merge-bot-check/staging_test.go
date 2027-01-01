@@ -517,7 +517,7 @@ func TestStagingJudgesCacheUseByTheSharedCacheSetting(t *testing.T) {
 					t.Fatal(err)
 				}
 				var stdout, stderr bytes.Buffer
-				code := run(t.Context(), []string{"staging", "--from-file", path}, &stdout, &stderr)
+				code := run(t.Context(), []string{"staging", "--from-file", path, "--actions-config", "testdata/staging/actions.json"}, &stdout, &stderr)
 				if text := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(text, tc.fault) {
 					t.Fatalf("exit=%d output=%q, want exit %d with %q", code, text, tc.code, tc.fault)
 				}
@@ -593,7 +593,7 @@ func TestStagingJudgesTheActorAgainstTheConfiguredBot(t *testing.T) {
 	defer server.Close()
 	live := func(t *testing.T, extra ...string) (int, string) {
 		t.Helper()
-		args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--repo", "acme/widgets",
+		args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets",
 			"--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}
 		var stdout, stderr bytes.Buffer
 		code := run(t.Context(), append(args, extra...), &stdout, &stderr)

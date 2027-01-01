@@ -104,8 +104,8 @@ func TestGitBlobSHAMatchesGit(t *testing.T) {
 		"hello\n":                "ce013625030ba8dba906f756967f9e9ca394464a",
 		"on:\n  pull_request:\n": "18863022c3efb8a7e4a742cdf8ab6a4c99d65688",
 	} {
-		if got := gitBlobSHA(text); got != want {
-			t.Errorf("gitBlobSHA(%q) = %s, want %s", text, got, want)
+		if got, err := gitBlobSHA(text, want); err != nil || got != want {
+			t.Errorf("gitBlobSHA(%q) = %s, %v; want %s", text, got, err, want)
 		}
 	}
 }
@@ -587,7 +587,7 @@ func TestRequiredSetPackageJobs(t *testing.T) {
 func TestRequiredSetCIJobIsNotAPackageHelper(t *testing.T) {
 	t.Parallel()
 	const helpers = `  prepare-packages:
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required')
+    if: ` + ciPrepareCondition + `
     runs-on: ubuntu-24.04
     steps: [{run: 'prepare'}]
   package-part:

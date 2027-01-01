@@ -146,8 +146,8 @@ func TestGoalBindsAMainCachePartToItsOwnReport(t *testing.T) {
 			}))
 			defer server.Close()
 			c := &apiClient{http: server.Client(), github: server.URL}
-			run := workflowRun{ID: 50944622511, Attempt: 1, Event: "push", Path: mainCacheWorkflowPath, HeadSHA: oneJobFixtureSHA}
-			file, err := c.goalBazelEvidence(t.Context(), repo, run, "bazel-bep-rest", stagingRead{})
+			run := workflowRun{ID: 50944622511, Attempt: 1, Event: "push", Path: ".github/workflows/main-cache.yaml", HeadSHA: oneJobFixtureSHA}
+			file, err := c.goalBazelEvidence(t.Context(), repo, run, "bazel-bep-rest", stagingRead{}, "", true)
 			if err != nil || file == nil {
 				t.Fatalf("read part rest: %+v, %v", file, err)
 			}

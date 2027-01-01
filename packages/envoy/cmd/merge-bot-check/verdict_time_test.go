@@ -171,7 +171,7 @@ func TestVerdictTimeTakesABranchsCreationAndDeletionInEitherObjectFormat(t *test
 	for format, digits := range map[string]int{"sha1": 40, "sha256": 64} {
 		t.Run(format, func(t *testing.T) {
 			t.Parallel()
-			record := withoutVerdictLabelWriter(readFixture[verdictTimeRecord](t, "verdict-time", "pass"))
+			record := verdictRecordWithLabelCoverage(t, "pass")
 			zero := strings.Repeat("0", digits)
 			creation := slices.IndexFunc(record.Activity, func(entry repoActivity) bool { return entry.ActivityType == "branch_creation" })
 			row := slices.IndexFunc(record.Decisions, func(row journalRow) bool { return row.Number == 13 && row.Kind == "push" })
@@ -181,8 +181,11 @@ func TestVerdictTimeTakesABranchsCreationAndDeletionInEitherObjectFormat(t *test
 			created := verdictDayAt("09:05")
 			branch := &record.Activity[creation]
 			branch.Before, branch.Timestamp = zero, created
+			record.SourceManifest = append(record.SourceManifest, verdictManifestEvent{Source: "github", Kind: "push", SourceID: branch.After, Number: 13, Head: branch.After, At: created})
 			pushed, decided := record.Decisions[row], created.Add(2*time.Second)
 			pushed.EventAt, pushed.DecidedAt = created, &decided
+			// The copy times the creation's push and decides no label fact.
+			pushed.Verdict, pushed.Changed = "", false
 			record.Decisions = append(record.Decisions, pushed)
 			record.Activity = append(record.Activity,
 				repoActivity{ID: 4007, Before: branch.After, After: zero, Ref: branch.Ref, Timestamp: verdictDayAt("20:00"), ActivityType: "branch_deletion"},

@@ -611,7 +611,7 @@ func TestStagingWindowConfiguredRepository(t *testing.T) {
 			actions := writeAuditActions(t, fmt.Sprintf(`{"workflow":%q,"singleJob":%q,"buildStep":%q}`, strings.TrimPrefix(workflow, ".github/workflows/"), jobName, stepName))
 			args := []string{"staging", "--repo", "acme/widgets", "--ref-prefix", prefix,
 				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z",
-				"--actions-config", actions,
+				"--actions-config", actions, "--shared-cache", "required",
 				"--bot-login", bot.Login, "--bot-user-id", "901234", "--github-api", server.URL, "--record", record}
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), args, &stdout, &stderr)
@@ -752,10 +752,10 @@ func TestStagingWindowWithoutSharedCacheFlagJudgesUnderNone(t *testing.T) {
 			defer server.Close()
 			t.Setenv("DISPATCH_URL", server.URL)
 			record := filepath.Join(t.TempDir(), "window.json")
-			args := append([]string{"staging", "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
+			args := append([]string{"staging", "--actions-config", "testdata/staging/actions.json", "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
 				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z"}, tc.flags...)
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), append(args, "--github-api", server.URL, "--record", record), &stdout, &stderr)
+			code := run(t.Context(), append(append(args, legionBotFlags()...), "--github-api", server.URL, "--record", record), &stdout, &stderr)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 			data, err := os.ReadFile(record)
 			if err != nil {
