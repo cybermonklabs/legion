@@ -323,7 +323,7 @@ func TestATokenRequestThatOutlivesItsCommandAndItsGrantIsRefused(t *testing.T) {
 	ended := make(chan struct{})
 	watch := c.r.proxy.carried
 	watch.mu.Lock()
-	for member := range watch.watches[testGrantID].members {
+	for member := range watchOf(watch, testGrantID).members {
 		end := member.end
 		member.end = func(why *cutCall) { end(why); close(ended) }
 	}

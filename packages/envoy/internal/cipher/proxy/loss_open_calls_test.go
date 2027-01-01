@@ -509,8 +509,8 @@ func nextReadings(s *Server) map[string]time.Time {
 	s.carried.mu.Lock()
 	defer s.carried.mu.Unlock()
 	due := map[string]time.Time{}
-	for grant, g := range s.carried.watches {
-		due[grant] = g.due
+	for _, g := range s.carried.watches {
+		due[g.grant] = g.due
 	}
 	return due
 }

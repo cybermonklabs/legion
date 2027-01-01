@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
@@ -151,4 +152,40 @@ func TestNoAirlockPasswordOutlivesTheEndOfItsAccount(t *testing.T) {
 	awaitCalls(t, registry, 1)
 	awaitWatchesArmed(t, r, next.Add(watchInterval))
 	carries(t, "after the end of the account", other)
+}
+
+func TestACallIsHeldToTheGrantAsItsOwnEnrollmentHoldsIt(t *testing.T) {
+	const anew = placeholder.Prefix + "anewanewanewanewanewanewanewan02"
+	for _, row := range []struct {
+		name  string
+		joins []string
+	}{
+		{"a call from before the end that joins after the new session's", []string{anew, workerPlaceholder}},
+		{"a call from before the end that joined first", []string{workerPlaceholder, anew}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, _, _ := newCarriedRig(t, testRules())
+			fake, ended := r.fake(t), map[string]chan *cutCall{}
+			moved := testConnection()
+			moved.EnrollmentID = "enrollment-anew"
+			r.grants.setConnection(anew, moved)
+			held := map[string]requests.AirlockConnection{workerPlaceholder: testConnection(), anew: moved}
+			for _, password := range row.joins {
+				end := make(chan *cutCall, 1)
+				ended[password] = end
+				standingCall(t, r, password, held[password], fake.Now(), func(why *cutCall) { end <- why })
+			}
+			r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
+			for range 2 {
+				r.watchTick(t)
+				awaitWatchesArmed(t, r, fake.Now().Add(watchInterval))
+			}
+			select {
+			case why := <-ended[anew]:
+				t.Errorf("the call of the session that has enrolled anew was ended with the old one: %s", why.why)
+			default:
+			}
+			testwait.Receive(t, "the call from before the end to end", ended[workerPlaceholder])
+		})
+	}
 }
