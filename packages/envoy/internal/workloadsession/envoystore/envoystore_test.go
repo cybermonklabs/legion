@@ -1,7 +1,11 @@
 package envoystore_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -28,6 +32,7 @@ const (
 	podUID     = "0f7c1c0e-1111-4222-8333-444455556666"
 	actorUID   = "actor-1"
 	thumbprint = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	otherOwner = "system:serviceaccount:watch:other"
 )
 
 var sessions atomic.Int64
@@ -374,6 +379,137 @@ func TestAWorkloadSignsInByItsOwnTokenFromTheRecord(t *testing.T) {
 				require.Equal(t, []string{"EXAMPLE"}, answer.Projects)
 				require.Empty(t, answer.Person)
 			}
+		})
+	}
+}
+
+func registrationRoutes(t *testing.T) (*workloadsession.Store, func(on *workloadsession.Store, caller string) *workloadsession.Routes) {
+	t.Helper()
+	store, _ := fixture(t)
+	values := map[string]string{
+		"ISSUERS": "actors=" + issuer + "=https://envoy.example=/actor.example/space=/actor.example/uid",
+		"ACCOUNTS": "oidc:actors:" + account + "=" + workloadsession.PersonPrefix + person + "=" + owner +
+			" oidc:actors:team-b=" + workloadsession.ProjectPrefix + "EXAMPLE=" + otherOwner,
+	}
+	config, err := workloadsession.LoadConfig(func(name string) string { return values[name] }, workloadsession.Settings{
+		Issuers: "ISSUERS", Accounts: "ACCOUNTS", Owner: workloadsession.KubernetesOwner, OwnerForm: workloadsession.KubernetesOwnerForm,
+	})
+	require.NoError(t, err)
+	return store, func(on *workloadsession.Store, caller string) *workloadsession.Routes {
+		return &workloadsession.Routes{Config: config, Store: on, Caller: func(http.ResponseWriter, *http.Request) (string, bool) { return caller, true }}
+	}
+}
+
+func send(t *testing.T, handler http.HandlerFunc, method string, body any) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+	recorder := httptest.NewRecorder()
+	handler(recorder, httptest.NewRequest(method, "/", bytes.NewReader(raw)))
+	var answer struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(recorder.Body.Bytes(), &answer)
+	return recorder, answer.Code
+}
+
+func TestEachRefusalOfARegistration(t *testing.T) {
+	t.Parallel()
+	store, routes := registrationRoutes(t)
+	broken := &workloadsession.Store{DB: store.DB, Table: `"no_such_table"`}
+	registration := func(name string, change func(map[string]any)) map[string]any {
+		body := map[string]any{"session": name, "principal": workloadsession.PersonPrefix + person, "runtime": workloadsession.RuntimeActor,
+			"issuer": issuer, "account": account, "workload_uid": actorUID, "thumbprint": thumbprint, "generation": 1}
+		if change != nil {
+			change(body)
+		}
+		return body
+	}
+	projectPod := func(body map[string]any) {
+		body["account"], body["principal"], body["runtime"], body["workload_uid"], body["thumbprint"] = "team-b", workloadsession.ProjectPrefix+"EXAMPLE", workloadsession.RuntimePod, podUID, ""
+	}
+	for _, row := range []struct {
+		name       string
+		caller     string
+		on         *workloadsession.Store
+		method     string
+		registered bool
+		change     func(map[string]any)
+		status     int
+		code       string
+	}{
+		{"a GET", owner, store, http.MethodGet, false, nil, http.StatusMethodNotAllowed, "INVALID_REQUEST"},
+		{"an unknown member", owner, store, http.MethodPost, false, func(b map[string]any) { b["extra"] = 1 }, http.StatusBadRequest, "INVALID_REQUEST"},
+		{"a session name with white space", owner, store, http.MethodPost, false, func(b map[string]any) { b["session"] = "ses one" }, http.StatusBadRequest, "SESSION_INVALID"},
+		{"a runtime of neither form", owner, store, http.MethodPost, false, func(b map[string]any) { b["runtime"] = "box" }, http.StatusBadRequest, "RUNTIME_INVALID"},
+		{"no workload", owner, store, http.MethodPost, false, func(b map[string]any) { b["workload_uid"] = "" }, http.StatusBadRequest, "WORKLOAD_UID_INVALID"},
+		{"a thumbprint of another shape", owner, store, http.MethodPost, false, func(b map[string]any) { b["thumbprint"] = "short" }, http.StatusBadRequest, "THUMBPRINT_INVALID"},
+		{"an actor with no thumbprint", owner, store, http.MethodPost, false, func(b map[string]any) { b["thumbprint"] = "" }, http.StatusBadRequest, "THUMBPRINT_REQUIRED"},
+		{"a negative generation", owner, store, http.MethodPost, false, func(b map[string]any) { b["generation"] = -1 }, http.StatusBadRequest, "GENERATION_INVALID"},
+		{"no generation", owner, store, http.MethodPost, false, func(b map[string]any) { delete(b, "generation") }, http.StatusBadRequest, "GENERATION_INVALID"},
+		{"an unlisted issuer", owner, store, http.MethodPost, false, func(b map[string]any) { b["issuer"] = "https://elsewhere.example" }, http.StatusForbidden, "ISSUER_NOT_LISTED"},
+		{"an unlisted account", owner, store, http.MethodPost, false, func(b map[string]any) { b["account"] = "team-c" }, http.StatusForbidden, "ACCOUNT_NOT_LISTED"},
+		{"a caller that does not own the account", otherOwner, store, http.MethodPost, false, nil, http.StatusForbidden, "OWNER_NOT_LISTED"},
+		{"another principal", owner, store, http.MethodPost, false, func(b map[string]any) { b["principal"] = workloadsession.PersonPrefix + "bob" }, http.StatusForbidden, "PRINCIPAL_NOT_LISTED"},
+		{"a pod under a project's account", otherOwner, store, http.MethodPost, false, projectPod, http.StatusBadRequest, "RUNTIME_INVALID"},
+		{"a session another account holds", otherOwner, store, http.MethodPost, true, func(b map[string]any) {
+			b["account"], b["principal"] = "team-b", workloadsession.ProjectPrefix+"EXAMPLE"
+		}, http.StatusConflict, "SESSION_HELD_BY_ANOTHER_ACCOUNT"},
+		{"the stored generation with other members", owner, store, http.MethodPost, true, func(b map[string]any) { b["workload_uid"] = "actor-2" }, http.StatusConflict, "GENERATION_REUSED"},
+		{"a store that fails", owner, broken, http.MethodPost, false, nil, http.StatusServiceUnavailable, "ASSIGNMENTS_UNAVAILABLE"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			name := session()
+			if row.registered {
+				first, _ := send(t, routes(store, owner).Register, http.MethodPost, registration(name, nil))
+				require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+			}
+			answer, code := send(t, routes(row.on, row.caller).Register, row.method, registration(name, row.change))
+			require.Equal(t, row.status, answer.Code, answer.Body.String())
+			require.Equal(t, row.code, code)
+			if row.status == http.StatusServiceUnavailable {
+				require.Equal(t, "1", answer.Header().Get("Retry-After"))
+			}
+			if !row.registered {
+				_, found, err := store.Read(t.Context(), store.DB, name, false)
+				require.NoError(t, err)
+				require.False(t, found, "a refused registration wrote its session")
+			}
+		})
+	}
+}
+
+func TestEachRefusalOfARelease(t *testing.T) {
+	t.Parallel()
+	store, routes := registrationRoutes(t)
+	held := session()
+	registered, _ := send(t, routes(store, owner).Register, http.MethodPost, map[string]any{"session": held, "principal": workloadsession.PersonPrefix + person,
+		"runtime": workloadsession.RuntimeActor, "issuer": issuer, "account": account, "workload_uid": actorUID, "thumbprint": thumbprint, "generation": 1})
+	require.Equal(t, http.StatusOK, registered.Code, registered.Body.String())
+	for _, row := range []struct {
+		name     string
+		caller   string
+		on       *workloadsession.Store
+		method   string
+		sessions []string
+		status   int
+		code     string
+	}{
+		{"a GET", owner, store, http.MethodGet, []string{held}, http.StatusMethodNotAllowed, "INVALID_REQUEST"},
+		{"no session", owner, store, http.MethodPost, []string{}, http.StatusBadRequest, "SESSIONS_INVALID"},
+		{"more sessions than one release takes", owner, store, http.MethodPost, make([]string, workloadsession.MaxReleaseSessions+1), http.StatusBadRequest, "SESSIONS_INVALID"},
+		{"a store that fails", owner, &workloadsession.Store{DB: store.DB, Table: `"no_such_table"`}, http.MethodPost, []string{held}, http.StatusServiceUnavailable, "ASSIGNMENTS_UNAVAILABLE"},
+		{"a caller that owns no account of the session", otherOwner, store, http.MethodPost, []string{held}, http.StatusOK, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answer, code := send(t, routes(row.on, row.caller).Release, row.method, map[string]any{"sessions": row.sessions})
+			require.Equal(t, row.status, answer.Code, answer.Body.String())
+			require.Equal(t, row.code, code)
+			stored, found, err := store.Read(t.Context(), store.DB, held, false)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.False(t, stored.Released, "a refused release released the session")
 		})
 	}
 }
