@@ -1,6 +1,9 @@
 package report
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // TaskTake requests custody at the readiness revision returned by the snapshot.
 type TaskTake struct {
@@ -222,24 +225,42 @@ type AttemptInput struct {
 	Attests bool   `json:"attests"`
 }
 
-// CoveringInputRevision chooses a saved revision that contains every attested revision.
-// A needed input may supply the revision without becoming an attestation target.
-// Reports and dependency edges must come from saved attempts in the repository being checked.
-func CoveringInputRevision(inputs []AttemptInput, lookup func(string) (string, []AttemptInput)) (string, bool) {
+// InputRevision gives the saved report and inputs of an attempt for checkout selection.
+type InputRevision struct {
+	Head       string
+	Repository string
+	Inputs     []AttemptInput
+	Delivered  bool
+}
+
+// CoveringInputRevision selects a saved revision that contains every undelivered attested revision.
+// A needed input can supply that revision. If all reports have landed, use the last attested report.
+func CoveringInputRevision(inputs []AttemptInput, repository string, lookup func(string) (InputRevision, bool)) (string, bool) {
 	required := map[string]bool{}
-	var revision string
+	var revision, lastReported string
 	for _, input := range inputs {
 		if !input.Attests {
 			continue
 		}
-		head, _ := lookup(input.Attempt)
-		if head == "" {
+		source, reported := lookup(input.Attempt)
+		if reported {
+			lastReported = source.Head
+		}
+		if source.Delivered || source.Head == "" {
+			continue
+		}
+		if repository == "" {
+			repository = source.Repository
+		} else if source.Repository != "" && !strings.EqualFold(repository, source.Repository) {
 			return "", false
 		}
-		required[head] = true
-		revision = head
+		required[source.Head] = true
+		revision = source.Head
 	}
-	if len(required) <= 1 {
+	if len(required) == 0 {
+		return lastReported, true
+	}
+	if len(required) == 1 {
 		return revision, true
 	}
 
@@ -249,8 +270,8 @@ func CoveringInputRevision(inputs []AttemptInput, lookup func(string) (string, [
 	}
 	var candidates []candidate
 	for _, input := range inputs {
-		head, _ := lookup(input.Attempt)
-		if head == "" {
+		source, _ := lookup(input.Attempt)
+		if source.Delivered || source.Head == "" {
 			continue
 		}
 		seen, contained := map[string]bool{}, map[string]bool{}
@@ -260,11 +281,14 @@ func CoveringInputRevision(inputs []AttemptInput, lookup func(string) (string, [
 				return
 			}
 			seen[id] = true
-			revision, edges := lookup(id)
-			if revision != "" {
-				contained[revision] = true
+			source, _ := lookup(id)
+			if source.Repository != "" && !strings.EqualFold(repository, source.Repository) {
+				return
 			}
-			for _, edge := range edges {
+			if !source.Delivered && source.Head != "" {
+				contained[source.Head] = true
+			}
+			for _, edge := range source.Inputs {
 				visit(edge.Attempt)
 			}
 		}
@@ -274,7 +298,7 @@ func CoveringInputRevision(inputs []AttemptInput, lookup func(string) (string, [
 			covers = covers && contained[requiredHead]
 		}
 		if covers {
-			candidates = append(candidates, candidate{head, contained})
+			candidates = append(candidates, candidate{source.Head, contained})
 		}
 	}
 

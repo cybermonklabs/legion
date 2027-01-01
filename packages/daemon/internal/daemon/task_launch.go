@@ -971,14 +971,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
 		}
-		refused, err := m.RefuseTaskStart(ctx, c.Generation, bindingErr)
-		if errors.Is(err, supervise.ErrStopHolds) {
-			return nil
-		}
-		if err != nil || !refused {
-			return err
-		}
-		return w.noticeTaskLaunchFailure(ctx, m.View().Claim, launch)
+		return w.noticeTaskPlacementRefused(ctx, c.Role, launch, bindingErr)
 	}
 	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		retained := false
@@ -1759,59 +1752,70 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	if b.PullRequest != 0 {
 		return b, nil
 	}
-	revision, err := taskAttestedInputRevision(snapshot, attempt, b.Repository)
+	if len(attempt.Launches) != 0 {
+		prior := attempt.Launches[len(attempt.Launches)-1]
+		if p := prior.Placement; prior.Number < saved.Launch && prior.EndResult != report.CheckoutMismatch && p != nil {
+			b.Repository, b.Revision, b.PullRequest = p.Repository, p.Revision, p.PullRequest
+			return b, nil
+		}
+	}
+	revision, err := attestedTaskRevision(snapshot, attempt, b.Repository)
 	b.Revision = revision
 	return b, err
 }
 
-func taskAttestedInputRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt, repository string) (string, error) {
+func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt, repository string) (string, error) {
 	defaultRepository := ""
 	if snapshot.Repository != nil {
 		defaultRepository = *snapshot.Repository
 	}
-	sourceRepository := func(source dispatch.WorkflowAttempt) string {
-		if source.Report != nil && source.Report.PullRequest != nil {
-			return source.Report.PullRequest.Repository
-		}
-		repo := cmp.Or(source.Definition.Repository, defaultRepository)
-		if source.Report != nil {
-			for _, launch := range source.Launches {
-				if launch.Number == source.Report.Launch && launch.Placement != nil {
-					return cmp.Or(launch.Placement.Repository, repo)
-				}
-			}
-		}
-		return repo
-	}
-	revision, covered := report.CoveringInputRevision(check.Inputs, func(id string) (string, []report.AttemptInput) {
+	lookup := func(id string) (report.InputRevision, bool) {
 		source, found := taskAttemptOf(snapshot, id)
-		if !found || source.Report == nil {
-			return "", nil
+		if !found {
+			return report.InputRevision{}, false
 		}
-		if repo := sourceRepository(source); repo != "" && repository != "" && !strings.EqualFold(repo, repository) {
-			return "", nil
+		input := report.InputRevision{Repository: cmp.Or(source.Definition.Repository, defaultRepository), Inputs: source.Inputs, Delivered: source.Delivered}
+		if source.Report == nil {
+			return input, false
 		}
-		return source.Report.Commit, source.Inputs
-	})
-	if covered {
+		input.Head = source.Report.Commit
+		if p := taskBindingPlace(snapshot, claim.TaskLaunch{Attempt: source.ID, Launch: source.Report.Launch}); p != nil {
+			input.Repository = cmp.Or(p.Repository, input.Repository)
+		}
+		if p := source.Report.PullRequest; p != nil {
+			input.Repository = cmp.Or(p.Repository, input.Repository)
+		}
+		return input, true
+	}
+	if revision, covered := report.CoveringInputRevision(check.Inputs, repository, lookup); covered {
 		return revision, nil
 	}
 
+	repositories := map[string]bool{}
+	if repository != "" {
+		repositories[strings.ToLower(repository)] = true
+	}
 	var names []string
-	for _, input := range check.Inputs {
-		if !input.Attests {
+	for _, edge := range check.Inputs {
+		if !edge.Attests {
 			continue
 		}
-		source, found := taskAttemptOf(snapshot, input.Attempt)
-		if !found {
-			names = append(names, input.Attempt)
+		input, _ := lookup(edge.Attempt)
+		if input.Delivered || input.Head == "" {
 			continue
 		}
-		names = append(names, cmp.Or(source.Task, source.Definition.ID, source.TaskKey, source.ID))
+		target, _ := taskAttemptOf(snapshot, edge.Attempt)
+		names = append(names, cmp.Or(target.Task, target.Definition.ID, target.TaskKey, target.ID))
+		if input.Repository != "" {
+			repositories[strings.ToLower(input.Repository)] = true
+		}
 	}
 	slices.Sort(names)
-	task, inputs := cmp.Or(check.Task, check.Definition.ID, check.TaskKey, check.ID), strings.Join(names, ", ")
-	return "", fmt.Errorf("task %q attests inputs %s with no unique saved revision that covers them", task, inputs)
+	task, inputs := cmp.Or(check.Task, check.Definition.ID), strings.Join(names, ", ")
+	if len(repositories) > 1 {
+		return "", fmt.Errorf("task %q attests inputs %s in different repositories. Give each repository its own check", task, inputs)
+	}
+	return "", fmt.Errorf("task %q attests inputs %s at different revisions and none contains the others. Add a task that joins them and include it in attests, or set pull_request on the check", task, inputs)
 }
 
 func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {

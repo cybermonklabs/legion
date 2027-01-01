@@ -232,6 +232,46 @@ func TestTaskTesterUsesTheRevisionOfItsNeededJoin(t *testing.T) {
 	}
 }
 
+func TestTaskTesterChecksOpenWorkBesideADeliveredInput(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "a", "role": "implementer", "merges": false},
+		map[string]any{"id": "b", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b"}})
+	const openPull = apitest.SettlementPull + 1
+	producer := f.Worker(t, "session-producer")
+	a := publishTaskWork(t, f, producer, "a", apitest.SettlementPull, apitest.TaskWorkflowHead)
+	b := publishTaskWork(t, f, producer, "b", openPull, apitest.LifecycleNextHead)
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull,
+		apitest.TaskWorkflowHead, f.Issue.Key, "main", strings.Repeat("e", 40))
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	view := f.Workflow(t)
+	if !apitest.TaskAttemptIn(t, view, a.Run).Delivered || apitest.TaskAttemptIn(t, view, b.Run).Delivered {
+		t.Fatal("expected a delivered and b open before taking the tester")
+	}
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-tester")
+	binding := f.ConfirmRevision(t, attempt, worker, apitest.LifecycleNextHead)
+	bound := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	if len(bound.Inputs) != 2 || !slices.Contains(bound.Inputs, workflowstore.AttemptInput{Attempt: a.Run, Attests: true}) ||
+		!slices.Contains(bound.Inputs, workflowstore.AttemptInput{Attempt: b.Run, Attests: true}) {
+		t.Fatalf("tester inputs = %+v, want the exact attempts for a and b", bound.Inputs)
+	}
+	if launch := bound.LatestLaunch(); launch == nil || launch.Placement == nil ||
+		launch.Placement.PullRequest != 0 || launch.Placement.Revision != apitest.LifecycleNextHead {
+		t.Fatalf("tester was not bound by revision to b: %+v", bound)
+	}
+	publishTesterHeads(t, f, taskTesterHead(apitest.LifecycleNextHead, openPull,
+		*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})))
+	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{
+		Summary: "Checked the open work", Commit: apitest.LifecycleNextHead, Verdict: "pass", Body: "{}",
+	})
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	if got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !got.PassStands || got.TestedCommit != apitest.LifecycleNextHead {
+		t.Fatalf("the tester's pass did not stand at the revision of b: %+v", got)
+	}
+}
+
 func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t,
