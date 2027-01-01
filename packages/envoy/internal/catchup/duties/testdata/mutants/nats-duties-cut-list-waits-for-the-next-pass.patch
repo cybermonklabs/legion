@@ -1,0 +1,14 @@
+# nats-duties-cut-list-waits-for-the-next-pass: a list whose writing a new login cuts is left for 5 minutes, although its writer has only 5 seconds.
+# package: ./internal/catchup/duties/
+# must fail: TestAListThatANewLoginCutsIsFinishedInTheSamePass
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -91,7 +91,7 @@
+ 			case !reached[i]:
+ 				left = append(left, session)
+ 			case errors.Is(errs[i], lists.ErrBeingWritten):
+-				open = append(open, session)
++				failures.add(errs[i])
+ 			default:
+ 				failures.add(errs[i])
+ 			}

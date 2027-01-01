@@ -45,11 +45,14 @@ func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID,
 	return s.intendMerge(ctx, repo, staging, unit, main, "", "")
 }
 
-func (s *Store) IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []mergebot.Member, main, reason string) error {
+func (s *Store) IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []mergebot.Member, main, kind, reason string) error {
+	if !slices.Contains(mergebot.RefusalKinds, kind) {
+		return fmt.Errorf("a merge refusal of kind %q is none of %v", kind, mergebot.RefusalKinds)
+	}
 	if reason == "" {
 		return errors.New("a merge refusal needs a reason")
 	}
-	_, err := s.intendMerge(ctx, repo, staging, unit, main, mergebot.RefusedMergedOutside, reason)
+	_, err := s.intendMerge(ctx, repo, staging, unit, main, kind, reason)
 	return err
 }
 
@@ -252,7 +255,7 @@ func (s *Store) RecordLayerMerges(ctx context.Context, id int64, layers []mergeb
 	})
 }
 
-func (s *Store) PlanFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer, reason string) (mergebot.MergeAction, error) {
+func (s *Store) PlanFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer, reason, call string) (mergebot.MergeAction, error) {
 	if reason == "" {
 		return mergebot.MergeAction{}, errors.New("a merge failure plan needs its reason")
 	}
@@ -266,7 +269,7 @@ func (s *Store) PlanFailure(ctx context.Context, id int64, layers []mergebot.Mer
 			if !a.ConfirmedAt.IsZero() || a.Action == mergebot.MergeFailurePosted {
 				return fmt.Errorf("merge %d is already settled", id)
 			}
-			plan := mergebot.MergeFailurePlan{Reason: reason, CallEndedAt: a.FailurePlan.CallEndedAt}
+			plan := mergebot.MergeFailurePlan{Reason: reason, CallEndedAt: a.FailurePlan.CallEndedAt, CallKind: call}
 			for _, layer := range written {
 				if !layer.ObservedMerged && layer.Commit == "" {
 					plan.Heads = append(plan.Heads, layer.Head)
@@ -561,8 +564,7 @@ func stopLandingTx(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUI
 }
 
 // RecordLandingDepartures records, in one transaction, that members left their landing: a member
-// and the stack layers above it leave together or not at all. When they are the last members to
-// settle, the main build intent of the merges already confirmed is due.
+// and the stack layers above it leave together or not at all.
 func (s *Store) RecordLandingDepartures(ctx context.Context, left []mergebot.StagingLeft) error {
 	if len(left) == 0 {
 		return nil
@@ -575,7 +577,7 @@ func (s *Store) RecordLandingDepartures(ctx context.Context, left []mergebot.Sta
 				return err
 			}
 		}
-		return appendLandingMainIntent(ctx, tx, left[0].Repo, left[0].Staging)
+		return nil
 	})
 }
 
@@ -597,6 +599,11 @@ func (s *Store) LandingDepartures(ctx context.Context, repo string, staging uuid
 	return out, rows.Err()
 }
 
+const everyStagingMemberMerged = `not exists (select 1 from jsonb_array_elements(s.members) m
+	where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null and l->>'commit'<>''
+		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head'))`
+
 const everyStagingMemberSettled = `not exists (select 1 from jsonb_array_elements(s.members) m
 	where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
 		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null and l->>'commit'<>''
@@ -607,11 +614,22 @@ const everyStagingMemberSettled = `not exists (select 1 from jsonb_array_element
 const openSuccessfulLanding = `s.repo=$1 and s.id=$2 and s.ended_at is null and s.discarded_at is null and s.landing_failure=''
 	and s.verdict in ('passed','lands') and ` + everyStagingMemberSettled
 
+// FinishLanding ends the staging in flight as landed, once each of its members merged or left. Where a
+// member left, it also writes the main build intent of the last merge: a build that reads no
+// departure still merges the member that left, and its own confirmation then writes that intent.
 func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
-	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_stagings s set ended_at=clock_timestamp() where `+openSuccessfulLanding+`
-		and (not (`+landBuildStaging+`) or not exists (`+confirmedLandingMerge+`) or exists (
-			select 1 from merge_bot_build_journal i cross join `+confirmedLastLayer+`
-			where (i.repo,i.staging)=(s.repo,s.id) and `+boundMainBuildIntent+`
-		))`, repo, staging)
-	return tag.RowsAffected() == 1, err
+	finished := false
+	err := inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		if err := appendFinishedMainIntent(ctx, tx, repo, staging); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings s set ended_at=clock_timestamp() where `+openSuccessfulLanding+`
+			and (not (`+landBuildStaging+`) or not exists (`+confirmedLandingMerge+`) or exists (
+				select 1 from merge_bot_build_journal i cross join `+confirmedLastLayer+`
+				where (i.repo,i.staging)=(s.repo,s.id) and `+boundMainBuildIntent+`
+			))`, repo, staging)
+		finished = tag.RowsAffected() == 1
+		return err
+	})
+	return finished && err == nil, err
 }

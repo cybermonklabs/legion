@@ -422,7 +422,7 @@ func (r *StoreWriterRig) IssuePatchForRun() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindIssue, ID: r.Issue},
 				Write: func() error {
-					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodPatch, "/api/v1/issues/"+r.Issue,
+					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodPatch, "/api/v2/issues/"+r.Issue,
 						map[string]any{"labels": labels}, login, run.ID), http.StatusOK)
 				},
 			}
@@ -851,7 +851,7 @@ func (r *StoreWriterRig) IssueCreate() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: r.heldBlockNode(graphstore.ArtifactRefKey(key, r.project, "", "spec")),
 				Write: func() error {
-					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues", map[string]any{
+					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v2/issues", map[string]any{
 						"project": r.project, "title": title, "spec": "# Spec\n\n" + apitest.HeldBlockMarkdown("What "+title+" holds."), "force": true,
 					}, "alice"), http.StatusCreated)
 				},
@@ -957,7 +957,7 @@ func RequireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *Sto
 		run := writer.Ready(t, ctx)
 		holder, release := rig.beginHolder(t, ctx)
 		step.Hold(t, ctx, holder, run)
-		backend := rig.callBackend(t, ctx)
+		backend := apitest.SingleConnectionBackend(t, ctx, rig.CallStore)
 		done := make(chan error, 1)
 		go func() { done <- run.Write() }()
 		rig.waitQueued(t, holder, backend, done, writer.Name+" held at "+step.Name)
@@ -1115,16 +1115,6 @@ func (r *StoreWriterRig) usedSession(t *testing.T, ctx context.Context, prefix s
 		t.Fatalf("record the first use of %s: %v", session, err)
 	}
 	return session
-}
-
-func (r *StoreWriterRig) callBackend(t *testing.T, ctx context.Context) uint32 {
-	t.Helper()
-	conn, err := r.CallStore.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the write's connection: %v", err)
-	}
-	defer conn.Release()
-	return conn.Conn().PgConn().PID()
 }
 
 func (r *StoreWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx, func()) {

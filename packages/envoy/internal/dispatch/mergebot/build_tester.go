@@ -823,14 +823,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 		}
 		read = read.forDecision()
 	}
-	notReady, _, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run)
-	if pending {
-		return false, errPeerReadPending
-	}
-	if !judged {
-		return false, nil
-	}
-	result := GroupResult{Push: push, Attempt: push.N, At: dbNow, NotReady: notReady, Passed: read.State == BuildPassed,
+	result := GroupResult{Push: push, Attempt: push.N, At: dbNow, Passed: read.State == BuildPassed, NoResult: read.State == BuildNoResult,
 		SecondRun: !t.SecondRuns || secondRunPushed(s, push), MissingOutput: read.MissingTestOutputs, MissingUnlisted: read.missingUnlisted(),
 		TargetsUnlisted: read.TargetsUnlisted}
 	if read.State != BuildPassed {
@@ -839,32 +832,31 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	for _, job := range read.Failures.Jobs {
 		result.Failed = append(append(result.Failed, job.Failed...), job.Blocked...)
 	}
-	switch read.State {
-	case BuildFailed:
-		if result.Cause, err = t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, result, dbNow, cache); errors.Is(err, errPinnedBaseLost) {
-			t.log().Warn("dispatch: merge bot: the base builds of a first run's cause stayed unreadable or changed; the staging stalls",
-				"repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
-			return b.endRun(ctx, s, GroupResult{Push: push, At: dbNow, Stalled: pinnedBaseStall})
-		} else if errors.Is(err, ErrBuildCauseSuperseded) {
-			return true, nil
-		} else if err != nil {
-			return false, err
-		}
-		if result.Cause.Unknown == BuildCausePendingSecondRun {
-			if !secondRunDue(result) {
-				return false, errPeerReadPending
-			}
-		} else {
-			result.SecondRun = true
-			if result.PriorUnknown, err = b.priorUnknown(ctx, s); err != nil {
-				return false, err
-			}
-		}
-	case BuildNoResult:
+	if result.NoResult && !read.Replayed {
 		t.log().Warn("dispatch: merge bot: build-service run has no result", "repo", s.Repo, "staging", s.ID, "push", push.N, "reason", read.Reason)
-		result.NoResult = true
 	}
-	return b.endRun(ctx, s, result)
+	moved, err := b.endTestedRun(ctx, s, result, func(r *GroupResult) error {
+		cause, err := t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, *r, dbNow, cache)
+		if err != nil {
+			return err
+		}
+		r.Cause = cause
+		if cause.Unknown != BuildCausePendingSecondRun {
+			r.SecondRun = true
+		} else if !secondRunDue(*r) {
+			return errPeerReadPending
+		}
+		return nil
+	}, false)
+	if errors.Is(err, errPinnedBaseLost) {
+		t.log().Warn("dispatch: merge bot: the base builds of a first run's cause stayed unreadable or changed; the staging stalls",
+			"repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
+		return b.endRun(ctx, s, GroupResult{Push: push, At: dbNow, Stalled: pinnedBaseStall})
+	}
+	if errors.Is(err, ErrBuildCauseSuperseded) {
+		return true, nil
+	}
+	return moved, err
 }
 
 // BuildCausePendingSecondRun identifies an interim cause that records the base comparison.

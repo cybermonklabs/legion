@@ -73,7 +73,7 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 			return err
 		}},
 		{write: "PlanFailure", call: func(ctx context.Context, s *mergebotstore.Store, _ mergebot.Staging, id int64, layers []mergebot.MergeLayer) error {
-			_, err := s.PlanFailure(ctx, id, layers, "stopped")
+			_, err := s.PlanFailure(ctx, id, layers, "stopped", "")
 			return err
 		}},
 		{write: "SetFailurePostAttempt", planned: true, call: func(ctx context.Context, s *mergebotstore.Store, _ mergebot.Staging, id int64, _ []mergebot.MergeLayer) error {
@@ -118,7 +118,7 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 			}
 			layers := []mergebot.MergeLayer{{Number: 1, Head: "head-1"}}
 			if tc.planned {
-				if _, err := s.PlanFailure(t.Context(), id, layers, "stopped"); err != nil {
+				if _, err := s.PlanFailure(t.Context(), id, layers, "stopped", ""); err != nil {
 					t.Fatal(err)
 				}
 			}

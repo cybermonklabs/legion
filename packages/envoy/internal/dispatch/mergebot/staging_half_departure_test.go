@@ -25,7 +25,7 @@ func readHalfDeparture(t *testing.T, r *stagingRig, split uuid.UUID, number int)
 	t.Helper()
 	var d halfDeparture
 	var count int
-	if err := r.p.QueryRow(t.Context(), `select count(*),coalesce(max(l.reason),''),coalesce(max(l.head),''),coalesce(max(l.test),''),coalesce(bool_or(t.repo is not null),false)
+	if err := r.p.QueryRow(t.Context(), `select count(*),coalesce(max(l.reason),''),coalesce(max(l.head),''),coalesce(max(l.test),''),coalesce(bool_or(t.told_at is not null),false)
 		from merge_bot_staging_left l left join merge_bot_tells t on t.repo=l.repo and t.staging=l.staging and t.number=l.number and t.head=l.head
 		where l.repo=$1 and l.staging=$2 and l.number=$3`, stagingRepo, split, number).Scan(&count, &d.reason, &d.head, &d.test, &d.told); err != nil {
 		t.Fatal(err)

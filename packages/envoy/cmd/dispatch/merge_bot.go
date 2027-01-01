@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -102,8 +103,16 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	if writer.grants != nil {
 		reads = reads.WithWriterApp(brokertokens.WriterAppID, brokertokens.WriterAppSlug)
 	}
+	if pool != nil {
+		reads = reads.WithStoredRuns(func(ctx context.Context, repo, sha, event string) (cievents.StoredRuns, error) {
+			return cievents.WorkflowRunsAt(ctx, pool, repo, sha, mergebotgithub.CIWorkflow, event)
+		})
+	}
 	stagingReads := reads.ForStaging(slog.Default())
 	teller := apiMoveDelivery.NewMergeBotTeller(deps)
+	if gitHub != nil {
+		teller = teller.WithPullRequestComments(mergebotgithub.NewPullRequestComments(gitHub))
+	}
 	records = records.WithMainFailureWriter(teller.MainFailureWriter(boot.MergeBotMainFailureDocument, reads.LastPackageCommit)).
 		WithFlakyTestWriter(teller.FlakyTestWriter(boot.MergeBotMainFailureDocument, reads.LastPackageCommit))
 	bot := &mergebot.Bot{
@@ -133,11 +142,17 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	return bot
 }
 
-func startMergeBotLoop(bot *mergebot.Bot, repos []string, start func()) {
+func startMergeBotLoop(ctx context.Context, runner *jobRunner, bot *mergebot.Bot, repos []string) <-chan struct{} {
 	for _, repo := range repos {
 		if bot.WantsJudgement(repo) {
-			start()
-			return
+			return runner.startTrackedJob(jobMergeBot, func() {
+				if bot.BuildTester != nil {
+					go bot.BuildTester.Watch(ctx, bot.Wake)
+				}
+				go bot.RunMainFailureRecords(ctx)
+				bot.Run(ctx)
+			})
 		}
 	}
+	return nil
 }

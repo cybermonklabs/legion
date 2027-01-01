@@ -4,6 +4,10 @@ package delivery_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,10 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -27,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func newTellerCase(t *testing.T, mode string) (*delivery.MergeBotTeller, *store.Store, mergebot.StagingLeft) {
@@ -188,6 +195,27 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 	}
 }
 
+func TestATellReturnsOnceItsHeldTreeStoreEnded(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newTellerCase(t, mergebot.ModeStage)
+	holder := apitest.LockedTable(t, database, "text_trees")
+	told := make(chan error, 1)
+	go func() {
+		_, err := teller.Tell(context.Background(), left)
+		told <- err
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	testwait.Quiet(t, "the tell's return", told, apitest.HeldTreeStoreQuiet,
+		"the tell's tree store waits on the test's lock of text_trees, and no state shows a return that the store's end did not precede")
+	apitest.ReleaseLock(t, holder)
+	if err := testwait.Receive(t, "the tell to return once its tree store ended", told); err != nil {
+		t.Fatalf("Tell: %v", err)
+	}
+	if stored := apitest.CountRows(t, database, `select count(*) from text_trees`); stored == 0 {
+		t.Fatal("the tell returned with no display tree stored, want its tree store ended before it returned")
+	}
+}
+
 func TestMergeBotTellerRollsBackAQueuedCommentFailure(t *testing.T) {
 	t.Parallel()
 	teller, database, left := newTellerCase(t, mergebot.ModeStage)
@@ -198,8 +226,12 @@ func TestMergeBotTellerRollsBackAQueuedCommentFailure(t *testing.T) {
 		t.Fatalf("refused Tell = %t %v", told, err)
 	}
 	var n int
-	if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from merge_bot_tells)+(select count(*) from comments)+(select count(*) from events where type='comment.created')`).Scan(&n); err != nil || n != 0 {
+	if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from merge_bot_tells where told_at is not null)+(select count(*) from comments)+(select count(*) from events where type='comment.created')`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("failed transaction left %d rows: %v", n, err)
+	}
+	var tries int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_tells where told_at is null and failed_at is not null and failure<>''`).Scan(&tries); err != nil || tries != 1 {
+		t.Fatalf("merge_bot_tells holds %d untold rows with a failure after the failed transaction (%v); want the one try", tries, err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `alter table comments drop constraint planted_tell_failure`); err != nil {
 		t.Fatal(err)
@@ -322,5 +354,142 @@ func TestMergeBotTellPrintsTheBuildFailuresLogLine(t *testing.T) {
 	plain.Log = ""
 	if body, err := delivery.MergeBotTellBodyForTest(plain, mergebot.ModeLand); err != nil || strings.Contains(body, "Log line") {
 		t.Fatalf("a departure with no log line: %q, %v", body, err)
+	}
+}
+
+type failingComments struct {
+	err    error
+	writes int
+}
+
+func (c *failingComments) AppIdentity(context.Context) (int64, string, error) {
+	return 7341, "dispatch-merge-bot", nil
+}
+
+func (c *failingComments) Comments(context.Context, string, int) ([]githubapp.IssueComment, error) {
+	return nil, nil
+}
+
+func (c *failingComments) Comment(context.Context, string, int, string) (githubapp.IssueComment, error) {
+	c.writes++
+	return githubapp.IssueComment{}, c.err
+}
+
+func TestMergeBotTellerGivesUpOnlyWhenGitHubRefusesTheComment(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		err     error
+		refused bool
+	}{
+		{"no_pull_requests_write", fmt.Errorf("mint: %w", &githubapp.PullRequestsGrantError{InstallationID: 1}), true},
+		{"forbidden", fmt.Errorf("POST comments: %w", &githubapp.StatusError{Status: http.StatusForbidden, Body: `{"message":"Resource not accessible by integration"}`}), true},
+		{"not_found", &githubapp.StatusError{Status: http.StatusNotFound, Body: `{"message":"Not Found"}`}, true},
+		{"gone", &githubapp.StatusError{Status: http.StatusGone, Body: `{"message":"Issues are disabled for this repo"}`}, true},
+		{"spammed", &githubapp.StatusError{Status: http.StatusUnprocessableEntity, Body: `{"message":"Validation Failed","errors":["The endpoint has been spammed."]}`}, false},
+		{"server_error", &githubapp.StatusError{Status: http.StatusBadGateway}, false},
+		{"unauthorized", &githubapp.StatusError{Status: http.StatusUnauthorized, Body: `{"message":"Bad credentials"}`}, false},
+		{"rate_limited", &githubapp.RateLimitError{Status: http.StatusForbidden, Wait: time.Minute}, false},
+		{"secondary_rate_limit", fmt.Errorf("POST comments: %w", &githubapp.RateLimitError{Status: http.StatusForbidden, Wait: 30 * time.Second, Body: `{"message":"You have exceeded a secondary rate limit."}`}), false},
+		{"proxy_did_not_forward", &githubapp.StatusError{Status: http.StatusForbidden, ProxyNotForwarded: true}, false},
+		{"no_answer", errors.New("connection reset by peer"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) { l.IssueKey = "" })
+			comments := &failingComments{err: tc.err}
+			teller.WithPullRequestComments(comments)
+			told, err := teller.Tell(t.Context(), left)
+			if tc.refused && (told || err != nil) {
+				t.Fatalf("Tell over GitHub's refusal %v = %t, %v; want no comment and no error, the refusal recorded", tc.err, told, err)
+			}
+			if !tc.refused && (told || !errors.Is(err, tc.err)) {
+				t.Fatalf("Tell over the answer %v = %t, %v; want that answer's error", tc.err, told, err)
+			}
+			if comments.writes != 1 {
+				t.Fatalf("Tell wrote the comment %d times; want one write", comments.writes)
+			}
+			untold, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pending := len(untold) == 1 && untold[0].Number == left.Number; pending == tc.refused {
+				t.Fatalf("departures to tell after the answer %v = %+v; want the departure still to tell: %t", tc.err, untold, !tc.refused)
+			}
+			var rows int
+			var comment *string
+			if err := database.Pool.QueryRow(t.Context(), `select count(*), max(comment_id) from merge_bot_tells where repo=$1 and number=$2 and head=$3 and staging=$4 and told_at is not null`,
+				left.Repo, left.Number, left.Head, left.Staging).Scan(&rows, &comment); err != nil {
+				t.Fatal(err)
+			}
+			if (rows == 1 && comment == nil) != tc.refused || rows > 1 {
+				t.Fatalf("after the answer %v merge_bot_tells holds %d rows of the departure, comment %v; want it recorded as told with no comment: %t", tc.err, rows, comment, tc.refused)
+			}
+		})
+	}
+}
+
+func TestMergeBotTellerReadsANewUnitNoticePastAHundredItCannotTell(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		err     error
+		refused bool
+	}{
+		{"refused", &githubapp.StatusError{Status: http.StatusForbidden, Body: `{"message":"Resource not accessible by integration"}`}, true},
+		{"failing", &githubapp.StatusError{Status: http.StatusBadGateway}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) { l.IssueKey = "" })
+			teller.WithPullRequestComments(&failingComments{err: tc.err})
+			unit := func(n int) string { return fmt.Sprintf("00000000-0000-7000-8000-%012d", n) }
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,unknown_reason,ended_at)
+				select s.repo,('00000000-0000-7000-8000-'||lpad(n::text,12,'0'))::uuid,s.group_id,'base',
+					jsonb_build_array(jsonb_build_object('number',2000+n,'head','unit-'||n)),'[]','unknown','unreadable',now()
+				from merge_bot_stagings s cross join generate_series(1,101) n where s.repo=$1 and s.id=$2`, left.Repo, left.Staging); err != nil {
+				t.Fatal(err)
+			}
+			untold, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 100)
+			if err != nil || len(untold) != 100 {
+				t.Fatalf("first read of the notices to tell = %d, %v; want 100", len(untold), err)
+			}
+			for _, l := range untold {
+				told, err := teller.Tell(t.Context(), l)
+				if told || (err == nil) != tc.refused {
+					t.Fatalf("Tell #%d in %s = %t, %v; want no comment, and an error unless GitHub refused the comment for good (%v)", l.Number, l.Staging, told, err, tc.err)
+				}
+			}
+			var refused int
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_tells where repo=$1 and number between 2001 and 2100 and comment_id is null and told_at is not null`,
+				left.Repo).Scan(&refused); err != nil || (refused == 100) != tc.refused || (refused != 0 && refused != 100) {
+				t.Fatalf("%d of the 100 unit notices are recorded as told with no comment (%v); want all of them where GitHub refused, else none", refused, err)
+			}
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,unknown_reason,ended_at)
+				select repo,$3::uuid,group_id,'base','[{"number":3999,"head":"unit-new"}]','[]','unknown','unreadable',now()
+				from merge_bot_stagings where repo=$1 and id=$2`, left.Repo, left.Staging, unit(9999)); err != nil {
+				t.Fatal(err)
+			}
+			untold, err = mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var numbers []int
+			for _, l := range untold {
+				numbers = append(numbers, l.Number)
+			}
+			if !slices.Contains(numbers, 3999) || !slices.Contains(numbers, 2101) {
+				t.Fatalf("notices to tell after 100 failed = %v; want the new unit's #3999 and #2101, which no try failed", numbers)
+			}
+			failed := slices.ContainsFunc(numbers, func(n int) bool { return n > 2000 && n <= 2100 })
+			if tc.refused && failed {
+				t.Fatalf("notices to tell after GitHub refused 100 = %v; want none of the refused", numbers)
+			}
+			if !tc.refused && (!failed || len(numbers) != 100) {
+				t.Fatalf("notices to tell after 100 failed for a time = %v; want 100, the failed ones tried again after the new ones", numbers)
+			}
+		})
 	}
 }

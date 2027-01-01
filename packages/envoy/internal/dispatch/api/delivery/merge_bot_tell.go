@@ -5,15 +5,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -41,11 +46,7 @@ type PullRequestComments interface {
 }
 
 func NewMergeBotTeller(deps core.Deps) *MergeBotTeller {
-	t := &MergeBotTeller{s: (&Server{Server: &core.Server{Deps: deps}}).Server}
-	if deps.GitHub != nil {
-		t.comments = appPullRequestComments{deps.GitHub}
-	}
-	return t
+	return &MergeBotTeller{s: (&Server{Server: &core.Server{Deps: deps}}).Server}
 }
 
 // WithPullRequestComments makes t write the comment of a member with no issue through comments.
@@ -54,98 +55,144 @@ func (t *MergeBotTeller) WithPullRequestComments(comments PullRequestComments) *
 	return t
 }
 
-type appPullRequestComments struct{ c *githubapp.Client }
-
-func (a appPullRequestComments) Comments(ctx context.Context, repo string, number int) ([]githubapp.IssueComment, error) {
-	owner, name, _ := strings.Cut(repo, "/")
-	token, err := a.c.RepositoryToken(ctx, owner, name)
-	if err != nil {
-		return nil, err
-	}
-	return a.c.ListIssueCommentsSince(ctx, token, owner, name, number, time.Time{})
-}
-
-func (a appPullRequestComments) Comment(ctx context.Context, repo string, number int, body string) (githubapp.IssueComment, error) {
-	owner, name, _ := strings.Cut(repo, "/")
-	token, _, err := a.c.RepositoryPullRequestsToken(ctx, owner, name)
-	if err != nil {
-		return githubapp.IssueComment{}, err
-	}
-	return a.c.CreateIssueComment(ctx, token, owner, name, number, body)
-}
-
-func (a appPullRequestComments) AppIdentity(ctx context.Context) (int64, string, error) {
-	return a.c.AppIdentity(ctx)
-}
-
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
+	var told bool
+	var err error
 	if left.IssueKey == "" && left.Reason != mergebot.LeftFromFork {
-		return t.tellPullRequest(ctx, left)
+		told, err = t.tellPullRequest(ctx, left)
+	} else {
+		told, err = docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
+			return t.tellUnderSchema(ctx, left)
+		})
 	}
-	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
-		return t.tellUnderSchema(ctx, left)
-	})
+	switch {
+	case err == nil:
+		return told, nil
+	case gitHubRefusedTell(err):
+		return false, t.recordTellRefusal(ctx, left, err)
+	default:
+		return told, errors.Join(err, t.recordTellFailure(ctx, left, err))
+	}
 }
 
-func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
-	s := t.s
-	tx, err := s.Begin(ctx)
+func (t *MergeBotTeller) recordTellRefusal(ctx context.Context, left mergebot.StagingLeft, refusal error) error {
+	tx, err := t.s.Begin(ctx)
 	if err != nil {
-		return false, err
+		return errors.Join(refusal, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if left.IssueKey != "" {
-		if err := core.LockPatchOwners(ctx, tx, left.IssueKey); err != nil {
-			return false, err
-		}
+	if _, err := mergebotstore.InsertTellTx(ctx, tx, left, ""); err != nil {
+		return errors.Join(refusal, err)
 	}
-	quiet := left.IssueKey == ""
-	if !quiet && mergeBotForkNotice(left) {
-		if quiet, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
-			return false, err
-		}
+	if err := tx.Commit(ctx); err != nil {
+		return errors.Join(refusal, err)
 	}
-	inserted, err := mergebotstore.InsertTellTx(ctx, tx, left, "")
-	if err != nil || !inserted {
-		return false, err
+	t.s.Log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the departure comment for good; the bot records the departure as told with no comment",
+		"repo", left.Repo, "number", left.Number, "head", left.Head, "staging", left.Staging, "error", refusal)
+	return nil
+}
+
+func (t *MergeBotTeller) recordTellFailure(ctx context.Context, left mergebot.StagingLeft, failure error) error {
+	tx, err := t.s.Begin(ctx)
+	if err != nil {
+		return err
 	}
-	if quiet {
-		err := tx.Commit(ctx)
-		return err == nil, err
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := mergebotstore.RecordTellFailureTx(ctx, tx, left, t.s.Clock().Now(), failure.Error()); err != nil {
+		return err
 	}
-	var mode string
-	if left.Reason != mergebot.LeftFromFork {
-		if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
-			return false, err
-		}
+	return tx.Commit(ctx)
+}
+
+func gitHubRefusedTell(err error) bool {
+	if errors.Is(err, githubapp.ErrNoPullRequestsWrite) {
+		return true
 	}
-	body, err := mergeBotTellBody(left, mode)
+	var status *githubapp.StatusError
+	if !errors.As(err, &status) || status.ProxyNotForwarded {
+		return false
+	}
+	switch status.Status {
+	case http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+		return true
+	}
+	return false
+}
+
+func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.StagingLeft) (told bool, err error) {
+	s := t.s
+	defer s.Detached.Wait()
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return false, err
 	}
-	writes := writequeue.New(tx, writequeue.Hooks{})
-	created, stored, err := s.QueueIssueComment(ctx, tx, writes, core.IssueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
+	var created *model.Event
+	var commentID, stored string
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "merge-bot-tell", Subject: left.IssueKey,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if left.IssueKey == "" {
+				return nil
+			}
+			return issuekit.LockPatchOwners(ctx, tx, left.IssueKey)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			tx = docs.FenceTransactionSchema(ctx, tx)
+			quiet := left.IssueKey == ""
+			if !quiet && mergeBotForkNotice(left) {
+				if quiet, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
+					return err
+				}
+			}
+			inserted, err := mergebotstore.InsertTellTx(ctx, tx, left, "")
+			if err != nil {
+				return err
+			}
+			if !inserted {
+				_ = tx.Rollback(ctx)
+				return nil
+			}
+			told = true
+			if quiet {
+				return tx.Commit(ctx)
+			}
+			var mode string
+			if left.Reason != mergebot.LeftFromFork {
+				if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
+					return err
+				}
+			}
+			body, err := mergeBotTellBody(left, mode)
+			if err != nil {
+				return err
+			}
+			writes := writequeue.New(tx, writequeue.Hooks{})
+			created, stored, err = conversationkit.Of(s).QueueIssueComment(ctx, tx, writes, core.IssueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
+			if err != nil {
+				return err
+			}
+			if err := writes.AfterWrites(func(b *store.WriteBatch) error {
+				payload, ok := created.Payload.(model.CommentEventPayload)
+				if !ok {
+					return fmt.Errorf("queued issue comment carries a %T payload, not a comment", created.Payload)
+				}
+				commentID = payload.ID
+				b.Queue("", `update merge_bot_tells set comment_id=$5 where repo=$1 and number=$2 and head=$3 and staging=$4`, left.Repo, left.Number, left.Head, left.Staging, commentID)
+				return nil
+			}); err != nil {
+				return err
+			}
+			return writes.Commit(ctx)
+		},
+	})
 	if err != nil {
 		return false, err
 	}
-	var commentID string
-	if err := writes.AfterWrites(func(b *store.WriteBatch) error {
-		payload, ok := created.Payload.(model.CommentEventPayload)
-		if !ok {
-			return fmt.Errorf("queued issue comment carries a %T payload, not a comment", created.Payload)
-		}
-		commentID = payload.ID
-		b.Queue("", `update merge_bot_tells set comment_id=$5 where repo=$1 and number=$2 and head=$3 and staging=$4`, left.Repo, left.Number, left.Head, left.Staging, commentID)
-		return nil
-	}); err != nil {
-		return false, err
+	if created != nil {
+		s.Publish(ctx, core.AppendedEvents(created)...)
+		conversationkit.Of(s).StoreBodyDisplayTrees(ctx, commentID, stored)
 	}
-	if err := writes.Commit(ctx); err != nil {
-		return false, err
-	}
-	s.Publish(ctx, core.AppendedEvents(created)...)
-	s.StoreBodyDisplayTrees(ctx, commentID, stored)
-	return true, nil
+	return told, nil
 }
 
 func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.StagingLeft) (bool, error) {

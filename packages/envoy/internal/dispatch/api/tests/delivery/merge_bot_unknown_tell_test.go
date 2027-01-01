@@ -29,7 +29,9 @@ func TestMergeBotTellerExplainsUnknownUnitsWithoutBlame(t *testing.T) {
 	if err := database.Pool.QueryRow(t.Context(), `select body from comments`).Scan(&body); err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{"no run proved its cause", "runs once more alone on main", "merges if that run passes", "failed job 2 wrote no failed-target file", "https://github.com/acme/widgets/actions/runs/100"} {
+	reason := "\nReason: this unit failed, and no run proved its cause. It runs once more alone on main: it merges if that run passes, and leaves if it fails.\n" +
+		"Run: https://github.com/acme/widgets/actions/runs/100\nCause details:\n"
+	for _, text := range []string{reason, "failed job 2 wrote no failed-target file"} {
 		if !strings.Contains(body, text) {
 			t.Errorf("unknown notice omits %q: %s", text, body)
 		}
@@ -38,9 +40,6 @@ func TestMergeBotTellerExplainsUnknownUnitsWithoutBlame(t *testing.T) {
 		if strings.Contains(body, text) {
 			t.Errorf("unknown notice invents blame %q: %s", text, body)
 		}
-	}
-	if strings.Contains(body, "held until a new head") {
-		t.Errorf("unknown notice names the removed hold after three unknown results: %s", body)
 	}
 	if first := "#2 at bbbbbbbbbbbb stays with the merge bot after staging " + notice.Staging.String() + " on acme/widgets.\n"; !strings.HasPrefix(body, first) || strings.Contains(body, " left ") {
 		t.Errorf("unknown notice does not open with %q, or says the pull request left: %s", first, body)

@@ -267,14 +267,21 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261229070231_artifact_reviews_parent_owner": {
 			"artifact_reviews": {"ShareUpdateExclusiveLock"},
 		},
+		"20261229101900_drop_issues_open_notify": {
+			"issues": {"AccessExclusiveLock"},
+		},
 		"20261229230807_workflow_step_aggregate_views":      {},
 		"20261230110130_merge_bot_staging_departure_issues": {},
 		"20261230225200_embedding_window_membership_repair": {},
+		"20261230232000_search_upkeep_switch_functions":     {},
 		"20261230225300_embedding_queue_by_owner":           {},
 		"20261230170000_comments_direct_posts": {
 			"comments": {"AccessExclusiveLock"},
 		},
 		"20261230231800_merge_window_repairs_read_owed": {},
+		"20261231110458_graph_tuples_person_nodes_in": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -400,7 +407,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 		return locks, rows.Err()
 	}
-	controlLocks, err := readRelationLocks(int32(control.Conn().PgConn().PID()))
+	controlLocks, err := readRelationLocks(int32(BackendPID(control)))
 	if err != nil {
 		t.Fatal(err)
 	}

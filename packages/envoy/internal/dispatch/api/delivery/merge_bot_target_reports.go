@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,7 +29,7 @@ type mergeBotTargetReportsV2 struct {
 
 func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request) {
 	q := core.V2Query[mergeBotTargetReportsQuery](r)
-	owner, name, err := core.ParseSourceRepo(q.Repo)
+	owner, name, err := checkkit.ParseSourceRepo(q.Repo)
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, q.Repo))
 		return
