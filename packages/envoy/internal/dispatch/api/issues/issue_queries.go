@@ -156,7 +156,7 @@ func listingQueryAtCut(filters, projectFilter, childSeen, order string, paramete
 	)`, order, param(), param())
 	}
 	reads := listingReadsAtCut
-	return `with recursive ` + reads.filterTerms + `, ` + listingChangedTermAtCut(cut, projectFilter, `$4::timestamptz is not null`) + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
+	return `with recursive ` + reads.filterTerms + `, ` + listingChangedTermAtCut(cut, projectFilter, `$4::timestamptz is not null`, listingClosedAskedAtCut) + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
 		select i.key, i.status, i.rank, i.created_at
 		from ` + rows + ` i
 		` + filters + `
@@ -266,7 +266,9 @@ var issueAdvancesFilterTermsStored = `advances_originating as (
 
 const listingChangedAtCut = "changed_issues"
 
-func listingChangedTermAtCut(cut, projectFilter, updatedAsked string) string {
+const listingClosedAskedAtCut = `($9::timestamptz is not null or $10::timestamptz is not null)`
+
+func listingChangedTermAtCut(cut, projectFilter, updatedAsked, closedAsked string) string {
 	const byPriority = `(cardinality($7::smallint[]) > 0 or $8::boolean)`
 	return listingChangedAtCut + ` as materialized (
 		select i.key, i.project_key, i.status, i.rank, i.created_at,
@@ -275,7 +277,7 @@ func listingChangedTermAtCut(cut, projectFilter, updatedAsked string) string {
 		       case when ` + byPriority + ` or $3 <> '' then i.parent_key end as parent_key,
 		       case when ` + updatedAsked + ` then i.updated_at end as updated_at,
 		       case when $6::boolean then i.closed_at is null end as open,
-		       case when $9::timestamptz is not null or $10::timestamptz is not null then i.closed_at end as closed_at
+		       case when ` + closedAsked + ` then i.closed_at end as closed_at
 		from issues i
 		where ` + asof.IssuesChangedAfter("i", cut) + ` and ` + projectFilter + `
 	)`
