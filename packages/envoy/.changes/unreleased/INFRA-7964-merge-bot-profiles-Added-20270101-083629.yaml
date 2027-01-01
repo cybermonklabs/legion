@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A new setting, `DISPATCH_MERGE_BOT_PROFILES`, gives a repository its own secrets broker profiles for the merge bot's staging pushes and merges. An entry `owner/name=<prefix>` makes that repository take `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`, `<prefix>_LAND` and `<prefix>_LAND_WORKFLOWS` in place of the `GITHUB_MERGE_BOT_*` profiles, at startup and for each write. A repository that the setting does not name takes the `GITHUB_MERGE_BOT_*` profiles as before. `GITHUB_DISPATCH_CHECKS` and `GITHUB_MERGE_WINDOW_LABEL` serve every repository. Before this change, every repository took Legion's profiles, so the broker could not give a test repository grants that Legion does not have.
+time: 2027-01-01T08:36:29Z
+custom:
+  Issue: INFRA-7964

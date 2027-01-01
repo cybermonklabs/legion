@@ -32,13 +32,15 @@ export interface BulletItem {
 }
 
 export function TreeBulletMenu({
-  head,
+  children,
   items,
+  label,
   onAct,
   onClose,
   row,
 }: {
-  readonly head: string;
+  readonly children: ReactNode;
+  readonly label: string;
   readonly items: readonly BulletItem[];
   readonly onAct: (act: BulletAct) => void;
   readonly onClose: () => void;
@@ -72,7 +74,7 @@ export function TreeBulletMenu({
         <MenuPopup
           align="start"
           anchor={bullet}
-          aria-label={`${TREE_WORDS.menu.label}: ${head}`}
+          aria-label={`${TREE_WORDS.menu.label}: ${label}`}
           className={pageMenu}
           data-tree-menu=""
           onKeyDown={(event) => {
@@ -84,7 +86,7 @@ export function TreeBulletMenu({
           ref={setPopup}
         >
           <MenuGroup>
-            <MenuGroupLabel data-tree-menu-head="">{head}</MenuGroupLabel>
+            <MenuGroupLabel data-tree-menu-head="">{children}</MenuGroupLabel>
             {items.map((item) => (
               <MenuItem
                 className={pageMenuItem}

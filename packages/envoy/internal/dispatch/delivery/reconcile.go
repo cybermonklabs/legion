@@ -55,6 +55,7 @@ type Reconcile struct {
 	branches         *Branches
 	prCloses         PullRequestCloses
 	ciRepair         *cievents.RepairStep
+	ciRepairLimit    time.Duration
 	appCoverage      ProjectAppCoverage
 	interval         time.Duration
 	gitHubReads      githubreads.Recorder
@@ -476,8 +477,9 @@ const RuleRaiseCallsPerPass = 60
 const headRefreshCalls = 2 + 2*maxCommitPages
 
 // reconcilePullRequestHeads is the head pass: it stamps the rule-raise rows their stored inputs
-// settle (settleSameRepositoryHeads), refreshes every row a write left unread, and then refreshes
-// the rule half one row at a time under the pass's budget of RuleRaiseCallsPerPass requests.
+// settle (settleSameRepositoryHeads), refreshes every row a write left unread and every task pull
+// base and repository proof offer (listStaleHeadHalves' direct offers), and then refreshes the
+// rule half one row at a time under the pass's budget of RuleRaiseCallsPerPass requests.
 // A row whose reservation or whose next request the budget cannot hold stays unwritten under
 // its old rule for the next pass. One row at a time, the pass's first row has the
 // whole budget, more than the githubPageAttempts tries of each of its pages; rows read side by side
@@ -488,14 +490,22 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 	if err != nil {
 		return err
 	}
-	unread, rejudged, err := listStaleHeadHalves(ctx, r.pool, PullRequestHeadBatch, now.Add(-r.tickInterval()/2))
+	direct, rejudged, err := listStaleHeadHalves(ctx, r.pool, PullRequestHeadBatch, now, now.Add(-r.tickInterval()/2))
 	if err != nil {
 		return err
 	}
 	refresh := func(ctx context.Context, head PullRequestHead) error {
-		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, head.Repo, head.Number, now, headReadMode{})
-		if err == nil && read.answered && !read.applied {
-			err = settleRefusedAnswer(ctx, r.pool, read.head.PullRequestHead, now)
+		var err error
+		if head.taskBaseDue {
+			_, err = r.readTaskPullBase(ctx, head, now, r.tickInterval(), false)
+		} else if head.PullRepositoryID > 0 {
+			err = r.refreshBoundPullRepository(ctx, head, now)
+		} else {
+			var read headRefresh
+			read, err = r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, head.Repo, head.Number, now, headReadMode{})
+			if err == nil && read.refused {
+				err = settleRefusedAnswer(ctx, r.pool, read.head.PullRequestHead, now)
+			}
 		}
 		if err == nil {
 			return nil
@@ -510,7 +520,7 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 		githubreads.NoteFailuref(ctx, "re-read the head of %s PR #%d: %w", head.Repo, head.Number, err)
 		return nil
 	}
-	if err := boundedFanOut(ctx, reconcilePartialConcurrency, unread, refresh); err != nil {
+	if err := boundedFanOut(ctx, reconcilePartialConcurrency, direct, refresh); err != nil {
 		return fmt.Errorf("rate-limited re-reading pull request heads: %w", err)
 	}
 	budget := newCallBudget(RuleRaiseCallsPerPass)

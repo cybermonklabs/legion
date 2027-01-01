@@ -1937,11 +1937,11 @@ func TestTheMoveIntoASurvivorThatCreditsNobodyRecordsNoMove(t *testing.T) {
 		t.Error("the fork-keyed row is still stored")
 	}
 
-	due, err := listDueParentPullRequests(r.ctx, r.pool, readAt.Add(-time.Second), ParentPullRequestBatch)
+	due, err := listDueParentPullRequests(r.ctx, r.pool, readAt.Add(ParentPullRequestReadEvery-time.Second), ParentPullRequestReadEvery, ParentPullRequestBatch)
 	if err != nil || len(due) != 0 {
 		t.Fatalf("parent heads due immediately after the move = %+v, %v; want none", due, err)
 	}
-	due, err = listDueParentPullRequests(r.ctx, r.pool, readAt, ParentPullRequestBatch)
+	due, err = listDueParentPullRequests(r.ctx, r.pool, readAt.Add(ParentPullRequestReadEvery), ParentPullRequestReadEvery, ParentPullRequestBatch)
 	if err != nil || len(due) != 1 || due[0].Repo != parentRepo || due[0].Number != number {
 		t.Fatalf("parent heads due at the next read period = %+v, %v; want only %s", due, err, survivor.key())
 	}

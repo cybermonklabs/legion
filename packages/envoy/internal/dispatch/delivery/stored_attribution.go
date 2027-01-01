@@ -142,7 +142,7 @@ func (j storedJudgement) keepsIssue() bool {
 	if j.out.fork && heldID != j.out.writeID {
 		heldID = 0
 	}
-	return j.unidentified && canKeepUnidentifiedCredit(j.identified && j.out.answer == identitySame, j.out.fork, heldID)
+	return j.unidentified && canKeepUnidentifiedCredit(j.identified && j.out.answer == identitySame, j.out.fork, heldID) && !declaresIssue(j.picked)
 }
 
 type followedHead struct {
@@ -694,7 +694,7 @@ func (a *Attributor) completedAttribution(ctx context.Context, tx pgx.Tx, pr Del
 		inputs = inputs.HeldTo()
 	}
 	inputs.ids.heldToHead, inputs.ids.headRepositoryID = true, heldID
-	candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.URL, inputs)
+	candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.Repo, pr.URL, inputs)
 	if err != nil {
 		return nil, err
 	}
