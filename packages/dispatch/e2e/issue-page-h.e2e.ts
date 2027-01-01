@@ -668,6 +668,16 @@ test("every property with a value is visible in Details at every width @phone", 
       .withTags(AXE_TAGS)
       .include("aside[data-details]")
       .analyze();
+    for (const v of axe.violations) {
+      for (const n of v.nodes) {
+        const target = String(n.target[0]);
+        const at = page.locator(target).first();
+        console.log(`SDB-AXE ${v.id} ${n.html}`);
+        console.log(`SDB-AXE-TEXT ${JSON.stringify(await at.innerText())} HTML ${JSON.stringify((await at.innerHTML()).slice(0, 1500))}`);
+        console.log(`SDB-AXE-ARIA ${JSON.stringify(await at.ariaSnapshot())}`);
+        console.log(`SDB-AXE-WHY ${JSON.stringify([...n.any, ...n.all, ...n.none].map((c) => ({ id: c.id, message: c.message, data: c.data })))}`);
+      }
+    }
     expect(axe.violations.map((violation) => violation.id)).toEqual([]);
   });
 });
