@@ -231,7 +231,8 @@ func TestARefusalHandledBeforeTheSendStopsNoRequest(t *testing.T) {
 	beforeTheSend := func(t *testing.T, r *lateRefusalHub) <-chan lateHubAnswer {
 		t.Helper()
 		sending, sent := make(chan struct{}), make(chan struct{})
-		t.Cleanup(sync.OnceFunc(func() { close(sent) }))
+		send := sync.OnceFunc(func() { close(sent) })
+		t.Cleanup(send)
 		var once sync.Once
 		r.hub.sending = func(ctx context.Context) {
 			once.Do(func() {
@@ -246,7 +247,7 @@ func TestARefusalHandledBeforeTheSendStopsNoRequest(t *testing.T) {
 		answered := r.request(t)
 		testwait.Receive(t, "the later request to begin its send", sending)
 		r.deliver(t)
-		close(sent)
+		send()
 		return answered
 	}
 	t.Run("a read that is safe to send twice", func(t *testing.T) {
