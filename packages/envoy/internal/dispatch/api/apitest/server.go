@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -45,7 +46,12 @@ import (
 	sharedwait "github.com/sjawhar/envoy/testwait"
 )
 
-const ApiTestParallelism = 8
+// ApiTestParallelism is how many tests of a Dispatch API test package run at once by default
+// (testserver.RunTests sets -test.parallel to it): one for each CPU the process may use, and at
+// most 8, as each test holds a database and pools of its own. On a test leg of 4 CPUs, 8 at once
+// timed each case with its wait for a CPU: a caller's write part took 14 to 16 s alone and 38 s
+// beside seven others.
+var ApiTestParallelism = min(8, runtime.GOMAXPROCS(0))
 
 type refusalPanics struct{ store.Conn }
 
