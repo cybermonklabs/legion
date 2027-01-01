@@ -59,7 +59,7 @@ type Reconcile struct {
 	gitHubReads       githubreads.Recorder
 	mergedHeadRecords CIRecords
 	pushes            PushImports
-	codegraphPush     func(context.Context, string, string, int64) error
+	codegraphPush     func(context.Context, CodegraphPush) error
 	outcomes          *EventOutcomes
 	clock             reconcileClock
 	parentReadEvery   time.Duration
@@ -104,7 +104,7 @@ func (r *Reconcile) ImportPushes(p PushImports) *Reconcile {
 
 // MarkCodegraphPushes supplies the CodeGraph scheduler's mark for replaying a kept push, the
 // mark the intake makes for a live push (IntakeDeps.CodegraphPush).
-func (r *Reconcile) MarkCodegraphPushes(mark func(context.Context, string, string, int64) error) *Reconcile {
+func (r *Reconcile) MarkCodegraphPushes(mark func(context.Context, CodegraphPush) error) *Reconcile {
 	r.codegraphPush = mark
 	return r
 }

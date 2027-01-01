@@ -267,11 +267,45 @@ func sources(ctx context.Context, db queries, test bool) (SourceList, error) {
 	return list, rows.Err()
 }
 
-func (a *Admin) MarkDue(ctx context.Context, repo, branch string, repositoryID int64) (int64, error) {
-	repo, err := githubRepo(repo)
-	if err != nil || !literalBranch(branch) || repositoryID <= 0 {
+// DueChannel is the database notification that wakes the codegraph-bases role. Each write that
+// marks a chain due sends it in the same transaction, so the role reads the mark once it commits
+// and a rolled-back mark wakes nothing.
+const DueChannel = "dispatch_codegraph_due"
+
+// notifyDue wakes the role when the transaction commits.
+func notifyDue(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `select pg_notify($1, '')`, DueChannel)
+	return err
+}
+
+// Push is one push event of a branch, as GitHub's own envelope names it: the repository's name
+// and immutable ID, the branch without `refs/heads/`, the before and after commits, and GitHub's
+// push time (`repository.pushed_at`).
+type Push struct {
+	Repo         string
+	Branch       string
+	RepositoryID int64
+	Before       string
+	After        string
+	PushedAt     time.Time
+}
+
+const zeroCommit = "0000000000000000000000000000000000000000"
+
+// Pushed is the CodeGraph hand-off of a push event. In one transaction it marks each chain of the
+// source whose default branch the push moved due, records the event's after commit and push time
+// on the source, and wakes the role (DueChannel). The event is a wake-up, not a build target: a
+// run's target is the tip that its first attempt's fetch finds, and the recorded push serves lag
+// and alerts only (ruling 213). An event replaces the recorded push only at a later push time, or
+// at an equal push time when its before commit is the recorded commit, so a redelivery or an event
+// out of order marks the chains due again and changes nothing else. An event without a full after
+// commit and push time, such as a deletion of the branch, marks the chains due and records nothing.
+func (a *Admin) Pushed(ctx context.Context, push Push) (int64, error) {
+	repo, err := githubRepo(push.Repo)
+	if err != nil || !literalBranch(push.Branch) || push.RepositoryID <= 0 {
 		return 0, nil
 	}
+	recordable := commitPattern.MatchString(push.After) && push.After != zeroCommit && !push.PushedAt.IsZero()
 	var count int64
 	mark := func(tx pgx.Tx) error {
 		for _, test := range [...]bool{false, true} {
@@ -284,9 +318,24 @@ func (a *Admin) MarkDue(ctx context.Context, repo, branch string, repositoryID i
 			from codegraph_sources s, codegraph_engines e
 			where (c.test, c.repository_id) = (s.test, s.repository_id) and (c.test, c.engine_hash) = (e.test, e.hash)
 			and s.repo = $1 and s.default_branch = $2 and s.repository_id = $3 and s.enabled and not s.authorization_only
-			and e.state in ('active', 'preparing')`, repo, branch, repositoryID)
+			and e.state in ('active', 'preparing')`, repo, push.Branch, push.RepositoryID)
+		if err != nil {
+			return err
+		}
 		count = result.RowsAffected()
-		return err
+		if recordable {
+			if _, err := tx.Exec(ctx, `
+				update codegraph_sources s set pushed_commit = $4, pushed_at = $5
+				where s.repo = $1 and s.default_branch = $2 and s.repository_id = $3 and s.enabled and not s.authorization_only
+				and (s.pushed_at is null or s.pushed_at < $5 or (s.pushed_at = $5 and s.pushed_commit = $6))`,
+				repo, push.Branch, push.RepositoryID, push.After, push.PushedAt, push.Before); err != nil {
+				return err
+			}
+		}
+		if count == 0 {
+			return nil
+		}
+		return notifyDue(ctx, tx)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -296,6 +345,11 @@ func (a *Admin) MarkDue(ctx context.Context, repo, branch string, repositoryID i
 	}
 	err = pgx.BeginTxFunc(ctx, a.db, pgx.TxOptions{}, mark)
 	return count, err
+}
+
+// MarkDue is the hand-off of a push event that names no commits or push time.
+func (a *Admin) MarkDue(ctx context.Context, repo, branch string, repositoryID int64) (int64, error) {
+	return a.Pushed(ctx, Push{Repo: repo, Branch: branch, RepositoryID: repositoryID})
 }
 
 func (a *Admin) SetFault(ctx context.Context, repo string, fault Fault) error {

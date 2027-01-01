@@ -12,6 +12,7 @@ go_test(
         "legacy_retired_history_test.go",
         "maintenance_test.go",
         "probe_test.go",
+        "push_handoff_test.go",
         "receipt_reconcile_test.go",
         "retirement_evidence_test.go",
         "retirement_lifecycle_test.go",

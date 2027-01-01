@@ -12,7 +12,7 @@ import (
 type eventApply struct {
 	pullRequestWriter
 	pushes        PushImports
-	codegraphPush func(context.Context, string, string, int64) error
+	codegraphPush func(context.Context, CodegraphPush) error
 }
 
 func (in *Intake) eventApply() eventApply {
@@ -105,7 +105,11 @@ func (a eventApply) push(ctx context.Context, _ *DeliverySettings, payload map[s
 		}
 	}
 	if repositoryID, err := strconv.ParseInt(payload["repository_id"], 10, 64); a.codegraphPush != nil && err == nil && repositoryID > 0 {
-		if err := a.codegraphPush(ctx, repo, branch, repositoryID); err != nil {
+		push := CodegraphPush{Repo: repo, Branch: branch, RepositoryID: repositoryID, Before: payload["before"], After: payload["after"]}
+		if at := envelopeTime(payload["pushed_at"]); at != nil {
+			push.PushedAt = *at
+		}
+		if err := a.codegraphPush(ctx, push); err != nil {
 			failures = append(failures, fmt.Errorf("%w: %w", errCodegraphPushNotMarked, err))
 		}
 	}

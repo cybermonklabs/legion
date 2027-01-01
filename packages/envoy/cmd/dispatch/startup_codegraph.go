@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -316,12 +317,14 @@ func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases dut
 	}
 }
 
-func codegraphPush(database *store.Pool) func(context.Context, string, string, int64) error {
+func codegraphPush(database *store.Pool) func(context.Context, delivery.CodegraphPush) error {
 	admin := codegraphsched.NewAdmin(database, time.Now)
-	return func(ctx context.Context, repo, branch string, repositoryID int64) error {
-		chains, err := admin.MarkDue(ctx, repo, branch, repositoryID)
+	return func(ctx context.Context, push delivery.CodegraphPush) error {
+		chains, err := admin.Pushed(ctx, codegraphsched.Push{Repo: push.Repo, Branch: push.Branch, RepositoryID: push.RepositoryID,
+			Before: push.Before, After: push.After, PushedAt: push.PushedAt})
 		if err == nil && chains > 0 {
-			slog.InfoContext(ctx, "dispatch codegraph bases: push marked chains due", "repo", repo, "repository_id", repositoryID, "branch", branch, "chains", chains)
+			slog.InfoContext(ctx, "dispatch codegraph bases: push marked chains due", "repo", push.Repo, "repository_id", push.RepositoryID,
+				"branch", push.Branch, "after", push.After, "pushed_at", push.PushedAt, "chains", chains)
 		}
 		return err
 	}

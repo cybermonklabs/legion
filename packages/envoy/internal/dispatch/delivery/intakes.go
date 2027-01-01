@@ -71,7 +71,7 @@ type IntakeDeps struct {
 	Broker        *events.Broker
 	SettingsWake  <-chan struct{}
 	Pushes        PushImports
-	CodegraphPush func(context.Context, string, string, int64) error
+	CodegraphPush func(context.Context, CodegraphPush) error
 	Attributor    *Attributor
 	WindowRepos   []string
 	WindowCI      CIRecords

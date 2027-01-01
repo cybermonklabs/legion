@@ -624,8 +624,8 @@ func replayKeptPushes(t *testing.T, kept ...contracts.Envelope) ([]codegraphMark
 	var marks []codegraphMark
 	pushes := &recordingPushes{}
 	reconcile := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).ImportPushes(pushes).
-		MarkCodegraphPushes(func(_ context.Context, repo, branch string, repositoryID int64) error {
-			marks = append(marks, codegraphMark{repo, branch, repositoryID})
+		MarkCodegraphPushes(func(_ context.Context, handed CodegraphPush) error {
+			marks = append(marks, codegraphMark{handed.Repo, handed.Branch, handed.RepositoryID})
 			return nil
 		})
 	if _, err := reconcile.replayOwedDeliveries(ctx, nil, []string{"push"}, time.Now().Add(time.Minute), false, nil); err != nil {

@@ -53,7 +53,7 @@ type Intake struct {
 	windowCI          CIRecords
 	cancels           []cancel.Entry
 	pushes            PushImports
-	codegraphPush     func(context.Context, string, string, int64) error
+	codegraphPush     func(context.Context, CodegraphPush) error
 	settings          *SettingsCache
 	attributor        *Attributor
 	ciResults         *CIResults
@@ -144,6 +144,18 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 // may write through the pool. A failure that it answers is one of the push's (eventApply.push).
 type PushImports interface {
 	Pushed(ctx context.Context, repo, branch string) error
+}
+
+// CodegraphPush is what the intake hands the CodeGraph scheduler for a push of a branch whose
+// envelope GitHub sent (codegraphsched.Admin.Pushed): the repository's name and ID, the branch
+// without `refs/heads/`, the push's before and after commits and GitHub's push time, zero where the
+// envelope names none. The scheduler marks the source's chains due and wakes its role; the commits
+// and the time serve its lag and alerts only.
+type CodegraphPush struct {
+	Repo, Branch  string
+	RepositoryID  int64
+	Before, After string
+	PushedAt      time.Time
 }
 
 var errCodegraphPushNotMarked = errors.New("the push did not mark a CodeGraph chain due")

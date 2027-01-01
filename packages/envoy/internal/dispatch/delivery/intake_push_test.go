@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -161,13 +162,9 @@ func TestTheIntakeHandsOnlyVerifiedBranchPushIdentityToCodegraph(t *testing.T) {
 	natsClient := intakeTestClient(t)
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
 		loadedSettingsCache(t, ctx, pool), NewAttributor())
-	type push struct {
-		repo, branch string
-		repositoryID int64
-	}
-	forwarded := make(chan push, 3)
-	intake.codegraphPush = func(_ context.Context, repo, branch string, repositoryID int64) error {
-		forwarded <- push{repo, branch, repositoryID}
+	forwarded := make(chan CodegraphPush, 3)
+	intake.codegraphPush = func(_ context.Context, handed CodegraphPush) error {
+		forwarded <- handed
 		return nil
 	}
 	startIntake(t, intake)
@@ -175,8 +172,24 @@ func TestTheIntakeHandsOnlyVerifiedBranchPushIdentityToCodegraph(t *testing.T) {
 	const repositoryID int64 = 9007199254740993
 	unverified := pushEnvelopeWithRepositoryID(t, "acme", "widgets", "refs/heads/release/1.2", repositoryID)
 	unverified.Source = "agent"
+	verified := pushEnvelopeWithRepositoryID(t, "acme", "widgets", "refs/heads/release/1.2", repositoryID)
+	pushedAt := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(verified.Payload), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["pushed_at"] = pushedAt.Format(time.RFC3339)
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified.Payload = string(payload)
+	before, after := fields["before"].(string), fields["after"].(string)
+	if len(before) != 40 || len(after) != 40 {
+		t.Fatalf("the push fixture names before %q and after %q, want two full commits", before, after)
+	}
 	for _, delivery := range []contracts.Envelope{
-		pushEnvelopeWithRepositoryID(t, "acme", "widgets", "refs/heads/release/1.2", repositoryID),
+		verified,
 		pushEnvelope(t, "acme", "widgets", "refs/heads/release/1.2"),
 		pushEnvelopeWithRepositoryID(t, "acme", "widgets", "refs/tags/v1.2", repositoryID),
 		unverified,
@@ -186,10 +199,11 @@ func TestTheIntakeHandsOnlyVerifiedBranchPushIdentityToCodegraph(t *testing.T) {
 		}
 		awaitAcknowledged(t, natsClient)
 	}
-	want := push{"acme/widgets", "release/1.2", repositoryID}
+	want := CodegraphPush{Repo: "acme/widgets", Branch: "release/1.2", RepositoryID: repositoryID, Before: before, After: after, PushedAt: pushedAt}
 	select {
 	case got := <-forwarded:
-		if got != want {
+		if got.Repo != want.Repo || got.Branch != want.Branch || got.RepositoryID != want.RepositoryID ||
+			got.Before != want.Before || got.After != want.After || !got.PushedAt.Equal(want.PushedAt) {
 			t.Fatalf("forwarded push = %+v, want %+v", got, want)
 		}
 	default:
@@ -216,8 +230,8 @@ func TestAPushOfAnotherSourceReachesTheImporterAndMarksNoCodegraphChain(t *testi
 		loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.pushes = pushes
 	marked := make(chan string, 1)
-	intake.codegraphPush = func(_ context.Context, repo, branch string, _ int64) error {
-		marked <- repo + " " + branch
+	intake.codegraphPush = func(_ context.Context, handed CodegraphPush) error {
+		marked <- handed.Repo + " " + handed.Branch
 		return nil
 	}
 	startIntake(t, intake)
@@ -264,6 +278,52 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}
 	if got := pushes.recorded(); !slices.Equal(got, want) {
 		t.Fatalf("the importer was handed %+v, want %+v: the refused push and its redelivery, and nothing after the redelivery's hand-over succeeded", got, want)
+	}
+}
+
+// A push whose CodeGraph due mark fails is not lost: the intake hands it back, and its redelivery
+// marks the chains (fateOf hands back a failed part until the deliveries are spent, then keeps it
+// for the reconcile's replay, MarkCodegraphPushes). The importer's push work is unchanged.
+//
+// Fails where a failed mark is given up or acknowledged: the mark is tried once.
+func TestAPushWhoseCodegraphMarkFailedIsHandedBackAndMarkedAtItsRedelivery(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	redeliverHeadWritesSoon(t)
+	ackWaitPastTheRun(t)
+	natsClient := intakeTestClient(t)
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	var mu sync.Mutex
+	var marks []CodegraphPush
+	intake.codegraphPush = func(_ context.Context, handed CodegraphPush) error {
+		mu.Lock()
+		defer mu.Unlock()
+		marks = append(marks, handed)
+		if len(marks) == 1 {
+			return errors.New("the due mark's transaction failed")
+		}
+		return nil
+	}
+	recorded := func() []CodegraphPush {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(marks)
+	}
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+
+	const repositoryID int64 = 42
+	if err := natsClient.Publish(pushEnvelopeWithRepositoryID(t, "acme", "widgets", "refs/heads/main", repositoryID)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(recorded()) >= 2 }, func() string {
+		return fmt.Sprintf("CodeGraph was handed %+v, want the push twice: once failed, and again at the redelivery the hand-back asked for", recorded())
+	})
+	awaitAcknowledged(t, natsClient)
+	got := recorded()
+	if len(got) != 2 || got[0] != got[1] || got[1].Repo != "acme/widgets" || got[1].Branch != "main" || got[1].RepositoryID != repositoryID {
+		t.Fatalf("CodeGraph was handed %+v, want the same push of acme/widgets main twice and nothing after the redelivery's mark succeeded", got)
 	}
 }
 
