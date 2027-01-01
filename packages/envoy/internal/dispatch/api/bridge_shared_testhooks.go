@@ -480,7 +480,7 @@ func ServerRequestKeyLeaseForTest(v *server) *time.Duration { return &v.RequestK
 func ServerRequestKeyRenewalForTest(v *server) *time.Duration { return &v.RequestKeyRenewal }
 
 var ServerReplayThroughForTest = func(s *server, arg0 apicontext.Context, arg1 int64, arg2 int64, arg3 time.Time, arg4 bool, arg5 int) ([]int64, int64, bool, error) {
-	return apiaccess.ReplayThroughForTest(&apiaccess.Server{Server: s.Server}, arg0, arg1, arg2, arg3, arg4, arg5)
+	return apiaccess.ReplayThroughForTest(&apiaccess.Server{Server: s.Server}, model.WithSocketReader(arg0, model.ServerReader), arg1, arg2, arg3, arg4, arg5)
 }
 
 var ServerRequestReaderForTest = (*server).RequestReader
@@ -587,7 +587,9 @@ var ServerWaitBackgroundForTest = (*server).waitBackground
 
 func ServerWaitBackgroundFuncForTest(v *server) func() { return v.waitBackground }
 
-func ServerWriteAttemptWaitForTest(v *server) *func() time.Duration { return &v.Hooks.WriteAttemptWait }
+func SetServerWriteAttemptWaitForTest(v *server, wait func() time.Duration) {
+	v.Hooks.SetWriteAttemptWait(wait)
+}
 
 var ServerWriteAttemptsForTest = (*server).writeAttempts
 

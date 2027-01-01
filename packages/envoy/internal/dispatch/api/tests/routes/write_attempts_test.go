@@ -345,7 +345,7 @@ func TestAWriteConflictNamesNothingOfALaterHolderOfTheKey(t *testing.T) {
 	path := "/api/v1/issues/" + issue + "/status-change"
 	apitest.ArmConflict(t, handler, http.MethodPost, path, "every", store.BeforeFirstWrite, "")
 	waits := 0
-	(*api.ServerWriteAttemptWaitForTest(served)) = func() time.Duration {
+	api.SetServerWriteAttemptWaitForTest(served, func() time.Duration {
 		if waits++; waits == core.MaxWriteAttempts-1 {
 			if _, err := database.Pool.Exec(t.Context(), `update request_keys set attempt = attempt + 1, recovery = $2 where idempotency_key = $1`,
 				"taken-over", core.StatusChangeRecoveryForTest{Changed: []core.StatusChangeEntryForTest{{Key: "LATER-1", Status: "done"}}}); err != nil {
@@ -353,7 +353,7 @@ func TestAWriteConflictNamesNothingOfALaterHolderOfTheKey(t *testing.T) {
 			}
 		}
 		return 0
-	}
+	})
 	response := apitest.KeyedRequest(t, handler, http.MethodPost, path, map[string]any{"status": "in_progress"}, "alice", "taken-over")
 	testserver.RequireWriteConflict(t, response, "taken-over")
 	if changed := apitest.DecodeBody[core.StatusChangeRefusalForTest](t, response).Changed; waits != core.MaxWriteAttempts-1 || len(changed) != 0 {
@@ -724,7 +724,7 @@ func TestTheKeysLeaseIsRenewedWhileAnAttemptWaits(t *testing.T) {
 		})
 		api.ServerWriteHandlerErrorForTest(rig.Server, w, r, meetConflict(t, r, rig.Database.Pool))
 	})
-	(*api.ServerWriteAttemptWaitForTest(rig.Server)) = func() time.Duration { return 0 }
+	api.SetServerWriteAttemptWaitForTest(rig.Server, func() time.Duration { return 0 })
 	(*api.ServerRequestKeyRenewalForTest(rig.Server)) = time.Second
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.Send(t, "a", nil, "alice", "renewed") }()
@@ -779,7 +779,7 @@ func TestARefusedCreatesRecordDecidesWhetherItsConflictRunsAgain(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(apitest.FakeClockEpoch)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Clock: fake, DuplicateBound: apitest.NearCopyVerdictBound(t)})
-			(*api.ServerWriteAttemptWaitForTest(served)) = func() time.Duration { return 0 }
+			api.SetServerWriteAttemptWaitForTest(served, func() time.Duration { return 0 })
 			apitest.CreateDuplicateTestProject(t, handler, "TEST")
 			body := map[string]any{"project": "TEST", "title": "Astrolabe calibration drifts after a reseat", "spec": apitest.DuplicateSpecAstrolabe}
 			apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, body))
