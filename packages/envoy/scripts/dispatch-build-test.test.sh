@@ -186,14 +186,18 @@ expect_run a-sequential-test-in-a-group-or-the-inners-skip-runs "total=2 index=0
 
 for index in 0 2; do
   code=0
+  rm -f "$work/status"
   sharded TestDedicated "$index" 3 SEQUENTIAL="TestDedicated TestLoneA TestLoneB" || code=$?
   expect_refusal "a-sequential-test-in-no-group-runs-nothing-in-shard-$index" 1 \
     "TestLoneA TestLoneB of packages/envoy/cmd/dispatch tagged twobuild do not begin with t.Parallel" "$code"
+  expect_status_file "a-refusal-of-an-ungrouped-sequential-test-writes-the-shard-status-file-in-shard-$index"
 done
 
 code=0
+rm -f "$work/status"
 sharded TestDedicated 2 3 SEQUENTIAL_REFUSED=1 || code=$?
 expect_refusal a-refusal-of-tagged-tests-runs-nothing 1 "tagged-tests could not name the tests" "$code"
+expect_status_file a-refusal-of-tagged-tests-writes-the-shard-status-file
 
 usage="usage: dispatch-build-test.sh"
 refuse() {

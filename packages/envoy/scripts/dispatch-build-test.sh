@@ -130,6 +130,7 @@ if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
     [[ ! -v taken[$name] ]] || usage
     taken[$name]=group
   done
+  : > "${TEST_SHARD_STATUS_FILE:?Bazel requires a shard status file}"
   sequential=$("$tagged_tests" --tag "$tag" --sequential "$package") || {
     echo "dispatch-build-test.sh: tagged-tests could not name the tests of $package tagged $tag that do not begin with t.Parallel, so no test ran" >&2
     exit 1
@@ -142,7 +143,6 @@ if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
     echo "dispatch-build-test.sh: ${ungrouped[*]} of $package tagged $tag do not begin with t.Parallel, and DISPATCH_TWOBUILD_DEDICATED_TESTS puts them in no group, so a pool shard would run them one after another: put each in a group, and no test ran" >&2
     exit 1
   fi
-  : > "${TEST_SHARD_STATUS_FILE:?Bazel requires a shard status file}"
   if ((TEST_SHARD_INDEX < count)); then
     names=${groups[TEST_SHARD_INDEX]//+/|}
     unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
