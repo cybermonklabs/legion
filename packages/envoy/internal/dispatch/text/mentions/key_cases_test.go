@@ -61,6 +61,6 @@ func (everyKeyResolver) Issues(keys []string) (map[string]bool, error) {
 	return found, nil
 }
 
-func (everyKeyResolver) Questions() (map[string]text.Ref, error) { return nil, nil }
+func (everyKeyResolver) Questions() (Questions, error) { return Questions{}, nil }
 
 func (everyKeyResolver) Items([]Prefix) (map[int]string, error) { return nil, nil }

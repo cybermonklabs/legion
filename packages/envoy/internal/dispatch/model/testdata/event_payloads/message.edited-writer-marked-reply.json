@@ -46,8 +46,6 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ]
+    "references_changed_truncated_kinds": ["block"]
   }
 }
