@@ -2290,6 +2290,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener stores each copy on the holder's own subject under the header `Envoy-Role-Copy`, with an id made of the session, its epoch and the copy, so a second read stores nothing twice and a session that takes the role again gets the copy again.
   Such a stored message is no mail of the listener: it asks the service again before it gives the message out, and passes over it without a word where the copy is gone or the session lost the role.
   Where nobody can say, the message waits, and it holds no other message of the session back.
+  It asks for the one copy at its known place, and looks through the whole mailbox only where the copy is not there.
   So the listener writes no dead letter for it, reports no end of it and hands it to no other session: the service tells the sender, and keeps the copy for the next holder.
   The receipt goes to the service after the client's acknowledgement, and is repeated until it is answered, while the message is not.
   The word that mail waits comes to every listener of every project, since the service does not know which one delivers to a session, and it is no authority: it only makes a listener read with the session's own rights.

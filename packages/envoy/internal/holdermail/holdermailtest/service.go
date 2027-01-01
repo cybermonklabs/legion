@@ -36,6 +36,7 @@ type Service struct {
 	During func()
 
 	asked    []uint64
+	looked   []int
 	receipts []string
 	refusals []string
 	listed   []string
@@ -62,6 +63,9 @@ func (s *Service) Does(change func()) {
 
 // Asked is the place from which each answered page was read.
 func (s *Service) Asked() []uint64 { return said(s, &s.asked) }
+
+// Looked is the number of copies that each answered page looked at.
+func (s *Service) Looked() []int { return said(s, &s.looked) }
 
 // Receipts names each copy that got a receipt.
 func (s *Service) Receipts() []string { return said(s, &s.receipts) }
@@ -110,20 +114,25 @@ func (s *Service) Catchup(ctx context.Context, by native.VerifiedDelegatedCaller
 			during()
 		}
 	}()
+	most, looked := s.PageSize, 0
+	if ask.Limit > 0 {
+		most = min(most, int(ask.Limit))
+	}
 	for _, c := range s.Copies {
 		if c.Seq <= ask.After {
 			continue
 		}
-		if c.Copy == s.Hidden && !slices.Contains(by.Scope.Projects, "OTHER") {
-			page.Next = c.Seq
-			continue
-		}
-		if len(page.Copies) == s.PageSize {
+		if looked == most {
 			page.More = true
 			break
 		}
-		page.Copies, page.Next = append(page.Copies, c), c.Seq
+		looked++
+		if c.Copy != s.Hidden || slices.Contains(by.Scope.Projects, "OTHER") {
+			page.Copies = append(page.Copies, c)
+		}
+		page.Next = c.Seq
 	}
+	s.looked = append(s.looked, looked)
 	return page, nil
 }
 

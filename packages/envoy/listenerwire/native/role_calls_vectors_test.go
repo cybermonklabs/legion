@@ -178,6 +178,9 @@ func TestRoleCallVectors(t *testing.T) {
 		"catchup_requests": roleCallCodec(native.DecodeRoleCatchupRequest, native.EncodeRoleCatchupRequest, func(c native.RoleCatchupRequest) map[string]any {
 			fields := plainHeldRole(c.HeldRole)
 			fields["after"] = c.After
+			if c.Limit != 0 {
+				fields["limit"] = c.Limit
+			}
 			return fields
 		}),
 		"catchup_answers":  roleCallCodec(native.DecodeRoleCatchupAnswer, native.EncodeRoleCatchupAnswer, plainPage),

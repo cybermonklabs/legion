@@ -37,10 +37,12 @@ type HeldRole struct {
 }
 
 // RoleCatchupRequest reads the mailbox of a held role. After is 0 for a read from the start, else the
-// Next of the page before.
+// Next of the page before. Limit is the most copies that the page looks at, those that it passes over
+// among them, and 0 for a request without one.
 type RoleCatchupRequest struct {
 	HeldRole
 	After uint64
+	Limit uint64
 }
 
 // RoleMailCopy is one copy of a role's mailbox. FirstAt is in milliseconds, and Body is the stored text.
@@ -272,13 +274,21 @@ func EncodeRoleClaimAnswer(a RoleClaimAnswer) ([]byte, error) {
 
 // DecodeRoleCatchupRequest reads a read of a role's mailbox.
 func DecodeRoleCatchupRequest(raw []byte) (RoleCatchupRequest, error) {
-	r := readRoleCall("role catch-up", raw, []string{"role", "project", "holder_epoch", "after"})
-	return roleCallResult(r, RoleCatchupRequest{HeldRole: r.heldRole(), After: r.integer("after", JSONSequenceMax)})
+	r := readRoleCall("role catch-up", raw, []string{"role", "project", "holder_epoch", "after"}, "limit")
+	c := RoleCatchupRequest{HeldRole: r.heldRole(), After: r.integer("after", JSONSequenceMax)}
+	if r.has("limit") {
+		c.Limit = r.integerWithin("limit", 1, RolePageMaxCopies)
+	}
+	return roleCallResult(r, c)
 }
 
 // EncodeRoleCatchupRequest is the text of c.
 func EncodeRoleCatchupRequest(c RoleCatchupRequest) ([]byte, error) {
-	return checked(heldRoleCall(c.HeldRole).number("after", c.After).bytes(), DecodeRoleCatchupRequest)
+	o := heldRoleCall(c.HeldRole).number("after", c.After)
+	if c.Limit != 0 {
+		o.number("limit", c.Limit)
+	}
+	return checked(o.bytes(), DecodeRoleCatchupRequest)
 }
 
 func (r *recordReader) roleCopy() RoleMailCopy {

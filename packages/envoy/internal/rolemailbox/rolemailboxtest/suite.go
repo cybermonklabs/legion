@@ -375,7 +375,7 @@ func unreadable(t *testing.T, r Rig) {
 	if err := r.Store.End(t.Context(), probe, r.read(t, probe).Sequence); err != nil {
 		t.Fatal(err)
 	}
-	page, err := r.box().Page(t.Context(), rolemailbox.Name(r.Prefix+name), reader{}, 0)
+	page, err := r.box().Page(t.Context(), rolemailbox.Name(r.Prefix+name), reader{}, 0, 0)
 	if err != nil || len(page.Copies) != 1 || page.Copies[0].Ref != good.Ref || page.More || page.Next != good.Sequence {
 		t.Errorf("the page around them: %+v, %v", page, err)
 	}

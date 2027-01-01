@@ -274,6 +274,27 @@ func TestACopyIsGivenOutWhileItsHolderHoldsTheRoleAndItStands(t *testing.T) {
 	})
 }
 
+func TestACopyWhosePlaceIsKnownIsAskedForAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		for i, id := range []string{"a", "b", "c", "d"} {
+			keep(service, uint64(i+1), id, bodyOf(id, ""))
+		}
+		r := startReader(t, service, h)
+		r.Push(push(7))
+		synctest.Wait()
+		for _, id := range []string{"d", "a"} {
+			require.Equal(t, Give, r.Judge(t.Context(), holder, reviewer, id), id)
+		}
+		require.Equal(t, []int{4, 1, 1}, service.Looked(), "the copies that the read and each of the two questions took")
+		service.Does(func() { service.Copies = service.Copies[1:] })
+		require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "a"))
+		require.Equal(t, []int{4, 1, 1, 1, 3}, service.Looked(), "a copy that is not at its place is looked for in whole pages")
+		require.Equal(t, Give, startReader(t, service, h).Judge(t.Context(), holder, reviewer, "d"))
+		require.Equal(t, []int{4, 1, 1, 1, 3, 3}, service.Looked(), "a listener that knows no place takes whole pages")
+	})
+}
+
 func TestASilentServiceHoldsNoOtherMessageBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service, h := newService(), newHost(holder)

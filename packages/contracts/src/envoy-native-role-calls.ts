@@ -87,9 +87,13 @@ export type RoleClaimAnswer =
   | { readonly result: "refused"; readonly reason: "not_allowed" }
   | RoleCallUnavailable;
 
-/** `after` is 0 for a read from the start, else the `next` of the page before. */
+/**
+ * `after` is 0 for a read from the start, else the `next` of the page before. `limit` is the most
+ * copies that the page looks at, those that it passes over among them.
+ */
 export interface RoleCatchupRequest extends HeldRole {
   readonly after: bigint;
+  readonly limit?: number;
 }
 
 /** One copy of a role's mailbox. `first_at` is in milliseconds, and `body` is the stored text. */
@@ -336,12 +340,22 @@ export function encodeRoleClaimAnswer(answer: RoleClaimAnswer): string {
 }
 
 export function decodeRoleCatchupRequest(body: string | Uint8Array): RoleCatchupRequest {
-  const reader = readRequest("role catch-up", body, [...HELD_FIELDS, "after"]);
-  return { ...readHeldRole(reader), after: BigInt(reader.integer("after")) };
+  const reader = readRequest("role catch-up", body, [...HELD_FIELDS, "after"], ["limit"]);
+  return {
+    ...readHeldRole(reader),
+    after: BigInt(reader.integer("after")),
+    ...(reader.has("limit") ? { limit: reader.integer("limit", ROLE_PAGE_MAX_COPIES, 1) } : {}),
+  };
 }
 
 export function encodeRoleCatchupRequest(request: RoleCatchupRequest): string {
-  const text = objectText([PROTOCOL, ...heldTexts(request), ["after", number(request.after)]]);
+  const { after, limit } = request;
+  const text = objectText([
+    PROTOCOL,
+    ...heldTexts(request),
+    ["after", number(after)],
+    ...(limit === undefined ? [] : [["limit", number(limit)] as const]),
+  ]);
   return checked(text, decodeRoleCatchupRequest);
 }
 

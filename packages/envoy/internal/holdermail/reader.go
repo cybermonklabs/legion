@@ -517,7 +517,10 @@ func (r *Reader) find(ctx context.Context, b *mailbox, copyID string) (uint64, V
 	r.mu.Lock()
 	by, place := b.by, b.places[copyID]
 	r.mu.Unlock()
-	ask := native.RoleCatchupRequest{HeldRole: b.held(), After: max(place, 1) - 1}
+	ask := native.RoleCatchupRequest{HeldRole: b.held()}
+	if place != 0 {
+		ask.After, ask.Limit = place-1, 1
+	}
 	for {
 		page, err := r.catchup(ctx, by, ask, judgeWait)
 		if err != nil {
@@ -549,7 +552,7 @@ func (r *Reader) find(ctx context.Context, b *mailbox, copyID string) (uint64, V
 		case found != 0:
 			return found, Give
 		case place != 0:
-			place, ask.After = 0, 0
+			place, ask.After, ask.Limit = 0, 0, 0
 		case page.More:
 			ask.After = page.Next
 		default:

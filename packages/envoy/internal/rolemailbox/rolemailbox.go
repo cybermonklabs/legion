@@ -250,13 +250,19 @@ func (b *Box) Find(ctx context.Context, of Name, id ID) (Copy, error) {
 // the page with More set, and where the page goes past no copy before it, Page is ErrTryAgain. So More is
 // false at the end of the mailbox alone. The order comes from what the box remembers, and only those 100 are read. A copy that ended and was stored again keeps its old
 // place until a page reads it, so a page that starts after that place leaves it out.
-func (b *Box) Page(ctx context.Context, of Name, r Reader, after uint64) (Page, error) {
+//
+// A limit above 0 takes the place of the 100 where it is lower.
+func (b *Box) Page(ctx context.Context, of Name, r Reader, after, limit uint64) (Page, error) {
 	if err := r.MayAct(ctx); err != nil {
 		return Page{}, err
 	}
 	boxes, err := b.look(ctx, of, false)
 	if err != nil {
 		return Page{}, err
+	}
+	looks := pageCopies
+	if limit > 0 {
+		looks = int(min(limit, pageCopies))
 	}
 	var rest, chosen []Waits
 	for _, box := range boxes {
@@ -266,7 +272,7 @@ func (b *Box) Page(ctx context.Context, of Name, r Reader, after uint64) (Page, 
 	for moved := true; moved; {
 		rest = slices.DeleteFunc(rest, func(w Waits) bool { return w.Sequence <= after })
 		slices.SortFunc(rest, inStoredOrder)
-		chosen = rest[:min(len(rest), pageCopies)]
+		chosen = rest[:min(len(rest), looks)]
 		subjects := make([]string, len(chosen))
 		for i, w := range chosen {
 			subjects[i] = string(of) + "." + string(w.ID)
