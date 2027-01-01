@@ -1896,7 +1896,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A missing right shows only when the read's own time has ended, so the read ends before that limit.
   The auth service gives a connection its rights at the sign-in, so the check at the server's start opens a refused connection again.
 
-- `envoybus.DispatchFanout` asks fan-out who follows a topic, and no program opens it yet.
+- `envoybus.DispatchFanout` asks fan-out who follows a topic.
+  A process with the `api` role opens it at `DISPATCH_NATIVE_FOLLOWERS=on`, for the lists of followers and the removal of a follower.
   Fan-out answers Dispatch under one fixed reply prefix, and a connection has one reply prefix, so it has a NATS connection of its own beside the one of `envoybus.DispatchSessions`, with the same connection handling and reply probe.
   Each slice of fan-out answers for its own sessions, so one question takes several answers.
   It ends with an answer of each slice, or after 500 milliseconds, the wait for the connection included.
@@ -2740,9 +2741,19 @@ The four share one module, which pins their dependency versions, and one image; 
   A change that is already on its way to the listener can still take such a new follow out of the record: the program puts it back with its next heartbeat, at most 90 seconds later, and most messages published in between do not reach it.
   A request has no time limit, and only the program's report ends it, a `subscription.removed` event with `reported: true`; no page or route says "unsubscribed" before that.
   The events are the only record of a request: no table, setting or sweep holds a second copy, and `UnsubscribeRequests` (`internal/dispatch/api/core/unsubscribe_requests.go`) is the one definition of an open request, which the list, the removal, the program's question and its report all use.
-  The lists hold only the sessions that their reader may see, by the rule of the agents list, and the removal answers for any other as for one that follows nothing (`internal/dispatch/api/core/conversationkit/subscribers.go`).
-  The removal asks the listener first and its caller's sight after that, so that a failure of the listener looks the same for a hidden and an unknown id.
+  The lists hold only the sessions that their reader may see, by the rule of the agents list, and the removal answers for any other as for one that nobody names (`internal/dispatch/api/core/conversationkit/subscribers.go`).
+  The removal asks Envoy first and its caller's sight after that, so that a failure of the listener and a gap in fan-out's answer look the same for a hidden and an unknown id.
   A person's own agent is no exception while it works in a project that the person may not see, as in the agents list; the agent's program can still end its subscriptions, since its own open requests and their report go by the agent's own credential.
+
+- No listener knows the follows of a session on Envoy's native path, so at `DISPATCH_NATIVE_FOLLOWERS=on` the lists of followers and the removal ask fan-out beside the listener, and join the two answers by session id and topic (`native_followers.go`, beside `subscribers.go`).
+  The listener's failure is the answer, as without fan-out.
+  A list answers 503 where a slice of fan-out gave no answer, since the listener's followers alone would read as all of them.
+  A slice can also fail to read what one session follows, until that session writes its next list, so for hours.
+  The list of `/api/v2` then stays open and says `incomplete: true`, and the bare list of `/api/v1`, which cannot say it, answers 503.
+  A removal takes a session that the listener, fan-out or an open request names for the topic itself, whatever another slice says.
+  Any other session can be the one that fan-out left out, so its removal answers 503 while there is such a gap.
+  One that fan-out names for a wider topic alone gets `NOT_REMOVABLE` all the same: fan-out gives every topic of a session's list that matches, so it has read that list.
+  The request names the topics of both, and the listener's own record loses only those that the listener named.
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then reads what waits for the person again before sending to a device.

@@ -777,8 +777,22 @@ Where the listener refuses, the request stays open, the agent is told once, and 
 
 A request has no time limit and nobody can take it back, so it also ends a subscription that the agent makes before its program acts.
 Until the report, the subscriber lists show the session with `unsubscribe_requested: true`, also where Envoy's records name none of the topics any more, for as long as Envoy knows the session.
-A reader who may not see a session, by the rule of the agents list, gets no row for it, and a request to unsubscribe it answers as for a session that follows nothing: `404 SUBSCRIBER_NOT_FOUND`, or the listener's own failure.
+A reader who may not see a session, by the rule of the agents list, gets no row for it, and a request to unsubscribe it answers as for a session that nobody names: `404 SUBSCRIBER_NOT_FOUND`, or the `503` of an Envoy that does not answer.
 A `subscription.removed` event without `reported: true` is a request too, and no sign that the agent has stopped.
+
+Where [`DISPATCH_NATIVE_FOLLOWERS`](/legion/dispatch/running-dispatch/) is `on`, the subscriber lists also hold the sessions on Envoy's native path, and a person can ask each of them to unsubscribe.
+Dispatch asks Envoy's fan-out service for these sessions, and waits at most half a second for it:
+
+- Where a part of fan-out does not answer, the lists answer `503 ENVOY_UNAVAILABLE`.
+
+- Where fan-out cannot read what one session follows, `GET /api/v2/issues/<KEY>/subscribers` and `GET /api/v2/artifacts/<id>/subscribers` say `incomplete: true` beside their items.
+  One follower may then be missing, until that session writes its next list.
+  The same lists under `/api/v1` cannot say it, and answer `503`.
+
+- In both cases Dispatch still takes a request to unsubscribe a session that Envoy names for the topic itself.
+  For a session that Envoy does not name, the request answers `503`, since that session can be the missing one.
+
+- `last_seen` is `0` for a session whose presence is gone, since nobody knows when it was last seen.
 
 ## Topics and subscriptions
 

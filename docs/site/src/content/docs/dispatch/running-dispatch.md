@@ -163,9 +163,13 @@ At `envoy` a comment in a private project, and a follower's copy of an event the
 To go back, set `listener`: what waits goes out that way. Dispatch gives a message the same id at both values, so the stream keeps one copy for the session of a message that was tried at each. The Legion daemon of a stopped agent can be handed such a message a second time, and takes it once.
 
 `DISPATCH_NATIVE_FOLLOWERS=on` tells Dispatch that sessions can be on Envoy's native path, which no listener knows. It is `off` by default, and Dispatch stops at startup when it is `on` without `DISPATCH_SESSION_DELIVERY=envoy`.
+The list of who follows an issue or a document then also holds native sessions, and a person can [ask for their removal](/legion/dispatch/envoy/#asking-an-agent-to-unsubscribe).
+Dispatch asks Envoy's fan-out service for them, which knows who follows a topic, on a NATS connection of its own.
 Envoy's read service writes the presence of these sessions. While it is away, and for 5 minutes after it is back, an old presence does not say that an agent stopped.
 In that time Dispatch frees no claim for an old or missing presence: another agent that claims the issue gets a 503 and can try again, and a person can still take it. The state of each agent that is not live reads `unknown`.
 Turn it on only once fan-out and the read service serve the stack. Without fan-out every list of followers answers 503, and without the read service no stopped agent's claim gets free.
+Each broker of the stack must run `legion-envoy` 83.1.0 or later first, since an older one gives Dispatch no right to ask fan-out.
+Then read `native_followers` on [`/healthz`](#dependencies-and-build): an older image of Dispatch ignores the setting or leaves native sessions out of the list, and its `/healthz` has no such field.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -725,7 +729,9 @@ At `DISPATCH_SESSION_DELIVERY=envoy` the same holds for a process with the `api`
 - `session_endpoint_replies`: NATS has not admitted the subscription that the answers of the listener's endpoints arrive on.
 - `session_presence`: NATS refuses the read of the presence records, or their bucket does not exist. Dispatch asks again every 30 seconds until one read succeeds.
 
-Whenever NATS refuses one of the three, Dispatch logs the error `dispatch: NATS access is missing` once a minute, with the name in `access` and NATS's words in `error`, and `refused` on `/healthz` holds the name.
+At `DISPATCH_NATIVE_FOLLOWERS=on` the same holds for a process with the `api` role, under the name `fanout_replies`: NATS has not admitted the subscription that fan-out's answers arrive on.
+
+Whenever NATS refuses one of these, Dispatch logs the error `dispatch: NATS access is missing` once a minute, with the name in `access` and NATS's words in `error`, and `refused` on `/healthz` holds the name.
 Give that line an alert: a right that goes away from a running server shows nowhere else, since `/readyz` and the status of `/healthz` stay as they are.
 
 ### Dependencies and build
@@ -775,7 +781,8 @@ the outbox's reply path is ready, as `/readyz` reads it:
   It is `null` in a process that asks the role service nothing: at `listener`, without the `worker` role, or with NATS turned off.
   It never decides `ok` or the status.
 - `session_delivery` is the value of `DISPATCH_SESSION_DELIVERY`, in every role.
-- `refused` names what NATS refuses this process now: `role_service_replies`, `session_endpoint_replies` and `session_presence`, as [readiness](#the-outboxs-inbox-and-readiness) says.
+- `native_followers` is `true` at `DISPATCH_NATIVE_FOLLOWERS=on` and `false` otherwise, in every role.
+- `refused` names what NATS refuses this process now: `role_service_replies`, `session_endpoint_replies`, `session_presence` and `fanout_replies`, as [readiness](#the-outboxs-inbox-and-readiness) says.
   It is `[]` when NATS refuses nothing. It never decides `ok` or the status.
 - `files` is whether the file store's bucket (`DISPATCH_FILE_STORE_BUCKET`) answered within two
   seconds, or `null` when no bucket is set. It never decides `ok` or the status: a bucket that

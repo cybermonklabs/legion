@@ -89,7 +89,9 @@ var natsSettings = declareSettingGroup(settingGroup{
 				" Any other value refuses startup, `config check` and `migrate`."},
 		{Name: nativeFollowersSetting, Required: "no", Default: "off",
 			Description: "Set to `on` where sessions can be on Envoy's native path, which no listener knows. It needs `" + sessionDeliverySetting + "=" + sessionDeliveryEnvoy + "`." +
-				" Turn it on for a stack only once fan-out and the read service serve there: without fan-out every list of followers answers 503, and without the read service no stopped agent's claim gets free." +
+				" The list of who follows an issue or a document then also holds native sessions, and a person can ask for their removal. A process that runs `api` opens one more NATS connection for it, and asks Envoy's fan-out on it." +
+				" While NATS has not given it the answers of fan-out, `fanout_replies` stands in `missing` of `/readyz`. `/healthz` reports the setting as `native_followers`." +
+				" Turn it on for a stack only once fan-out and the read service serve there, and each of its brokers runs `legion-envoy` 83.1.0 or later: without fan-out every list of followers answers 503, and without the read service no stopped agent's claim gets free." +
 				" The read service writes the presence of native sessions. While it is away, and for 5 minutes after it is back, Dispatch takes no session for stopped because of an old or missing presence:" +
 				" another agent's claim of that session's issue answers 503, and the issue, the lists and the route read `unknown`." +
 				" At `off` or unset, an old presence frees a claim whatever the read service does. Any other value refuses startup, `config check` and `migrate`, and so does `on` without `" + sessionDeliverySetting + "=" + sessionDeliveryEnvoy + "`."},

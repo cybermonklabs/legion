@@ -25,6 +25,8 @@ const (
 	sessionPresence        = "session_presence"
 	sessionsConnection     = "dispatch-sessions"
 	sessionSendsConnection = "dispatch-session-sends"
+	fanoutReplies          = "fanout_replies"
+	fanoutConnection       = "dispatch-fanout"
 )
 
 type natsAccess struct {
@@ -143,4 +145,12 @@ func connectSessions(machineID string, urls []string, lookup func(string) (strin
 		return nil, nil, err
 	}
 	return sessions, sends, nil
+}
+
+func connectFanout(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger bus.DialOption) (*envoybus.DispatchFanout, error) {
+	handed, err := bus.WithProcessCredential(credential)
+	if err != nil {
+		return nil, err
+	}
+	return envoybus.ConnectDispatchFanout(fanoutConnection, urls, lookup, handed, logger)
 }
