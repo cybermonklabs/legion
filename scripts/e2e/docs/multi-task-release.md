@@ -3,7 +3,7 @@
 - `multi-task-release.sh`
 
   a real Go daemon built from the release under test drives two trees of a scratch Dispatch to done on tmux, with real Oh My Pi agents on a model route and the real smoke repository, and the run judges each step through the daemon's state route, `legion claims list`, the scratch Dispatch's JSON API and GitHub's API:
-  an issue of nine tasks whose plan merges twice, joins its tester and reviewer and ends with its owner's acceptance, and a parent with two children, which shows the parent-status rule, the managing architect's start of a child in Dispatch and a tree that closes at once.
+  an issue of nine tasks whose plan merges twice, joins its tester and reviewer and ends with its owner's acceptance, and a parent with two children, which shows the parent-status rule, the managing architect's start of a child in Dispatch and a tree that stops at its root's done and then lingers for `linger_hours`.
   Devbox, from the operator's own session, or Legion issue pod
 
 ```sh
@@ -136,7 +136,7 @@ A failure in `prerequisites`, `rig`, `issues` or `start-second-child` ends the r
 | `p-quiet-while-child-open` | `p-own-task-ends` | since P's merge run started, while C2 stands open and P has no open task, the daemon wrote no status of P, and Dispatch holds P open on C2 | P's event log, by time; Dispatch's close read of P (`GET /api/v2/issues/{key}/close`), whose `CLOSE_CHILD_OPEN` blocker names C2 |
 | `c2-done` | | C2, which the person started, stands `done` | C2's issue |
 | `p-done-once` | `c1-done`, `c2-done` | the daemon wrote P `done` once, after both children closed, and since P's merge run started wrote no status of P but that `done` and any `testing`, which must follow the last child's close | the event logs of P, C1 and C2; Dispatch's steps of P (its merge run's start) |
-| `p-tree-closes-at-once` | `p-done-once` | P's tree closed at once: the daemon's record of P has no `lingerUntil` and its tree runs no more, P is out of `admission.trees`, and C1 and C2 still stand in P's tree | the daemon's state |
+| `p-tree-closes-at-once` | `p-done-once` | P's tree stopped at P's done: it runs no more (`treeRuns` false) and P is out of `admission.trees`; P's `lingerUntil` is the rig's `linger_hours` (72, which the rig writes in `legion.yaml`) from the last `done` of P that the daemon wrote, up to 300 s later, as the daemon starts the linger when it reads that `done` back; and C1 and C2 still stand in P's tree | the daemon's state; P's event log |
 | `every-launch-endpoint-checked` | | the daemon launched a pane, and every pane it launched was endpoint-checked before it registered | the watcher's record against the daemon's launches |
 
 The gates each check waits on, where a release lacks them:
@@ -151,7 +151,7 @@ The gates each check waits on, where a release lacks them:
 
 - `p-done-once`: a release that writes P `done` more than once, or before its last child closed, fails it.
 
-- `p-tree-closes-at-once`: a release that keeps a closed root's tree for its linger fails it, naming `lingerUntil`.
+- `p-tree-closes-at-once`: a release whose closed root's tree still runs, or whose root lingers for another time than `linger_hours` from its `done` or not at all, fails it, naming `treeRuns`, `admission.trees` or `lingerUntil`. `scripts/e2e/lib/tmux-proof-tree-close.test.ts` holds the judge's cases: the state of a recorded run, and a control for each of those faults.
 
 A run at a release that lacks a gate is the control of each check that gate decides and that the run judges: the check fails there for the reason it exists.
 A check that a release's earlier failure leaves unjudged has no control in that run.

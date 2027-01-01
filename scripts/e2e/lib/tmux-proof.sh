@@ -198,6 +198,7 @@ projects:
 gates:
   design: off
 admission_cap: 6
+linger_hours: $linger_hours
 worker_wakes_per_minute: 0
 instructions: $work/instructions.md
 $(<"$work/github-apps.yaml")
@@ -779,4 +780,27 @@ proof_verdict() {
   fi
   ok=1
   echo "$proof_name e2e: PASS"
+}
+
+# tree_close_judge STATE CHANGES ROOT DAEMON HOURS judges the daemon's state STATE right after the
+# root ROOT closed: its tree runs no more (treeRuns false, ROOT out of admission's trees), and it
+# lingers for HOURS, the rig's linger_hours, from the last done of ROOT that the daemon's session
+# DAEMON wrote in ROOT's status changes CHANGES. The daemon starts the linger when it reads that done
+# back, so the linger may start up to 300 s after the done's time in Dispatch, and never before it.
+# It prints why the close fails, or nothing.
+tree_close_judge() {
+  jq -rn --argjson state "$1" --argjson changes "$2" --arg root "$3" --arg daemon "$4" --argjson hours "$5" \
+    --argjson slack 300 "$jq_time"'
+    ($state.issues[$root]) as $issue
+    | ([$changes[] | select(.status == "done" and .actor.id == $daemon)] | last) as $done
+    | ($state.admission.trees // []) as $trees
+    | if $issue == null then "the daemon'\''s state holds no record of \($root)"
+      elif ($issue.treeRuns // false) or ($trees | index($root)) != null then
+        "\($root)'\''s tree still runs after its done: treeRuns \($issue.treeRuns // false), admission trees \($trees | tojson)"
+      elif $done == null then "\($root)'\''s status changes hold no done that the daemon (\($daemon)) wrote"
+      elif ($issue.lingerUntil // null) == null then
+        "the daemon'\''s record of \($root) holds no lingerUntil, though a closed root'\''s tree lingers for linger_hours (\($hours)) from its done at \($done.at)"
+      elif ((($issue.lingerUntil | t) - $hours * 3600 - ($done.at | t)) * 1000000 | round) as $gap | $gap < 0 or $gap > $slack * 1000000 then
+        "\($root)'\''s tree lingers until \($issue.lingerUntil), which is not \($hours) hours (linger_hours) from its done at \($done.at), up to \($slack) s later"
+      else empty end'
 }

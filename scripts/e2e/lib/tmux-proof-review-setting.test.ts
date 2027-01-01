@@ -37,6 +37,7 @@ try {
 type Written = {
   config: {
     projects: Record<string, Record<string, string>>;
+    linger_hours: number;
     runtime: { tmux: { pane_env: Record<string, string> } };
   };
   calls: string[];
@@ -58,7 +59,7 @@ function writeConfig(route: "proxy" | "native", answer: Answer): Written {
 shopt -s inherit_errexit
 trap 'printf "ERR trap: line %s exited %s: %s\\n" "$LINENO" "$?" "$BASH_COMMAND" >&2' ERR
 work=$1 github_route=$2 state=$1/state project=MT1 port_daemon=1 pin=20261226 port_listener=2
-nats_host=127.0.0.1 port_nats=3 port_dispatch=4 airlock_bundle=$1/airlock/ca-bundle.pem
+nats_host=127.0.0.1 port_nats=3 port_dispatch=4 airlock_bundle=$1/airlock/ca-bundle.pem linger_hours=72
 pg_dsn() { printf 'postgresql:///%s\\n' "$1"; }
 note() { printf '%s\\n' "$*" >>"$work/notes"; }
 ${writerHelper}
@@ -106,6 +107,7 @@ test("a release whose config check passes keeps review_on_github: comment on the
   const written = writeConfig("proxy", "ok");
   expect(written.calls).toHaveLength(1);
   expect(written.config.projects.MT1).toEqual({ review_on_github: "comment" });
+  expect(written.config.linger_hours).toBe(72);
   expect(written.notes).toBe("");
 }, 60_000);
 
