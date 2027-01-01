@@ -199,7 +199,6 @@ type Options struct {
 	GitHubRepositoryCredential               appauth.RepositoryCredential
 	ControllerCredential                     runtime.ControllerCredential
 	GitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
-	PrepushRepositories                      []string
 	Conns                                    runtime.Conns
 	AgentRuns                                launcherconn.AgentRuns
 	RepositoryCache                          RepositoryCache

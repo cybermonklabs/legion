@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -75,7 +76,7 @@ func (s *Server) judgeAskCreate(ctx context.Context, q core.Queryer, caller core
 		}
 	}
 	if input.Anchor != nil {
-		return conversationkit.Of(s.Server).AnchorAtCall(ctx, q, own, input.Anchor, false)
+		return conversationkit.Of(s.Server).AnchorAtCall(ctx, q, own, input.Anchor, docs.MarkAsk)
 	}
 	return nil, askPeopleRefusal(ctx, q, s.Server, own, ask.Question)
 }

@@ -50,12 +50,10 @@ class ReadOnlyDispatchTest(unittest.TestCase):
     def setUp(self):
         self.directory = self.enterContext(tempfile.TemporaryDirectory())
         self.socket = os.path.join(self.directory, "socket")
-        self.proxy = self.serve(socketserver.ThreadingUnixStreamServer(self.socket, StandIn))
+        self.proxy = socketserver.ThreadingUnixStreamServer(self.socket, StandIn)
+        self.proxy.requests, self.proxy.answers = [], []
+        serving(self, self.proxy)
         self.sleep = self.enterContext(patch("dispatch_read.time")).sleep
-
-    def serve(self, server):
-        server.requests, server.answers = [], []
-        return serving(self, server)
 
     def environment(self, **names):
 
@@ -820,15 +818,25 @@ class TheLocalCommandRoute(unittest.TestCase):
                     client.get(ISSUE_PATH, tries=1)
             self.assertIn("no session for this host", refused.exception.body)
 
-    def test_a_token_file_keeps_the_bearer_route(self):
+    def token_file(self, contents):
         with tempfile.NamedTemporaryFile("w", suffix=".token", delete=False) as handle:
-            handle.write("a-token\n")
-            named = handle.name
-        self.addCleanup(os.unlink, named)
-        with self.environment(DISPATCH_TOKEN_FILE=named):
+            handle.write(contents)
+        self.addCleanup(os.unlink, handle.name)
+        return handle.name
+
+    def test_a_token_file_keeps_the_bearer_route(self):
+        with self.environment(DISPATCH_TOKEN_FILE=self.token_file("a-token\n")):
             client = ReadOnlyDispatch()
             self.assertFalse(client.cli)
             self.assertEqual(client.token, "a-token")
+
+    def test_a_token_file_with_no_valid_bearer_is_refused_before_any_read(self):
+        for contents, reason in (("\n", "bearer file is empty"), ("a token\n", "invalid bearer file contents"),
+                                 ("a-\x7ftoken\n", "invalid bearer file contents")):
+            with self.subTest(contents=contents), self.environment(DISPATCH_TOKEN_FILE=self.token_file(contents)):
+                with self.assertRaises(RuntimeError) as refused:
+                    ReadOnlyDispatch()
+                self.assertEqual(str(refused.exception), f"DISPATCH_TOKEN_FILE: {reason}")
 
     def test_the_busy_codes_of_the_command_are_tried_again(self):
         for text in (b"DATABASE_BUSY: the database is busy", b"REQUEST_TIMEOUT: it took too long"):

@@ -12,6 +12,7 @@ import {
   commandsHelp,
   type ParsedCommand,
   parseCommand,
+  retiredCommandRefusal,
 } from "./dispatch-command";
 import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
@@ -402,6 +403,10 @@ export async function runDispatchCli(
   if (parsed.kind === "help") {
     print(parsed.tool === undefined ? commandsHelp(hostlessTools) : commandHelp(parsed.tool));
     return OK;
+  }
+  if (parsed.kind === "retired") {
+    const session = callSession(ledgerHost() === undefined, ledgerHost(), env);
+    return refuse(retiredCommandRefusal(parsed.command, session), USAGE);
   }
   if (parsed.kind === "refused") {
     const problems = job ? parsed.problems.map(printable) : parsed.problems;

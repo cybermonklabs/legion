@@ -3,7 +3,6 @@ import type {
   AcceptedMessageDelivery,
   AcceptSuggestionResponse,
   Actor,
-  ActorInput,
   Advised,
   Agent,
   ApprovalRequestResponse,
@@ -26,8 +25,6 @@ import type {
   CommentRead,
   CommentThreadFollowers,
   CommentWriteResponse,
-  ConstraintInput,
-  ConstraintRead,
   CreateAgentMessageInput,
   CreateArtifactInput,
   CreateAskInput,
@@ -61,41 +58,26 @@ import type {
   HandoffSummary,
   Issue,
   IssueCheckResults,
-  IssueConstraints,
   IssueCoverage,
   IssueDetails,
   IssuePriority,
-  IssueProposed,
   IssueRead,
   IssueReferencesAnswer,
   IssueRouteStatus,
   IssueSummary,
   IssueSummaryPage,
   ItemBlocks,
-  LensFinding,
-  LensFindingInput,
-  LensInvocationInput,
-  LensInvoked,
   MarkdownRoundTripInput,
   MarkdownRoundTripResponse,
   Message,
   MessageRead,
   MessageReplyInput,
   MessageReplyResult,
-  NodeLenses,
-  NodeStateInput,
-  NodeStateWritten,
   OpenAsksResponse,
-  PointerInput,
-  PointerWritten,
   PostHistoryRead,
-  PremortemConvertInput,
-  PremortemReport,
   RecordCheckResultInput,
   RelatedCheckInput,
   RequestKeyReceived,
-  RiskInput,
-  RiskWritten,
   SearchResponse,
   SearchResultKind,
   SessionAnswersResponse,
@@ -3308,54 +3290,6 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v2", "handoffs", id]);
   }
 
-  async invokeLens(
-    issue: string,
-    input: LensInvocationInput
-  ): Promise<WithWriteRecipients<LensInvoked>> {
-    const key = await this.#resolveIssue(issue);
-    return this.#write(
-      "POST",
-      ["api", "v2", "issues", key, "lenses"],
-      WRITE_ROWS.invokeLens,
-      input,
-      { refusals: [missingIssueRefusal(key, `no node ${JSON.stringify(input.on)} under ${key}`)] }
-    );
-  }
-
-  async addLensFinding(
-    issue: string,
-    lens: string,
-    input: LensFindingInput
-  ): Promise<WithWriteRecipients<LensFinding>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", lens, "findings"],
-      WRITE_ROWS.addLensFinding,
-      input
-    );
-  }
-
-  async writeRisk(issue: string, input: RiskInput): Promise<WithWriteRecipients<RiskWritten>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "risks"],
-      WRITE_ROWS.writeRisk,
-      input
-    );
-  }
-
-  async writeConstraint(
-    issue: string,
-    input: ConstraintInput
-  ): Promise<WithWriteRecipients<ConstraintRead>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "constraints"],
-      WRITE_ROWS.writeConstraint,
-      input
-    );
-  }
-
   async applyConversationNodes(
     issue: string,
     input: NodeOperationsInput
@@ -3364,90 +3298,6 @@ export class DispatchClient {
       "POST",
       ["api", "v2", "issues", await this.#resolveIssue(issue), "node-operations"],
       WRITE_ROWS.conversationNodes,
-      input
-    );
-  }
-
-  async issueConstraints(issue: string): Promise<IssueConstraints> {
-    return this.#json("GET", [
-      "api",
-      "v1",
-      "issues",
-      await this.#resolveIssue(issue),
-      "constraints",
-    ]);
-  }
-
-  async writePointer(
-    issue: string,
-    node: string,
-    input: PointerInput
-  ): Promise<WithWriteRecipients<PointerWritten>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "pointers"],
-      WRITE_ROWS.writePointer,
-      input
-    );
-  }
-
-  async lenses(on: string): Promise<NodeLenses> {
-    if (on.trim() === "")
-      throw new DispatchServiceError(
-        "INVALID_QUERY",
-        400,
-        "on is required: the dispatch:// address of the node whose lenses are read"
-      );
-    return this.#json("GET", ["api", "v2", "lenses"], undefined, { on });
-  }
-
-  async writeNodeState(
-    issue: string,
-    node: string,
-    input: NodeStateInput
-  ): Promise<WithWriteRecipients<NodeStateWritten>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "state"],
-      WRITE_ROWS.writeNodeState,
-      input
-    );
-  }
-
-  async settleNode(
-    issue: string,
-    node: string,
-    input: ActorInput
-  ): Promise<WithWriteRecipients<NodeStateWritten>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "settle"],
-      WRITE_ROWS.settleNode,
-      input
-    );
-  }
-
-  async issueProposed(issue: string): Promise<IssueProposed> {
-    return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "proposed"]);
-  }
-
-  async convertPremortem(
-    issue: string,
-    slug: string,
-    input: PremortemConvertInput
-  ): Promise<WithWriteRecipients<PremortemReport>> {
-    return this.#write(
-      "POST",
-      [
-        "api",
-        "v1",
-        "issues",
-        await this.#resolveIssue(issue),
-        "artifacts",
-        slug,
-        "premortem-convert",
-      ],
-      WRITE_ROWS.convertPremortem,
       input
     );
   }

@@ -9,7 +9,6 @@ export const ISSUE_COMPONENTS_MODES = ["inherit", "explicit", "none"] as const;
 export const NODE_VISIBILITIES = ["project", "author"] as const satisfies readonly NonNullable<
   GraphNode["visibility"]
 >[];
-export type NodeVisibility = (typeof NODE_VISIBILITIES)[number];
 
 // The most options one ask may offer. The server's refusal and the ask tools' schemas, which the
 // CLI checks before any request, both read it, so neither can change alone.
