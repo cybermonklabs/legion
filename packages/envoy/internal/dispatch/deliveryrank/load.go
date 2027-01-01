@@ -333,7 +333,7 @@ var rankInputs = `
 	)
 	select s.key, s.project_key, s.private, s.project_seq, s.project_revision, s.rank, s.created_at,
 	       s.last_seq, s.revision, coalesce(prerequisites.keys, '{}'),
-	       s.status = 'todo', s.status <> 'todo' and s.status <> all(` + unorderedStatusesSQL + `),
+	       s.status <> 'todo' and s.status <> all(` + unorderedStatusesSQL + `),
 	       coalesce(cardinality(blockers.unmet), 0) = 0
 	from subjects s
 	left join blockers on blockers.issue_key = s.key
@@ -353,7 +353,7 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 		var prerequisites []string
 		if err := rows.Scan(&input.base.Issue, &input.base.Project, &input.base.Private, &projectSeq, &projectRevision,
 			&input.base.Board, &input.base.CreatedAt, &issueSeq, &issueRevision, &prerequisites,
-			&input.standing.Todo, &input.standing.Active, &input.standing.Eligible); err != nil {
+			&input.standing.Active, &input.standing.Eligible); err != nil {
 			return nil, readFailure(ctx, "scan delivery rank inputs", err)
 		}
 		inputs[input.base.Issue] = &input

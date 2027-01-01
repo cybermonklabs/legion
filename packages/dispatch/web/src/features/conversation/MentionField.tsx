@@ -1,5 +1,5 @@
 import type { DispatchWritingBoxRow } from "@legion/contracts";
-import { GrowingTextarea, type GrowingTextareaProps, PaletteScope } from "@legion/design/ui";
+import { GrowingTextarea, type GrowingTextareaProps } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ClipboardEvent,
@@ -22,7 +22,7 @@ import { createPortal } from "react-dom";
 
 import { heldField } from "../../components/held-press";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { type PopSide, popPlace } from "../../lib/pop-place";
 import { pageHairBorder, textPrimaryOnSurface } from "../../theme/classes";
@@ -396,7 +396,7 @@ export function MentionField({
       >
         {labelHidden ? null : <label htmlFor={fieldId}>{label}</label>}
         <div className={`${look ?? `mt-1 ${STARTS[start]}`} ${className ?? ""}`}>
-          <PaletteScope name={tooltips ? null : "page"}>
+          <PagePalette>
             <Textarea
               {...(labelHidden ? { label } : { id: fieldId })}
               aria-activedescendant={picker.activeId}
@@ -433,7 +433,7 @@ export function MentionField({
               {...textareaDataAttributes}
               {...(askAnswer ? { "data-ask-answer": "" } : {})}
             />
-          </PaletteScope>
+          </PagePalette>
         </div>
       </div>
       {parties.length === 0 ? null : (
