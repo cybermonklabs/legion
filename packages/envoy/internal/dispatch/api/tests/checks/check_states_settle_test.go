@@ -649,7 +649,7 @@ func TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLease(t *testing.T) {
+func TestAPassSettlesAnIssueOnceAnotherProcessGivesItsLeaseBack(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 	ctx := poolguard.WithTransactionTracking(t.Context())
@@ -660,20 +660,17 @@ func TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLeas
 	if due := dueMarksHeld(t, rig.Database, rig.Issue); due == 0 {
 		t.Fatalf("the tester's fail left no due mark of %s", rig.Issue)
 	}
-	leases, err := rig.Callers.For("a settle of a release that withholds the event")
+	leases, err := rig.Callers.For("check states of a second process")
 	if err != nil {
-		t.Fatalf("reserve the withholding settle's lease connection: %v", err)
+		t.Fatalf("reserve the second process's lease connection: %v", err)
 	}
 	after := apitest.LastEventID(t, rig.Database)
 	var next time.Time
 	held := duty.Exclusive(ctx, nil, leases, delivery.CheckStatesLeasePrefixForTest+rig.Issue, time.Time{}, 0, func(context.Context) {
-		rig.Exec(t, `update check_states set state = 'no', reason = 'fail', roles = '{tester}', event_seq = 0
-			where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = 'k1'`, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1)
-		rig.Exec(t, `delete from check_states_owed where issue_key = $1`, rig.Issue)
 		next = delivery.CheckStatesSettlerPassForTest(rig.Settler, ctx)
 	})
 	if !held {
-		t.Fatalf("the withholding settle did not take the lease of %s", rig.Issue)
+		t.Fatalf("the second process did not take the lease of %s", rig.Issue)
 	}
 	if next.IsZero() || time.Until(next) > core.CheckStatesScheduleMinGapForTest(&testserver.CheckStatesTestSchedule) {
 		t.Fatalf("the pass made while another process held the lease of %s answers its next pass at %v, want no later than %s on", rig.Issue, next, core.CheckStatesScheduleMinGapForTest(&testserver.CheckStatesTestSchedule))
@@ -740,7 +737,7 @@ func TestASettleOfAHolderThatLostItsLeaseStoresNothing(t *testing.T) {
 
 			var change string
 			if row.noMark {
-				rig.Exec(t, `update check_states set event_seq = 0 where issue_key = $1 and check_block_id = 'k1'`, rig.Issue)
+				rig.Exec(t, `update check_state_sets set verification_serial = null where issue_key = $1`, rig.Issue)
 			} else {
 				change = testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)
 			}
