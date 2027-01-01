@@ -395,6 +395,31 @@ func TestAShortTradeBudgetDoesNotTakeOverAHeartbeatingDeviceLoginLock(t *testing
 	holder.release(t, true)
 }
 
+// Not parallel: sets the process-wide trade attempt budget.
+func TestSessionCredentialEndsTheEnrollmentWaitWithinTheAttemptBudget(t *testing.T) {
+	const budget = 100 * time.Millisecond
+	const slack = 400 * time.Millisecond
+	setAttemptBudget(t, budget)
+	broker, trades := cacheAuditBroker(t, nil)
+	dir := t.TempDir()
+	writeTradeFixture(t, filepath.Join(dir, "enrollment.pending"), []byte("pending\n"))
+	const origin = "https://example.test"
+	waiting := mustSessionCredential(t, SessionCredentialConfig{Origin: origin, Session: sessionTradeName, Getenv: getenvOf(map[string]string{
+		BrokerURLVar: broker, IdentityVar: IdentityMetadata, MachineAudienceVar: "https://fixture-audience.example",
+		KeyDirVar: dir, EnrollWaitVar: "1h", SignInDirVar: t.TempDir(),
+	})})
+	started := time.Now()
+	status, err := credentialCall(watchdogContext(t, 3*time.Second, "the request behind a pending enrollment"), waiting.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("the service saw a request while the launcher's enrollment was pending")
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})), origin+"/service")
+	elapsed := time.Since(started)
+	if status != 0 || !errors.Is(err, context.DeadlineExceeded) || elapsed < budget || elapsed > budget+slack || len(trades) != 0 {
+		t.Fatalf("behind a pending enrollment with an enrollment wait of 1h, the request returned status %d after %s on a %s attempt budget, deadline exceeded %t, %d trades; want the deadline within %s of the budget and no trade",
+			status, elapsed, budget, errors.Is(err, context.DeadlineExceeded), len(trades), slack)
+	}
+}
+
 func setAttemptBudget(t *testing.T, budget time.Duration) {
 	t.Helper()
 	previous := deviceLoginAttempt
