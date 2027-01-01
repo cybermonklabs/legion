@@ -305,30 +305,35 @@ func layerWaitText(below int) string {
 	return fmt.Sprintf("#%d, a layer below it, to enter first: that layer of its stack is neither in the merge queue nor freed, and it cannot enter the merge queue before that layer", below)
 }
 
-// summary is the lines of a head's pull requests, one each, within MaxSummaryBytes: the lines
-// that fit whole, then how many were left out. Where every line fits, each pull request's
-// information (PullRequestVerdict.Information) follows its line as far as room is left: in full,
-// else in brief, else not at all, so information never pushes a line out.
+// summary is the lines of a head's pull requests, one each, within MaxSummaryBytes. Where every
+// line fits, each pull request's information (PullRequestVerdict.Information) follows its line as
+// far as room is left: in full, else in brief, else not at all, so information never pushes a line
+// out. Otherwise it is the lines that fit whole, then how many were left out.
 func summary(verdicts []PullRequestVerdict) string {
-	lines := make([]string, len(verdicts))
 	room := MaxSummaryBytes - len(settlementNotice)
 	for k, v := range verdicts {
-		lines[k] = v.Line
 		room -= len(v.Line) + min(k, 1)*len("\n\n")
-	}
-	for k, v := range verdicts {
-		for _, information := range []string{v.information, v.informationBrief} {
-			if information != "" && len(" ")+len(information) <= room {
-				lines[k] += " " + information
-				room -= len(" ") + len(information)
-				break
-			}
-		}
 	}
 	var b strings.Builder
 	b.WriteString(settlementNotice)
-	for k := range verdicts {
-		line := lines[k]
+	if room >= 0 {
+		for k, v := range verdicts {
+			if k > 0 {
+				b.WriteString("\n\n")
+			}
+			b.WriteString(v.Line)
+			for _, information := range []string{v.information, v.informationBrief} {
+				if information != "" && len(" ")+len(information) <= room {
+					b.WriteString(" " + information)
+					room -= len(" ") + len(information)
+					break
+				}
+			}
+		}
+		return b.String()
+	}
+	for k, v := range verdicts {
+		line := v.Line
 		if k > 0 {
 			line = "\n\n" + line
 		}
@@ -336,7 +341,7 @@ func summary(verdicts []PullRequestVerdict) string {
 		note := fmt.Sprintf("\n\nThe lines of %d more pull requests at this head are left out: a summary holds %d bytes at most.", left, MaxSummaryBytes)
 		if b.Len()+len(line) > MaxSummaryBytes-len(note) && k < len(verdicts)-1 || b.Len()+len(line) > MaxSummaryBytes {
 			if b.Len() == len(settlementNotice) {
-				head, _ := text.HeadBytes(lines[k], MaxSummaryBytes-b.Len()-len(note))
+				head, _ := text.HeadBytes(v.Line, MaxSummaryBytes-b.Len()-len(note))
 				b.WriteString(head)
 			}
 			b.WriteString(note)
