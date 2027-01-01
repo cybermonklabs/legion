@@ -62,7 +62,7 @@ function FrameBars(): ReactNode {
         </div>
       </div>
       <div
-        className={`box-content flex h-8 items-center gap-3 border-b any-pointer-coarse:max-[761px]:h-12 min-[761px]:h-11 md:h-9 md:any-pointer-coarse:h-14 md:any-pointer-coarse:pb-2 ${HEAD_INSET} ${pageLineBorder}`}
+        className={`box-content flex h-11 items-center gap-3 border-b any-pointer-coarse:h-12 md:h-9 md:any-pointer-coarse:h-14 md:any-pointer-coarse:pb-2 ${HEAD_INSET} ${pageLineBorder}`}
       >
         <Skeleton className="w-12 max-[761px]:hidden" />
         <Skeleton className="w-32 max-[761px]:hidden" />
