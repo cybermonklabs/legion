@@ -21,7 +21,7 @@ export type DocumentLinkLook = "line" | "record";
 
 const LINK_CLASS: Readonly<Record<DocumentLinkLook, string>> = {
   line: "underline",
-  record: "font-medium text-prose-link underline",
+  record: "inline-block max-w-full font-medium text-prose-link underline wrap-anywhere",
 };
 
 function DocumentLink({

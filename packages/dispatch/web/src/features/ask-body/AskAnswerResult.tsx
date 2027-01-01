@@ -21,26 +21,13 @@ const TONES = {
   page: { ink: pageInkText, quiet: pageQuietText },
 } as const;
 
-function ResultRow({
-  children,
-  icon,
-  label,
-}: {
-  children: ReactNode;
-  icon?: IconName;
-  label?: string;
-}): ReactNode {
+function ResultRow({ children, icon }: { children: ReactNode; icon?: IconName }): ReactNode {
   return (
     <div className="flex items-start gap-2">
       {icon === undefined ? (
         <span aria-hidden className="w-5 shrink-0" />
       ) : (
-        <span
-          className="flex h-5 w-5 shrink-0 items-center justify-center"
-          {...(label === undefined
-            ? { "aria-hidden": true }
-            : { "aria-label": label, role: "img" })}
-        >
+        <span aria-hidden className="flex h-5 w-5 shrink-0 items-center justify-center">
           <Icon name={icon} />
         </span>
       )}
