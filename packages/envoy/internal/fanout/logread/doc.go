@@ -43,9 +43,10 @@
 // request or of its reply subscription, is the request's own and ends the reading. A pull whose
 // heartbeat goes missing, as one does whose publish or reply subscription the server refused,
 // gets a probe on such a connection: a pull of the reader's consumer for one message more than the
-// consumer's limit, which the server answers with a status and no message, and whose refusal ends
-// the reading. The reader leaves that consumer after the pull all the same and makes another from
-// its next number. Where the connection of its own answers nothing too, the request counts as
-// unanswered. Without WithDial no refusal ends the reading. Delivered headers and bodies remain
+// consumer's limit, under a reply subject of the form that the pull's own subscribes, which the
+// server answers with a status and no message, and whose refusal ends the reading. The reader leaves
+// that consumer after the pull all the same and makes another from its next number. Where the
+// connection of its own answers nothing too, the request counts as unanswered. Without WithDial no
+// refusal ends the reading. Delivered headers and bodies remain
 // owned by the NATS client buffers and stored time comes from server metadata.
 package logread
