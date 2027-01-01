@@ -1004,12 +1004,18 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (edit !== undefined && line !== undefined) page()?.onEdited?.(line, edit, answer);
   };
 
-  const answeredAway = (line: Line, made: StoredNode | undefined, error: unknown) => {
+  const answeredAway = (
+    line: Line,
+    frozen: FrozenWrite,
+    made: StoredNode | undefined,
+    error: unknown
+  ) => {
     const { key } = line;
     const client = page()?.client;
     if (client !== undefined && isNotTheirSignIn(error)) void askSignInAgain(client);
     if (made !== undefined) keepMadeRow(login, issueKey, key, made);
-    const now = putAwayHere(line, { made });
+    // A create that landed stored its own words; the words typed since are this tab's next edit.
+    const now = putAwayHere(line, made === undefined ? {} : { last: wordsOf(frozen), made });
     if (now === undefined) remove(key);
     else if (now.isSaved) {
       commit((before) => before.map((each) => (each.key === key ? now.line : each)));
@@ -1030,7 +1036,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const made = creating && "made" in answer ? answer.made : undefined;
     if (putAway.has(key) && line !== undefined) {
       if ("error" in answer || !sameWords(line, frozen)) {
-        answeredAway(line, made, "error" in answer ? answer.error : undefined);
+        answeredAway(line, frozen, made, "error" in answer ? answer.error : undefined);
         return;
       }
       putAway.delete(key);

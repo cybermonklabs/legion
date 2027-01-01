@@ -459,6 +459,34 @@ for (const kind of KINDS) {
       }));
   }
 
+  test(`a new ${kind} whose create lands after a second tab took its line away, while more words are typed in the open row of the first tab, stores those words once the first tab leaves the row`, () =>
+    onIssue(async (server, tab) => {
+      const first = tab();
+      const key = beginNew(first, kind);
+      server.state.network = "hold";
+      first.type(key, "Begun.");
+      first.leave(key);
+      await tick(5);
+      first.type(key, "Begun. More.");
+      const second = tab();
+      heard();
+      second.store.remove(key);
+      heard();
+      await tick(5);
+      server.state.network = "up";
+      server.held[0]?.land();
+      await tick(5);
+      first.read();
+      first.leave(key);
+      await tick(RETRIES_MS);
+      first.read();
+      await tick(RETRIES_MS);
+      const made = [...server.rows.values()].filter(({ was }) => was[0] === "Begun.");
+      expect(made.map(({ text }) => text)).toEqual(["Begun. More."]);
+      expect(server.sent.filter(({ words }) => words === "Begun. More.")).toHaveLength(1);
+      expect(first.line(key)?.failed).toBeUndefined();
+    }));
+
   test(`a new ${kind} that was never sent from its own tab and that a second tab stored takes the letters typed since, and no second row is made`, () =>
     onIssue(async (server, tab) => {
       const [first, second] = [tab(), tab()];
