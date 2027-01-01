@@ -72,8 +72,10 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 }
 
 // TestAHeldReturnWaitsForTheBaseWrite holds the return (case 9b) and requires that it reads
-// GitHub's branch head again only after a write of the recorded base or at the backstop, and that a
-// write makes it read again by the backoff step at which main would have read.
+// GitHub's branch head again only after a change that can alter the return (a write of the
+// recorded base, a change of the base branch of an open pull request of the issue, or a push to a
+// branch that such a pull request is on) or at the backstop, and that such a change makes it read
+// again by the backoff step at which main would have read.
 //
 //   - nothing_moves: in three hours with no write of the base, and with the issue owed again for
 //     another reason after two minutes, the settler reads the branch head when the head moves, and
