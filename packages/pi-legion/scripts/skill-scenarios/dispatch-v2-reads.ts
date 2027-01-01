@@ -144,6 +144,7 @@ const RENDERING_INCLUDES = ["text", "blocks", "body", "steps", "thread"];
 const RENDERED_PAGE = 20;
 const INCLUDED_AT: Readonly<Partial<Record<string, readonly string[]>>> = {
   fault_issues: ["priority_work_parked.issues", "work_under_no_priority.issues"],
+  task_identities: ["blocks"],
   text: ["markdown"],
 };
 const LOSSLESS_V1_FORMS: ReadonlySet<string> = new Set([
@@ -381,6 +382,7 @@ function artifactRow(read: Read, artifact: Json, named: readonly string[] = []):
 function artifactRead(read: Read): Json {
   const id = read.params.id ?? "";
   const own = read.answer(read.at("/artifacts/{id}"));
+  if (read.query.has("version") || read.include.has("task_identities")) throw new Ended(undefined);
   const artifact = own ?? (read.include.size === 0 ? undefined : read.v1.artifact(id));
   if (!isJson(artifact)) throw new Ended(undefined);
   return artifactRow(read, artifact);
