@@ -3,12 +3,12 @@
 # must fail: TestFrozenListChangeUsesExpiryWithoutAFalseProof
 --- a/packages/envoy/cmd/cipherd/connection_cut.go
 +++ b/packages/envoy/cmd/cipherd/connection_cut.go
-@@ -256,7 +256,7 @@
- 	if l.ends.OtherServers || len(report.Unnamed) > 0 || slices.ContainsFunc(l.sets, func(set cutSet) bool { return set.unasked(report) }) {
+@@ -150,7 +150,7 @@
+ 	if len(report.Unnamed) > 0 || len(report.Unheld) == len(l.servers) {
  		return nil
  	}
--	return l.lists.FinishLooks(ctx, l.servers())
-+	return l.lists.FinishLooks(ctx, slices.DeleteFunc(l.servers(), func(server string) bool { return slices.Contains(report.Silent, server) }))
+-	return l.lists.FinishLooks(ctx, l.servers)
++	return l.lists.FinishLooks(ctx, slices.DeleteFunc(slices.Clone(l.servers), func(server string) bool { return slices.Contains(report.Silent, server) }))
  }
  
- // unasked is whether the login had no connection to any server of the set, so that nobody there could say
+ func (l *cutLooks) logLists(err error) {

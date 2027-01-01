@@ -3,12 +3,12 @@
 # must fail: TestAReadThatHangsHoldsUpNoOtherService/of-the-stop
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -633,7 +633,7 @@
- 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
+@@ -632,7 +632,7 @@
+ 			Member:              member,
  		}
  		if cfg.NATS.HoldRead {
 -			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 +			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Schema, 1), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
  		}
- 		startCut := func() {}
+ 		var cut *connectionCut
  		if cfg.NATS.ServerNames != nil {

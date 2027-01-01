@@ -3,12 +3,12 @@
 # must fail: TestTodaysServersAloneFinishNothing/one_process
 --- a/packages/envoy/cmd/cipherd/connection_cut.go
 +++ b/packages/envoy/cmd/cipherd/connection_cut.go
-@@ -389,7 +389,7 @@
+@@ -333,7 +333,7 @@
  
  func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpool.Pool, rights *oauthstore.Store, registry *metrics.Registry) (*connectionCut, error) {
  	looks := &cutLooks{
--		rights: rights, ends: ends.Store{Pool: pool, Schema: login.Schema, OtherServers: cfg.NativeURLs != nil && cfg.NativeServerNames == nil}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
+-		rights: rights, ends: ends.Store{Pool: pool, Schema: login.Schema, OtherServers: cfg.NativeURLs != nil}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
 +		rights: rights, ends: ends.Store{Pool: pool, Schema: login.Schema}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
- 		clock: clock.Real(), metrics: newCutMetrics(registry),
+ 		servers: cfg.ServerNames, clock: clock.Real(), metrics: newCutMetrics(registry),
  	}
- 	cut := &connectionCut{looks: looks, login: login}
+ 	signIn, _ := natscred.ConnectionCut(natscred.ServiceFile(cfg.ServiceTokenFile, natscred.ServiceTokenFileEnvVar))
