@@ -10,6 +10,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/prclose",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
