@@ -1,0 +1,14 @@
+# nats-loss-count-that-comes-back: a count that could not be read when a decision began is left out at its verdict, so a loss that came in between takes nothing from it.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestADecisionIsMadeAnewWhenALossOvertakesIt/the_person_becomes_limited_before_the_counts_can_be_read_again
+--- a/packages/envoy/internal/cipher/projectaccess/counts.go
++++ b/packages/envoy/internal/cipher/projectaccess/counts.go
+@@ -134,7 +134,7 @@
+ 		if err == nil {
+ 			l.counts[name] = now[name]
+ 		}
+-		moved = moved || l.counts[name] != before
++		moved = moved || before != uncounted && l.counts[name] != before
+ 	}
+ 	return moved
+ }
