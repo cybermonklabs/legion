@@ -456,7 +456,7 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		{"second-run-names-a-target-twice", newShadowWorldB, func(w *shadowWorld) {
 			w.staging(g).Pushes[1].Named = []string{shadowA, shadowA}
 		}, 1, "staging " + g + ": the second run names //a:a_test twice"},
-		{"second-run-reason-with-no-target", nil, func(w *shadowWorld) { w.push(g, 2, "second_run", nil, 0, nil, nil) }, 1,
+		{"second-run-reason-with-no-target", nil, func(w *shadowWorld) { w.push(g, 2, "second_run", nil, 1, nil, nil) }, 1,
 			"staging " + g + ": push 2 is a second run, but the first run left an empty target set"},
 		{"first-run-timeout-with-a-stale-failed-entry", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
@@ -865,9 +865,12 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 			land.MainRuns[0].Build.Jobs = land.MainRuns[0].Build.Jobs[:1]
 			setPart(w, "mbm-0000-1-p1", func(r *buildPartRead) { r.BEP.Commit = shadowOther })
 		}, "UNKNOWN: main's run at base " + shadowBaseCommit + ": part mbm-0000-1-p1 tested " + shadowOther + ", so the base's failure records are unknown"},
-		{"second-run-reason-with-no-target-beside-a-target-set", newShadowWorldB, func(w *shadowWorld) {
-			w.push(shadowGroupStaging, 3, "second_run", nil, 0, nil, nil)
-		}, "UNKNOWN: staging " + shadowGroupStaging + ": push 3 has reason second_run, but names no target"},
+		{"full-second-run-with-no-first-run", newShadowWorldB, func(w *shadowWorld) {
+			w.resetPushes(shadowGroupStaging)
+			w.firstRunB(1)
+			w.push(shadowGroupStaging, 2, "second_run", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"},
+				map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+		}, "UNKNOWN: staging " + shadowGroupStaging + ": push 2 is a second run, but names no first run (named_of)"},
 		{"staging-has-not-ended", nil, func(w *shadowWorld) {
 			s := w.staging(shadowGroupStaging)
 			s.EndedAt, s.Verdict = nil, ""
@@ -961,7 +964,7 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 		{"base-commit-dated-after-the-read", nil, func(w *shadowWorld) { w.baseDates[shadowBaseCommit] = shadowTime("2026-12-27T00:00:00Z") },
 			"UNKNOWN: the runs of main at the base " + shadowBaseCommit + " were not read: GitHub dates the base commit at 2026-12-27T00:00:00Z, after the read at 2026-12-26T12:00:00Z"},
 		{"named-push-with-no-first-run", newShadowWorldB, func(w *shadowWorld) { w.staging(shadowGroupStaging).Pushes[1].NamedOf = nil },
-			"UNKNOWN: staging " + shadowGroupStaging + ": push 2 names targets but no first run (named_of)"},
+			"UNKNOWN: staging " + shadowGroupStaging + ": push 2 is a second run, but names no first run (named_of)"},
 		{"push-reason-outside-the-producer-values", nil, func(w *shadowWorld) { w.staging(shadowGroupStaging).Pushes[0].Reason = "bogus" },
 			"UNKNOWN: Dispatch's stagings of 2026-12-24 were not read: Dispatch staging for 2026-12-24: stagings[0].pushes[0].reason is not one of first, outside_cancel, runs_again, retry, second_run"},
 		{"push-outcome-outside-the-producer-values", nil, func(w *shadowWorld) { w.staging(shadowGroupStaging).Pushes[0].Build.Result.Outcome = "bogus" },

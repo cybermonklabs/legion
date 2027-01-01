@@ -142,6 +142,33 @@ func TestBuildShadowPasses(t *testing.T) {
 			})
 			return w
 		}, []string{"//b:b_test: first run failed, second run not run, train failed, base match yes"}},
+		// When the names of the set do not fit in its command, the bot's second run names no test
+		// and repeats the whole run (secondRunPlan, group_outcome.go:178-198 at 524814f048df).
+		{"a-second-run-that-repeats-the-whole-run", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			w.resetPushes(shadowGroupStaging)
+			w.firstRunB(1)
+			w.push(shadowGroupStaging, 2, "second_run", nil, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			return w
+		}, []string{
+			"staging 01a2a77e-4500-7000-8000-000000000001: the second run, push 2, repeats the whole run and names no test, as the bot does when the names of its set " +
+				"//a:a_test do not fit in its command",
+			"//b:b_test: first run failed, second run failed, train failed, base match yes",
+			"//c:c_test: first run passed, second run passed, train passed, base match no",
+			"the train's full run gives failed: new failures //a:a_test",
+		}},
+		{"a-second-run-that-repeats-the-whole-run-after-one-with-no-result", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			w.resetPushes(shadowGroupStaging)
+			w.firstRunB(1)
+			w.noResult(shadowGroupStaging, 2, "second_run", nil, 1)
+			w.push(shadowGroupStaging, 3, "runs_again", nil, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			return w
+		}, []string{
+			"staging 01a2a77e-4500-7000-8000-000000000001: the second run, push 3, repeats the whole run and names no test, as the bot does when the names of its set " +
+				"//a:a_test do not fit in its command",
+			"the train's full run gives failed: new failures //a:a_test",
+		}},
 		{"a-comment-that-ends-with-the-test", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			w.comments[0].Body = "Planted break for the rehearsal: #104 breaks //c:c_test."
