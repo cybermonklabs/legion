@@ -414,7 +414,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	}
 	var finished *finishedWith
 	if errors.As(err, &finished) {
-		if err := r.finish(ctx, row, finished); err != nil {
+		if err := r.finish(ctx, row, finished); err != nil && !errors.Is(err, record.ErrOutboxLeaseLost) {
 			r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return
@@ -521,7 +521,11 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := record.SettleRetiredControllerNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+		finishRow := r.records.FinishOutbox
+		if row.Kind == record.OutboxKindNotice && finished != nil {
+			finishRow = r.records.FinishLeasedOutbox
+		}
+		if err := finishRow(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
 		if finished != nil {
@@ -2500,14 +2504,24 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		firstTopic = topic
 		// An earlier daemon did not keep the topic. Keep that first publication's key on
 		// replay, and still recheck the child's current failure and parent before sending it.
-		if row.FirstPublish != nil && row.FirstPublish.Topic != topic && (!legacyChildFailure || row.FirstPublish.Topic != "") {
-			payload.ResendOf = 0
+		kept := row.FirstPublish
+		reroute := kept != nil && kept.Topic != topic && (!legacyChildFailure || kept.Topic != "")
+		// Persist the marker before keeping retry wording so rollback removes the publication.
+		upgrade := legacyChildFailure && kept == nil
+		if reroute || upgrade {
+			if reroute {
+				payload.ResendOf = 0
+			}
 			next, err := record.NewOutboxRow(row.Issue, payload, r.now())
 			if err != nil {
 				return err
 			}
 			next.CreatedAt = row.CreatedAt
-			return &finishedWith{successor: next, freshID: true}
+			if upgrade {
+				next.NextAt = row.NextAt
+				next.Attempts, next.Refusals, next.LastError = row.Attempts, row.Refusals, row.LastError
+			}
+			return &finishedWith{successor: next, freshID: reroute}
 		}
 	}
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
