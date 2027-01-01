@@ -48,7 +48,9 @@ func beginCommentsAgain(t *testing.T, database *store.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run(t, database, text)
+	if err := storetest.RunScript(t.Context(), database.Pool, text); err != nil {
+		t.Fatalf("run the file of the direct posts: %v", err)
+	}
 	const begunAgain = `select string_agg(table_name, ' ' order by table_name) from key_fills where started_at is not null and done_at is null and table_name not like 'message%'`
 	if steps, state := read[string](t, database, begunAgain), read[string](t, database, stateOfThePause); steps != "comments" || state != "paused -" {
 		t.Fatalf("the file of the direct posts begins %q again and leaves the fill %s", steps, state)
