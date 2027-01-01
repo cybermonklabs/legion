@@ -79,16 +79,24 @@ func TestASocketOfTheMixThatNeverOpensFailsTheRun(t *testing.T) {
 	t.Parallel()
 	const socket = "GET /ws/doc/{room}"
 	opened, missing := comparison.Answer{Status: http.StatusSwitchingProtocols}, jsonAnswer(404, `{"code":"NOT_FOUND"}`)
+	refused := opened
+	refused.Refused = "websocket: bad handshake"
 	for _, of := range []struct {
 		name    string
 		answers []comparison.Answer
 		exit    int
-	}{{"never opened", []comparison.Answer{missing, missing}, 2}, {"opened once", []comparison.Answer{missing, opened}, 0}} {
+		said    string
+	}{
+		{"never opened", []comparison.Answer{missing, missing}, 2, "holds 1xx answers of it, and the base answered none of its 2 planned requests so: 4xx 2"},
+		{"opened once", []comparison.Answer{missing, opened}, 0, ""},
+		{"the client never took", []comparison.Answer{missing, refused}, 2, "so: 4xx 1, refused 1xx 1"},
+	} {
 		run, input, given := mixedRun(map[string][]comparison.Answer{socket: of.answers})
 		given.plan.Routes[0].Statuses = map[string]int{"1xx": 9}
 		got := reportOf(run, input, given, nil)
-		if exit, why := got.verdict(); exit != of.exit || (len(got.Unreached) == 1) != (of.exit == 2) {
-			t.Errorf("a socket of the mix that %s exits %d: %s, and the routes not reached are %+v; want %d", of.name, exit, why, got.Unreached, of.exit)
+		if exit, why := got.verdict(); exit != of.exit || (len(got.Unreached) == 1) != (of.exit == 2) ||
+			of.exit == 2 && !strings.Contains(got.Unreached[0].Why, of.said) {
+			t.Errorf("a socket of the mix that %s exits %d: %s, and the routes not reached are %+v; want %d and %q", of.name, exit, why, got.Unreached, of.exit, of.said)
 		}
 	}
 }
