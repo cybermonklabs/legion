@@ -1,4 +1,4 @@
-import { createContext, useContext } from "react";
+import { createContext, type ReactNode, useContext } from "react";
 
 import { useCardReadHold } from "../writes/read-hold";
 
@@ -10,6 +10,10 @@ export interface HeadPin {
 export type HeadActs = (threadId: string) => HeadPin | null;
 
 export const HeadActsContext = createContext<HeadActs>(() => null);
+
+export type HeadMenuSection = (threadId: string, close: () => void) => ReactNode;
+
+export const HeadMenuSectionContext = createContext<HeadMenuSection>(() => null);
 
 export function useHeadPin(threadId: string | undefined): HeadPin | null {
   const acts = useContext(HeadActsContext);

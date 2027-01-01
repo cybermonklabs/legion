@@ -22,8 +22,6 @@ read-ask	200	GET /api/v1/asks/{id}
 read-ask-trees	200	GET /api/v1/asks/{id}
 read-block-links	200	GET /api/v1/block-links
 read-block-links-trees	200	GET /api/v1/block-links
-read-broadcast	200	GET /api/v1/broadcasts/{id}
-read-broadcast-trees	200	GET /api/v1/broadcasts/{id}
 read-comment	200	GET /api/v1/comments/{id}
 read-comment-blocks	200	GET /api/v1/comments/{id}/blocks
 read-comment-blocks-trees	200	GET /api/v1/comments/{id}/blocks
@@ -82,7 +80,6 @@ write-approval-create	201	POST /api/v1/artifacts/{id}/approval-requests
 write-approval-existing	200	POST /api/v1/artifacts/{id}/approval-requests
 write-ask-patch	200	PATCH /api/v1/asks/{id}
 write-asked-of	200	PUT /api/v1/asks/{id}/asked-of
-write-broadcast	201	POST /api/v1/broadcasts
 write-comment-patch	200	PATCH /api/v1/comments/{id}
 write-comment-reopen	200	POST /api/v1/comments/{id}/reopen
 write-comment-reply	201	POST /api/v1/comments/{id}/reply

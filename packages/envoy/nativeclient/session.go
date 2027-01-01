@@ -354,8 +354,13 @@ func (s *Session) present() (Rights, int) {
 }
 
 func (s *Session) stayConnected() {
-	tries, slow, refused, given := 0, 0, false, true
+	tries, slow, given := 0, 0, true
+	told := map[string]bool{}
 	for s.ctx.Err() == nil {
+		select {
+		case <-s.turn:
+		default:
+		}
 		rights, change := s.present()
 		if has := rights.Context != ""; has != given {
 			given = has
@@ -402,12 +407,11 @@ func (s *Session) stayConnected() {
 			if s.ctx.Err() == nil {
 				s.log.Warn("the session cannot connect", "error", err)
 			}
-			held, isHeld := errors.AsType[*ListHeldError](err)
-			if isHeld && !refused {
-				refused = true
-				s.tell(Word{Kind: WordSignInRefused, Reason: held.reason()})
-			}
-			if isHeld || errors.Is(err, ErrPathUnknown) {
+			if word, once := refusedBy(err); once != "" {
+				if !told[once] {
+					told[once] = true
+					s.tell(word)
+				}
 				s.await(nil, s.spread(doubled(s.times.Repeat, slow, s.times.RepeatMost)))
 				slow++
 				continue
@@ -416,7 +420,8 @@ func (s *Session) stayConnected() {
 			tries++
 			continue
 		}
-		slow, refused = 0, false
+		slow = 0
+		clear(told)
 		l.conn = conn
 		began, broken := s.clock.Now(), false
 		s.up(l)
@@ -439,6 +444,20 @@ func (s *Session) stayConnected() {
 			tries++
 		}
 	}
+}
+
+func refusedBy(err error) (word Word, once string) {
+	if held, is := errors.AsType[*ListHeldError](err); is {
+		return Word{Kind: WordSignInRefused, Reason: held.reason()}, string(WordSignInRefused)
+	}
+	if !errors.Is(err, ErrPathUnknown) {
+		return Word{}, ""
+	}
+	word.Kind = WordPathUnknown
+	if unknown, is := errors.AsType[*PathUnknownError](err); is {
+		word.Reason = unknown.Reason
+	}
+	return word, string(word.Kind) + " " + word.Reason
 }
 
 func (s *Session) leavesThePath() {

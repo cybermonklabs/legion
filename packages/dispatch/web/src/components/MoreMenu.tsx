@@ -45,8 +45,14 @@ export interface MoreMenuActions {
   readonly close: () => void;
 }
 
+export interface MenuSection {
+  readonly children: ReactNode;
+  readonly id: string;
+  readonly kind: "section";
+}
+
 export interface MoreMenuProps {
-  readonly actions: readonly MoreRowProps[];
+  readonly actions: readonly (MoreRowProps | MenuSection)[];
   readonly actionsRef?: RefObject<MoreMenuActions | null>;
   readonly display?: DisplayMenuProps;
   readonly name?: string;
@@ -100,6 +106,7 @@ export function MoreMenu({
           <DisplayMenu {...display} appearance={appearance} size={size} />
         )}
         {actions.map((action) => {
+          if ("kind" in action) return <Fragment key={action.id}>{action.children}</Fragment>;
           const {
             checked,
             copied,

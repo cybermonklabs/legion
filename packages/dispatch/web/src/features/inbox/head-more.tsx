@@ -1,18 +1,18 @@
 import { Button } from "@legion/design/ui";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useContext, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { MoreRowProps } from "../../components/BarAction";
 import { CopyNote } from "../../components/CopyNote";
 import { firstFocusableIn } from "../../components/focus-place";
-import { MoreMenu, type MoreMenuActions } from "../../components/MoreMenu";
+import { type MenuSection, MoreMenu, type MoreMenuActions } from "../../components/MoreMenu";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { ReviewsDialog } from "../doc/ApprovalChip";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, useAssignRow } from "./AssignToMe";
-import { useHeadPin } from "./head-acts";
+import { HeadMenuSectionContext, useHeadPin } from "./head-acts";
 
 const GIVES_WAY = ["assign", "pin"] as const;
 
@@ -50,6 +50,7 @@ export function AskMoreMenu({
   reference,
   refusalIn = null,
   reviews,
+  sectionOf,
   sessionAuthor,
 }: {
   acts?: string | undefined;
@@ -64,6 +65,7 @@ export function AskMoreMenu({
   reference: DispatchReferenceRoute | undefined;
   refusalIn?: HTMLElement | null;
   reviews?: { readonly artifactId: string; readonly issueKey: string | null } | undefined;
+  sectionOf?: string | undefined;
   sessionAuthor: { id: string; title?: string; tmux?: string } | undefined;
 }): ReactNode {
   const [reviewsOpen, setReviewsOpen] = useState(false);
@@ -73,8 +75,16 @@ export function AskMoreMenu({
   const { copy, status } = useCopyFeedback();
   const box = useRef<HTMLSpanElement>(null);
   const menu = useRef<MoreMenuActions>(null);
+  const shown = useRef(false);
+  const menuSection = useContext(HeadMenuSectionContext);
   const pin = useHeadPin(acts);
   const close = () => menu.current?.close();
+  const section =
+    sectionOf === undefined
+      ? null
+      : menuSection(sectionOf, () => {
+          if (shown.current) close();
+        });
   const assignRow = useAssignRow(assign, open ? close : undefined);
   const copyRow = (words: string, what: string, text: string): MoreRowProps => ({
     copied: copied === text ? status : "idle",
@@ -93,9 +103,10 @@ export function AskMoreMenu({
       : copyRow("Copy reference", "reference", buildDispatchReference(reference));
   const pinRow: MoreRowProps | undefined =
     pin === null ? undefined : { label: pin.pinned ? "Unpin" : "Pin", onPress: pin.toggle };
-  const rows = [
+  const rows: readonly (MoreRowProps | MenuSection)[] = [
     open && !away.includes("assign") ? undefined : assignRow,
     open && !away.includes("pin") ? undefined : pinRow,
+    section === null ? undefined : { children: section, id: "section", kind: "section" as const },
     onSkipToAnswer && {
       label: "Skip to the answer",
       onPress: () => {
@@ -139,6 +150,7 @@ export function AskMoreMenu({
         actionsRef={menu}
         name={name}
         onOpenChange={(next) => {
+          shown.current = next;
           setOpen(next);
           if (!next) return;
           const head = box.current?.closest("[data-ask-head-controls]");
