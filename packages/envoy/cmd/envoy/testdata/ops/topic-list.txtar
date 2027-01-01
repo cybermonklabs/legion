@@ -7,6 +7,7 @@ env ENVOY_TEST_SOCKET_TIMEOUT=2s
 fake-start socket ENVOY_AGENT_SOCKET unix
 fake-route socket GET /session session.route
 
+# tool: envoy_list
 # leaf: topic list output
 envoy-exit 0 topic list
 stdout '^notifications.team.example \(both\)$'

@@ -8,6 +8,7 @@ fake-start socket ENVOY_AGENT_SOCKET unix
 fake-route socket GET /session disconnected.route
 fake-route socket POST /unsubscribe removed.route
 
+# tool: envoy_unsubscribe
 # leaf: topic unfollow output
 envoy-exit 0 topic unfollow notifications.team.example
 stdout '^Removed: notifications.team.example$'

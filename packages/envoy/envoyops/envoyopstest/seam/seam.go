@@ -19,8 +19,9 @@ import (
 	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
 )
 
-// AncestryVar names a fake ancestry: omp, claude, codex, timer, outlived, terminal or
-// unreadable. Empty means the process's own ancestry.
+// AncestryVar names a fake ancestry: omp, claude, codex, timer, outlived, terminal, unreadable or
+// nested, a walk that ends at a nested PID namespace with no host (R7 case 5). Empty means the
+// process's own ancestry.
 const AncestryVar = "ENVOY_TEST_ANCESTRY"
 
 // SocketTimeoutVar holds a Go duration that bounds each socket call; empty or unreadable means
@@ -50,8 +51,13 @@ func Ancestry(lookup func(string) (string, bool)) agentsession.Ancestry {
 	if name == "" {
 		return agentsession.ProcessAncestry
 	}
-	if name == "unreadable" {
+	switch name {
+	case "unreadable":
 		return func() ([]agentsession.Process, error) { return nil, agentsessiontest.ErrUnreadable }
+	case "nested":
+		return func() ([]agentsession.Process, error) {
+			return slices.Clone(agentsessiontest.InNestedNamespace), agentsessiontest.ErrNestedNamespace
+		}
 	}
 	processes, ok := ancestries[name]
 	return func() ([]agentsession.Process, error) {

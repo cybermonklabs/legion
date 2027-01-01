@@ -9,6 +9,7 @@ fake-start socket ENVOY_AGENT_SOCKET unix
 fake-route socket GET /session session.route
 fake-route socket POST /subscribe added.route
 
+# tool: envoy_subscribe
 # leaf: topic follow output
 envoy-exit 0 topic follow notifications.team.example
 stdout '^Added: notifications.team.example$'

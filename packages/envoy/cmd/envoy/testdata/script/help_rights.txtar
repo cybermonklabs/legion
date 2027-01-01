@@ -1,0 +1,35 @@
+# c-help-rights part (c): the help calls of envoy read nothing beyond the baseline of the empty
+# main, in each build mode, under the commands of contractreads_linux_test.go (see help_reads.txtar).
+
+tracer
+stdout 'of which \["lo"\] up'
+
+call static help help
+stdout '^static envoy help: exit 0, marker true, '
+call static help -h
+stdout '^static envoy -h: exit 0, marker true, '
+call static help help --json
+stdout '^static envoy help --json: exit 0, marker true, '
+call static help help environment
+stdout '^static envoy help environment: exit 0, marker true, '
+call static help help output
+stdout '^static envoy help output: exit 0, marker true, '
+call static help help exit-codes
+stdout '^static envoy help exit-codes: exit 0, marker true, '
+call static help help topic list
+stdout '^static envoy help topic list: exit 0, marker true, '
+
+call dynamic help help
+stdout '^dynamic envoy help: exit 0, marker true, '
+call dynamic help -h
+stdout '^dynamic envoy -h: exit 0, marker true, '
+call dynamic help help --json
+stdout '^dynamic envoy help --json: exit 0, marker true, '
+call dynamic help help environment
+stdout '^dynamic envoy help environment: exit 0, marker true, '
+call dynamic help help output
+stdout '^dynamic envoy help output: exit 0, marker true, '
+call dynamic help help exit-codes
+stdout '^dynamic envoy help exit-codes: exit 0, marker true, '
+call dynamic help help topic list
+stdout '^dynamic envoy help topic list: exit 0, marker true, '

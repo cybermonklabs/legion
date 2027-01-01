@@ -236,7 +236,10 @@ _ENVOY_TEST_DATA = glob(["testdata/**"]) + [
 ]
 
 # keep
-_STRACE = ["TestContractReads"]
+_STRACE = [
+    "TestContractReads",
+    "TestContractReadsHelpRights",
+]
 
 go_test(
     name = "envoy_test",
@@ -251,14 +254,18 @@ go_test(
         "conformance_test.go",
         "contract_output_test.go",
         "contractreads_linux_test.go",
+        "credential_test.go",
         "envreads_test.go",
         "examples_test.go",
         "exits_test.go",
         "frame_test.go",
         "helpreads_test.go",
+        "helprights_linux_test.go",
+        "helprights_test.go",
         "messaging_test.go",
         "messaging_wait_test.go",
         "migration_test.go",
+        "ops_test.go",
         "scenarios_test.go",
         "seam_release_test.go",
         "session_broadcast_test.go",
@@ -266,6 +273,7 @@ go_test(
         "socket_refusals_test.go",
         "socket_results_test.go",
         "socket_transport_test.go",
+        "source_test.go",
         "startup_test.go",
         "topics_test.go",
         "wiretypes_test.go",

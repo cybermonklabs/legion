@@ -1,0 +1,130 @@
+# c-envoy-ops part (2) (verification v59 line 59) and spec v97 R41: with no ENVOY_AGENT_SOCKET, in
+# each detection case of R7, inbox view, topic follow, topic unfollow, topic list and role claim
+# each exit 1 and name the missing ENVOY_AGENT_SOCKET. The fake listener answers the interest, role
+# and inbox routes that a fallback would use, and it, the fake socket (started, but named by no
+# ENVOY_AGENT_SOCKET) and the fake broker record nothing: no request, no receiver connection, no trade.
+fake-start listener ENVOY_URL
+fake-start socket OTHER_SOCKET unix
+broker-start
+fake-route listener POST /v1/interests/subscribe interest.route
+fake-route listener POST /v1/interests/unsubscribe removed.route
+fake-route listener GET /v1/interests/5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f interest.route
+fake-route listener GET /v1/interests/7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 interest.route
+fake-route listener POST /v1/roles/set role.route
+
+# a sessionless call (R7 case 4): a timer
+env ENVOY_TEST_ANCESTRY=timer
+env OMP_SESSION_ID=
+env CLAUDE_CODE_SESSION_ID=
+envoy-exit 1 inbox view --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic follow notifications.team.example --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic unfollow notifications.team.example --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic list --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 role claim example-lead --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+
+# an agent session with an identity (case 2): Oh My Pi and OMP_SESSION_ID
+env ENVOY_TEST_ANCESTRY=omp
+env OMP_SESSION_ID=5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+env CLAUDE_CODE_SESSION_ID=
+envoy-exit 1 inbox view --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic follow notifications.team.example --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic unfollow notifications.team.example --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic list --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 role claim example-lead --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+
+# a live terminal session (case 2; R7: "A person's terminal session is a session of its host"): Claude Code and CLAUDE_CODE_SESSION_ID
+env ENVOY_TEST_ANCESTRY=claude
+env OMP_SESSION_ID=
+env CLAUDE_CODE_SESSION_ID=7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0
+envoy-exit 1 inbox view --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic follow notifications.team.example --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic unfollow notifications.team.example --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic list --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 role claim example-lead --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+
+# an agent session of unknown identity (case 3): Oh My Pi with its variables cleared
+env ENVOY_TEST_ANCESTRY=omp
+env OMP_SESSION_ID=
+env CLAUDE_CODE_SESSION_ID=
+envoy-exit 1 inbox view --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic follow notifications.team.example --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic unfollow notifications.team.example --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 topic list --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+envoy-exit 1 role claim example-lead --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+stderr 'ENVOY_AGENT_SOCKET'
+
+fake-idle listener
+fake-idle socket
+broker-trades none
+
+-- interest.route --
+[{"body_file":"interest.json"}]
+-- interest.json --
+{"session_id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","machine_id":"machine-1","dir":"/work/a","topics":["notifications.team.example"],"updated_at":1}
+-- removed.route --
+[{"body_file":"removed.json"}]
+-- removed.json --
+{"removed":["notifications.team.example"]}
+-- role.route --
+[{"body_file":"role.json"}]
+-- role.json --
+{"session_id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","machine_id":"machine-1","dir":"/work/a","topics":[],"updated_at":1,"holder_epoch":3}

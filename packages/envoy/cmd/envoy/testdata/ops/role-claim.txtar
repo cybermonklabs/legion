@@ -8,6 +8,7 @@ fake-start socket ENVOY_AGENT_SOCKET unix
 fake-route socket GET /session session.route
 fake-route socket POST /role claimed.route
 
+# tool: envoy_role_set
 # leaf: role claim output
 envoy-exit 0 role claim example-lead
 stdout '^Claimed example-lead$'

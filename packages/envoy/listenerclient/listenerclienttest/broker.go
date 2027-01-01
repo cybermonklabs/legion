@@ -22,6 +22,7 @@ type Broker struct {
 	sessions   []string
 	userAgents []string
 	refused    bool
+	sessioned  bool
 }
 
 // NewBroker starts a broker and writes a synthetic projected machine token.
@@ -66,6 +67,14 @@ func (b *Broker) Refuse(refused bool) {
 	b.refused = refused
 }
 
+// RequireSession sets whether a token exchange that names no session is refused, as the real
+// exchange refuses it with exchange.ErrSessionRequired for an entry that fixes no session.
+func (b *Broker) RequireSession(required bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sessioned = required
+}
+
 func (b *Broker) handle(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.URL.Path != cipherclient.TokenPath {
 		http.NotFound(w, r)
@@ -79,8 +88,14 @@ func (b *Broker) handle(w http.ResponseWriter, r *http.Request) {
 	b.sessions = append(b.sessions, r.PostForm.Get("session"))
 	b.userAgents = append(b.userAgents, r.Header.Get("User-Agent"))
 	refused := b.refused
+	unnamed := b.sessioned && r.PostForm.Get("session") == ""
 	b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
+	if unnamed {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant", "error_description": "exchange: the request names no session and the entry fixes none"})
+		return
+	}
 	if refused || r.PostForm.Get("grant_type") != cipherclient.GrantTypeTokenExchange || r.PostForm.Get("subject_token") != "fixture.projected.token" || r.Header.Get("DPoP") == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant", "error_description": "fixture refused the exchange"})
