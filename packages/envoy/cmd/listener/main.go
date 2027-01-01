@@ -1211,9 +1211,6 @@ func main() {
 			return session.OpenSessionRegistry(starting, conn, sessionOptions...)
 		})
 	})
-	if sides != nil {
-		sides.sessions = sessions
-	}
 
 	logger.Info("session record lifetime resolved; a session record is dropped this long after its last write",
 		slog.String("ttl", sessions.TTL().String()),

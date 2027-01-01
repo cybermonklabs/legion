@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -375,4 +376,40 @@ func TestTheStampOfASenderNamesItsRolesOfBothSidesAndWaitsForNoList(t *testing.T
 	if got := rig.stampedRoles(t, token, sidesHolder, "an-old-list"); !slices.Equal(got, both) {
 		t.Errorf("by the last list that was read the stamp names %v, want %v", got, both)
 	}
+}
+
+func TestARoleWhoseLeaseTheServiceCannotReadStaysInTheListOfItsLastHolder(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	holder, other := rig.register(t, sidesHolder, "epoch-1", "INFRA"), rig.register(t, sidesOther, "epoch-1", "INFRA")
+	rig.takes(t, holder, sidesHolder, sidesRole)
+	rig.takes(t, other, sidesOther, sidesFree)
+	lists := func(when string) {
+		t.Helper()
+		rig.deps.lists.forget()
+		for session, want := range map[string]string{sidesHolder: sidesRole, sidesOther: sidesFree} {
+			if got := rig.listedRoles(t, holder, session); !slices.Equal(got, []string{want}) {
+				t.Errorf("%s the list of %s names %v, want %s alone", when, session, got, want)
+			}
+		}
+	}
+	lists("while the service reads each lease")
+
+	leases, err := rig.harness.client.JS().KeyValue(bus.RoleLeasesBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := leases.Get(sidesRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leases.Update(sidesRole, []byte(`{"v":99}`), lease.Revision()); err != nil {
+		t.Fatalf("write a lease of a later release: %v", err)
+	}
+	testwait.Until(t, "the service to name the role whose lease it cannot read", func() (string, bool) {
+		page, err := rig.deps.sides.service.holders(testwait.Context(t), "")
+		return fmt.Sprintf("%+v %v\n%s", page, err, rig.serviceLogs), slices.Equal(page.Unreadable, []native.RoleName{{Project: "INFRA", Role: "reviewer"}})
+	})
+	lists("once it cannot read the lease of " + sidesRole)
+	lists("at the next read after that")
 }

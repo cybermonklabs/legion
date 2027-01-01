@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/session"
@@ -278,17 +277,7 @@ func (c *roleCleanup) giveBack(ctx context.Context, hold *edgeTopicHold, role st
 // a later epoch than the lease that was read, so the release does not reach its claim.
 func (c *roleCleanup) release(ctx context.Context, hold *edgeTopicHold, role string) (sent, done bool, err error) {
 	d := c.d
-	name, err := contracts.RoleClaimOf(role)
-	if err != nil {
-		return false, false, err
-	}
-	// The worker asks with a right to the role's project, which the session no longer has: the service can refuse to
-	// tell a session without one of its own hold. The answer stays in this listener, which serves the project.
-	caller := roleCaller{
-		Kind: native.RoleCallerSession, Identity: hold.sessionID, Session: hold.sessionID, Scope: native.CanonicalScope{
-			Scope: native.RoleScopeNamed, Projects: []string{name.Project}, OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerSession, hold.sessionID),
-		},
-	}
+	caller := asItself(hold.sessionID)
 	read, err := d.leaseAtService(ctx, &caller, role)
 	switch {
 	case errors.Is(err, errRoleNotAllowed), err == nil && (read.Holder == nil || read.Holder.Session != hold.sessionID):

@@ -18,6 +18,13 @@ body: |-
   name the role of a private project's controller that the caller may not know of. And a claim that landed at the role
   service is answered as held, also where the session's interest record was not written. Before, the answer said that
   nothing was changed.
+
+  Where the role service cannot read who holds a role, the listener's list of roles leaves the role with the session
+  that the last list had for it, so the role does not look free. `DELETE /v1/interests/<session>` also gives back a
+  role at the role service whose project the session's sign-in does not name, and a listener that does not serve that
+  project refuses the deletion with `403`, where it answered as if the role were free. Upgrade the role service before
+  the listeners: an earlier one does not tell a session of its own hold in such a project, and the deletion then
+  frees no such role.
 time: 2026-12-31T23:30:00Z
 custom:
   Issue: INFRA-9913

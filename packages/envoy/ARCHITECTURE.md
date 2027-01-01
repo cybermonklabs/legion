@@ -3466,6 +3466,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A message that lies on its side still ends with its hour, and its sender hears that nobody read this copy.
   A role message on the subject of a session that the service does not name as the holder is given back to the server and never ended.
 
+- A listener whose own projects leave out the role's project hears `not_allowed` from the service, also about a session's own hold.
+  It cannot know then whether the session holds the role, and can release nothing.
+  So it refuses to delete the session's interests with `403`, and an unsubscribe there leaves the role's topic where it is: neither says that the role is free.
+
 - A session gives back each role of a private project that its token does not name, and at an edge listener each role of a project that the token does not list, since such a holder gets no mail.
   For a role that the listener serves, the registration itself does this and is refused where it cannot.
   For a role of the role service the registration only notes the session, and a worker gives the role back afterwards (`roleCleanup`, `cmd/listener/role_cleanup.go`), because an outage of the service must cost no session its heartbeat.
@@ -3474,7 +3478,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The service can also carry a release out as late as `roleservice.ActLimit` after it was asked.
   So the worker reads the lease and then the session's entry, both at their leaders, before the release: a process that claims the role in between has a later epoch than the one that is released.
   It looks at the role again from the moment when the release goes out, for that long, and until a look gets an answer.
-  It asks who holds the role with a right to the role's project, because the service can refuse to tell a session without one of its own hold.
+  It asks as the session, with no right to a project: the service tells each session of its own hold, and takes its release, whatever projects its sign-in names.
   Where the entry names the project and nobody holds the role, it claims the role for the session again.
   That claim is a soft one, so a newer process of the session or another session that took the role meanwhile keeps it, and a role that the session releases itself is looked at no more.
   Only the process whose claim was released, or the one for which the worker would claim the role, can end its looks that way, since an older process of the session knows of neither; the end of the session ends them too.
@@ -3502,6 +3506,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The list of a session's roles is joined from both sides, and never from two different states: the listener reads the records again at their leader after both halves, and begins anew if one has changed.
   One joined answer serves for ten seconds and for every request, because each page costs the service a look at every presence.
+  Where the service cannot read a role's lease, it names the role as unreadable.
+  Such a role stays with the session that the last joined list has for it, and is left out where that list has nobody: its lease can have a holder, so it is never taken for free.
   It decides no act.
   A hard claim that takes a role from a holder whom the answers do not name looks up in it who that was (`holderOf`), only so that this session stops following the role.
 

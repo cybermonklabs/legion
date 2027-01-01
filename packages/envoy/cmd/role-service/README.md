@@ -326,6 +326,7 @@ A record serves for 10 seconds from the moment its read was sent.
 - The list of a session's roles at a listener holds the roles of both sides.
   It hears "try again" while this service does not answer or states no `number` for a group, so run no replica of an earlier release beside a group on `service`.
   It can hear it for 10 seconds after each change of a group's record too, since a replica of this service goes by the old record for that long.
+  A role whose lease this service cannot read stays with the session that the listener's last list has for it.
 
 - The stamp of a message that the listener delivers itself or passes on names its sender's title and its roles of both sides.
   Those of this service come from the last list that the listener has read, however old, and from each claim and release that it has passed on since.

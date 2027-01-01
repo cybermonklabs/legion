@@ -214,13 +214,19 @@ func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process strin
 		if err != nil {
 			return nil, err
 		}
-		asks, by := d.sides.ownHold(caller, name.Project), releaser{process: process, force: force || handsBack}
-		read, err := d.leaseAtService(ctx, &asks, role)
+		by := releaser{process: process, force: force || handsBack}
+		read, err := d.leaseAtService(ctx, &caller, role)
+		if errors.Is(err, errRoleNotAllowed) && !d.sides.service.serves(name.Project) {
+			if force {
+				return nil, err
+			}
+			return leaves(true), nil
+		}
 		isFree := func() bool {
 			return errors.Is(err, errRoleNotAllowed) || err == nil && (read.Holder == nil || read.Holder.Session != sessionID)
 		}
 		if isFree() && d.roleCleanup.leave(sessionID, by, role) {
-			read, err = d.leaseAtService(ctx, &asks, role)
+			read, err = d.leaseAtService(ctx, &caller, role)
 		}
 		switch {
 		case isFree():

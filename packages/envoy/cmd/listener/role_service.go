@@ -320,17 +320,10 @@ func (d *listenerDeps) resolveAtService(ctx context.Context, caller *roleCaller,
 	return held, nil
 }
 
-// ownHold is caller with the right to project that its session's last registration or claim stored, where there is
-// one: the service can refuse to tell a caller without a right to the project of its own hold. It is for a question
-// whose answer says nothing of another holder than that session.
-func (s *roleSides) ownHold(caller roleCaller, project string) roleCaller {
-	entry, err := s.sessions.Get(caller.Session)
-	if err == nil && s.service.serves(project) && slices.Contains(entry.TokenProjects().Received(), project) {
-		caller.Scope = native.CanonicalScope{
-			Scope: native.RoleScopeNamed, Projects: []string{project}, OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerSession, caller.Session),
-		}
-	}
-	return caller
+// asItself is a session that asks for its own hold alone. The role service tells each session of that, and takes its
+// release, whatever projects its sign-in names.
+func asItself(sessionID string) roleCaller {
+	return roleCaller{Kind: native.RoleCallerSession, Identity: sessionID, Session: sessionID, Scope: publicScope(native.RoleUnverified)}
 }
 
 // namesHolder has a limit of its own: the relay asks it between two messages of a session, and its context ends only
@@ -346,9 +339,7 @@ func (s *roleSides) namesHolder(ctx context.Context, role, sessionID string) (bo
 	}
 	ctx, cancel := clock.WithShownTimeout(s.clk, ctx, roleHolderAskWait)
 	defer cancel()
-	caller := s.ownHold(roleCaller{
-		Kind: native.RoleCallerSession, Identity: sessionID, Session: sessionID, Scope: publicScope(native.RoleUnverified),
-	}, name.Project)
+	caller := asItself(sessionID)
 	read, err := s.service.holder(ctx, &caller, name)
 	switch {
 	case err != nil:
