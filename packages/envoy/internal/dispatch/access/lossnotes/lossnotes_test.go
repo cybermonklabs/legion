@@ -247,6 +247,38 @@ func TestADeleteThatHangsIsGivenUp(t *testing.T) {
 }
 
 //nolint:paralleltest // logtest.SetDefault replaces the process's logger.
+func TestTheGaugeSeesPastAFullAcknowledgedBatch(t *testing.T) {
+	r := newRig(t)
+	var batch []string
+	for i := range cipherwire.MaxAccessLosses {
+		batch = append(batch, r.note(start.Add(-2*time.Hour+time.Duration(i)*time.Millisecond)))
+	}
+	waiting := r.note(start.Add(-61 * time.Minute))
+	r.run(r.broker())
+	r.wantAsked("the first full request", batch...)
+	r.wantOldest("before the first batch is acknowledged", 7200)
+
+	release := r.hold(`select from access_losses for update`)
+	r.answer <- http.StatusNoContent
+	r.clock.AwaitArmedAt(r, "the end of the blocked batch delete", start.Add(statementTimeout))
+	r.wantOldest("while the first batch delete hangs", 3660)
+	r.clock.Advance(statementTimeout)
+	r.idle()
+	r.wantOldest("after the first batch delete times out", 3665)
+
+	r.clock.Advance(lookEvery)
+	r.wantAsked("the retry of the first batch", batch...)
+	r.wantOldest("while retrying the acknowledged batch", 3666)
+	release()
+	r.answer <- http.StatusNoContent
+	r.wantAsked("the request for the waiting note", waiting)
+	r.wantOldest("while sending the waiting note", 3666)
+	r.answered(http.StatusNoContent)
+	r.wantKept("after both batches are deleted")
+	r.wantOldest("after the waiting note is acknowledged", 0)
+}
+
+//nolint:paralleltest // logtest.SetDefault replaces the process's logger.
 func TestEachLossIsSentUntilItsYes(t *testing.T) {
 	r := newRig(t)
 	first := r.note(start)
