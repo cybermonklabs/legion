@@ -2824,6 +2824,25 @@
     "crosses": true
   },
   {
+    "kind": "cutover-operator",
+    "operation": "core-publish",
+    "subject": "envoy.dispatch.controller-projection.release-outbox-w1",
+    "crosses": false
+  },
+  {
+    "kind": "cutover-operator",
+    "operation": "core-publish",
+    "subject": "envoy.dispatch.controller-projection.install-projection-w1",
+    "crosses": false
+  },
+  {
+    "kind": "cutover-operator",
+    "operation": "core-publish",
+    "subject": "envoy.dispatch.controller-projection.verify-projection-w1",
+    "crosses": false
+  },
+
+  {
     "kind": "capture-read",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
