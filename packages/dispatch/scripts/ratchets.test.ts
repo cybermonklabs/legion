@@ -132,6 +132,102 @@ describe("judge", () => {
     expect(judge([moved], ["tools/moves/registry/zz"]).status).toBe(0);
   });
 
+  describe("a file that moved", () => {
+    const at = (file: string, rest = "zz reason", size?: number): RatchetEntry => ({
+      ...ONE,
+      key: `${file}:${rest}`,
+      place: { files: [file], rest },
+      size,
+    });
+    const edge = (from: string, to: string): RatchetEntry => ({
+      ...ONE,
+      key: `${from}>${to}`,
+      place: { files: [from, to], rest: "" },
+    });
+    const files = (base: string[], head: string[]) => ({
+      base: new Set(base),
+      head: new Set(head),
+    });
+    const NO_EQUAL = "fail (entry with no equal at the base): zz-probe | zz | ";
+
+    test("its entry passes at the new path, once for each entry of the old one", () => {
+      const moved = files(["a/x.ts"], ["b/x.ts"]);
+      expect(judge([read([at("a/x.ts")], [at("b/x.ts")])], [], moved).status).toBe(0);
+      const spare = at("c/other.ts", "zz spare");
+      const twice = judge(
+        [read([at("a/x.ts"), spare], [at("b/x.ts"), at("b/x.ts")])],
+        [],
+        files(["a/x.ts", "c/other.ts"], ["b/x.ts"])
+      );
+      expect(twice.status).toBe(1);
+      expect(twice.lines).toContain(`${NO_EQUAL}b/x.ts:zz reason: base 0, head 2`);
+    });
+
+    test("one more entry at the new path fails", () => {
+      const { status, lines } = judge(
+        [read([at("a/x.ts")], [at("b/x.ts"), at("b/x.ts", "zz second")])],
+        [],
+        files(["a/x.ts"], ["b/x.ts"])
+      );
+      expect(status).toBe(1);
+      expect(lines).toContain(`${NO_EQUAL}b/x.ts:zz second: base 0, head 1`);
+      expect(lines).not.toContain(`${NO_EQUAL}b/x.ts:zz reason: base 0, head 1`);
+    });
+
+    test("an entry passes at no new path while its old file stands, or where the rest of its key differs", () => {
+      const stays = files(["a/x.ts"], ["a/x.ts", "b/x.ts"]);
+      expect(judge([read([at("a/x.ts")], [at("b/x.ts")])], [], stays).status).toBe(1);
+      const gone = files(["a/x.ts"], ["b/x.ts"]);
+      expect(judge([read([at("a/x.ts")], [at("b/x.ts", "zz other")])], [], gone).status).toBe(1);
+      expect(judge([read([at("a/x.ts")], [at("b/x.ts")])], []).status).toBe(1);
+    });
+
+    test("its size is held to the size at the old path", () => {
+      const moved = files(["a/x.ts", "a/y.ts"], ["b/x.ts", "b/y.ts"]);
+      const base = [at("a/x.ts", "", 400), at("a/y.ts", "", 600)];
+      const same = read(base, [at("b/x.ts", "", 400), at("b/y.ts", "", 600)]);
+      expect(judge([same], [], moved).status).toBe(0);
+      const { status, lines } = judge(
+        [read(base, [at("b/x.ts", "", 401), at("b/y.ts", "", 600)])],
+        [],
+        moved
+      );
+      expect(status).toBe(1);
+      expect(lines).toContain(
+        "fail (size above the base): zz-probe | zz | b/x.ts:: base 400, head 401"
+      );
+    });
+
+    test("an import passes where the importer, the target or both moved under their own names", () => {
+      const base = ["a/x.ts", "a/y.ts"];
+      for (const [from, to] of [
+        ["b/x.ts", "a/y.ts"],
+        ["a/x.ts", "b/y.ts"],
+        ["b/x.ts", "c/y.ts"],
+      ]) {
+        const moved = read([edge("a/x.ts", "a/y.ts")], [edge(from, to)]);
+        expect(judge([moved], [], files(base, [from, to])).status).toBe(0);
+      }
+    });
+
+    test("an import fails where the file at the new path has another name or stood there before, or its other end differs", () => {
+      const base = [edge("a/x.ts", "a/y.ts")];
+      const renamed = read(base, [edge("b/z.ts", "a/y.ts")]);
+      expect(judge([renamed], [], files(["a/x.ts", "a/y.ts"], ["b/z.ts", "a/y.ts"])).status).toBe(
+        1
+      );
+      const stood = read(base, [edge("b/x.ts", "a/y.ts")]);
+      expect(
+        judge([stood], [], files(["a/x.ts", "a/y.ts", "b/x.ts"], ["b/x.ts", "a/y.ts"])).status
+      ).toBe(1);
+      const other = read(base, [edge("b/x.ts", "a/q.ts")]);
+      const both = files(["a/x.ts", "a/y.ts", "a/q.ts"], ["b/x.ts", "a/y.ts", "a/q.ts"]);
+      expect(judge([other], [], both).status).toBe(1);
+      const named = read([edge("a/x.ts", "@zz/y")], [edge("b/x.ts", "@qq/y")]);
+      expect(judge([named], [], files(["a/x.ts"], ["b/x.ts"])).status).toBe(1);
+    });
+  });
+
   test("a size above its base fails, and a smaller one passes", () => {
     const larger = judge([read([{ ...ONE, size: 400 }], [{ ...ONE, size: 401 }])], []);
     expect(larger.status).toBe(1);
@@ -219,6 +315,52 @@ describe("the ratchets command against a commit", () => {
     expect(output).toContain("move: applies, the head adds tools/moves/registry/zz-probe");
   });
 
+  describe("with the reader of biome-ignore", () => {
+    const WEB = "packages/dispatch/web/src";
+    const READER = {
+      [`${READERS}/zz-probe.ts`]: `export { default } from ${JSON.stringify(join(import.meta.dir, "../web/scripts/ratchets/readers/biome-ignore.ts"))};\n`,
+    };
+    const ignore = (rule: string) => `// biome-ignore ${rule}: zz reason\n`;
+    const FILE = `${ignore("lint/style/noRestrictedImports")}export const zz = 1;\n`;
+
+    function renamed(text: string) {
+      const root = repository({ ...READER, [`${WEB}/features/zz/a.ts`]: FILE });
+      git(root, "rm", "-q", `${WEB}/features/zz/a.ts`);
+      return staged(root, { [`${WEB}/lib/a.ts`]: text });
+    }
+
+    const grown = (rule: string) =>
+      staged(repository({ ...READER, [`${WEB}/a.ts`]: FILE }), {
+        [`${WEB}/b.ts`]: `${ignore(rule)}export const zz = 2;\n`,
+      });
+
+    test("a file renamed with its directive passes, and says so", () => {
+      const { status, output } = renamed(FILE);
+      expect(output).toContain("moved files: 1 entry of biome-ignore passes at a new path");
+      expect(status).toBe(0);
+    });
+
+    test("a file renamed with one more directive fails", () => {
+      const { status, output } = renamed(`${ignore("lint/suspicious/noDebugger")}${FILE}`);
+      expect(status).toBe(1);
+      expect(output).toContain(
+        "fail (count above the base): biome-ignore | lint/suspicious/noDebugger"
+      );
+    });
+
+    test("a new directive in a new file fails", () => {
+      const refused = grown("lint/style/noRestrictedImports");
+      expect(refused.status).toBe(1);
+      expect(refused.output).toContain(
+        "fail (count above the base): biome-ignore | lint/style/noRestrictedImports | none: base 1, head 2"
+      );
+    });
+
+    test("a new directive of the design check's plugin in a new file passes", () => {
+      expect(grown("lint/plugin/native-control").status).toBe(0);
+    });
+  });
+
   test("a bad command line or a ref that names no commit exits 2", () => {
     const root = repository({ [ENTRIES]: entries() });
     expect(ratchets(root, ["--base"]).status).toBe(2);
@@ -296,8 +438,18 @@ describe("the readers", () => {
       ]),
     });
     expect(await knownViolations.read(root)).toEqual([
-      { rule: "no-circular", owner: "INFRA-1", key: "no-circular\ta.ts\tb.ts" },
-      { rule: "feature-cycle", owner: null, key: "feature-cycle\tx\ty" },
+      {
+        rule: "no-circular",
+        owner: "INFRA-1",
+        key: "no-circular\ta.ts\tb.ts",
+        place: { files: ["a.ts", "b.ts"], rest: "" },
+      },
+      {
+        rule: "feature-cycle",
+        owner: null,
+        key: "feature-cycle\tx\ty",
+        place: { files: ["x", "y"], rest: "" },
+      },
     ]);
   });
 
@@ -317,15 +469,34 @@ describe("the readers", () => {
         "a.ts": { "style/noExcessiveLinesPerFile": { count: 1, lines: 600 } },
       }),
     });
-    const web = "lint/biome-limits/dispatch-web.json:a.ts";
+    const list = "lint/biome-limits/dispatch-web.json";
+    const web = `${list}:a.ts`;
+    const place = (rest: string) => ({ files: ["a.ts"], rest });
     expect(await biomeLimits.read(root)).toEqual([
-      { rule: "style/noExcessiveLinesPerFile", owner: null, key: web, size: 512 },
-      { rule: "complexity/noExcessiveCognitiveComplexity", owner: null, key: `${web}#1` },
-      { rule: "complexity/noExcessiveCognitiveComplexity", owner: null, key: `${web}#2` },
+      {
+        rule: "style/noExcessiveLinesPerFile",
+        owner: null,
+        key: web,
+        place: place(list),
+        size: 512,
+      },
+      {
+        rule: "complexity/noExcessiveCognitiveComplexity",
+        owner: null,
+        key: `${web}#1`,
+        place: place(`${list}#1`),
+      },
+      {
+        rule: "complexity/noExcessiveCognitiveComplexity",
+        owner: null,
+        key: `${web}#2`,
+        place: place(`${list}#2`),
+      },
       {
         rule: "style/noExcessiveLinesPerFile",
         owner: null,
         key: "lint/biome-limits/other.json:a.ts",
+        place: place("lint/biome-limits/other.json"),
         size: 600,
       },
     ]);
@@ -395,6 +566,10 @@ describe("the readers", () => {
       ["lint/style/noDescendingSpecificity", null],
       ["lint/a11y/useAltText", null],
     ]);
+    expect(read?.[0]?.place).toEqual({
+      files: ["packages/dispatch/web/src/a.tsx"],
+      rest: "zz reason",
+    });
     expect(read?.[0]?.key).toBe(
       JSON.stringify([
         "packages/dispatch/web/src/a.tsx",
@@ -456,6 +631,21 @@ describe("the readers", () => {
       ["lint/a11y/useAltText", "after a long s"],
       ["lint/suspicious/noDebugger", "javascript type"],
       ["lint/suspicious/noDuplicateProperties", "style block"],
+    ]);
+  });
+
+  test("biome-ignore leaves out the rules of a Biome plugin, and no other rule of the same directive", async () => {
+    const root = scratch();
+    write(root, {
+      "packages/dispatch/web/src/a.ts": [
+        "// biome-ignore lint/plugin: zz every plugin",
+        "// biome-ignore lint/plugin/native-control lint/a11y/noAutofocus: zz two",
+        "export const zz = 1;",
+        "",
+      ].join("\n"),
+    });
+    expect((await biomeIgnore.read(root))?.map(({ rule }) => rule)).toEqual([
+      "lint/a11y/noAutofocus",
     ]);
   });
 
