@@ -1,0 +1,7 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "notest",
+    srcs = ["lib.go"],
+    importpath = "github.com/sjawhar/envoy/internal/rtpartial/notest",
+)
