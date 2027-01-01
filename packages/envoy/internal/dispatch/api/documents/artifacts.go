@@ -262,11 +262,6 @@ func validateArtifactRequestRef(r *http.Request) error {
 	return err
 }
 
-func (s *Server) loadDocumentOfPath(ctx context.Context, q core.Queryer, path core.PathValues, owner routing.DocumentOwnerKind, pattern string) (model.Artifact, error) {
-	return documentkit.Of(s.Server).DocumentOfPath(ctx, q, path, owner, pattern,
-		documentkit.LoadArtifactRowAtSlug, core.LoadArtifactRowByID, documentkit.MatchedArtifactRow)
-}
-
 //carry:part artifact_versions.go
 
 //carry:part artifact_uploads.go

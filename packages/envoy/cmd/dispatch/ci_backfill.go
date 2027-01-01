@@ -28,7 +28,7 @@ func ciBackfillClient(environment func(string) (string, bool)) []bus.ConnectOpti
 }
 
 func ciBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
-	return runCIBackfill(ctx, args, env, out, errOut, clock.Real(), nil, nil)
+	return runCIBackfill(ctx, args, env, out, errOut, clock.Real(), http.DefaultTransport.(*http.Transport).Clone(), nil)
 }
 
 func runCIBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer, clk clock.Clock, network http.RoundTripper, natsLog *slog.Logger) int {

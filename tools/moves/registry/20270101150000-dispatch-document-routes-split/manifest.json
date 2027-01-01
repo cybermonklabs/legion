@@ -23,5 +23,5 @@
     "packages/envoy/internal/dispatch/api/documents/BUILD.bazel"
   ],
   "patches": ["diffs/build.diff"],
-  "patches_base": "26c22651659a967b149c72fb2924db5cf48fb15b"
+  "patches_base": "dd995e56fb1481885a3a3a07136cb81a258c89f3"
 }
