@@ -63,6 +63,6 @@ func (o *Outbox) readPriorSends(ctx context.Context) holdEnd {
 		slog.Error("dispatch outbox: read the last event an earlier holder may have sent", "instance", o.instance, "error", err)
 		return priorSendsUnread
 	}
-	o.deps.prior.startTurn(last)
+	o.deps.prior.startTurn(0)
 	return ""
 }
