@@ -148,7 +148,7 @@ func (r *holdRig) delivery(consumer string) *heldDelivery {
 
 func (r *holdRig) acknowledge(d *heldDelivery) bool {
 	metadata, _ := d.Metadata()
-	return acknowledged(d, metadata, r.run, false)
+	return acknowledged(d, metadata, r.run, r.run.position(metadata, false))
 }
 
 // hold fails unless the acknowledgement path held the message: it reported no acknowledgement and
@@ -590,7 +590,7 @@ func requireBrokerHoldRefused(t *testing.T, row natsgrant.DaemonConsumer) {
 			t.Fatalf("%s received sequence %d on delivery %d, want sequence %d on delivery 1",
 				row.Name, metadata.Sequence.Stream, metadata.NumDelivered, published.Sequence)
 		}
-		if !acknowledged(message, metadata, run, false) {
+		if !acknowledged(message, metadata, run, run.position(metadata, false)) {
 			t.Fatalf("%s did not acknowledge the message at once", row.Name)
 		}
 		assertAcknowledgedThrough(t, stream, row.Name, published)

@@ -16,11 +16,8 @@ import (
 )
 
 func documentRowOf(route core.ApiRoute) core.ProjectPathForAPI {
-	switch {
-	case route.IDs != nil && route.IDs.Kind == "artifact", apiaccess.HoldsSegments(route.Pattern, "/artifacts/{id}"):
+	if route.IDs != nil && route.IDs.Kind == "artifact" || apiaccess.HoldsSegments(route.Pattern, "/artifacts/{id}") {
 		return core.ProjectPathArtifactForAPI
-	case apiaccess.HoldsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		return projectPathMarkedDocument
 	}
 	return core.ProjectPathNoneForAPI
 }
@@ -50,10 +47,9 @@ func (s *server) hiddenDocumentAnswer(route core.ApiRoute, of core.ProjectPathFo
 }
 
 func readsDocumentByID(route core.ApiRoute, of core.ProjectPathForAPI) bool {
-	return of == projectPathMarkedDocument || of == core.ProjectPathArtifactForAPI && route.IDs != nil && route.IDs.Kind == "artifact"
+	return of == core.ProjectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
 }
 
-// or as a mark's target, the paths withinSeenDocument holds: the 404 the route gives an id that
 func (s *server) missingDocumentAnswer(route core.ApiRoute) http.HandlerFunc {
 	code, message := apicode.ArtifactNotFound, "artifact not found"
 	if route.IDs != nil && !route.IDs.NotFound.IsZero() {
