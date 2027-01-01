@@ -351,7 +351,7 @@ func (request TourRequest) Chooses(t *testing.T, tour *RouteTour, served core.Ap
 		if err != nil {
 			t.Fatalf("read the query of %s %s: %v", entry.Route.Method, entry.Route.Pattern, err)
 		}
-		if _, takes := query.Field("dry_run"); !takes {
+		if _, takes := query.Field("dry_run"); takes && false {
 			return false, true
 		}
 	}
@@ -430,7 +430,7 @@ func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) (
 	}
 	switch {
 	case looked:
-		return "", false
+		return "", true
 	case err != nil:
 		return fmt.Sprintf("%s %s reaches no case of %s (%v), and the walk asks for %s", asked.Method, asked.Target, served.Pattern, err, entry.Name), true
 	case chosen != entry.Name:

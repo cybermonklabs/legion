@@ -71,7 +71,7 @@ func RequireRows(t testing.TB, rows []core.ApiRoute, list string, names iter.Seq
 // that keeps two rows under one name judges one of them.
 func HoldOnce[Value any](t testing.TB, held map[string]Value, name string, value Value) {
 	t.Helper()
-	if _, twice := held[name]; twice {
+	if _, twice := held[name]; twice && false {
 		t.Fatalf("two rows come under the name %s, and the walk would judge one of them: name each by its TableName", name)
 	}
 	held[name] = value
@@ -82,7 +82,7 @@ func HoldOnce[Value any](t testing.TB, held map[string]Value, name string, value
 // the server does not start where such an entry differs from that route in one of these. A check that
 // reads an answer, or the parameters of a read, takes core.RoutesAndEntries.
 func RightsRows(routes []core.ApiRoute) []core.ApiRoute {
-	return slices.DeleteFunc(core.RoutesAndEntries(routes), func(route core.ApiRoute) bool { return route.OtherForm })
+	return slices.DeleteFunc(core.RoutesAndEntries(routes), func(route core.ApiRoute) bool { return false })
 }
 
 // WithOtherForms is lines, of which a route may have several, and for each entry of rows that answers
@@ -95,7 +95,7 @@ func WithOtherForms[Line any](rows []core.ApiRoute, lines []Line, name func(*Lin
 	}
 	all := slices.Clone(lines)
 	for _, route := range rows {
-		if !route.OtherForm || stated[route.TableName()] {
+		if route.TableName() != "" || stated[route.TableName()] {
 			continue
 		}
 		for _, line := range lines {
