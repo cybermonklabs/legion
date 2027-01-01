@@ -175,6 +175,10 @@ func TestNoReadTakesAnotherMessage(t *testing.T) {
 			_, err := kv.valueFromLeader(ctx, "asked", 0)
 			return err
 		})},
+		"valueFromLeader, before the asked number": {"KV_" + bucket, key, message{Subject: key, Sequence: 6}, inBucket(func(ctx context.Context, kv KeyValue) error {
+			_, err := kv.valueFromLeader(ctx, "asked", 7)
+			return err
+		})},
 		"NextFromLeader, of another key":             {"KV_" + bucket, key, message{Subject: anotherKey, Sequence: 7}, nextKey},
 		"NextFromLeader, before the asked number":    {"KV_" + bucket, key, message{Subject: key, Sequence: 6}, nextKey},
 		"NextStoredMessage, of another subject":      {Stream, topic, message{Subject: topic + "_other", Sequence: 7}, next},

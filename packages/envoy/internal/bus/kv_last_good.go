@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -101,7 +102,7 @@ func (kv KeyValue) valueFromLeader(ctx context.Context, key string, from uint64)
 		return LeaderEntry{}, err
 	}
 	message := stored.Message
-	if err := RefuseOutside(subject, message.Subject); err != nil {
+	if err := cmp.Or(RefuseOutside(subject, message.Subject), refuseBefore(from, message.Sequence)); err != nil {
 		return LeaderEntry{}, kv.leaderReadError(key, 0, err)
 	}
 	_, replaces := ClientHeader(message.Header, nats.ExpectedLastSubjSeqHdr)
