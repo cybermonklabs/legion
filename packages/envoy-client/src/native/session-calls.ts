@@ -191,6 +191,7 @@ function receiptOf(state: Session): ReceiptRequest | undefined {
   const forRoom = receiptForRoom(state, confirmable(state));
   const { store } = state.mailbox;
   if (store === undefined || !isAnyRead(state)) return forRoom;
+  if (forRoom !== undefined && forRoom.mailbox_id !== store) return forRoom;
   if (forRoom?.gaps.some((gap) => isGapNew(state.mailbox, gap))) return forRoom;
   const receipt = finished(state);
   const log_id = state.follows.base?.log_id ?? state.mailbox.number.log_id;
