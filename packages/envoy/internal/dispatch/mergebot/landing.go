@@ -1099,9 +1099,6 @@ func (l *landing) makeStack(ctx context.Context, trunk string, prs map[int]merge
 		switch {
 		case startsWith(open, chain) || !startsWith(chain, open):
 			if stack.Number != 0 && len(chain) > 1 && startsWith(open, chain) && readOutsideStacks(numbers, prs) {
-				if err := l.recordMadeStack(ctx, live); err != nil {
-					return true, err
-				}
 			}
 			return !windowReadStack(numbers, prs, stack.Number, trunk), nil
 		case stack.Number == 0 && len(chain) == 1:
@@ -1130,7 +1127,7 @@ func (l *landing) makeStack(ctx context.Context, trunk string, prs map[int]merge
 			err = l.writes.AddToStack(send, l.s.Repo, stack.Number, chain[len(open):], workflows)
 		}
 		if err == nil {
-			return true, l.store.RecordLandingStack(ctx, l.s.Repo, l.s.ID, live)
+			return true, nil
 		}
 		again, readErr := l.writes.StackOf(send, l.s.Repo, chain[0])
 		if readErr != nil {
@@ -1140,7 +1137,7 @@ func (l *landing) makeStack(ctx context.Context, trunk string, prs map[int]merge
 			return true, l.fail(ctx, reason)
 		}
 		if startsWith(again.Open, chain) {
-			return true, l.store.RecordLandingStack(ctx, l.s.Repo, l.s.ID, live)
+			return true, nil
 		}
 		var refusal *MergeRefusal
 		if !errors.As(err, &refusal) {
