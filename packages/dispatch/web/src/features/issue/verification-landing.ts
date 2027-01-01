@@ -1,7 +1,7 @@
 import { type RefObject, useMemo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import type { ViewTarget } from "../conversation-tree/views/verification-hands";
+import type { ViewTarget } from "../conversation-tree/TreeViewTab";
 import { type IssueTab, statementOf, verificationStatementPath } from "../refs/page-routes";
 
 export interface VerificationLanding {

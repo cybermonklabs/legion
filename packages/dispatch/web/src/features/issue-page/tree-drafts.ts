@@ -9,6 +9,7 @@ import type {
   DisplayTree,
   IssueChild,
 } from "../../api/types";
+import { checkStanding } from "../../lib/check-state";
 import { compareTimestamps } from "../../lib/timestamps";
 import { decisionContent, decisionDocumentId } from "../decision-card/change-anchor";
 import { blockPointers } from "../doc/block-pointers";
@@ -16,7 +17,6 @@ import { isDecisionEntry, personDecisionAsk } from "../issue/decision-entries";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
 import { documentSourceOf, type TextSource, textSourceOf } from "../refs/text-references";
-import { checkStanding } from "../verification/check-state";
 import { historyIds } from "./agents-only";
 import { checkFacts, resultFacts } from "./check-node-facts";
 import {

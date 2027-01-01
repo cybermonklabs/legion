@@ -5,7 +5,7 @@ import {
   type LegionPhase,
 } from "@legion/contracts/legion-api";
 import type { Actor, HandoffSummary } from "../web/src/api/types";
-import { checkStanding } from "../web/src/features/verification/check-state";
+import { checkStanding } from "../web/src/lib/check-state";
 import {
   answerAsk,
   baseUrl,

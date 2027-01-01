@@ -7,7 +7,7 @@ import {
   standsAtBasis,
   stateAtCommit,
   statementState,
-} from "../../verification/check-state";
+} from "../../../lib/check-state";
 import { isCheck, isStatement, type TreeNode } from "../issue-tree";
 import type { CheckState, StatementState } from "../page-words";
 

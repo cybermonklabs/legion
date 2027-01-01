@@ -1,8 +1,7 @@
 import { PaletteScope } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
-
+import type { StatementState } from "../../../lib/check-state";
 import { shortCommit } from "../../../lib/commits";
-import type { StatementState } from "../../verification/check-state";
 import { rowIdOf, type TreeRow } from "../assemble";
 import { checkFields } from "../check-fields";
 import { type CheckReading, verificationEntries } from "./tree-views";

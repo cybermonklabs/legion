@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { metTile, passedTile, type TileIssue } from "../features/dashboard/tiles";
 import { check, result } from "../features/issue-page/verification-filter/verification-fixtures";
-import { checkStanding, namedCommit, stateAtCommit } from "../features/verification/check-state";
+import { checkStanding, namedCommit, stateAtCommit } from "../lib/check-state";
 import type { CheckBlock, IssueCheckResults, IssueCoverage } from "./types";
 
 const masks = Buffer.from(

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { STATE_GLYPH_PATHS } from "../verification/state-glyphs";
+import { STATE_GLYPH_PATHS } from "../../lib/check-state-glyphs";
 import { GLYPH_NAMES } from "./page-words";
 
 const ASK_CLOSED = "M3 3 l10 10 M13 3 l-10 10";

@@ -4,9 +4,9 @@ import { act, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { CheckBlock, CheckResult } from "../../../api/types";
+import type { CheckState } from "../../../lib/check-state";
 import { shortCommit } from "../../../lib/commits";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import type { CheckState } from "../../verification/check-state";
 import { assembleTree, rowIdOf } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
 import { KEY, treeNode } from "../tree-fixtures";

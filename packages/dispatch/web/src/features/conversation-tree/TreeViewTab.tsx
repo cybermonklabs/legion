@@ -4,7 +4,6 @@ import { memo, type ReactNode, useLayoutEffect, useMemo, useState } from "react"
 import { standingResultsQuery } from "../../api/queries";
 import type { CheckBlock } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { EVENT_FRESH } from "../refs/reference-target";
 import { type AssembledTree, assembleTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
 import { TreeRefreshLine } from "./TreeRefreshLine";
@@ -14,6 +13,8 @@ import { useConversationTree } from "./useConversationTree";
 import { TreeView, type TreeViewName, type TreeViewProps, type ViewPlan } from "./views/TreeView";
 import { VerificationProvider, type ViewTarget } from "./views/verification-hands";
 import { VIEW_WORDS } from "./views/view-words";
+
+export type { ViewTarget };
 
 const ASSEMBLED = new WeakMap<readonly ConversationNode[], AssembledTree>();
 
@@ -121,7 +122,6 @@ export default function TreeViewTab({
   const readsResults = view === "verification" || view === "spec";
   const results = useQuery({
     ...standingResultsQuery(issueKey, true),
-    ...EVENT_FRESH,
     enabled: visible && readsResults,
   });
   const resultsAnswered = !readsResults || results.data !== undefined || results.isError;

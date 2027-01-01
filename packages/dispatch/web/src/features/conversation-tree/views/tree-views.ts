@@ -1,5 +1,4 @@
 import type { CheckBlock, CheckResult } from "../../../api/types";
-import { parseDispatchReference } from "../../refs/routes";
 import {
   type CheckState,
   checkStanding,
@@ -8,7 +7,8 @@ import {
   type StatementState,
   stateAtCommit,
   statementState,
-} from "../../verification/check-state";
+} from "../../../lib/check-state";
+import { parseDispatchReference } from "../../refs/routes";
 import { type AssembledTree, answerRowId, rowIdOf, type TreeRow } from "../assemble";
 import { type NodeState, nodeAddress } from "../conversation-wire";
 
