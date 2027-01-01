@@ -409,13 +409,16 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 		v1 := "/api/v1/issues/" + target.Issue.Key
 		v2 := "/api/v2/issues/" + target.Issue.Key + "?exclude=artifacts&include="
 		want := servedPlanNeed{Issue: waiter.Issue.Key, Task: original.Task, Reference: reference}
-		for _, path := range []string{v1, v2 + "blocks"} {
-			wantPlanNeeds(t, "authorized reverse read "+path, readPlanNeeds(t, tour, path, "alice").PlanNeededBy, want)
-			hidden, body := readPlanNeedsBody(t, tour, path, "bob")
-			wantPlanNeeds(t, "limited reverse read "+path, hidden.PlanNeededBy)
-			if namesIssue(body, waiter.Issue.Key) {
-				t.Errorf("GET %s as bob names the private waiter %s: %s", path, waiter.Issue.Key, body)
-			}
+		requireNoPlanNeedMembers(t, "GET "+v1+" as alice", readV1Issue(t, tour, v1, "alice"))
+		if _, body := readPlanNeedsBody(t, tour, v1, "bob"); namesIssue(body, waiter.Issue.Key) {
+			t.Errorf("GET %s as bob names the private waiter %s: %s", v1, waiter.Issue.Key, body)
+		}
+		blocks := v2 + "blocks"
+		wantPlanNeeds(t, "authorized reverse read "+blocks, readPlanNeeds(t, tour, blocks, "alice").PlanNeededBy, want)
+		limited, limitedBody := readPlanNeedsBody(t, tour, blocks, "bob")
+		wantPlanNeeds(t, "limited reverse read "+blocks, limited.PlanNeededBy)
+		if namesIssue(limitedBody, waiter.Issue.Key) {
+			t.Errorf("GET %s as bob names the private waiter %s: %s", blocks, waiter.Issue.Key, limitedBody)
 		}
 		path := v2 + "blocker_evidence"
 		visible := planNeedDependents(readPlanNeeds(t, tour, path, "alice"))
