@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -166,9 +167,10 @@ func TestNoTurnIsCancelledWithoutALimit(t *testing.T) {
 func TestOneNewTurnNamesTheCancelledCallAlsoWhileTheDaemonIsDown(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		begin func(turn *agentruntest.Turn)
-		due   time.Duration
-		want  []string
+		begin      func(turn *agentruntest.Turn)
+		controller bool
+		due        time.Duration
+		want       []string
 	}{
 		"a tool call": {
 			begin: func(turn *agentruntest.Turn) {
@@ -176,6 +178,14 @@ func TestOneNewTurnNamesTheCancelledCallAlsoWhileTheDaemonIsDown(t *testing.T) {
 				turn.Use("WebFetch", "the other page", nil)
 			},
 			due: time.Hour, want: []string{"the tool call `make deploy` (Bash)", "within 1h0m0s", "- `the other page`"},
+		},
+		"a controller's tool call": {
+			controller: true,
+			begin: func(turn *agentruntest.Turn) {
+				turn.Use("Bash", "read the project board", nil)
+				turn.Use("WebFetch", "read the release", nil)
+			},
+			due: 37 * time.Minute, want: []string{"`read the project board` (Bash)", "within 37m0s", "- `read the release`"},
 		},
 		"a call of the model": {
 			begin: func(*agentruntest.Turn) {},
@@ -186,12 +196,26 @@ func TestOneNewTurnNamesTheCancelledCallAlsoWhileTheDaemonIsDown(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := limited(t, begins(tc.begin))
+				if tc.controller {
+					r.settings.Agent = agentrun.Agent{Role: "controller"}
+					r.settings.RoleType = "controller"
+					r.settings.Limits.Tool = tc.due
+				}
 				r.launch()
+				conversation := r.opened
 				r.turn("m1", "Do it.").next()
 				turn := r.running()
 				r.daemon.set(func(d *daemon) { d.down = true })
-				pass(tc.due + time.Minute)
+				pass(tc.due - time.Second)
+				r.wantNoCancel("a second before the limit with the daemon down")
+				pass(time.Second)
+				if len(r.daemon.ends()) != 0 {
+					t.Fatal("the daemon took a turn end during the outage")
+				}
 				wantPrompts(t, r, "Do it.", wasCancelled)
+				if shown := r.agent.Shown(conversation); len(shown) != 2 || shown[0] != "Do it." || !strings.Contains(shown[1], wasCancelled) {
+					t.Fatalf("conversation %s shows %q, want the original prompt and one recovery during the outage", conversation, shown)
+				}
 				prompt := r.prompts()[1]
 				for _, want := range tc.want {
 					if !strings.Contains(prompt, want) {
@@ -273,33 +297,78 @@ func TestATurnThatEndsAsCompletedAfterTheCancelIsOverOnlyWhenTheCallWasAnswered(
 
 func TestAProgramThatIgnoresTheCancelIsEndedAndTheNextRunGoesOnOnce(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Show()
-			if turn.Text() == "Do it." {
-				turn.Use("Bash", "make", nil)
-				turn.Hold()
-				time.Sleep(time.Minute)
-			}
-			return agentruntest.Outcome{}
+	for _, role := range []string{"implementer", "architect"} {
+		t.Run(role, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						turn.Use("Bash", "make", nil)
+						turn.Hold()
+						time.Sleep(time.Minute)
+					}
+					return agentruntest.Outcome{}
+				})
+				r.settings.Agent.Role, r.settings.RoleType = role, role
+				r.launch()
+				conversation := r.opened
+				r.turn("m1", "Do it.").next()
+				r.daemon.set(func(d *daemon) { d.down = true })
+				output := r.host.process.out
+				pass(time.Hour + 19*time.Second)
+				select {
+				case <-output:
+					t.Fatal("the program's connection closed before 20 seconds of cancellation")
+				default:
+				}
+				wantPrompts(t, r, "Do it.")
+				pass(time.Second)
+				select {
+				case _, open := <-output:
+					if open {
+						t.Fatal("the program's connection was still open after 20 seconds of cancellation")
+					}
+				default:
+					t.Fatal("the program's connection was still open after 20 seconds of cancellation")
+				}
+				if err := r.over(); !errors.Is(err, agentrun.ErrProgramEnded) {
+					t.Fatalf("the runner returned %v, want ErrProgramEnded", err)
+				}
+				r.daemon.set(func(d *daemon) { d.down = false })
+				// Hold the program's initial turn until admission is closed.
+				finish := make(chan struct{})
+				r.worksFirst(finish)
+				r.launch()
+				pass(time.Second)
+				closeAdmission(t, r)
+				close(finish)
+				pass(time.Minute)
+				wantPrompts(t, r, "Do it.")
+				reasons := []launcherwire.EndReason{launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted}
+				wantReasons(t, r, reasons...)
+				openAdmission(t, r)
+				pass(4 * time.Minute)
+				want := []string{"Do it.", wasCancelled}
+				reasons = append(reasons, launcherwire.EndReasonCompleted)
+				if role == "implementer" {
+					want = append(want, asksStart)
+					reasons = append(reasons, launcherwire.EndReasonCompleted)
+				}
+				wantPrompts(t, r, want...)
+				if prompt := r.prompts()[1]; !strings.Contains(prompt, "the tool call `make` (Bash)") || !strings.Contains(prompt, again) {
+					t.Fatalf("the prompt is %q, want the call and the new start", prompt)
+				}
+				if got := r.opened; got != conversation {
+					t.Fatalf("the next run opened %q, want it to resume %q", got, conversation)
+				}
+				wantReasons(t, r, reasons...)
+				r.dies()
+				pass(time.Hour)
+				wantPrompts(t, r, want...)
+			})
 		})
-		r.launch()
-		r.turn("m1", "Do it.").next()
-		pass(time.Hour + time.Second)
-		if err := r.over(); !errors.Is(err, agentrun.ErrProgramEnded) {
-			t.Fatalf("the runner returned %v, want ErrProgramEnded", err)
-		}
-		r.launch()
-		pass(time.Minute)
-		wantPrompts(t, r, "Do it.", wasCancelled)
-		if prompt := r.prompts()[1]; !strings.Contains(prompt, "the tool call `make` (Bash)") || !strings.Contains(prompt, again) {
-			t.Fatalf("the prompt is %q, want the call and the new start", prompt)
-		}
-		wantReasons(t, r, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted)
-		r.dies()
-		pass(time.Hour)
-		wantPrompts(t, r, "Do it.", wasCancelled)
-	})
+	}
 }
 
 const (
@@ -726,11 +795,21 @@ func TestTheNewTurnAfterACancelComesFirstAndIsTheLaunchers(t *testing.T) {
 
 func TestAStopCountsMoreThanTheCancelOfACall(t *testing.T) {
 	t.Parallel()
-	for _, first := range []string{"the stop", "the cancel"} {
-		t.Run(first+" comes first", func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		overdue bool
+		down    bool
+	}{
+		{name: "before the call limit"},
+		{name: "after the limit online", overdue: true},
+		{name: "after the limit during a daemon outage", overdue: true, down: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				free := make(chan struct{})
+				release := sync.OnceFunc(func() { close(free) })
+				defer release()
 				r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
 					turn.Use("Bash", "make", nil)
@@ -738,18 +817,55 @@ func TestAStopCountsMoreThanTheCancelOfACall(t *testing.T) {
 					<-free
 					return outcome
 				})
+				r.settings.Agent = agentrun.Agent{Role: "controller"}
+				r.settings.RoleType = "controller"
 				r.launch()
+				var live *viewer
+				if tc.down {
+					live = r.view("write")
+				}
 				r.turn("m1", "Do it.").next()
 				turn := r.running()
+				conversation := r.opened
+				r.daemon.set(func(d *daemon) { d.down = tc.down })
 				pass(time.Hour - time.Second)
-				if first == "the cancel" {
+				if tc.overdue {
 					pass(2 * time.Second)
 				}
-				stopped := r.stopTurn(turn)
-				pass(2 * time.Second)
-				close(free)
-				wantStop(t, stopped.next(), launcherwire.StopOutcomeStopped)
+				var stopped *stream[launcherwire.StopAnswer]
+				if live != nil {
+					live.stop(turn)
+				} else {
+					stopped = r.stopTurn(turn)
+				}
+				synctest.Wait()
+				kept, err := r.readJournal()
+				if err != nil {
+					t.Fatal(err)
+				}
+				open, _ := kept.OpenTurn()
+				if err := kept.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if open.ID != turn || !open.Stopped {
+					t.Fatalf("the launcher journal holds %+v, want the person's stop of %s before the turn can end", open, turn)
+				}
+				release()
+				if stopped != nil {
+					wantStop(t, stopped.next(), launcherwire.StopOutcomeStopped)
+				}
 				pass(time.Hour)
+				wantReads(t, r.agent.Shown(conversation), "Do it.")
+				if live != nil {
+					live.mu.Lock()
+					lines := slices.Clone(live.lines)
+					live.mu.Unlock()
+					if !slices.Contains(lines, "ends "+turn+" with cancelled") {
+						t.Fatalf("the live view received %q, want it told that %s was cancelled", lines, turn)
+					}
+				}
+				r.daemon.set(func(d *daemon) { d.down = false })
+				pass(4 * time.Minute)
 				wantPrompts(t, r, "Do it.")
 				wantReasons(t, r, launcherwire.EndReasonStopped)
 				if end := r.daemon.ends()[0]; end.Overdue != nil {

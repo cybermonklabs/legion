@@ -1,11 +1,11 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -264,6 +264,7 @@
+@@ -269,6 +269,7 @@
  	if w.pending == 0 {
  		w.drained = make(chan struct{})
  	}
 +	s.held = s.held && s.busy
  	w.pending++
- 	s.queue = append(s.queue, request{copy: c, message: m, done: done})
+ 	s.queue = append(s.queue, request{over: over, copy: c, message: m, done: done})
  	if len(s.queue) == 1 && !s.busy {
