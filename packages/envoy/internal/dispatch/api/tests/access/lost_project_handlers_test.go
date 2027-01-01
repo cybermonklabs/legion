@@ -63,6 +63,13 @@ func newLossTour(t *testing.T) *lossTour {
 			testserver.FillRouteTourFixture(t, database, func(tour *testserver.RouteTour) {
 				fillLossTour(t, tour)
 				lossTourFixtureDigest, err = gateFixtureDigest(ctx, database)
+				if err != nil {
+					return
+				}
+				tag, changed := database.Pool.Exec(ctx, `update projects set name = name || ' changed' where key = $1`, veiledProject)
+				if changed != nil || tag.RowsAffected() != 1 {
+					err = fmt.Errorf("handler fixture fault changed %d rows: %v", tag.RowsAffected(), changed)
+				}
 			})
 			return err
 		},
