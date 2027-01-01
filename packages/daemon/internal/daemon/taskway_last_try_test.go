@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -81,7 +83,8 @@ func newLastTryRig(t *testing.T) *lastTryRig {
 	t.Cleanup(unpin)
 	r.conns.Register(launch.Claim, fake.NewConn())
 	r.sayReady(launch.Claim, m)
-	if err := st.RecordTaskSession(ctx, launch, "ses-1"); err != nil {
+	launch.Session = m.Claim().Session
+	if err := st.RecordTaskSession(ctx, launch, launch.Session); err != nil {
 		t.Fatal(err)
 	}
 	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: 1, Placement: &placement}}
@@ -104,7 +107,9 @@ func newLastTryRig(t *testing.T) *lastTryRig {
 // failedEnd is the end of a failed turn of the worker's run, as its launcher sends it.
 func (r *lastTryRig) failedEnd(turn string, number uint64, next time.Time, last bool) shimwire.LauncherTurnEnded {
 	r.t.Helper()
-	return failedTurnEnd(r.t, r.launch.ProcessGeneration, turn, number, next, last)
+	ended := failedTurnEnd(r.t, r.launch.ProcessGeneration, turn, number, next, last)
+	ended.Session = r.launch.Session
+	return ended
 }
 
 func failedTurnEnd(t *testing.T, generation uint64, turn string, number uint64, next time.Time, last bool) shimwire.LauncherTurnEnded {
@@ -166,6 +171,82 @@ func (r *lastTryRig) workerDied() []record.Notice {
 		r.t.Fatal(err)
 	}
 	return died
+}
+
+func TestAConvertedWorkerGetsOneReminderThenItsArchitectHears(t *testing.T) {
+	t.Parallel()
+	r := newLastTryRig(t)
+	ctx := t.Context()
+	token, worker := r.launch.Claim, r.stored()
+	agents, registry, _ := r.runs.held()
+	run, ordered := registry.AgentRun(token)
+	if !ordered {
+		t.Fatal("the worker has no ordered converted run")
+	}
+	authority := &startTaskAuthority{eligible: true, current: []store.SavedTaskLaunch{r.launch}}
+	at := time.Now()
+	var sent []notify.Message
+	notices := newTaskwayNotices(registry, agents, r.st, authority, givesWork, func(_ context.Context, message notify.Message) error {
+		sent = append(sent, message)
+		return nil
+	}, "LEGION", func() time.Time { return at }, quietLogger())
+	r.runs.tellAgain(notices.shorten)
+	r.runs.refusals.tell = noticeKeeper(r.st)
+	if err := notices.tell(ctx, token, run); err != nil || len(sent) != 1 || sent[0].Target != worker.Session {
+		t.Fatalf("the unread assignment sent %+v to the converted worker %s (%v), want one notice", sent, worker.Session, err)
+	}
+	authority.textRead = true
+	r.runs.decide(r.st, r.rig.sup.claimView, givesWork, authority)
+	start := r.runs.StartTask(ctx, token, lastTryPod, shimwire.LauncherStartTask{
+		ID: "start", Generation: run.Generation, Session: worker.Session,
+	})
+	if start.State != shimwire.StartTaskMayStart || start.Launch == nil || start.Launch.BindingID != r.launch.BindingID {
+		t.Fatalf("the worker could not take its converted assignment: %+v", start)
+	}
+	noticeCount := func() int {
+		t.Helper()
+		var count int
+		if err := r.st.Pool().QueryRow(ctx, `select count(*) from outbox where kind = $1 and issue = $2`,
+			string(record.OutboxKindNotice), custodyTestIssue).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	beforePrompts, beforeNotices := len(sent), noticeCount()
+	launch := &shimwire.LauncherTaskLaunch{TaskLaunch: r.launch.TaskLaunch, BindingID: r.launch.BindingID}
+	for _, turn := range []struct {
+		id      string
+		number  int
+		notices int
+	}{
+		{id: "first", number: 1},
+		{id: "second", number: 2, notices: 1},
+	} {
+		ended := turnEnd(r.launch.ProcessGeneration, worker.Session, turn.id, turn.number)
+		ended.End.At, ended.End.Launch = time.Now().UTC(), launch
+		if err := ended.Validate(); err != nil {
+			t.Fatalf("the launcher would not send turn %s: %v", turn.id, err)
+		}
+		r.told(ended, "the end of the "+turn.id+" reportless turn")
+		r.told(ended, "the replay of the "+turn.id+" turn end")
+		at = at.Add(taskNoticeFirstRepeat)
+		if err := notices.tell(ctx, token, run); err != nil {
+			t.Fatal(err)
+		}
+		var saved int
+		if err := r.st.Pool().QueryRow(ctx, `select count(*) from taskway_turn_ends
+			where claim_token = $1 and session = $2 and record->'launch'->>'bindingId' = $3
+			and record->>'reason' = 'completed' and not (record ? 'saved')`,
+			r.launch.Claim, ended.Session, launch.BindingID).Scan(&saved); err != nil || saved != turn.number {
+			t.Fatalf("after %s, saved %d completed ends without a report or wait, want %d (%v)", turn.id, saved, turn.number, err)
+		}
+		if got := len(sent) - beforePrompts; got != 1 {
+			t.Errorf("after %s, the worker got %d extra prompts, want one reminder in total", turn.id, got)
+		}
+		if got := noticeCount() - beforeNotices; got != turn.notices {
+			t.Errorf("after %s, the owning issue has %d extra notices, want %d", turn.id, got, turn.notices)
+		}
+	}
 }
 
 func TestAWorkerAtTheLastTryOfItsLauncherEndsExhaustedAndItsArchitectHearsOnce(t *testing.T) {
