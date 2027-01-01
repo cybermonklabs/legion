@@ -73,6 +73,8 @@ load("//bazel/go:services.bzl", "SERVICES", "service_data")
 load("//bazel/sh:defs.bzl", "REQUIRES_DOCKER", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
+BIOME_OUTPUT_TAG = "biome-output"
+
 _PINS = [
     "@bun//:bun",
     "//:.bun-version",
@@ -467,7 +469,8 @@ def bun_script_test(
       directory: the directory, from the root, the step runs in; this package's when None.
       before: a bash script that runs from the copy's root before the step.
       env: the environment the step reads beyond the runner's.
-      tags: Bazel's tags.
+      tags: Bazel's tags. A command that runs `bun x biome` also gets BIOME_OUTPUT_TAG, by which
+        merge-bot-check reads a failed log as Biome's report.
       deadline: the hard outer deadline of the step, in whole seconds.
       overlay: the label of a directory whose files are each at their path from the root (a
         browser spec group's inputs, packages/dispatch/e2e/import-closure.bzl), copied onto the
@@ -482,6 +485,8 @@ def bun_script_test(
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
+    if command[:3] == ["bun", "x", "biome"]:
+        tags = list(tags or []) + [BIOME_OUTPUT_TAG]
     _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, git_index = git_index, **kwargs)
 
 def _bun_build_memory_2300(_os, _inputs_size):

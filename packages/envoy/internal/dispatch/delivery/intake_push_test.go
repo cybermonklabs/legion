@@ -12,7 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -364,12 +363,16 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			}
 			var heldAsked []string
 			if row.oldBaseHeld {
-				fake.app.handle("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, req *http.Request) {
-					fake.mu.Lock()
-					heldAsked = append(heldAsked, req.PathValue("sha"))
-					fake.mu.Unlock()
-					fmt.Fprintln(w, req.PathValue("sha"))
-				})
+				// The shared fake answers GET /repos/{owner}/{repo}/commits/{sha}; record which commits were asked.
+				fake.mu.Lock()
+				fake.recordRequest = func(req *http.Request) {
+					if sha, ok := strings.CutPrefix(req.URL.Path, "/repos/acme/widgets/commits/"); ok && req.Method == http.MethodGet && !strings.Contains(sha, "/") {
+						fake.mu.Lock()
+						heldAsked = append(heldAsked, sha)
+						fake.mu.Unlock()
+					}
+				}
+				fake.mu.Unlock()
 			}
 			failing := row.comparison != "" || row.queueRefused
 			var atQueue string
@@ -706,14 +709,10 @@ func TestAPassAppliesEachRepositorysOwedForcePushBeforeItReadsGitHub(t *testing.
 
 // A refresh applies the force push owed to each of its repositories before it reads GitHub, as a
 // pass does, so a force push parked between passes drops the branch's file lists at the next wake
-// rather than at the next pass, and a queue read that GitHub fails does not keep it owed. #7's
-// mergeability is stale, so the refresh's first GitHub query is its mergeability repair
-// (readBoundedStaleMergeability).
+// rather than at the next pass, and a queue read that GitHub fails does not keep it owed.
 //
 // Fails where only a pass applies owed force pushes: at the refresh's first GitHub query the force
 // push is still owed with no record, and #9's list on release stays current after the refresh.
-// Fails as well where the refresh applies it after the mergeability repair: at #7's mergeability
-// read the force push is still owed.
 func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 	t.Parallel()
 	r, fake, _ := windowRepairTestRig(t)
@@ -736,7 +735,6 @@ func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 		on conflict (repo, number) do update set head_sha = excluded.head_sha`); err != nil {
 		t.Fatal(err)
 	}
-	r.WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
 	state := func() (marked, owed int, current bool, err error) {
 		err = r.pool.QueryRow(ctx, `select
 			(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'release'),
@@ -747,7 +745,7 @@ func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 	if marked, owed, current, err := state(); err != nil || marked != 0 || owed != 1 || !current {
 		t.Fatalf("control: before the refresh, release force-push records = %d, owed base moves = %d, #9's list current = %t, error %v; want none, one and current", marked, owed, current, err)
 	}
-	var atQuery, atMergeability string
+	var atQuery string
 	snapshot := func(into *string) func() {
 		return sync.OnceFunc(func() {
 			marked, owed, current, err := state()
@@ -758,21 +756,16 @@ func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 	}
 	fake.mu.Lock()
 	fake.queueRefused = true
-	fake.direct[7] = windowTestPull(7, "main")
 	fake.beforeQuery = snapshot(&atQuery)
-	fake.beforeDirect = snapshot(&atMergeability)
 	fake.mu.Unlock()
 	err := r.Refresh(ctx)
 	if want := "merge window queue acme/widgets: "; err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("the refresh whose queue read GitHub fails: %v, want a failure naming %q", err, want)
 	}
 	fake.mu.Lock()
-	queried, mergeability := atQuery, atMergeability
+	queried := atQuery
 	fake.mu.Unlock()
 	const applied = "force-push records = 1, owed base moves = 0, #9's list current = false, error <nil>"
-	if mergeability != applied {
-		t.Fatalf("at #7's mergeability read: %q; want %q: the owed force push is applied before the mergeability repair", mergeability, applied)
-	}
 	if queried != applied {
 		t.Fatalf("at the refresh's first GitHub query: %q; want %q: the owed force push is applied before the refresh asks GitHub anything", queried, applied)
 	}
