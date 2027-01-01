@@ -722,9 +722,12 @@ and that stored timeout stays failed work, whatever a later jobs read shows. A p
 timeout or stored lost work, never both, but for a pod of the release before, which reads no stored
 timeout and can store lost work beside it: the bot then goes on with that lost work.
 The first lost work stored for a push is its recovery, with
-the next push's reason and the pull requests that a third such end names: a stop before the next
-push is finished from it at the next step, and a pod that read the push earlier stores no second
-recovery, binds no run to the push and does not end the staging from the run it read.
+the next push's reason, the pull requests that a third such end names, and the wait for a listed
+check that the bot was under (`DISPATCH_MERGE_BOT_CHECK_WAIT`, stored as
+`merge_bot_staging_pushes.cancel_check_wait`; null for lost work that a release before it stored):
+a stop before the next push is finished from it at the next step, with the stored wait kept, and a
+pod that read the push earlier stores no second recovery, binds no run to the push and does not end
+the staging from the run it read.
 A run that runs again because its failed targets name a cancelled job, while the jobs read shows no
 job cancelled, is lost work under the name `cancelled job (failed targets)`.
 Recovery pushes the same staging SHA to the next numbered ref. It records each affected job name
