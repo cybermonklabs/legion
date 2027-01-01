@@ -1,6 +1,7 @@
 package textcheck
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"path/filepath"
@@ -17,13 +18,14 @@ import (
 // in a write's opening (Pool.BeginInTurn) the queue tries each key that the opening takes, in the
 // mode in which the opening takes it. It reads, in every non-test file of package store, each
 // exported function that calls lockAdvisories, with each mode it passes there, and each mode in
-// which store takes owners (ownerLockLevel). A level that names no mode fails, except ownerLockTry,
-// which only TryLockOwners sends, outside the queue. Then it reads each direct call of such a
-// function in internal/dispatch and cmd/dispatch, in an opening or not, with the key it names, and
-// holds each owner row of the registry (owner-lock/) to each owner mode. It fails for a mode it
-// cannot read, for a key that no row's key form names, and for a row that lists no try in a mode
-// in which it is taken (advisorystore.Row.Tries), so a row without its try fails here and not in a
-// request.
+// which store takes owners (ownerLockLevel). A level that names no mode fails, unless store only
+// reads its fields and methods, in functions that do not call lockOwnersAt, as TryLockOwners reads
+// ownerLockTry's; so does a level whose type a slice or map literal leaves out. Then it reads each
+// direct call of such a function in internal/dispatch and cmd/dispatch, in an opening or not, with
+// the key it names, and holds each owner row of the registry (owner-lock/) to each owner mode. It
+// fails for a mode it cannot read, for a key that no row's key form names, and for a row that lists
+// no try in a mode in which it is taken (advisorystore.Row.Tries), so a row without its try fails
+// here and not in a request.
 func TestEveryKeyATurnOpeningTakesHasItsRowsTry(t *testing.T) {
 	t.Parallel()
 	const storeDir = "../dispatch/store"
@@ -107,7 +109,6 @@ var turnModes = map[string]advisorystore.Mode{"turnExclusive": advisorystore.Exc
 
 func (code *packages) turnTakes(t *testing.T, storeDir string) (takers map[string][]advisorystore.Mode, ownerModes []advisorystore.Mode) {
 	t.Helper()
-	const queuelessLevel = "ownerLockTry"
 	takers = map[string][]advisorystore.Mode{}
 	modeOf := func(expr ast.Expr, what string) (advisorystore.Mode, bool) {
 		if name, ok := expr.(*ast.Ident); ok {
@@ -118,6 +119,11 @@ func (code *packages) turnTakes(t *testing.T, storeDir string) (takers map[strin
 		t.Errorf("%s: %s takes its keys in a mode that is neither turnExclusive nor turnShared", code.fileSet.Position(expr.Pos()), what)
 		return 0, false
 	}
+	type modeless struct {
+		variable string
+		at       token.Pos
+	}
+	var modelessLevels []modeless
 	for _, file := range code.files {
 		if file.dir != storeDir {
 			continue
@@ -138,43 +144,154 @@ func (code *packages) turnTakes(t *testing.T, storeDir string) (takers map[strin
 				return true
 			})
 		}
-		queueless := map[*ast.CompositeLit]bool{}
+		bound := map[*ast.CompositeLit]string{}
 		ast.Inspect(file.ast, func(node ast.Node) bool {
-			if spec, ok := node.(*ast.ValueSpec); ok {
-				for i, name := range spec.Names {
-					if name.Name != queuelessLevel || i >= len(spec.Values) {
-						continue
-					}
-					value := spec.Values[i]
-					if address, ok := value.(*ast.UnaryExpr); ok {
-						value = address.X
-					}
-					if level, ok := value.(*ast.CompositeLit); ok {
-						queueless[level] = true
+			switch node := node.(type) {
+			case *ast.ValueSpec:
+				for i, name := range node.Names {
+					if i < len(node.Values) {
+						if level := levelLiteral(node.Values[i]); level != nil {
+							bound[level] = name.Name
+						}
 					}
 				}
-				return true
-			}
-			level, ok := node.(*ast.CompositeLit)
-			if !ok {
-				return true
-			}
-			if name, named := level.Type.(*ast.Ident); !named || name.Name != "ownerLockLevel" {
-				return true
-			}
-			value := fieldValue(level, "mode")
-			switch {
-			case value != nil:
-				if mode, ok := modeOf(value, "an owner lock level"); ok && !slices.Contains(ownerModes, mode) {
-					ownerModes = append(ownerModes, mode)
+			case *ast.CompositeLit:
+				for _, elided := range elidedLevels(node) {
+					t.Errorf("%s: an owner lock level whose type the literal leaves out, which this test cannot read; write ownerLockLevel{...}", code.fileSet.Position(elided.Pos()))
 				}
-			case !queueless[level]:
-				t.Errorf("%s: an owner lock level names no mode by key, so this test cannot tell in which mode store takes its owners", code.fileSet.Position(level.Pos()))
+				if !isOwnerLockLevel(node.Type) {
+					return true
+				}
+				if value := fieldValue(node, "mode"); value != nil {
+					if mode, ok := modeOf(value, "an owner lock level"); ok && !slices.Contains(ownerModes, mode) {
+						ownerModes = append(ownerModes, mode)
+					}
+				} else {
+					modelessLevels = append(modelessLevels, modeless{bound[node], node.Pos()})
+				}
 			}
 			return true
 		})
 	}
+	for _, level := range modelessLevels {
+		if use := code.queueUseOf(storeDir, level.variable); use != "" {
+			t.Errorf("%s: an owner lock level names no mode by key, and %s, so this test cannot tell in which mode the queue takes its owners", code.fileSet.Position(level.at), use)
+		}
+	}
 	return takers, ownerModes
+}
+
+func isOwnerLockLevel(expr ast.Expr) bool {
+	if pointer, ok := expr.(*ast.StarExpr); ok {
+		expr = pointer.X
+	}
+	name, ok := expr.(*ast.Ident)
+	return ok && name.Name == "ownerLockLevel"
+}
+
+func levelLiteral(expr ast.Expr) *ast.CompositeLit {
+	if address, ok := expr.(*ast.UnaryExpr); ok {
+		expr = address.X
+	}
+	if level, ok := expr.(*ast.CompositeLit); ok && isOwnerLockLevel(level.Type) {
+		return level
+	}
+	return nil
+}
+
+func elidedLevels(outer *ast.CompositeLit) []ast.Expr {
+	var element ast.Expr
+	switch kind := outer.Type.(type) {
+	case *ast.ArrayType:
+		element = kind.Elt
+	case *ast.MapType:
+		element = kind.Value
+	}
+	if !isOwnerLockLevel(element) {
+		return nil
+	}
+	var elided []ast.Expr
+	for _, value := range outer.Elts {
+		if pair, ok := value.(*ast.KeyValueExpr); ok {
+			value = pair.Value
+		}
+		if level, ok := value.(*ast.CompositeLit); ok && level.Type == nil {
+			elided = append(elided, level)
+		}
+	}
+	return elided
+}
+
+func (code *packages) queueUseOf(storeDir, variable string) string {
+	if variable == "" {
+		return "it is bound to no variable"
+	}
+	for _, file := range code.files {
+		if file.dir != storeDir {
+			continue
+		}
+		var stack []ast.Node
+		use := ""
+		ast.Inspect(file.ast, func(node ast.Node) bool {
+			if node == nil {
+				stack = stack[:len(stack)-1]
+				return true
+			}
+			if use != "" {
+				return false
+			}
+			if ident, ok := node.(*ast.Ident); ok && ident.Name == variable && len(stack) > 0 {
+				use = code.levelUse(ident, stack)
+			}
+			stack = append(stack, node)
+			return true
+		})
+		if use != "" {
+			return use
+		}
+	}
+	return ""
+}
+
+func (code *packages) levelUse(ident *ast.Ident, stack []ast.Node) string {
+	at := code.fileSet.Position(ident.Pos())
+	switch parent := stack[len(stack)-1].(type) {
+	case *ast.ValueSpec:
+		if slices.Contains(parent.Names, ident) {
+			return ""
+		}
+		return fmt.Sprintf("store uses %s as a value at %s", ident.Name, at)
+	case *ast.SelectorExpr:
+		if parent.X != ident {
+			return fmt.Sprintf("store uses %s as a value at %s", ident.Name, at)
+		}
+	default:
+		return fmt.Sprintf("store uses %s as a value at %s", ident.Name, at)
+	}
+	for i := len(stack) - 1; i >= 0; i-- {
+		function, ok := stack[i].(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		if function.Name.Name == "lockOwnersAt" || callsLockOwnersAt(function.Body) {
+			return fmt.Sprintf("store reads %s in %s, which reaches lockOwnersAt, at %s", ident.Name, function.Name.Name, at)
+		}
+		break
+	}
+	return ""
+}
+
+func callsLockOwnersAt(body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(node ast.Node) bool {
+		if call, ok := node.(*ast.CallExpr); ok {
+			if callee, ok := call.Fun.(*ast.Ident); ok && callee.Name == "lockOwnersAt" {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 func calledFromStore(fun ast.Expr, stores map[string]bool, inStore bool) (string, bool) {

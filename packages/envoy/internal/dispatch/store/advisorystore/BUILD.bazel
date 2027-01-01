@@ -58,6 +58,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore/lockrecords",
+        "//packages/envoy/internal/dispatch/store/internal/functionlist",
         "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/store/storetest/argumentbytes",
         "//packages/envoy/internal/logtest",

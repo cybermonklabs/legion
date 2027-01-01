@@ -157,6 +157,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `process-registry`
 - `build-announce`
 - `meaning-vectors-owner`
+- `search-coverage-issue`
 - `legion-fence-activation`
 - `legion-fence-gate`
 - `priority-members`

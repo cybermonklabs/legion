@@ -19,8 +19,9 @@ var ErrUnsupportedBody = errors.New("use a dollar quote or BEGIN ATOMIC")
 type signature struct{ schema, name, args string }
 
 type effects struct {
-	class sqlclass.Class
-	calls map[string]bool
+	class    sqlclass.Class
+	calls    map[string]bool
+	advisory bool
 }
 
 // Read gives the class of each SQL function that the migrations of dir leave defined, by its name
@@ -39,18 +40,9 @@ func Read(fsys fs.FS, dir string) (map[string]sqlclass.Class, error) {
 // ReadExact is Read, but a function that changes rows of bookkeeping tables alone has the class
 // Bookkeeping, where Read calls it a Write.
 func ReadExact(fsys fs.FS, dir string) (map[string]sqlclass.Class, error) {
-	migrations, err := pgmigrate.LoadBuilt(fsys, dir)
+	definitions, err := readDefinitions(fsys, dir)
 	if err != nil {
 		return nil, err
-	}
-	definitions := make(map[signature]effects)
-	for _, m := range migrations {
-		if m.Baseline != nil {
-			continue
-		}
-		if err := readMigration(m.SQL, definitions); err != nil {
-			return nil, fmt.Errorf("%s: %w", m.Name, err)
-		}
 	}
 	classes := make(map[string]sqlclass.Class)
 	for sig := range definitions {
@@ -70,6 +62,40 @@ func ReadExact(fsys fs.FS, dir string) (map[string]sqlclass.Class, error) {
 		}
 	}
 	return classes, nil
+}
+
+// AdvisoryLockers names, in order, each SQL function that the migrations of dir leave defined
+// whose own body takes or tries an advisory lock, passing over a baseline as Read does.
+func AdvisoryLockers(fsys fs.FS, dir string) ([]string, error) {
+	definitions, err := readDefinitions(fsys, dir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for sig, body := range definitions {
+		if body.advisory && !slices.Contains(names, sig.name) {
+			names = append(names, sig.name)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+func readDefinitions(fsys fs.FS, dir string) (map[signature]effects, error) {
+	migrations, err := pgmigrate.LoadBuilt(fsys, dir)
+	if err != nil {
+		return nil, err
+	}
+	definitions := make(map[signature]effects)
+	for _, m := range migrations {
+		if m.Baseline != nil {
+			continue
+		}
+		if err := readMigration(m.SQL, definitions); err != nil {
+			return nil, fmt.Errorf("%s: %w", m.Name, err)
+		}
+	}
+	return definitions, nil
 }
 
 func most(a, b sqlclass.Class) sqlclass.Class {
@@ -467,11 +493,17 @@ func readBody(body, language string) (effects, error) {
 	switch language {
 	case "sql":
 		join(sqlclass.Inspect(body, call).SentClass())
+		t, err := readTokens(body)
+		if err != nil {
+			return effects{}, err
+		}
+		fx.advisory = t.takesAdvisoryLock()
 	case "plpgsql":
 		t, err := readTokens(body)
 		if err != nil {
 			return effects{}, err
 		}
+		fx.advisory = t.takesAdvisoryLock()
 		declaring := false
 		for i := range t.list {
 			name := t.name(i)
@@ -511,6 +543,20 @@ func readBody(body, language string) (effects, error) {
 		fx.class = sqlclass.Write
 	}
 	return fx, nil
+}
+
+var advisoryTakes = map[string]bool{
+	"pg_advisory_lock": true, "pg_advisory_lock_shared": true, "pg_advisory_xact_lock": true, "pg_advisory_xact_lock_shared": true,
+	"pg_try_advisory_lock": true, "pg_try_advisory_lock_shared": true, "pg_try_advisory_xact_lock": true, "pg_try_advisory_xact_lock_shared": true,
+}
+
+func (t tokens) takesAdvisoryLock() bool {
+	for i := range t.list {
+		if advisoryTakes[t.name(i)] && t.raw(i+1) == "(" {
+			return true
+		}
+	}
+	return false
 }
 
 func (t tokens) command(i int) bool {

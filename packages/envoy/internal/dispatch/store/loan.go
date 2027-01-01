@@ -61,9 +61,9 @@ func ReleaseAsNew(ctx context.Context, conn *pgxpool.Conn) {
 }
 
 // FreeUnlockAsNew frees the session lock of a registry take that conn, which Acquire lent, holds,
-// through unlock as duty.FreeSessionUnlock does, and then gives conn back as ReleaseAsNew does, under
-// the same terms. It closes conn where the unlock or the reset fails. Where ctx has ended it still
-// frees the lock, and resets nothing.
+// through unlock as duty.FreeSessionUnlockThenReset does, and then gives conn back as ReleaseAsNew
+// does, under the same terms. It closes conn where the unlock or the reset fails. Where ctx has
+// ended it still frees the lock, as duty.FreeSessionUnlock does, and resets nothing.
 func FreeUnlockAsNew(ctx context.Context, conn *pgxpool.Conn, unlock advisorystore.Unlock) error {
 	if ctx.Err() != nil {
 		return duty.FreeSessionUnlock(conn, unlock)

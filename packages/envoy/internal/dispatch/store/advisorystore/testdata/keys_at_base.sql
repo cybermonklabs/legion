@@ -960,4 +960,12 @@ select pg_advisory_xact_lock(hashtextextended('interaction:' || :'item', 0)) \g 
 \echo '# captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)'
 select 'command-bar-item', 'exclusive', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
 rollback;
+
+-- a5f526c0 internal/dispatch/store/migrations/20261229080224_retained_search_maintenance.up.sql:7,
+-- the lock of one issue's search coverage row, which search_coverage_issue_refresh takes
+begin;
+select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('search-coverage-issue'), pg_catalog.hashtext(:'issue')) \g /dev/null
+\echo '# captured at a5f526c0 (internal/dispatch/store/migrations/20261229080224_retained_search_maintenance.up.sql:7; standalone SQL capture on an isolated database)'
+select 'search-coverage-issue', 'exclusive', 'transaction', 'issue=' || :'issue', * from fixture_advisory_locks;
+rollback;
 \endif

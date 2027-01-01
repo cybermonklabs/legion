@@ -221,3 +221,5 @@ repository-default-branch|tried|transaction|repo=example/acme|advisory|589489424
 repository-default-branch|tried shared|transaction|repo=example/acme|advisory|589489424|3069378071|1|ShareLock
 # captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)
 command-bar-item|exclusive|transaction|item=30000000-0000-4000-8000-000000000001|advisory|3560464359|1275709232|1|ExclusiveLock
+# captured at a5f526c0 (internal/dispatch/store/migrations/20261229080224_retained_search_maintenance.up.sql:7; standalone SQL capture on an isolated database)
+search-coverage-issue|exclusive|transaction|issue=ACME-1|advisory|2868926685|540868615|2|ExclusiveLock

@@ -446,7 +446,13 @@ func (g Graph) TopologicalOrder(classes []string, skip map[Edge]bool) ([]string,
 // key, shared, after it (store's takeBatchTurn); a batch of the key fill then tries the first-use
 // keys of the sessions it fills (store's tryLockFirstUses); a session's first use takes its
 // first-use lock last in its transaction (store.RecordSessionUse).
-// The search upkeep's recount takes its key with no other. A raise of a
+// The search upkeep's recount takes its key with no other. An issue's search coverage lock comes
+// after the meaning vectors' owner lock: the after triggers of a write of issues, artifacts,
+// artifact_versions or embeddings take it (search_coverage_issue_refresh), after every lock the
+// writer took before that write, and a write of embeddings fires them after the triggers that take
+// the owner lock, since Postgres fires a statement's row triggers before its statement triggers,
+// and triggers of one kind in name order; the counts loop's refresh of issues takes it with no
+// other advisory lock (embedqueue's refreshIssues). A raise of a
 // Legion fence takes the fence's activation lock, shared, and then its project's gate
 // (legion.RaiseFence); the registration of a process of a build that does not check the fence takes
 // the activation lock exclusive, in SQL, after the process registry's lock; and a daemon write takes
@@ -551,6 +557,7 @@ var Order = []string{
 	ProcessRegistry.Name,
 	BuildAnnounce.Name,
 	MeaningVectorsOwner.Name,
+	SearchCoverageIssue.Name,
 	LegionFenceActivation.Name,
 	LegionFenceGate.Name,
 	PriorityMembers.Name,

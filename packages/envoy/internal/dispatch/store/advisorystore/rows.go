@@ -620,6 +620,13 @@ var (
 		Why:        "A fold must not add to a base row a concurrent recount or fill replaces, including across two builds serving during a rollout.",
 		Statements: []Statement{{Exclusive, Transaction, searchCoverageCountsSQL}},
 	}
+	SearchCoverageIssue = Row{
+		Name: "search-coverage-issue", Key: pair(hashName("search-coverage-issue"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One issue's row of search_coverage_issues: each refresh of the issue reads it and then makes, updates or deletes that row, so two refreshes of one issue take turns.",
+		ChanceMeeting: chance32,
+		ReachedBy:     "search_coverage_issue_refresh takes it for its issue before it reads the issue's row. The after triggers of a write of issues (search_coverage_issues_refresh), artifacts (search_coverage_artifacts_refresh), artifact_versions (search_coverage_artifact_versions_refresh) or embeddings (search_coverage_count_embeddings), and of a truncate of them (search_coverage_truncated), call it, and so does the counts loop's refresh of issues (embedqueue's refreshIssues), for each issue in key order.",
+		KeyCapturedAt: "a5f526c0",
+	}
 	SearchUpkeepRecount = Row{
 		Name: "search-upkeep-recount", Key: single(hashName("search-upkeep-recount")), Modes: Tried, Scopes: Transaction, Extent: Deployment,
 		Guards:        "The search upkeep's recount: the counts loop tries it in the recount's guard transaction before it locks the recount's inputs, and adds the counts it measured only while it holds it (embedqueue's recountUpkeep).",
@@ -1003,7 +1010,7 @@ var Rows = []*Row{
 	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
 	&ProjectCopies, &DecisionStep, &DecisionRestore,
-	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
+	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &SearchCoverageIssue, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
@@ -1038,6 +1045,7 @@ var SQLFunctions = map[string][]*Row{
 	"priority_members_lock_shared":             {&PriorityMembers},
 	"qualified_need_reader_floor":              {&DeploymentIssueDependencies},
 	"qualified_need_track_legacy_instance":     {&DeploymentIssueDependencies},
+	"search_coverage_issue_refresh":            {&SearchCoverageIssue},
 	"session_owners_row_security_stamp":        {&SessionFirstUse},
 	"write_suggestions_row_security_stamp":     {&SessionFirstUse},
 }

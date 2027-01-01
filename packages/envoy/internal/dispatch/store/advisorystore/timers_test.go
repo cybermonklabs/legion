@@ -184,6 +184,7 @@ func TestTheHoldTable(t *testing.T) {
 			r.counts(&PullRequestLinkRead, 2, 2)
 		}},
 		{"a shared try after a shared take of its key is skipped", func(r timerTest) {
+			recorded := recordTakes(r.t)
 			tx := r.tx()
 			r.take(tx, LockRepositoryHeadWrites([]string{"example/shared"}))
 			r.counts(&RepositoryDefaultBranch, 1, 0)
@@ -195,6 +196,9 @@ func TestTheHoldTable(t *testing.T) {
 			r.counts(&RepositoryDefaultBranch, 1, 0)
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&RepositoryDefaultBranch, 1, 1)
+			if takes := recorded(); len(takes) != 1 || takes[0].Class != RepositoryDefaultBranch.Name {
+				r.t.Errorf("the recorder took %v, want the shared take of %s alone", takes, RepositoryDefaultBranch.Name)
+			}
 		}},
 		{"commit ends the hold", func(r timerTest) {
 			tx := r.tx()
@@ -391,6 +395,18 @@ func TestTheHoldTable(t *testing.T) {
 				r.t.Fatal("the shared unlock answered false")
 			}
 			r.counts(&MeaningGraphBuilds, 1, 1)
+		}},
+		{"a session hold ends at its unlock sent in exec mode", func(r timerTest) {
+			conn := r.conn()
+			lock := LockDocumentRoom("the-room", Exclusive, Session)
+			r.take(conn, lock)
+			r.counts(&DocumentRoom, 1, 0)
+			freed, err := lock.Unlock().TryInExecMode(r.ctx, conn.Conn())
+			must(r.t, err)
+			if !freed {
+				r.t.Fatal("the unlock sent in exec mode answered false")
+			}
+			r.counts(&DocumentRoom, 1, 1)
 		}},
 		{"failed unlock leaves hold until close", func(r timerTest) {
 			conn := r.conn().Hijack()
