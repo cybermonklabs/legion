@@ -371,7 +371,7 @@ function refusalDone(turn: Turn, attempt: Extract<Attempt, { kind: "refuse" }>):
   drop(turn, attempt.call);
   outdate(turn, (one) => one.kind === "refuse" && one.messageId === attempt.messageId);
   update(turn, {
-    refusals: refusalAnswered(turn.state.refusals, attempt.messageId, attempt.store),
+    refusals: refusalAnswered(turn.state.refusals, attempt.messageId),
     ...inEach(turn.state, (one) => complete(one, attempt.messageId, false)),
   });
   fit(turn, "refuse");
