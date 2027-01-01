@@ -3468,7 +3468,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A listener whose own projects leave out the role's project hears `not_allowed` from the service, also about a session's own hold.
   It cannot know then whether the session holds the role, and can release nothing.
-  So it refuses to delete the session's interests with `403`, and an unsubscribe there leaves the role's topic where it is: neither says that the role is free.
+  So it refuses to delete the session's interests with `403`, and an unsubscribe there that names the role leaves its topic where it is: neither says that the role is free.
 
 - A session gives back each role of a private project that its token does not name, and at an edge listener each role of a project that the token does not list, since such a holder gets no mail.
   For a role that the listener serves, the registration itself does this and is refused where it cannot.
@@ -3516,7 +3516,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One joined answer serves for ten seconds and for every request, because each page costs the service a look at every presence.
   Where the service cannot read a role's lease, it names the role as unreadable.
   Such a role stays with the session that the last joined list has for it, and is left out where that list has nobody: its lease can have a holder, so it is never taken for free.
-  It decides no act.
+  The list decides no act.
   A hard claim that takes a role from a holder whom the answers do not name looks up in it who that was (`holderOf`), only so that this session stops following the role.
 
 - A role's epoch starts at the clock: a new holder gets the epoch above the last one or the time in microseconds, whichever is higher.

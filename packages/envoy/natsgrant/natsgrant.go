@@ -746,9 +746,9 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // session, on the subject that native.DispatchAgentSubject makes: Dispatch names a project in the send,
 // or none (contracts.NoProject). Nothing else of that lane is its to write, since Dispatch's outbox
 // publishes the events there. A deny beats an allow in NATS, so it denies each other family of the lane
-// by name. That leaves open a subject with as many tokens as those copies have, in a family that
-// contracts.SubjectProjectFamilies does not name. The publish route refuses every topic of the lanes of
-// Dispatch, GitHub and CI itself, those copies' subjects too.
+// by name, and each subject of the lane with fewer or more tokens than those copies have. That leaves
+// open one with as many, in a family that contracts.SubjectProjectFamilies does not name. The publish
+// route refuses every topic of the lanes of Dispatch, GitHub and CI itself, those copies' subjects too.
 //
 // It adds the origin record of a direct send, which Dispatch makes through this listener, the read of
 // the stream's consumer names, which a start that owns the stream makes (migrationNames), the two
