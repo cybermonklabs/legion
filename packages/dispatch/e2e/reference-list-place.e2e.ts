@@ -209,6 +209,11 @@ test("an open list takes the room that a taller window gives, in an answer box a
 test("rows that come late bring the longer list into the window, but not once the reader has scrolled away from it", async ({
   page,
 }) => {
+  await page.addInitScript(() => {
+    const plain = window.setTimeout;
+    window.setTimeout = ((run: TimerHandler, ms?: number, ...rest: unknown[]) =>
+      plain(run, ms === 150 ? 1500 : ms, ...rest)) as typeof window.setTimeout;
+  });
   let gate = Promise.withResolvers<void>();
   await page.route(
     (url) => isAgentList(url) || searchPath(url),
