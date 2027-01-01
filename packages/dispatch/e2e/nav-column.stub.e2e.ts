@@ -84,9 +84,9 @@ function columnColours(nav: Locator): Promise<unknown> {
 }
 
 function columnPlaces(nav: Locator): Promise<unknown> {
-  return nav.evaluate((column) => {
-    const frame = column.closest("aside")?.getBoundingClientRect();
-    if (frame === undefined) throw new Error("The column stands in no aside");
+  return nav.evaluate((column, navigation) => {
+    const frame = column.closest(navigation)?.getBoundingClientRect();
+    if (frame === undefined) throw new Error("The column stands in no navigation");
     const between = (parts: readonly Element[]) =>
       parts.slice(1).map((part, at) => {
         const above = parts[at]?.getBoundingClientRect().bottom ?? 0;
@@ -108,7 +108,7 @@ function columnPlaces(nav: Locator): Promise<unknown> {
       ],
       width: Math.round(frame.width),
     };
-  });
+  }, NAVIGATION);
 }
 
 async function expectPeekInPlaceOfTheCount(page: Page, nav: Locator, peek: Locator): Promise<void> {
