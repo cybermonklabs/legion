@@ -2363,9 +2363,10 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 // schema lacks, as that test fails on a column that a newer migration adds, and the subtest of a column
 // whose write the schema refuses. Each file it reads holds one name on each line, quoted as a Go
 // string, for the untouched schema or for the candidate-migrated one, which LEGION_ROLLBACK_MIGRATIONS
-// tells apart. On the untouched schema its TestOldRead appends catalog.untouched, the columns of the
-// untouched test template, to the file that LEGION_ROLLBACK_COLUMNS names, as the overlay's template
-// hook does for each template. The two old catalog assertions fail if they run.
+// tells apart. On the untouched schema its TestOldRead prints each line of lines.untouched, and appends
+// catalog.untouched, the columns of the untouched test template, to the file that
+// LEGION_ROLLBACK_COLUMNS names, as the overlay's template hook does for each template. The two old
+// catalog assertions fail if they run.
 var replayStandIn = `package standin
 
 import (
@@ -2404,6 +2405,9 @@ func TestOldRead(t *testing.T) {
 	if os.Getenv("LEGION_ROLLBACK_MIGRATIONS") != "" {
 		fmt.Println(` + strconv.Quote(replayCloneLine) + `)
 	} else if path := os.Getenv("LEGION_ROLLBACK_COLUMNS"); path != "" {
+		for _, line := range names(t, "lines.untouched") {
+			fmt.Println(line)
+		}
 		catalog, err := os.ReadFile("catalog.untouched")
 		if err != nil {
 			t.Fatal(err)
@@ -2474,8 +2478,9 @@ func goSubtestNames(t *testing.T, raw ...string) []string {
 // every subtest below a left-out one, also one that t.Run names <table>.<column>/<more>, so the replay
 // leaves a column's subtest in the run when an untouched subtest ran below one of that name, and says
 // that the subtests below a left-out one are left out too. It also leaves a column's subtest in the run
-// when an untouched line that go tool test2json splits holds its name, since a subtest whose name makes
-// such a line has no result of its own. It still refuses a failure on a column both schemas have, a
+// when an untouched line that go tool test2json splits, one longer than 4096 bytes with its newline,
+// holds its name, since a subtest whose name makes such a line has no result of its own; a line of
+// 4096 bytes keeps no name. It still refuses a failure on a column both schemas have, a
 // subtest with no untouched result that names no column the candidate adds or only resembles one, a
 // failure on a column that the candidate adds but the untouched schema already has, and a column whose
 // subtest go test names as a subtest that ran on the untouched schema, or as that name followed by #.
@@ -2510,15 +2515,21 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	const packageChanged = replayModule + "internal/store package failure changed after the candidate migrations"
 	fields := strings.Fields
 	split := "claims.new_field/" + strings.Repeat("x", 5000)
+	heldLine := func(size int) string {
+		const held = "rollback probe TestOld/claims.new_field/"
+		return held + strings.Repeat("x", size-len(held)-len("\n"))
+	}
 	ifNotExists := addedColumns("alter table public.claims add column if not exists tree_left integer;")
 	const noCatalog = "UNKNOWN: the replay read the columns of no test template on the untouched v49.0.0 schema, so it cannot tell which columns the candidate migrations add"
 	for _, tc := range []struct {
 		name string
 		// untouched and migrated are the store package's integer columns on each schema; refused names
 		// each column whose write the candidate-migrated schema refuses. catalog holds the columns of the
-		// untouched test template, untouched when nil, and wantRefused each refusal that names no subtest.
+		// untouched test template, untouched when nil, lines the lines that TestOldRead prints on the
+		// untouched schema, and wantRefused each refusal that names no subtest.
 		untouched, migrated, refused []string
 		catalog                      []string
+		lines                        []string
 		added                        []string
 		wantFailed, wantUnknown      []int
 		wantRefused                  []string
@@ -2588,6 +2599,12 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 			added: []string{"claims.new_field"}, wantNotRun: []string{"claims.new_field"}},
 		{name: "a column the candidate adds below whose name a subtest with a name test2json splits ran on the untouched schema",
 			untouched: []string{"claims.deaths", split}, migrated: []string{"claims.deaths", split}, added: []string{"claims.new_field"}},
+		{name: "a column the candidate adds that an untouched line of 4096 bytes with its newline holds, which test2json reads whole",
+			untouched: fields("claims.deaths"), migrated: fields("claims.deaths claims.new_field"), lines: []string{heldLine(4096)},
+			added: []string{"claims.new_field"}, wantNotRun: []string{"claims.new_field"}},
+		{name: "a column the candidate adds that an untouched line of 4097 bytes with its newline holds, which test2json splits",
+			untouched: fields("claims.deaths"), migrated: fields("claims.deaths claims.new_field"), lines: []string{heldLine(4097)},
+			added: []string{"claims.new_field"}, wantUnknown: []int{1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2609,10 +2626,10 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				files := map[string][]string{"columns.untouched": nil, "columns.candidate-migrated": nil, "refused.untouched": nil, "refused.candidate-migrated": nil, "catalog.untouched": nil}
+				files := map[string][]string{"columns.untouched": nil, "columns.candidate-migrated": nil, "refused.untouched": nil, "refused.candidate-migrated": nil, "catalog.untouched": nil, "lines.untouched": nil}
 				if filepath.Base(pkg) == "store" {
 					files["columns.untouched"], files["columns.candidate-migrated"], files["refused.candidate-migrated"] = tc.untouched, tc.migrated, tc.refused
-					files["catalog.untouched"] = tc.catalog
+					files["catalog.untouched"], files["lines.untouched"] = tc.catalog, tc.lines
 					if tc.catalog == nil {
 						files["catalog.untouched"] = tc.untouched
 					}
@@ -2714,8 +2731,8 @@ func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T)
 	}
 
 	split := newReplaySuite()
-	split.cases["split"] = &replayCase{name: "TestOld", long: []string{"=== RUN   TestOld/claims.split/" + strings.Repeat("x", replaySplitLine)}}
-	split.packages["split"] = &replayCase{pkg: "split", long: []string{"=== RUN   TestOld/claims.package/" + strings.Repeat("x", replaySplitLine)}}
+	split.cases["split"] = &replayCase{name: "TestOld", long: []string{"=== RUN   TestOld/claims.split/" + strings.Repeat("x", 4096)}}
+	split.packages["split"] = &replayCase{pkg: "split", long: []string{"=== RUN   TestOld/claims.package/" + strings.Repeat("x", 4096)}}
 	if got := newColumnSubtests(split, []string{"claims.split", "claims.split#01", "claims.package", "claims.new"}); !slices.Equal(got, want) {
 		t.Errorf("newColumnSubtests = %q after the untouched run wrote lines that test2json splits, want %q", got, want)
 	}
