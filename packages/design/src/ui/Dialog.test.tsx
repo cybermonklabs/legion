@@ -46,6 +46,15 @@ test("a flush dialog has no space inside its frame, drawn with Base UI or before
   ]);
 });
 
+test("a full sheet covers the window, leaves the room at its edges to its parts, and draws no line, corner or shadow", () => {
+  const sheet = classesOf({ placement: "full" });
+  expect(sheet).toEqual(expect.arrayContaining(["inset-0", "flex", "flex-col"]));
+  expect(
+    sheet.filter((name) => /^(?:border(?:-[lrtb])?$|rounded|shadow|max-w-|p-)/.test(name))
+  ).toEqual([]);
+  expect(classesOf({ placement: "right" })).toContain("p-4");
+});
+
 test("a dialog whose owner draws again keeps its popup's ref", () => {
   const held: boolean[] = [];
   let drawn = 0;
