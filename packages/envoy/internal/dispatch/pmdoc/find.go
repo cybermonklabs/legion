@@ -568,7 +568,7 @@ func headingNotFound(doc *Node, title string) error {
 	})
 	nearest := make([]string, 0, nearestBlockCount)
 	for _, candidate := range candidates[:min(nearestBlockCount, len(candidates))] {
-		nearest = append(nearest, firstRunes(candidate.text, 120))
+		nearest = append(nearest, text.HeadRunes(candidate.text, 120))
 	}
 	return &ErrHeadingNotFound{Title: title, Nearest: nearest}
 }
@@ -1153,7 +1153,7 @@ func nearestBlocks(doc *Node, quote string, limit int) []string {
 	})
 	nearest := make([]string, 0, limit)
 	for _, candidate := range candidates[:min(limit, len(candidates))] {
-		nearest = append(nearest, firstRunes(candidate.text, 80))
+		nearest = append(nearest, text.HeadRunes(candidate.text, 80))
 	}
 	return nearest
 }
@@ -1223,16 +1223,6 @@ func commonPrefixLength(left, right string) int {
 		prefix++
 	}
 	return prefix
-}
-
-func firstRunes(value string, count int) string {
-	for index := range value {
-		if count == 0 {
-			return value[:index]
-		}
-		count--
-	}
-	return value
 }
 
 func findAllUnits(haystack, needle []uint16) []int {
@@ -1791,6 +1781,11 @@ func markAttributeID(typ string, value any) string {
 		return ""
 	}
 	return attrs.ID().Value()
+}
+
+// UploadTakesOut reports whether doc holds what StripAnchorMarks or StripServerOwnedAttrs takes out.
+func UploadTakesOut(doc *Node) bool {
+	return writtenTree(doc, false, false) != doc || holdsServerOwnedAttrs(doc)
 }
 
 func StripAnchorMarks(node *Node) *Node {
