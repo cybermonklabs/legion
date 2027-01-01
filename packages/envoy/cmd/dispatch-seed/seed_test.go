@@ -402,7 +402,7 @@ func writeFixtureEvents(t *testing.T, what string, database *store.Store) {
 		issues:   []issuePlan{{Key: issue, Project: 0, Status: model.IssueStatusTriage}},
 	}
 	plan.planSessions()
-	run := &seedRun{database: database, sizes: fixture, out: io.Discard, plan: plan, legion: newLegionPlan(fixture)}
+	run := &seedRun{database: database, sizes: fixture, out: io.Discard, plan: plan, legion: newLegionPlan(fixture), deliveryState: true}
 	if err := run.writeEvents(ctx); err != nil {
 		t.Fatalf("write the fixture's events on %s: %v", what, err)
 	}
