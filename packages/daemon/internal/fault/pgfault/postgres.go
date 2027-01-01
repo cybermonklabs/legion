@@ -163,7 +163,7 @@ func postgresTLSFailure(in postgresInput) bool {
 }
 
 var postgresRows = [...]fault.RuleRow[postgresInput]{
-	{StoreOpen, fault.Log, []fault.Rule[postgresInput]{
+	{Op: StoreOpen, Recipient: fault.Log, Rules: []fault.Rule[postgresInput]{
 		{
 			Input: "08xxx, 53300, 57P01–57P03", Class: fault.Transient, CodeFrom: postgresSQLState,
 			Matches: func(in postgresInput) bool {
@@ -211,7 +211,7 @@ var postgresRows = [...]fault.RuleRow[postgresInput]{
 		{Input: "caller canceled", Class: fault.Permanent, Matches: postgresErrorIs(context.Canceled), Code: "canceled"},
 		{Input: "any other open refusal", Class: fault.Permanent, Code: "open_refused"},
 	}},
-	{Transact, fault.Controller, []fault.Rule[postgresInput]{
+	{Op: Transact, Recipient: fault.Controller, Rules: []fault.Rule[postgresInput]{
 		{Input: NotCommitted, Class: fault.Transient, Matches: func(in postgresInput) bool { return in.code == NotCommitted }},
 		{
 			Input: "pgx knows nothing reached the server", Class: fault.Transient,
@@ -232,7 +232,7 @@ var postgresRows = [...]fault.RuleRow[postgresInput]{
 		},
 		{Input: "no PostgreSQL evidence to rerun the write", Class: fault.CallerFault, Code: NotPostgres},
 	}},
-	{ClaimWrite, fault.Architect, []fault.Rule[postgresInput]{
+	{Op: ClaimWrite, Recipient: fault.Architect, Rules: []fault.Rule[postgresInput]{
 		{
 			Input: "connection failure (*pgconn.ConnectError)", Class: fault.Transient,
 			Matches: func(in postgresInput) bool {
@@ -259,10 +259,10 @@ var postgresRows = [...]fault.RuleRow[postgresInput]{
 		},
 		{Input: "deadline without a classified server answer", Class: fault.Transient, Matches: postgresErrorIs(context.DeadlineExceeded), Code: "deadline_exceeded"},
 	}},
-	{SchemaProbe, fault.Controller, []fault.Rule[postgresInput]{
+	{Op: SchemaProbe, Recipient: fault.Controller, Rules: []fault.Rule[postgresInput]{
 		{Input: "42P01", Class: fault.Gone, Matches: func(in postgresInput) bool { return in.sqlstate == "42P01" }},
 	}},
-	{SessionStoreRepair, fault.Controller, []fault.Rule[postgresInput]{
+	{Op: SessionStoreRepair, Recipient: fault.Controller, Rules: []fault.Rule[postgresInput]{
 		{
 			Input: "25006, 42501, FATAL or PANIC", Class: fault.Permanent,
 			Matches:  func(in postgresInput) bool { return sessionConnectionUnusable(in.answer) },
@@ -273,7 +273,7 @@ var postgresRows = [...]fault.RuleRow[postgresInput]{
 			Matches: func(in postgresInput) bool { return in.sqlstate == "42P01" },
 		},
 	}},
-	{TreeLockFallback, fault.Controller, []fault.Rule[postgresInput]{
+	{Op: TreeLockFallback, Recipient: fault.Controller, Rules: []fault.Rule[postgresInput]{
 		{Input: "LGT02", Class: fault.Transient, Code: "placement", Matches: postgresSQLStateIs("LGT02")},
 		{Input: "40P01", Class: fault.Transient, Code: "deadlock", Matches: postgresSQLStateIs("40P01")},
 		{Input: "40001", Class: fault.Transient, Code: "aborted", Matches: postgresSQLStateIs("40001")},
@@ -282,7 +282,7 @@ var postgresRows = [...]fault.RuleRow[postgresInput]{
 		{Input: "25P02", Class: fault.Permanent, Code: "aborted", Matches: postgresSQLStateIs("25P02")},
 		{Input: "any other failure"},
 	}},
-	{SessionLogAppend, fault.Log, []fault.Rule[postgresInput]{
+	{Op: SessionLogAppend, Recipient: fault.Log, Rules: []fault.Rule[postgresInput]{
 		{Input: "P1001", Class: fault.CallerFault, Code: "invalid_write", Matches: postgresSQLStateIs("P1001")},
 		{Input: "P1002", Class: fault.Permanent, Code: "not_planned", Matches: postgresSQLStateIs("P1002")},
 		{Input: "P1003", Class: fault.Permanent, Code: "already_started", Matches: postgresSQLStateIs("P1003")},
