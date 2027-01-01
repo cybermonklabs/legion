@@ -30,7 +30,7 @@ codex_build_market() {
 
 codex_pack() {
   local drop
-  codex_build_market "$root"
+  codex_build_market "$root" "${1:-}"
   for drop in "${manifest_drops[@]}"; do
     jq --arg v "$drop" '.mcpServers.envoy.env_vars -= [$v]' "$codex_manifest" >"$work/codex-manifest.json"
     mv "$work/codex-manifest.json" "$codex_manifest"

@@ -353,7 +353,15 @@ if [ "$hosts" = real ]; then
   note "Claude Code $claude_reported from $claude_pin; $omp_reported ($omp_real) as .omp-pin names; $codex_reported ($codex_bin); pi-envoy packed, claude-envoy built, legion built"
 fi
 
-codex_pack
+if [ -n "${BUN_RUNNER_RUNFILE_ONLY_CALLOUT_CODEX_BUILT:-}" ]; then
+  codex_built=$work/codex-built
+  mkdir -p "$codex_built"
+  tar -xf "${TEST_SRCDIR:?}/$BUN_RUNNER_RUNFILE_ONLY_CALLOUT_CODEX_BUILT/claude-envoy-built.tar" \
+    -C "$codex_built" --no-same-owner dist
+  codex_pack "$codex_built/dist"
+else
+  codex_pack
+fi
 
 wait_for() {
   local deadline=$((SECONDS + $1))
