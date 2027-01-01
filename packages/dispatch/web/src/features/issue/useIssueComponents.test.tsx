@@ -16,8 +16,8 @@ import type {
   IssueCoverage,
   IssueDetails,
 } from "../../api/types";
+import type { IssueStatus } from "../../lib/issue-status";
 import { issue } from "../margin/margin-fixture";
-import type { IssueStatus } from "../project/board-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { useIssueComponents } from "./useIssueComponents";

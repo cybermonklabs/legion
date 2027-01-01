@@ -1,5 +1,5 @@
-import { textPrimaryOnSurface } from "../../theme/classes";
-import { inputClasses, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { textPrimaryOnSurface } from "./classes";
+import { inputClasses, textSecondaryOnSurface } from "./shell-classes";
 
 export const settingsFieldLabel =
   "grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1 text-xs font-semibold text-text-muted";

@@ -31,6 +31,13 @@ import {
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
+  NOT_OWNER_NAME,
+  settingsFieldLabel,
+  settingsFormListTrigger,
+  settingsListText,
+  settingsListTrigger,
+} from "../../theme/settings-classes";
+import {
   borderDefault,
   dangerText,
   textPrimaryOnCanvas,
@@ -39,13 +46,6 @@ import {
 import { stoppedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { type KeyedPress, useKeyedWrite } from "../writes/useKeyedWrite";
-import {
-  NOT_OWNER_NAME,
-  settingsFieldLabel,
-  settingsFormListTrigger,
-  settingsListText,
-  settingsListTrigger,
-} from "./classes";
 
 export function ProjectsSection(): ReactNode {
   const queryClient = useQueryClient();
