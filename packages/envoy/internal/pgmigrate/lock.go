@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -838,11 +837,8 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 		interval = min(interval, l.WatchInterval)
 	}
 	watch := startWatch(ctx, l.clock(), interval, dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
-	diagW(conn.PgConn().PID(), "statement begin %s", bound.Migration)
 	err := fn(ctx)
-	diagW(conn.PgConn().PID(), "statement end err=%v", err)
 	wait, cancelled, watchErr := watch.stop(err)
-	diagW(conn.PgConn().PID(), "watch stopped wait=%v watchErr=%v", wait != nil, watchErr)
 	if err == nil {
 		return nil
 	}
@@ -1176,10 +1172,6 @@ const watchReadings = 25
 
 func watchInterval(timeout time.Duration) time.Duration { return timeout / watchReadings }
 
-func diagW(pid uint32, format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "DIAGW %s pid=%d %s\n", time.Now().UTC().Format("15:04:05.000000"), pid, fmt.Sprintf(format, args...))
-}
-
 const (
 	lockWaitColumns = `
 	select w.locktype, w.mode, coalesce(w.relation::regclass::text, w.locktype),
@@ -1309,9 +1301,7 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 		if conn != nil {
 			return true
 		}
-		diagW(pid, "dial begin")
 		dialed, given, err := dial(dialCtx)
-		diagW(pid, "dial end err=%v", err)
 		if err != nil {
 			if ctx.Err() == nil && dialCtx.Err() == nil {
 				w.err = err
@@ -1349,7 +1339,6 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 		}
 		query, args := w.reading(pid, pin, cancels)
 		err := conn.QueryRow(queryCtx, query, args...).Scan(columns...)
-		diagW(pid, "reading answered err=%v wait=%s %s", err, wait.Mode, wait.Object)
 		switch {
 		case err == nil:
 			pin = &answeredAt
@@ -1398,7 +1387,6 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 			ticks = clock.NewTicker(c, min(interval, deadlineInterval), true)
 			continue
 		case <-ticks.C():
-			diagW(pid, "tick")
 		}
 		if ctx.Err() != nil {
 			return
