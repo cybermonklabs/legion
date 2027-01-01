@@ -191,6 +191,9 @@ func TestPaidCampaignNeedsBothCountedDryRunHalvesAndEveryReading(t *testing.T) {
 					}
 				}
 				sum := shapesSummary{Shapes: []shapeResult{{Name: name, Case: c, Runs: []shapeRun{run}}}}
+				if half == "shared" {
+					sum.Recalls = []shapeRecall{{}}
+				}
 				file := filepath.Join(dir, shapesReportFile)
 				if err := writeIndentedJSON(file, sum); err != nil {
 					t.Fatal(err)
