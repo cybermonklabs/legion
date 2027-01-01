@@ -987,8 +987,8 @@ class KeptGraphTest(RequiredFixture):
 
     def test_a_change_that_a_route_census_reads_selects_it_at_any_size(self):
         """A route census walks every route of Dispatch and judges what each answers, so a change in a package that an
-        answer comes from reaches it, though the change touches no file of its package. #15158 added two text fields
-        to a read in api/delivery and turned both of these red on main."""
+        answer comes from reaches it, though the change touches no file of its package. #15158 turned both of these red
+        at its head 0c6cf6fa, and main went red in the first once it landed."""
         tests = 'packages/envoy/internal/dispatch/api/tests'
         censuses = {f'//{tests}/issues:no_database_test': 'small', f'//{tests}/access:hidden_targets_test': 'medium'}
         builds = [label[2:].partition(':')[0] + '/BUILD.bazel' for label in censuses]
@@ -996,11 +996,13 @@ class KeptGraphTest(RequiredFixture):
             self.write(build)
         selected, queries = self.read('before.txt', readers=censuses)
         self.assertEqual((['whole'], {self.reader, *censuses}), (queries, selected('provider/before.txt')))
-        # The graph of another base, made from the kept one, reads the censuses' packages again.
+        # The graph of another base, made from the kept one, reads the censuses' packages again, and then //provider,
+        # which loads what a repository rule makes of a directory.
         for build in builds:
             self.write(build, 'changed')
         selected, queries = self.read('before.txt', readers=censuses)
-        self.assertEqual((['packages'], {self.reader, *censuses}), (queries, selected('provider/before.txt')))
+        self.assertEqual((['packages', 'packages'], {self.reader, *censuses}),
+                         (queries, selected('provider/before.txt')))
 
     def test_an_answer_that_lacks_a_target_leads_to_the_whole_graph(self):
         for lost in ('//provider:BUILD.bazel', '//provider:chosen'):
