@@ -58,6 +58,8 @@ func recordAgainRuns(t *testing.T, f *testserver.SightFixture) *eventfulReplay {
 	return source
 }
 
+var readsOfConversations = []string{"/api/v1/issues/{key}/steps", "/api/v2/issues/{key}/runs?include=conversation_sessions"}
+
 func recordFirstMessage(t *testing.T, f *testserver.SightFixture) {
 	t.Helper()
 	apitest.SeedExec(t, f.Rig.Database, "the first message to the session", `insert into messages (id, issue_key, author, body, target)
@@ -88,8 +90,9 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 	reads := []read{
 		{"/api/v1/agents/known?" + each, otherKind, bindings}, {"/api/v2/known-sessions?" + each, otherKind, bindings},
 		{"/api/v2/agents?include=pod&ids=" + comma, otherKind, bindings}, {"/api/v2/agents?include=pod&ids=" + comma, otherKind, series},
-		{"/api/v1/issues/{key}/steps", otherKind, bindings}, {"/api/v1/issues/{key}/steps", otherKind, replay},
-		{"/api/v1/issues/{key}/steps", otherProject, bindings}, {"/api/v1/issues/{key}/steps", otherProject, replay},
+	}
+	for _, target := range readsOfConversations {
+		reads = append(reads, read{target, otherKind, bindings}, read{target, otherKind, replay}, read{target, otherProject, bindings}, read{target, otherProject, replay})
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		reads = append(reads, read{version + "/agents", otherKind, bindings}, read{version + "/agents/states?" + each, otherKind, bindings},
@@ -108,7 +111,7 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 			case otherKind:
 				testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", apitest.SightSeen)
 				change = func() { memberOfAnotherKind(t, f) }
-				if asked.during == bindings && strings.HasSuffix(asked.target, "/steps") {
+				if asked.during == bindings && slices.Contains(readsOfConversations, asked.target) {
 					recordFirstMessage(t, f)
 					makeTheMembersOwn(t, f)
 				}
@@ -221,7 +224,7 @@ func TestAReadAsksForItsIssueOrDocumentOnceMoreOnlyAfterAWait(t *testing.T) {
 	t.Parallel()
 	for path, more := range map[string]int32{
 		"/api/v1/issues/{key}/subscribers": 1, "/api/v2/issues/{key}/subscribers": 1, "/api/v1/artifacts/{id}/subscribers": 1,
-		"/api/v2/artifacts/{id}/subscribers": 1, "/api/v1/issues/{key}/steps": 2,
+		"/api/v2/artifacts/{id}/subscribers": 1, readsOfConversations[0]: 2, readsOfConversations[1]: 2,
 	} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
@@ -242,7 +245,7 @@ func TestAReadAsksForItsIssueOrDocumentOnceMoreOnlyAfterAWait(t *testing.T) {
 					once = got
 				}
 				want := once
-				if !from.bindingsInMemory || from.replays && strings.HasSuffix(path, "/steps") {
+				if !from.bindingsInMemory || from.replays && slices.Contains(readsOfConversations, path) {
 					want += more
 				}
 				if got == 0 || got != want {
@@ -253,24 +256,31 @@ func TestAReadAsksForItsIssueOrDocumentOnceMoreOnlyAfterAWait(t *testing.T) {
 	}
 }
 
-func TestASessionWhoseFirstMessageArrivesDuringTheReadOfTheStepsIsNamedOnce(t *testing.T) {
+func TestASessionWhoseFirstMessageArrivesDuringTheReadOfItsIssueIsNamedOnce(t *testing.T) {
 	t.Parallel()
-	reader := &eventfulPodReader{}
-	f, get, _ := newAgainRig(t, reader, nil)
-	recordAgainRuns(t, f)
-	named := func() []string {
-		t.Helper()
-		return apitest.DecodeAnswer[model.IssueSteps](t, []byte(get("/api/v1/issues/"+f.Seen.Issue+"/steps"))).ConversationSessions
-	}
-	if before := named(); !slices.Equal(before, []string{againStays}) {
-		t.Fatalf("UNKNOWN: before the message the steps name %v, want %s by its live view", before, againStays)
-	}
-	happened := false
-	reader.atBindings = func() {
-		recordFirstMessage(t, f)
-		happened = true
-	}
-	if after := named(); !happened || !slices.Equal(after, []string{againStays}) {
-		t.Errorf("the steps name %v (the message arrived during the read: %t), want %s once", after, happened, againStays)
+	for _, path := range readsOfConversations {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			reader := &eventfulPodReader{}
+			f, get, _ := newAgainRig(t, reader, nil)
+			recordAgainRuns(t, f)
+			named := func() []string {
+				t.Helper()
+				return apitest.DecodeAnswer[struct {
+					Sessions []string `json:"conversation_sessions"`
+				}](t, []byte(get(ofSeen(f, path)))).Sessions
+			}
+			if before := named(); !slices.Equal(before, []string{againStays}) {
+				t.Fatalf("UNKNOWN: before the message GET %s names %v, want %s by its live view", path, before, againStays)
+			}
+			happened := false
+			reader.atBindings = func() {
+				recordFirstMessage(t, f)
+				happened = true
+			}
+			if after := named(); !happened || !slices.Equal(after, []string{againStays}) {
+				t.Errorf("GET %s names %v (the message arrived during the read: %t), want %s once", path, after, happened, againStays)
+			}
+		})
 	}
 }

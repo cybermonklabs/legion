@@ -2,12 +2,12 @@ kind: Fixed
 body: |-
   A read of agents that waited, for the pod bindings, for the pods' series or for an agent's answer,
   decides again after the wait, by the projects and roles as they stand then. That holds for the lists
-  of agents, their states, their pods, the known sessions, the subscribers, the steps of an issue, a
-  page of an agent's history and the answer to a stop. The pod bindings are read only
+  of agents, their states, their pods, the known sessions, the subscribers, the steps and the runs of
+  an issue, a page of an agent's history and the answer to a stop. The pod bindings are read only
   where a pod can add a session to the answer.
   An answer from the server's memory is no wait, so it is decided once.
   After a wait, the read repeats the checks of its caller that it made before it.
-  A session whose first message arrives while the steps of an issue are read is named once.
+  A session whose first message arrives while the steps or the runs of an issue are read is named once.
 time: 2027-01-01T13:00:00Z
 custom:
   Issue: INFRA-10471
