@@ -49,6 +49,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",
     ],

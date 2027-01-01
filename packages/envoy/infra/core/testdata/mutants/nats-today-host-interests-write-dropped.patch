@@ -4,7 +4,7 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-host
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -309,6 +309,9 @@
+@@ -311,6 +311,9 @@
  		b.service(holder(kvStream+topology.WebhookHandledBucket), ClientsAccount, subject, Response{})
  	}
  	for _, bucket := range clientsKeyWrites() {
