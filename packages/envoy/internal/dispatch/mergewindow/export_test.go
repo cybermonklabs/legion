@@ -102,7 +102,7 @@ func (p PreparedAsk) Sequence(e *Evaluator, repo string, known Answers) []confli
 }
 
 func (p PreparedAsk) Served(e *Evaluator, repo string, answers Answers, sent []conflicts.Question, planned int) {
-	e.served(repo, p.base, p.sets, answers, sent, len(sent) < planned)
+	e.served(repo, p.base, p.sets, answers, sent, len(sent) < planned, false)
 }
 
 // AskSequence is the questions a pass of repo by e sends for s, in the order it sends them

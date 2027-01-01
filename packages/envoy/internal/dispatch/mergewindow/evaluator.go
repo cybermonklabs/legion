@@ -832,7 +832,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, requestsAtOnce)
-	var sent []conflicts.Question
+	sentCount := 0
 	passDeadline := func() bool { return errors.Is(context.Cause(ctx), errPassDeadline) }
 	sendStop, requestCut := false, false
 	for batch := range slices.Chunk(needed, questionsPerRequest) {
@@ -855,7 +855,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 			sendStop = true
 			break
 		}
-		sent = append(sent, batch...)
+		sentCount += len(batch)
 		wg.Go(func() {
 			defer func() { <-slots }()
 			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch, Deadline: by})
@@ -899,11 +899,12 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 			}
 		}
 	}
-	if cost.failed == 0 {
+	complete := cost.failed == 0
+	if complete {
 		memo.complete = groups
 	}
-	e.served(repo, s.BaseSHA, groups, answers, sent, sendStop || requestCut)
-	return answers, cost.failed == 0
+	e.served(repo, s.BaseSHA, groups, answers, needed[:sentCount], sendStop || requestCut, complete)
+	return answers, complete
 }
 
 type askState struct {
@@ -913,7 +914,7 @@ type askState struct {
 	budget     int
 	paced      bool
 	head       int
-	planned    map[int][]conflicts.Question
+	planned    map[int][]int // Request positions of each subject’s questions, in send order.
 	turns      map[int]bool
 }
 
@@ -933,7 +934,7 @@ func (e *Evaluator) askSequence(repo string, sets []subjectQuestions, known func
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	st := e.askStateOf(repo)
-	st.head, st.planned, st.turns = 0, map[int][]conflicts.Question{}, map[int]bool{}
+	st.head, st.planned, st.turns = 0, map[int][]int{}, map[int]bool{}
 	budget := questionsPerRequest
 	if st.paced {
 		budget = st.budget
@@ -945,8 +946,8 @@ func (e *Evaluator) askSequence(repo string, sets []subjectQuestions, known func
 		for _, q := range qs {
 			if !planned[q] {
 				planned[q] = true
+				st.planned[number] = append(st.planned[number], len(questions))
 				questions = append(questions, q)
-				st.planned[number] = append(st.planned[number], q)
 			}
 		}
 	}
@@ -1020,17 +1021,24 @@ func (e *Evaluator) servedFromMemo(repo string, sets []subjectQuestions) {
 	}
 }
 
-func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers Answers, sent []conflicts.Question, deadline bool) {
-	answeredAt := func(q conflicts.Question) bool {
+func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers Answers, sent []conflicts.Question, deadline, complete bool) {
+	answerAt := func(q conflicts.Question) (conflicts.Answer, bool) {
 		a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
-		return ok && !(a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.LateAnswerPrefix))
+		return a, ok
 	}
-	wasSent := make(map[conflicts.Question]bool, len(sent))
-	got := 0
-	for _, q := range sent {
-		wasSent[q] = true
-		if a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]; ok && answered(a) {
-			got++
+	late := func(a conflicts.Answer) bool {
+		return a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.LateAnswerPrefix)
+	}
+	got, cut := 0, deadline
+	// A complete pass has no late answers. Count the returned verdicts when the pass can reset its pace.
+	if !complete || deadline {
+		for _, q := range sent {
+			if a, ok := answerAt(q); ok {
+				if answered(a) {
+					got++
+				}
+				cut = cut || late(a)
+			}
 		}
 	}
 	e.mu.Lock()
@@ -1039,17 +1047,15 @@ func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers A
 	st.pass++
 	for _, g := range sets {
 		brought := st.planned[g.number]
-		sentOf := 0
-		lastSent := conflicts.Question{}
-		for _, q := range brought {
-			if wasSent[q] {
-				sentOf, lastSent = sentOf+1, q
-			}
-		}
+		// The sender starts a prefix of the plan. Positions before the prefix end were sent.
+		sentOf, _ := slices.BinarySearch(brought, len(sent))
 		var turn bool
 		switch {
 		case !st.turns[g.number]:
-			turn = !slices.ContainsFunc(g.questions, func(q conflicts.Question) bool { return !answeredAt(q) })
+			turn = complete || !slices.ContainsFunc(g.questions, func(q conflicts.Question) bool {
+				a, ok := answerAt(q)
+				return !ok || late(a)
+			})
 		case g.number == st.head:
 			turn = sentOf > 0
 		default:
@@ -1059,13 +1065,10 @@ func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers A
 			st.lastServed[g.number] = st.pass
 		}
 		if sentOf > 0 {
+			lastSent := sent[brought[sentOf-1]]
 			st.offset[g.number] = (slices.Index(g.questions, lastSent) + 1) % len(g.questions)
 		}
 	}
-	cut := deadline || slices.ContainsFunc(sent, func(q conflicts.Question) bool {
-		a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
-		return ok && a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.LateAnswerPrefix)
-	})
 	if cut {
 		st.budget, st.paced = max(got, 1), true
 	}
