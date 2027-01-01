@@ -29,9 +29,10 @@ const fromOne = (texts: readonly string[]) =>
 const readsFromStart = (bench: Bench) =>
   bench.asked("catchup").filter((text) => text.endsWith(" after 0"));
 
-async function untilReadFromStart(bench: Bench) {
-  for (let i = 0; i < 100 && readsFromStart(bench).length === 0; i += 1) await bench.run(0.05);
-  expect(readsFromStart(bench)).not.toEqual([]);
+async function untilReadFromStart(bench: Bench, reads = 1, seconds = 5) {
+  const until = bench.now + seconds;
+  while (bench.now < until && readsFromStart(bench).length < reads) await bench.run(0.05);
+  expect(readsFromStart(bench)).toHaveLength(reads);
 }
 
 async function heldWith(savedGap: number | null) {
@@ -220,7 +221,7 @@ describe("a page that shows a new gap", () => {
       bench.service.push("reviewer");
       await bench.run(0.3);
       roleOf(bench).gapAt = nth + 1;
-      while (readsFromStart(bench).length < 2) await bench.run(0.1);
+      await untilReadFromStart(bench, 2, 2 * MINUTE);
       await bench.run(1);
       const [, dropped = 0, again = 0] = bench.askedAt("catchup");
       expect([nth, again - dropped - 0.5]).toEqual([nth, expect.closeTo(pause, 1)]);
