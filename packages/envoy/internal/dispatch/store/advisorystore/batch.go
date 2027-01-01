@@ -114,12 +114,12 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // Close the returned results as usual. Close alone reads the results of a part that holds a
 // statement over keys: their Exec, Query and QueryRow, and the readers of a QueuedTake given them,
 // read nothing and answer an error.
-// Send wraps the caller's callbacks (sentPart.callback): it retains their first error, skips
-// their later callbacks, closes the rows a callback opened through Query and left open, and lets
-// pgx keep reading. Close answers that error. If the callback
-// read its result cleanly before returning its own error, such as pgx.ErrNoRows, later takes
-// and statements over keys are still read and timed and their holds last to the transaction's
-// end.
+// Before the last take or statement over keys, Send wraps the caller's callbacks
+// (sentPart.callback): it retains their first error, skips their later callbacks, closes the rows a
+// callback opened through Query and left open, and lets pgx keep reading. Close answers that error.
+// If the callback read its result cleanly before returning its own error, such as pgx.ErrNoRows,
+// later takes and statements over keys are still read and timed and their holds last to the
+// transaction's end.
 // For a granted scalar try after a failed callback, reading depends on how the callback used
 // its result and on the query mode. With QueryExecModeExec, QueryExecModeSimpleProtocol or
 // QueryExecModeCacheStatement, returning without calling a BatchResults reader leaves the

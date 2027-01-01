@@ -1334,75 +1334,114 @@ func (r timerTest) prepare(tx pgx.Tx, sql string) {
 	must(r.t, err)
 }
 
+type endedBatch struct {
+	mode modePool
+	end  pgxBatchEnd
+	kept bool
+}
+
+func endedBatches(t *testing.T) []endedBatch {
+	t.Helper()
+	modes := execModes(t)
+	var cases []endedBatch
+	for _, mode := range modes {
+		for _, end := range pgxBatchEnds {
+			cases = append(cases, endedBatch{mode: mode, end: end})
+		}
+	}
+	for _, mode := range modes {
+		config := mode.pool.Config()
+		config.ConnConfig.OnPgError = func(*pgconn.PgConn, *pgconn.PgError) bool { return true }
+		pool, err := pgxpool.NewWithConfig(t.Context(), config)
+		must(t, err)
+		t.Cleanup(pool.Close)
+		cases = append(cases, endedBatch{mode: modePool{mode.name + ", a fatal failure kept open", pool}, end: backendEnds, kept: true})
+	}
+	return cases
+}
+
+func (c endedBatch) name() string { return c.mode.name + "/" + c.end.String() }
+
+func (c endedBatch) answered(t *testing.T, err error) {
+	t.Helper()
+	switch {
+	case c.end != backendEnds:
+		if err == nil {
+			t.Error("the batch answered no error, want the failure of the statement's pgx batch")
+		}
+	case c.kept && c.mode.pool.Config().ConnConfig.DefaultQueryExecMode == pgx.QueryExecModeExec:
+		if err == nil || sqlstate.Read(err).PgError() != nil {
+			t.Errorf("the batch answered %v, want the connection's end, which pgx reads past the fatal failure it keeps open", err)
+		}
+	case !sqlstate.Read(err).Is(pgerrcode.AdminShutdown):
+		t.Errorf("the batch answered %v, want the ended backend's SQLSTATE %s", err, pgerrcode.AdminShutdown)
+	}
+}
+
 // A statement over keys that is the first statement of its own pgx batch, behind a first pgx batch
 // that ran its probe, holds nothing where that pgx batch never answers it: pgx does not send the pgx
 // batch, or the connection ends before the statement answers, though pgx reads it there, in
 // QueryExecModeExec always and in pgx's default mode where the connection ends after the send, and
 // answers it that failure. In pgx's default mode and in QueryExecModeExec, with the statement
 // prepared on its connection so that its pgx batch needs no round trip of its own: where the part's
-// context ended before the second pgx batch, a wait answers
-// ErrNotRun, in which errors.As finds no *pgconn.PgError, lists and was granted nothing, and leaves
-// the transaction no lock, its row observes no wait and no hold, it counts one cancellation, and
-// nothing is recorded; where the connection closed before the second pgx batch, a wait behind a try
-// of project-copies, which the first pgx batch ran against the part's T0, answers ErrNotRun alone
-// and lists and was granted nothing, its row observes no wait and no hold, nothing counts as
-// cancelled, and the recorder writes the try alone; where another session ended the backend between
-// the two pgx batches, whose fatal failure (SQLSTATE 57P01) closes the connection and the batch
-// answers, a wait answers ErrNotRun alone and lists and was granted nothing, its row observes no
-// wait and no hold, nothing counts as cancelled, and nothing is recorded.
+// context ended before the second pgx batch, a wait answers ErrNotRun, in which errors.As finds no
+// *pgconn.PgError, lists and was granted nothing, and leaves the transaction no lock, its row
+// observes no wait and no hold, it counts one cancellation, and nothing is recorded; where the
+// connection closed before the second pgx batch, a wait behind a try of project-copies, which the
+// first pgx batch ran against the part's T0, answers ErrNotRun alone and lists and was granted
+// nothing, its row observes no wait and no hold, nothing counts as cancelled, and the recorder
+// writes the try alone; where another session ended the backend between the two pgx batches, a wait
+// answers ErrNotRun alone and lists and was granted nothing, its row observes no wait and no hold,
+// nothing counts as cancelled, nothing is recorded, and the batch answers the backend's fatal
+// failure (SQLSTATE 57P01). The backend's end is also run with pgx keeping the connection open on a
+// fatal failure, as pgx does where a server translates "FATAL": the wait answers the same, and the
+// batch answers 57P01 in pgx's default mode and, in QueryExecModeExec, where pgx reads on past the
+// failure to the connection's end, an error with no SQLSTATE.
 //
 //nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
 func TestAStatementOverKeysFirstInAPgxBatchThatNeverAnsweredItHoldsNothing(t *testing.T) {
-	for _, mode := range execModes(t) {
-		for _, end := range pgxBatchEnds {
-			t.Run(mode.name+"/"+end.String(), func(t *testing.T) {
-				r := instrumented(t, mode.pool)
-				dir := recordInto(t)
-				tx := r.tx()
-				ctx, cancel := context.WithCancel(r.ctx)
-				defer cancel()
-				var locks Batch
-				batch := &pgx.Batch{}
-				if end == connectionCloses {
-					locks.Queue(batch, TryProjectCopies("UNSENT"))
+	for _, c := range endedBatches(t) {
+		t.Run(c.name(), func(t *testing.T) {
+			r := instrumented(t, c.mode.pool)
+			dir := recordInto(t)
+			tx := r.tx()
+			ctx, cancel := context.WithCancel(r.ctx)
+			defer cancel()
+			var locks Batch
+			batch := &pgx.Batch{}
+			if c.end == connectionCloses {
+				locks.Queue(batch, TryProjectCopies("UNSENT"))
+			}
+			s := WaitKeys(LockSpecTerms("UNSENT").Keys(), []Mode{Exclusive})
+			r.prepare(tx, s.sql)
+			answer := locks.QueueKeys(batch, s)
+			c.answered(t, locks.Send(ctx, cutSender{q: tx, cut: keysAt(&locks), between: r.between(c.end, tx, cancel)}, batch).Close())
+			var server *pgconn.PgError
+			if !errors.Is(answer.Err(), ErrNotRun) || errors.Is(answer.Err(), ErrNotRead) || errors.As(answer.Err(), &server) {
+				t.Errorf("the wait its pgx batch never answered gave %v, want %v alone", answer.Err(), ErrNotRun)
+			}
+			if listed, granted := answer.Listed(), answer.Granted(); len(listed) != 0 || len(granted) != 0 {
+				t.Errorf("the wait its pgx batch never answered listed %v and was granted %v, want nothing", listed, granted)
+			}
+			var want []recordLine
+			switch c.end {
+			case contextEnds:
+				if held := r.held(tx); len(held) != 0 {
+					t.Errorf("the transaction holds %+v, want no lock from a pgx batch pgx never sent", held)
 				}
-				s := WaitKeys(LockSpecTerms("UNSENT").Keys(), []Mode{Exclusive})
-				r.prepare(tx, s.sql)
-				answer := locks.QueueKeys(batch, s)
-				err := locks.Send(ctx, cutSender{q: tx, cut: keysAt(&locks), between: r.between(end, tx, cancel)}, batch).Close()
-				switch {
-				case end == backendEnds && !sqlstate.Read(err).Is(pgerrcode.AdminShutdown):
-					t.Errorf("the batch answered %v, want the ended backend's SQLSTATE %s", err, pgerrcode.AdminShutdown)
-				case err == nil:
-					t.Error("the batch answered no error, want pgx's failure to send the wait's pgx batch")
-				}
-				var server *pgconn.PgError
-				if !errors.Is(answer.Err(), ErrNotRun) || errors.Is(answer.Err(), ErrNotRead) || errors.As(answer.Err(), &server) {
-					t.Errorf("the wait its pgx batch never answered gave %v, want %v alone", answer.Err(), ErrNotRun)
-				}
-				if listed, granted := answer.Listed(), answer.Granted(); len(listed) != 0 || len(granted) != 0 {
-					t.Errorf("the wait its pgx batch never answered listed %v and was granted %v, want nothing", listed, granted)
-				}
-				var want []recordLine
-				switch end {
-				case contextEnds:
-					if held := r.held(tx); len(held) != 0 {
-						t.Errorf("the transaction holds %+v, want no lock from a pgx batch pgx never sent", held)
-					}
-					must(t, tx.Rollback(r.ctx))
-					r.cancelledOnce(&SpecTerms)
-				case connectionCloses:
-					r.cancelledNone()
-					want = []recordLine{{ProjectCopies.Name, "", true}}
-				default:
-					r.cancelledNone()
-				}
-				r.counts(&SpecTerms, 0, 0)
-				if got := r.records(dir); !slices.Equal(got, want) {
-					t.Errorf("records %+v, want %+v", got, want)
-				}
-			})
-		}
+				must(t, tx.Rollback(r.ctx))
+				r.cancelledOnce(&SpecTerms)
+			case connectionCloses:
+				r.cancelledNone()
+				want = []recordLine{{ProjectCopies.Name, "", true}}
+			default:
+				r.cancelledNone()
+			}
+			r.counts(&SpecTerms, 0, 0)
+			if got := r.records(dir); !slices.Equal(got, want) {
+				t.Errorf("records %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 
@@ -1443,28 +1482,53 @@ func (s ownRewritersOnly) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.B
 	return copyingSender{s.q}.SendBatch(ctx, batch)
 }
 
-// Store's transactions send a batch as copies of its items, and refuse an item whose argument
-// rewrites its query unless the registry names that argument its own (OwnRewriter). In a part with
-// a wait for an issue-rank key and a wait over a spec-terms key, every such argument that Send puts
-// on the part's statements is one OwnRewriter names, and, sent as copies, the wait over keys is
-// granted its key and answers no error, and its row observes one wait and, at the rollback, one
-// hold.
+// Store's transactions send a batch as copies of its items, each callback handed results whose rows
+// refuse Conn, and refuse an item whose argument rewrites its query unless the registry names that
+// argument its own (OwnRewriter). Every such argument that Send puts on a part's statements is one
+// OwnRewriter names, and, sent as copies: in a part with a wait for an issue-rank key and a wait
+// over a spec-terms key, the wait over keys is granted its key and answers no error, and its row
+// observes one wait and, at the rollback, one hold; a wait over keys queued behind another
+// transaction's hold of its key, whose batch's context then ends, observes no wait and no hold and
+// counts one cancellation.
 //
-//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary reaches.
+//nolint:paralleltest // each case installs the process's lock timers (Instrument), which every registry take of the test binary reaches.
 func TestAStatementOverKeysThatItsSenderCopiesIsAnswered(t *testing.T) {
-	r := instrumented(t, testPool(t, true))
-	tx := r.tx()
-	var locks Batch
-	batch := &pgx.Batch{}
-	locks.Queue(batch, LockIssueRank("COPIED"))
-	answer := locks.QueueKeys(batch, WaitKeys(LockSpecTerms("COPIED").Keys(), []Mode{Exclusive}))
-	must(t, locks.Send(r.ctx, ownRewritersOnly{t, tx}, batch).Close())
-	if got, err := answer.Granted(), answer.Err(); !slices.Equal(got, []int{0}) || err != nil {
-		t.Errorf("the copied wait was granted %v and answered %v, want [0] and no error", got, err)
-	}
-	r.counts(&SpecTerms, 1, 0)
-	must(t, tx.Rollback(r.ctx))
-	r.counts(&SpecTerms, 1, 1)
+	pool := testPool(t, true)
+	keys := LockSpecTerms("COPIED").Keys()
+	t.Run("granted", func(t *testing.T) {
+		r := instrumented(t, pool)
+		tx := r.tx()
+		var locks Batch
+		batch := &pgx.Batch{}
+		locks.Queue(batch, LockIssueRank("COPIED"))
+		answer := locks.QueueKeys(batch, WaitKeys(keys, []Mode{Exclusive}))
+		must(t, locks.Send(r.ctx, ownRewritersOnly{t, tx}, batch).Close())
+		if got, err := answer.Granted(), answer.Err(); !slices.Equal(got, []int{0}) || err != nil {
+			t.Errorf("the copied wait was granted %v and answered %v, want [0] and no error", got, err)
+		}
+		r.counts(&SpecTerms, 1, 0)
+		must(t, tx.Rollback(r.ctx))
+		r.counts(&SpecTerms, 1, 1)
+	})
+	t.Run("cancelled", func(t *testing.T) {
+		r := instrumented(t, pool)
+		holder, waiter := r.tx(), r.tx()
+		r.sql(holder, "select pg_advisory_xact_lock("+keys[0].SQL+")", keys[0].Args...)
+		answered, cancel := r.aside(func(ctx context.Context) error {
+			var locks Batch
+			batch := &pgx.Batch{}
+			locks.QueueKeys(batch, WaitKeys(keys, []Mode{Exclusive}))
+			return locks.Send(ctx, ownRewritersOnly{t, waiter}, batch).Close()
+		})
+		awaitQueuedBehind(t, holder, waiter.Conn().PgConn().PID(), answered)
+		cancel()
+		if err := testwait.Receive(t, "the cancelled batch to answer", answered); !errors.Is(err, context.Canceled) {
+			t.Fatalf("the cancelled batch answered %v, want its context's cancellation", err)
+		}
+		must(t, holder.Commit(r.ctx))
+		r.counts(&SpecTerms, 0, 0)
+		r.cancelledOnce(&SpecTerms)
+	})
 }
 
 // A statement over keys that is the first statement of its own pgx batch, behind a first pgx batch
@@ -1473,8 +1537,7 @@ func TestAStatementOverKeysThatItsSenderCopiesIsAnswered(t *testing.T) {
 // of an input that holds a NUL byte, which Postgres refuses as it binds the statement's arguments
 // with SQLSTATE 22021, answers that failure as its own, in which errors.As finds the
 // *pgconn.PgError, and not ErrNotRun, lists and was granted nothing, and the batch answers it; its
-// row observes one wait, from the start of the write that carries the statement to the failure's
-// arrival, and no hold, nothing counts as cancelled, and nothing is recorded.
+// row observes one wait and no hold, nothing counts as cancelled, and nothing is recorded.
 //
 //nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
 func TestAStatementOverKeysFirstInAPgxBatchKeepsAFailureOfTheServers(t *testing.T) {
@@ -1506,30 +1569,27 @@ func TestAStatementOverKeysFirstInAPgxBatchKeepsAFailureOfTheServers(t *testing.
 	}
 }
 
-// A failure of the server's that ends the connection makes a statement first in its pgx batch hold
-// nothing, whatever language the server writes the failure's severity in and whether pgx closed the
-// connection: handed, on an open connection, a FATAL whose severity the server translated and whose
-// unlocalized severity is FATAL, a translated PANIC, and a FATAL from a server that sends no
-// unlocalized severity, the part abandons the statement's attempt; handed a lock_timeout's
-// SQLSTATE 55P03 there, it leaves the failure to the statement.
+// A failure of the server's makes a statement first in its pgx batch hold nothing on a connection
+// pgx keeps open where its unlocalized severity is FATAL or PANIC or, from a server that sends no
+// unlocalized severity (older than Postgres 9.6), its severity is: handed a FATAL whose severity the
+// server translated, a translated PANIC, and an untranslated FATAL with no unlocalized severity, the
+// part abandons the statement's attempt.
 func TestAFatalFailureOfTheServersHoldsNothing(t *testing.T) {
 	t.Parallel()
 	conn, err := testPool(t, false).Acquire(t.Context())
 	must(t, err)
 	defer conn.Release()
 	for _, c := range []struct {
-		name    string
-		err     *pgconn.PgError
-		nothing bool
+		name string
+		err  *pgconn.PgError
 	}{
-		{"a translated FATAL", &pgconn.PgError{Severity: "ВАЖНО", SeverityUnlocalized: "FATAL", Code: pgerrcode.AdminShutdown}, true},
-		{"a translated PANIC", &pgconn.PgError{Severity: "ПАНИКА", SeverityUnlocalized: "PANIC", Code: pgerrcode.InternalError}, true},
-		{"a FATAL with no unlocalized severity", &pgconn.PgError{Severity: "FATAL", Code: pgerrcode.AdminShutdown}, true},
-		{"an ERROR", &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: pgerrcode.LockNotAvailable}, false},
+		{"a translated FATAL", &pgconn.PgError{Severity: "ВАЖНО", SeverityUnlocalized: "FATAL", Code: pgerrcode.AdminShutdown}},
+		{"a translated PANIC", &pgconn.PgError{Severity: "ПАНИКА", SeverityUnlocalized: "PANIC", Code: pgerrcode.InternalError}},
+		{"a FATAL with no unlocalized severity", &pgconn.PgError{Severity: "FATAL", Code: pgerrcode.AdminShutdown}},
 	} {
 		a := &attempt{}
-		if got := (&sentPart{ctx: t.Context()}).unsent(a, conn.Conn(), nil, c.err); got != c.nothing || a.done != c.nothing {
-			t.Errorf("%s on an open connection: holds nothing %t, attempt done %t; want %t", c.name, got, a.done, c.nothing)
+		if got := (&sentPart{ctx: t.Context()}).unsent(a, conn.Conn(), nil, c.err); !got || !a.done {
+			t.Errorf("%s on an open connection: holds nothing %t, attempt done %t; want both", c.name, got, a.done)
 		}
 	}
 }

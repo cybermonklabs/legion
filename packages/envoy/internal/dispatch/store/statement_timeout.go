@@ -187,10 +187,11 @@ func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 // QueryRow scans it. The registry sends one probe statement of its own right before s, in the same
 // round trip, whose answer tells whether s can hold keys (advisorystore.Batch.QueueKeys): behind a
 // failure of the server's in its part, and where SendBatch does not send it, s did not run, and
-// where the connection ended before s answered, s holds nothing; the answer's Err is then
-// advisorystore.ErrNotRun. Behind a callback whose read failed on the client in pgx's default mode,
-// s may have run unread and the answer's Err is advisorystore.ErrNotRead, so the transaction must
-// roll back.
+// where the probe answers a fatal failure of the server's, or that the connection broke or ended,
+// s holds nothing; the answer's Err is then advisorystore.ErrNotRun. A failure that arrives after
+// the probe answered is s's own. Behind a callback whose read failed on the client in pgx's
+// default mode, s may have run unread and the answer's Err is advisorystore.ErrNotRead, so the
+// transaction must roll back.
 // A wait, and the probe before it, run under the statement_timeout in force, which the caller sets
 // around it (QueueStatementTimeout, or a lift and its restore); where that bound ends during the
 // probe, the answer's Err is advisorystore.ErrNotRun and SendBatch answers the SQLSTATE 57014.

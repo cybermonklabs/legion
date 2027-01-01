@@ -399,17 +399,59 @@ func (r *splitResults) Close() error {
 type copyingSender struct{ q BatchSender }
 
 func (s copyingSender) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	copies := &pgx.Batch{}
-	for _, q := range batch.QueuedQueries {
-		item := *q
-		copies.QueuedQueries = append(copies.QueuedQueries, &item)
+	items := make([]pgx.QueuedQuery, len(batch.QueuedQueries))
+	copies := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, len(items))}
+	for i, q := range batch.QueuedQueries {
+		items[i] = pgx.QueuedQuery{SQL: q.SQL, Arguments: q.Arguments}
+		if read := q.Fn; read != nil {
+			items[i].Fn = func(results pgx.BatchResults) error { return read(copiedResults{results}) }
+		}
+		copies.QueuedQueries[i] = &items[i]
 	}
-	return s.q.SendBatch(ctx, copies)
+	return copiedResults{s.q.SendBatch(ctx, copies)}
 }
 
-// The store's pools send a batch as copies of its items. Two takes of issue-rank with different
-// keys, in one batch so sent, have the same text: they observe two waits and two holds, and the
-// recorder writes the first as taken with nothing held and the second as taken behind the first.
+type copiedResults struct{ pgx.BatchResults }
+
+func (r copiedResults) Query() (pgx.Rows, error) {
+	rows, err := r.BatchResults.Query()
+	if rows == nil {
+		return nil, err
+	}
+	return copiedRows{rows}, err
+}
+
+func (r copiedResults) QueryRow() pgx.Row { return copiedRow{r.BatchResults.QueryRow()} }
+
+type copiedRows struct{ pgx.Rows }
+
+func (copiedRows) Conn() *pgx.Conn {
+	panic("a sender that copies its batch, as store's transactions do, refuses Rows.Conn")
+}
+
+func (r copiedRows) Scan(dest ...any) error { return r.Rows.Scan(copiedDest(dest)...) }
+
+type copiedRow struct{ row pgx.Row }
+
+func (r copiedRow) Scan(dest ...any) error { return r.row.Scan(copiedDest(dest)...) }
+
+type copiedScanner struct{ scanner pgx.RowScanner }
+
+func (s copiedScanner) ScanRow(rows pgx.Rows) error { return s.scanner.ScanRow(copiedRows{rows}) }
+
+func copiedDest(dest []any) []any {
+	if len(dest) == 1 {
+		if scanner, ok := dest[0].(pgx.RowScanner); ok {
+			return []any{copiedScanner{scanner}}
+		}
+	}
+	return dest
+}
+
+// The store's pools send a batch as copies of its items, each callback handed results whose rows
+// refuse Conn. Two takes of issue-rank with different keys, in one batch so sent, have the same
+// text: they observe two waits and two holds, and the recorder writes the first as taken with
+// nothing held and the second as taken behind the first.
 //
 //nolint:paralleltest // it installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
 func TestATakeThatItsSenderCopiesIsTimedAndRecorded(t *testing.T) {
@@ -505,47 +547,42 @@ func TestATakeInALaterBatchOfItsTransactionIsTimed(t *testing.T) {
 // answers it that failure. In pgx's default mode and in QueryExecModeExec, a sender cuts a part
 // right before a try of project-copies prepared on its connection: where the part's context ended
 // before the second pgx batch, the try's row observes no wait and no hold, counts one cancellation,
-// and the recorder takes nothing;
-// where the connection closed before the second pgx batch, and where another session ended the
-// backend between the two, whose fatal failure (SQLSTATE 57P01) the batch answers, the row
-// observes no wait and no hold, nothing counts as cancelled, and the recorder takes nothing.
+// and the recorder takes nothing; where the connection closed before the second pgx batch, and
+// where another session ended the backend between the two, the row observes no wait and no hold,
+// nothing counts as cancelled, and the recorder takes nothing, and where the backend ended the
+// batch answers its fatal failure (SQLSTATE 57P01). The backend's end is also run with pgx keeping
+// the connection open on a fatal failure, as pgx does where a server translates "FATAL": the row
+// observes the same, and the batch answers 57P01 in pgx's default mode and, in QueryExecModeExec,
+// where pgx reads on past the failure to the connection's end, an error with no SQLSTATE.
 //
 //nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
 func TestATakeFirstInAPgxBatchThatNeverAnsweredItObservesNoWait(t *testing.T) {
-	for _, mode := range execModes(t) {
-		for _, end := range pgxBatchEnds {
-			t.Run(mode.name+"/"+end.String(), func(t *testing.T) {
-				r := instrumented(t, mode.pool)
-				recorded := recordTakes(t)
-				tx := r.tx()
-				ctx, cancel := context.WithCancel(r.ctx)
-				defer cancel()
-				var locks Batch
-				batch := &pgx.Batch{}
-				locks.Queue(batch, TryProjectCopies("UNSENT"))
-				r.prepare(tx, batch.QueuedQueries[0].SQL)
-				sender := cutSender{q: tx, between: r.between(end, tx, cancel), cut: func(queued []*pgx.QueuedQuery) int {
-					return slices.IndexFunc(queued, func(q *pgx.QueuedQuery) bool { return locks.takes[q] != nil })
-				}}
-				err := locks.Send(ctx, sender, batch).Close()
-				switch {
-				case end == backendEnds && !sqlstate.Read(err).Is(pgerrcode.AdminShutdown):
-					t.Errorf("the batch answered %v, want the ended backend's SQLSTATE %s", err, pgerrcode.AdminShutdown)
-				case err == nil:
-					t.Error("the batch answered no error, want pgx's failure to send the try's pgx batch")
-				}
-				if end == contextEnds {
-					must(t, tx.Rollback(r.ctx))
-					r.cancelledOnce(&ProjectCopies)
-				} else {
-					r.cancelledNone()
-				}
-				r.counts(&ProjectCopies, 0, 0)
-				if takes := recorded(); len(takes) != 0 {
-					t.Errorf("the recorder took %v from a try pgx never sent, want nothing", takes)
-				}
-			})
-		}
+	for _, c := range endedBatches(t) {
+		t.Run(c.name(), func(t *testing.T) {
+			r := instrumented(t, c.mode.pool)
+			recorded := recordTakes(t)
+			tx := r.tx()
+			ctx, cancel := context.WithCancel(r.ctx)
+			defer cancel()
+			var locks Batch
+			batch := &pgx.Batch{}
+			locks.Queue(batch, TryProjectCopies("UNSENT"))
+			r.prepare(tx, batch.QueuedQueries[0].SQL)
+			sender := cutSender{q: tx, between: r.between(c.end, tx, cancel), cut: func(queued []*pgx.QueuedQuery) int {
+				return slices.IndexFunc(queued, func(q *pgx.QueuedQuery) bool { return locks.takes[q] != nil })
+			}}
+			c.answered(t, locks.Send(ctx, sender, batch).Close())
+			if c.end == contextEnds {
+				must(t, tx.Rollback(r.ctx))
+				r.cancelledOnce(&ProjectCopies)
+			} else {
+				r.cancelledNone()
+			}
+			r.counts(&ProjectCopies, 0, 0)
+			if takes := recorded(); len(takes) != 0 {
+				t.Errorf("the recorder took %v from a try pgx never sent, want nothing", takes)
+			}
+		})
 	}
 }
 
