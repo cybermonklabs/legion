@@ -275,7 +275,7 @@ func (s *Service) recheckSchemaAdmissions(ctx context.Context) error {
 			"fleet_min_schema_version", fleet.minVersion, "fleet_max_schema_creatable", fleet.maxCreatable)
 	}
 	s.schemaRechecks.closed.Add(int64(len(revoked)))
-	s.schemaRechecks.passes.Add(1)
+	// PLANT no-pass-count
 	return nil
 }
 
