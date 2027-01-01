@@ -395,6 +395,15 @@ var callerHandlerChecks = []callerHandlerCheck{
 		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/import", "PUT /api/v2/issues/{key}/workflow/import/continuation"},
 		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/workflow/import"},
 		admit:   admitAsIssueDaemon},
+	{code: apicode.NotAnswerer, check: "the correction transaction's check for the current answer's author (CorrectApproval)",
+		why:     "the person-plus-approve rule admits other people, and the transaction checks who gave the current answer",
+		mounts:  []string{"POST /api/v2/asks/{id}/approval-review-corrections"},
+		witness: callerMounted{server: callerServer{public: true}, mount: "POST /api/v2/asks/{id}/approval-review-corrections"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			v.kind.present = callerCookie("alice")
+			return v.Send(t, built.send, built.target)
+		}},
 	{code: apicode.ParentApproverRequired, check: "the parent approval's hold of the caller to a session that holds the architect claim of the child's parent (lockParentApprover)",
 		why:     "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",
 		mounts:  []string{"POST /api/v2/issues/{key}/parent-approvals"},
