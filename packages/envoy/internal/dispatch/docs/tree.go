@@ -93,6 +93,11 @@ func documentSchemaError(err error) error {
 	return err
 }
 
+// StoredTextError is err, which a read of a version's stored text met, as the refusal that a read of
+// the document answers: ErrDocNewerContent for an element this build does not know, and
+// ErrDocOutsideSchema for a text outside the schema. Any other error it gives back as it is.
+func StoredTextError(err error) error { return documentSchemaError(err) }
+
 func producedSchemaError(err error) error {
 	var outside *OutsideSchemaError
 	if errors.As(err, &outside) {

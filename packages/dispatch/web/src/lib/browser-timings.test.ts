@@ -230,3 +230,97 @@ test.each(commentCases)("a named comment joins in %s (%s)", async (_, order, suf
     tracking.mockRestore();
   }
 });
+
+const ANSWER_PANELS = ["conversation", "spec", "verification", "decisions", "plan"] as const;
+
+test.each([...ANSWER_PANELS])(
+  "a named answer in the %s panel is measured to its row in that panel",
+  async (tab) => {
+    const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+    const mark = spyOnTimingMarks();
+    const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+    const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+    const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+    const originalURL = location.href;
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    const main = document.createElement("main");
+    main.id = "main-content";
+    const panels = new Map(
+      ANSWER_PANELS.map((each) => {
+        const panel = document.createElement("div");
+        panel.id = `issue-${each}-panel`;
+        main.append(panel);
+        return [each, panel] as const;
+      })
+    );
+    document.body.append(main);
+    const own = panels.get(tab) as HTMLElement;
+    const other = panels.get(tab === "conversation" ? "spec" : "conversation") as HTMLElement;
+    const askId = "00000000-0000-4000-8000-000000000031";
+    const at = "2026-12-31T12:00:00Z";
+    const form = document.createElement("form");
+    form.setAttribute("data-ask-answer-form", askId);
+    const button = document.createElement("button");
+    form.append(button);
+    own.append(form);
+    const draw = (panel: HTMLElement) => {
+      const row = document.createElement("p");
+      row.setAttribute("data-ask-answer-result", askId);
+      row.setAttribute("data-ask-answer-at", at);
+      row.getBoundingClientRect = () => new DOMRect(0, 75, 20, 20);
+      panel.append(row);
+    };
+    const frames = async () => {
+      for (let frame = 0; frame < 4; frame++) await nextFrame();
+    };
+    const issueKey = "EXAMPLE-1";
+    const path = `/issues/${issueKey}/${tab}`;
+    try {
+      history.replaceState(null, "", path);
+      startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
+      registerNamedWrite(
+        "answer",
+        beginNamedPress(
+          "dispatch.issue.answer",
+          { isTrusted: true, target: button, timeStamp: performance.now() - 1, type: "click" },
+          issueKey
+        )
+      );
+      const response = Response.json(
+        { answer: { at }, id: askId, state: "answered" },
+        {
+          headers: { [DISPATCH_TIMING_ID_HEADER]: "6b8adbc8-9422-4055-9250-4d858c646d18" },
+          status: 200,
+        }
+      );
+      await createApiClient(() => Promise.resolve(response)).answerAsk(
+        askId,
+        { expected_edited_at: null, selected: ["Ship"], text: null },
+        { key: "answer" }
+      );
+      draw(other);
+      await frames();
+      expect(mark, "a row drawn in another panel").not.toHaveBeenCalled();
+      draw(own);
+      await frames();
+      expect(mark).toHaveBeenCalledTimes(1);
+      expect(mark).toHaveBeenCalledWith(
+        "dispatch.issue.answer",
+        expect.objectContaining({
+          render_source: "frame_bound",
+          request_route: "/api/v1/asks/{id}/answer",
+        })
+      );
+    } finally {
+      identifyBrowserUser(undefined);
+      main.remove();
+      history.replaceState(null, "", originalURL);
+      if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+      else Object.defineProperty(document, "hidden", hidden);
+      startView.mockRestore();
+      reset.mockRestore();
+      mark.mockRestore();
+      tracking.mockRestore();
+    }
+  }
+);

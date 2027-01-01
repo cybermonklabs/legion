@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -25,7 +26,7 @@ type searchBootConfig struct {
 	FileSearch               store.FileSearch
 	SearchOneKeywordList     bool
 	SearchOneListRestricted  bool
-	MeaningVectorsFillPacing search.FillPacing
+	MeaningVectorsFillPacing duty.FillPacing
 	MeaningGraphBuild        store.GraphBuildBudget
 	MeaningVectorPrewarm     searchkit.MeaningVectorPrewarm
 	SearchCoverageWindow     embedqueue.CoverageWindow
@@ -100,7 +101,7 @@ func fileSearch(env settingValues) (store.FileSearch, error) {
 	}
 }
 
-func meaningVectorsFillPacing(env settingValues, problems *settingProblems) search.FillPacing {
+func meaningVectorsFillPacing(env settingValues, problems *settingProblems) duty.FillPacing {
 	pacing := search.DefaultMeaningVectorsPacing
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
 		duty, err := strconv.ParseFloat(raw, 64)

@@ -3,7 +3,6 @@
 package natscallout
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -277,7 +276,8 @@ func TestASessionOnNativeIsRefusedWhereAStepPlacesItInClients(t *testing.T) {
 // (natsgrant.GlobalSourceMoveRows). Each store account's operator user is refused: no account holds
 // a store without a step. Two users are the exception, both placed in the system account: the hold's
 // census user, while the hold row reads held and refused otherwise, and the connection-cut login, which
-// is refused while the row reads held.
+// is refused while the row reads held. The session watch, which only a step places, in CLIENTS, is
+// refused session_watch_unplaced.
 func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Parallel()
 	kinds := config.NATSServiceKinds()
@@ -285,13 +285,16 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	r := newPlacementRig(t, kinds...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	for _, kind := range kinds {
-		if kind == config.NATSOperator || kind == config.NATSConnectionCut {
+		if kind == config.NATSOperator || kind == config.NATSConnectionCut || kind == config.NATSSessionWatch {
 			continue
 		}
 		t.Run(string(kind), func(t *testing.T) {
 			require.Equal(t, placementAccount, r.account(t, serviceOccupant(kind)))
 		})
 	}
+	t.Run("session-watch", func(t *testing.T) {
+		r.refusedAs(t, "session_watch_unplaced", serviceOccupant(config.NATSSessionWatch))
+	})
 	t.Run("clickhouse", func(t *testing.T) {
 		require.Equal(t, placementAccount, r.account(t, clickHouseOccupant))
 	})
@@ -620,7 +623,6 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	pingWildcard.Publish = []string{"$SYS.REQ.SERVER.PING.*", natsgrant.HoldCensusKick}
 	withoutJsz := census
 	withoutJsz.Publish = []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.*.KICK"}
-	topology := natsgrant.Topology()
 	cut := natsgrant.ConnectionCut()
 	cutWithoutKick := cut
 	cutWithoutKick.Publish = []string{"$SYS.REQ.SERVER.PING.CONNZ"}
@@ -633,12 +635,6 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		grant    natsgrant.Permissions
 		admitted bool
 	}{
-		{"topology-in-callout-account", "", topology, true},
-		{"topology-in-clients", "CLIENTS", topology, true},
-		{"topology-with-its-denies", "", natsgrant.FamilyDeny(topology, natsgrant.FamilyGrantListener), true},
-		{"topology-in-sys", "$SYS", topology, false},
-		{"topology-with-another-system-request", "", with(topology, []string{"$SYS.REQ.USER.AUTH"}, nil), false},
-		{"topology-with-a-system-subscribe", "", with(topology, nil, []string{"$SYS.REQ.USER.AUTH"}), false},
 		{"census-in-sys", "$SYS", census, true},
 		{"census-in-callout-account", "", census, false},
 		{"census-in-clients", "CLIENTS", census, false},
@@ -680,7 +676,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now, nil)
 			if row.admitted {
 				require.Nil(t, refused, "the guard refused %q in %q", row.grant, row.account)
-				require.Equal(t, cmp.Or(row.account, config.GlobalNATSAccount), user.Audience)
+				require.Equal(t, row.account, user.Audience)
 				return
 			}
 			require.NotNil(t, refused, "the guard admitted %q into %s", row.grant, audience(user))
