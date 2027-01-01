@@ -70,12 +70,16 @@ func TestAnUnchangedPrivateListIsListedAgainAfterALostUpdate(t *testing.T) {
 
 type refusedPrivateListStreams struct {
 	jetstream.JetStream
-	err   error
-	reads *atomic.Int32
+	err         error
+	reads       *atomic.Int32
+	budgetSpent bool
 }
 
-func (s refusedPrivateListStreams) Stream(context.Context, string) (jetstream.Stream, error) {
+func (s refusedPrivateListStreams) Stream(ctx context.Context, _ string) (jetstream.Stream, error) {
 	s.reads.Add(1)
+	if s.budgetSpent {
+		<-ctx.Done()
+	}
 	return nil, s.err
 }
 
@@ -83,13 +87,14 @@ func TestAPrivateListReadRefusedWhereAnotherSendCouldHaveDrawnTheRefusalKeepsThe
 	t.Parallel()
 	subject := "$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket
 	for _, row := range []struct {
-		name   string
-		err    error
-		denied bool
+		name        string
+		err         error
+		denied      bool
+		budgetSpent bool
 	}{
 		{"a read refused where another send could have drawn the refusal", fmt.Errorf("%w: %w", fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
-			bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject), context.DeadlineExceeded), false},
-		{"control: a read the grant denies", fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, subject, natsgo.ErrPermissionViolation), true},
+			bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject), context.DeadlineExceeded), false, true},
+		{"control: a read the grant denies", fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, subject, natsgo.ErrPermissionViolation), true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -97,8 +102,13 @@ func TestAPrivateListReadRefusedWhereAnotherSendCouldHaveDrawnTheRefusalKeepsThe
 			rig.makePrivate(t, "OLD")
 			var reads atomic.Int32
 			kv := rig.private.kv
-			rig.private.kv = bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), refusedPrivateListStreams{JetStream: kv.Streams(), err: row.err, reads: &reads})
-			rig.private.refresh(t.Context())
+			rig.private.kv = bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), refusedPrivateListStreams{JetStream: kv.Streams(), err: row.err, reads: &reads, budgetSpent: row.budgetSpent})
+			refresh := func() {
+				ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+				defer cancel()
+				rig.private.refresh(ctx)
+			}
+			refresh()
 			if got, known := rig.private.current(); known == row.denied || !row.denied && !slices.Equal(got, []string{"OLD"}) {
 				t.Fatalf("after a read that failed with %v the list is %v, known %t; want [OLD] kept unless the grant denied the read", row.err, got, known)
 			}
@@ -108,7 +118,7 @@ func TestAPrivateListReadRefusedWhereAnotherSendCouldHaveDrawnTheRefusalKeepsThe
 			if backoff != row.denied || !errors.Is(lastErr, row.err) {
 				t.Fatalf("after a read that failed with %v the reads back off: %t, with the failure %v; want a backoff only where the grant denied the read, and the failure kept", row.err, backoff, lastErr)
 			}
-			rig.private.refresh(t.Context())
+			refresh()
 			want := int32(2)
 			if row.denied {
 				want = 1
