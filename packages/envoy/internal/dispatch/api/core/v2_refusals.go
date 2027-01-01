@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -100,11 +101,11 @@ var (
 	AnsweredAskKeptRefusal       = apicode.Refusal{Condition: apicode.AnsweredAskBlockDropped, Code: apicode.AnsweredAskKept}
 	CiCheckRuleBrokenRefusal     = apicode.Refusal{Condition: apicode.CICheckRuleBroken, Code: apicode.InvalidCICheck}
 	CheckBranchesInvalidRefusal  = apicode.Refusal{Condition: apicode.CheckBranchesInvalid, Code: apicode.InvalidCheckBranches}
-	DocumentPastSizeBoundRefusal = apicode.Refusal{Condition: apicode.DocumentPastSizeBound, Code: apicode.CapExceededTooLarge}
+	DocumentPastSizeBoundRefusal = apicode.Refusal{Condition: apicode.BodyTooLarge, Code: apicode.CapExceededTooLarge}
 
 	TargetMissingRefusal         = apicode.Refusal{Condition: apicode.TargetMissing, Code: apicode.TargetNotFound}
 	QuoteAmbiguousRefusal        = apicode.Refusal{Condition: apicode.QuoteAmbiguous, Code: apicode.TargetAmbiguous}
-	AnchorDocumentMissingRefusal = apicode.Refusal{Condition: apicode.AnchorDocumentMissing, Code: apicode.NotFound}
+	AnchorDocumentMissingRefusal = apicode.Refusal{Condition: apicode.DocumentMissing, Code: apicode.NotFound}
 	AnchorBlockChangedRefusal    = apicode.Refusal{Condition: apicode.AnchorBlockChanged, Code: apicode.AnchorOrphaned}
 	EditLostRefusal              = apicode.Refusal{Condition: apicode.EditLost, Code: apicode.EditLostToConcurrentChange}
 )
@@ -123,8 +124,8 @@ func AnchorRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		apicode.Refusal{Condition: apicode.AnchorMarkMissing, Code: apicode.AnchorMissing}, DocumentDeletedRefusal)...)
 }
 
-func AnchorRefusalAnswers() []RouteAnswer {
-	return []RouteAnswer{{Status: http.StatusConflict, Body: AmbiguousTargetError{}}}
+func AnchorRefusalAnswers() []routing.StatusBody {
+	return []routing.StatusBody{{Status: http.StatusConflict, Body: AmbiguousTargetError{}}}
 }
 
 var (
