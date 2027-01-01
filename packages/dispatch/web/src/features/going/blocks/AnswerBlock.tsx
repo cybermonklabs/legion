@@ -3,8 +3,8 @@ import { type ReactNode, useRef, useState } from "react";
 
 import type { GoingBlockData } from "../../../api/types";
 import { clockWords } from "../../../lib/clock-words";
-import { borderDefault, card, textSecondaryOnSurface } from "../../../theme/shell-classes";
-import { useDialog } from "../../shell/useDialog";
+import { borderDefault, textSecondaryOnSurface } from "../../../theme/shell-classes";
+import { AppDialog } from "../../shell/AppDialog";
 import { AgentStatusBlock } from "./AgentStatusBlock";
 import { ChartBlock } from "./ChartBlock";
 import { IssueListBlock } from "./IssueListBlock";
@@ -85,30 +85,28 @@ function WholeBlock({
   readonly onClose: () => void;
 }): ReactNode {
   const close = useRef<HTMLButtonElement>(null);
-  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: close, onClose, open: true });
   const caption = blockCaption(block.title, asOf);
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-12 bottom-0 z-[60] flex items-start justify-center xl:top-20 xl:bottom-4 xl:px-4">
+    <AppDialog
+      className="flex flex-col gap-3"
+      initialFocusRef={close}
+      label={caption === "" ? "Table" : caption}
+      onClose={onClose}
+      placement="top"
+      width="2xl"
+    >
       <div
-        aria-label={caption === "" ? "Table" : caption}
-        aria-modal="true"
-        className={`pointer-events-auto flex h-full max-h-full w-full flex-col overflow-hidden border shadow-2xl md:h-[80dvh] md:max-w-180 md:rounded-lg ${card} ${borderDefault}`}
-        ref={dialog.containerRef}
-        role="dialog"
+        className={`flex shrink-0 items-center justify-between gap-2 border-b pb-2 ${borderDefault}`}
       >
-        <div
-          className={`flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 ${borderDefault}`}
-        >
-          <span className={`min-w-0 truncate text-xs font-medium ${textSecondaryOnSurface}`}>
-            {caption}
-          </span>
-          <Button onClick={onClose} ref={close} variant="secondary-compact">
-            Close
-          </Button>
-        </div>
-        <div className="min-h-0 flex-1 overflow-auto p-3">{blockBody(block, undefined, true)}</div>
+        <span className={`min-w-0 truncate text-xs font-medium ${textSecondaryOnSurface}`}>
+          {caption}
+        </span>
+        <Button onClick={onClose} ref={close} variant="secondary-compact">
+          Close
+        </Button>
       </div>
-    </div>
+      <div className="min-h-0 flex-1 overflow-auto">{blockBody(block, undefined, true)}</div>
+    </AppDialog>
   );
 }
 

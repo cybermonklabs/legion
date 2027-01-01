@@ -266,7 +266,7 @@ function Bar({
 }
 
 for (const place of ["the bar", "the side panel"] as const) {
-  test(`in ${place}, Esc closes only the whole table's layer and gives the focus back to Show all`, async () => {
+  test(`in ${place}, Esc closes only the whole table's layer, Tab stays inside it, and the focus goes back to Show all`, async () => {
     const user = userEvent.setup();
     let barClosed = 0;
     const blocks = <AnswerBlocks asOf={undefined} blocks={[issues]} />;
@@ -280,6 +280,11 @@ for (const place of ["the bar", "the side panel"] as const) {
       await user.click(all);
       expect(screen.getByRole("dialog", { name: issues.title })).toBeTruthy();
       await chipsRead(18);
+      const whole = screen.getByRole("dialog", { name: issues.title });
+      for (let press = 0; press < 24; press += 1) {
+        await user.tab();
+        expect(whole.contains(document.activeElement)).toBe(true);
+      }
       await user.keyboard("{Escape}");
       expect(screen.queryByRole("dialog", { name: issues.title })).toBeNull();
       expect(barClosed).toBe(0);
@@ -289,6 +294,19 @@ for (const place of ["the bar", "the side panel"] as const) {
     }
   });
 }
+
+test("the whole table lies over the bar on the modal layer and fills a phone's width", async () => {
+  const user = userEvent.setup();
+  renderWithQueries(<AnswerBlocks asOf={undefined} blocks={[issues]} />);
+  await user.click(screen.getByTestId("going-block-show-all"));
+  const whole = screen.getByRole("dialog", { name: issues.title });
+  const classes = whole.className.split(/\s+/u);
+  expect(classes).toEqual(
+    expect.arrayContaining(["fixed", "z-(--layer-modal)", "inset-x-0", "w-full", "xl:max-w-2xl"])
+  );
+  expect(classes.some((one) => /^(sm|md|lg):max-w-/u.test(one))).toBe(false);
+  await chipsRead(18);
+});
 
 test("an issue's focused link keeps its focus when that issue's status changes", async () => {
   const view = renderWithQueries(<TableBlock block={issues} whole />);

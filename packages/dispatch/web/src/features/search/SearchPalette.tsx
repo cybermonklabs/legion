@@ -245,7 +245,7 @@ function PaletteOption({
     <ReferenceHostIs host="control">
       <ListboxRow
         active={active}
-        className={`cursor-pointer px-3 touch-floor:min-h-11! ${spacing} ${layout}`}
+        className={`cursor-pointer px-3 touch-floor:min-h-11! ${spacing} ${layout} ${active && marked ? selectedCardBg : ""}`}
         id={id}
         onClick={(event) => onSelect(pressOf(event))}
         onKeyDown={(event) => {
@@ -256,12 +256,6 @@ function PaletteOption({
         }}
         {...(reference === undefined ? undefined : referenceTriggerProps(reference))}
       >
-        {active && marked ? (
-          <div
-            aria-hidden="true"
-            className={`pointer-events-none absolute inset-0 -z-10 ${selectedCardBg}`}
-          />
-        ) : null}
         {children}
         {active && marked ? (
           <div
