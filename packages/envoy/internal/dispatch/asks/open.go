@@ -167,7 +167,7 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 		b.Queue("open ask "+ask.ID, `
 			insert into asks (id, issue_key, artifact_id, block_id, block_artifact_id, author, question, options, multiple, urgency,
 				anchor, kind, approval, created_at, asked_of, node_kind, node_address, turn)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+			values ($1, $2, $3, $4, $5, null, $6, $7, $8, $9, $10, $11, $12, null, $13, $14, $15, $16)
 		`, append(row, nodeKind, nodeAddress, openingTurn(new))...)
 		return nil
 	}); err != nil {
@@ -214,10 +214,6 @@ func openingTurn(opening New) *string {
 }
 
 func newAskRow(ask Ask, clearedBlockID string) ([]any, error) {
-	author, err := json.Marshal(ask.Author)
-	if err != nil {
-		return nil, fmt.Errorf("encode an ask's author: %w", err)
-	}
 	options, err := json.Marshal(ask.Options)
 	if err != nil {
 		return nil, fmt.Errorf("encode an ask's options: %w", err)
@@ -234,7 +230,7 @@ func newAskRow(ask Ask, clearedBlockID string) ([]any, error) {
 		}
 	}
 	return []any{
-		ask.ID, ask.IssueKey, ask.ArtifactID, ask.BlockID, ask.BlockArtifactID, author, ask.Question, options, ask.Multiple, ask.Urgency,
-		anchor, ask.Kind, approval, ask.CreatedAt, ask.AskedOf,
+		ask.ID, ask.IssueKey, ask.ArtifactID, ask.BlockID, ask.BlockArtifactID, ask.Question, options, ask.Multiple, ask.Urgency,
+		anchor, ask.Kind, approval, ask.AskedOf,
 	}, nil
 }

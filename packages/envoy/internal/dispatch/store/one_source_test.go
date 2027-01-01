@@ -38,16 +38,15 @@ func statedColumns() map[string]columnsOfTable {
 	return map[string]columnsOfTable{
 		"asks": {derivation: "ask_copies", columns: map[string]string{
 			columnOnlyHere:  "id issue_key question options multiple urgency edited_at kind approval block_id search handed_back_reply_id written_version asked_of asked_of_by asked_of_at turn node_kind node_address",
-			columnDerived:   "artifact_id block_artifact_id anchor",
+			columnDerived:   "author created_at artifact_id block_artifact_id anchor",
 			columnGiven:     "state",
-			columnLater:     "author created_at answer resolution",
+			columnLater:     "answer resolution",
 			columnRowAccess: "project_key",
 		}},
 		"comments": {derivation: "comment_copies", columns: map[string]string{
 			columnOnlyHere: "id issue_key body reply_to resolved suggestion ask_id search resolved_by resolved_at edited_at turn written_version replies_to_block answers node_kind node_address deleted_at deleted_by replies_to_quote replies_to_occurrence " +
 				"direct_session_id broadcast_id broadcast_position",
-			columnDerived:   "author artifact_id anchor",
-			columnLater:     "created_at",
+			columnDerived:   "author created_at artifact_id anchor",
 			columnRowAccess: "project_key",
 		}},
 		"ask_followers": {columns: map[string]string{
@@ -148,7 +147,7 @@ func TestEachCopiedColumn(t *testing.T) {
 	for _, control := range []struct {
 		name, table, class, columns, want string
 	}{
-		{"a new column", "asks", columnLater, "author created_at answer", "asks.resolution has no class"},
+		{"a new column", "asks", columnLater, "answer", "asks.resolution has no class"},
 		{"a column that is gone", "ask_followers", columnOnlyHere, "node_kind node_address note", "names ask_followers.note, which the table does not have"},
 		{"a copy that no derivation returns", "going_requests", columnDerived, "author project cancelled_at", "its derivation returns [author project]"},
 		{"a protection column of another class", "comments", columnRowAccess, "", "its zz_row_security_stamp sets [project_key]"},

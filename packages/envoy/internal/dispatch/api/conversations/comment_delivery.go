@@ -1105,11 +1105,6 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		core.WriteJSON(w, http.StatusOK, attempt)
 		return
 	}
-	author, err := json.Marshal(actor)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if plan.refusal != nil {
 		s.WriteHandlerError(w, r, plan.refusal)
 		return
@@ -1121,6 +1116,11 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	turn := plan.thread.ReplyTurn(actor, nil)
 	var reply model.Comment
 	nodeKind, nodeAddress := plan.stored.RowNode()
+	author, createdAt, err := plan.stored.RowAuthor(actor, plan.createdAt)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	quote, occurrence := conversationkit.ReplyQuote(plan.replyBlock)
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		if !plan.stored.Unprojected {
@@ -1132,7 +1132,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 			returning `+inboxsql.CommentColumns+`
 		`, plan.id, comment.IssueKey, comment.ArtifactID, author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
-			plan.thread.ReplyBlock.NodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, plan.createdAt).QueryRow(func(row pgx.Row) error {
+			plan.thread.ReplyBlock.NodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, createdAt).QueryRow(func(row pgx.Row) error {
 			var err error
 			reply, err = conversationkit.ScanComment(row)
 			return err

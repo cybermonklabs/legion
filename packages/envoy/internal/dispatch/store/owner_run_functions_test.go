@@ -14,6 +14,7 @@ import (
 
 var ownerRunFunctions = []string{
 	"ask_guard",
+	"asks_fill",
 	"asks_guard",
 	"check_scope_owe_applicability",
 	"check_scope_owe_document_version",

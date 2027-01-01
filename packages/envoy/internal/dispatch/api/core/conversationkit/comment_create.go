@@ -1058,17 +1058,13 @@ func QueueCommentRow(
 	ctx context.Context, tx pgx.Tx, queue core.WriteQueue, comment *model.Comment, visibility, suggestionKind string, reads commentReads,
 	placed ...graphstore.Tuple,
 ) (CommentStoreWrite, error) {
-	author, err := core.EncodeJSON(comment.Author)
-	if err != nil {
-		return CommentStoreWrite{}, err
-	}
-	var anchor any
+	var anchor, suggestion any
+	var err error
 	if comment.Anchor != nil {
 		if anchor, err = core.EncodeJSON(comment.Anchor); err != nil {
 			return CommentStoreWrite{}, err
 		}
 	}
-	var suggestion any
 	if comment.Suggestion != nil {
 		if suggestion, err = core.EncodeJSON(storedSuggestion{Suggestion: *comment.Suggestion, Kind: suggestionKind}); err != nil {
 			return CommentStoreWrite{}, err
@@ -1088,13 +1084,17 @@ func QueueCommentRow(
 		}
 	}
 	nodeKind, nodeAddress := stored.RowNode()
+	author, createdAt, err := stored.RowAuthor(comment.Author, comment.CreatedAt)
+	if err != nil {
+		return CommentStoreWrite{}, err
+	}
 	quote, occurrence := ReplyQuote(comment.ReplyBlock)
 	if err := core.QueueExec(queue, `
 		insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
 		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 	`, comment.ID, comment.IssueKey, comment.ArtifactID, author, comment.Body, anchor, comment.ReplyTo, comment.AskID, comment.Turn,
-		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt); err != nil {
+		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, createdAt); err != nil {
 		return CommentStoreWrite{}, err
 	}
 	return stored, nil
@@ -1192,6 +1192,16 @@ func (w CommentStoreWrite) RowNode() (nodeKind, nodeAddress *string) {
 	}
 	node := w.Written.Nodes[0]
 	return &node.Kind, &node.ID
+}
+
+// RowAuthor gives the author and the time that a comment's row states itself: both where it has no
+// node, and neither where it has one, because the database then takes them from the node.
+func (w CommentStoreWrite) RowAuthor(author model.Actor, at time.Time) ([]byte, *time.Time, error) {
+	if !w.Unprojected {
+		return nil, nil, nil
+	}
+	encoded, err := core.EncodeJSON(author)
+	return encoded, &at, err
 }
 
 func artifactAddresses(ctx context.Context, q core.Queryer, ids []string) (map[string]string, error) {

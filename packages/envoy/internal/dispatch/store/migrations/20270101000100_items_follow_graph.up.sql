@@ -1,10 +1,13 @@
--- 20270101000100_items_follow_graph.up.sql - the graph is the one source of who wrote a comment, of the
--- documents of comments and questions, and of answers and followers.
+-- 20270101000100_items_follow_graph.up.sql - the graph is the one source of who wrote a comment or a
+-- question, when, and about which documents, and of answers and followers.
 --
 -- comments and asks repeat a few facts of graph_nodes and graph_tuples. The derivation (comment_copies,
 -- ask_copies), the fill and the guard have the form of 20261230193000, and that file states the rules
 -- that hold for them here too: what the fill replaces, why the guard locks the id of an item and
 -- neither its row nor its node, and the isolation that it requires.
+--
+-- created_at has a default, which stands before the fill. So a statement that leaves the time to the
+-- fill names created_at and gives null.
 --
 -- A document:
 -- - The newest fact about each address counts, and only if it is asserted. Two addresses for one
@@ -62,18 +65,18 @@ language sql stable as $$
 $$;
 
 create function public.comment_copies(id uuid)
-returns table (author jsonb, artifact_id uuid, anchor_artifact_id uuid)
+returns table (author jsonb, created_at timestamptz, artifact_id uuid, anchor_artifact_id uuid)
 language sql stable as $$
-  select node.made_by, document.owned_by, document.anchored_to
+  select node.made_by, node.made_at, document.owned_by, document.anchored_to
   from public.graph_nodes node
   cross join lateral public.item_documents('comment', node.id) document
   where node.kind = 'comment' and node.id = $1::text
 $$;
 
 create function public.ask_copies(id uuid)
-returns table (state text, artifact_id uuid, block_artifact_id uuid, anchor_artifact_id uuid)
+returns table (author jsonb, created_at timestamptz, state text, artifact_id uuid, block_artifact_id uuid, anchor_artifact_id uuid)
 language sql stable as $$
-  select
+  select node.made_by, node.made_at,
     coalesce((
       select case when fact.asserted then fact.to_id end
       from public.graph_tuples fact
@@ -89,12 +92,29 @@ $$;
 
 create function public.comments_fill() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  copies record;
 begin
-  new.author := (select copies.author from public.comment_copies(new.id) copies);
+  select * into copies from public.comment_copies(new.id);
+  new.author := coalesce(new.author, copies.author);
+  new.created_at := coalesce(new.created_at, copies.created_at);
   return new;
 end
 $$;
 revoke all on function public.comments_fill() from public;
+
+create function public.asks_fill() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  copies record;
+begin
+  select * into copies from public.ask_copies(new.id);
+  new.author := coalesce(new.author, copies.author);
+  new.created_at := coalesce(new.created_at, copies.created_at);
+  return new;
+end
+$$;
+revoke all on function public.asks_fill() from public;
 
 create function public.item_copies_lock(item_kind text, item uuid) returns void
 language plpgsql set search_path = pg_catalog as $$
@@ -118,7 +138,7 @@ declare
   copies record;
 begin
   perform public.item_copies_lock('comment', comment);
-  select c.author, c.artifact_id, (c.anchor ->> 'artifact_id')::uuid as anchor_artifact_id into held
+  select c.author, c.created_at, c.artifact_id, (c.anchor ->> 'artifact_id')::uuid as anchor_artifact_id into held
   from public.comments c where c.id = comment;
   if not found then
     return;
@@ -128,10 +148,11 @@ begin
     raise exception 'comments_follow_graph: comment % has no node', comment
       using errcode = 'check_violation', table = 'comments', constraint = 'comments_follow_graph';
   end if;
-  if (held.author, held.artifact_id, held.anchor_artifact_id)
-    is distinct from (copies.author, copies.artifact_id, copies.anchor_artifact_id) then
+  if (held.author, held.created_at, held.artifact_id, held.anchor_artifact_id)
+    is distinct from (copies.author, copies.created_at, copies.artifact_id, copies.anchor_artifact_id) then
     raise exception 'comments_follow_graph: comment % differs from the graph: %', comment,
       concat_ws(', ', case when held.author is distinct from copies.author then 'author' end,
+        case when held.created_at is distinct from copies.created_at then 'created_at' end,
         case when held.artifact_id is distinct from copies.artifact_id then 'artifact_id' end,
         case when held.anchor_artifact_id is distinct from copies.anchor_artifact_id then 'anchor' end)
       using errcode = 'check_violation', table = 'comments', constraint = 'comments_follow_graph';
@@ -147,14 +168,15 @@ declare
   copies record;
 begin
   perform public.item_copies_lock('ask', ask);
-  select a.artifact_id, a.block_artifact_id,
+  select a.author, a.created_at, a.artifact_id, a.block_artifact_id,
     case when pg_input_is_valid(a.anchor ->> 'artifact_id', 'uuid') then (a.anchor ->> 'artifact_id')::uuid::text
       else a.anchor ->> 'artifact_id' end as anchor into held
   from public.asks a where a.id = ask;
   if not found then
     return;
   end if;
-  select c.artifact_id, c.block_artifact_id, c.anchor_artifact_id::text as anchor into copies from public.ask_copies(ask) c;
+  select c.author, c.created_at, c.artifact_id, c.block_artifact_id, c.anchor_artifact_id::text as anchor into copies
+  from public.ask_copies(ask) c;
   if not found then
     raise exception 'asks_follow_graph: question % has no node', ask
       using errcode = 'check_violation', table = 'asks', constraint = 'asks_follow_graph';
@@ -162,10 +184,12 @@ begin
   if held.anchor is null and held.block_artifact_id is not null then
     copies.anchor := null;
   end if;
-  if (held.artifact_id, held.block_artifact_id, held.anchor)
-    is distinct from (copies.artifact_id, copies.block_artifact_id, copies.anchor) then
+  if (held.author, held.created_at, held.artifact_id, held.block_artifact_id, held.anchor)
+    is distinct from (copies.author, copies.created_at, copies.artifact_id, copies.block_artifact_id, copies.anchor) then
     raise exception 'asks_follow_graph: question % differs from the graph: %', ask,
-      concat_ws(', ', case when held.artifact_id is distinct from copies.artifact_id then 'artifact_id' end,
+      concat_ws(', ', case when held.author is distinct from copies.author then 'author' end,
+        case when held.created_at is distinct from copies.created_at then 'created_at' end,
+        case when held.artifact_id is distinct from copies.artifact_id then 'artifact_id' end,
         case when held.block_artifact_id is distinct from copies.block_artifact_id then 'block_artifact_id' end,
         case when held.anchor is distinct from copies.anchor then 'anchor' end)
       using errcode = 'check_violation', table = 'asks', constraint = 'asks_follow_graph';
@@ -231,31 +255,33 @@ $$;
 revoke all on function public.graph_tuples_item_guard() from public;
 
 create trigger item_fill before insert on public.comments
-  for each row when (new.author is null)
+  for each row when (new.author is null or new.created_at is null)
   execute function public.comments_fill();
 create constraint trigger item_guard_insert after insert on public.comments
   deferrable initially deferred for each row
   execute function public.comments_guard();
 create constraint trigger item_guard_update after update on public.comments
   deferrable initially deferred for each row
-  when ((old.id, old.author, old.artifact_id, old.anchor ->> 'artifact_id')
-    is distinct from (new.id, new.author, new.artifact_id, new.anchor ->> 'artifact_id'))
+  when ((old.id, old.author, old.created_at, old.artifact_id, old.anchor ->> 'artifact_id')
+    is distinct from (new.id, new.author, new.created_at, new.artifact_id, new.anchor ->> 'artifact_id'))
   execute function public.comments_guard();
 
+create trigger item_fill before insert on public.asks
+  for each row when (new.author is null or new.created_at is null)
+  execute function public.asks_fill();
 create constraint trigger item_guard_insert after insert on public.asks
   deferrable initially deferred for each row
   execute function public.asks_guard();
 create constraint trigger item_guard_update after update on public.asks
   deferrable initially deferred for each row
-  when ((old.id, old.artifact_id, old.block_artifact_id, old.anchor ->> 'artifact_id')
-    is distinct from (new.id, new.artifact_id, new.block_artifact_id, new.anchor ->> 'artifact_id'))
+  when ((old.id, old.author, old.created_at, old.artifact_id, old.block_artifact_id, old.anchor ->> 'artifact_id')
+    is distinct from (new.id, new.author, new.created_at, new.artifact_id, new.block_artifact_id, new.anchor ->> 'artifact_id'))
   execute function public.asks_guard();
 
 create constraint trigger item_guard_update after update on public.graph_nodes
   deferrable initially deferred for each row
-  when ((old.kind in ('ask', 'comment') or new.kind in ('ask', 'comment'))
-    and ((old.kind, old.id) is distinct from (new.kind, new.id)
-      or old.kind = 'comment' and old.made_by is distinct from new.made_by))
+  when (old.kind in ('ask', 'comment')
+    and (old.kind, old.id, old.made_by, old.made_at) is distinct from (new.kind, new.id, new.made_by, new.made_at))
   execute function public.graph_nodes_item_guard();
 create constraint trigger item_guard_delete after delete on public.graph_nodes
   deferrable initially deferred for each row

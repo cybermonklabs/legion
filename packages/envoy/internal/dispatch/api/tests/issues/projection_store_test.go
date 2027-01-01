@@ -737,8 +737,8 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `
-				insert into comments (id, issue_key, author, body, node_kind, node_address)
-				values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'A watched remark.', $3, $1)
+				insert into comments (id, issue_key, author, body, node_kind, node_address, created_at)
+				values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'A watched remark.', $3, $1, null)
 			`, commentID, run.issue, graphstore.KindComment); err != nil {
 				return err
 			}
