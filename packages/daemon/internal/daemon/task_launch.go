@@ -1329,6 +1329,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	var seen *runtime.Locator
 	heldSession := launch.Session
 	confirmedReportRoute := false
+	dispatchHoldsSession := false
 	for _, prior := range attempt.Launches {
 		if prior.Number != launch.Launch || prior.Retired {
 			continue
@@ -1339,6 +1340,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return nil
 			}
 			heldSession = prior.Session
+			dispatchHoldsSession = prior.BindingID == launch.BindingID && prior.EndedAt == nil && prior.ScopeEndedAt == nil
 		}
 		break
 	}
@@ -1374,13 +1376,30 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
 		return nil
 	}
+	unboundConfirmedSession := !outside && dispatchHoldsSession && launch.Session == "" &&
+		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.EndedAt == nil
 	resumeHeldSession := !outside && c.State == supervise.StateQueued && c.Locator == nil &&
-		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session != "" &&
-		launch.Session == heldSession && c.HoldsSession(heldSession)
+		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && heldSession != "" &&
+		(launch.Session == heldSession || unboundConfirmedSession) && c.HoldsSession(heldSession)
 	if resumeHeldSession {
 		binding.Session = heldSession
 	}
 	if heldSession != "" && binding.Session != heldSession {
+		if unboundConfirmedSession && endedProcess && c.HoldsSession(heldSession) {
+			if err := w.bootStore.BindTaskProcessSeen(ctx, launch, c.Generation, c.Locator); err != nil {
+				return err
+			}
+			w.readTaskIssueAgain(snapshot.Issue)
+			return nil
+		}
+		if unboundConfirmedSession && w.taskIssues != nil {
+			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		}
+		if launch.ProcessGeneration == 0 && c.Locator == nil && w.log != nil {
+			w.log.Warn("task launch: the launch holds a session that its worker cannot resume; the launch waits",
+				"issue", launch.Issue, "task", launch.Task, "attempt", launch.Attempt, "launch", launch.Launch,
+				"launch_session", heldSession, "worker", c.Token, "worker_state", c.State, "worker_session", c.Session)
+		}
 		return nil
 	}
 	// An open update round replaces the pod of this live session, so a task not yet bound to it starts
@@ -1441,6 +1460,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	if opening != nil && !opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
 		return store.ErrTaskCustodyChanged
+	}
+	if resumeHeldSession && launch.Session == "" {
+		if err := w.bootStore.RecordTaskSession(ctx, launch, heldSession); err != nil {
+			return err
+		}
+		launch.Session = heldSession
 	}
 	attachToProcess := binding.Session != "" && !resumeHeldSession
 	if reviewTask && !attachToProcess && !awaitingProcessSession {

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -359,6 +360,115 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 		t.Fatalf("poll changed the existing session or started a process: claim %+v, prompts %d, spawns %d, resumes %d",
 			got, len(conn.Prompts()), len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume")))
 	}
+}
+
+func TestALaunchWhoseConfirmedSessionTheDaemonDidNotRecordResumesThatSession(t *testing.T) {
+	t.Parallel()
+	const model, repo, agent, task = "test-provider/model", "acme/widgets", "same-worker", "next"
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{model}}}
+	if _, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := claim.AgentToken(r.project, custodyTestIssue, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue,
+		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := fake.NewConn()
+	r.conns.Register(worker, conn)
+	place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
+	prior := dispatch.WorkflowTask{ID: "previous", Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}
+	if err := m.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: prior, Placement: place}), supervise.RequestSpawn{Claim: worker}); err != nil {
+		t.Fatal(err)
+	}
+	r.sayReady(worker, m)
+	if err := m.Handle(ctx, supervise.StreamAnswered{Claim: worker, Generation: m.Claim().Generation, Model: model}); err != nil {
+		t.Fatal(err)
+	}
+	held := m.Claim()
+	previous := recordReadyTaskLaunch(t, st, held, prior, &place)
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	next := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Current: true,
+		Definition: dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{next, previous}}
+	client := &lostTaskConfirmation{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}
+	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
+	ob := &outbox{supervisor: r.sup, pool: st.Pool(), records: record.NewStore(), trees: st, project: r.project, log: quietLogger(), now: time.Now}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: ob, log: quietLogger()}
+
+	prompts := len(conn.Prompts())
+	lost := w.launchSelectedTask(ctx, snapshot, slot)
+	testwait.Returns(t, "the launch whose answer was lost to settle", m.Wait)
+	saved, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	if !errors.Is(lost, io.ErrUnexpectedEOF) || err != nil || !found || saved.Launch != 1 || saved.Session != "" || saved.ProcessGeneration != 0 ||
+		client.binding.BindingID != saved.BindingID || client.binding.Session != held.Session || len(conn.Prompts()) != prompts {
+		t.Fatalf("lost answer: %v, local launch %+v (found %t, %v), Dispatch binding %+v, new prompts %d",
+			lost, saved, found, err, client.binding, len(conn.Prompts())-prompts)
+	}
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if _, err := endClaim(ctx, m, supervise.RequestEnd{Claim: worker, Reason: "the worker ends after the lost answer"}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Returns(t, "the end to settle", m.Wait)
+	if c := m.Claim(); c.State != supervise.StateQueued || c.Locator != nil || !c.HoldsSession(held.Session) {
+		t.Fatalf("after the end the worker is %s with locator %v and session %q, want it queued with no process and session %q", c.State, c.Locator, c.Session, held.Session)
+	}
+
+	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{
+		Number: 1, BindingID: client.binding.BindingID, Session: client.binding.Session, Agent: agent, Placement: &place,
+	}}
+	spawns, resumes := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume"))
+	for range 4 {
+		r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Returns(t, "the pass to settle", m.Wait)
+	}
+	starts := r.rt.CallsOf("Resume")[resumes:]
+	bound, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	if len(r.rt.CallsOf("Spawn")) != spawns || len(starts) != 1 || err != nil || !found || bound.Launch != 1 ||
+		bound.BindingID != saved.BindingID || bound.Session != held.Session || bound.ProcessGeneration != held.Generation+1 ||
+		bound.ProcessGeneration != m.Claim().Generation {
+		t.Fatalf("after four passes, resumed %d times and spawned %d times, with launch %+v (found %t, %v); want one resume of %q on the original binding",
+			len(starts), len(r.rt.CallsOf("Spawn"))-spawns, bound, found, err, held.Session)
+	}
+	if resumed := cmp.Or(starts[0].Spec.ResumeSessionID, starts[0].Spec.ResumeSession); resumed != held.Session {
+		t.Fatalf("resumed %q, want %q", resumed, held.Session)
+	}
+}
+
+type lostTaskConfirmation struct {
+	taskConfirmationTestClient
+	dispatch.RunReports
+	binding report.Binding
+}
+
+func (c *lostTaskConfirmation) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	if c.binding.BindingID != "" && (binding.BindingID != c.binding.BindingID || binding.Session != c.binding.Session) {
+		return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict}
+	}
+	confirmed, err := c.taskConfirmationTestClient.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
+	if err == nil && c.binding.BindingID == "" {
+		c.binding = binding
+		return report.Confirmation{}, io.ErrUnexpectedEOF
+	}
+	return confirmed, err
 }
 
 func recordReadyTaskLaunch(t *testing.T, st *store.Store, worker supervise.Claim, definition dispatch.WorkflowTask, placement *report.Placement) dispatch.WorkflowAttempt {

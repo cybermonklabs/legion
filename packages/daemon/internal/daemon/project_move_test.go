@@ -9,8 +9,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -854,6 +857,170 @@ func (m *projectMove) handDeletion(t *testing.T) {
 	})
 	if r.work.holds(t, m.silent.pod, "silent-hand.txt") {
 		t.Errorf("the workspace of %s holds its unpushed commit after the hand deletion, which no move made so keeps", m.silent.name)
+	}
+}
+
+type heldTaskBindingWrite struct {
+	attempt atomic.Pointer[string]
+	used    atomic.Bool
+	failed  chan error
+	resume  chan struct{}
+}
+
+type heldTaskBindingQuery struct{}
+
+func (h *heldTaskBindingWrite) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	attempt := h.attempt.Load()
+	if attempt == nil || !strings.HasPrefix(query.SQL, "update task_agent_launches l set process_generation = $5") ||
+		len(query.Args) < 2 || query.Args[1] != *attempt || !h.used.CompareAndSwap(false, true) {
+		return ctx
+	}
+	cancelled, cancel := context.WithCancel(context.WithValue(ctx, heldTaskBindingQuery{}, true))
+	cancel()
+	return cancelled
+}
+
+func (h *heldTaskBindingWrite) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryEndData) {
+	if ctx.Value(heldTaskBindingQuery{}) == nil {
+		return
+	}
+	h.failed <- query.Err
+	<-h.resume
+}
+
+func TestAConfirmedTaskRecoversWhenItsSessionWasNotRecorded(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		deletePod, move, stopAgain bool
+		failBind                   bool
+	}{
+		{name: "pod gone in the other cluster", deletePod: true, move: true},
+		{name: "pod gone in the same cluster", deletePod: true},
+		{name: "pod still running"},
+		{name: "daemon stops again during retirement", deletePod: true, move: true, stopAgain: true},
+		{name: "process dies after the binding write fails", deletePod: true, failBind: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			confirmed, retiring := make(chan struct{}, 1), make(chan struct{}, 1)
+			var cut atomic.Pointer[string]
+			var heldConfirmation, heldRetirement atomic.Bool
+			hold := func(req *http.Request, _, attempt string, number uint64) bool {
+				target := cut.Load()
+				if target == nil || *target != attempt || number != 1 {
+					return false
+				}
+				switch {
+				case req.Method == http.MethodPut && !tc.failBind && heldConfirmation.CompareAndSwap(false, true):
+					confirmed <- struct{}{}
+				case req.Method == http.MethodDelete && tc.stopAgain && heldRetirement.CompareAndSwap(false, true):
+					retiring <- struct{}{}
+				default:
+					return false
+				}
+				<-req.Context().Done()
+				return true
+			}
+			options := idleRigOptions{
+				Clock: supervise.RealClock{}, secondCluster: tc.move, configure: moveConfiguration,
+				podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true,
+				BeforeBoot: func(r *idleWakeRig) { r.tasks.holdLaunch = hold },
+			}
+			bind := &heldTaskBindingWrite{failed: make(chan error, 1), resume: make(chan struct{})}
+			resumeBind := sync.OnceFunc(func() { close(bind.resume) })
+			defer resumeBind()
+			if tc.failBind {
+				options.daemonHooks = func(o *overrides) { o.storeTracer = bind }
+			}
+			r := newIdleWakeRigWith(t, options, map[string]idleRigPlan{"worker": {TakeTurn: true}}, "worker")
+			worker := r.issue("worker")
+			token, role := r.token(worker), string(worker.role)
+			moveEventually(t, "the worker's original task prompt", func() bool {
+				return len(r.agents.prompts(worker.key, role)) > 0
+			})
+			r.reportTask(worker)
+			moveEventually(t, "the worker's reported task to release its delivery", func() bool {
+				c := r.api.claim(token)
+				return idleRigRunningWord(c.State) && c.Pending == nil && !c.InTurn
+			})
+			before := r.api.claim(token)
+			move := &projectMove{rig: r}
+			attempt, text := move.giveTaskWork(t, worker)
+			cut.Store(&attempt)
+			bind.attempt.Store(&attempt)
+			move.publishTaskChange(worker)
+			if tc.failBind {
+				if err := testwait.Receive(t, "the binding statement to fail", bind.failed); err == nil {
+					t.Fatal("the binding statement was supposed to fail")
+				}
+			} else {
+				testwait.Receive(t, "Dispatch to record the launch before answering", confirmed)
+				r.stopDaemon()
+			}
+			st := openOutboxStore(t, r.pool)
+			readLaunch := func() store.SavedTaskLaunch {
+				t.Helper()
+				l, found, err := st.LatestTaskLaunch(t.Context(), worker.key, role, attempt)
+				if err != nil || !found {
+					t.Fatalf("read the task's launch: found %t, %v", found, err)
+				}
+				return l
+			}
+			original := readLaunch()
+			r.tasks.mu.Lock()
+			dispatchLaunches := slices.Clone(r.tasks.launches[worker.key+"/"+attempt])
+			r.tasks.mu.Unlock()
+			if original.Launch != 1 || original.ProcessGeneration != 0 || original.ProcessLocator != nil ||
+				original.Session != "" || original.EndedAt != nil || len(dispatchLaunches) != 1 ||
+				dispatchLaunches[0].BindingID != original.BindingID || dispatchLaunches[0].Session != before.Session ||
+				dispatchLaunches[0].Retired || dispatchLaunches[0].EndedAt != nil {
+				t.Fatalf("want one launch confirmed in Dispatch for %q but unbound locally, got local %+v, Dispatch %+v", before.Session, original, dispatchLaunches)
+			}
+			if tc.deletePod {
+				if deleted := r.kube.deleteEverySandbox(); !slices.Contains(deleted, worker.pod) {
+					t.Fatalf("deleted %v, want it to include %s", deleted, worker.pod)
+				}
+				moveEventually(t, "the original worker pod and process to disappear", func() bool {
+					return !r.kube.pod(worker.pod) && !r.pods.runs(r.kube.prefix, worker.pod)
+				})
+			}
+			if tc.move {
+				r.aimAt(r.second)
+			}
+			if tc.failBind {
+				resumeBind()
+			} else {
+				r.restart()
+			}
+			if tc.stopAgain {
+				testwait.ReceiveWithin(t, 20*time.Second, "retirement of the original launch", r.diagnose(), retiring)
+				retired := readLaunch()
+				if retired.Launch != 1 || retired.EndedAt == nil || retired.ProcessGeneration != before.Generation {
+					t.Fatalf("at the second stop the original launch has no durable death: %+v", retired)
+				}
+				r.stopDaemon()
+				r.restart()
+			}
+			wantGeneration, wantLaunch := before.Generation, uint64(1)
+			if tc.deletePod {
+				wantGeneration++
+				wantLaunch++
+			}
+			deadline := time.Now().Add(20 * time.Second)
+			moveEventually(t, "one launch to deliver the task", func() bool {
+				launch := readLaunch()
+				c := r.api.claim(token)
+				if launch.Launch == wantLaunch && launch.ProcessGeneration == wantGeneration &&
+					c.Generation == wantGeneration && launch.Session == c.Session &&
+					idleRigCount(r.agents.prompts(worker.key, role), text) == 1 {
+					return true
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("task recovery stalled: claim %s generation %d, launch %d generation %d, session %q, ended %v",
+						c.State, c.Generation, launch.Launch, launch.ProcessGeneration, launch.Session, launch.EndedAt)
+				}
+				return false
+			})
+		})
 	}
 }
 
