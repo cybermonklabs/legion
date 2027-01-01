@@ -12,7 +12,7 @@
 -- makes each mark due at the first time of its chain still ahead, with the failures the backoff
 -- would have counted there, so a wake never makes the mark due sooner than the backoff would have.
 -- The settler calls check_states_wake_base_wait itself after it commits a wait, if the base it read
--- moved before the wait was stored.
+-- moved before the wait was stored, or if the issue's count of changes below moved.
 --
 -- Two changes write no base and still wake each mark of the issue the same way
 -- (check_states_wake_issue), because the return judges a pull request on another base against
@@ -25,9 +25,10 @@
 --
 -- The wake passes over a mark that another transaction holds, so a write of the base never waits
 -- for a settle. A settle that holds the mark is deleting it, and if it waits again, it compares
--- after its commit what it read before it read the pull requests with what is stored: the base,
--- and the issue's count of changes, which it reads for share so that it waits for a transaction
--- that raised the count and has not committed. Another wake that holds the mark drops its rows.
+-- after its commit what it read in the same statement as the pull requests with what is stored:
+-- the base, and the issue's count of changes, which it reads for share so that it waits for a
+-- transaction that raised the count and has not committed. Another wake that holds the mark drops
+-- its rows.
 create table check_states_base_waits (
   mark bigint not null references check_states_owed (id) on delete cascade,
   repo text not null,
