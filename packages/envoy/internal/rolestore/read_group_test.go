@@ -192,7 +192,7 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 		}
 		s.finds("then", onService(1))
 		covered := told{said: roles.GroupGood, number: 1, why: rolestore.ErrGroupCovered}
-		s.tells("then", false, covered, covered)
+		s.tells("then", true, covered, covered)
 		s.connectsAs(r.service, r.cluster.URL())
 		s.finds("on a login that may write", onService(1))
 	})
