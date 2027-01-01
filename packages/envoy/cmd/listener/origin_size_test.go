@@ -1031,7 +1031,8 @@ func TestOriginSizeNoticeRespectsSenderRoleAndKeepsHandoverMoving(t *testing.T) 
 		{name: "gate_off", refusal: "requires controller delivery admission"},
 		{name: "authority_unavailable", refusal: "no responders"},
 		{name: "claim_before_commit"},
-		{name: "notice_publish_fails", holds: true},
+		{name: "notice_publish_fails", refusal: "the delivery permit changed or no longer exists: canceled after"},
+		{name: "notice_unconfirmed", holds: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1061,6 +1062,17 @@ func TestOriginSizeNoticeRespectsSenderRoleAndKeepsHandoverMoving(t *testing.T) 
 				require.False(t, state.Pending)
 				require.NotZero(t, state.Epoch)
 				epoch = state.Epoch
+			}
+			var unconfirmed atomic.Int32
+			if row.name == "notice_unconfirmed" {
+				automatic := rig.cfg.publishAutomaticEnvelope
+				rig.cfg.publishAutomatic = func(ctx context.Context, session, subject string, notice contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+					if notice.Source == "envoy" && notice.SourceEventID == large.EventID {
+						unconfirmed.Add(1)
+						return bus.StoredAck{}, errors.Join(bus.ErrUnacknowledged, errors.New("the delivery permit's settlement could not be read"))
+					}
+					return automatic(ctx, session, subject, notice, msgID, keep)
+				}
 			}
 			oversized := rig.store(t, subject, large, large.DedupeKey, origin)
 			later := rig.store(t, subject, next, next.DedupeKey, origin)
@@ -1103,6 +1115,9 @@ func TestOriginSizeNoticeRespectsSenderRoleAndKeepsHandoverMoving(t *testing.T) 
 			result := testwait.Receive(t, "the handover pass to finish", finished)
 			if relay != nil && relay.Sent() == 0 {
 				t.Fatal("UNKNOWN: the notice write did not reach the broker fault")
+			}
+			if row.name == "notice_unconfirmed" && unconfirmed.Load() == 0 {
+				t.Fatal("UNKNOWN: the notice write did not reach the unconfirmed publish")
 			}
 			if row.holds {
 				if result.err == nil || !strings.Contains(result.err.Error(), "the dead letter of its message "+large.EventID) {
