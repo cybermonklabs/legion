@@ -134,6 +134,8 @@ func testAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T, class stri
 						return parked.EventID == a.event.EventID
 					})
 				})
+				early, _ := a.rig.storeEvent(t, subject)
+				seen.noneBefore(t, early)
 				sweepKeptRoleLanes(testwait.Context(t), *a.rig.deps.delivery, newKeptRoleSweep())
 				awaitKeptHandoversIdle(t, a.rig.deps.delivery, passRole)
 			}

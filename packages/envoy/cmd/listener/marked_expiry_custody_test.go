@@ -139,7 +139,7 @@ func (r *markedExpiryTestRig) newCopy(role string) int64 {
 	defer tx.Rollback(r.ctx)
 	event, err := r.broker.Append(r.ctx, tx, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "3b2f4a6d-7c18-4a52-9e0b-1d5c7a9f2e34", IssueKey: new(key), Body: "An update for the role"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "3b2f4a6d-7c18-4a52-9e0b-1d5c7a9f2e34", IssueKey: new(key), Body: "An update for the role"}},
 	})
 	if err != nil {
 		r.t.Fatal(err)
