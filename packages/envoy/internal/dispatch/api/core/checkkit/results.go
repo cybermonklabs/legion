@@ -477,13 +477,20 @@ func LineText(s string) string {
 // checkLineText is LineText of a check's text, whose words the parse of its document joined with
 // single blanks, also where the Markdown broke a line (pmdoc joins a soft line break with a space).
 // It reads each two words that follow each other also as one word (gluedPairs), so a token that a
-// line break split in two is found whole, as in a reading that keeps its line breaks.
+// line break split in two is found whole, as in a reading that keeps its line breaks. A glued word
+// that holds a credential the text as written already shows adds nothing: most rules run on past
+// the token into the word glued to it, which would hide that word too. So where the first part of
+// a split token is long enough to be found alone, the rest of the token prints.
 func checkLineText(s string) string {
 	found := lineSpans(s)
+	written := len(found)
 	for _, odd := range []bool{false, true} {
 		if glued, at := gluedPairs(s, odd); at != nil {
 			for _, span := range lineSpans(glued) {
-				found = append(found, []int{at[span[0]], at[span[1]-1] + 1})
+				from, to := at[span[0]], at[span[1]-1]+1
+				if !slices.ContainsFunc(found[:written], func(f []int) bool { return from < f[1] && f[0] < to }) {
+					found = append(found, []int{from, to})
+				}
 			}
 		}
 	}
