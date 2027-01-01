@@ -33,6 +33,11 @@ func setFetched(t testing.TB, _ *ciIntakeTuning, _ *func(int)) {
 	t.Fatal(needsHooks)
 }
 
+func setAfterFetch(t testing.TB, _ *ciIntakeTuning, _ *func(context.Context, int, error)) {
+	t.Helper()
+	t.Fatal(needsHooks)
+}
+
 func setWatched(t testing.TB, _ *ciIntakeTuning, _ *func()) {
 	t.Helper()
 	t.Fatal(needsHooks)
@@ -123,6 +128,14 @@ func CaughtUpWindowEventFeed() WindowEventFeed { panic(errNeedsTag) }
 
 func RefreshRepositoryBranches(context.Context, *store.Pool, *events.Broker, *githubapp.Client) error {
 	return errNeedsTag
+}
+
+type SessionGroup struct {
+	ID        string
+	Name      string
+	Sessions  []string
+	UpdatedBy model.Actor
+	UpdatedAt time.Time
 }
 
 type SessionGroupUpdate struct {

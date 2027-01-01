@@ -24,7 +24,7 @@ func TestAConsumerCreatedAcrossAStreamReplacementTakesTheNewStreamsMessagesAsIts
 	rig.deps.consumers.consumerCounts = newSessionConsumerCounts(met)
 	records, logged := newTestRelayLog(t)
 	rig.relays.setLog(records)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)

@@ -130,7 +130,7 @@ func ranOut(asked, now time.Time) bool {
 func (r *Reader) ask(ctx context.Context, asked time.Time) {
 	info, err := bus.ReadStreamInfo(ctx, fromLeader(r.questions), stream)
 	switch {
-	case errors.Is(err, jetstream.ErrStreamNotFound), errors.Is(err, bus.ErrStreamUnnamed):
+	case errors.Is(err, jetstream.ErrStreamNotFound), errors.Is(err, bus.ErrNoStreamID):
 		r.answered(version{}, asked)
 	case err == nil && r.answered(versionOf(info), asked):
 		r.readWhole(ctx)

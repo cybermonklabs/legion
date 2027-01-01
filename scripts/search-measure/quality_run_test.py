@@ -5,31 +5,29 @@ import hashlib
 import json
 import re
 import tempfile
-import threading
 import time
 import unittest
 import uuid
 from datetime import datetime, timedelta
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 from dispatch_read import SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
 from measure_test import FakeClock
-from quality_run import PairedHeader, RunRefused, read_saved_run, run_paired_set, run_set
+from quality_run import PairedHeader, RunRefused, parse_time, read_saved_run, run_paired_set, run_set
 from quality_score import score_runs
 from quality_set import Query, QuerySet
-from stand_in_dispatch import refusal
+from quality_set_test import json_lines
+from stand_in_dispatch import QuietHandler, refusal, serving
 
 DOC = "00000000-0000-0000-0000-000000000001"
 ARMS = "Dispatch-Meaning-Vector-Arms"
 
 
 def write_rows(path, *rows):
-    with gzip.open(path, "wt", encoding="utf-8") as stream:
-        for row in rows:
-            stream.write(json.dumps(row) + "\n")
+    path.write_bytes(gzip.compress(json_lines(*rows)))
 
 
 def production_run(header, lines, *, pipeline, shape="meaning-every", steps=(), url="https://example.invalid"):
@@ -51,20 +49,20 @@ def production_run(header, lines, *, pipeline, shape="meaning-every", steps=(), 
             "search_records": {"searches": len(searches), "found": len(searches)}}, lines
 
 
-class SearchHandler(BaseHTTPRequestHandler):
+class SearchHandler(QuietHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         self.server.requests.append((time.monotonic(), url.path, parse_qs(url.query),
                                      self.headers.get("User-Agent"), self.headers.get("Authorization")))
         status, body = refusal(self.path) or self.server.answers.pop(0)
-        self.send_response(status)
-        if status == 302:
-            self.send_header("Location", "/unexpected")
-        self.end_headers()
-        self.wfile.write(json.dumps(body).encode())
+        self.respond(status, body, location="/unexpected" if status == 302 else None)
 
-    def log_message(self, *_args):
-        pass
+
+def search_server(test, answers, handler=SearchHandler):
+    """Serve handler, SearchHandler unless named, on 127.0.0.1 with answers until test ends."""
+    server = HTTPServer(("127.0.0.1", 0), handler)
+    server.requests, server.answers = [], answers
+    return serving(test, server)
 
 
 class HeaderHandler(SearchHandler):
@@ -76,15 +74,8 @@ class HeaderHandler(SearchHandler):
 class RunnerTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.server = HTTPServer(("127.0.0.1", 0), HeaderHandler)
+        self.server = search_server(self, [], HeaderHandler)
         self.server.arms = []
-        self.addCleanup(self.server.server_close)
-        self.server.requests = []
-        self.server.answers = []
-        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(self.server.shutdown)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         self.set_path, self.out = self.directory / "set.gz", self.directory / "run.gz"
         self.bearer = self.directory / "bearer"
@@ -104,15 +95,9 @@ class RunnerTest(unittest.TestCase):
                     "rerank_fallback": "timed_out"}),
             (200, {"items": [], "took_ms": 9}),
         ]
-        clock = FakeClock()
-        origin = datetime.fromisoformat("2026-01-01T00:00:00+00:00")
-
-        def now():
-            return (origin + timedelta(seconds=clock.now)).isoformat().replace("+00:00", "Z")
-
-        with patch("quality_run.time", clock), patch("quality_run._now", now):
-            live = run_set(self.set_path, self.url, self.bearer, "full", 0.04, "trial", self.out,
-                           commit="a" * 40, settings={"rerank": False}, limit=12, retry_wait_s=0.07)
+        self.fake_time()
+        live = run_set(self.set_path, self.url, self.bearer, "full", 0.04, "trial", self.out,
+                       commit="a" * 40, settings={"rerank": False}, limit=12, retry_wait_s=0.07)
         self.assertEqual(read_saved_run(self.out), live)
         with gzip.open(self.out, "rt", encoding="utf-8") as stream:
             raw = stream.read()
@@ -266,7 +251,7 @@ class RunnerTest(unittest.TestCase):
 
     @staticmethod
     def started(request):
-        return datetime.fromisoformat(request["at"].replace("Z", "+00:00"))
+        return parse_time(request["at"])
 
     def test_a_failed_search_is_tried_again_and_saved_on_its_own_side_alone(self):
         write_rows(self.set_path, self.meta, self.a, self.b)

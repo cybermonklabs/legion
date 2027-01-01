@@ -3,7 +3,6 @@ package metrics
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -73,7 +72,12 @@ func ProjectFactsClosed(population *Population, wanted map[string]bool) map[stri
 // closingMoment is the first of the two moments an issue whose newest input is asOf is computed
 // at: the UTC midnight after it, which is after asOf and at most a day on.
 func closingMoment(asOf time.Time) time.Time {
-	return measures.Midnight(asOf).AddDate(0, 0, 1)
+	return utcMidnight(asOf).AddDate(0, 0, 1)
+}
+
+func utcMidnight(t time.Time) time.Time {
+	t = t.UTC()
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 }
 
 // growthBetween is how fast each fact grew from first to later, which were computed growthSpan
@@ -108,11 +112,10 @@ func growthBetween(first, later IssueFacts) Growth {
 // facts reads, and never later than the population's To. Past it, nothing the facts read moves
 // but the clock.
 //
-// The issue's own inputs are all of them: its opening and close, its merge, its role events, its
-// handoffs, its statuses, the start and end of each run of its steps of roles its plan defines,
-// every observation of it and its ask turns. Two rules read another issue, and each
-// takes only the inputs that rule reads, at or before the issue's own end, since every span of
-// the issue ends there:
+// The issue's own inputs are all of them: its opening and close, its role events, its handoffs, its
+// statuses, the start and end of each run of its steps of roles its plan defines, every observation
+// of it and its ask turns. Two rules read another issue, and each takes only the inputs that rule
+// reads, at or before the issue's own end, since every span of the issue ends there:
 //
 //   - A child's time waiting on a person is the stretches its root was recorded in
 //     `awaiting_person` (waitingOnPersonSpans), so a child reads the root's phase marks that open
@@ -144,10 +147,8 @@ func (c *computation) newestInput(issue *Issue) time.Time {
 		}
 	}
 	take(issue.CreatedAt)
-	for _, at := range []*time.Time{issue.ClosedAt, issue.MergedAt} {
-		if at != nil {
-			take(*at)
-		}
+	if issue.ClosedAt != nil {
+		take(*issue.ClosedAt)
 	}
 	takeWork(issue, take)
 	for _, marks := range issue.Observed {

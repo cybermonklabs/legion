@@ -89,7 +89,7 @@ no_auth_user: "admin"
 			}
 			var stderr bytes.Buffer
 			var admissions int
-			wait := &grantWait{clock: clk, bound: 11 * time.Second, end: end, stderr: &stderr,
+			wait := &grantWait{clock: clk, bound: 11 * time.Second, end: end, stderr: &stderr, newStores: newStores{all: true},
 				admit: func(ctx context.Context, bounded bool) (*attempt, error) {
 					admissions++
 					if admissions == 1 {

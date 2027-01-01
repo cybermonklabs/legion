@@ -9,7 +9,6 @@ export const ISSUE_COMPONENTS_MODES = ["inherit", "explicit", "none"] as const;
 export const NODE_VISIBILITIES = ["project", "author"] as const satisfies readonly NonNullable<
   GraphNode["visibility"]
 >[];
-export type NodeVisibility = (typeof NODE_VISIBILITIES)[number];
 
 export const DISPATCH_BLOCK_UNITS = 32000;
 
