@@ -14,6 +14,7 @@ import (
 type IssueListIncludes struct {
 	Steps        bool `json:"-" dispatch:"private"`
 	PlanFacts    bool `json:"-" dispatch:"private"`
+	CheckIn      bool `json:"-" dispatch:"private"`
 	BillingOwner bool `json:"-" dispatch:"private"`
 }
 
@@ -21,11 +22,14 @@ func IssueListIncludesOf(named []string) IssueListIncludes {
 	return IssueListIncludes{
 		Steps:        slices.Contains(named, "steps"),
 		PlanFacts:    slices.Contains(named, "plan_facts"),
+		CheckIn:      slices.Contains(named, "check_in"),
 		BillingOwner: slices.Contains(named, "billing_owner_email"),
 	}
 }
 
-func (include IssueListIncludes) InSnapshot() bool { return include.Steps || include.PlanFacts }
+func (include IssueListIncludes) InSnapshot() bool {
+	return include.Steps || include.PlanFacts || include.CheckIn
+}
 
 func IssuesPlanFacts(ctx context.Context, tx pgx.Tx, keys, visibleProjects []string) (map[string]*legionkit.PlanFactsRead, error) {
 	if _, err := tx.Exec(ctx, store.LocalSettingSQL, "plan_cache_mode", "force_custom_plan"); err != nil {

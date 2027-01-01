@@ -86,6 +86,8 @@ func IssueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
 		apicode.Refusal{Condition: apicode.IssueListTextTooLong, Code: apicode.InvalidQuery},
+		core.ValueInvalidRefusal,
+		apicode.Refusal{Condition: apicode.CheckInBesideChangedAfter, Code: apicode.InvalidQuery},
 	), continuationRefusals, more)...)
 }
 
@@ -185,6 +187,15 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"of the page's issues are read together. With Dispatch-Trees: 1, text_tree and role_prompt_tree stand beside a "+
 	"plan task's text and role_prompt. include=plan_facts beside changed_after is 400 INVALID_QUERY, as "+
 	"include=steps is: a plan write and a step write append no event of their issue. "+
+	"check_in=<session id> keeps the issues whose check-in that is not removed names that session, paused "+
+	"check-ins and those of closed issues too, with the other filters; a value that is no session id Envoy "+
+	"routes is 400 INVALID_INPUT, and check_in beside changed_after is 400 INVALID_QUERY: when an issue's check-in goes to "+
+	"another session, the issue leaves the filter and such a list never says so, and a reminder moves "+
+	"next_due_at without an event of the issue. The filter is read before the page, so a row can have check_in "+
+	"null, or one that names another session, by the time the page is read: skip such a row. include=check_in "+
+	"adds to each row "+apiissues.CheckInMemberText+"; the check-ins of a page are read together, in the page's snapshot. "+
+	"Beside changed_after, include=check_in lists an issue again only for an event of the issue, and a reminder "+
+	"appends none, so next_due_at and mark can be old there. "+
 	"include=billing_owner_email adds the assignee's email or the project default for an unassigned issue. "+
 	"The billing owner is null for private issues or when there is no assignee or default.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
@@ -242,7 +253,8 @@ type IssueFiltersV2 struct {
 	Ancestor     *string           `query:"ancestor"`
 	Key          []string          `query:"key"`
 	ChangedAfter *int64            `query:"changed_after" min:"0"`
-	Include      []string          `query:"include,comma" enum:"billing_owner_email,steps,plan_facts" renders:"steps"`
+	CheckIn      *string           `query:"check_in"`
+	Include      []string          `query:"include,comma" enum:"billing_owner_email,steps,plan_facts,check_in" renders:"steps"`
 }
 
 func (s *Server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2) (login string, ok bool) {
@@ -307,6 +319,10 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	if filters.ChangedAfter != nil && include.PlanFacts {
 		core.WriteError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; plan writes and step writes do not move it, so include=plan_facts cannot be polled with changed_after; name the issues with key= and no changed_after to read their plan facts again")
+		return
+	}
+	if err := checkInFilterRefusal(filters); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	apiform.WarnLoneCR(r.Context(), "label", filters.Label...)
@@ -383,6 +399,18 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		keySet = refKeys
 	case ref != nil:
 		filterSet.Key = true
+	}
+	if filters.CheckIn != nil {
+		checkIns, err := apiissues.CheckInSessionKeys(r.Context(), s.Deps.Store.Pool, *filters.CheckIn)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		filterSet.Key = true
+		if keySet != nil {
+			checkIns = append([]string{}, intersectKeySlices(keySet, checkIns)...)
+		}
+		keySet = checkIns
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
 	if !include.InSnapshot() && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {

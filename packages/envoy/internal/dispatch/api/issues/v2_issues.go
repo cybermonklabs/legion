@@ -172,7 +172,7 @@ var (
 
 type IssueReadV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders"`
 	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
@@ -197,6 +197,8 @@ type IssueReadV2 struct {
 	ApprovalGate         *[]displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	ConversationNodes    *bool                            `json:"conversation_nodes,omitempty"`
 	ComponentsReasonTree displaymodel.DisplayTree         `json:"components_reason_tree,omitempty"`
+	CheckIn              json.RawMessage                  `json:"check_in,omitempty"`
+	CheckInReminders     *[]CheckInReminderView           `json:"check_in_reminders,omitempty"`
 }
 
 type IssueReachV2 struct {
@@ -212,6 +214,7 @@ type PatchIssueV2Input struct {
 	UnlinkChildren        *bool                   `json:"unlink_children,omitempty"`
 	DryRun                *bool                   `json:"dry_run,omitempty"`
 	IncludeParent         *bool                   `json:"include_parent,omitempty"`
+	CheckIn               json.RawMessage         `json:"check_in,omitempty"`
 }
 
 func (body PatchIssueV2Input) IsStatusChange() bool {
@@ -249,6 +252,9 @@ func (body PatchIssueV2Input) CheckedGatesOpen() (*core.GatesOpen, error) {
 
 func (body PatchIssueV2Input) StatusChangeInput() (issuekit.StatusChangeInput, error) {
 	fields := body.UpdateIssueInput
+	if body.CheckIn != nil {
+		return issuekit.StatusChangeInput{}, core.Errorf(apicode.StatusChangeInput, "send check_in alone, with actor at most, never beside status-change options")
+	}
 	if body.DesignGates != nil || body.DesignGatesOpen != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.Assignee != nil ||
@@ -481,11 +487,19 @@ func (s *Server) patchIssueV2(statusChange, fields core.RecoveryRoute) (http.Han
 		return fields
 	}
 	write := func(w http.ResponseWriter, r *http.Request) {
-		if s.RequireIssueV2(w, r, r.PathValue("key")) {
-			pick(r).Handler(w, r)
+		if !s.RequireIssueV2(w, r, r.PathValue("key")) {
+			return
 		}
+		if raw, ok := checkInPartOf(r); ok {
+			s.patchCheckIn(w, r, raw)
+			return
+		}
+		pick(r).Handler(w, r)
 	}
 	keyedFor := func(r *http.Request) (core.KeyedRoute, bool) {
+		if _, ok := checkInPartOf(r); ok {
+			return s.keyedCheckIn(), true
+		}
 		if body := core.V2Body[PatchIssueV2Input](r); !body.IsStatusChange() && !body.CheckAdmission {
 			return core.KeyedRoute{}, false
 		}

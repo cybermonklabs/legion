@@ -121,7 +121,7 @@ func TestACIFailureReachesTheRoleOfAReportedProducerOnlyWhileItCanReceive(t *tes
 }
 
 func TestACIFailureRetriesASavedReportedProducer(t *testing.T) {
-	for _, state := range []string{"request never arrived", "accepted reply lost", "execution end not recorded"} {
+	for _, state := range []string{"request never arrived", "accepted reply lost", "execution end not recorded", "successor holds the reported role"} {
 		t.Run(state, func(t *testing.T) {
 			testCIFailureChoice(t, ciFailureChoiceCase{reportedProducer: state})
 		})
@@ -814,8 +814,9 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 			Commit: pull.Head, PullRequest: &report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number},
 		}}
 		switch tc.reportedProducer {
-		case "request never arrived", "accepted reply lost", "execution end not recorded":
-			arrived := tc.reportedProducer != "request never arrived"
+		case "request never arrived", "accepted reply lost", "execution end not recorded", "successor holds the reported role":
+			successorHolds := tc.reportedProducer == "successor holds the reported role"
+			arrived := tc.reportedProducer == "accepted reply lost" || tc.reportedProducer == "execution end not recorded"
 			unprovenEnd := tc.reportedProducer == "execution end not recorded"
 			architect, err := claim.NewToken(project, issue, claim.RoleArchitect)
 			if err != nil {
@@ -889,6 +890,38 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 			if err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("record the reported producer's launch end: %v (%v)", tag, err)
 			}
+			var successor *idleRigController
+			if successorHolds {
+				successor = sessions.startController("ci-successor-"+randomSuffix(t), true)
+				register(successor, named)
+				registration, err := publisher.ReadSessionRegistration(ctx, namedSession.session)
+				if err != nil || !registration.Registered || registration.Gone {
+					t.Fatalf("the ended producer's registration = %+v, %v, want it still present", registration, err)
+				}
+				holder, err := publisher.RoleHolder(ctx, string(named))
+				if err != nil || holder.Session != successor.session || holder.State != notify.StateLive {
+					t.Fatalf("the reported role's holder = %+v, %v, want live successor %s", holder, err, successor.session)
+				}
+				const nextAttempt = "00000000-0000-4000-8000-000000000017"
+				take, err := st.ReserveTaskTake(ctx, issue, task, 2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RecordTaskTake(ctx, take, nextAttempt); err != nil {
+					t.Fatal(err)
+				}
+				next, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: issue, Task: task, Attempt: nextAttempt, Launch: 1}, take.TeamRun, named)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RecordTaskSession(ctx, next, successor.session); err != nil {
+					t.Fatal(err)
+				}
+				board.snapshot.Attempts[0].Current = false
+				board.snapshot.Attempts = append(board.snapshot.Attempts, dispatch.WorkflowAttempt{ID: nextAttempt,
+					Task: definition.ID, TaskKey: task, Definition: definition, Current: true, TeamRun: take.TeamRun})
+				board.snapshot.Tasks[0].Attempt, board.snapshot.Tasks[0].ClosedAt = nextAttempt, nil
+			}
 			var namedRetries int
 			reopen := func() *outbox {
 				return &outbox{pool: st.Pool(), records: record.NewStore(), supervisor: r.sup, dispatch: board, project: r.project,
@@ -911,6 +944,20 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 			var saved bool
 			if err := st.Pool().QueryRow(ctx, `select first_publish is not null from outbox where id = $1`, rowID).Scan(&saved); err != nil {
 				t.Fatal(err)
+			}
+			if successorHolds {
+				t.Logf("successor holds the role: saved publication=%t, answer=%v", saved, answer)
+				if saved {
+					t.Error("the notice kept the ended producer pinned")
+				}
+				now = now.Add(time.Minute)
+				row = claimedRow(t, after, rowID)
+				after.settle(ctx, row, after.execute(ctx, row))
+				if _, pending := outboxRowOf(t, st.Pool(), rowID); pending {
+					t.Error("the notice did not settle with the successor holding the role")
+				}
+				assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{namedSession, successor, fallback}, []int{0, 1, 0})
+				return
 			}
 			t.Logf("retry against the vacant role: saved publication=%t, answer=%v", saved, answer)
 			if !errors.Is(answer, notify.ErrNoHolder) || !errors.Is(answer, notify.ErrPublishRefused) || saved != unprovenEnd {
