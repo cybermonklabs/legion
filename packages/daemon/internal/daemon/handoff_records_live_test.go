@@ -58,6 +58,8 @@ const handoffRecordsUser = "legion-e2e"
 
 const handoffBodyMax = 262144
 
+const handoffRecordsCheck = "implementation-proof"
+
 type handoffRecordsLive struct {
 	liveProof
 	rt                                          *fake.Runtime
@@ -218,6 +220,7 @@ func (r *handoffRecordsLive) bootHandoffWork() {
 	r.cfg.ControllerWakeInterval = time.Second
 	r.taskClient = typedPlanDispatchClient(t, r.cfg)
 	r.seedTestPull()
+	r.dispatch.approveTesterCheck(r.a7, handoffRecordsCheck)
 	r.boot()
 }
 
@@ -345,14 +348,19 @@ func (d *handoffDispatch) seedCheckPull(ctx context.Context, project, issue stri
 		values ($1, $2, 3570) on conflict (project, repo) do nothing`, project, liveRepo); err != nil {
 		t.Fatalf("record the scratch GitHub repository identity: %v", err)
 	}
-	if _, err := db.Exec(ctx, `insert into pull_request_heads
+	tag, err := db.Exec(ctx, `insert into pull_request_heads
 		(repo, number, head_sha, head_ref, base_ref, base_sha, state, issue_key, title, url,
 		 attribution_source, attribution_complete, event_at, checked_at, verified_head_repository,
 		 verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
 		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, now(), now(),
-		 $1, $3, now(), 3570, $9)`, liveRepo, pull.number, pull.head, pull.branch, pull.base, issue,
-		issue+" handoff fixture", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull.number), int64(pull.number)); err != nil {
-		t.Fatalf("record the scratch GitHub pull request head: %v", err)
+		 $1, $3, now(), 3570, $9)
+		on conflict (repo, number) do update set head_sha = excluded.head_sha, event_at = excluded.event_at,
+		 checked_at = excluded.checked_at, verified_repository_head_sha = excluded.verified_repository_head_sha,
+		 verified_repository_event_at = excluded.verified_repository_event_at
+		where pull_request_heads.issue_key = excluded.issue_key`, liveRepo, pull.number, pull.head, pull.branch, pull.base, issue,
+		issue+" handoff fixture", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull.number), int64(pull.number))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record the scratch GitHub pull request #%d at %s: %d rows, %v", pull.number, pull.head, tag.RowsAffected(), err)
 	}
 	if _, err := db.Exec(ctx, `select check_states_owe($1)`, issue); err != nil {
 		t.Fatalf("queue the check projection of the scratch GitHub head: %v", err)
@@ -609,6 +617,7 @@ func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	reviewTask := dispatch.WorkflowTask{ID: "review", Role: "reviewer", Agent: "reviewer", Type: "review",
 		Merges: new(false), Needs: []string{"test"}, Attests: []string{"test"}}
 	launch := r.importHandoffWorker(tester, test, reviewTask)
+	r.testerCheck(tester, head, "pass")
 	testwait.Eventually(t, "the tester's pull head to have a current check projection", func() bool {
 		snapshot := readTypedPlan(t, r.taskClient, r.a7)
 		return slices.ContainsFunc(snapshot.Checks, func(set dispatch.WorkflowCheckSet) bool {
@@ -656,6 +665,7 @@ func (r *handoffRecordsLive) rounds() {
 	t := r.t
 	firstWorker := r.claimant(claim.RoleImplementer, r.renew, "ses_rounds_imported_implementer")
 	r.approveSourceSpec(r.renew, r.dispatch.issue(r.renew).PrimaryArtifactID)
+	r.dispatch.approveTesterCheck(r.renew, handoffRecordsCheck)
 	work := dispatch.WorkflowTask{ID: "work", Role: "implementer", Agent: "implementer", Type: "implementation",
 		Merges: new(false), Needs: []string{}}
 	check := dispatch.WorkflowTask{ID: "test", Role: "tester", Agent: "tester", Type: "testing",
@@ -663,12 +673,16 @@ func (r *handoffRecordsLive) rounds() {
 	first := r.importHandoffWorker(firstWorker, work, check)
 	r.awaitImportedHandoffPrompt(firstWorker, first)
 	firstHead := headCommit(r.renew, "round 1")
-	facts := report.Facts{Summary: "Implemented round 1.", Commit: firstHead, Body: string(headBody(r.renew, "implement", firstHead))}
+	pull := handoffRecordsPull{number: r.testPull.number + 1, branch: claim.IssueBranch(r.renew), head: firstHead, base: r.testPull.base}
+	r.dispatch.seedCheckPull(t.Context(), r.cfg.Project, r.renew, pull)
+	resultPull := &report.ResultPullRequest{Repository: liveRepo, Number: pull.number, RepositoryID: 3570, PullID: int64(pull.number)}
+	facts := report.Facts{Summary: "Implemented round 1.", Commit: firstHead, Body: string(headBody(r.renew, "implement", firstHead)), PullRequest: resultPull}
 	r.stageImportedReport(firstWorker, facts)
 	firstWorker.endTurn()
 	one := r.awaitImportedReport(first, facts, "implement", 1)
 	tester, test, prompt := r.awaitNativeHandoff(r.renew, "test", claim.RoleTester, "tester", "")
 	r.assertNativeHandoffInput(test, prompt, one, "implement")
+	r.testerCheck(tester, firstHead, "fail")
 	failed := r.submitNativeHandoff(test, "test", 1, report.Facts{
 		Summary: "Round 1 fails.", Verdict: "fail", Commit: firstHead, FailedTasks: []string{"work"},
 		Body: string(r.smallBody(r.renew, "test", "round 1 fails")),
@@ -680,20 +694,38 @@ func (r *handoffRecordsLive) rounds() {
 		t.Fatalf("the second implementation did not receive the original failure %s: %q", failed.ID, prompt)
 	}
 	secondHead := headCommit(r.renew, "round 2")
+	pull.head = secondHead
+	r.dispatch.seedCheckPull(t.Context(), r.cfg.Project, r.renew, pull)
 	two := r.submitNativeHandoff(second, "implement", 2, report.Facts{
 		Summary: "Implemented round 2.", Commit: secondHead, Body: string(headBody(r.renew, "implement", secondHead)),
+		PullRequest: resultPull,
 	})
 	secondWorker.endTurn()
 	if one.ID == two.ID || one.HandoffID == two.HandoffID || one.Commit == two.Commit {
 		t.Fatalf("the two rounds share a receipt, handoff, or revision: %+v and %+v", one, two)
 	}
-	_, next, prompt := r.awaitNativeHandoff(r.renew, "test", claim.RoleTester, "tester", test.Attempt)
+	nextTester, next, prompt := r.awaitNativeHandoff(r.renew, "test", claim.RoleTester, "tester", test.Attempt)
 	r.assertNativeHandoffInput(next, prompt, two, "implement")
 	r.assertHandoffDetail(one, "implement")
 	r.assertHandoffDetail(two, "implement")
 	if strings.Contains(prompt, strings.TrimSpace(one.Body)) {
 		t.Fatalf("the second tester received the superseded result %s", one.ID)
 	}
+	r.testerCheck(nextTester, secondHead, "pass")
+	passed := r.submitNativeHandoff(next, "test", 2, report.Facts{
+		Summary: "Round 2 passes.", Commit: secondHead, Body: string(headBody(r.renew, "test", secondHead)),
+	})
+	nextTester.endTurn()
+	testwait.Eventually(t, "the second tester's checks to pass the report", func() bool {
+		a, found := taskAttemptOf(readTypedPlan(t, r.taskClient, r.renew), passed.Run)
+		return found && a.Decision == "pass"
+	})
+}
+
+func (r *handoffRecordsLive) testerCheck(tester *handoffClaimant, head, verdict string) {
+	r.t.Helper()
+	shell := cliShell{t: r.t, dir: r.cliHome, session: tester.session, base: r.dispatch.base, token: r.dispatch.token}
+	shell.recordTesterCheck(r.root, tester.issue, handoffRecordsCheck, head, verdict)
 }
 
 func (r *handoffRecordsLive) awaitImportedHandoffPrompt(worker *handoffClaimant, launch store.SavedTaskLaunch) {
