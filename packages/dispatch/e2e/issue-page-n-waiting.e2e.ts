@@ -6,7 +6,7 @@
  *  approvals a later version made stale, and which threads hold a reply the reader has not read -
  *  and the header's count and Dashboard's list are both drawn from those reads. */
 
-import { PRESET_NAMES, type Preset } from "../web/src/features/issue-page/page-words";
+import { PRESET_NAMES } from "../web/src/features/issue-page/page-words";
 import {
   createAsk,
   createComment,
@@ -23,11 +23,11 @@ import {
 } from "./api";
 import { countOf, drawnItems, itemsOf, nextFive, waitingOf } from "./dashboard-support";
 import { asPlanner, PROJECT, pause } from "./issue-layout-seed-support";
-import { gotoIssue, issuePage, phase, presetChooser, presetToolbar } from "./issue-page";
+import { gotoIssue, issuePage, phase } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
+import { expectActivePreset } from "./issue-page-i";
 import { waitingCount } from "./issue-page-p";
-import { settledState } from "./settled";
-import { expect, type Page, test } from "./test";
+import { expect, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
 const COUNT_READER = "alice";
@@ -146,25 +146,6 @@ async function seedWaitingWalk(): Promise<WaitingWalkSeed> {
   return { items: 6, key };
 }
 
-async function expectActiveControl(page: Page, preset: Preset): Promise<void> {
-  const name = PRESET_NAMES[preset];
-  const shape = await settledState("the view row's shape", [
-    ["toolbar", presetToolbar(page)],
-    ["one control", presetChooser(page)],
-  ]);
-  if (shape === "toolbar") {
-    await expect(
-      presetToolbar(page).getByRole("button", { exact: true, name }),
-      `${name} is not active in the view row`
-    ).toHaveAttribute("aria-pressed", "true");
-    return;
-  }
-  await expect(
-    presetChooser(page),
-    `${name} is not active in the one control`
-  ).toHaveAccessibleName(new RegExp(`^${name}(?: \\d+\\b|$)`, "u"));
-}
-
 // SLOW(>=2s): the seed of six items over five kinds, each polled until the server reads it; two
 test("the count of what waits on the reader opens the first thing that waits @phone", async ({
   browser,
@@ -203,7 +184,7 @@ test("the count of what waits on the reader opens the first thing that waits @ph
       await expect(page, "the count did not push Dashboard's address").toHaveURL(
         new RegExp(`/issues/${seeded.key}/dashboard$`)
       );
-      await expectActiveControl(page, "dashboard");
+      await expectActivePreset(page, PRESET_NAMES.dashboard);
       await expect(
         countOf(waiting),
         "the header's count is not the length of Dashboard's list"

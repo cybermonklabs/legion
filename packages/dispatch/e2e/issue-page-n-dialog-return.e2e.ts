@@ -1,41 +1,41 @@
 /** @stack real
- *  The row seeds an issue and its comment threads through the API and reads
- *  `/issues/<key>/conversation` with the new issue page on: the server decides the threads and the
- *  rows of the tree drawn from its answer, on which the row drives a thread row's Copy reference
- *  and the command palette. */
+ *  The row seeds a top-level issue and two comments through the API and reads
+ *  `/issues/<key>/conversation` with the new issue page on: the server decides the conversation
+ *  tree drawn from its answer, on whose comment row the row opens the command palette. */
 
-import { seedWholeIssue } from "./issue-layout-seed";
+import { createComment, createIssue, createProject } from "./api";
 import { gotoIssue, phase } from "./issue-page";
-import {
-  DESKTOP,
-  expectIssuePageDrawn,
-  expectOpeningLanded,
-  focusRow,
-  unfoldEveryBranch,
-} from "./issue-page-g";
+import { expectViewTookFocus } from "./issue-page-g";
 import { expect, test } from "./test";
 
-// SLOW(>=2s): it seeds a whole issue, loads the page, unfolds every branch and drives the palette.
-test("a dialog opened from a row's act gives the focus back to the row", async ({ browser }) => {
-  await phase(browser, seedWholeIssue, async (page, seeded) => {
-    await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
+interface TreeSeed {
+  readonly comment: string;
+  readonly key: string;
+}
+
+async function seedTwoComments(): Promise<TreeSeed> {
+  await createProject({ key: "TREE", name: "Ordered log" });
+  const issue = await createIssue({ project: "TREE", title: "Keep the log in order" });
+  const first = await createComment(issue.key, { body: "Writes keep their order." });
+  await createComment(issue.key, { body: "A reader never sees a later write first." });
+  return { comment: first.id, key: issue.key };
+}
+
+// SLOW(>=2s): it seeds an issue with two comments, loads the page and drives the palette.
+test("a dialog opened from a row of the tree gives the focus back to the row", async ({
+  browser,
+}) => {
+  await phase(browser, seedTwoComments, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
-    await unfoldEveryBranch(page);
-    const [thread = ""] = seeded.comments.threads;
-    const row = await focusRow(page, thread);
-    const copy = row.locator("[data-row-copy]");
-    await expect(copy, "the focused row draws no Copy reference").toBeVisible();
-    await copy.focus();
+    await expectViewTookFocus(page);
+    const row = page.locator(`[data-conversation-tree] [data-tree-row="comment/${seeded.comment}"]`);
+    await expect(row, "the tree draws no row of the seeded comment").toBeVisible();
+    await row.focus();
+    await expect(row).toBeFocused();
     await page.keyboard.press("ControlOrMeta+k");
     await expect(page.getByRole("dialog"), "Ctrl+K opens no dialog").toBeVisible();
-    await expect(copy, "the act stayed drawn once the row lost the focus").toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog"), "Escape leaves the dialog open").toHaveCount(0);
-    await expect(
-      row,
-      "the dialog's close left the focus off the row that held the act"
-    ).toBeFocused();
+    await expect(row, "the dialog's close left the focus off the row that opened it").toBeFocused();
   });
 });

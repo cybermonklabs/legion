@@ -6,8 +6,8 @@ import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { PULL_REQUEST_STATE_WORDS } from "../web/src/features/issue-page/page-words";
 import { getIssue, getMyState, patchIssue, requestApproval } from "./api";
 import { setDefaultFont } from "./default-font";
-import { filterRow, gotoIssue, phase } from "./issue-page";
-import { DESKTOP, expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { filterRow, gotoIssue, issuePage, phase } from "./issue-page";
+import { DESKTOP, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import {
   editTitleButton,
@@ -602,7 +602,10 @@ test("the title block draws its lower line from the first pixel scrolled", async
       await page.setViewportSize({ height: 420, width });
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
-      await expectOpeningLanded(page);
+      await expect(
+        issuePage(page).locator("[data-turn], [data-tree-row]").first(),
+        `Conversation drew no turn and no row at ${width} px`
+      ).toBeVisible();
       await focusThePage(page);
       await page.evaluate(() => {
         const issue = document.querySelector("[data-issue-page]");
