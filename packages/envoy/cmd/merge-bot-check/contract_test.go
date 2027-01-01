@@ -169,11 +169,12 @@ func TestTheMirrorReadsACancelsStoredReasonAndNamesAsStored(t *testing.T) {
 		name   string
 		reason any
 		named  any
+		wait   any
 		want   string
 	}{
-		{"stored by an earlier build", nil, nil, `{"named":null,"reason":null}`},
-		{"stored with no names", "outside_cancel", []any{}, `{"named":[],"reason":"outside_cancel"}`},
-		{"stored with names", "runs_again", []any{json.Number("101")}, `{"named":[101],"reason":"runs_again"}`},
+		{"stored by an earlier build", nil, nil, nil, `{"check_wait":null,"named":null,"reason":null}`},
+		{"stored with no names", "outside_cancel", []any{}, "2m0s", `{"check_wait":"2m0s","named":[],"reason":"outside_cancel"}`},
+		{"stored with names", "runs_again", []any{json.Number("101")}, "4m0s", `{"check_wait":"4m0s","named":[101],"reason":"runs_again"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -189,7 +190,7 @@ func TestTheMirrorReadsACancelsStoredReasonAndNamesAsStored(t *testing.T) {
 			if cancel == nil {
 				t.Fatal("the fixture holds no push with a cancel, so this test reads nothing")
 			}
-			cancel["reason"], cancel["named"] = tc.reason, tc.named
+			cancel["reason"], cancel["named"], cancel["check_wait"] = tc.reason, tc.named, tc.wait
 			stagings, g := readDispatchStagings("the staging route", mustJSON(t, tree))
 			if len(g) != 0 {
 				t.Fatalf("the cancel %s does not read clean through the mirror: %v", tc.name, g)
@@ -198,7 +199,7 @@ func TestTheMirrorReadsACancelsStoredReasonAndNamesAsStored(t *testing.T) {
 			for _, s := range stagings {
 				for _, p := range s.Pushes {
 					if p.Cancel != nil && got == "" {
-						got = string(mustJSON(t, map[string]any{"reason": p.Cancel.Reason, "named": p.Cancel.Named}))
+						got = string(mustJSON(t, map[string]any{"reason": p.Cancel.Reason, "named": p.Cancel.Named, "check_wait": p.Cancel.CheckWait}))
 					}
 				}
 			}
