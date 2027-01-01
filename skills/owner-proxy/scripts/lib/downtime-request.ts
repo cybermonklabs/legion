@@ -1,8 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { captureCommand, dispatchApiAnswer, getOk } from "./commands.ts";
-import type { ProxyEntry } from "./entry.ts";
-import type { ReportConfig } from "./failure-report.ts";
-import { field } from "./json.ts";
+import {
+  captureCommand,
+  captureKeyedDispatchCreate,
+  dispatchApiAnswer,
+  dispatchCreateKey,
+  getOk,
+} from "./commands.ts";
+import { recordDispatchCommittedUnattributed } from "./dispatch-committed-unattributed.ts";
+import { isDispatchCreateReplayable } from "./dispatch-create-attempt.ts";
+import { DispatchCreateRefused, decodeDispatchCreateOutcome } from "./dispatch-create-outcome.ts";
+import { newEntry, type ProxyEntry } from "./entry.ts";
+import { DispatchCreateCommittedUnattributed } from "./failure-delivery.ts";
+import { proxySession, type ReportConfig } from "./failure-report.ts";
+import { field, stringField } from "./json.ts";
+import type { Ledger } from "./ledger.ts";
+import { reportUnknownDispatchCreate } from "./report-unknown-create.ts";
 
 const metadata =
   "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token";
@@ -15,59 +27,257 @@ type Marker = {
   reportTo: string;
   session: string;
   createdAt: number;
+  commentId: string;
+  eventId: unknown;
 };
+type MarkerHistory = { ledger: Ledger; records: readonly ProxyEntry[] };
+type MarkerState = "sending" | "receipt" | "committed" | "proven" | "refused";
+interface MarkerWrite {
+  action: Marker["action"];
+  issue: string;
+  owner: string;
+  nonce: string;
+  reportTo: string;
+  key: string;
+  at: string;
+  state: MarkerState;
+  receipt?: string;
+  refusal?: string;
+}
+
+const noncePattern = /^[0-9a-f-]{36}$/;
+const markerKey = (issue: string, owner: string, action: string, nonce: string) =>
+  dispatchCreateKey("lifecycle-marker", issue, owner, action, nonce);
 const issueKey = /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/;
 const dispatchOptions = () => ({
   timeoutMs: 10_000,
   env: { ...process.env, DISPATCH_TOKEN_BROKER: "1" },
 });
 
-function lifecycleIssue(config: ReportConfig): string {
+function lifecycleIssue(): string {
   const issue = process.env.OWNER_PROXY_DOWNTIME_ISSUE?.replace(/^dispatch:\/\//, "");
   if (!issue || !issueKey.test(issue)) {
     throw new Error("OWNER_PROXY_DOWNTIME_ISSUE must name a Dispatch issue");
-  }
-  if (
-    !config.ledger.startsWith("dispatch://") &&
-    config.report_project &&
-    !issue.startsWith(`${config.report_project}-`)
-  ) {
-    throw new Error("The downtime issue must be in the file ledger's report_project");
   }
   return issue;
 }
 
 function reportDestination(config: ReportConfig): string {
+  if (config.report_to?.startsWith("file:")) return "-";
   const reportTo = config.report_to?.replace(/^dispatch:\/\//, "");
   if (reportTo !== undefined && !issueKey.test(reportTo)) {
-    throw new Error("report_to must name a Dispatch issue");
+    throw new Error("report_to must name a Dispatch issue or file");
   }
   return reportTo ?? "-";
 }
 
-async function writeMarker(
+function savedWrite(row: ProxyEntry): MarkerWrite | undefined {
+  const saved = row.downtime_marker;
+  if (row.type !== "report" || row.kind !== "proxy" || saved === undefined) return;
+  const action = field(saved, "action");
+  const state = field(saved, "state");
+  const issue = stringField(saved, "issue");
+  const owner = stringField(saved, "owner");
+  const reportTo = stringField(saved, "reportTo");
+  const nonce = stringField(saved, "nonce");
+  const key = stringField(saved, "key");
+  const at = stringField(saved, "at");
+  const receipt = stringField(saved, "receipt");
+  const refusal = stringField(saved, "refusal");
+  if (
+    (action !== "start" && action !== "stop" && action !== "route") ||
+    (state !== "sending" &&
+      state !== "receipt" &&
+      state !== "committed" &&
+      state !== "proven" &&
+      state !== "refused") ||
+    !issueKey.test(issue) ||
+    (reportTo !== "-" && !issueKey.test(reportTo)) ||
+    !owner ||
+    !noncePattern.test(nonce) ||
+    key !== markerKey(issue, owner, action, nonce) ||
+    !Number.isFinite(Date.parse(at)) ||
+    (state === "receipt" && !receipt) ||
+    (state === "refused" && !refusal)
+  ) {
+    throw new Error("The ledger has an invalid lifecycle marker checkpoint");
+  }
+  return {
+    action,
+    state,
+    issue,
+    owner,
+    reportTo,
+    nonce,
+    key,
+    at,
+    ...(receipt && { receipt }),
+    ...(refusal && { refusal }),
+  };
+}
+
+async function saveWrite(ledger: Ledger, write: MarkerWrite) {
+  const session = proxySession();
+  await ledger.append(
+    newEntry({ type: "report", kind: "proxy", session, actor: session, downtime_marker: write })
+  );
+  return write;
+}
+
+function newWrite(
   issue: string,
   owner: string,
   action: Marker["action"],
   reportTo: string,
-  nonce: string,
-  sessions: ReadonlySet<string>
-) {
-  const marker = await captureCommand(
-    ["dispatch", "comment", "--issue", issue, "--clear-mentions", "--body-file", "-"],
-    { ...dispatchOptions(), stdin: `owner-proxy ${owner} ${action} ${nonce} ${reportTo}` }
-  );
-  if (marker.code !== 0) throw new Error(`Dispatch lifecycle marker exited ${marker.code}`);
-  const proof = await readLatestMarkers(
+  nonce: string
+): MarkerWrite {
+  return {
     issue,
     owner,
-    sessions,
-    action === "route" ? "route" : "lifecycle"
-  );
-  const verified = action === "route" ? proof.route : proof.lifecycle;
-  if (verified?.action !== action || verified.nonce !== nonce || verified.reportTo !== reportTo) {
-    throw new Error(`Dispatch did not show the proven ${action} marker`);
+    action,
+    reportTo,
+    nonce,
+    key: markerKey(issue, owner, action, nonce),
+    at: new Date(Date.now()).toISOString(),
+    state: "sending",
+  };
+}
+
+async function readDispatch(path: string) {
+  return getOk(async (target) => {
+    const result = await captureCommand(["dispatch", "api", "--path", target], dispatchOptions());
+    return dispatchApiAnswer(result.code, result.stdout, result.stderr);
+  }, path);
+}
+
+async function writeMarker(
+  config: ReportConfig,
+  { ledger, records }: MarkerHistory,
+  sessionIds: ReadonlySet<string>,
+  write: MarkerWrite,
+  retry: boolean
+) {
+  if (write.state === "proven") return;
+  if (write.refusal) throw new DispatchCreateRefused(write.refusal);
+  const session = proxySession();
+  const writers = new Set(sessionIds);
+  for (const row of records) {
+    if (field(row.downtime_marker, "key") === write.key) writers.add(row.session);
   }
+  const attemptedHere = records.some(
+    (row) => field(row.downtime_marker, "key") === write.key && row.session === session
+  );
+  writers.add(session);
+  const { issue, owner, action, nonce, reportTo, key } = write;
+  const path = `/api/v1/issues/${issue}/comments`;
+  const body = `owner-proxy ${owner} ${action} ${nonce} ${reportTo}`;
+  const verify = async () => {
+    const target = action === "route" ? "route" : "lifecycle";
+    const matches = (marker: Marker) =>
+      marker.action === action &&
+      marker.nonce === nonce &&
+      marker.reportTo === reportTo &&
+      (!write.receipt || marker.commentId === write.receipt);
+    const proof = (await readLatestMarkers(issue, owner, writers, target, matches))[target];
+    if (!proof) return false;
+    if (write.state === "committed") {
+      const rows = await readDispatch(path);
+      if (!Array.isArray(rows)) throw new Error("Dispatch did not return an issue comment list");
+      if (
+        !proof.commentId ||
+        typeof proof.eventId !== "number" ||
+        rows.filter(
+          (row) =>
+            field(row, "id") === proof.commentId &&
+            field(row, "body") === body &&
+            field(row, "issue_key") === issue &&
+            field(row, "edited_at") === null &&
+            !field(row, "deleted_at") &&
+            provenSession(field(row, "author"), writers) === proof.session
+        ).length !== 1
+      )
+        return false;
+    }
+    await saveWrite(ledger, {
+      ...write,
+      state: "proven",
+      ...(proof.commentId && { receipt: proof.commentId }),
+    });
+    return true;
+  };
+  const verifyCommit = async () => {
+    if (await verify()) return;
+    if (write.state === "committed") {
+      await recordDispatchCommittedUnattributed(ledger, {
+        key,
+        item: `dispatch://${issue}`,
+        operation: "lifecycle_marker",
+        session,
+      });
+      const item = `dispatch://${issue}`;
+      if (action !== "stop") await reportUnknownDispatchCreate(config, { key, target: item, committed: true });
+      throw new DispatchCreateCommittedUnattributed(`Dispatch did not show the proven ${action} marker`);
+    }
+    throw new Error(`Dispatch did not show the proven ${action} marker`);
+  };
+  if (write.state === "receipt" || write.state === "committed") return verifyCommit();
+  if (retry && (await verify())) return;
+  if (retry && !isDispatchCreateReplayable(Date.parse(write.at))) {
+    throw new Error("The Dispatch lifecycle marker replay window has expired");
+  }
+
+  const result = await captureKeyedDispatchCreate(
+    path,
+    key,
+    { body, mentions: [] },
+    {
+      ...dispatchOptions(),
+      keyedOutcome: true,
+      async beforeSpawn() {
+        if (!isDispatchCreateReplayable(Date.parse(write.at)))
+          throw new Error("The Dispatch lifecycle marker replay window has expired");
+        if (!attemptedHere) await saveWrite(ledger, write);
+      },
+    }
+  );
+  const outcome = decodeDispatchCreateOutcome(result);
+  if (outcome.status === "refused") {
+    await saveWrite(ledger, { ...write, state: "refused", refusal: outcome.code });
+    throw new DispatchCreateRefused(outcome.code);
+  }
+  if (outcome.status === "in_flight")
+    throw new Error(`Dispatch is still writing the ${action} marker`);
+  if (outcome.status === "uncertain") {
+    throw new Error(`Dispatch lifecycle marker exited ${result.code}: ${outcome.detail}`);
+  }
+  const receipt =
+    outcome.status === "created" || outcome.status === "replayed"
+      ? stringField(outcome.receipt, "id")
+      : "";
+  write = await saveWrite(
+    ledger,
+    receipt ? { ...write, state: "receipt", receipt } : { ...write, state: "committed" }
+  );
+  return verifyCommit();
+}
+
+function provenSession(actor: unknown, sessions: ReadonlySet<string>): string | undefined {
+  const session = stringField(actor, "id");
+  if (
+    field(actor, "kind") !== "session" ||
+    !sessions.has(session) ||
+    field(actor, "proven") !== true
+  )
+    return;
+  const act = field(actor, "act");
+  if (
+    act &&
+    (field(act, "session") !== session ||
+      field(act, "session_proven") !== true ||
+      (field(act, "token_id") !== undefined && field(act, "token_id") !== ""))
+  )
+    return;
+  return session;
 }
 
 function readMarker(
@@ -77,18 +287,10 @@ function readMarker(
   sessions: ReadonlySet<string>
 ): Marker | undefined {
   if (field(event, "type") !== "comment.created" || field(event, "issue_key") !== issue) return;
-  const actor = field(event, "actor");
-  const session = field(actor, "id");
-  if (
-    field(actor, "kind") !== "session" ||
-    typeof session !== "string" ||
-    !sessions.has(session) ||
-    field(actor, "proven") !== true
-  )
-    return;
-  const act = field(actor, "act");
-  if (act && (field(act, "session") !== session || field(act, "session_proven") !== true)) return;
-  const body = field(field(event, "payload"), "body");
+  const session = provenSession(field(event, "actor"), sessions);
+  if (!session) return;
+  const payload = field(event, "payload");
+  const body = field(payload, "body");
   const prefix = `owner-proxy ${owner} `;
   if (typeof body !== "string" || !body.startsWith(prefix)) return;
   const match = /^(start|stop|route) ([0-9a-f-]{36}) (-|[A-Z][A-Z0-9]*-[1-9][0-9]*)$/.exec(
@@ -108,6 +310,8 @@ function readMarker(
       nonce,
       reportTo,
       session,
+      commentId: stringField(payload, "id"),
+      eventId: field(event, "id"),
       createdAt: typeof createdAt === "string" ? Date.parse(createdAt) : NaN,
     };
   }
@@ -117,7 +321,8 @@ async function readLatestMarkers(
   issue: string,
   owner: string,
   sessions: ReadonlySet<string>,
-  target: "both" | "route" | "lifecycle" = "both"
+  target: "both" | "route" | "lifecycle" = "both",
+  match: (marker: Marker) => boolean = () => true
 ) {
   let route: Marker | undefined;
   let lifecycle: Marker | undefined;
@@ -125,14 +330,11 @@ async function readLatestMarkers(
   const limit = 50;
   for (;;) {
     const path = `/api/v1/issues/${issue}/events?order=desc&limit=${limit}${before === undefined ? "" : `&before=${before}`}`;
-    const events = await getOk(async (target) => {
-      const result = await captureCommand(["dispatch", "api", "--path", target], dispatchOptions());
-      return dispatchApiAnswer(result.code, result.stdout, result.stderr);
-    }, path);
+    const events = await readDispatch(path);
     if (!Array.isArray(events)) throw new Error("Dispatch did not return an issue event list");
     for (const event of events) {
       const marker = readMarker(event, issue, owner, sessions);
-      if (!marker) continue;
+      if (!marker || !match(marker)) continue;
       if (marker.action === "route") route ??= marker;
       else lifecycle ??= marker;
       if ((lifecycle || target === "route") && (route || target === "lifecycle")) {
@@ -153,14 +355,37 @@ async function readLatestMarkers(
   }
 }
 
-export async function routeHeartbeat(config: ReportConfig, sessions: ReadonlySet<string>) {
-  const issue = lifecycleIssue(config);
+export async function routeHeartbeat(
+  config: ReportConfig,
+  sessions: ReadonlySet<string>,
+  history: MarkerHistory
+) {
+  const issue = lifecycleIssue();
   const owner = config.owner.github.toLowerCase();
   const reportTo = reportDestination(config);
   const { route, lifecycle } = await readLatestMarkers(issue, owner, sessions);
-  if (route?.reportTo !== reportTo) {
-    await writeMarker(issue, owner, "route", reportTo, randomUUID(), sessions);
+  const saved = history.records
+    .map(savedWrite)
+    .findLast(
+      (write) => write?.issue === issue && write.owner === owner && write.action === "route"
+    );
+  if (
+    saved &&
+    saved.state !== "proven" &&
+    (saved.reportTo === reportTo || saved.state !== "refused")
+  ) {
+    await writeMarker(config, history, sessions, saved, true);
+    if (saved.reportTo === reportTo) return lifecycle;
+  } else if (route?.reportTo === reportTo) {
+    return lifecycle;
   }
+  await writeMarker(
+    config,
+    history,
+    sessions,
+    newWrite(issue, owner, "route", reportTo, randomUUID()),
+    false
+  );
   return lifecycle;
 }
 
@@ -169,14 +394,24 @@ export async function proveDowntime(
   action: DowntimeAction,
   nonce: string,
   sessions: ReadonlySet<string>,
+  history: MarkerHistory,
   lifecycle?: Marker
 ) {
-  const issue = lifecycleIssue(config);
+  const issue = lifecycleIssue();
   const owner = config.owner.github.toLowerCase();
+  const key = markerKey(issue, owner, action, nonce);
+  const saved = history.records.map(savedWrite).findLast((write) => write?.key === key);
+  if (saved) return writeMarker(config, history, sessions, saved, true);
   const latest =
     lifecycle ?? (await readLatestMarkers(issue, owner, sessions, "lifecycle")).lifecycle;
   if (latest?.action === action && latest.nonce === nonce) return;
-  await writeMarker(issue, owner, action, reportDestination(config), nonce, sessions);
+  await writeMarker(
+    config,
+    history,
+    sessions,
+    newWrite(issue, owner, action, reportDestination(config), nonce),
+    false
+  );
 }
 
 export async function provenLegacyStop(
@@ -184,7 +419,7 @@ export async function provenLegacyStop(
   stop: Pick<ProxyEntry, "session" | "at">,
   session: string
 ) {
-  const issue = lifecycleIssue(config);
+  const issue = lifecycleIssue();
   const owner = config.owner.github.toLowerCase();
   const { lifecycle } = await readLatestMarkers(
     issue,

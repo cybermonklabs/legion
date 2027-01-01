@@ -20,20 +20,20 @@ _ROW_DEADLINE = [
     "./packages/test-fixtures/src/row-deadline.ts",
 ]
 
-_SEPARATE_TESTS = {
-    "heartbeat-reports": ["--timeout=30000"],
-    "judge-live-stages": [],
-    "judge-processes": [],
-    "ledger-switch": [],
-    "lifecycle-config": [],
-    "lifecycle-route-cli": ["--timeout=20000"],
-    "lifecycle-start-boundary": [],
-    "lifecycle-start-cli": ["--timeout=40000"],
-    "lifecycle-stop-cli": ["--timeout=40000"],
-    "lifecycle-write-grants": [],
-    "wake-report-limit": [],
-    "wake-source-reports": ["--timeout=45000"],
-}
+_SEPARATE_TESTS = [
+    "heartbeat-reports",
+    "judge-live-stages",
+    "judge-processes",
+    "ledger-switch",
+    "lifecycle-config",
+    "lifecycle-route-cli",
+    "lifecycle-start-boundary",
+    "lifecycle-start-cli",
+    "lifecycle-stop-cli",
+    "lifecycle-write-grants",
+    "wake-report-limit",
+    "wake-source-reports",
+]
 
 _GROUPED_TEST_FILES = {
     "judge-processes": [
@@ -75,12 +75,12 @@ bun_test(
         name = "bun_test_" + name.replace("-", "_"),
         size = "small",
         srcs = _SEPARATE_TEST_FILES[name],
-        bun_args = _ROW_DEADLINE + args + ["scripts/owner-proxy/" + test_file for test_file in _SEPARATE_TEST_FILES[name]],
+        bun_args = _ROW_DEADLINE + ["scripts/owner-proxy/" + test_file for test_file in _SEPARATE_TEST_FILES[name]],
         data = _DATA,
         directory = "",
         script = None,
     )
-    for name, args in _SEPARATE_TESTS.items()
+    for name in _SEPARATE_TESTS
 ]
 
 bun_script_test(

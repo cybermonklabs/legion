@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
+import { dirname, join } from "node:path";
 import { createHeartbeatFixture } from "./fixtures/heartbeat.ts";
 
-test("the CLI publishes the route before intake and authorizes start only after a successful point", () => {
+test("the CLI publishes the route before intake and authorizes start only after a successful point", async () => {
   using fixture = createHeartbeatFixture();
   const { run, markers, trace, comments } = fixture;
-  expect(run("start", { intakeStatus: 1 })).toMatchObject({
+  expect(await run("start", { intakeStatus: 1 })).toMatchObject({
     exit: 1,
     output: { error: expect.stringContaining("Datadog call exited 1") },
   });
@@ -15,16 +16,69 @@ test("the CLI publishes the route before intake and authorizes start only after 
   expect(comments()).toContain("heartbeat_failed");
 });
 
-test("the CLI retries a rejected route write without sending an unrouteable point", () => {
+test("moving the report destination from an issue to a file proves a session-only alert route", async () => {
+  using fixture = createHeartbeatFixture();
+  const { run, config, configPath, saveConfig, markers, trace, comments } = fixture;
+  expect((await run("start")).exit).toBe(0);
+  expect(markers()[0]).toMatch(/^owner-proxy example-owner route [\w-]+ ALERTS-91$/);
+
+  config.report_to = `file:${join(dirname(configPath), "failure-report.md")}`;
+  saveConfig();
+  const previous = trace().length;
+  expect((await run("wake")).exit).toBe(0);
+  expect(markers().at(-1)).toMatch(/^owner-proxy example-owner route [\w-]+ -$/);
+  expect(trace().slice(previous, previous + 2)).toEqual(["marker:route:-", "heartbeat:0"]);
+  expect(comments()).toBe("");
+});
+
+test("a hidden in-flight route uses the same marker and key after process restart", async () => {
+  using fixture = createHeartbeatFixture();
+  const hidden = { hideMarker: "route", routeInFlight: true } as const;
+  expect((await fixture.run("start", hidden)).exit).toBe(1);
+  fixture.restartWorker();
+  expect((await fixture.run("wake", hidden)).exit).toBe(0);
+  const attempts = fixture.markerAttempts().filter(({ body }) => body.includes(" route "));
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0]?.key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+  expect(attempts[1]).toEqual(attempts[0]);
+  expect(fixture.markers().filter((marker) => marker.includes(" route "))).toHaveLength(1);
+  expect((await fixture.run("wake")).exit).toBe(0);
+  expect(fixture.markerAttempts().filter(({ body }) => body.includes(" route "))).toEqual(attempts);
+});
+
+test.each([true, false])(
+  "a committed route without a receipt is reconciled against native history (marker visible: %s)",
+  async (visible) => {
+    using fixture = createHeartbeatFixture();
+    const result = await fixture.run("start", {
+      routeCommitted: true,
+      ...(visible ? {} : { hideMarker: "route" }),
+    });
+    expect(result.exit).toBe(visible ? 0 : 1);
+    const unattributed = () =>
+      fixture.ledger().split('"failure_type":"dispatch_committed_unattributed"').length - 1;
+    expect(unattributed()).toBe(visible ? 0 : 1);
+    if (!visible) {
+      expect((await fixture.run("wake", { hideMarker: "route" })).exit).toBe(0);
+      expect(unattributed()).toBe(1);
+      expect((await fixture.run("wake")).exit).toBe(0);
+      expect(fixture.points()).toHaveLength(1);
+    }
+    const routes = fixture.markerAttempts().filter(({ body }) => body.includes(" route "));
+    expect(routes).toHaveLength(1);
+    expect(fixture.markers().filter((marker) => marker.includes(" route "))).toHaveLength(1);
+  }
+);
+
+test("the CLI retries a rejected route write without sending an unrouteable point", async () => {
   using fixture = createHeartbeatFixture();
   const { run, trace, points } = fixture;
-  expect(run("start", { markerFail: "route" })).toMatchObject({
+  expect(await run("start", { markerFail: "route" })).toMatchObject({
     exit: 1,
     output: { error: expect.stringContaining("Dispatch lifecycle marker exited 3") },
   });
   expect(points()).toHaveLength(0);
-  fixture.advancePostWindow();
-  expect(run("wake").exit).toBe(0);
+  expect((await run("wake")).exit).toBe(0);
   expect(trace()).toEqual([
     "marker-failed:route",
     "marker:route:ALERTS-91",
@@ -40,22 +94,25 @@ test.each([
     action: "start" as const,
     firstTurn: ["marker:route:ALERTS-91", "heartbeat:0", "marker:start:ALERTS-91"],
   },
-])("the CLI waits for the proven $action marker to become visible", ({ action, firstTurn }) => {
-  using fixture = createHeartbeatFixture();
-  const { run, markers, trace } = fixture;
-  expect(run("start", { hideMarker: action })).toMatchObject({
-    exit: 1,
-    output: {
-      error: expect.stringContaining(`Dispatch did not show the proven ${action} marker`),
-    },
-  });
-  expect(trace()).toEqual([...firstTurn]);
-  const beforeRetry = trace().length;
-  expect(run("wake").exit).toBe(0);
-  const retry = trace().slice(beforeRetry);
-  expect(retry.filter((step) => step.startsWith("heartbeat:"))).toEqual(["heartbeat:0"]);
-  const start = markers().filter((marker) => marker.includes(" start "));
-  expect(start).toHaveLength(1);
-  expect(retry.at(-1)).toBe(`publish:start:${start[0]?.split(" ")[3]}`);
-  expect(markers().filter((marker) => marker.includes(" route "))).toHaveLength(1);
-});
+])(
+  "the CLI waits for the proven $action marker to become visible",
+  async ({ action, firstTurn }) => {
+    using fixture = createHeartbeatFixture();
+    const { run, markers, trace } = fixture;
+    expect(await run("start", { hideMarker: action })).toMatchObject({
+      exit: 1,
+      output: {
+        error: expect.stringContaining(`Dispatch did not show the proven ${action} marker`),
+      },
+    });
+    expect(trace()).toEqual([...firstTurn]);
+    const beforeRetry = trace().length;
+    expect((await run("wake")).exit).toBe(0);
+    const retry = trace().slice(beforeRetry);
+    expect(retry.filter((step) => step.startsWith("heartbeat:"))).toEqual(["heartbeat:0"]);
+    const start = markers().filter((marker) => marker.includes(" start "));
+    expect(start).toHaveLength(1);
+    expect(retry.at(-1)).toBe(`publish:start:${start[0]?.split(" ")[3]}`);
+    expect(markers().filter((marker) => marker.includes(" route "))).toHaveLength(1);
+  }
+);

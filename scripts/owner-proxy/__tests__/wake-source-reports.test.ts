@@ -11,15 +11,15 @@ import {
   type WakeEntry,
   type WakeRuntime,
 } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { ownerProxyWorker } from "./fixtures/cli-worker.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
-const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const session = "00000000-0000-0000-0000-000000000001";
 const createSourceDirectory = temporaryDirectories("owner-proxy-source-reports", {
   root: memoryRoot(),
 });
 
-test("ten CLI wakes report a stuck source once per report type", async () => {
+test("ten wakes report a stuck source once per report type", async () => {
   const dir = createSourceDirectory();
   const config = join(dir, "owner-proxy.yaml");
   const ledgerPath = join(dir, "ledger.md");
@@ -54,77 +54,26 @@ test("ten CLI wakes report a stuck source once per report type", async () => {
       grants: [],
     })
   );
-  writeFileSync(
-    join(dir, "agent-secrets"),
-    `#!/bin/bash
-if [[ "$1" == self ]]; then
-  printf '%s\\n' '{"grants":[],"pending_requests":[]}'
-  exit 0
-fi
-if [[ "$1" == DATADOG_HOST_INTAKE=DD_API_KEY ]]; then
-  cat >/dev/null
-  exit 0
-fi
-case "\${!#}" in
-  /auth/whoami) printf '%s\\n' '{"event_head":"0"}' ;;
-  /api/v1/events/log\\?*) printf '%s\\n' '[]' ;;
-  /api/v1/inbox\\?*)
-    if [[ "$FIXTURE_SOURCE" == healthy ]]; then
-      printf '%s\\n' '[]'
-    else
-      printf '%s\\n' "$FIXTURE_SOURCE" >&2
-      exit 1
-    fi
-    ;;
-  *) exit 2 ;;
-esac
-`,
-    { mode: 0o700 }
+  using worker = ownerProxyWorker(
+    {
+      PATH: `${dir}:/usr/bin:/bin`,
+      HOME: dir,
+      TMPDIR: dir,
+      XDG_CONFIG_HOME: dir,
+      XDG_STATE_HOME: dir,
+      ...attestDispatchFixture(dir, "http://127.0.0.1:32579"),
+      OWNER_PROXY_DOWNTIME_ISSUE: "FIXTURE-8",
+      OMP_SESSION_ID: session,
+      FIXTURE_POSTS: posts,
+    },
+    "source-reports"
   );
-  writeFileSync(join(dir, "envoy"), `#!/bin/sh\nprintf '%s\\n' '${session}'\n`, { mode: 0o700 });
-  writeFileSync(
-    join(dir, "dispatch"),
-    `#!/bin/bash
-if [[ "$1" == api && "$3" == /api/v1/issues/FIXTURE-8/events\\?* ]]; then
-  printf '%s\\n' '[{"type":"comment.created","issue_key":"FIXTURE-8","actor":{"kind":"session","id":"${session}","proven":true},"payload":{"body":"owner-proxy example-owner route 00000000-0000-0000-0000-000000000002 FIXTURE-9"}}]'
-  exit 0
-fi
-if [[ "$1" != comment || "$2" != --ref || "$3" != dispatch://FIXTURE-9 || "$4" != --body-file || "$5" != - ]]; then
-  exit 2
-fi
-body=$(cat)
-printf '%s\\000' "$body" >> "$FIXTURE_POSTS"
-`,
-    { mode: 0o700 }
-  );
-  const env = {
-    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-    PATH: `${dir}:/usr/bin:/bin`,
-    HOME: dir,
-    TMPDIR: dir,
-    XDG_CONFIG_HOME: dir,
-    XDG_STATE_HOME: dir,
-    ...attestDispatchFixture(dir, "http://127.0.0.1:32579"),
-    OWNER_PROXY_DOWNTIME_ISSUE: "FIXTURE-8",
-    OMP_SESSION_ID: session,
-    FIXTURE_POSTS: posts,
-  };
   const wake = async (source: string) => {
-    const child = Bun.spawn(
-      [process.execPath, "--no-install", "--no-env-file", cli, "wake", "--config", config],
-      {
-        env: { ...env, FIXTURE_SOURCE: source },
-        stdout: "pipe",
-        stderr: "pipe",
-      }
-    );
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    if (code !== 0) throw new Error(`Wake exited ${code} in ${dir}\n${stdout}${stderr}`);
-    return JSON.parse(stdout);
+    const { exit, output } = await worker.run([config], {
+      FIXTURE_SOURCE: source,
+    });
+    if (exit !== 0) throw new Error(`Wake exited ${exit} in ${dir}\n${JSON.stringify(output)}`);
+    return output;
   };
   const delivered = () =>
     readFileSync(posts, "utf8")
@@ -143,11 +92,10 @@ printf '%s\\000' "$body" >> "$FIXTURE_POSTS"
   expect((await wake(down)).sources.questions).toMatchObject({ ok: false });
   const afterNewFailure = delivered();
   const reportRows = (await readDays()).filter((row) => row.type === "report");
-  console.log(JSON.stringify({ duringOutage, afterRecovery, afterNewFailure }));
   expect(duringOutage).toEqual(["source_unreadable", "source_unreadable_twice"]);
-  expect(afterRecovery).toEqual(duringOutage);
-  expect(afterNewFailure).toEqual([...duringOutage, "source_unreadable"]);
-  expect(reportRows.map(({ owner_delivered }) => owner_delivered)).toEqual([true, true, true]);
+  expect(afterRecovery).toEqual([...duringOutage, "source_recovered"]);
+  expect(afterNewFailure).toEqual([...afterRecovery, "source_unreadable"]);
+  expect(reportRows.map(({ owner_delivered }) => owner_delivered)).toEqual([true, true, true, true]);
 });
 
 const at = "2026-12-29T10:00:00.000Z";
@@ -196,7 +144,7 @@ function sourceWake(rejectFirst = false) {
           rejects = false;
           return { ownerDelivered: false, errors: ["fixture rejected"], pending: ["owner"] };
         }
-        return { ownerDelivered: true, errors: [], pending: [] };
+        return { ownerDelivered: true, ownerReceipt: `notice-${sends.length}`, errors: [], pending: [] };
       },
     } satisfies WakeRuntime);
   };
@@ -257,6 +205,7 @@ test.each(["cause-keyed", "path-keyed"])(
           failure_at: timestamp,
           failure_kind: "questions",
           owner_delivered: true,
+          owner_receipt: `legacy-notice-${index}`,
           delivery_pending: [],
           attempted_key: index === 0 ? firstKey : `${type}:questions:${timestamp}`,
         },
