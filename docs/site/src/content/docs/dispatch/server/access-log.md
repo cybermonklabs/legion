@@ -136,8 +136,8 @@ The line of a `POST` to a document's `edits` route also has these fields:
   An edit that fails after it changed the document, at its version or at its commit, keeps the size.
   If a block schema is installed after the size is taken and before the version is stored, the version can differ in size by a default of that schema.
 
-- `edit_again_under_lock`: why the edit loaded its document again under the lock, or rendered the whole of it there.
-  An edit does both before the lock, so almost no edit has this field, and each one that has it held the lock for longer.
+- `edit_again_under_lock`: why the edit loaded or copied its document again under the lock, or rendered the whole of it there.
+  An edit does this work before the lock, so almost no edit has this field, and each one that has it held the lock for longer.
   Its value is the first of these cases that the edit met:
 
   - `waiting_update`: this process has the document open, the document holds an update that waits for a missing one, and another request held it while it still lacked a stored write.
@@ -151,6 +151,8 @@ The line of a `POST` to a document's `edits` route also has these fields:
   - `unstored_text`: the edit had copied text that the database then refused or lost, or a repair by the server that was not stored yet.
 
   - `unfit_update`: an update that was stored after the edit's load waits for a missing one, or takes the document past the number of items that an edit can hold.
+
+  - `many_changes`: this process has the document open, and other writes added more than 1 MiB of changes to it between the edit's copy of it and the lock.
 
 - `edit_loaded_twice`: `true` where the edit loaded its document two times or more under the lock.
   This happens where a second case or a second install follows the first, and after `replaced_history` or `compacted_history` where the new history itself holds an update that waits for a missing one, or too many items.
@@ -291,19 +293,21 @@ A route declares its own bound where its code bounds the work before its answer 
 | the streamed issue listing, `GET /api/v1/issues` without a page | its own bound plus 10 s | the start of its own bound; with `pinned=true`, also before the read of who is asking |
 | the streamed document listing, `GET /api/v1/projects/{key}/artifacts` | its own bound plus 10 s | the start of its own bound, after the read of the project |
 
-A route whose answers production's access log showed reaching their header after more than 20 s declares at least twice its longest such time, before its first database read:
+A route whose answers production's access log showed reaching their header after more than 20 s declares at least twice its longest such time, before its first database read.
+The `/api/v2` route that makes the same read declares the same bound.
+So does `GET /api/v2/issues/{key}/close`, which compares the issue's checks with GitHub as the results read does:
 
 | Read | Declared bound |
 | --- | --- |
-| `GET /api/v1/issues/{key}` | 90 s |
+| `GET /api/v1/issues/{key}` and `GET /api/v2/issues/{key}` | 90 s |
 | `GET /api/v1/issues` at a past time | 77 s |
 | `GET /api/v1/issues/{key}/comments` at a past time | 118 s |
-| `GET /api/v1/issues/{key}/results` | 208 s |
-| `GET /api/v1/people/{login}/nodes` | 80 s |
-| `GET /api/v1/references` | 80 s |
+| `GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks` and `GET /api/v2/issues/{key}/close` | 208 s |
+| `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes` | 80 s |
+| `GET /api/v1/references` and `GET /api/v2/references` | 80 s |
 | `GET /api/v2/merge-bot/shadow` | 130 s |
-| `GET /api/v1/artifacts/{id}/text` at a past time | 80 s |
-| `GET /api/v1/artifacts/{id}/versions/{number}` | 100 s |
+| `GET /api/v1/artifacts/{id}/text` and `GET /api/v2/artifacts/{id}` at a past time | 80 s |
+| `GET /api/v1/artifacts/{id}/versions/{number}` and `GET /api/v2/artifacts/{id}/versions/{number}` | 100 s |
 | `GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}` | 80 s |
 
 A declaration after the deadline has passed changes nothing: the handler's answer, download, stream or upgrade gets the 503 in its place.

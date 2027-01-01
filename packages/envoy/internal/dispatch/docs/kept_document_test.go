@@ -119,6 +119,15 @@ func requireRebuilt(t *testing.T, service *Service, artifactID, want string) {
 	}
 }
 
+func closesForRebuild(ctx context.Context, service *Service, id string) bool {
+	for ctx.Err() == nil {
+		if service.closeForRebuild(ctx, service.store.Pool, id, nil) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestAClosingForARebuildLeavesADocumentWhoseGateIsTaken(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -145,7 +154,7 @@ func TestAClosingForARebuildLeavesADocumentWhoseGateIsTaken(t *testing.T) {
 	}
 	requireOpen(t, service, id, "while its gate is taken")
 	free()
-	if !service.closeForRebuild(context.Background(), service.store.Pool, id, nil) {
+	if !closesForRebuild(testwait.Context(t), service, id) {
 		t.Fatal("the close answered false once the gate was free")
 	}
 	requireClosed(t, service, id, "after its close for a rebuild")
@@ -332,7 +341,7 @@ func TestASaveHoldsItsDocumentOpenOnlyOnceItHasItsLock(t *testing.T) {
 		requireOpen(t, service, id, "under a save that has its lock")
 		let()
 		testwait.Receive(t, "the save to end", saved)
-		if !service.closeForRebuild(context.Background(), service.store.Pool, id, nil) {
+		if !closesForRebuild(testwait.Context(t), service, id) {
 			t.Error("the document stays open for the rebuild after its save")
 		}
 	})
@@ -353,7 +362,7 @@ func TestASaveHoldsItsDocumentOpenOnlyOnceItHasItsLock(t *testing.T) {
 		storetest.WaitForLockWaiters(t, holder, 1)
 		closing, letClose := holdCloses(t, service)
 		closed := make(chan bool, 1)
-		go func() { closed <- service.closeForRebuild(context.Background(), service.store.Pool, id, nil) }()
+		go func() { closed <- closesForRebuild(testwait.Context(t), service, id) }()
 		testwait.Receive(t, "the document to start its close", closing)
 		unlock()
 		if outcome := testwait.Receive(t, "the save to end beside the close", saved); !errors.Is(outcome.err, errRoomReplaced) {

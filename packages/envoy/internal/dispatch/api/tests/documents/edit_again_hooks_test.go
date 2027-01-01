@@ -199,6 +199,26 @@ func (r editAgainRig) typesUnstored(t *testing.T, document editedDocument) {
 	r.holdsTyping(t, document, page, "The second place.", typedBeforeEdit)
 }
 
+func (r editAgainRig) pastesMuch(t *testing.T, document editedDocument) {
+	t.Helper()
+	page := apitest.ConnectBrowserPeer(t, r.documents, document.id)
+	testcleanup.Add(t, func() { page.CloseAndWait(t) })
+	replacesTyping := func(typed, with string) {
+		page.Edit(t, func(tree *pmdoc.Node) error {
+			if !apitest.ReplaceInTextRun(tree, typed, with) {
+				return errors.New("the page's document lost what the page pasted")
+			}
+			return nil
+		})
+	}
+	pasted := strings.Repeat("pasted ", 100_000)
+	typesInPage(t, page, "The second place.", pasted)
+	replacesTyping(pasted, "")
+	typesInPage(t, page, "The second place.", pasted)
+	replacesTyping(pasted, " "+typedBeforeEdit)
+	r.awaitRoomText(t, document, typedBeforeEdit)
+}
+
 func (r editAgainRig) loses(t *testing.T, document editedDocument) {
 	t.Helper()
 	r.losesTyping(t, document)
@@ -368,6 +388,12 @@ func TestAnEditThatWorksAgainUnderItsLockNamesItsCase(t *testing.T) {
 			before:    []step{editAgainRig.typesUnstored},
 			meanwhile: []step{editAgainRig.loses},
 			want:      again(1, accesslog.EditUnstoredText), gone: []string{typedBeforeEdit},
+		},
+		{
+			name: "more than 1 MiB of a page's changes since the copy of an open document", timeStops: true,
+			before: []step{editAgainRig.opens}, meanwhile: []step{editAgainRig.pastesMuch},
+			want:  workUnderLock{again: accesslog.EditManyChanges},
+			texts: []string{typedBeforeEdit}, gone: []string{"pasted"},
 		},
 		{
 			name:      "a waiting update since the load",

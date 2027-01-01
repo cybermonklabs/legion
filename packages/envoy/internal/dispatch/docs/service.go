@@ -92,6 +92,7 @@ type Deps struct {
 	MarkWait               time.Duration
 	UnrecordedMarkTTL      time.Duration
 	MaxDocConnections      int
+	OpenDocumentsLimit     int64
 	DeferBlockIndexBlocks  int
 	BlockIndexBatch        int
 	TestHooks              TestHooks
@@ -115,7 +116,6 @@ type Deps struct {
 	Metrics                *metrics.Registry
 	SettlementResumePeriod time.Duration
 	RoomIdleClock          clock.Clock
-	OpenDocumentsLimit     int64
 	NoCompactionQueue      bool
 }
 
@@ -648,7 +648,8 @@ func New(deps Deps) *Service {
 	}
 	service.serving, service.leave = context.WithCancel(context.Background())
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
-		"open_documents_limit_bytes", roomLimit, "max_doc_connections", connectionCap)
+		"open_documents_limit_bytes", roomLimit, "open_documents_limit_set", deps.OpenDocumentsLimit > 0,
+		"max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
 	service.blockIndexMetered.register(deps.Metrics)
 	service.scopes.register(deps.Metrics)
@@ -668,6 +669,7 @@ func New(deps Deps) *Service {
 	pg.headCommitted = service.headCommitted
 	service.catchUps = newRoomCatchUps(service)
 	service.awarenessRelay = newAwarenessRelay(service)
+	pg.openElsewhere = service.awarenessRelay.hearsRemote
 	service.roomAnswerWait = func() time.Duration { return roomQueryWait }
 	service.roomReread = newRoomReread(service)
 	if end := deps.RoomQueryDeadline; !end.IsZero() {
@@ -1888,6 +1890,7 @@ func (s *Service) stopAccepting() {
 	s.refusals.Stop()
 	s.busy.stop()
 	s.gateMu.Unlock()
+	s.endWaitsForSpace()
 	s.stopIdlePass()
 }
 

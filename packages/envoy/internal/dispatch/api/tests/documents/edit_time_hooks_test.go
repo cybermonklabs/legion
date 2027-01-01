@@ -108,6 +108,7 @@ func TestAnEditTakesOnlyTheRowsWrittenSinceItsLoad(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		writes []model.EditOp
+		keep   int
 		texts  []string
 		gone   []string
 	}{
@@ -126,7 +127,13 @@ func TestAnEditTakesOnlyTheRowsWrittenSinceItsLoad(t *testing.T) {
 			texts: []string{"The second place, written since.", "A place added since."},
 			gone:  []string{"The fourth place."},
 		},
-		{name: "compaction", texts: []string{"The second place.", "The fifth place, written before."}},
+		{name: "compaction", keep: 1, texts: []string{"The second place.", "The fifth place, written before."}},
+		{
+			name:   "one beside a compaction of older rows",
+			writes: replaces("The second place.", "The second place, written since."),
+			keep:   2,
+			texts:  []string{"The second place, written since.", "The fifth place, written before."},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			document := rig.upload(t, "since-"+test.name+".md",
@@ -141,16 +148,22 @@ func TestAnEditTakesOnlyTheRowsWrittenSinceItsLoad(t *testing.T) {
 				for _, op := range test.writes {
 					rig.writes(t, document, op)()
 				}
-			}
-			if len(test.writes) == 0 {
-				between = func() {
-					deleted, err := docs.NewPgVersioned(rig.database).Compact(context.Background(), document.id, 1)
-					if err != nil || deleted == 0 {
-						t.Errorf("the compaction in between folded %d rows (%v), want some", deleted, err)
-					}
-					if head, err := rig.head(document); err != nil || head != loadedAt {
-						t.Errorf("the compaction left the head at %d (%v), want %d", head, err, loadedAt)
-					}
+				if test.keep == 0 {
+					return
+				}
+				writtenAt, err := rig.head(document)
+				if err != nil {
+					t.Error(err)
+				}
+				deleted, err := docs.NewPgVersioned(rig.database).Compact(context.Background(), document.id, test.keep)
+				if err != nil || deleted == 0 {
+					t.Errorf("the compaction in between folded %d rows (%v), want some", deleted, err)
+				}
+				if head, err := rig.head(document); err != nil || head != writtenAt {
+					t.Errorf("the compaction left the head at %d (%v), want %d", head, err, writtenAt)
+				}
+				if oldest := apitest.CountRows(t, rig.database, `select min(version) from doc_updates where artifact_id = $1`, document.id); oldest != loadedAt {
+					t.Errorf("the compaction left %d as the oldest row, want %d, the last that the edit loaded", oldest, loadedAt)
 				}
 			}
 

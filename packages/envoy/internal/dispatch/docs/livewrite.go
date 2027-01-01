@@ -502,6 +502,7 @@ func (s *Service) warmFork(ctx context.Context, write *liveWrite, live *crdt.Doc
 	}
 	fork := copied.loaded.Doc
 	if fork == nil {
+		accesslog.EditOf(ctx).WorkedAgain(copied.again)
 		if fork, point, read, err = s.forkPoint(write.artifactID, live, write.clientID, nil); err != nil {
 			return nil, err
 		}

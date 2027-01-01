@@ -28,8 +28,8 @@ type editFacts struct {
 	loadsUnderLock                                  int
 }
 
-// EditCase names why an edit had to do under its lock what it does before it: load its document, or
-// render the whole of it.
+// EditCase names why an edit had to do under its lock what it does before it: load or copy its
+// document, or render the whole of it.
 type EditCase string
 
 const (
@@ -49,6 +49,9 @@ const (
 	// EditUnfitUpdate: an update that was stored after the edit's load waits for a missing one, or takes
 	// the document past its limit of items.
 	EditUnfitUpdate EditCase = "unfit_update"
+	// EditManyChanges: other writes added more changes to the open document between the edit's copy of it
+	// and its lock than a copy follows, which is 1 MiB, so the edit copied and read the document again.
+	EditManyChanges EditCase = "many_changes"
 )
 
 // StartEdit says that ctx's request edits a document, and gives the edit its hand on the line. The
@@ -205,7 +208,7 @@ func (e Edit) WroteDocument(bytes int) {
 	e.rec.edit.documentBytes = &bytes
 }
 
-// WorkedAgain records that the edit loads its document, or renders the whole of it, under its lock, as
+// WorkedAgain records that the edit loads or copies its document, or renders the whole of it, under its lock, as
 // edit_again_under_lock. The first case of an edit counts, because each later one follows from it or
 // adds nothing to the time of the lock that the first does not explain.
 func (e Edit) WorkedAgain(why EditCase) {
