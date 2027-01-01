@@ -541,11 +541,12 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 }
 
 // forgetStartRow drops the mark of supervise row row in its claim's machine (supervise.Machine.WaitedForTaskStart)
-// once the row has ended: its finish or its drop is recorded. The mark keeps a start row that waited for its claim's
-// task start from asking for the start again at a later run, so it must last for every run of the row, and no
-// longer: no other row takes the id. A finish that is not recorded leaves the mark, since the row then runs again.
-// The row's run may have ended it at any step, before it reached the start (the claim's stop, say), so the row's
-// finish drops the mark, not the run.
+// once the row's finish is recorded (finish). No supervise row is refused for good (permanentRefusal), so the drop of
+// a refused row (endRefused) never ends one. The mark keeps a start row that waited for its claim's task start from
+// asking for the start again at a later run, so it must last for every run of the row, and no longer: no other row
+// takes the id. A finish that is not recorded leaves the mark, since the row then runs again. The row's run may have
+// ended it at any step, before it reached the start (the claim's stop, say), so the row's finish drops the mark, not
+// the run.
 func (r *outbox) forgetStartRow(row record.OutboxRow) {
 	if row.Kind != record.OutboxKindSupervise || r.supervisor == nil {
 		return
@@ -756,7 +757,6 @@ func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow fu
 	}); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
-	r.forgetStartRow(row)
 	return nil
 }
 
