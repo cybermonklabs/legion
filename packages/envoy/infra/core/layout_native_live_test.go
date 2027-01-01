@@ -146,7 +146,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 		nativeLogin(l, natsgrant.KindRoleStorage, natscred.RoleStorageUser, natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage)),
 		nativeLogin(l, natsgrant.KindFanout, natscred.FanoutUser, natsgrant.Fanout()),
 		nativeLogin(l, natsgrant.KindTopology, natscred.ServiceUser, natsgrant.Topology()),
-		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natslayout.OperatorAtNative()),
+		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natsgrant.NativeOperator()),
 		nativeLogin(l, natsgrant.KindStepDown, natscred.StepDownUser, natsgrant.StepDown()),
 	}
 	admins := map[string]*rigStatic{}
@@ -315,7 +315,7 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 	sends.Publish = append(slices.Clone(sends.Publish), native.SessionLivePrefix+">")
 	roles := nativeLogin(l, natsgrant.KindRoleService, natscred.RoleServiceUser, sends)
 	others := []*rigStatic{
-		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natslayout.OperatorAtNative()),
+		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natsgrant.NativeOperator()),
 		nativeLogin(l, natsgrant.KindDispatch, natscred.ServiceUser, natsgrant.FamilyDeny(natsgrant.Dispatch(rigDispatch, natslayout.StoreAccountWords()), natsgrant.FamilyGrantDispatch)),
 		nativeLogin(l, natsgrant.KindAuditRead, natscred.ServiceUser, natsgrant.AuditRead()),
 		nativeLogin(l, natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, natsgrant.FanoutAnswer()),

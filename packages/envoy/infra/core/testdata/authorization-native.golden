@@ -1,7 +1,7 @@
 # Rendered by envoy-infra from hub-shaped placeholder inputs.
 # Public keys only.
 accounts {
-  # The mail of sessions and of roles. Whoever may make a reader on one of these streams could have its copies delivered onto another's subjects, so only the repair's and the backup's users sit here.
+  # The mail of sessions and of roles. Whoever may make a reader on one of these streams could have its copies delivered onto another's subjects, so no program's login sits here, only the operator's and the backup's.
   MAILBOXES {
     jetstream: enabled
     exports: [

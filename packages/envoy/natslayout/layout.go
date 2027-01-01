@@ -42,8 +42,8 @@ const (
 	StepDownAccount       = "STEPDOWN"
 )
 
-// SystemAccount is nats-server's system account, which no step declares: the hold's census user and
-// the connection-cut login sit in it at every step.
+// SystemAccount is nats-server's system account, which no step declares. The connection-cut login sits in it at
+// every step, and the hold's census user at each step but StepNative, whose servers have no hold.
 const SystemAccount = "$SYS"
 
 // SourceGlobal is nats-server's global account, where every store and client sits with no layout.
@@ -79,12 +79,12 @@ const (
 // the role service says there that a role's mail waits.
 const LiveSubjects = native.SessionLivePrefix + "*.*"
 
-// SessionServices are the subjects on which StepNative lets a session hear the programs of CLIENTS: its live
+// sessionServices are the subjects on which StepNative lets a session hear the programs of CLIENTS: its live
 // subjects, and the addresses of its answers from the read service and the role service. The sessions'
 // account offers each as a service, and its subject is a pattern. So an answer of the server that somebody
 // in CLIENTS aims at a session stays in CLIENTS; a stream would carry it to a session on another server,
 // since servers pass an answer on as a plain message.
-func SessionServices() []string {
+func sessionServices() []string {
 	return []string{
 		LiveSubjects,
 		native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>",
@@ -92,8 +92,8 @@ func SessionServices() []string {
 	}
 }
 
-// SessionCallSubjects are the subjects on which a session asks the read service and the role service.
-func SessionCallSubjects() []string {
+// sessionCallSubjects are the subjects on which a session asks the read service and the role service.
+func sessionCallSubjects() []string {
 	return []string{bus.CatchupSessionSubjects, native.RoleServicePrefix + "*.session.>"}
 }
 
@@ -249,8 +249,7 @@ type Inputs struct {
 
 // Layout is one step's declaration: its accounts in render order, the account the callout places
 // an occupant it has no placement for in, each occupant's placement, the stores the step moves,
-// and the readers it was built from. Absent are the kinds that have no place at the step: Place would give
-// them the callout account, where none of them belongs. From the containment cut on, and at StepNative, an
+// and the readers it was built from. From the containment cut on, and at StepNative, an
 // account imports a stream's flow control only beside the create of each of that stream's consumers
 // (verify's rule flow-control-export). A consumer that is acknowledged by its flow control counts such an
 // answer as an acknowledgement, so whoever can send one can move the consumer past messages that nobody
@@ -260,7 +259,6 @@ type Layout struct {
 	CalloutAccount string
 	Accounts       []Account
 	Placements     []Placement
-	Absent         []string
 	Moves          []Move
 	FanoutReaders  []Reader
 }
