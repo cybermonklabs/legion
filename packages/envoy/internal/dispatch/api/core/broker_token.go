@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -204,6 +205,9 @@ func noteBrokerCaller(ctx context.Context, caller ciphertoken.Caller, credential
 		writer = ServiceLoginPrefix + caller.Service
 	}
 	accesslog.NoteBrokerToken(ctx, writer, caller.Session, notedSession(caller.Session, credential))
+	if _, daemon := access.DaemonProject(credential); daemon {
+		accesslog.Note(ctx, accesslog.KindSession, caller.Session)
+	}
 }
 
 // BrokerCallerStands asks whether r's access token is still live, under asking, and whether its
@@ -264,9 +268,9 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 		scopes = caller.Consented
 	case caller.Person != "" && caller.ProjectScope == cipheroauth.ProjectScopePerson:
 		scopes = brokerPersonScopes
-	case caller.LegionStatus && oneProject:
+	case caller.LegionStatus && !caller.IssueCreate && oneProject:
 		scopes = daemonTokenScopes
-	case caller.IssueCreate && oneProject:
+	case caller.IssueCreate && !caller.LegionStatus && oneProject:
 		scopes = issueCreateScopes
 	}
 	actor := model.Actor{
