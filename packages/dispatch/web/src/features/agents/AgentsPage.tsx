@@ -1594,8 +1594,9 @@ export function AgentsPage(): ReactNode {
   // Whether the grouping is the answered one. Until the session counts and the agent state have
   // each answered, no session is put in Needs you (`grouped`), and each group heading is drawn
   // without its count rather than with one taken from a read that has not come in (or whose first
-  // read failed). A machine's heading leaves out how many of its agents match. Every pill of a row
-  // or of a machine is absent at zero, so none of them draws a number from such a read either. The rows themselves wait for both reads while `useGroupingHold` holds them
+  // read failed). Until then a machine's heading leaves out how many of its agents match, too. Every
+  // pill of a row or of a machine is absent at zero, so none of them draws a number from such a read
+  // either. The rows themselves wait for both reads while `useGroupingHold` holds them
   // (`groupingHeld`), so a row is first drawn in the group their answers put it in. A row drawn
   // before the grouping is answered is placed in Active, Idle or Quiet by its own activity.
   const groupingAnswered = sessionCounts !== undefined && agentStateRead.data !== undefined;
@@ -1698,8 +1699,8 @@ export function AgentsPage(): ReactNode {
       return updated;
     });
   };
-  // On every load each state is open and each machine is closed, so that every machine fits on
-  // one screen; a fold the reader makes lasts while this page stays mounted. A search opens every
+  // On every load each state is open and each machine is closed, so that the list of machines
+  // starts short; a fold the reader makes lasts while this page stays mounted. A search opens every
   // section, and by machine a filter does too, since that is how a reader finds a session they
   // cannot see: meanwhile the sections read `searchFolds`, reset to open each time a search
   // starts, and clearing the query hands them back to the reader's own state, untouched by the
@@ -1741,8 +1742,10 @@ export function AgentsPage(): ReactNode {
   };
   /** The list item that holds keyboard focus, which the window draws however far it has scrolled:
    *  an item unmounted under the reader drops focus to the document body, which silently turns off
-   *  every binding that acts on the row in hand (`keyboard.ts`). */
+   *  every binding that acts on the row in hand (`keyboard.ts`). `focusedRow` is the last row that
+   *  held it: it stays mounted when the focus goes to a heading, so closing its section hides it. */
   const [focusedItem, setFocusedItem] = useState<string | null>(null);
+  const [focusedRow, setFocusedRow] = useState<string | null>(null);
   /** The item `j` or `k` last asked for, until the render that draws it puts focus there: a fresh
    *  object each ask, so the ask renders and the focus lands even when the item it names is the
    *  one `focusedItem` already holds - a focus inside that item named it, and a focus outside the
@@ -1766,7 +1769,7 @@ export function AgentsPage(): ReactNode {
     })),
   ]);
   const kept = new Set(openedRows);
-  if (focusedItem !== null) kept.add(focusedItem);
+  for (const key of [focusedItem, focusedRow]) if (key !== null) kept.add(key);
   useAgentsKeymap(
     {
       focusItem: (key) => {
@@ -1898,7 +1901,12 @@ export function AgentsPage(): ReactNode {
   return (
     <section
       aria-label="Agents"
-      onFocus={(event) => setFocusedItem(listItemKey(event.target) ?? focusedItem)}
+      onFocus={(event) => {
+        setFocusedItem(listItemKey(event.target) ?? focusedItem);
+        setFocusedRow(
+          closestMatching(event.target, AGENT_ROW_SELECTOR)?.dataset.agentRow ?? focusedRow
+        );
+      }}
       ref={listRef}
     >
       <PageHeader title="Agents">

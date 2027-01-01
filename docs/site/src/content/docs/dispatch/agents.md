@@ -58,7 +58,7 @@ A pin does not take a row out of its group. It orders that group's own rows: pin
 To group the list by machine instead, choose **View**, then **Machine**. Each heading is then a
 machine: its name opens that machine's page, and beside it stand the two counts of the whole
 machine, `3 sessions · 2 in a pane`, and how many of its agents need you. Every machine is closed
-when the page loads, so you see them all at once. Choose the counts to open a machine and choose
+when the page loads, so the list starts short. Choose the counts to open a machine and choose
 them again to close it; its agents stand in the order of the four groups. A search or a filter
 opens each machine with a match, hides the others and says how many of its agents match, while
 the two counts stay those of the whole machine. The page's address keeps this choice, so

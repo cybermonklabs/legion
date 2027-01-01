@@ -71,7 +71,11 @@ function Address() {
 
 async function openAgents(
   address: string,
-  { asks = [], listed = roster() }: { asks?: SessionAskCount[] | "failed"; listed?: Agent[] } = {}
+  {
+    asks = [],
+    listed = roster(),
+    unread = [],
+  }: { asks?: SessionAskCount[] | "failed"; listed?: Agent[]; unread?: string[] } = {}
 ) {
   const registry = answerRegistry(listed);
   const spies = [
@@ -81,7 +85,11 @@ async function openAgents(
     asks === "failed"
       ? spyOn(api, "getSessionAskCounts").mockRejectedValue(new Error("no counts"))
       : spyOn(api, "getSessionAskCounts").mockResolvedValue({ sessions: asks }),
-    spyOn(api, "getMyAgentState").mockResolvedValue({}),
+    spyOn(api, "getMyAgentState").mockResolvedValue(
+      Object.fromEntries(
+        unread.map((title) => [`${title.toLowerCase()}-session`, { unread_replies: 1 }])
+      )
+    ),
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "listAgentPods").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
@@ -147,14 +155,16 @@ test("/machines opens Agents with each machine closed, in the order of the names
   }
 });
 
-test("a machine the reader opens lists its agents in the order of their states, and closes again", async () => {
+test("a machine the reader opens lists its agents in the order of their states, and closes again with the row last in focus kept", async () => {
   const user = userEvent.setup();
   const { close, region } = await openAgents("/agents?by=machine", { asks: [asksOf("Bea")] });
   try {
     await user.click(foldOf(region, "devbox"));
     expect(rowsDrawn(region)).toEqual(["bea", "ada", "quill"]);
+    await user.click(within(region).getByRole("checkbox", { name: "Select Bea for broadcast" }));
     await user.click(foldOf(region, "devbox"));
     expect(rowsDrawn(region)).toEqual([]);
+    expect(region.querySelectorAll('[data-agent-row="bea-session"]')).toHaveLength(1);
   } finally {
     close();
   }
@@ -186,7 +196,10 @@ for (const [narrowing, address] of [
 }
 
 test("a machine says how many match and who needs the reader only once the reads that decide it have answered", async () => {
-  const { close, region } = await openAgents("/agents?by=machine&q=ada", { asks: "failed" });
+  const { close, region } = await openAgents("/agents?by=machine&q=ada", {
+    asks: "failed",
+    unread: ["Ada"],
+  });
   try {
     expect(machinesDrawn(region)).toEqual([
       { link: "/machines/devbox", open: true, says: "3 sessions · 2 in a pane" },
@@ -252,7 +265,7 @@ test("View groups the agents by machine and by state, and the address says which
     expect(screen.getByTestId("address")).toHaveTextContent("/agents?q=w&by=machine");
     await user.click(screen.getByRole("radio", { name: "State" }));
     expect(within(region).queryAllByTestId("agents-machine-heading")).toEqual([]);
-    expect(screen.getByTestId("address")).toHaveTextContent("/agents?q=w");
+    expect(screen.getByTestId("address")).toHaveTextContent(/^\/agents\?q=w$/);
   } finally {
     close();
   }
