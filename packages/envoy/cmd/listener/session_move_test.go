@@ -412,6 +412,24 @@ func TestARepairLeavesASessionThatTheListenerDoesNotServe(t *testing.T) {
 	}
 }
 
+func TestAMoveEndsTheWaitForACreateThatGotNoAnswer(t *testing.T) {
+	t.Parallel()
+	const session = "ses_moves_while_starting"
+	var records *moveRecords
+	r := startUnansweredCreate(t, session, func(rig *sessionConsumerRig) { records = followMoves(t, rig) })
+	look := r.unsent.Add(firstCreateLook(session))
+	r.fake.AwaitArmedAt(t, "the relay's first look for the consumer", look)
+	records.put(t, session, moveOpen)
+	r.fake.Set(look)
+	if !r.relays.runs.wait(testwait.Context(t)) {
+		t.Fatal("the relay still looks for the consumer of a session that another path serves")
+	}
+	r.refusedSubscribe(t, consumerRegistration(session, "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, "path_elsewhere")
+	if !r.deps.consumers.consumers.CreateUnderWay(session) {
+		t.Fatal("the create is settled, want it under way: nothing above was asked beside it")
+	}
+}
+
 func TestTheConsumerGoesOnceTheRecordPermitsIt(t *testing.T) {
 	t.Parallel()
 	const session = "ses_consumer_goes"
@@ -514,7 +532,7 @@ func TestASessionBackFromAnotherPathCountsNoRestartOfItsConsumer(t *testing.T) {
 	rig.relays.setOwned(true)
 	standIn := startSessionStandIn(t, rig.url, session, answerDone)
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
-	first, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+	first, handled := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
 	standIn.next(t, first)
 	if !delivery.looks.remembers(session) {
 		t.Fatal("the listener remembers no consumer of the session before the move")
@@ -525,6 +543,9 @@ func TestASessionBackFromAnotherPathCountsNoRestartOfItsConsumer(t *testing.T) {
 	delivery.handedOver.work.Wait()
 	rig.requireNoConsumer(t, session)
 
+	if noted, err := delivery.consumers.NoteStart(testwait.Context(t), session, handled+1); !noted || err != nil {
+		t.Fatalf("the note of the place that a move back leaves = %t, %v", noted, err)
+	}
 	records.put(t, session, moveEnded(native.SideLegacy, true))
 	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
 	second, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
@@ -1144,8 +1165,9 @@ func (r *edgeRig) subscribeOn(t *testing.T, session, path string) *httptest.Resp
 	if path != "ended" {
 		says.StoredPathPlace = new(int64(0))
 	}
-	r.broker.Says("access-token-of-"+session, says)
-	return r.subscribe(t, "access-token-of-"+session, session)
+	token := "access-token-at-" + path + "-of-" + session
+	r.broker.Says(token, says)
+	return r.subscribe(t, token, session)
 }
 
 func TestATokensWordOnThePathStopsTheDeliveryThatRuns(t *testing.T) {
