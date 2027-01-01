@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { pageLabelChip, pageMarkBg, statusPill, surfaceMutedStrongBg } from "../theme/classes";
 import {
   pageInkText,
