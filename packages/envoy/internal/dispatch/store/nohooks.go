@@ -38,6 +38,8 @@ func observeViewedBatch(context.Context, string) ([]*pgx.QueuedQuery, func(pgx.B
 	return nil, func(results pgx.BatchResults) (pgx.BatchResults, error) { return results, nil }
 }
 
+func observedSteps(_ context.Context, steps BeforeCommit) BeforeCommit { return steps }
+
 type openHooks struct{}
 
 func (*openHooks) check(failed error) error { return failed }
