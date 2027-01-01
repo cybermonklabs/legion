@@ -2784,6 +2784,22 @@ test("the head's priority of an issue with no priority says so in its name at ev
   }
 });
 
+// SLOW(>=2s): one question seeded and its card opened, then the pointer put on two controls of its head.
+test("under the pointer, the priority and Snooze in a card's head stand out from the head's ground", async ({
+  page,
+}) => {
+  await createProject({ key: "CARD", name: "Card" });
+  const issue = await createIssue({ priority: 1, project: "CARD", title: "Hand the lease back" });
+  const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
+  const head = (await openCard(page, 1440, ask.id)).locator("[data-ask-card-head]");
+  await expect(head, "the head's ground").toHaveCSS("background-color", "rgb(239, 237, 234)");
+  for (const mark of ["[data-issue-priority]", "[data-inbox-snooze]"]) {
+    const control = head.locator(mark);
+    await control.hover();
+    await expect.soft(control, mark).toHaveCSS("background-color", "rgb(221, 216, 207)");
+  }
+});
+
 // SLOW(>=2s): a question on an issue that takes its priority from its parent seeded, its card read at 1440, 1024 and 390 px.
 test("an inherited priority's origin is centred on the priority it follows and stands clear of the urgency word, and the priority's description still names it", async ({
   page,

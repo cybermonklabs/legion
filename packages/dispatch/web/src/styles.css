@@ -320,6 +320,10 @@ html[data-issue-page-drawn] {
   }
 }
 
+[data-ask-card-head] button[data-design-focus][aria-haspopup="listbox"] {
+  --color-surface-hover: var(--color-page-hair);
+}
+
 @media (width >= 48rem) and (any-pointer: coarse) {
   [data-ask-head-controls] [data-inbox-mark]::before {
     content: "";
