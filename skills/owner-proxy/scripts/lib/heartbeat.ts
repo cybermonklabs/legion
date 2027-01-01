@@ -156,8 +156,7 @@ export async function sendHeartbeat(
   config: ReportConfig,
   history: MonitoringHistory,
   session: string,
-  now: number,
-  localOnly = false
+  now: number
 ) {
   const identity = {
     owner: config.owner.github.toLowerCase(),
@@ -165,34 +164,28 @@ export async function sendHeartbeat(
     session,
     node: process.env.AGENT_SESSION_NODE_NAME,
   };
-  await runMonitoring(
-    config,
-    history,
-    "heartbeat",
-    async () => {
-      const result = await captureCommand(
-        [
-          "agent-secrets",
-          "DATADOG_HOST_INTAKE=DD_API_KEY",
-          "--wait",
-          "0s",
-          "--reason",
-          "Owner proxy: send Datadog heartbeat",
-          "--",
-          process.execPath,
-          `${import.meta.dir}/datadog-monitoring.ts`,
-          "heartbeat",
-        ],
-        { timeoutMs: 30_000, stdin: JSON.stringify(heartbeatSeries(identity, now)) }
+  await runMonitoring(config, history, "heartbeat", async () => {
+    const result = await captureCommand(
+      [
+        "agent-secrets",
+        "DATADOG_HOST_INTAKE=DD_API_KEY",
+        "--wait",
+        "0s",
+        "--reason",
+        "Owner proxy: send Datadog heartbeat",
+        "--",
+        process.execPath,
+        `${import.meta.dir}/datadog-monitoring.ts`,
+        "heartbeat",
+      ],
+      { timeoutMs: 30_000, stdin: JSON.stringify(heartbeatSeries(identity, now)) }
+    );
+    if (result.code !== 0) {
+      throw new Error(
+        result.timedOut ? "Datadog call timed out" : `Datadog call exited ${result.code}`
       );
-      if (result.code !== 0) {
-        throw new Error(
-          result.timedOut ? "Datadog call timed out" : `Datadog call exited ${result.code}`
-        );
-      }
-    },
-    localOnly
-  );
+    }
+  });
   return { heartbeat: new Date(now).toISOString(), ...identity };
 }
 

@@ -1,3 +1,7 @@
+import { installMonitoringPublishFixture } from "./monitoring.ts";
+
+installMonitoringPublishFixture(process.env.FIXTURE_START_NONCE);
+
 interface SpawnOptions {
   cmd?: string[];
   env?: NodeJS.ProcessEnv;

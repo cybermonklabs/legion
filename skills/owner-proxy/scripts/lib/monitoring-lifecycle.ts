@@ -24,15 +24,25 @@ function transitionNonce(entry: ProxyEntry) {
   return hex.slice(0, 32).replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, "$1-$2-$3-$4-$5");
 }
 
-function published(records: readonly ProxyEntry[], nonce: string) {
-  return records.some(
+function publishedNonce(records: readonly ProxyEntry[], nonce: string) {
+  const published = records.findLast(
     (entry) =>
       entry.kind === "proxy" && entry.type === "report" && entry.downtime_published === nonce
   );
+  if (published) {
+    return typeof published.downtime_marker_nonce === "string"
+      ? published.downtime_marker_nonce
+      : nonce;
+  }
 }
 
-async function publishAndRecord(config: ReportConfig, ledger: Ledger, nonce: string) {
-  await publishDowntime(config.owner.github.toLowerCase(), nonce);
+async function publishAndRecord(
+  config: ReportConfig,
+  ledger: Ledger,
+  nonce: string,
+  markerNonce = nonce
+) {
+  await publishDowntime(config.owner.github.toLowerCase(), markerNonce);
   const session = proxySession();
   await ledger.append(
     newEntry({
@@ -41,6 +51,7 @@ async function publishAndRecord(config: ReportConfig, ledger: Ledger, nonce: str
       session,
       actor: session,
       downtime_published: nonce,
+      ...(markerNonce !== nonce && { downtime_marker_nonce: markerNonce }),
     })
   );
 }
@@ -56,7 +67,7 @@ async function pulse(
   const nonce =
     typeof start.downtime_nonce === "string" ? start.downtime_nonce : transitionNonce(start);
   const sessions = new Set([session, start.session]);
-  const ready = published(records, nonce);
+  const ready = publishedNonce(records, nonce);
   const lifecycle = await runMonitoring(config, history, "route", () =>
     routeHeartbeat(config, sessions, history)
   ).catch((error: unknown) => {
@@ -67,10 +78,10 @@ async function pulse(
   await sendHeartbeat(config, history, session, now);
   await runMonitoring(config, history, "start", async () => {
     if (ready) {
-      await publishDowntime(config.owner.github.toLowerCase(), nonce);
+      await publishDowntime(config.owner.github.toLowerCase(), ready);
     } else {
-      await proveDowntime(config, "start", nonce, sessions, history, lifecycle);
-      await publishAndRecord(config, ledger, nonce);
+      const marker = await proveDowntime(config, "start", nonce, sessions, history, lifecycle);
+      await publishAndRecord(config, ledger, nonce, marker);
     }
   });
 }
@@ -100,16 +111,16 @@ async function monitorStop(
   if (active || !stop) return;
   const legacy = legacyRequest(records, start);
   const nonce = legacy?.nonce ?? transitionNonce(stop);
-  if (published(records, nonce)) return;
+  if (publishedNonce(records, nonce)) return;
   if (!explicit && stop.owner_requested !== true && !legacy) {
     const prior = await provenLegacyStop(config, stop, session);
-    if (prior && !published(records, prior)) await publishAndRecord(config, ledger, prior);
+    if (prior && !publishedNonce(records, prior)) await publishAndRecord(config, ledger, prior);
     return;
   }
   let proved = false;
   try {
     await runMonitoring(config, history, "stop", async () => {
-      await proveDowntime(
+      const marker = await proveDowntime(
         config,
         "stop",
         nonce,
@@ -117,12 +128,12 @@ async function monitorStop(
         history
       );
       proved = true;
-      await publishAndRecord(config, ledger, nonce);
+      await publishAndRecord(config, ledger, nonce, marker);
     });
   } catch (error) {
     if (explicit || error instanceof WakeDeadlineExceeded) throw error;
     console.error(String(error));
-    if (!proved) await sendHeartbeat(config, history, session, now, true);
+    if (!proved) await sendHeartbeat(config, history, session, now);
   }
 }
 

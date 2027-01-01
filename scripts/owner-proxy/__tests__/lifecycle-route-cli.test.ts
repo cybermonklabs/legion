@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { dirname, join } from "node:path";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { createHeartbeatFixture } from "./fixtures/heartbeat.ts";
 
 test("the CLI publishes the route before intake and authorizes start only after a successful point", async () => {
@@ -44,6 +46,42 @@ test("a hidden in-flight route uses the same marker and key after process restar
   expect(fixture.markers().filter((marker) => marker.includes(" route "))).toHaveLength(1);
   expect((await fixture.run("wake")).exit).toBe(0);
   expect(fixture.markerAttempts().filter(({ body }) => body.includes(" route "))).toEqual(attempts);
+});
+
+test("a file destination replaces an expired route without replaying the old marker", async () => {
+  await Promise.all(
+    [true, false].map(async (alreadyWritten) => {
+      using fixture = createHeartbeatFixture();
+      const identity = { kind: "proxy", session: fixture.session, actor: fixture.session };
+      const start = "10000000-0000-4000-8000-000000000004";
+      const old = fixture.expiredMarkerCheckpoint(
+        "route",
+        "10000000-0000-4000-8000-000000000005",
+        "ALERTS-93"
+      );
+      await openLedger(fixture.config.ledger).appendBatch([
+        newEntry({ ...identity, type: "start", state: "running", downtime_nonce: start }),
+        newEntry({ ...identity, type: "report", downtime_published: start }),
+        old.entry,
+      ]);
+      fixture.seedMarker(`owner-proxy example-owner start ${start} ALERTS-91`);
+      fixture.seedMarker(
+        "owner-proxy example-owner route 10000000-0000-4000-8000-000000000006 ALERTS-91"
+      );
+      if (alreadyWritten) fixture.seedMarker(old.body);
+      fixture.config.report_to = `file:${join(dirname(fixture.configPath), "new-report.md")}`;
+      fixture.saveConfig();
+
+      expect((await fixture.run("wake")).exit).toBe(0);
+      expect(fixture.markers().at(-1)).toMatch(/^owner-proxy example-owner route [\w-]+ -$/);
+      const routes = fixture.markerAttempts().filter(({ body }) => body.includes(" route "));
+      expect(routes).toHaveLength(1);
+      expect(routes[0]?.key).not.toBe(old.key);
+      expect(fixture.markers().filter((body) => body === old.body)).toHaveLength(
+        alreadyWritten ? 1 : 0
+      );
+    })
+  );
 });
 
 test.each([true, false])(

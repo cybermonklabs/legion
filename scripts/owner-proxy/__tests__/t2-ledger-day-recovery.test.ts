@@ -12,6 +12,7 @@ const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import
 const preload = new URL("./fixtures/t2-ledger-day-recovery-transport.ts", import.meta.url).pathname;
 const owner = "00000000-0000-0000-0000-000000000001";
 const successor = "00000000-0000-0000-0000-000000000002";
+const startNonce = "00000000-0000-4000-8000-000000000003";
 const path = "/api/v1/projects/PROBE/artifacts";
 const comments = "/api/v1/issues/PROBE-9/comments";
 const day = "2026-12-30";
@@ -61,8 +62,20 @@ async function probe(
     at: `${prior}T23:59:00.000Z`,
     event_cursor: 0,
     grants: [],
+    downtime_nonce: startNonce,
   });
-  put(prior, `# Owner proxy record ${prior}\n\n## proxy\n\n${renderEntry(start)}\n`);
+  const published = newEntry({
+    type: "report",
+    kind: "proxy",
+    session: owner,
+    actor: owner,
+    at: `${prior}T23:59:01.000Z`,
+    downtime_published: startNonce,
+  });
+  put(
+    prior,
+    `# Owner proxy record ${prior}\n\n## proxy\n\n${renderEntry(start)}\n\n${renderEntry(published)}\n`
+  );
   const posts: { path: string; key: string | undefined; body: Body }[] = [];
   const receipts: {
     id: string;
@@ -189,6 +202,7 @@ async function probe(
     ...attestDispatchFixture(directory, server.origin),
     XDG_STATE_HOME: directory,
     OWNER_PROXY_DOWNTIME_ISSUE: "PROBE-8",
+    FIXTURE_START_NONCE: startNonce,
   };
   async function wake(at: string, session: string) {
     const firstRequest = requests.length;
