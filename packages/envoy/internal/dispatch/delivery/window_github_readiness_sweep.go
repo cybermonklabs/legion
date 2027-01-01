@@ -505,6 +505,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	if len(subjects) == 0 {
 		return nil, nil
 	}
+	pulls := make([]windowGitHubPull, 0, len(subjects))
 	if err := r.settleSeededChangeRequests(ctx, repo, subjects, cost); err != nil {
 		return nil, err
 	}
@@ -539,6 +540,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		} else if p.State == "OPEN" {
 			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
 		}
+		pulls = append(pulls, p)
 		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation)
 		if err != nil {
 			return nil, err
@@ -552,6 +554,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			}
 		}
 	}
+	r.markReviewsSeen(ctx, repo.full, pulls)
 	return incomplete, nil
 }
 
