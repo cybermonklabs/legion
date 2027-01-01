@@ -1,6 +1,6 @@
 import { afterEach, expect, jest, spyOn } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -2813,6 +2813,78 @@ for (const [change, targets] of Object.entries(ACCESS_CHANGES)) {
     }
   });
 }
+
+test("under Agents, when the connection is lost and the open handoff's text cannot be read again for another reason, the pane keeps its head and says that it could not load the handoff", async () => {
+  const listReads = spyOn(api, "listHandoffs").mockResolvedValue([OPEN_HANDOFF]);
+  const detailReads = spyOn(api, "getHandoff").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "internal" })
+  );
+  const client = seededClient({ handoffs: [OPEN_HANDOFF] });
+  const restore = drawOpenHandoff(client, 1_440);
+  try {
+    await handoffSays("Written before");
+    const head = paneHead();
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    expect(await screen.findByText("Could not load the handoff.")).toBeVisible();
+    expect(paneHead()).toBe(head);
+    expect(screen.queryByText("Written before")).toBeNull();
+  } finally {
+    restore();
+    detailReads.mockRestore();
+    listReads.mockRestore();
+  }
+});
+
+test("under Agents, when the connection is lost and neither the handoffs nor the open handoff's text can be read again, the pane says that it could not load the thread", async () => {
+  const listReads = spyOn(api, "listHandoffs").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "internal" })
+  );
+  const detailReads = spyOn(api, "getHandoff").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "internal" })
+  );
+  const client = seededClient({ handoffs: [OPEN_HANDOFF] });
+  const restore = drawOpenHandoff(client, 1_440);
+  try {
+    await handoffSays("Written before");
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    expect(await screen.findByText("Could not load this thread.")).toBeVisible();
+    expect(screen.queryByText("Written before")).toBeNull();
+  } finally {
+    restore();
+    detailReads.mockRestore();
+    listReads.mockRestore();
+  }
+});
+
+test("under Agents, while the page has no connection after a gap, the open handoff keeps its head and says that it loads", async () => {
+  const listReads = spyOn(api, "listHandoffs").mockResolvedValue([OPEN_HANDOFF]);
+  const detailReads = spyOn(api, "getHandoff").mockResolvedValue(handoffRead("Read again"));
+  const client = seededClient({ handoffs: [OPEN_HANDOFF] });
+  const restore = drawOpenHandoff(client, 1_440);
+  try {
+    await handoffSays("Written before");
+    const head = paneHead();
+
+    act(() => onlineManager.setOnline(false));
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(screen.queryByText("Written before")).toBeNull());
+    await afterFrameAndTasks();
+    expect(screen.getByText("Loading handoff…")).toBeVisible();
+    expect(paneHead()).toBe(head);
+    expect(detailReads).not.toHaveBeenCalled();
+
+    act(() => onlineManager.setOnline(true));
+    await handoffSays("Read again");
+    expect(paneHead()).toBe(head);
+  } finally {
+    act(() => onlineManager.setOnline(true));
+    restore();
+    detailReads.mockRestore();
+    listReads.mockRestore();
+  }
+});
 
 test("away from the top of the list, Jump to latest counts the rows since the issue was read and takes the reader back to the newest", async () => {
   const client = seededClient({
