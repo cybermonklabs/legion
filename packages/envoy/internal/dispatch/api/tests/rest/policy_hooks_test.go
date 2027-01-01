@@ -124,7 +124,9 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		for _, route := range requestkit.MountRowForTest(row) {
 			hold(route, core.RouteRowPolicyForTest(row), row.Query, row.Body, row.Shape.Response)
 			for index, entry := range route.Entries {
-				hold(entry.Route, core.RouteRowPolicyForTest(entries[index]), entries[index].Query, entries[index].Body, entries[index].Shape.Response)
+				stated := entries[index]
+				stated.Versions = core.OnlyV2ForTest
+				hold(entry.Route, core.RouteRowPolicyForTest(stated), stated.Query, stated.Body, stated.Shape.Response)
 			}
 		}
 	}

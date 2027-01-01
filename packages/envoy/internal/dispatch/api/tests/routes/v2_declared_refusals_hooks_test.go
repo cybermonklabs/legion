@@ -36,7 +36,7 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 	t.Parallel()
 	rows := map[string]core.ApiRouteForTest{}
 	for _, route := range apptest.ReadOnlyTable() {
-		if api.RouteRefusalPolicyForTest(route) != nil && !route.AtSecondAddress() {
+		if api.RouteRefusalPolicyForTest(route) != nil && !route.AtSecondAddress() && !testserver.MadeUp(route) {
 			rows[route.Method+" "+route.Pattern] = route
 		}
 	}

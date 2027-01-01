@@ -105,7 +105,7 @@ func TestARouteWithCasesTakesAsOfForTheCasesThatAnswerAPastTime(t *testing.T) {
 }
 
 // A read-only token with a cut is answered at its cut by the case that answers a past time, and
-// refused by the other cases of the route, each by its own name.
+// refused by the other cases, in the name of the address that the token called.
 func TestATokenWithACutIsAnsweredByTheCasesThatAnswerAPastTime(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules, TestHooks: true})
@@ -133,7 +133,7 @@ func TestATokenWithACutIsAnsweredByTheCasesThatAnswerAPastTime(t *testing.T) {
 					t.Errorf("%s %s with %d handler runs, want 403 %s and none", name, why, len(recorder.Runs), contracts.DispatchReadOnlyToken)
 				}
 			case cutHoldsNoPast:
-				if why := testserver.CutTokenRefusalDifference(response, cut, name); why != "" || len(recorder.Runs) != 0 {
+				if why := testserver.CutTokenRefusalDifference(response, cut, route.Method+" "+route.Pattern); why != "" || len(recorder.Runs) != 0 {
 					t.Errorf("%s %s with %d handler runs, want 403 %s and none", name, why, len(recorder.Runs), contracts.DispatchAsOfTokenNotServed)
 				}
 				refused++

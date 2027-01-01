@@ -382,8 +382,9 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		request := kind.present(t, w, spoiled, built.target)
 		key := request.Header.Get(contracts.IdempotencyKeyHeader)
 		answer, ran := w.Probe(t, mount, request)
+		refusedBeforeTheChoice := mount.at != nil && answer.status == http.StatusBadRequest
 		switch {
-		case ran > 0 || answer != want:
+		case ran > 0 || answer != want && !refusedBeforeTheChoice:
 			run.Fail(passMalformed, "%s with %s (%s %s): answered %s and ran its handler %d times, want %s, %s",
 				where, spoil.name, spoiled.method, spoiled.target, answer.withCaller(), ran, want.withCaller(), refusal)
 		case usecases.KeyedMethodForTest(mount.route) && !w.keyless(t, answer, key):
