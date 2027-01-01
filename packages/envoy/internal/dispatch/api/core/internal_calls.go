@@ -34,6 +34,13 @@ func (address InternalAddress) Stated() bool {
 	return len(address.Programs) > 0 || address.Method != "" || address.Pattern != ""
 }
 
+// The programs of one project, of the search and of the whole deployment that call it.
+const (
+	PrivacyStore  Program = "a store that holds a copy"
+	SearchMeasure Program = "scripts/search-measure"
+	Operators     Program = "the operators"
+)
+
 // RowAddress is the method and the pattern that a row declares, without the prefix.
 type RowAddress struct {
 	Method  string

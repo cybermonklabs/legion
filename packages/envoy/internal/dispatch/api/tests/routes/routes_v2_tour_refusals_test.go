@@ -115,6 +115,12 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "no window", Change: refusalWithoutWindow, Code: apicode.SearchRecordsWindowOver24Hours},
 		{Name: "a window of 24 hours and one second", Change: refusalWindowOverADay, Code: apicode.SearchRecordsWindowOver24Hours},
 	},
+	"GET /api/internal/search-records": {
+		{Name: "an after that is no time and id", Change: refusalQuery("after", "yesterday"), Code: apicode.PositionInvalid},
+		{Name: "no window", Change: refusalWithoutWindow, Code: apicode.SearchRecordsWindowOver24Hours},
+		{Name: "a window of 24 hours and one second", Change: refusalWindowOverADay, Code: apicode.SearchRecordsWindowOver24Hours},
+		{Name: "an include that is not coverage", Change: refusalQuery("include", "everything"), Code: apicode.InvalidQuery},
+	},
 	"POST /api/v2/search-records/{id}/opened-hits": {
 		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SearchRecordNotFound},
 		{Name: "another person's search", Change: refusalAsBob, Code: apicode.SearchRecordNotYours},

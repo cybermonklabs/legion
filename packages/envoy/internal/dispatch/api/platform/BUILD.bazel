@@ -20,6 +20,7 @@ go_library(
         "request_invocations.go",
         "request_key_received.go",
         "request_keys.go",
+        "route_api_internal_server-processes+get.go",
         "route_api_v1_dashboard_builds+get.go",
         "route_api_v1_limits+get.go",
         "route_api_v1_writes_~test_slow+post.go",

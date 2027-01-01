@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	rumForwardPath = "/api/v2/rum/forward"
-	rumIntakePath  = "/api/v2/rum"
+	rumForwardPath         = "/api/v2/rum/forward"
+	internalRUMForwardPath = "/api/internal/rum/forward"
+	rumIntakePath          = "/api/v2/rum"
 
 	maxRUMBodyBytes = 3*(256+16)*1024 + 49
 )

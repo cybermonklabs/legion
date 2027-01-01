@@ -171,6 +171,9 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			if exempt && (response.Code == http.StatusForbidden || response.Code == http.StatusNotFound) {
 				continue
 			}
+			if sent, err := url.Parse(one.call.Target); err == nil && countsEveryProject(route, sent.Query()) && refusalCode(response) == apicode.NotFound.Name() {
+				continue
+			}
 			nobodys := func() *httptest.ResponseRecorder {
 				return w.read(reader, route, w.f.NobodysCall(one.call), one.headers)
 			}
@@ -339,6 +342,7 @@ var sightKinds = map[string]string{
 	"GET /api/v1/search":                    "ask comment document issue message",
 	"GET /api/v1/search-records":            "ask document issue",
 	"GET /api/v2/search-records":            "ask document issue",
+	"GET /api/internal/search-records":      "ask document issue",
 	"GET /api/v2/search-results":            "ask comment document issue message",
 	"GET /api/v1/search/results":            "ask comment document issue message",
 }

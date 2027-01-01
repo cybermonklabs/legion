@@ -39,6 +39,11 @@ func miscTourSteps() []TourStep {
 	window := func() (string, string) {
 		return apitest.DriveClock(-time.Hour, time.RFC3339), apitest.DriveClock(time.Minute, time.RFC3339)
 	}
+	searchRecords := func(t *testing.T, tour *RouteTour) TourRequest {
+		tour.searchRecord(t)
+		from, to := window()
+		return TourRequest{Query: url.Values{"from": {from}, "to": {to}, "real_callers": {"true"}, "limit": {"10"}}, As: alice}
+	}
 	referencedBy := func(surface string, page url.Values) func(*testing.T, *RouteTour) TourRequest {
 		return func(t *testing.T, tour *RouteTour) TourRequest {
 			query := url.Values{
@@ -194,11 +199,7 @@ func miscTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/search-records", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				tour.searchRecord(t)
-				from, to := window()
-				return TourRequest{Query: url.Values{"from": {from}, "to": {to}, "real_callers": {"true"}, "limit": {"10"}}, As: alice}
-			},
+			Setup: searchRecords,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/search-records", Name: "the newest page below a position", Status: http.StatusOK,
@@ -207,6 +208,18 @@ func miscTourSteps() []TourStep {
 				before := apitest.DriveClock(time.Minute, time.RFC3339Nano) + "," + uuid.NewString()
 				from, to := window()
 				return TourRequest{Query: url.Values{"from": {from}, "to": {to}, "before": {before}, "source": {"/api/v2/search-results"}, "limit": {"2"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search-records", Internal: true, Status: http.StatusOK,
+			Setup: searchRecords,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search-records", Internal: true, Name: "with the search coverage", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				request := searchRecords(t, tour)
+				request.Query.Set("include", "coverage")
+				return request
 			},
 		},
 		{
