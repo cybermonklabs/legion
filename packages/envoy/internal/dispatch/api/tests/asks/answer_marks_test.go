@@ -87,12 +87,14 @@ func (send marksSender) one(t *testing.T, event int64) answerMarkRow {
 	return page.Items[0]
 }
 
-func (send marksSender) requireNothingMarked(t *testing.T, after string) {
+func (send marksSender) requireNoPinOrAgreement(t *testing.T, after string) {
 	t.Helper()
-	response := send(t, http.MethodGet, "/api/v2/me/marks", nil)
-	apitest.RequireTaken(t, "read every mark", response, http.StatusOK)
-	if page := apitest.DecodeBody[answerMarks](t, response); page.Total != 0 {
-		t.Errorf("after %s the marks are %s, want none", after, response.Body)
+	for _, kind := range []string{"issue", "answer"} {
+		response := send(t, http.MethodGet, "/api/v2/me/marks?kind="+kind, nil)
+		apitest.RequireTaken(t, "read every mark of the kind "+kind, response, http.StatusOK)
+		if page := apitest.DecodeBody[answerMarks](t, response); page.Total != 0 {
+			t.Errorf("after %s the marks are %s, want none", after, response.Body)
+		}
 	}
 }
 
@@ -176,7 +178,7 @@ func TestAnAgreementThatIsRefusedLeavesItsWholeListUnwritten(t *testing.T) {
 	} {
 		pin := map[string]any{"kind": "issue", "id": issue.Key, "pinned": true}
 		apitest.ExpectRefusal(t, what, alice.patch(t, pin, agreed(good, true), refused.mark), refused.status, refused.code, refused.says)
-		alice.requireNothingMarked(t, what)
+		alice.requireNoPinOrAgreement(t, what)
 	}
 }
 
@@ -193,7 +195,7 @@ func TestOnlyTheAnswerThatTheAskHoldsNowIsAgreedWithThroughTheMarks(t *testing.T
 
 	pin := map[string]any{"kind": "issue", "id": issue.Key, "pinned": true}
 	apitest.ExpectRefusal(t, "agree with the replaced answer", bob.patch(t, pin, agreed(replaced, true)), http.StatusConflict, "ANSWER_NOT_CURRENT", strconv.FormatInt(replaced, 10))
-	bob.requireNothingMarked(t, "the refused agreement")
+	bob.requireNoPinOrAgreement(t, "the refused agreement")
 	apitest.ExpectRefusal(t, "take the mark off the replaced answer", alice.patch(t, agreed(replaced, false)), http.StatusConflict, "ANSWER_NOT_CURRENT", strconv.FormatInt(replaced, 10))
 	if mark := alice.one(t, replaced); !*mark.Agreed {
 		t.Fatalf("alice's mark on the replaced answer = %+v, want it where she put it", mark)
