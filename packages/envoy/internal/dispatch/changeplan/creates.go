@@ -39,10 +39,11 @@ func (p *planner) createValues() error {
 	if err != nil {
 		return err
 	}
-	named, err := p.labelsNamed()
+	named, err := p.labelChoices()
 	if err != nil {
 		return err
 	}
+	words := p.unnamedWords(named)
 	fresh := slices.DeleteFunc(named, func(word string) bool { return slices.Contains(labels, word) })
 	questions := map[string]agentloop.Question{}
 	for index := range p.created {
@@ -70,6 +71,9 @@ func (p *planner) createValues() error {
 		}
 		for _, word := range fresh {
 			questions["fresh:"+id+":"+word] = noul("Is `%s` itself the name of a label or tag that `request` asks to give the new issue `new_issues.%s`?", word, id)
+		}
+		if len(words) != 0 {
+			questions["word:"+id] = wordQuestion(words, "the new issue `new_issues."+id+"`")
 		}
 	}
 	if len(p.created) > 1 {
@@ -147,6 +151,9 @@ func (p *planner) createValues() error {
 			if found["fresh:"+id+":"+word].Noul > clearly {
 				carried = append(carried, word)
 			}
+		}
+		if word := wordLabelled(found["word:"+id]); word != "" && !slices.Contains(carried, word) {
+			carried = append(carried, word)
 		}
 		if len(carried) != 0 {
 			arguments["labels"] = carried
