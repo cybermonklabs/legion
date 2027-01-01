@@ -747,6 +747,7 @@ func TestQuietMessagesKeepTheirOrderAlsoAfterARefusal(t *testing.T) {
 func TestMessagesWaitShortlyWhileAdmissionIsClosed(t *testing.T) {
 	for _, when := range []string{"before the steer", "before the prompt"} {
 		t.Run(when, func(t *testing.T) {
+			t.Parallel()
 			h := startHub(t)
 			asks := 3
 			if h.closed = when == "before the steer"; !h.closed {
