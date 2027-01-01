@@ -520,7 +520,7 @@ func walkedCopyWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConf
 }
 
 func keptCopyWakesItsRole(cfg listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, now time.Time) bool {
-	if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
+	if now.Sub(bus.KeptCopyStart(stored)) > max(0, bus.KeptCopyWindow(stored, listenerRoleKeepWindow)-roleKeepWakeMargin) {
 		return false
 	}
 	item, reaches := readKeptCopy(cfg, stored, role)

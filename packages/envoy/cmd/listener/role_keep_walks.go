@@ -354,7 +354,7 @@ func (w *keptWalks) found(walk *keptCopyWalk, stored bus.StoredMessage) {
 		walk.cursors[stored.Subject] = append(walk.cursors[stored.Subject], stored.Sequence)
 		return
 	}
-	walk.last = walkedKeptCopy{KeptPosition: bus.KeptPosition{Sequence: stored.Sequence, Stored: stored.Time}, window: keptCopyWindow(stored)}
+	walk.last = walkedKeptCopy{KeptPosition: bus.KeptPosition{Sequence: stored.Sequence, Stored: stored.Time}, window: bus.KeptCopyWindow(stored, listenerRoleKeepWindow)}
 	walk.copies++
 	if walk.lanes == nil {
 		walk.lanes = make(map[string]map[time.Duration][]walkedKeptCopy)

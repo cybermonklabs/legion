@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -182,12 +181,7 @@ func countedElsewhere(pass native.RolePassRequest, envelope contracts.Envelope, 
 }
 
 func isOutboxEvent(envelope contracts.Envelope) bool {
-	return bus.ClassifyKeptCopy(envelope) == bus.KeptCopyOutbox && namesDispatchEvent(envelope)
-}
-
-func namesDispatchEvent(envelope contracts.Envelope) bool {
-	_, err := strconv.ParseUint(envelope.SourceEventID, 10, 63)
-	return err == nil
+	return bus.ClassifyKeptCopy(envelope) == bus.KeptCopyOutbox && bus.NamesDispatchEvent(envelope.SourceEventID)
 }
 
 func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequest, error) {
@@ -277,14 +271,14 @@ func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
 }
 
 func (s *roleSend) repeatOfKept(cfg listenerDeliveryHandlerConfig, stored bus.StoredMessage) *keptRoleCopy {
-	if keptCopyExpired(cfg.now(), stored) {
+	if bus.KeptCopyExpired(cfg.now(), stored, listenerRoleKeepWindow) {
 		return nil
 	}
 	held, reaches := readKeptCopy(cfg, stored, s.role)
 	if !reaches || held.DedupeKey != s.item.DedupeKey || !s.sender.repeats(held) {
 		return nil
 	}
-	return &keptRoleCopy{item: held, until: keptCopyDeadline(stored).UnixMilli(), sequence: stored.Sequence, repeat: true}
+	return &keptRoleCopy{item: held, until: bus.KeptCopyDeadline(stored, listenerRoleKeepWindow).UnixMilli(), sequence: stored.Sequence, repeat: true}
 }
 
 type olderKept struct {
@@ -376,7 +370,7 @@ func (s *roleSend) reportOlderKept() {
 	}
 	logger.LogEvent(slog.LevelWarn, "listener role send ended behind an older message that is kept for its role",
 		append(attrs, slog.Uint64("older_sequence", s.older.stored.Sequence),
-			slog.Duration("older_age", s.d.delivery.now().Sub(keptCopyStart(s.older.stored))))...)
+			slog.Duration("older_age", s.d.delivery.now().Sub(bus.KeptCopyStart(s.older.stored))))...)
 }
 
 func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, lane keptLane, seq uint64) bool {
