@@ -8559,7 +8559,7 @@ describe("executeDispatchTool", () => {
             attributes: [
               { name: "steps", kind: "string", value: "implementer" },
               { name: "skills", kind: "string[]", value: "[developing-ci]" },
-              { name: "docs", kind: "string[]", value: '["README.md",\n"docs/testing.md"]' },
+              { name: "docs", kind: "string[]", value: '["README.md",\n"CONTRIBUTING.md"]' },
             ],
           },
         ]
@@ -8572,7 +8572,7 @@ describe("executeDispatchTool", () => {
           "Document: dispatch://CORE-1/spec",
           "steps: implementer",
           'skills: "[developing-ci]"',
-          'docs: ["README.md","docs/testing.md"]',
+          'docs: ["README.md","CONTRIBUTING.md"]',
           "Changed in version: 2",
           "Text:",
           "Build the parser.",
