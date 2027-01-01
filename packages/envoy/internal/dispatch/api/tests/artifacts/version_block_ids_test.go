@@ -397,7 +397,7 @@ func TestAnEmptyVersionAnswersNoTree(t *testing.T) {
 }
 
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
-func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
+func TestAStoredTreeIsAnsweredAsItStandsWithItsIDs(t *testing.T) {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	text := "# Rolled\n\n" + apitest.UnshownText("Before.") + "\n\n:::callout{#rolled kind=\"note\" title=\"\"}\nFrom another build.\n:::\n"
@@ -409,7 +409,7 @@ func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
 		t.Fatalf("the version answers no markdown")
 	}
 	var tree map[string]any
-	if err := json.Unmarshal(pmdoc.DisplayTreeToStore(stored, pmdoc.DisplayVersion), &tree); err != nil {
+	if err := json.Unmarshal(pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), pmdoc.TextSum(stored), stored, pmdoc.DisplayVersion), &tree); err != nil {
 		t.Fatalf("decode the version's own tree: %v", err)
 	}
 	content, _ := tree["content"].([]any)
@@ -434,7 +434,7 @@ func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
 		t.Fatalf("encode the tree another build stored: %v", err)
 	}
 	if err := texttrees.For(database).StoreModeTrees(t.Context(), []texttrees.ModeTree{{
-		Key: texttrees.Key{Sum: pmdoc.TextSum(stored), Mode: pmdoc.DisplayVersion}, Tree: encoded,
+		Key: texttrees.Key{Sum: pmdoc.TextSum(stored), Mode: pmdoc.DisplayVersion}, Schema: pmdoc.ServedSchema(), Tree: encoded,
 	}}); err != nil {
 		t.Fatalf("store the tree another build wrote: %v", err)
 	}

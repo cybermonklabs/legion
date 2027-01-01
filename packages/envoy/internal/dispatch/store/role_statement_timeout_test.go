@@ -199,13 +199,11 @@ func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
 				if err != nil {
 					t.Fatalf("acquire pooled connection %d: %v", i, err)
 				}
+				t.Cleanup(conn.Release)
 				conns = append(conns, conn)
 			}
 			for i, conn := range conns {
 				requireStatementTimeout(t, "pooled connection "+strconv.Itoa(i+1)+" after the migrations", shownStatementTimeout(roleDefault), conn.QueryRow)
-			}
-			for _, conn := range conns {
-				conn.Release()
 			}
 		})
 	}

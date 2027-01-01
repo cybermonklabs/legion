@@ -262,7 +262,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			failed = true
 			continue
 		}
-		result, err := legionkit.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
+		result, err := legionkit.TaskReportDecision(workflow, attempt, workflow.TaskForAttempt(attempt), launch.Placement, facts, false, false)
 		if err != nil {
 			return nil, err
 		}
@@ -379,7 +379,7 @@ func settleImportedReview(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 	if !hasSource || !workflow.MatchesCurrentInputs(attempt) || !workflow.InputsCurrent(attempt) {
 		return nil
 	}
-	result, err := legionkit.TaskReportDecision(workflow, attempt, launch.Placement, receipt.Facts, false, false)
+	result, err := legionkit.TaskReportDecision(workflow, attempt, workflow.TaskForAttempt(attempt), launch.Placement, receipt.Facts, false, false)
 	if err != nil || result.Decision != "pass" {
 		return err
 	}

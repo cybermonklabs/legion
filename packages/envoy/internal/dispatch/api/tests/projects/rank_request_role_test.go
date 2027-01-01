@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -370,18 +371,18 @@ func TestARunOfAListReadsTheRankRevisionsOfItsReader(t *testing.T) {
 	} {
 		ctx := store.WithViewer(t.Context(), reader.viewer)
 		keys := slices.Sorted(maps.Keys(reader.want))
-		run := issues.NewIssueRunForTest(ctx, keys)
+		run := lists.NewIssueRunForTest(ctx, keys)
 		if err := reader.pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			batch := &pgx.Batch{}
-			issues.IssueRunQueueForTest(&run, batch)
+			lists.IssueRunQueueForTest(&run, batch)
 			return tx.SendBatch(ctx, batch).Close()
 		}); err != nil {
 			t.Fatalf("%s reads a run: %v", reader.name, err)
 		}
 		got := map[string]int64{}
 		for index, key := range keys {
-			var row issues.IssueSummaryRow
-			issues.IssueRunFillForTest(&run, index+1, apitest.BrokerTestProject, &row)
+			var row lists.IssueSummaryRow
+			lists.IssueRunFillForTest(&run, index+1, apitest.BrokerTestProject, &row)
 			got[key] = *row.Issue.RankRevision
 		}
 		if !maps.Equal(got, reader.want) {
