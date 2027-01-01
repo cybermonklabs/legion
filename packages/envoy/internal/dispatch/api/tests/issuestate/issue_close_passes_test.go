@@ -131,6 +131,7 @@ func newCloseRig(t *testing.T) *closeRig {
 		here := deps
 		here.Store, here.Identity = database, apitest.HeaderIdentity(database)
 		rig.closing = docs.New(here)
+		rig.closing.SetSettlementHoldForTest(apitest.PastTheRun)
 		rig.closing.AfterSettleLockForTest(func(room string) {
 			if room == rig.hooks.holdSettlementOf {
 				testwait.Span(t, time.Until(rig.hooks.budgetEnds)+time.Second, "the pass ends its budget by the clock while this document settles")
