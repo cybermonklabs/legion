@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The `responder` event of the live view of an agent can carry `reason`. With `too_many_views`, Dispatch has as many live views open as it can at the moment, and the view waits for room. The agent is not affected.
+time: 2026-12-30T20:28:53Z
+custom:
+  Issue: INFRA-8609

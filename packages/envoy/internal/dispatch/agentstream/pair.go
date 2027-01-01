@@ -232,6 +232,9 @@ func (p *Pair) Interrupt(send, reply context.Context, sessionID, turnID, _ strin
 	return frame, nil
 }
 
+// Connecting is false: a session of this source is asked without a connection of its own.
+func (p *Pair) Connecting(string) bool { return false }
+
 func anyAnswer(Frame) bool { return true }
 
 type setAnswer struct {
@@ -324,6 +327,13 @@ func (p *Pair) isUp(set int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.up[set]
+}
+
+// Up tells whether the stream's connection to the set at index set (0 the first, 1 the second) reaches its
+// servers, as the stream judges it before it asks that set. It takes no lock of nats.go, so it does not wait
+// while nats.go dials the set again. Before the stream has first looked at the set, it answers false.
+func (p *Pair) Up(set int) bool {
+	return p.isUp(set)
 }
 
 func notAnswered(failed [2]error) error {

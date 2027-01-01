@@ -120,6 +120,8 @@ func (m *Memory) Interrupts(sessionID string) []string {
 	return slices.Clone(m.interruptSeen[sessionID])
 }
 
+func (m *Memory) Connecting(string) bool { return false }
+
 func (m *Memory) Watch(sessionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

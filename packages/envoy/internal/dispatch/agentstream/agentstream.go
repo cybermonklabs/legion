@@ -29,12 +29,16 @@ type Source interface {
 	History(ctx context.Context, sessionID, before string) (Frame, error)
 	Interrupt(send, reply context.Context, sessionID, turnID, writer string) (Frame, error)
 	Watch(sessionID string) error
+	Connecting(sessionID string) bool
 	Disconnected(sessionID string) <-chan struct{}
 }
 
 var ErrNoResponder = errors.New("agent stream: no responder on the session's control subject")
 
-// ErrConnecting: the request ended while the session was still being connected to.
+// ErrTooManyViews: Dispatch has as many live views open as it can, so nothing was sent to the session.
+var ErrTooManyViews = errors.New("agent stream: too many live views are open")
+
+// ErrConnecting: the request ended while Source.Connecting was still true.
 var ErrConnecting = errors.New("agent stream: still connecting to the session")
 
 var ErrNoAnswer = errors.New("agent stream: no answer before the deadline")
@@ -266,6 +270,9 @@ func readAnswer(answer *nats.Msg) (Frame, error) {
 	}
 	return answer.Data, nil
 }
+
+// Connecting is false: a session of this source is asked without a connection of its own.
+func (n *NATS) Connecting(string) bool { return false }
 
 func (n *NATS) Watch(sessionID string) error {
 	if err := n.conn.Publish(contracts.AgentStreamControlSubject(sessionID), []byte(controlWatch)); err != nil {
