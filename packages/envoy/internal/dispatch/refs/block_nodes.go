@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -756,12 +755,6 @@ func (b BlockIndexing) queueRehomed(batch *store.WriteBatch) {
 		set node_kind = p.node_kind, node_address = p.node_address
 		from p where `+isNamedLink+`
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, nodeKinds, nodeAddresses)
-}
-
-func PlaceBlocks(refKey string, blocks []pmdoc.BlockOffset) (nodes []pmdoc.BlockOffset, placed, parents []int) {
-	nodes, _, _ = uniqueBlocks(blocks)
-	placed, parents, _ = placeBlocks(versionNodes{blocks: nodes, refKey: refKey})
-	return nodes, placed, parents
 }
 
 func placeBlocks(nodes versionNodes) (placed, parents []int, ordinals []int32) {
