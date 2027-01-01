@@ -281,6 +281,8 @@ const (
 	markState
 	markProject
 	markParties
+	markNew
+	markPlaced
 )
 
 var markMade = strconv.Itoa(markVisibility|markState) +
@@ -291,7 +293,8 @@ const documentHeld = `(select held from documents) -> (case when kind = '` + blo
 
 var markInserted = `((` + markMade + `)` +
 	` & ~(case when visibility = ` + documentHeld + ` ->> 'visibility' then ` + strconv.Itoa(markVisibility) + ` else 0 end` +
-	` + case when project_key = ` + documentHeld + ` ->> 'project' then ` + strconv.Itoa(markProject) + ` else 0 end))`
+	` + case when project_key = ` + documentHeld + ` ->> 'project' then ` + strconv.Itoa(markProject) + ` else 0 end))` +
+	` + ` + strconv.Itoa(markNew) + ` + case when placed then ` + strconv.Itoa(markPlaced) + ` else 0 end`
 
 var nodeMarks atomic.Int64
 
@@ -299,7 +302,7 @@ func nextNodeMark() int64 {
 	return nodeMarks.Add(1)%(1<<40) + 1
 }
 
-const markSpan = (markVisibility | markState | markProject | markParties) + 1
+const markSpan = markPlaced << 1
 
 func markSQL(markParam, attributes string) string {
 	return `-(` + markParam + `::bigint * ` + strconv.Itoa(markSpan) + ` + ` + attributes + `)`
@@ -333,7 +336,8 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 	queueSupertagCheck(b, nodes)
 	keepsCause := slices.ContainsFunc(nodes, func(node Node) bool { return node.KeepsCause })
 	var shared, projectArgs, scopeArgs, provenance []any
-	markParam, documentsParam := "$"+strconv.Itoa(len(nodeArrayTypes)+1), "$"+strconv.Itoa(len(nodeArrayTypes)+2)
+	markParam := "$" + strconv.Itoa(len(nodeArrayTypes)+1)
+	placedParam, documentsParam := "$"+strconv.Itoa(len(nodeArrayTypes)+2), "$"+strconv.Itoa(len(nodeArrayTypes)+3)
 	b.QueueBuilt("write graph nodes", `
 		insert into graph_nodes (`+nodeColumns+`)
 		with documents (held) as materialized (
@@ -347,7 +351,7 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		)
 		select kind, id, supertag, visibility, state, attributes, made_at, made_by, `+markSQL(markParam, markInserted)+`,
 		       project_key, string_to_array(parties, ' ')
-		from unnest(`+nodeArrays(1)+`) as node(`+nodeColumns+`)
+		from unnest(`+nodeArrays(1)+`, `+placedParam+`::boolean[]) as node(`+nodeColumns+`, placed)
 		order by kind, id
 		on conflict (kind, id) do update set source_event = graph_nodes.source_event
 		where false
@@ -362,7 +366,7 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		if keepsCause {
 			provenance = args[6:9:9]
 		}
-		return append(args, mark, blockDocuments(nodes)), nil
+		return append(args, mark, placedBlocks(nodes, stated, tuple), blockDocuments(nodes)), nil
 	})
 	if slices.ContainsFunc(nodes, func(node Node) bool { return node.Project != "" }) {
 		b.QueueBuilt("write graph nodes", `
@@ -445,6 +449,42 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 	})
 }
 
+func placedBlocks(nodes []Node, stated int, tuple func(index int) Tuple) []bool {
+	placements, joins := map[string]int{}, map[string]int{}
+	for index := range stated {
+		held := tuple(index)
+		if held.FromKind != blockKind {
+			continue
+		}
+		into := joins
+		if document, _, _ := strings.Cut(held.FromID, "#"); held.Kind == TuplePartOf && held.ToKind != KindValue {
+			into = placements
+		} else if held.Kind != tupleInDocument || held.ToKind != KindArtifact || held.ToID != document || !held.Asserted {
+			continue
+		}
+		if _, known := into[held.FromID]; !known {
+			into[held.FromID] = index
+		}
+	}
+	own := statedAttributes(stated, tuple)
+	placed := make([]bool, len(nodes))
+	for index := range nodes {
+		node := &nodes[index]
+		placement, hasPlacement := placements[node.ID]
+		join, hasJoin := joins[node.ID]
+		if node.Kind != blockKind || node.State != StateLive || !hasPlacement || !hasJoin {
+			continue
+		}
+		if _, states := own[baseAttribute{node.Kind, node.ID, AttributeState}]; states {
+			continue
+		}
+		first, joined := tuple(placement), tuple(join)
+		placed[index] = first.Asserted && first.SourceEvent == node.SourceEvent && joined.SourceEvent == node.SourceEvent &&
+			first.At.Equal(node.MadeAt) && first.Who.Recorded() == node.MadeBy.Recorded()
+	}
+	return placed
+}
+
 func blockDocuments(nodes []Node) []string {
 	documents := []string{}
 	named := map[string]struct{}{}
@@ -514,17 +554,18 @@ var nodeMove, keptCauseNodeMove = func() (string, string) {
 			          kept.project_key as kept_project, array_to_string(kept.parties, ' ') as kept_parties
 		)
 		insert into graph_tuples (` + tupleWriteColumns + `)
-		select moved.kind, moved.id, attribute.kind, '` + KindValue + `', attribute.value, moved.made_at, moved.made_by,
-		       ` + causeOf("moved.cause") + `, null::bigint, true
-		from moved
-		cross join lateral (values
-			` + BaseAttributeValues(
+		select ` + storedTupleColumns + ` from ` + storedTuples(`select moved.kind as from_kind, moved.id as from_id, attribute.kind, '`+KindValue+`' as to_kind, attribute.value as to_id,
+			       moved.made_at as at, moved.made_by as who, `+causeOf("moved.cause")+` as source_event, null::bigint as legacy_source_seq, true as asserted,
+			       moved.project_key as project, moved.position, attribute.ordinal
+			from moved
+			cross join lateral (values
+			`+BaseAttributeValues(
 			[...]string{`moved.visibility`, `moved.state`, `moved.project_key`, `moved.parties`},
-			[...]string{`moved.kept_visibility`, `moved.kept_state`, `moved.kept_project`, `moved.kept_parties`}) + `
-		) as attribute(bit, ordinal, kind, value, kept)
-		where moved.keeps_cause and attribute.value is distinct from attribute.kept and attribute.value is not null
-		  and moved.skip & attribute.bit = 0
-		order by moved.position, attribute.ordinal
+			[...]string{`moved.kept_visibility`, `moved.kept_state`, `moved.kept_project`, `moved.kept_parties`})+`
+			) as attribute(bit, ordinal, kind, value, kept)
+			where moved.keeps_cause and attribute.value is distinct from attribute.kept and attribute.value is not null
+			  and moved.skip & attribute.bit = 0`, projectInRow) + `
+		order by position, ordinal
 		on conflict do nothing
 	`
 }()

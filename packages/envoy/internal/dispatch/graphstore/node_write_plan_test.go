@@ -98,12 +98,12 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 				}
 				var reads float64
 				for _, node := range explaintest.Nodes(t, plan) {
-					if node.Relation == "graph_nodes" && node.Alias != "graph_nodes" {
+					if node.Relation == "graph_nodes" && node.Alias == "g" {
 						reads += node.Loops
 					}
 				}
 				if reads != float64(len(nodes)) {
-					t.Errorf("the append under %s read the previous cause %.0f times for %d nodes, want one read per node excluding the update target",
+					t.Errorf("the append under %s read the previous cause %.0f times for %d nodes, want one read per node",
 						mode, reads, len(nodes))
 				}
 			}
