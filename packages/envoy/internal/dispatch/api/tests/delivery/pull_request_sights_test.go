@@ -20,7 +20,6 @@ var (
 	insideVault  = model.Viewer{Person: "listed@d.example", Open: true, AnyPrivate: true, Sees: []string{"HUB", "VAULT"}}
 )
 
-// newVaultAndHub is a store with the private project VAULT and the public one HUB, which hold one issue each.
 func newVaultAndHub(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
