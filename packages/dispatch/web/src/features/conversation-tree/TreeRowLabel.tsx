@@ -30,14 +30,18 @@ import type { LineKind } from "./tree-lines";
 import { stateWord, TREE_WORDS } from "./tree-words";
 
 const LABEL_PLACE: RowLabelPlace = {
-  box: "col-start-1 -col-end-1 row-start-2 flex min-w-0 flex-row-reverse flex-wrap items-center gap-x-2 py-1 text-xs @min-[300px]/tab:col-start-3 @min-[600px]/tree:col-start-4 @min-[600px]/tree:col-end-auto @min-[600px]/tree:row-[1/span_2] @min-[600px]/tree:block @min-[600px]/tree:self-start @min-[600px]/tree:py-0 @min-[600px]/tree:pl-3 @min-[600px]/tree:text-right",
+  box: "col-start-1 -col-end-1 row-start-2 flex min-w-0 flex-wrap items-center justify-end gap-x-2 py-1 text-xs @min-[300px]/tab:col-start-3 @min-[600px]/tree:col-start-4 @min-[600px]/tree:col-end-auto @min-[600px]/tree:row-[1/span_2] @min-[600px]/tree:block @min-[600px]/tree:self-start @min-[600px]/tree:py-0 @min-[600px]/tree:pl-3 @min-[600px]/tree:text-right",
   line: "flex flex-wrap items-baseline justify-end gap-x-2 @min-[600px]/tree:min-h-6 @min-[600px]/tree:content-center xl:@min-[600px]/tree:min-h-(--leading-prose)",
   state: "flex items-center justify-end font-semibold",
 };
 
-/** A question's kind is as wide as the Answer button that a narrow tree draws over it. */
+/**
+ * A narrow tree draws the Answer button at the right end of the label, over the kind: a question's
+ * kind stands last there and is as wide as the button, so the state beside it stays in sight.
+ */
 const QUESTION_PLACE: RowLabelPlace = {
   ...LABEL_PLACE,
+  box: `${LABEL_PLACE.box} @max-[600px]/tree:flex-row-reverse @max-[600px]/tree:justify-start`,
   line: `${LABEL_PLACE.line} @max-[600px]/tree:min-w-23`,
 };
 
