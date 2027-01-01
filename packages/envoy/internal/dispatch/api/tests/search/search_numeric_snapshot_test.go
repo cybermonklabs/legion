@@ -145,11 +145,12 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 		}
 		if arm.historical {
 			splitSearchStatementsAtACut(t, served, time.Hour, apitest.PastTheRun)
+			served.MeaningStatementBound = bound
 		} else {
 			testserver.EndSearchStatementsAt(t, served, time.Hour)
 			(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
+			trace.BoundStart(world.meaning, bound)
 		}
-		trace.BoundStart(world.meaning, bound)
 	}
 	return world
 }

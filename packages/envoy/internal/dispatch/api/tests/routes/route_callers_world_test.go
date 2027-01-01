@@ -4,13 +4,9 @@ package routes_test
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
@@ -356,7 +352,7 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 		ServiceIssuer: service.URL(),
 		IAPKeys:       iap.keysURL,
 	}
-	appKey := callerAppKey(t)
+	appKey := apitest.FixtureAppPEM(t)
 	options := callerReadsOptions(t, server, fakes, raw, appKey)
 	options.Logger, options.DocumentLogger = logs, logs
 	options.Metrics = metrics.New()
@@ -452,7 +448,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 		IAPKeys:       iap.keysURL,
 		Model:         stand.URL,
 	}
-	appKey := callerAppKey(t)
+	appKey := apitest.FixtureAppPEM(t)
 	options := callerWritesOptions(t, server, fakes, database, appKey)
 	options.Logger, options.DocumentLogger = logs, logs
 	options.Metrics = metrics.New()
@@ -596,15 +592,6 @@ func callerWritesGitHub(t *testing.T, tour *apitest.TourGitHub) string {
 	mux.Handle("/repos/"+callerArchRepo+"/", arch)
 	mux.HandleFunc("/", tour.Serve)
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
-}
-
-func callerAppKey(t *testing.T) string {
-	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate the GitHub App's key: %v", err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 }
 
 func (w *callerWorld) equip(t *testing.T, service *apitest.ServiceTokenIssuer, iap *callerIAP) {
