@@ -993,7 +993,7 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
     const first = issues[0];
     if (first === undefined) throw new Error("no issues seeded");
     await expect(page.getByText(`${issues.length} of ${issues.length} issues`)).toBeVisible();
-    await expect(page.getByText("No epic").first()).toBeVisible();
+    await expect(table.getByRole("row", { name: `${first.key} ${first.title}` })).toBeVisible();
     let barrier = 0;
     await expect
       .poll(

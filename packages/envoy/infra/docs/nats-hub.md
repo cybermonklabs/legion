@@ -2545,7 +2545,10 @@ At either step the account that holds `ENVOY_MAILBOXES` exports the live names o
 `CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the production notification stream does not yet capture `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` or `notifications.envoy.notice.>`.
 
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
-Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`; no call of the four crosses into `CLIENTS`.
+Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
+At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListener`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
+Those four streams do not exist yet: `MAILBOXES` answers so, and a listener on a hub without a role service needs that answer.
+A listener that reads who serves a role needs these imports on every server before it starts: [Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back) has the order.
 
 `MOVETOOL` is the account of the tool that moves a session between message paths, and it holds that tool's login alone.
 It has no JetStream: each call of the login (`natsgrant.SessionMove`) is a same-name service import into it from the account that holds the call's store, and it imports `$JS.API.INFO`, which the login does not hold, as each account without JetStream does.
@@ -2683,12 +2686,10 @@ A refusal names each server, each account and the kind of what differs:
 ### The comparison on another build of nats-server
 
 **Before you give a hub's servers another build of nats-server,** show that the comparison holds on that build.
-At a commit of this repository, on Linux, give the test the absolute path of the finished program:
+At a commit of this repository, on Linux, name the absolute path of the finished program in the shell and run the test with `bazel run`:
 
 ```bash
-bazel test //packages/envoy/infra/serversbuild:serversbuild_natslive_test \
-  --test_env=NATS_SERVER_PROGRAM=/path/to/nats-server \
-  --nocache_test_results --test_output=all --test_arg=-test.v
+NATS_SERVER_PROGRAM=/path/to/nats-server bazel run //packages/envoy/infra/serversbuild:serversbuild_natslive
 ```
 
 The test starts clusters of three servers of that program, on a file with the accounts of the newest `accountLayout`.
@@ -2696,11 +2697,10 @@ It compares them with the file in both ways: signed in to the hub, and at the mo
 Each way has to pass servers that run the file, and to name each server that runs other accounts, both where one does and where all three do.
 
 - The log holds the SHA-256 of the program, and the version and the commit that each server reports.
-- Bazel knows the program by its path alone.
-  Without `--nocache_test_results` it can repeat the result of another program that had the same path.
-- Keep the program outside `/tmp`, since Bazel's `linux-sandbox` gives each test an empty `/tmp` of its own.
+- `bazel run` gives the test the shell's environment and keeps no result, so each run compares the program that the path names at that time.
+- The target is no test (`go_test_by_hand`, `bazel/go/by_hand.bzl`), so no test run selects it: a full run of `main` runs the manual test targets too, and it has no such program.
 - The test fails where `NATS_SERVER_PROGRAM` is empty or not set.
-- CI runs `serversbuild_test` of the same package, which compares the nats-server of `go.mod` in the same way.
+- CI runs `serversbuild_test` of the same package, which compares the nats-server of `go.mod` in the same way and leaves this test out.
   It fails where the variable is set, so that it cannot pass in place of this one.
 
 ### The comparison in a deploy
