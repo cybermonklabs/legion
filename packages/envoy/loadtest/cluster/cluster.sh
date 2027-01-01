@@ -989,7 +989,7 @@
 #       --regional, --storage-type PD_SSD|HYPERDISK_BALANCED, --storage-gb N, --iops N, --throughput
 #       MBPS, --data-cache, --no-data-cache and --flag NAME=VALUE (again for each flag). Every NAME
 #       and SOURCE starts with P (lower-case letters, digits and '-', at most 78 characters),
-#       DELETE_AFTER is a UTC time YYYY-MM-DDTHH:MM:SSZ after now and at most 36 hours ahead, or 85
+#       DELETE_AFTER is a UTC time YYYY-MM-DDTHH:MM:SSZ after now and at most 36 hours ahead, or 191
 #       for a create whose PART starts with prepared-, which clone refuses (the
 #       deployment's sweeper deletes the instance and its Secret then; it is never moved), and each
 #       value is checked before the Job: the verb and its arguments are the container's args list,
@@ -2519,7 +2519,7 @@ SCRATCH_SQL_POLL_SECONDS=10
 SCRATCH_CLONE_TRIES=3 SCRATCH_CLONE_PAUSE_SECONDS=300
 SCRATCH_DELETE_AFTER_MAX_HOURS=36
 # The tool's limit for a prepared copy, which it knows by the part that its name starts with.
-SCRATCH_PREPARED_PART=prepared- SCRATCH_PREPARED_MAX_HOURS=85
+SCRATCH_PREPARED_PART=prepared- SCRATCH_PREPARED_MAX_HOURS=191
 SCRATCH_PART_MAX=39
 SCRATCH_CHECK_ADDRESS=192.0.2.1
 SCRATCH_SQL_IMAGE="" SCRATCH_TOOL_CONFIGMAP="" SCRATCH_TOOL_KEY="" SCRATCH_PREFIX="" SCRATCH_SQL_RECORD="" SCRATCH_SQL_NAME="" SCRATCH_SQL_RETRY="" SCRATCH_SQL_DIR=""
@@ -5796,6 +5796,8 @@ copy_multiple_flags() {
 
 # What a prepare does after its multiply until its copy is ready: at most this long, assumed.
 COPY_STEPS_AFTER_SECONDS=21600
+# A copy that is kept for another issue lives longer than a prepare may take, and not for the sake of a slow multiply on its large machine.
+PREPARE_MAX_SECONDS=302400 PREPARE_UNTIL=0
 copy_step_bound() {
   local left
   [ "$CMD" = prepare ] || {
@@ -5803,6 +5805,7 @@ copy_step_bound() {
     return 0
   }
   left=$(date -u -d "${OPT[delete-after]}" +%s) || die "prepare: reading --delete-after '${OPT[delete-after]}' failed"
+  ((left <= PREPARE_UNTIL)) || left=$PREPARE_UNTIL
   left=$((left - $(now)))
   echo $((left > COPY_STEPS_AFTER_SECONDS ? left - COPY_STEPS_AFTER_SECONDS : left))
 }

@@ -1,12 +1,13 @@
-"""clear-instances.py ID PREFIX TOOL: deletes each Cloud SQL instance named <PREFIX><ID>-... or, a prepared copy, <PREFIX>prepared-<ID>-..., with the calls of the deployment's scratch-instance tool, the file TOOL.
+"""clear-instances.py ID PREFIX KEEP TIER TOOL: deletes each Cloud SQL instance named <PREFIX><ID>-... or, a prepared copy, <PREFIX>prepared-<ID>-..., with the calls of the deployment's scratch-instance tool, the file TOOL.
 Ends with 0 once two lists in a row hold none: an instance that a killed Job had just asked for can be missing in the first. It deletes no other instance
-whose name or label holds the ID as a whole part, and says UNKNOWN FORM and its name."""
+whose name or label holds the ID as a whole part, and says UNKNOWN FORM and its name. It leaves the prepared copy KEEP, d<dump>-c<copy>, where the instance
+has the machine TIER, which a finished copy has, and says KEEPS, its name and its delete time."""
 import importlib.util
 import re
 import sys
 import time
 
-campaign, prefix, path = sys.argv[1:]
+campaign, prefix, keep, ready, path = sys.argv[1:]
 spec = importlib.util.spec_from_file_location("scratch_tool", path)
 tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
@@ -14,6 +15,12 @@ if not re.fullmatch(r"c[0-9a-f]{4}", campaign):
     sys.exit(f"clear-instances: refused: '{campaign}' is no campaign's ID")
 ours = re.compile(re.escape(tool.PREFIX) + f"(prepared-)?{campaign}-[a-z0-9-]+")
 whole = re.compile(f"(^|[^a-z0-9]){campaign}([^a-z0-9]|$)")
+
+
+def kept(instance):
+    return keep != "" and instance["name"].startswith(f"{prefix}prepared-{campaign}-{keep}-") and instance["settings"].get("tier") == ready
+
+
 end, seen, empty = time.monotonic() + tool.WAIT_SECONDS, {}, 0
 while True:
     try:
@@ -21,7 +28,7 @@ while True:
         listed = tool.instances(warnings)
         if warnings or not all(tool.readable_instance(i) for i in listed):
             raise tool.Refused("the list of instances is incomplete")
-        left = {i["name"]: i for i in listed if ours.fullmatch(i["name"])}
+        left = {i["name"]: i for i in listed if ours.fullmatch(i["name"]) and not kept(i)}
         for name in left.keys() - seen.keys():
             tool.say(f"clear-instances: found {name}, state {left[name].get('state')}")
             seen[name] = False
@@ -47,6 +54,8 @@ while True:
         sys.exit(f"clear-instances: STILL THERE after {tool.WAIT_SECONDS} s: {' '.join(sorted(left)) if 'left' in globals() else 'no list was read'}")
     time.sleep(tool.POLL_SECONDS)
 for instance in listed:
-    if any(whole.search(word) for word in (instance["name"], *map(str, sum(instance["settings"].get("userLabels", {}).items(), ())))):
+    if kept(instance):
+        tool.say(f"clear-instances: KEEPS {instance['name']} until {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(int(instance['settings']['userLabels']['delete_after'])))}")
+    elif any(whole.search(word) for word in (instance["name"], *map(str, sum(instance["settings"].get("userLabels", {}).items(), ())))):
         tool.say(f"clear-instances: UNKNOWN FORM {instance['name']}")
 tool.say(f"clear-instances: ENDS {campaign}: Cloud SQL lists no instance named as its own; {len(seen)} were deleted: {' '.join(sorted(seen))}")

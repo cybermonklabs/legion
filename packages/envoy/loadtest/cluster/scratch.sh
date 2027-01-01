@@ -758,6 +758,7 @@ cmd_prepare() {
   scratch_up_check
   [ -z "$SEED_MANIFEST" ] || prepare_seed_known
   RUN="" RUN_TAKEN="" SCRATCH_KEPT="" SCRATCH_KEPT_UNTIL=$delete_after SCRATCH_KEPT_WHAT="the prepared copy at ten times"
+  PREPARE_UNTIL=$(($(now) + PREPARE_MAX_SECONDS))
   trap scratch_kept_exit EXIT
   exit_on_signal
   prepare_run "$part" "$delete_after" "${OPT[private-projects]}"
