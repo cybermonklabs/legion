@@ -316,7 +316,7 @@ _REBUILD_ONCE = [
 ]
 
 # keep
-_ANCHOR_REFRESH_COST = ["TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone"]
+_ANCHOR_REFRESH_COST = ["TestAWriteBesideThousandsOfAnchoredCommentsReadsEachOnceAndSendsNoStatementForOne"]
 
 # keep
 _ROOM_BUS_GROUPS = {
@@ -403,6 +403,7 @@ go_test(
         "anchor_blocks_test.go",
         "anchor_mark_flush_test.go",
         "anchor_reads_test.go",
+        "anchor_refresh_cost_hooks_test.go",
         "anchor_refresh_test.go",
         "anchor_refreshed_ask_test.go",
         "anchor_spelling_fill_test.go",
@@ -474,6 +475,7 @@ go_test(
         "block_index_writers_test.go",
         "block_path_visits_test.go",
         "block_pointer_links_test.go",
+        "block_rest_page_test.go",
         "block_text_reads_test.go",
         "caller_content_test.go",
         "check_branches_test.go",

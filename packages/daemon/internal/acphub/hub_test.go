@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -62,14 +63,34 @@ type line struct {
 }
 
 type stops struct {
-	mu    sync.Mutex
-	turns []string
+	end chan struct{}
+
+	mu       sync.Mutex
+	turns    []string
+	messages []acphub.Message
 }
 
 func (s *stops) Stop(turn string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.turns = append(s.turns, turn)
+}
+
+func (s *stops) Steer(_ context.Context, m acphub.Message) (legionacp.SteeringResult, *acp.RequestError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.messages = append(s.messages, m)
+	return legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil
+}
+
+func (s *stops) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *acp.RequestError) {
+	_, _ = s.Steer(ctx, m)
+	select {
+	case <-s.end:
+		return acp.StopReasonCancelled, nil
+	case <-ctx.Done():
+		return "", acp.NewInternalError(nil)
+	}
 }
 
 func (s *stops) stopped() []string {
@@ -221,7 +242,7 @@ func newRigIn(t *testing.T, dir string) *rig {
 func opened(t *testing.T) *rig {
 	t.Helper()
 	r := newRig(t)
-	r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil)
+	r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil, legionacp.Sources{})
 	return r
 }
 
@@ -643,7 +664,7 @@ func TestALineThatHasNoRoomOnTheDiskLeavesItsNumberFree(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "later")
 		r := newRigIn(t, dir)
-		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		early, _ := r.join("watch")
 		r.says("lost")
 		r.update(session, `{"sessionUpdate":"plan","entries":[]}`)
@@ -1031,7 +1052,7 @@ func TestAJoinHasWhatStillHolds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		r.update(session, `{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact"}]}`)
-		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		r.update(session, `{"sessionUpdate":"session_info_update","title":"Repair","updatedAt":"then"}`)
 		r.update(session, `{"sessionUpdate":"session_info_update","updatedAt":"now"}`)
 		r.update(session, `{"sessionUpdate":"subagent_update","sessionId":"child-1","title":"Look","state":{"state":"running"}}`)
@@ -1193,7 +1214,7 @@ func TestALineHasItsTimeWhenItIsNotFromTheSavedConversation(t *testing.T) {
 		began := time.Now().UnixMilli()
 		time.Sleep(time.Minute)
 		r.says("old")
-		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		r.says("new")
 		at := time.Now().UnixMilli()
 		time.Sleep(time.Minute)
@@ -1211,13 +1232,13 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		r.says("old")
-		r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil)
+		r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil, legionacp.Sources{Kind: "none"})
 		r.hub.TurnStarted("9c41", "m-81")
 		r.update(session, `{"sessionUpdate":"current_mode_update","currentModeId":"auto"}`)
 		conn := r.dial().conn
 		lines := bufio.NewReader(conn)
 		var used strings.Builder
-		var called, onLines []string
+		var called, keys, onLines []string
 		asks := func(text string) {
 			t.Helper()
 			text = strings.ReplaceAll(text, "L/", "dev.theorem.legion/")
@@ -1225,12 +1246,16 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 			var asked struct {
 				ID     any
 				Method string
+				Params struct {
+					Meta map[string]any `json:"_meta"`
+				}
 			}
 			if err := json.Unmarshal([]byte(text), &asked); err != nil {
 				t.Fatal(err)
 			}
 			if asked.ID != nil {
 				called = append(called, asked.Method)
+				keys = slices.AppendSeq(keys, maps.Keys(asked.Params.Meta))
 			}
 			if _, err := conn.Write([]byte(text + "\n")); err != nil {
 				t.Fatal(err)
@@ -1271,13 +1296,19 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		if err := hello.AgentCapabilities.Meta.Get(legionacp.KeyExtensions, &offered); err != nil {
 			t.Fatal(err)
 		}
-		asks(`{"jsonrpc":"2.0","id":"j","method":"session/attach","params":{"clientInfo":{"name":"envoy","version":"1"},"historyPolicy":"pending_only","_meta":{"L/access":"write"}}}`)
-		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":3,"L/turn":"9c41","L/state":[
+		var steering legionacp.SteeringSupported
+		if err := hello.Meta.Get(legionacp.SteeringKey, &steering); err != nil || !steering.Supported {
+			t.Errorf("initialize says %+v about steering (%v), want that it is supported", steering, err)
+		}
+		asks(`{"jsonrpc":"2.0","id":"j","method":"session/attach","params":{"clientInfo":{"name":"envoy","version":"1"},"historyPolicy":"pending_only","_meta":{"L/actingFor":"person:ana@example.com","L/access":"write"}}}`)
+		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":3,"L/turn":"9c41","L/sources":{"kind":"none"},"L/state":[
 			{"sessionId":"ses-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"},"_meta":{"L/line":3,"L/at":946684800000}}]}}}`)
 		asks(`{"jsonrpc":"2.0","id":2,"method":"_session/history","params":{"sessionId":"ses-1","from":1,"to":2}}`)
 		gets(`{"jsonrpc":"2.0","id":2,"result":{"from":1,"to":2,"updates":[
 			{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old"}},"_meta":{"L/line":1}},
 			{"sessionId":"ses-1","update":{"sessionUpdate":"_turn_started","turn":"9c41","messageId":"m-81"},"_meta":{"L/line":2,"L/at":946684800000}}]}}`)
+		asks(`{"jsonrpc":"2.0","id":3,"method":"_session/steering","params":{"sessionId":"ses-1","prompt":[{"type":"text","text":"Use main."}],"_meta":{"L/deliveryId":"m-82"}}}`)
+		gets(`{"jsonrpc":"2.0","id":3,"result":{"outcome":"injected"}}`)
 		asks(`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses-1","_meta":{"L/turn":"9c41"}}}`)
 		synctest.Wait()
 		if got := r.agent.stopped(); !slices.Equal(got, []string{"9c41"}) {
@@ -1303,6 +1334,11 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 				t.Errorf("the hub answers %s and does not offer it", method)
 			}
 		}
+		for _, key := range keys {
+			if !slices.Contains(slices.Concat(offered.Requests, offered.Prompt), key) {
+				t.Errorf("the hub reads %s and does not offer it", key)
+			}
+		}
 		for _, key := range onLines {
 			if !slices.Contains(offered.Update, key) {
 				t.Errorf("a line has %s, and the hub does not offer it", key)
@@ -1323,7 +1359,7 @@ func TestTheStateOfASubagentsSessionIsNotKept(t *testing.T) {
 			}
 		}
 		says(0, 100)
-		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		says(100, 200)
 		if _, _, state := r.hub.Held(); state != 64 {
 			t.Fatalf("the hub holds %d states after 200 subagents, want the 64 subagents of the agent", state)
@@ -1409,7 +1445,7 @@ func TestAMessageComesOnceForAllItsTries(t *testing.T) {
 		r := opened(t)
 		c, _ := r.join("watch")
 		goesIn := func(message string) {
-			r.hub.Message(message, "", []acp.ContentBlock{acp.TextBlock("Do it.")})
+			r.hub.Message(acphub.Message{ID: message, Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}})
 		}
 		comes := func(message string) {
 			t.Helper()
@@ -1436,11 +1472,11 @@ func TestAMessageSaysWhoWroteIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
 		c, _ := r.join("watch")
-		r.hub.Message("m-1", "agent:legion", []acp.ContentBlock{acp.TextBlock("Do it.")})
+		r.hub.Message(acphub.Message{ID: "m-1", Actor: "agent:legion", Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}})
 		if got := c.line().Update; got.Kind != "user_message_chunk" || got.Message != "m-1" || got.Content.Text != "Do it." || got.Meta.Actor != "agent:legion" {
 			t.Fatalf("got %+v, want the message with its writer", got)
 		}
-		r.hub.Message("m-2", "", []acp.ContentBlock{acp.TextBlock("Go on.")})
+		r.hub.Message(acphub.Message{ID: "m-2", Blocks: []acp.ContentBlock{acp.TextBlock("Go on.")}})
 		if got := string(c.next().Params); !strings.Contains(got, "Go on.") || strings.Contains(got, "actingFor") {
 			t.Fatalf("got %s, want the message and no word about its writer", got)
 		}
@@ -1508,7 +1544,7 @@ func TestTheAnswersBeforeTheSessionIsOpenWaitForIt(t *testing.T) {
 		r.hub.Open(session, acp.InitializeResponse{
 			AgentInfo:         &acp.Implementation{Name: "program", Version: "7"},
 			AgentCapabilities: acp.AgentCapabilities{LoadSession: true, PromptCapabilities: acp.PromptCapabilities{Image: true}},
-		}, nil)
+		}, nil, legionacp.Sources{})
 		var hello acp.InitializeResponse
 		if err := json.Unmarshal(c.answer(id).Result, &hello); err != nil {
 			t.Fatal(err)
@@ -1558,7 +1594,7 @@ func TestTheSettingsOfAFreshSessionStandInTheState(t *testing.T) {
 				if given.sent != "" {
 					r.hub.Update(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":{"sessionUpdate":"config_option_update","configOptions":%s}}`, session, setting(given.sent))))
 				}
-				r.hub.Open(session, acp.InitializeResponse{}, given.options)
+				r.hub.Open(session, acp.InitializeResponse{}, given.options, legionacp.Sources{})
 				_, state := r.join("watch")
 				var got []string
 				for _, held := range state.Meta.State {
@@ -1666,7 +1702,7 @@ func TestTheEndReachesEachClientBeforeItsConnectionCloses(t *testing.T) {
 func TestTheFilesOfTheLinesCloseAtTheEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hub := acphub.New(t.TempDir(), &stops{}, slog.New(slog.DiscardHandler))
-		hub.Open(session, acp.InitializeResponse{}, nil)
+		hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		hub.Update(json.RawMessage(`{"sessionId":"ses-1","update":{"sessionUpdate":"plan"}}`))
 		if open := hub.OpenFiles(); open != 1 {
 			t.Fatalf("a hub with one line has %d open files, want 1", open)
