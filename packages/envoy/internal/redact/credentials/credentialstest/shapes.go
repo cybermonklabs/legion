@@ -416,14 +416,16 @@ func vendorShapes() []Shape {
 }
 
 // Readable are texts that hold no credential and must stay as written: commit SHAs, whole and
-// short, where a result line names them; the -b of a command that is not curl; curls whose options
-// take no credential; a URL whose query names no credential; links to an issue; Dispatch keys and
-// Theorem names after a label that holds a key's word (issue key:, auth:, credentials:); Dispatch
-// keys after a name that names an issue's or a project's key (issue_key=, --project-key=); and
-// hosts after a label that ends in a host's word (auth host:, api_base=, token_endpoint:,
-// secret_manager_host=). A host after a label that names no host (auth: <host>, token=<host>) is
-// hidden, which costs a result line a host name and nothing more. A rule of any 40 base64
-// characters, which an AWS secret key is, would hide each SHA.
+// short, where a result line names them, one in a path of a Sourcegraph repository among them,
+// which the Sourcegraph rule's bare form of 40 hex digits reads where a text names Sourcegraph;
+// the -b of a command that is not curl; curls whose options take no credential; a URL whose query
+// names no credential; links to an issue; Dispatch keys and Theorem names after a label that holds
+// a key's word (issue key:, auth:, credentials:); Dispatch keys after a name that names an issue's
+// or a project's key (issue_key=, --project-key=); and hosts after a label that ends in a host's
+// word (auth host:, api_base=, token_endpoint:, secret_manager_host=). A host after a label that
+// names no host (auth: <host>, token=<host>) is hidden, which costs a result line a host name and
+// nothing more. A rule of any 40 base64 characters, which an AWS secret key is, would hide each
+// SHA. Each text is at most 80 runes, the most a result line prints.
 func Readable() []string {
 	sha := noise(hex, 40, 2)
 	return []string{
@@ -476,5 +478,6 @@ func Readable() []string {
 		"secret_manager_host=secretmanager.googleapis.com",
 		"deploy_key: theorem-labs/agent-infra",
 		"commit " + sha[:12] + " on legion/INFRA-4192",
+		"github.com/sourcegraph/zoekt/blob/" + sha + "/web",
 	}
 }

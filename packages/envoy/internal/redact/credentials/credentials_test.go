@@ -59,18 +59,34 @@ func TestSpansFindsEachTokenOfARun(t *testing.T) {
 // colon, a slash, a &, a tag, an emphasis or a mark beyond ASCII follows, at the end of a text,
 // before a blank or before a word with no blank, and one that a _ glues to a word before it, is
 // found whole, for the shapes whose gitleaks rule ends a token at a blank, a quote, a ; or the
-// text's end alone (openEnded). The controls: gitleaks' own npm rule misses the token before a
-// comma and a word, so the test can fail; and the same marks after ordinary words find nothing.
+// text's end alone (openEnded), and for an Azure client secret, whose rule ends a token in a
+// spelling of its own. The Azure rule starts a token after a blank, a quote or a mark of an
+// assignment, as gitleaks writes it, so no _ goes before that one. The controls: gitleaks' own npm
+// and Azure rules miss the token before a comma and a word, and before a ], so the test can fail;
+// and the same marks after ordinary words find nothing.
 func TestSpansFindsATokenThatAClosingMarkFollows(t *testing.T) {
 	t.Parallel()
+	type planted struct {
+		name, token string
+		glued       bool
+	}
+	var tokens []planted
 	for _, name := range []string{"an npm token", "a Hugging Face token", "a Stripe live key", "a Google API key", "a Groq API key"} {
-		token := credentialstest.SecretOf(name)
-		for _, before := range []string{"used ", "k_", "a="} {
+		tokens = append(tokens, planted{name, credentialstest.SecretOf(name), true})
+	}
+	azure := "kT7" + "8Q~" + "Vq8mZt2Lk5Rn7Xb4" + "Wc9Pd6Hs3Jf1Gy0TaQ"
+	tokens = append(tokens, planted{"an Azure client secret", azure, false})
+	for _, p := range tokens {
+		befores := []string{"used ", "a="}
+		if p.glued {
+			befores = append(befores, "k_")
+		}
+		for _, before := range befores {
 			for _, after := range []string{",", ".", ")", "),", "]", "](x)", ":", "!", "?", "*", "**", "|", "/", "&b=1", "</b>", "\u201d", "\u2026", "\u2014", "\u00a0", "';", "\""} {
 				for _, tail := range []string{"", " and it failed", "next"} {
-					text := before + token + after + tail
-					if got, want := Spans(text), [][]int{{len(before), len(before) + len(token)}}; !reflect.DeepEqual(got, want) {
-						t.Errorf("Spans = %v in %q, want %v, for %s", got, before+"…"+after+tail, want, name)
+					text := before + p.token + after + tail
+					if got, want := Spans(text), [][]int{{len(before), len(before) + len(p.token)}}; !reflect.DeepEqual(got, want) {
+						t.Errorf("Spans = %v in %q, want %v, for %s", got, before+"…"+after+tail, want, p.name)
 					}
 				}
 			}
@@ -84,6 +100,9 @@ func TestSpansFindsATokenThatAClosingMarkFollows(t *testing.T) {
 	if cfg.Rules["npm-access-token"].Regex.MatchString("used " + npm + ",next") {
 		t.Error("the control: gitleaks' own npm rule finds the token before a comma and a word, so the test cannot fail")
 	}
+	if cfg.Rules["azure-ad-client-secret"].Regex.MatchString("used " + azure + "]") {
+		t.Error("the control: gitleaks' own Azure rule finds the secret before a ], so the test cannot fail")
+	}
 	for _, text := range []string{"used the registry, and it failed (twice).", "see [the notes]: **done**!", "ran \u201cmake\u201d \u2014 ok\u2026", "set k_value=1&b=2/next"} {
 		if got := Spans(text); got != nil {
 			t.Errorf("the control: Spans = %v in %q, want none", got, text)
@@ -91,9 +110,94 @@ func TestSpansFindsATokenThatAClosingMarkFollows(t *testing.T) {
 	}
 }
 
+// TestSpansFindsAnAssignedValueThatAClosingMarkFollows: a value that gitleaks' generic-api-key rule
+// reads after auth=, key=, access=, creds: or MY_AUTH= is found whole before a run of closing marks
+// that a blank, the text's end or a mark beyond ASCII follows. The control: gitleaks' own rule
+// misses the value before a comma and a blank, so the test can fail.
+func TestSpansFindsAnAssignedValueThatAClosingMarkFollows(t *testing.T) {
+	t.Parallel()
+	value := "Xk29" + "Lm7Qa4" + "Zr81Vw"
+	for _, row := range []struct{ before, after string }{
+		{"set auth=", ", ok"},
+		{"set (key=", ") ok"},
+		{"[access=", "]"},
+		{"creds: ", "!"},
+		{"MY_AUTH=", "),"},
+		{"| key=", "|"},
+		{"set key=", "*: ok"},
+		{"auth=", "\u201d and then"},
+	} {
+		text := row.before + value + row.after
+		if got, want := Spans(text), [][]int{{len(row.before), len(row.before) + len(value)}}; !reflect.DeepEqual(got, want) {
+			t.Errorf("Spans = %v in %q, want %v", got, row.before+"…"+row.after, want)
+		}
+	}
+	cfg, err := gitleaksConfig("")
+	if err != nil {
+		t.Fatalf("gitleaks' rules do not compile: %v", err)
+	}
+	if cfg.Rules["generic-api-key"].Regex.MatchString("set auth=" + value + ", ok") {
+		t.Error("the control: gitleaks' own generic-api-key rule finds the value before a comma and a blank, so the test cannot fail")
+	}
+}
+
+// walk is n characters of alphabet, a fixed walk from offset: as high in entropy as a real token,
+// and issued by nobody.
+func walk(alphabet string, n, offset int) string {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = alphabet[(offset+7*i)%len(alphabet)]
+	}
+	return string(b)
+}
+
+// TestSpansFindsATokenThatAnUnderscoreGluesToAWord: a token of a rule that starts at a word
+// boundary with no group after it (Artifactory, 1Password, EasyPost, Sentry, a base64 JWT), or
+// with a second word boundary inside its group (Sourcegraph), is found whole after a word and a _
+// (k_…) and after a blank. A base64 JWT's rule names a group for each header the token may start
+// with, and none of those groups is the token, so the whole match is. The control: gitleaks' own
+// Artifactory rule misses the token after k_, so the test can fail.
+func TestSpansFindsATokenThatAnUnderscoreGluesToAWord(t *testing.T) {
+	t.Parallel()
+	const (
+		alnum       = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+		upperDigits = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+		hex         = "0123456789abcdef"
+	)
+	artifactory := "AKCp" + walk(alnum, 69, 1)
+	rows := []struct{ name, token string }{
+		{"an Artifactory API key", artifactory},
+		{"an Artifactory reference token", "cmVmd" + walk(alnum, 59, 3)},
+		{"a 1Password secret key", strings.Join([]string{"A3", walk(upperDigits, 6, 5), walk(upperDigits, 11, 7), walk(upperDigits, 5, 9), walk(upperDigits, 5, 11), walk(upperDigits, 5, 13)}, "-")},
+		{"an EasyPost API key", "EZAK" + walk(alnum, 54, 15)},
+		{"an EasyPost test API key", "EZTK" + walk(alnum, 54, 17)},
+		{"a Sentry organization token", "sntrys_" + "eyJpYXQiO" + walk(alnum, 20, 19) + "LCJyZWdpb25fdXJs" + walk(alnum, 20, 21) + "_" + walk(alnum, 43, 23)},
+		{"a Sourcegraph access token", "sgp_" + walk(hex, 16, 1) + "_" + walk(hex, 40, 3)},
+		{"a base64 JWT", "ZXlK" + "aGJHY2lPaU" + walk(alnum, 60, 25)},
+	}
+	for _, row := range rows {
+		for _, before := range []string{"k_", "saw "} {
+			text := before + row.token
+			if got, want := Spans(text), [][]int{{len(before), len(text)}}; !reflect.DeepEqual(got, want) {
+				t.Errorf("Spans = %v in %q, want %v, for %s", got, before+"…", want, row.name)
+			}
+		}
+	}
+	cfg, err := gitleaksConfig("")
+	if err != nil {
+		t.Fatalf("gitleaks' rules do not compile: %v", err)
+	}
+	if cfg.Rules["artifactory-api-key"].Regex.MatchString("k_" + artifactory) {
+		t.Error("the control: gitleaks' own Artifactory rule finds the key after k_, so the test cannot fail")
+	}
+}
+
 // TestSpansFindsEachCurlOptionOfALine: each value of a curl option that takes a credential is
-// found, also after an earlier one on its line, and the cluster of curl -oindex, which ends in the
-// letter of -x, takes no -b for its value. The control: a -b after another command is no cookie.
+// found, also after an earlier one on its line whose value gitleaks' global allowlist drops (a
+// variable, a path, one letter); a value that starts with -, which curl takes, and which is read
+// as an option too, so the cluster of curl -oindex, which ends in the letter of -x, hides its -b
+// and the cookie after it; and a value of quoted and unquoted parts, whole. The control: a -b
+// after another command is no cookie.
 func TestSpansFindsEachCurlOptionOfALine(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -102,8 +206,14 @@ func TestSpansFindsEachCurlOptionOfALine(t *testing.T) {
 	}{
 		{"curl -u me:pw1 -b sid=c00k1e https://h", []string{"me:pw1", "sid=c00k1e"}},
 		{"curl -u me:pw1 --proxy-user you:pw2 https://h", []string{"me:pw1", "you:pw2"}},
-		{"curl -oindex -b sid=c00k1e https://h", []string{"sid=c00k1e"}},
+		{"curl -oindex -b sid=c00k1e https://h", []string{"-b", "sid=c00k1e"}},
 		{"curl -s -b 'sid=a b' -u me:pw1 --oauth2-bearer t0k3n https://h", []string{"sid=a b", "me:pw1", "t0k3n"}},
+		{"curl -x $HTTPS_PROXY -b sid=c00k1e https://h", []string{"$HTTPS_PROXY", "sid=c00k1e"}},
+		{"curl -u $ME -b sid=c00k1e https://h", []string{"$ME", "sid=c00k1e"}},
+		{"curl -b /tmp/jar -U joe:pw1 h", []string{"/tmp/jar", "joe:pw1"}},
+		{"curl -b x -U joe:pw1 h", []string{"x", "joe:pw1"}},
+		{"curl --oauth2-bearer -R7q9Lm42 h", []string{"-R7q9Lm42"}},
+		{`curl -u me:pw1 -U joe:"my pass" h`, []string{"me:pw1", `joe:"my pass"`}},
 	} {
 		var want [][]int
 		for _, secret := range row.secrets {
@@ -198,12 +308,14 @@ func TestSpansOfAMebibyteTakesWellUnderASecond(t *testing.T) {
 }
 
 // TestSpansFindsNothingInReadableText: no text of credentialstest.Readable, a commit SHA among
-// them, is found. The control adds a rule of any 40 base64 characters, the shape of an AWS secret
-// key with no name before it, and that detector must find the whole commit SHA, so the check can
-// fail the way such a rule would make it.
+// them, is found, nor a whole link to a commit of a Sourcegraph repository, which a result line
+// would cut. The control adds a rule of any 40 base64 characters, the shape of an AWS secret key
+// with no name before it, and that detector must find the whole commit SHA, so the check can fail
+// the way such a rule would make it.
 func TestSpansFindsNothingInReadableText(t *testing.T) {
 	t.Parallel()
-	for _, text := range credentialstest.Readable() {
+	sha := strings.Fields(credentialstest.Readable()[0])[2]
+	for _, text := range append(credentialstest.Readable(), "see https://github.com/sourcegraph/zoekt/blob/"+sha+"/web/server.go") {
 		if got := Spans(text); got != nil {
 			t.Errorf("Spans = %v in %q, want none", got, text)
 		}
@@ -212,7 +324,6 @@ func TestSpansFindsNothingInReadableText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the control's rules do not compile: %v", err)
 	}
-	sha := strings.Fields(credentialstest.Readable()[0])[2]
 	if got, want := spans(bare, credentialstest.Readable()[0]), [][]int{{13, 13 + len(sha)}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the control: a bare 40-character rule finds %v in the first readable text, want %v", got, want)
 	}
