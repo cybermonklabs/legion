@@ -3,7 +3,6 @@
 package access_test
 
 var sendsNothing = []string{
-	"DELETE /api/v2/agent-tokens/{id}",
 	"DELETE /api/v2/credential-grants/{id}",
 	"DELETE /api/v2/machine-logins/{id}",
 	"DELETE /api/v2/me/agent-tokens/{id}",
