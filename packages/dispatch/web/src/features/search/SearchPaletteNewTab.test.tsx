@@ -327,7 +327,7 @@ test("Ctrl+Enter opens no hit of words that are no longer in the box, and nothin
   }
 });
 
-test("the hint row names the command key with Enter for a new tab while a hit is highlighted, and not on a command", async () => {
+test("the hint row names the command key with ↵ for a new tab while a hit is highlighted, and not on a command", async () => {
   const unregister = appKeymap.register("global", [
     { effect: "moves nothing", id: "close", keys: [], label: "Close issue", run: () => undefined },
   ]);
@@ -335,7 +335,7 @@ test("the hint row names the command key with Enter for a new tab while a hit is
   try {
     await shownRow(palette.user, KINDS[0] as Kind);
     const hints = screen.getByTestId("search-keyboard-hints");
-    expect(hints.textContent).toContain(`${MOD_KEY_LABEL}Enterto open in a new tab`);
+    expect(hints.textContent).toContain(`·${MOD_KEY_LABEL}↵New tab`);
     await palette.user.clear(box());
     await palette.user.paste("clo");
     await tick(150);

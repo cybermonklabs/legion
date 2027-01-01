@@ -1079,7 +1079,9 @@ test("a question marks the Ask line on top, and Enter hands it to the panel", as
     await bar.user.paste("what is left of the astrolabe history");
     await flush();
     expect(box()).toHaveAttribute("aria-activedescendant", "search-option-ask");
-    expect(screen.getByTestId("search-keyboard-hints").textContent).toContain("to ask");
+    expect(screen.getByTestId("search-keyboard-hints").textContent).toBe(
+      "↵Ask·↑↓Move·EscCloseHistory"
+    );
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(runsStarted(bar)).toEqual([]);
