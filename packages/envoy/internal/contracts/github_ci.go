@@ -319,7 +319,7 @@ const GithubBodyKind = "body"
 // request or on a whole repository does not receive these runs.
 const GithubPullRequestWorkflowKind = "pr_workflow"
 
-var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind}
+var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind, GithubPullRequestWorkflowKind}
 
 // GithubKindNamedOnly reports whether kind, a kind token of GitHub's lane, is one a subscriber gets
 // only by naming it (githubKindsNamedOnly).
@@ -347,8 +347,9 @@ func IsGithubBodySubject(subject string) bool {
 	return ok && !more && kind == GithubBodyKind
 }
 
-// NamesGithubNamedOnlyKind reports whether a topic names the CI, Event Streams, readiness or body
-// kind literally instead of matching it through a wildcard.
+// NamesGithubNamedOnlyKind reports whether a topic names a named-only kind (the CI, Event Streams,
+// readiness, body or pull request workflow kind) literally instead of matching it through a
+// wildcard.
 func NamesGithubNamedOnlyKind(topic string) bool {
 	kind, _, ok := githubKindToken(topic)
 	return ok && GithubKindNamedOnly(kind)
