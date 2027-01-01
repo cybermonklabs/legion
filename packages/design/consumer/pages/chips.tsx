@@ -65,6 +65,14 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
         smallOnPhone
         value={choice}
       />
+      <div className="w-28">
+        <ChoiceChips
+          choices={CHOICES}
+          data-row="wrapped choices"
+          onChange={setChoice}
+          value={choice}
+        />
+      </div>
       <div className="grid w-48" data-row="wide">
         <Chip label="Wide" onClick={onPress} selected={false} size="page" />
       </div>

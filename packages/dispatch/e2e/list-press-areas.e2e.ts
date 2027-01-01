@@ -5,6 +5,7 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { boxSession, setLiveSessions } from "./agents";
 import {
   createAsk,
+  createComment,
   createIssue,
   createPriority,
   createProject,
@@ -310,18 +311,25 @@ const CHOICE_HEIGHTS = [
   [390, 36],
 ] as const;
 
-async function expectOneLineOf(chips: Locator, height: number, where: string): Promise<void> {
-  const boxes = await chips.evaluateAll((all) =>
-    all.map((chip) => {
-      const { height, top } = chip.getBoundingClientRect();
-      return { height: Math.round(height), top: Math.round(top) };
-    })
+async function expectRow(
+  chips: Locator,
+  count: number,
+  height: number,
+  where: string
+): Promise<void> {
+  await expect(chips, `the controls of ${where}`).toHaveCount(count);
+  const heights = await chips.evaluateAll((all) =>
+    all.map((chip) => Math.round(chip.getBoundingClientRect().height))
   );
-  expect(new Set(boxes.map(({ top }) => top)).size, `the lines of ${where}`).toBe(1);
-  expect(
-    boxes.map((box) => box.height),
-    `the heights of ${where}`
-  ).toEqual(boxes.map(() => height));
+  expect.soft(heights, `the heights of ${where}`).toEqual(heights.map(() => height));
+  await expectClear(chips, count, where);
+}
+
+async function linesOf(chips: Locator): Promise<number> {
+  const tops = await chips.evaluateAll((all) =>
+    all.map((chip) => Math.round(chip.getBoundingClientRect().top))
+  );
+  return new Set(tops).size;
 }
 
 for (const [width, height] of CHOICE_HEIGHTS) {
@@ -349,19 +357,24 @@ for (const [width, height] of CHOICE_HEIGHTS) {
         await expect(tools, `the document's tools with ${where}`).toHaveCount(
           view === "Spec" ? 1 : 0
         );
-        await expectOneLineOf(views, height, `the views, ${where}`);
-        await expectClear(views, 5, `the views, ${where}`);
+        await expectRow(views, 5, height, `the views, ${where}`);
+        expect(await linesOf(views), `the lines of the views, ${where}`).toBe(1);
         await expectClear(tabs, await tabs.count(), `the tabs, ${where}`);
       }
     });
   });
 
-  // SLOW(>=2s): a sign-in on a touch screen and a load of the issue page's threads.
-  test(`by touch at ${width} px, the choices above the threads are ${height} px high and each takes a 44 px press`, async ({
+  // SLOW(>=2s): a sign-in on a touch screen, and the threads and the verification of an issue.
+  test(`by touch at ${width} px, the choices above the threads and the chips of the Verification view are ${height} px high and each takes a 44 px press`, async ({
     browser,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
-    const { key } = await createIssue({ project: "CORE", title: "It has threads" });
+    const { key } = await createIssue({
+      project: "CORE",
+      spec: ":::requirement{#r-kept}\nThe log keeps each write.\n:::\n",
+      title: "It has a thread and a requirement",
+    });
+    await createComment(key, { body: "Where does a write go first?" });
     const context = await asUser(browser, "alice", {
       hasTouch: true,
       viewport: { height: 900, width },
@@ -373,8 +386,11 @@ for (const [width, height] of CHOICE_HEIGHTS) {
       await expect(issuePage(page)).toHaveCount(1);
       const choices = threadsView(page).locator(SELECTORS.choices).getByRole("button");
       await expect(choices.and(page.locator("[aria-pressed=true]"))).toHaveText("All");
-      await expectOneLineOf(choices, height, `the choices at ${width} px`);
-      await expectClear(choices, 4, `the choices at ${width} px`);
+      await expect(threadsView(page).locator(SELECTORS.row)).toHaveCount(1);
+      await expectRow(choices, 4, height, `the choices at ${width} px`);
+      await gotoIssue(page, `/issues/${key}/verification`);
+      const states = issuePage(page).locator("[data-verification-chips]").getByRole("button");
+      await expectRow(states, 4, height, `the chips of Verification at ${width} px`);
     } finally {
       await context.close();
     }

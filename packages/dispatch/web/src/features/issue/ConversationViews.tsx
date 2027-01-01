@@ -1,4 +1,4 @@
-import { ChoiceChips } from "@legion/design/ui";
+import { ChoiceChips, CONTROL_GAP } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { CONTROL } from "../../components/control-names";
@@ -19,7 +19,9 @@ export function ConversationViews({
   readonly view: ConversationView;
 }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 py-2 md:any-pointer-coarse:gap-4 md:any-pointer-coarse:py-4 [overflow-anchor:none]">
+    <div
+      className={`flex min-w-0 flex-wrap items-center py-2 md:any-pointer-coarse:py-4 [overflow-anchor:none] ${CONTROL_GAP}`}
+    >
       <ChoiceChips
         choices={VIEWS}
         label="View"

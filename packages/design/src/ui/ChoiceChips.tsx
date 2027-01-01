@@ -1,5 +1,5 @@
 import { Chip } from "./Chip";
-import { CONTROL_CLEARANCE } from "./control-size";
+import { CONTROL_WRAP } from "./control-size";
 import type { MarkedValue } from "./marked-value";
 
 export interface ChoiceChip<Value extends string = string> {
@@ -27,11 +27,7 @@ export function ChoiceChips<Value extends string>({
 }: ChoiceChipsProps<Value>) {
   const Row = label === undefined ? "div" : "fieldset";
   return (
-    <Row
-      {...marks}
-      aria-label={label}
-      className={`flex min-w-0 flex-wrap items-center gap-2 ${CONTROL_CLEARANCE}`}
-    >
+    <Row {...marks} aria-label={label} className={`${CONTROL_WRAP} min-w-0`}>
       {choices.map((choice) => (
         <Chip
           {...choice.marks}

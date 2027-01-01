@@ -93,10 +93,6 @@ This package has no `AGENTS.md`.
 
 - A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today.
 
-- A row of choices of which one is on, such as the views of a conversation, the threads' choices and the states in the Verification filter, is `ChoiceChips`.
-  It draws the gaps that keep the press areas of its chips apart, and its chips keep their own height by touch where Dispatch's stylesheet gives every other button 44 px.
-  The room above and below the row belongs to the page.
-
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.
   Builds of the consumer page with a changed text role and a changed font prove that a check fails its own test if it misses such a change.
