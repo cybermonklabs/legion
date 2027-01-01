@@ -41,6 +41,8 @@ type issueSandboxAPI struct {
 	created               []string
 	onPodReady            func(pod, uid string, roles map[string]string)
 	onPodGone             func(pod string)
+	evicted               []string
+	silentEviction        bool
 	onSecret              func(pod, slot string, data map[string][]byte)
 	projected             map[string]string
 	projectSecretsOnWrite bool
@@ -195,6 +197,10 @@ func (a *issueSandboxAPI) reconcile() {
 	var projections []projection
 	var todo []work
 	a.mu.Lock()
+	for _, pod := range a.evicted {
+		todo = append(todo, work{pod: pod, gone: true})
+	}
+	a.evicted = nil
 	for name, object := range a.objects["sandboxes"] {
 		spec, _ := object["spec"].(map[string]any)
 		mode, _ := spec["operatingMode"].(string)
@@ -811,6 +817,9 @@ func (a *issueSandboxAPI) evict(w http.ResponseWriter, r *http.Request, name str
 		return
 	}
 	a.deleteLocked("pods", name)
+	if !a.silentEviction {
+		a.evicted = append(a.evicted, name)
+	}
 	a.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
