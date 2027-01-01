@@ -47,6 +47,78 @@ fn read_text(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
 
 const WORD: usize = size_of::<u64>();
 
+mod counted {
+    use std::cell::Cell;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    const NAMES: [&str; 4] = ["path", "variable", "list-of-variables", "structure"];
+    static OF: [[AtomicU64; 3]; 4] = [const { [const { AtomicU64::new(0) }; 3] }; 4];
+    static LENGTHS: [AtomicU64; 33] = [const { AtomicU64::new(0) }; 33];
+    static KNOWN: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<u64>>> = std::sync::Mutex::new(None);
+    thread_local!(static WORDS: Cell<u64> = const { Cell::new(0) });
+
+    pub fn word() {
+        WORDS.set(WORDS.get() + 1);
+    }
+
+    /// A path that was read: whether it is a whole one, and whether the same text was read before.
+    pub fn text(text: &[u8]) {
+        let mut of = DefaultHasher::new();
+        text.hash(&mut of);
+        let is_new = SEEN.lock().unwrap().get_or_insert_default().insert(of.finish());
+        KNOWN[0].fetch_add(u64::from(!is_new), Relaxed);
+        KNOWN[1].fetch_add(u64::from(text.first() == Some(&b'/')), Relaxed);
+        KNOWN[2].fetch_add(text.len() as u64, Relaxed);
+    }
+
+    pub struct Took(usize, std::time::Instant, u64);
+
+    impl Took {
+        pub fn new(of: usize) -> Self {
+            Self(of, std::time::Instant::now(), WORDS.get())
+        }
+    }
+
+    impl Drop for Took {
+        fn drop(&mut self) {
+            let (took, words) = (self.1.elapsed().as_nanos() as u64, WORDS.get() - self.2);
+            let of = &OF[self.0];
+            of[1].fetch_add(words, Relaxed);
+            of[2].fetch_add(took, Relaxed);
+            if self.0 == 0 {
+                LENGTHS[(words as usize).min(32)].fetch_add(1, Relaxed);
+            }
+            if of[0].fetch_add(1, Relaxed) % 4096 == 4095 {
+                says();
+            }
+        }
+    }
+
+    fn says() {
+        let Some(at) = std::env::var_os("OBSERVER_HELD") else { return };
+        let of = |which: usize| OF.iter().map(|one| one[which].load(Relaxed)).sum::<u64>();
+        let mut text = format!("calls {} words {} us {}\n", of(0), of(1), of(2) / 1000);
+        for (name, one) in NAMES.iter().zip(&OF) {
+            let [reads, words, took] = [0, 1, 2].map(|at| one[at].load(Relaxed));
+            text += &format!("{name} reads {reads} words {words} us {}\n", took / 1000);
+        }
+        let [known, whole, bytes] = [0, 1, 2].map(|at| KNOWN[at].load(Relaxed));
+        text += &format!("paths read before {known} whole {whole} bytes {bytes}\nwords of a path:");
+        for (words, many) in LENGTHS.iter().enumerate().filter(|(_, many)| many.load(Relaxed) > 0) {
+            text += &format!(" {words}:{}", many.load(Relaxed));
+        }
+        let time = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+        let time: Vec<&str> = time.rsplit(')').next().unwrap_or("").split_whitespace().collect();
+        text += &format!("\nuser {} kernel {} ticks\n", time[11], time[12]);
+        if let Ok(mut file) = std::fs::File::options().create(true).append(true).open(at) {
+            let _ = file.write_all(text.as_bytes());
+        }
+    }
+}
+
 /// Reads through `ptrace`, one word for each call. A thread that stops being readable in the middle gives an error and not the words
 /// until then, since these can be less than what is there.
 fn peek(tid: i32, at: u64, buf: &mut [u8], is_text: bool) -> Result<usize, i32> {
@@ -74,6 +146,7 @@ fn peek(tid: i32, at: u64, buf: &mut [u8], is_text: bool) -> Result<usize, i32> 
 }
 
 fn peek_word(tid: i32, at: u64) -> Result<[u8; WORD], i32> {
+    counted::word();
     let mut word = [0; WORD];
     // The function of the C library gives the word itself, which can look like an error.
     let answer = unsafe { syscall(SYS_ptrace, PTRACE_PEEKDATA as c_long, tid, at, word.as_mut_ptr()) };
@@ -118,6 +191,7 @@ fn copy(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
 }
 
 pub fn words<const N: usize>(tid: i32, at: u64) -> Result<[u64; N], i32> {
+    let _took = counted::Took::new(3);
     let mut b = [0u8; 64];
     let len = N * 8;
     if read(tid, at, &mut b[..len])? < len {
@@ -200,6 +274,7 @@ pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, usize), i32> 
 }
 
 fn text_at(tid: i32, at: u64) -> Result<Vec<u8>, i32> {
+    let _took = counted::Took::new(0);
     let mut b = [0u8; PATH_MAX as usize];
     // Most paths are short: read one small piece first.
     let mut got = read_text(tid, at, &mut b[..256])?;
@@ -213,6 +288,7 @@ fn text_at(tid: i32, at: u64) -> Result<Vec<u8>, i32> {
             },
         }
     };
+    counted::text(&b[..end]);
     Ok(b[..end].to_vec())
 }
 
@@ -1247,7 +1323,9 @@ pub fn variables(tid: i32, at: u64) -> Result<Vec<Vec<u8>>, i32> {
     // The kernel takes none at all for an empty list.
     while at != 0 {
         let mut list = [0u8; 512];
+        let took = counted::Took::new(2);
         let got = read(tid, at, &mut list)? / 8 * 8;
+        drop(took);
         if got == 0 {
             return Err(EFAULT);
         }
@@ -1264,6 +1342,7 @@ pub fn variables(tid: i32, at: u64) -> Result<Vec<Vec<u8>>, i32> {
 
 /// A text with a zero at its end. The kernel starts no program with a longer one than 32 pages.
 fn text(tid: i32, at: u64) -> Result<Vec<u8>, i32> {
+    let _took = counted::Took::new(1);
     let (mut all, mut piece) = (Vec::new(), [0u8; PAGE]);
     // Most are short.
     let mut len = 256;
