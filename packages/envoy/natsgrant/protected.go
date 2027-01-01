@@ -49,6 +49,7 @@ const (
 	consumerDaemon
 	consumerProofFrontier
 	consumerFanout
+	consumerSessionWatch
 )
 
 type consumerCalls uint8
@@ -106,6 +107,7 @@ const (
 	ownerOSSVFindConsumers
 	ownerTopology
 	ownerFanout
+	ownerSessionWatch
 )
 
 type ConsumerOwner struct {
@@ -162,6 +164,10 @@ func TopologyOwner() ConsumerOwner {
 // FanoutOwner is the login that alone sets fan-out's readers back and pulls from them.
 func FanoutOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerFanout}
+}
+
+func SessionWatchOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerSessionWatch}
 }
 
 var protectedProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -247,6 +253,7 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc.add(bus.ListenerCIRepairsDurable, consumerCIRepairs, "", 0)
 	pc.add(bus.ClickHouseDurable, consumerClickHouse, "", 0)
 	pc.add(OSSVFindDurable, consumerOSSVFind, "", 0)
+	pc.add(SessionWatchDurable, consumerSessionWatch, "", 0)
 	pc.add(catchupRetirementsDurable, consumerCatchup, "", 0)
 	for _, name := range catchupTopicDurables() {
 		pc.add(name, consumerCatchup, "", 0)
@@ -375,6 +382,10 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 	case ownerFanout:
 		if name.family == consumerFanout {
 			return consumerReset | consumerPull
+		}
+	case ownerSessionWatch:
+		if name.family == consumerSessionWatch {
+			return consumerReaderCalls
 		}
 	}
 	return 0

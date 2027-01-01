@@ -347,4 +347,12 @@ func GoingStoredAnswerForTest(text string, f GoingRunResultsFieldsForTest) (stri
 	return goingStoredAnswer(text, &goingRunResults{blocks: f.Blocks, read: f.Read, drawn: f.Drawn}, &goingAnswerItems{})
 }
 
+func NewGoingAnswerItemsForTest(f core.GoingAnswerItemsFieldsForTest) *goingAnswerItems {
+	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}
+}
+
+var PlanBackendAskForTest = (*PlanBackend).ask
+
+var ServerKeepUnchangedGoingUndoForTest = (*Server).keepUnchangedGoingUndo
+
 const SourceSessionForTest = sourceSession

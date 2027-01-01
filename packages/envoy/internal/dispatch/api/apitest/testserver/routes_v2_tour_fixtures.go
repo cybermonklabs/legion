@@ -60,6 +60,7 @@ type RouteTour struct {
 	RewriteModel                *modeltest.Model
 	Statements                  *apitest.StatementCounter
 	Keys                        atomic.Int32
+	commentIssue                apitest.TourIssue
 	RouteRequests               *apitest.RouteRequests
 	EventStore                  *SightEventStore
 	Note                        func(state sidebyside.State)
@@ -139,6 +140,11 @@ func NewRouteTourTimed(t *testing.T, register RegisterServer, gates *GateReads) 
 
 func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer) *RouteTour {
 	t.Helper()
+	return newRouteTourOnStore(t, register, queryTracer, nil)
+}
+
+func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer, database *store.Store) *RouteTour {
+	t.Helper()
 	fakeURL, listener := NewFakeListener(t, nil, nil)
 	moveRegistrations := &sync.Map{}
 	listenerURL := TourDeliveryListener(t, fakeURL, moveRegistrations)
@@ -170,6 +176,8 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	requests := apitest.NewRouteRequests()
 	eventStore := NewSightEventStore(t)
 	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
+		Store:                    database,
+		DocsTestOptions:          apitest.DocsTestOptions{LeavesOwedSettlements: true},
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
@@ -186,7 +194,6 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		AgentStream:              agentStream,
 		PodView:                  &apitest.FakePodReader{},
 		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		DashboardAssets:          HoldingSourceMap(apitest.TourSourceMap),
 		Identity:                 principals,
 		Admins:                   []string{"alice"},
 		Tracer:                   tracer,
@@ -257,6 +264,21 @@ func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
 	AwaitSettled(t, tour.Database, issue.Document)
 	return issue
+}
+
+// ShareCommentIssue keeps ordinary comment fixtures on one issue while each
+// request still gets its own comment. The setups that change a spec use Issue.
+func (tour *RouteTour) ShareCommentIssue(t *testing.T) {
+	t.Helper()
+	tour.commentIssue = tour.Issue(t)
+}
+
+func (tour *RouteTour) CommentIssue(t *testing.T) apitest.TourIssue {
+	t.Helper()
+	if tour.commentIssue.Key != "" {
+		return tour.commentIssue
+	}
+	return tour.Issue(t)
 }
 
 func (tour *RouteTour) Ask(t *testing.T, issue apitest.TourIssue) string {

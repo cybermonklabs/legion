@@ -116,8 +116,9 @@ func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, h
 			if openChildren != nil {
 				open = int(*openChildren)
 			}
+			holderKind, holder := core.ActorToldTo(viewer, core.Deref(claimKind), core.Deref(claimID))
 			body := texts[key]
-			body.Fields = issueFields(core.Deref(status), priorityWords(priority), core.Deref(assignee), open, core.Deref(claimKind), core.Deref(claimID), core.Deref(pulls))
+			body.Fields = issueFields(core.Deref(status), priorityWords(priority), core.Deref(assignee), open, holderKind, holder, core.Deref(pulls))
 			if asks != nil {
 				body.Fields += "; open asks: " + *asks
 			}

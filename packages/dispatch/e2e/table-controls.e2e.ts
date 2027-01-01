@@ -736,8 +736,14 @@ async function expectInboxFacetCounts(
         `with ${applied} narrowed: ${label} option ${name} has the wrong row count`
       ).toHaveAccessibleName(`${name}, ${detail}${counts.get(value) ?? 0} rows`);
     }
+    if (field === "assignee") {
+      await expect(
+        options.filter({ has: page.getByText("Everyone", { exact: true }) }),
+        `with ${applied} narrowed: Everyone is not the checked Assignee option while nobody is chosen`
+      ).toHaveAttribute("aria-selected", "true");
+    }
     await expect(options, `with ${applied} narrowed: all ${label} options`).toHaveCount(
-      INBOX_FIELD_OPTIONS[field].length
+      INBOX_FIELD_OPTIONS[field].length + (field === "assignee" ? 1 : 0)
     );
     await trigger.click();
     await expect(trigger).toHaveAttribute("aria-expanded", "false");
@@ -2160,9 +2166,16 @@ async function openSeededDrawer(page: Page, phone: boolean) {
     people.getByRole("option", { exact: true, name: "bob" }),
     "no count beside a person the reader's own list does not hold"
   ).toHaveCount(1);
-  await people
-    .getByRole("option", { exact: true, name: `alice, you, ${alices.length} rows` })
-    .click();
+  await expect(
+    people.getByRole("option", { exact: true, name: `alice, you, ${alices.length} rows` }),
+    "the reader, checked in the reader's own list"
+  ).toHaveAttribute("aria-selected", "true");
+  // Unchecking the last person goes back to the reader's own list: Clear assignee is everyone.
+  await page.getByRole("button", { exact: true, name: "Clear assignee" }).click();
+  await expect(
+    people.getByRole("option", { exact: true, name: "Everyone" }),
+    "Clear assignee checks Everyone"
+  ).toHaveAttribute("aria-selected", "true");
   await expect(
     people.getByRole("option", { exact: true, name: "bob, 1 rows" }),
     "the count beside a person"

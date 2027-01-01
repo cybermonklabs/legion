@@ -251,7 +251,7 @@ func newLaneSceneAt(t *testing.T, url string, options ...envoybustest.ConnectOpt
 
 func laneSceneOn(t *testing.T, url string, conn *natsgo.Conn, proxy *testnats.Proxy, options ...envoybustest.ConnectOption) *laneScene {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{proxy.URL()}, options...)
+	client, err := envoybustest.Connect([]string{proxy.URL()}, append([]envoybustest.ConnectOption{envoybustest.WithLogger(envoybustest.Logger(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the lane's publisher: %v", err)
 	}
@@ -428,7 +428,7 @@ func (s *laneScene) assertStoredOn(t *testing.T, written []model.Event, subjects
 func (s *laneScene) assertPublishedWithoutAttempts(t *testing.T, written []model.Event) {
 	t.Helper()
 	for _, event := range written {
-		row := readRefusedRow(t, s.database, event.ID)
+		row := readDelivery(t, s.database, event.ID)
 		if row.publishedAt == nil || row.attempts != 0 || row.nextAttempt != nil {
 			t.Fatalf("event %d: published_at %v, attempt_count %d, next_attempt_at %v, want published with no attempt",
 				event.ID, row.publishedAt, row.attempts, row.nextAttempt)

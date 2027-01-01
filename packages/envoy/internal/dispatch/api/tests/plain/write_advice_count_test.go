@@ -136,7 +136,7 @@ func TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap(t *testing.T) {
 	rows = append(rows, adviceCountRows(elsewhere, adviceCountRun(1, "person", "comment.created"), base.Add(365*24*time.Hour))...)
 	apitest.CopySeededRows(t, database, "projects", apitest.SeededProjectColumns, [][]any{apitest.SeededProject(project, len(issues), base)})
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issues)
-	apitest.CopySeededRows(t, database, "events", apitest.SeededEventColumns, rows)
+	apitest.CopySeededEvents(t, database, rows)
 
 	for index, shape := range shapes {
 		var got int
@@ -202,7 +202,7 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 	}
 	apitest.CopySeededRows(t, database, "projects", apitest.SeededProjectColumns, [][]any{apitest.SeededProject(project, len(issues), base)})
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issues)
-	apitest.CopySeededRows(t, database, "events", apitest.SeededEventColumns, rows)
+	apitest.CopySeededEvents(t, database, rows)
 	apitest.SettleSpeedCorpus(t, database)
 
 	connection, err := database.Pool.Acquire(ctx)

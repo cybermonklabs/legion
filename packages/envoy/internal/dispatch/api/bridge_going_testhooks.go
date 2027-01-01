@@ -115,3 +115,7 @@ var ServerReadGoingStreamAtForTest = func(s *server, arg0 context.Context, arg1 
 var ServerServeAgentReadForTest = func(s *server, ctx context.Context, caller core.ResolvedCaller, path string) agentwire.CallAnswer {
 	return apigoing.Of(s.Server).ServeAgentRead(ctx, caller, path)
 }
+
+func ServerKeepUnchangedGoingUndoForTest(v *server, ctx context.Context, mutation *core.GoingRouteMutation) error {
+	return apigoing.ServerKeepUnchangedGoingUndoForTest(&apigoing.Server{Server: v.Server}, ctx, mutation)
+}

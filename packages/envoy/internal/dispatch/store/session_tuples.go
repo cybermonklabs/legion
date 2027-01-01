@@ -61,7 +61,11 @@ func sessionTupleBatchSQL(list string, after bool) string {
 
 // StepSessionTuples gives the next tuples of a marked session their present keys in one owner transaction, within the
 // key fill's bounds. Another step or a session change that holds what it needs for longer ends it with that lock's error.
-// Where the tuples themselves take too long, it tries half as many after a pause, down to one.
+// It locks the mark and advances a committed cursor over graph_tuples_as_of_in, then graph_tuples_as_of_out excluding
+// values. Both lists order by kind, at desc, seq desc after their fixed session address. The step updates by seq, waits
+// for concurrent tuple versions, and sets the fill's lock and transaction timeouts so it gives way before a deadlock
+// check. A step whose tuples take longer than that tries half as many after one second, in a new transaction that may
+// take another connection of the pool, down to one tuple, which it tries eight times.
 func (s *Store) StepSessionTuples(ctx context.Context, session string) (SessionTuplesState, error) {
 	return s.stepSessionTuples(ctx, session, "")
 }

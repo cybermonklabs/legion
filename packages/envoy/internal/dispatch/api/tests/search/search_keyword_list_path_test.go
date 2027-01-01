@@ -156,7 +156,7 @@ func TestTheRowsOfASearchsProjectsAreCountedInAnIndexAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		var raw []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, format json) "+core.SearchKeywordListRowsReachedForTest, []string{"HOME"}, 100).Scan(&raw); err != nil {
+		if err := tx.QueryRow(ctx, "explain (analyze, format json) "+searchkit.SearchKeywordListRowsReachedForTest, []string{"HOME"}, 100).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}
 		scans := explaintest.ScanReads(t, explaintest.OnePlan(t, json.RawMessage(raw)))

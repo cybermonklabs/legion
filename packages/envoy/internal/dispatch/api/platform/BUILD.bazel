@@ -30,7 +30,6 @@ go_library(
         "route_api_v2_me_push-subscriptions_{id}+delete.go",
         "route_api_v2_request-keys_{key}_received+get.go",
         "route_api_v2_server-processes+get.go",
-        "route_api_v2_source-maps_{file}+get.go",
         "server_embedding.go",
         "server_processes.go",
         "slow_write_hook.go",
