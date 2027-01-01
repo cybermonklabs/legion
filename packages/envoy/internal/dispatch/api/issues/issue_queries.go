@@ -1021,7 +1021,9 @@ func (s *Server) ReadIssue(ctx context.Context, who model.Actor, key string, tre
 }
 
 func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string, parts IssueReadParts) (IssueRead, error) {
-	ctx = asof.WithLiteralReadPlans(ctx)
+	if ctx.Value(issueReadPlanningBaselineProbe{}) == nil {
+		ctx = asof.WithLiteralReadPlans(ctx)
+	}
 	if parts.ApprovalGate && parts.Artifacts == IssueArtifactsUnread {
 		parts.Artifacts = IssueArtifactsWithHeads
 	}
@@ -1751,4 +1753,11 @@ type IssuePullRequest struct {
 type IssueOpenAsk struct {
 	displaymodel.ShapedAsk
 	LastReply *model.AskLastReply `json:"last_reply"`
+}
+
+type issueReadPlanningBaselineProbe struct{}
+
+// WithIssueReadPlanningBaselineProbe lets the scratch fixture use the stock read.
+func WithIssueReadPlanningBaselineProbe(ctx context.Context) context.Context {
+	return context.WithValue(ctx, issueReadPlanningBaselineProbe{}, struct{}{})
 }
