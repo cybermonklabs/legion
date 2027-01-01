@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -377,6 +378,7 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		return nil, withdrawalCounts{}, err
 	}
 	roleTargets := []string{}
+	var rolesUnread error
 	if s.Deps.Envoy != nil {
 		pool, err := s.ReadyPool()
 		if err != nil {
@@ -392,9 +394,7 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 			return nil, withdrawalCounts{}, fmt.Errorf("read withdrawn messages queued for a role: %w", err)
 		}
 		if roleQueued {
-			if roleTargets, err = s.stoppingRoleTargets(ctx, sessionID); err != nil {
-				return nil, withdrawalCounts{}, err
-			}
+			roleTargets, rolesUnread = s.stoppingRoleTargets(ctx, sessionID)
 		}
 	}
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -423,31 +423,35 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn messages: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
-		select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null
+		select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null, d.session_id
 		from unnest($1::uuid[]) with ordinality as wanted(id, position)
 		join messages m on m.id = wanted.id
 		cross join lateral (
-			select attempt, withdrawn_at from message_deliveries
-			where message_id = m.id and (session_id = $2 or (session_id = '' and state = 'queued' and m.target = any($4::text[])))
+			select attempt, withdrawn_at, session_id from message_deliveries
+			where message_id = m.id and (session_id = $2 or (session_id = '' and state = 'queued' and m.target like 'role:%' and ($5 or m.target = any($4::text[]))))
 				and created_at <= $3
 			order by attempt desc limit 1
 		) d
 		order by wanted.position
-	`, valid, sessionID, pressedAt, roleTargets)
+	`, valid, sessionID, pressedAt, roleTargets, rolesUnread != nil)
 	if err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
 	}
 	var changes []model.Event
-	var changeIDs []string
+	var changeIDs, unresolved []string
 	var attempts []int32
 	for rows.Next() {
 		var message model.Message
-		var target string
+		var target, attemptSession string
 		var attempt int32
 		var alreadyWithdrawn bool
-		if err := rows.Scan(&message.ID, &message.IssueKey, &target, &attempt, &alreadyWithdrawn); err != nil {
+		if err := rows.Scan(&message.ID, &message.IssueKey, &target, &attempt, &alreadyWithdrawn, &attemptSession); err != nil {
 			rows.Close()
 			return nil, withdrawalCounts{}, fmt.Errorf("read attempt to stop session: %w", err)
+		}
+		if rolesUnread != nil && attemptSession == "" {
+			unresolved = append(unresolved, message.ID)
+			continue
 		}
 		withdrawn = append(withdrawn, message.ID)
 		if !alreadyWithdrawn {
@@ -461,35 +465,44 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err := rows.Err(); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
 	}
-	if len(changes) == 0 {
+	if len(changes) > 0 {
+		updated, err := tx.Exec(ctx, `
+			update message_deliveries d set withdrawn_at = now()
+			from unnest($1::uuid[], $2::int[]) as wanted(id, attempt)
+			where d.message_id = wanted.id and d.attempt = wanted.attempt and d.withdrawn_at is null
+		`, changeIDs, attempts)
+		if err != nil {
+			return nil, withdrawalCounts{}, fmt.Errorf("record message withdrawals: %w", err)
+		}
+		if updated.RowsAffected() != int64(len(changes)) {
+			return nil, withdrawalCounts{}, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
+		}
+		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			for i, event := range changes {
+				if err := s.Deps.Events.QueueAppend(batch, event, func(written model.Event) { changes[i] = written }); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return nil, withdrawalCounts{}, fmt.Errorf("append message withdrawals: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, withdrawalCounts{}, fmt.Errorf("commit message withdrawals: %w", err)
+		}
+		s.Publish(ctx, changes...)
+	}
+	counts = withdrawalCounts{recorded: len(changes), skipped: len(ids) - len(changes)}
+	if len(unresolved) == 0 {
 		return withdrawn, counts, nil
 	}
-	updated, err := tx.Exec(ctx, `
-		update message_deliveries d set withdrawn_at = now()
-		from unnest($1::uuid[], $2::int[]) as wanted(id, attempt)
-		where d.message_id = wanted.id and d.attempt = wanted.attempt and d.withdrawn_at is null
-	`, changeIDs, attempts)
-	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("record message withdrawals: %w", err)
+	recorded := "no withdrawal is recorded"
+	if len(withdrawn) > 0 {
+		recorded = "the recorded withdrawals are " + strings.Join(withdrawn, ", ")
 	}
-	if updated.RowsAffected() != int64(len(changes)) {
-		return nil, withdrawalCounts{}, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
-	}
-	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-		for i, event := range changes {
-			if err := s.Deps.Events.QueueAppend(batch, event, func(written model.Event) { changes[i] = written }); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("append message withdrawals: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("commit message withdrawals: %w", err)
-	}
-	s.Publish(ctx, changes...)
-	return withdrawn, withdrawalCounts{recorded: len(changes), skipped: len(ids) - len(changes)}, nil
+	message := fmt.Sprintf("the session stopped, but the Envoy listener did not answer which roles it holds, so the withdrawals that depend on them are unresolved and not recorded: %s; %s",
+		strings.Join(unresolved, ", "), recorded)
+	return withdrawn, counts, &apicode.Refused{Code: apicode.EnvoyUnavailable, Message: message, Cause: rolesUnread}
 }
 
 // stoppingRolesBackoff spaces the reads of a stopping session's roles that the Envoy listener did
@@ -499,12 +512,15 @@ var stoppingRolesBackoff = retry.Backoff{Base: 100 * time.Millisecond, Cap: 2 * 
 // stoppingRoleTargets answers the targets, "role:<name>", of the roles the stopping session holds,
 // and none for a session the listener holds no record of. A read the listener did not answer
 // (envoy.ErrUnreachable: no connection, a lost one, no answer in time or an outage status) is made
-// again after each wait of stoppingRolesBackoff on the server's clock, until ctx ends. A read
-// still unanswered then, and any other failure, which is the listener's own answer and which
-// asking again only repeats, is ENVOY_UNAVAILABLE: without the roles Dispatch cannot tell which
-// queued attempt the session withdrew, so it records none of the withdrawals rather than a part.
+// again after each wait of stoppingRolesBackoff on the server's clock, until half the withdrawal
+// write's deadline has passed, so that the write of the withdrawals that do not depend on the
+// roles has the other half. A read still unanswered then, and any other failure, which is the
+// listener's own answer and which asking again only repeats, is the error: without the roles
+// Dispatch cannot tell which queued attempt the session withdrew.
 func (s *Server) stoppingRoleTargets(ctx context.Context, sessionID string) ([]string, error) {
 	clock := s.Clock()
+	ctx, cancel := clock.WithTimeout(ctx, (&apiaccess.Server{Server: s.Server}).KeyedRunLimit()/2)
+	defer cancel()
 	var wait time.Duration
 	for reads := 1; ; reads++ {
 		session, err := s.Deps.Envoy.Session(ctx, sessionID)
@@ -523,12 +539,8 @@ func (s *Server) stoppingRoleTargets(ctx context.Context, sessionID string) ([]s
 				continue
 			}
 		}
-		s.Log().Warn("dispatch: the Envoy listener did not answer the roles of a stopping session, so its withdrawals are not recorded",
-			append([]any{"code", apicode.EnvoyUnavailable.Name(), "session_id", sessionID, "reads", reads}, apirefusal.LogFields(err)...)...)
-		return nil, &apicode.Refused{
-			Code:    apicode.EnvoyUnavailable,
-			Message: "the session stopped, but the Envoy listener did not answer which roles it holds, so its withdrawals were not recorded",
-			Cause:   err,
-		}
+		s.Log().Warn("dispatch: the Envoy listener did not answer the roles of a stopping session",
+			append([]any{"session_id", sessionID, "reads", reads}, apirefusal.LogFields(err)...)...)
+		return nil, err
 	}
 }
