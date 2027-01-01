@@ -89,6 +89,7 @@ go_test(
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
     ],
     embed = [":webhook"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/cievidence",

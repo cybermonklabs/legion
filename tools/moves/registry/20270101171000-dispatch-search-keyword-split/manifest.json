@@ -1,0 +1,31 @@
+{
+  "id": "20270101171000-dispatch-search-keyword-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/search/searchkit/search_bm25.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_bm25_count.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_bm25_page.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_bm25_read.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_bm25_scans.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_engine.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_items_drain.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/search/searchkit/search_bm25.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/search/searchkit/search_bm25.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_bm25.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_bm25.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_bm25_count.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_bm25_page.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_bm25_read.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_bm25_scans.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_engine.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/search_items_drain.go",
+    "packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "5cd237ef6fb3a82fda81fcb9be22ebc45c8e38f3"
+}
