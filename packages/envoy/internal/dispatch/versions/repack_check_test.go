@@ -796,8 +796,7 @@ func TestTheRepackCheckRefusesASourceWhoseRowPoliciesHoldItsRole(t *testing.T) {
 				Documents: 1, MinVersions: rowVersions, MaxTextBytes: 1 << 30, BatchBytes: 1 << 20, StopAfterCalls: 1,
 			}, func(ctx context.Context) (versions.PassReport, error) {
 				passed = true
-				return versions.Pass(ctx, scratch.Pool, func(context.Context, versions.Querier) ([]string, error) { return nil, nil },
-					store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, slog.New(slog.DiscardHandler))
+				return versions.Pass(ctx, scratch.Pool, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, slog.New(slog.DiscardHandler))
 			})
 			if source.heldOn == "" {
 				if err != nil || !passed || report.Versions != rowVersions || len(report.Differing) != 0 {

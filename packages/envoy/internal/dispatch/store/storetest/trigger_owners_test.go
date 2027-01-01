@@ -22,8 +22,6 @@ const ownerWithTheKeptCounts = "migration 20261225210000_kept_count_request_read
 var callersTriggers = map[string]string{
 	"artifact_versions_authors_shape": "it reads no row: it names artifact_versions in the text of its error alone",
 	"issue_role_holders_revise":       "it writes one row alone, the count of the saved row's issue, whose policy asks for the same project",
-	"legion_fence_activation": "only a server's registration writes server_processes, as the tables' owner. As its owner it could tell " +
-		"a request of a hidden project's fence in the text of its error",
 	"owe_workflow_task_readiness_trunk": ownerWithTheTaskTables,
 	"owe_workflow_task_readiness_write": ownerWithTheTaskTables,
 	"record_launch_team_lifecycle":      ownerWithTheTaskTables,

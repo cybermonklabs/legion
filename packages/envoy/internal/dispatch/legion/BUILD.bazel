@@ -38,7 +38,6 @@ go_library(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
