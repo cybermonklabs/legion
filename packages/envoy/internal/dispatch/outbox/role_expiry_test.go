@@ -437,8 +437,8 @@ func TestARefusedKeepEndsItsEventRecordedUndelivered(t *testing.T) {
 	if len(comments) != 1 {
 		t.Fatalf("T-1 holds the undelivered comments %+v, want one", comments)
 	}
-	if want := " UTC: Envoy refused it, and would refuse it again (`test window: refused`). "; !strings.Contains(comments[0].body, want) {
-		t.Fatalf("the comment does not give the refusal %q:\n%s", want, comments[0].body)
+	if want := " UTC. " + inTheLog; !strings.Contains(comments[0].body, want) || strings.Contains(comments[0].body, "test window") {
+		t.Fatalf("the comment does not say %q, or gives the bus's words, which can name a session:\n%s", want, comments[0].body)
 	}
 }
 

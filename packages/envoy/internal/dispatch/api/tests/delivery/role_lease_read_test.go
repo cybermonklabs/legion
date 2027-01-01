@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -42,12 +43,14 @@ func TestARolesPostIsJudgedByTheHolderThatTheRoleServiceNames(t *testing.T) {
 		name           string
 		tries          []try
 		state, failure string
+		told           string
 		held           string
 		epoch          int64
 	}{
-		{"the holder lacks the mode", []try{{takes("aside"), forbidden}}, model.DeliveryStateFailed, "session " + roleHolder + " (Holder) does not advertise steer", roleHolder, 7},
-		{"what the holder takes cannot be read", []try{{unread, delivered}}, model.DeliveryStateSent, "", "", 0},
-		{"the holder lacks the mode since the answer of a stored post was lost", []try{{takes("steer"), lost}, {takes("aside"), delivered}}, model.DeliveryStateSent, "", roleHolder, 7},
+		{"the holder lacks the mode", []try{{takes("aside"), forbidden}}, model.DeliveryStateFailed, "session " + roleHolder + " (Holder) does not advertise steer",
+			": the session that holds this role does not take this kind of message (`forbidden_mode`). ", roleHolder, 7},
+		{"what the holder takes cannot be read", []try{{unread, delivered}}, model.DeliveryStateSent, "", "", "", 0},
+		{"the holder lacks the mode since the answer of a stored post was lost", []try{{takes("steer"), lost}, {takes("aside"), delivered}}, model.DeliveryStateSent, "", "", roleHolder, 7},
 	} {
 		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 			t.Run(row.name+", "+kind, func(t *testing.T) {
@@ -78,6 +81,10 @@ func TestARolesPostIsJudgedByTheHolderThatTheRoleServiceNames(t *testing.T) {
 				}
 				if got := attemptOfPost(t, rig.database, post, 1); got.state != row.state || got.failure != row.failure {
 					t.Errorf("the attempt is %s with the failure %q, want %s with %q", got.state, got.failure, row.state, row.failure)
+				}
+				told := strings.Join(apitest.UndeliveredComments(t, rig.database), "\n")
+				if (told == "") != (row.told == "") || !strings.Contains(told, row.told) || strings.Contains(told, roleHolder) || strings.Contains(told, "Holder") {
+					t.Errorf("the undelivered comments are %q, want %q (empty for none), and neither the holder's id nor its title", told, row.told)
 				}
 				var held string
 				var epoch int64

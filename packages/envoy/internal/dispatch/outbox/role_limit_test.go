@@ -110,7 +110,7 @@ func (rig *triedRig) failureWords() string {
 	if rig.service {
 		return "(`" + failure + "`)"
 	}
-	return errLaneTakesNothing.Error()
+	return inTheLog
 }
 
 func (rig *triedRig) fail(t *testing.T) {
@@ -204,7 +204,7 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
 		service                  bool
 		first, rest              rolesend.Answer
 	}{
-		{name: "at listener", opens: notDelivered, event: "the claims do not answer"},
+		{name: "at listener", opens: notDelivered, event: inTheLog},
 		{"unavailable", notDelivered, "Envoy could not take it", "(`hold_expired`)", true, unavailable, unavailable},
 		{"maybe stored at the first try", mayBeThere, "(`maybe_stored`)", "(`maybe_stored`)", true,
 			rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}, unavailable},
@@ -1032,7 +1032,7 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 			if rig.service {
 				return doubt
 			}
-			return []string{notDelivered, "the answer was lost", sendAgain}
+			return []string{notDelivered, inTheLog, sendAgain}
 		}},
 		{"a process that stops between its first send and its record, then the third keep", func(t *testing.T, rig *triedRig, event model.Event) {
 			rig.keep(t)
@@ -1121,7 +1121,7 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 		})
 		rig.age(t, 73*time.Hour)
 		rig.keepAgain(t)
-		rig.requireEventTold(t, event, first, notDelivered, bus.ErrUnsent.Error(), sendAgain)
+		rig.requireEventTold(t, event, first, notDelivered, inTheLog, sendAgain)
 	})
 }
 

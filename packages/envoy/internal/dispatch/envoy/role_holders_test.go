@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const roleHoldersUnread = "dispatch: Envoy does not let Dispatch read who holds a role"
@@ -90,13 +91,14 @@ func TestEachReadAnswerIsReadAsItIsMeant(t *testing.T) {
 		nobody bool
 		lines  int
 	}
+	const process = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
 	wants := map[string]want{
 		"a lease a live holder's client instance holds": {
-			holder: envoy.RoleHolder{SessionID: "ses_a", Epoch: 1798387200123456}},
+			holder: envoy.RoleHolder{SessionID: "ses_a", ClientInstanceID: process, Epoch: 1798387200123456}},
 		"a lease an unresponsive holder holds whose connections sent no instance id": {
 			holder: envoy.RoleHolder{SessionID: "ses_b", Epoch: 1798387200123456}},
 		"a lease a gone holder with no presence still holds": {
-			holder: envoy.RoleHolder{SessionID: "ses_a", Epoch: 1798387200123456}},
+			holder: envoy.RoleHolder{SessionID: "ses_a", ClientInstanceID: process, Epoch: 1798387200123456}},
 		"a released lease has no holder and the epoch of its last holder":                                                                           {nobody: true},
 		"a role that nobody has claimed, ever or since its leases were lost, or whose holder's session the caller may not see in a project it sees": {nobody: true},
 		"a role in a project the caller's token does not see":                                                                                       {lines: 1},
@@ -119,6 +121,13 @@ func TestEachReadAnswerIsReadAsItIsMeant(t *testing.T) {
 				requireUnread(t, err)
 			}
 			require.Equal(t, want.holder, holder)
+			claim, err := reader.RoleClaim(t.Context(), role)
+			if want.holder == (envoy.RoleHolder{}) && !want.nobody {
+				requireUnread(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, roleresolution.RoleClaim{HolderSessionID: want.holder.SessionID, BoundEpoch: want.holder.Epoch}, claim)
 			require.Len(t, logged.Records(), want.lines, "the lines")
 		})
 	}
@@ -177,7 +186,7 @@ func TestEachReadAnswerIsReadAsItIsMeant(t *testing.T) {
 	t.Run("a name that no claim can have", func(t *testing.T) {
 		t.Parallel()
 		reader, _ := newRoleReader(t, nil, clock.Real())
-		for _, name := range []string{"", "two words", "a.b.c"} {
+		for _, name := range []string{"", "two words", "a.b.c", "-reviewer"} {
 			_, err := reader.Holder(t.Context(), name)
 			require.ErrorIs(t, err, envoy.ErrNoRoleHolder, "%q", name)
 		}

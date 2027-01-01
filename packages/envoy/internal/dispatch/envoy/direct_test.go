@@ -385,8 +385,16 @@ func TestDirectReadsTheHolderOfARoleAtTheRoleService(t *testing.T) {
 	running := presence.SessionPresence{SessionID: "s1", Entries: []presence.PresenceEntry{
 		{StoredAt: now, Record: &native.Presence{SessionID: "s1", Title: "Planner", Capabilities: []string{"aside"}}},
 	}}
-	held := func() (native.RoleLeaseRead, error) {
-		return native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{Session: "s1", HolderState: native.HolderLive}}, nil
+	besideANewer := presence.SessionPresence{SessionID: "s1", Entries: []presence.PresenceEntry{
+		{ClientInstanceID: "process-1", StoredAt: now.Add(-time.Minute), Record: &native.Presence{SessionID: "s1", Title: "Planner", Capabilities: []string{"aside"}}},
+		{ClientInstanceID: "process-2", StoredAt: now, Record: &native.Presence{SessionID: "s1", Title: "Another process", Capabilities: []string{"steer"}}},
+	}}
+	held := func(process string) standInRoles {
+		return func() (native.RoleLeaseRead, error) {
+			return native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{
+				Session: "s1", ClientInstanceID: process, HolderState: native.HolderLive,
+			}}, nil
+		}
 	}
 	nobody := func() (native.RoleLeaseRead, error) {
 		return native.RoleLeaseRead{Result: native.LeaseResultNoLease}, nil
@@ -402,8 +410,10 @@ func TestDirectReadsTheHolderOfARoleAtTheRoleService(t *testing.T) {
 		want    Session
 		err     error
 	}{
-		{"a session that runs", held, running, Session{SessionID: "s1", Title: "Planner", State: StateLive, Capabilities: []string{"aside"}, HolderEpoch: 7}, nil},
-		{"a session that stopped", held, presence.SessionPresence{SessionID: "s1"}, Session{SessionID: "s1", State: StateGone, HolderEpoch: 7}, nil},
+		{"a session that runs", held(""), running, Session{SessionID: "s1", Title: "Planner", State: StateLive, Capabilities: []string{"aside"}, HolderEpoch: 7}, nil},
+		{"a session whose other process wrote its presence last", held("process-1"), besideANewer, Session{SessionID: "s1", Title: "Planner", State: StateLive, Capabilities: []string{"aside"}, HolderEpoch: 7}, nil},
+		{"a session whose presence does not know the process", held("process-3"), besideANewer, Session{SessionID: "s1", Title: "Another process", State: StateLive, Capabilities: []string{"steer"}, HolderEpoch: 7}, nil},
+		{"a session that stopped", held(""), presence.SessionPresence{SessionID: "s1"}, Session{SessionID: "s1", State: StateGone, HolderEpoch: 7}, nil},
 		{"nobody", nobody, running, Session{}, ErrNoRoleHolder},
 		{"a role service that does not answer", away, running, Session{}, ErrUnavailable},
 	} {
