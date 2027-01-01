@@ -146,6 +146,62 @@ func TestARunWhoseWorkStopsThreeTimesEnds(t *testing.T) {
 	}
 }
 
+// TestAnAgentThatExitsLeavesARunWhoseLeaseEndedToTheClaim: an agent holds two runs whose leases
+// ended, as a step that gave up its lease leaves them, and one whose lease is live. Each time it
+// exits, the live run goes back to the queue with nothing counted against it, and the other two
+// stay for the next claim, which counts each as a stop of its work. So the claim after the third
+// exit ends both AGENT_KILLED and takes the live run, as the server's stop for a deploy does too.
+func TestAnAgentThatExitsLeavesARunWhoseLeaseEndedToTheClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		crashed bool
+	}{{"the agent exited", true}, {"the server stopped it for a deploy", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, pool := t.Context(), storetest.Open(t).Pool
+			ended := []string{createTestRun(t, pool, "alice").ID, createTestRun(t, pool, "bob").ID}
+			live := createTestRun(t, pool, "carol").ID
+			for exit := range 3 {
+				instance := fmt.Sprintf("agent-%d", exit)
+				for _, id := range append(slices.Clone(ended), live) {
+					if claimed, err := Claim(ctx, pool, instance, 0); err != nil || claimed == nil || claimed.ID != id {
+						t.Fatalf("claim %d of %s: %+v, %v; want %s", exit+1, instance, claimed, err, id)
+					}
+				}
+				execTest(t, pool, `update going_runs set lease_ends_at = statement_timestamp() - interval '1 second' where id = any($1::uuid[])`, ended)
+				if freed, alone, err := ReleaseInstance(ctx, pool, instance, tc.crashed); err != nil || freed != 3 || alone {
+					t.Fatalf("release %s: %d freed, alone %t, %v; want its 3 runs freed", instance, freed, alone, err)
+				}
+			}
+			for range ended {
+				if claimed, err := Claim(ctx, pool, "agent-last", 0); err != nil || claimed != nil {
+					t.Fatalf("the claim after three exits took %+v, %v; want each run whose lease ended three times ended", claimed, err)
+				}
+			}
+			if claimed, err := Claim(ctx, pool, "agent-last", 0); err != nil || claimed == nil || claimed.ID != live {
+				t.Fatalf("the claim after the ended runs took %+v, %v; want the run whose lease was live at each exit", claimed, err)
+			}
+			for _, id := range ended {
+				var state, reason string
+				if err := pool.QueryRow(ctx, `select state, coalesce(stop_reason, '') from going_runs where id = $1`, id).Scan(&state, &reason); err != nil {
+					t.Fatal(err)
+				}
+				if state != "failed" || reason != killedUnended {
+					t.Errorf("run %s is %s, %q; want failed, %q", id, state, reason, killedUnended)
+				}
+			}
+			var kills int
+			if err := pool.QueryRow(ctx, `select kills from going_runs where id = $1`, live).Scan(&kills); err != nil {
+				t.Fatal(err)
+			}
+			if kills != 0 {
+				t.Errorf("the run whose lease was live at each of three exits counts %d stops of its work, want none", kills)
+			}
+		})
+	}
+}
+
 // TestRecoverStopsOnlyARunNoAgentTookUp stops, with Continue, a run whose lease ran out more than
 // TakeUpWindow ago, and leaves a run whose lease ran out within it, and a run asked a day ago whose
 // lease is live: a run has no time limit, so its age stops nothing.
