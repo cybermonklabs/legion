@@ -1,6 +1,6 @@
 import type { ComponentPropsWithRef } from "react";
 import { CountMark } from "./Count";
-import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import { type BarSize, CHOSEN_EDGE, CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { pressOnce } from "./press-once";
@@ -27,25 +27,24 @@ export function ToolbarGlyph({ glyph }: { readonly glyph: ToolbarGlyphValue | un
   );
 }
 
-export type ToolbarButtonSize = "comfortable" | "compact" | "toolbar";
 export type ToolbarButtonTone = "filled" | "pressed" | "quiet" | "tint";
 
 const TONE: Readonly<Record<ToolbarButtonTone, string>> = {
   filled:
     "font-semibold bg-primary text-on-primary not-aria-disabled:hover:bg-primary-hover aria-disabled:bg-border-strong aria-disabled:text-text-muted",
-  pressed: "font-medium bg-surface-hover text-text-muted",
+  pressed: `${CHOSEN_EDGE} font-medium bg-surface-hover text-text-muted`,
   quiet:
     "font-medium bg-transparent text-text-muted hover:bg-surface-hover aria-disabled:text-text-disabled",
   tint: "font-medium bg-badge-info-raised text-filter-active-ink",
 };
 
-const WORDS_PADDING: Readonly<Record<ToolbarButtonSize, string>> = {
+const WORDS_PADDING: Readonly<Record<BarSize, string>> = {
   comfortable: "px-3",
   compact: "px-2",
   toolbar: "px-2",
 };
 
-const GLYPH_PADDING: Readonly<Record<ToolbarButtonSize, string>> = {
+const GLYPH_PADDING: Readonly<Record<BarSize, string>> = {
   comfortable: "px-2",
   compact: "px-1",
   toolbar: "px-1",
@@ -64,7 +63,7 @@ export type ToolbarButtonProps = Omit<
   readonly glyphOnly?: boolean;
   readonly count?: number;
   readonly joined?: "left" | "right";
-  readonly size?: ToolbarButtonSize;
+  readonly size?: BarSize;
   readonly tone?: ToolbarButtonTone;
 };
 

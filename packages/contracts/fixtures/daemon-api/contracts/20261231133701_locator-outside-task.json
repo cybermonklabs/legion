@@ -1,0 +1,23 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "architect.locator.outsideTask",
+        "claims.*.claim.locator.outsideTask",
+        "workers.*.claim.locator.outsideTask"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.architect.locator.outsideTask",
+        "issues.*.claims.*.claim.locator.outsideTask",
+        "issues.*.workers.*.claim.locator.outsideTask"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

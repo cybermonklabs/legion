@@ -9,6 +9,7 @@ import {
   IDEMPOTENCY_KEY_COMMITTED,
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
 } from "@legion/contracts"
 import {
   type DeliveryReplyArgs,
@@ -21,7 +22,7 @@ import {
   DispatchWriteLandedError,
 } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
-import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
@@ -33,10 +34,18 @@ import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
 import { createClaudeRecordRuntime } from "../src/claude-record-delivery"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import { askSideQuestion, codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
+import {
+  askSideQuestion,
+  codexProcessEnv,
+  fitArgument,
+  queueMessage,
+  readSpilledEnding,
+  readSpilledText,
+  saysRepeat,
+} from "../src/codex/codex-cli"
 import { CodexRollout } from "../src/codex/codex-history"
 import { createCodexHostRecords } from "../src/codex/codex-host-records"
-import { type CodexInboxItem, NO_DELIVERIES } from "../src/codex/codex-inbox"
+import { type CodexInboxItem, NO_DELIVERIES, shownContent } from "../src/codex/codex-inbox"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
 import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
@@ -73,7 +82,7 @@ import {
   createCodexUserTurnRouter,
 } from "../src/codex/codex-user-turns"
 import { hostFileSteps } from "../src/host-file-records"
-import { takeWithdrawn } from "../src/user-turn-router"
+import { takeWithdrawn } from "../src/recorded-user-turns"
 import { FakeNats, waitFor } from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { collected } from "./row-deadline"
@@ -247,6 +256,32 @@ describe("the Codex session record", () => {
     expect(file).toBeDefined()
     expect(readFileSync(file ?? "", "utf8")).toBe(long)
   })
+
+  test("the queued part of a message too long for one argument says that it may be a repeat", () => {
+    const long = shownContent({ content: "x".repeat(200_000), mayBeRepeat: true })
+    const fitted = fitArgument(long, join(directory, "spill"))
+    expect(fitted).toContain(`x\n${MAY_BE_A_REPEAT}\n\n`)
+    const ending = readSpilledEnding(fitted)
+    if (ending === undefined) throw new Error("the queued part names no file")
+    expect(readSpilledText(ending, fitted.slice(0, ending.start))).toBe(long)
+  })
+
+  test.each([
+    ["short", "Ship it."],
+    ["too long for one argument", "x".repeat(200_000)],
+  ])(
+    "a message that is %s is a possible repeat by its last line, and not by a quote of that line",
+    (_, words) => {
+      const isRepeat = (item: CodexInboxItem): boolean =>
+        saysRepeat(fitArgument(shownContent(item), join(directory, "spill")))
+      const quoting = `What does this mean?\n${MAY_BE_A_REPEAT}\n${words}`
+      expect({
+        quoting: isRepeat({ content: quoting }),
+        repeat: isRepeat({ content: words, mayBeRepeat: true }),
+        repeatThatQuotes: isRepeat({ content: quoting, mayBeRepeat: true }),
+      }).toEqual({ quoting: false, repeat: true, repeatThatQuotes: true })
+    },
+  )
 
   // If this test fails because it is brittle, delete it.
   test("the plugin's state directory follows from where Codex installed it", () => {

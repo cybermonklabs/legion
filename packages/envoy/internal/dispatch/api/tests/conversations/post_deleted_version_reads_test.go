@@ -33,7 +33,7 @@ func TestEveryReadOfADocumentsVersionsNamesTheAcceptedVersionAsTheDeleteRenamedI
 	type accepted struct{ phrase, renamed string }
 	spec := accepted{"zarquonspecversion", `Accepted suggestion: "quick" → "slow"`}
 	notes := accepted{"zarquonledgerversion", `Accepted suggestion: "kilo" → "november"`}
-	specComment := testserver.AcceptSuggestion(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "spec",
+	specComment := testserver.AcceptSuggestion(t, handler, "/api/v2/issues/"+issue.Key+"/comments", "spec",
 		"Say this instead, "+spec.phrase+".", "quick", "slow")
 	ledgerComment := testserver.AcceptSuggestion(t, handler, "/api/v1/artifacts/"+ledger.ID+"/comments", ledger.Slug,
 		"Say this instead, "+notes.phrase+".", "kilo", "november")

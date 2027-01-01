@@ -571,46 +571,39 @@ export function stepsBody() {
   };
 }
 
-export function plansBody() {
+export function finishedIssueBody() {
   return {
-    project: "INFRA",
-    total: 1,
-    finished_total: 1,
-    issues: [
-      {
-        issue: "INFRA-1",
-        title: "Retry failed webhook deliveries",
-        closed_at: AT,
-        plan: {
-          id: UUID,
-          issue: "INFRA-1",
-          generation: 1,
-          source: "default",
-          artifact_id: null,
-          version: null,
-          tasks: [
-            {
-              id: "default",
-              steps: ["planner", "implementer", "tester", "reviewer", "acceptance:owner"],
-            },
-          ],
+    issue: "INFRA-1",
+    title: "Retry failed webhook deliveries",
+    closed_at: AT,
+    plan: {
+      id: UUID,
+      issue: "INFRA-1",
+      generation: 1,
+      source: "default",
+      artifact_id: null,
+      version: null,
+      tasks: [
+        {
+          id: "default",
+          steps: ["planner", "implementer", "tester", "reviewer", "acceptance:owner"],
         },
-        ratings: [
-          {
-            rating: 4,
-            reason: "The plan fit the work.",
-            step_id: OTHER_UUID,
-            ended_at: "2026-01-02T02:40:05Z",
-          },
-        ],
-        started_at: "2026-01-02T01:31:05Z",
-        ended_at: "2026-01-02T03:01:05Z",
-        duration_seconds: 5400,
-        failed_steps: 1,
-        set_model_steps: { on: 3, off: 1, unknown: 2 },
-        fixes: 1,
+      ],
+    },
+    ratings: [
+      {
+        rating: 4,
+        reason: "The plan fit the work.",
+        step_id: OTHER_UUID,
+        ended_at: "2026-01-02T02:40:05Z",
       },
     ],
+    started_at: "2026-01-02T01:31:05Z",
+    ended_at: "2026-01-02T03:01:05Z",
+    duration_seconds: 5400,
+    failed_steps: 1,
+    set_model_steps: { on: 3, off: 1, unknown: 2 },
+    fixes: 1,
   };
 }
 
@@ -670,7 +663,10 @@ export function specSourceBody(project: string, repo: string, branch: string) {
 
 export function prioritiesBody() {
   return {
-    priorities: [
+    limit: 200,
+    offset: 0,
+    total: 1,
+    items: [
       {
         id: "ship-the-daemon",
         title: "Ship the daemon",

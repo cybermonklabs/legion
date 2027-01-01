@@ -1,0 +1,10 @@
+# nats-mailrules-unanswered-replay-is-absent: a server's silence is treated as its explicit report that it has no copy.
+# package: ./internal/catchup/mailrules/
+# must fail: TestReplayJudgesEachCopyNow/unanswered_copy_of_an_old_showing
+--- a/packages/envoy/internal/catchup/mailrules/give_again.go
++++ b/packages/envoy/internal/catchup/mailrules/give_again.go
+@@ -117,3 +117,3 @@
+-	if copy.State == "ended" || copy.State == "absent" || copy.Kind == "project_removed" || copy.Daemon || copy.Visibility == "deny" {
++	if copy.State == "ended" || copy.State == "absent" || copy.State == "unanswered" || copy.Kind == "project_removed" || copy.Daemon || copy.Visibility == "deny" {
+ 		return "skip"
+ 	}

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  While a project is private, `GET /api/v2/merge-bot/shadow` names no test to a person who does not see every project: an outcome's `test` is null and a run's `tests` are empty.
+  No record proves which pull requests a run tested, so the page could name the failed test of a private one. GitHub still shows the tests of each run.
+time: 2026-12-31T05:25:00Z
+custom:
+  Issue: INFRA-10020

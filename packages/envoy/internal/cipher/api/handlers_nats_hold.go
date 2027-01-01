@@ -661,7 +661,7 @@ func (s *server) deleteNATSHoldCohort(w http.ResponseWriter, r *http.Request, _ 
 
 // holdCutoverBody is PUT /v1/nats-hold/cutover's body.
 type holdCutoverBody struct {
-	// The family: session, dispatch, or daemon/<project key>.
+	// The family: session.
 	Family string `json:"family"`
 	// done or rolled_back.
 	State string `json:"state"`
@@ -675,7 +675,7 @@ type holdCutoverBody struct {
 // holdCutover is one family's cutover row, as PUT /v1/nats-hold/cutover answers the one it
 // stored and GET lists each.
 type holdCutover struct {
-	// The family: session, dispatch, or daemon/<project key>.
+	// The family whose consumer names the hold converted.
 	Family string `json:"family"`
 	// done or rolled_back.
 	State string `json:"state"`
@@ -699,16 +699,6 @@ func holdCutoverAnswer(c natshold.Cutover) holdCutover {
 	}
 }
 
-// holdCutoverFamily reports whether family names a family a hold converts.
-func holdCutoverFamily(family string) bool {
-	switch family {
-	case "session", "dispatch":
-		return true
-	}
-	key, daemon := strings.CutPrefix(family, "daemon/")
-	return daemon && key != ""
-}
-
 // putNATSHoldCutover writes one family's cutover row while the hold row is held with the body's
 // hold id, once its signature verifies over that row's current gen.
 func (s *server) putNATSHoldCutover(w http.ResponseWriter, r *http.Request, operator string) {
@@ -716,8 +706,8 @@ func (s *server) putNATSHoldCutover(w http.ResponseWriter, r *http.Request, oper
 	if !readHoldBody(w, r, &body) {
 		return
 	}
-	if !holdCutoverFamily(body.Family) || (body.State != natshold.CutoverDone && body.State != natshold.CutoverRolledBack) {
-		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "a cutover row names its family (session, dispatch or daemon/<project key>) and its state (done or rolled_back)", nil)
+	if body.Family != "session" || (body.State != natshold.CutoverDone && body.State != natshold.CutoverRolledBack) {
+		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "a cutover row names the family session, the only one a hold converts, and its state (done or rolled_back)", nil)
 		return
 	}
 	stored, err := s.holdStore().PutCutover(r.Context(), natshold.Cutover{

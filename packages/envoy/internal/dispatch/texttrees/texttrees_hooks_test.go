@@ -69,7 +69,7 @@ func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testin
 	if len(stored) != 0 {
 		t.Fatalf("the read at version %d answered the tree stored at version 4: %s", pmdoc.DisplayTreeVersion, stored[key])
 	}
-	reading := pmdoc.DisplayJSON(text, pmdoc.DisplayLatest)
+	reading := pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil)
 	if !bytes.Contains(reading, []byte(`"href":"mailto:me@example.com"`)) {
 		t.Fatalf("this build reads %q as\n\t%s\nwhich links no email", text, reading)
 	}
