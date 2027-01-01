@@ -34,6 +34,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 ## Invariants
 
 - Edit a copied file only as little as the change needs; put new behaviour in a module of legion's own that the copy imports.
+  `src/editor/schema/block-ids.ts`'s default id generator is `uuidV4` from `@legion/contracts/ids`, in place of `crypto.randomUUID`.
 
 - The live editor and the headless engine take their remark plugins from one list (`src/remark-plugins.ts`), so a body reads alike wherever it is parsed.
 
