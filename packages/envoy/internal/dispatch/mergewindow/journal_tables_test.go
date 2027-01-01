@@ -159,7 +159,11 @@ func TestTheWindowLeavesTheRowsOfAnotherCheck(t *testing.T) {
 	planted = others()
 	h.GitHub.RefuseWrites(http.MethodPost, http.StatusUnprocessableEntity, 1)
 	h.Settle(2, x.q, "ci-ok")
+	sent := h.GitHub.Attempts()
 	pass("P is free, and GitHub refuses its new run", patch(x.q))
+	if n := h.GitHub.Attempts() - sent; n != 2 {
+		t.Errorf("the window sent GitHub %d writes, want 2: the refused run of P and the patch of Q", n)
+	}
 	h.Settle(2, x.q)
 	pass("Q holds P as its run still says", patch(x.q))
 	h.GitHub.RefuseWrites(http.MethodPatch, http.StatusNotFound, 1)

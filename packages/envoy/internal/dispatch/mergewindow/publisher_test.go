@@ -739,7 +739,7 @@ func TestPublisherObservationKeepsTheReadAllowance(t *testing.T) {
 func TestTheHourCountsBothPublicationJournals(t *testing.T) {
 	f := newPublisher(t)
 	old := f.Clock.Now().Add(-30 * time.Minute).Truncate(time.Microsecond)
-	f.Exec(`insert into check_run_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1, $2)`,
+	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1, $2)`,
 		old, mergewindow.CapWaitPostsPerHour-1)
 	f.Exec(`insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:1', $1, $2)`,
 		old, publisherCheck)
