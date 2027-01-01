@@ -5,7 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/proxy/follow.go
 +++ b/packages/envoy/internal/cipher/proxy/follow.go
-@@ -363,4 +363,9 @@
+@@ -363,10 +363,15 @@
  		if version != grant.Policy.ValuesVersion {
  			return
  		}
@@ -15,3 +15,9 @@
 +			_, _ = s.carriedValues(ctx, extra)
 +		}
  	}
+ 	if !served {
+ 		return
+ 	}
+ 	w := s.carried
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
