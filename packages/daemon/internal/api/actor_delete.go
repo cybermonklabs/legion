@@ -65,7 +65,7 @@ func (s *server) operatorActorDelete(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &held):
 		s.writeFailure(w, r, http.StatusConflict, ActorDeleteHeld, held.Error())
 	case errors.Is(err, runtime.ErrNoActor):
-		s.writeFailure(w, r, http.StatusNotFound, ActorDeleteNone, "this daemon runs no actor of "+req.Issue+" and holds no volume of one: check the key")
+		s.writeFailure(w, r, http.StatusNotFound, ActorDeleteNone, "this daemon holds no live actor record of "+req.Issue+", so it has no actor of it to delete: check the key")
 	case err != nil:
 		s.logRequestFailure(r, err, "api: delete the rescued issue's actor", "issue", req.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, ActorDeleteFailed, "the daemon could not delete "+req.Issue+"'s actor: "+err.Error())

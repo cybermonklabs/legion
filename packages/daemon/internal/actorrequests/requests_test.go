@@ -25,6 +25,7 @@ import (
 const (
 	devBox        = "dev-box@theorem-agent-infra.iam.gserviceaccount.com"
 	stranger      = "builder@theorem-agent-infra.iam.gserviceaccount.com"
+	suspender     = "suspender@theorem-agent-infra.iam.gserviceaccount.com"
 	infraAtespace = "legion-infra"
 	betAtespace   = "legion-bet"
 	issueActor    = "8d4f6f1e-2b7a-4c1e-9f3a-5a6b7c8d9e01"
@@ -32,8 +33,10 @@ const (
 )
 
 // reviewLog is the SubjectAccessReview stub: it answers from a fixed table, allowed for dev-box's
-// operate, suspend and rescue in INFRA's atespace and refused for every other review, and it keeps
-// each review it answered in order, with the actor calls between them.
+// operate, suspend and rescue in INFRA's atespace, for the suspender's suspend there and not its
+// operate, and refused for every other review, and it keeps each review it answered in order, with
+// the actor calls between them. The table names the namespace, the group, the resources and the
+// verbs as the cluster's RBAC does, as literals, so a route whose reviews name others is refused.
 type reviewLog struct {
 	mu     sync.Mutex
 	events []string
@@ -51,11 +54,17 @@ func (l *reviewLog) allow(spec authz.SubjectAccessReviewSpec) bool {
 	l.sars = append(l.sars, spec)
 	l.mu.Unlock()
 	a := spec.ResourceAttributes
-	if spec.User != devBox || a == nil || a.Namespace != ControlNamespace || a.Group != Group || a.Name != infraAtespace {
+	if a == nil || a.Namespace != "agent-session-control" || a.Group != "actors.authorization.theorem.dev" || a.Name != infraAtespace {
 		return false
 	}
-	return a.Resource == OperatorsResource && a.Verb == OperateVerb ||
-		a.Resource == SessionsResource && (a.Verb == string(OpSuspend) || a.Verb == string(OpRescue))
+	switch spec.User {
+	case devBox:
+		return a.Resource == "operators" && a.Verb == "operate" ||
+			a.Resource == "sessions" && (a.Verb == "suspend" || a.Verb == "rescue")
+	case suspender:
+		return a.Resource == "sessions" && a.Verb == "suspend"
+	}
+	return false
 }
 
 func (l *reviewLog) take() ([]string, []authz.SubjectAccessReviewSpec) {
@@ -75,6 +84,8 @@ func kubeStub(log *reviewLog) *fake.Clientset {
 			review.Status = authn.TokenReviewStatus{Authenticated: true, User: authn.UserInfo{Username: devBox, Groups: []string{"system:authenticated"}}}
 		case "stranger-token":
 			review.Status = authn.TokenReviewStatus{Authenticated: true, User: authn.UserInfo{Username: stranger, Groups: []string{"system:authenticated"}}}
+		case "suspender-token":
+			review.Status = authn.TokenReviewStatus{Authenticated: true, User: authn.UserInfo{Username: suspender, Groups: []string{"system:authenticated"}}}
 		default:
 			review.Status = authn.TokenReviewStatus{Authenticated: false, Error: "unknown token"}
 		}
@@ -196,6 +207,7 @@ func TestTheOperatorRouteAdmitsEachRequestByItsReviewsOfTheActorsAtespace(t *tes
 		{"dev-box returns INFRA's issue actor", "dev-box-token", OpReturn, infraAtespace, issueActor, http.StatusForbidden, true, false},
 		{"an account the table does not allow suspends INFRA's issue actor", "stranger-token", OpSuspend, infraAtespace, issueActor, http.StatusForbidden, true, false},
 		{"an account the table does not allow rescues INFRA's issue actor", "stranger-token", OpRescue, infraAtespace, issueActor, http.StatusForbidden, true, false},
+		{"an account allowed to suspend and not to operate suspends INFRA's issue actor", "suspender-token", OpSuspend, infraAtespace, issueActor, http.StatusForbidden, true, false},
 		{"dev-box suspends an actor in BET's atespace", "dev-box-token", OpSuspend, betAtespace, issueActor, http.StatusForbidden, true, false},
 		{"dev-box suspends an actor in INFRA's atespace that the daemon does not own", "dev-box-token", OpSuspend, infraAtespace, otherActor, http.StatusForbidden, true, true},
 		{"a token the TokenReview does not authenticate", "forged-token", OpSuspend, infraAtespace, issueActor, http.StatusForbidden, false, false},

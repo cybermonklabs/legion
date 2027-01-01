@@ -256,6 +256,15 @@ func (f *fakeOwners) RecordActor(ctx context.Context, uid string, revision int64
 	return row.Owner, nil
 }
 
+// setVolumes puts volumes in the record of uid, as a record written before its actor's first resume holds none.
+func (f *fakeOwners) setVolumes(uid string, volumes []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if row := f.byUID(uid); row != nil {
+		row.Volumes, row.Revision = slices.Clone(volumes), f.next()
+	}
+}
+
 // recordedAnswers is the record after each RecordActor, in order.
 func (f *fakeOwners) recordedAnswers() []Owner {
 	f.mu.Lock()

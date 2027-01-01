@@ -296,7 +296,9 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 			DispatchURL: "https://dispatch.legion.example",
 		},
 		StopGrace: testStopGrace, Alerts: g.alerts, ProbeInterval: 50 * time.Millisecond, ProvisionBound: time.Minute,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		// No agent of the rig waits for its own job, so an operator's suspend is not held.
+		OwnJobWaits: func(string) bool { return false },
+		Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	for _, opt := range opts {
 		opt(&options)

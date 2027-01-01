@@ -354,3 +354,25 @@ func TestCleanupClosesTheRecordOfARefusedCreate(t *testing.T) {
 		t.Fatalf("the cleanup read actor state %d times, want none", reads)
 	}
 }
+
+// A role that runs in an actor holds its delete: a cleanup and a rescued delete each need the actor
+// with no role running, so that no agent writes a saved report during the delete. Control: the same
+// actor with its tester stopped is deleted (TestUnpushedWorkHoldsACleanupAndNotARescuedDelete).
+func TestARunningRoleHoldsTheDeleteOfItsActor(t *testing.T) {
+	t.Parallel()
+	g, owner, paths, loc := spawnedAt(t)
+	var held *runtime.ActorHeldError
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); !errors.As(err, &held) || !strings.Contains(held.Reason, "runs generation 1") {
+		t.Fatalf("DeleteRescuedIssueActor while the tester runs = %v, want an ActorHeldError naming its generation 1", err)
+	}
+	g.requireKept(owner, paths, "a rescued delete while the tester runs")
+	if err := g.r.CleanupTree(g.ctx, testTree); err == nil || !wait.OnlyWaits(err) || !strings.Contains(err.Error(), "runs generation 1") {
+		t.Fatalf("CleanupTree while the tester runs = %v, want a wait naming its generation 1", err)
+	}
+	g.requireKept(owner, paths, "a cleanup while the tester runs")
+	g.stopRole(loc)
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
+		t.Fatalf("control: DeleteRescuedIssueActor once the tester stopped = %v, want the actor deleted", err)
+	}
+	g.requireDeleted(owner, paths, DeleteRescued)
+}

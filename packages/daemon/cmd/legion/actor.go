@@ -23,9 +23,10 @@ func newActorDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 		Use:   "delete",
 		Short: "delete a rescued issue's actor and its volume, once the issue's work is saved elsewhere",
 		Long: "Delete a rescued issue's actor and its volume, once the issue's work is saved elsewhere and the tree's cleanup waits on the actor. " +
-			"--rescued is your word that nothing on the volume is still needed. The daemon refuses (409 ACTOR_HELD) while the actor holds a saved report " +
-			"with no final answer, or a saved request it cannot read, and names them. It refuses (404 NO_ACTOR) an issue it runs no actor of. " +
-			"A second call finishes a delete that stopped with the actor gone and its volume left.",
+			"--rescued is your word that nothing on the volume is still needed. The daemon refuses (409 ACTOR_HELD) while a role runs in the actor, or while " +
+			"the actor holds a saved report with no final answer or a saved request it cannot read, and names them. It refuses (404 NO_ACTOR) an issue it runs no actor of. " +
+			"A second call finishes a delete that stopped halfway: the daemon sends the recorded actor's delete again, and Agent Substrate " +
+			"removes the actor's volume within that delete. Once the daemon has recorded the actor deleted, a call answers 404 NO_ACTOR.",
 		Args: clicmd.NoArguments,
 	}
 	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names (required)", stdout, stderr)

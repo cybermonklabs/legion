@@ -136,7 +136,7 @@ func TestTheStateCountsTheReportsThatWaitOnTheDisk(t *testing.T) {
 	if err := os.MkdirAll(saved, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for name, content := range map[string]string{"sent.json": leftReport, "sent.answer.json": "{}", "waits.json": leftReport} {
+	for name, content := range map[string]string{"sent.json": leftReport, "sent.answer.json": `{"status":200,"body":"{}","at":"2026-12-31T06:00:01Z"}`, "waits.json": leftReport} {
 		if err := os.WriteFile(filepath.Join(saved, name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
