@@ -97,7 +97,9 @@ func borrowedOperation(t *testing.T, rig *testserver.DelegationAPIRig, project a
 		})
 		apitest.RequireDelegationStatus(t, "the first answer before the follow-up", first, http.StatusCreated)
 	}
-	testserver.AwaitRelayAndOutboxIdle(t, rig.Database)
+	if scene.Mentioned != "" || scene.Delivered != "" || scene.Conversation != "" {
+		testserver.AwaitRelayAndOutboxIdle(t, rig.Database)
+	}
 	return operation
 }
 
@@ -293,7 +295,6 @@ func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
 			t.Parallel()
 			shared := testserver.NewDelegationAPIRig(t)
 			project := testserver.SeedProject(t, shared.BrokerTokenRig, "ACME", "Borrowed token fence")
-			testserver.EnsureRelayBeside(t, shared.Database)
 			for index, template := range borrowedOperations("/api/"+version, apitest.DelegationScene{}) {
 				t.Run(template.Name, func(t *testing.T) {
 					borrowedRaise(t, shared, 2)
