@@ -145,7 +145,7 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 	tree := liveTree(t, service, artifactID)
 	tableID := tree.Children[0].ID()
 	ops := []model.EditOp{{Op: "delete_row", Block: tableID, Index: []byte("1")}}
-	prevalidated, err := service.prevalidateOperations(context.Background(), artifactID, tree, ops, model.EditPrecondition{}, notInTransaction)
+	prevalidated, err := service.prevalidateOperations(context.Background(), artifactID, newBatchTree(tree), ops, model.EditPrecondition{}, notInTransaction)
 	if err != nil {
 		t.Fatalf("prevalidate resolved comment: %v", err)
 	}

@@ -27,6 +27,7 @@ type WrittenReadBack struct {
 	refused  error
 	reading  TextReading
 	schema   Schema
+	proven   *provenBlocks
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -105,6 +106,7 @@ func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBac
 	back, refused := parseStampedAt(markdown, fromStart, dropLeadingMark, budget, MintBlockID)
 	read := WrittenReadBack{Markdown: markdown, Tree: back, refused: refused, schema: schema, reading: readingOf(schema, markdown, countsOf(budget))}
 	if kept != nil {
+		read.proven = kept.proven
 		*kept = read
 	}
 	return read, renderedNesting(doc, refused)
@@ -170,6 +172,9 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 type sameMisread struct{ id, differs string }
 
 func RefuseMisreadWrite(before, after *Node, kept *WrittenReadBack) error {
+	if kept != nil && kept.proven.prove(after) {
+		return nil
+	}
 	misread, err := newMisread(before, after, 0, kept)
 	return refuseMisread(misread, nil, err)
 }
@@ -312,6 +317,9 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool, kept *Wr
 		last -= dropped
 	}
 	if !slices.ContainsFunc(out.Children[first:last+1], holdsList) {
+		return out
+	}
+	if kept != nil && kept.proven.agree(before, out, first, last) {
 		return out
 	}
 	back, err := readBack(out, maxSpanCells, kept)

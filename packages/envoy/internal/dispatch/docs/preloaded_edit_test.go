@@ -1363,7 +1363,7 @@ func TestAnEditsRequestLineCountsALoadThatPanics(t *testing.T) {
 			if _, err := service.joinLiveWrite(joined, ledger, artifactID); err != nil {
 				return err
 			}
-			_, err = service.prevalidationTree(joined, artifactID)
+			_, _, err = service.prevalidationTree(joined, artifactID)
 			return err
 		}},
 		{"of the stored document", func(ctx context.Context) error {

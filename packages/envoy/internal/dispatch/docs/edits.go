@@ -1630,10 +1630,24 @@ type batchTree struct {
 	deferredReadBack string
 	wrote            map[string]struct{}
 	asRead           *pmdoc.Node
+	rendered         func() (*pmdoc.RenderedDocument, error)
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
 	return &batchTree{node: node}
+}
+
+func (t *batchTree) readBacks() *pmdoc.WrittenReadBack {
+	if t.rendered == nil {
+		return &pmdoc.WrittenReadBack{}
+	}
+	return pmdoc.ReadBacksOf(t.node, func() *pmdoc.RenderedDocument {
+		rendered, err := t.rendered()
+		if err != nil {
+			return nil
+		}
+		return rendered
+	})
 }
 
 func (t *batchTree) footnoteLabels(markdown string) []string {
@@ -1790,7 +1804,9 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		} else {
 			retry[index].After = "block:" + id
 		}
-		batch, err := runBatch(newBatchTree(start.node), retry, nil, blockReadBacks{}, working)
+		again := newBatchTree(start.node)
+		again.rendered = start.rendered
+		batch, err := runBatch(again, retry, nil, blockReadBacks{}, working)
 		if err != nil {
 			return nil, err
 		}
@@ -1864,7 +1880,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	}
 	var kept *pmdoc.WrittenReadBack
 	if backs != nil {
-		kept = &pmdoc.WrittenReadBack{}
+		kept = start.readBacks()
 	}
 	return runBatchWithFootnotes(start, ops, validate, backs, kept, labels, nil, working)
 }
@@ -2098,10 +2114,10 @@ func (p *prevalidatedBatch) serves(start *pmdoc.Node) bool {
 	return p.schema == pmdoc.ServedSchema() && p.batch.beforeTree.EqualWithBlockIDs(start)
 }
 
-func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp, precondition model.EditPrecondition, working stillWorking) (*prevalidatedBatch, error) {
+func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, working stillWorking) (*prevalidatedBatch, error) {
 	run := &prevalidatedBatch{schema: pmdoc.ServedSchema(), coverage: watchedGuardCoverage(precondition)}
 	var err error
-	run.batch, err = applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
+	run.batch, err = applyBatch(start, ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, table, err := s.prevalidateTableEditAnchor(ctx, artifactID, current, op)
 		if err != nil {
 			return err
@@ -3649,7 +3665,7 @@ func refuseRepeatedWrittenBlockID(before, spliced, fragment *pmdoc.Node) error {
 }
 
 func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string, kept *pmdoc.WrittenReadBack) *pmdoc.Node {
-	next = next.Clone()
+	next = found.ownBlocks(next)
 	trimSplitEdges(splitHalves(valid.Node(), next, writtenBlockOrder(next), at, r, fragment), r, removed)
 	next = settleAccepted(valid, next, found, with, kept)
 	carryReplacedBlockIDs(next, at, r, fragment)

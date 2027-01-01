@@ -163,6 +163,9 @@ func TestABatchAnswersAsWhereEachOperationReadsADocumentOfItsOwn(t *testing.T) {
 		requireBatchLikeOneOnDocumentsOfItsOwn(t, seed, done)
 	}
 	t.Logf("operations done, and batches refused: %v", done)
+	if spared := done["never read whole"] - done["reads nothing back"]; spared < 20 {
+		t.Errorf("the changed blocks answered for the whole document in %d batches, too few to compare", spared)
+	}
 	for _, name := range []string{"replace", "insert", "delete", "move", "retype", "delete_row", "delete_column", "refused"} {
 		if done[name] < 20 {
 			t.Errorf("%s: %d, too few to compare", name, done[name])
@@ -207,8 +210,18 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 	}
 	batch, err := runBatch(newBatchTree(tree), ops, nil, nil, notInTransaction)
 	same("a batch that reads nothing back", describedBatch(batch, err), describedBatch(apart(ops, nil)))
-	batch, err = runBatch(validatedBatchTree(valid), ops, nil, blockReadBacks{}, notInTransaction)
 	want, wantErr := apart(ops, blockReadBacks{})
+	start := validatedBatchTree(valid)
+	start.rendered = func() (*pmdoc.RenderedDocument, error) { return readRendering(t, valid) }
+	batch, err = runBatch(start, ops, nil, blockReadBacks{}, notInTransaction)
+	same("a batch of a document that is known to read back", describedBatch(batch, err), describedBatch(want, wantErr))
+	if err == nil && batch.kept.Tree == nil {
+		done["never read whole"]++
+	}
+	batch, err = runBatch(validatedBatchTree(valid), ops, nil, blockReadBacks{}, notInTransaction)
+	if err == nil && batch.kept.Tree == nil {
+		done["reads nothing back"]++
+	}
 	if same("a batch", describedBatch(batch, err), describedBatch(want, wantErr)); err != nil {
 		done["refused"]++
 		return
@@ -221,6 +234,21 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 	for _, op := range ops {
 		done[op.Op]++
 	}
+}
+
+func readRendering(t *testing.T, valid pmdoc.ValidDocument) (*pmdoc.RenderedDocument, error) {
+	t.Helper()
+	markdown, offsets, layout, err := valid.RenderWithLayout()
+	if err != nil {
+		return nil, err
+	}
+	verdict, err := pmdoc.RefuseMisreadStored(nil, "", valid.Node(), markdown, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &pmdoc.RenderedDocument{
+		Tree: valid.Node(), Markdown: markdown, Offsets: offsets, Layout: layout.WithReading(verdict.Reading), Schema: pmdoc.ServedSchema(),
+	}, nil
 }
 
 func TestAReplacementByBlocksWritesIntoNoBlockThatTwoTreesHold(t *testing.T) {
