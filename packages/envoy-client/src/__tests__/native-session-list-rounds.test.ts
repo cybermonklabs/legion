@@ -95,7 +95,7 @@ test("rule 11: a whole list that names a topic which has to wait again ends no r
     const later = { topics: ["T"], retry_after_ms: 30_000 };
     return stored(nth + 1, { topics: ["A"] }, { later });
   });
-  expect(times.slice(0, 12)).toEqual([0, 0, 0, 0, 0, 0, 5, 5, 15, 15, 35, 35]);
+  expect(times.slice(0, 11)).toEqual([0, 0, 0, 0, 0, 5, 10, 20, 30, 50, 70]);
 });
 
 describe("rule 11: a list that goes only for newer removals waits longer each time", () => {
@@ -174,14 +174,14 @@ describe("rule 11: a list that goes only for newer removals waits longer each ti
   });
 
   test.each([
-    { what: "names no removal ends the row", added: [], times: [1] },
-    { what: "names a topic in added counts as well", added: ["Y"], times: [11] },
+    { what: "leaves nothing to save ends the row", added: [], times: [1] },
+    { what: "names a topic for the host to save ends no row", added: ["Y"], times: [6] },
   ])("a stored that $what", ({ added, times }) => {
     const rig = hearing();
     expect(rounds(rig, () => stored(2, off("U")), 0)).toEqual([0]);
     rig.advance(1_000);
     rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
-    expect(rounds(rig, () => stored(3, {}, { added }), 1_000)).toEqual([1]);
+    expect(rounds(rig, () => stored(3, { topics: ["X", ...added] }, { added }), 1_000)).toEqual([1]);
     const standing = { list_seq: 3n, list_write: hexId("list", 3) };
     hostDoesAll(beat(rig, { ...known(), ...standing, ...off("V") }));
     expect(rounds(rig, () => stored(4))).toEqual([...times]);
@@ -213,10 +213,10 @@ describe("rule 11: a list that goes only for newer removals waits longer each ti
 });
 
 describe("rule 11: a removal of a newer list that each stored leaves standing", () => {
-  const heardOf = (listSeq: bigint, hasChange: boolean): Rig => {
+  const heardOf = (listSeq: bigint, hasChange: boolean, topics = ["T"]): Rig => {
     const rig = hasChange ? following() : idle();
     saveAll(rig);
-    hostDoesAll(beat(rig, { ...known(), list_seq: listSeq, ...off("T") }));
+    hostDoesAll(beat(rig, { ...known(), list_seq: listSeq, ...off(...topics) }));
     return rig;
   };
   test.each([true, false])(
@@ -228,6 +228,11 @@ describe("rule 11: a removal of a newer list that each stored leaves standing", 
     }
   );
 
+  test("also where the same save told another removal, which the first answer ends", () => {
+    const times = rounds(heardOf(3n, false, ["T", "U"]), () => stored(2, off("T")));
+    expect(times).toEqual([0, 0, 5, 15, 35, 65, 95]);
+  });
+
   test("it ends with the first stored of the list that named the removal", () => {
     const said: (readonly string[])[] = [];
     const times = rounds(heardOf(3n, false), ({ saved }, nth) => {
@@ -238,6 +243,36 @@ describe("rule 11: a removal of a newer list that each stored leaves standing", 
     expect(times).toEqual([0, 0, 5]);
   });
 });
+
+test.each(["a heartbeat", "a list"])(
+  "a removal that %s names again after a stored of another list is called saved again",
+  (by) => {
+    const rig = idle();
+    saveAll(rig);
+    const standing = { list_seq: 3n, list_write: hexId("list", 3) };
+    hostDoesAll(beat(rig, { ...known(), ...standing, ...off("T") }));
+    const said: (readonly string[])[] = [];
+    const answers =
+      (seq: number, first: object = {}): Answer =>
+      ({ saved }, nth) => {
+        said.push(saved);
+        return stored(seq, nth === 1 ? first : {});
+      };
+    expect(rounds(rig, answers(2), 0)).toEqual([0, 0]);
+    expect(said.splice(0)).toEqual([[], ["T"]]);
+    rig.advance(60_000);
+    if (by === "a heartbeat") {
+      hostDoesAll(beat(rig, { ...known(), ...standing, ...off("T") }));
+      const times = rounds(rig, answers(4), 60_000);
+      expect(said).toContainEqual(["T"]);
+      expect(times.length).toBeLessThanOrEqual(2);
+      return;
+    }
+    rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
+    expect(rounds(rig, answers(4, { topics: ["X"], ...off("T") }), 60_000)).toEqual([60, 60]);
+    expect(said).toEqual([[], ["T"]]);
+  }
+);
 
 test("a part of a list that was too long takes saved with it, and waits for no newer removal", () => {
   const rig = idle();

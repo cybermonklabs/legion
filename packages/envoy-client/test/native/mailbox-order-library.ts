@@ -130,7 +130,7 @@ export class MailboxLibrary {
     const last = handled(this.#state, log);
     const fresh = last !== null && isNewer(last, told, log) ? last : null;
     const spot = standingPlace(this.#state);
-    const row = held.map(({ store: at, copy }) => ({ store: at, spot: copy }));
+    const row = held.map(({ store: at, copy }) => ({ id: copy.message_id, store: at, spot: copy }));
     const isPlaceOwed = place(this.#state) !== undefined || isPlaceNew(this.#state);
     return {
       receipt: { store, handled: fresh, gaps, ...(spot === undefined ? {} : { spot }) },

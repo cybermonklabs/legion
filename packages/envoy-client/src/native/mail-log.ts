@@ -15,9 +15,9 @@ const WAITS_FOR: Readonly<Record<string, string>> = {
   host: "its host",
 };
 
-export function failureText(error: unknown, say = natsFailureReason): string {
+export function failureText(error: unknown): string {
   try {
-    return say(error);
+    return natsFailureReason(error);
   } catch {
     return "a failure that cannot be read";
   }
