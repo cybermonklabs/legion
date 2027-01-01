@@ -534,13 +534,14 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		{"the check on projects.gated_steps", `update projects set gated_steps = '{decisions}' where key = 'GSA'`},
 		{"the check on design_gates.step", `insert into design_gates (issue, step, artifact_id) values ('` + issue + `', 'decisions', '` + decisions + `')`},
 	} {
-		if _, err := tx.Exec(ctx, "savepoint probe"); err != nil {
+		probe, err := tx.Begin(ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(ctx, write.statement); err != nil {
+		if _, err := probe.Exec(ctx, write.statement); err != nil {
 			t.Errorf("%s refuses decisions (%v), want it still admitted for one release", write.what, err)
 		}
-		if _, err := tx.Exec(ctx, "rollback to savepoint probe"); err != nil {
+		if err := probe.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}

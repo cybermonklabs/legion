@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -180,7 +180,7 @@ func ListenerBuckets() []string {
 // CopiedBuckets lists the watcher-fed buckets that the operator provisions. It includes the
 // interest and role-claim buckets (internal/store), the session registry and the known-session
 // store (internal/session), and the CI state bucket (internal/cistore). No program of a
-// deployment creates one (EnsureKeyValue, CreateCopiedBucketsOn): a write one of them acknowledged
+// deployment creates one (EnsureKeyValue): a write one of them acknowledged
 // is lost when it is deleted and created again, and its writer was told it landed, so the operator
 // alone creates them, with `envoy-infra buckets create`, while writers run, since that creates
 // only a bucket the server reports missing (CreateMissingCopiedBucket), which loses nothing to a
@@ -307,6 +307,22 @@ func listenerStateToken(durable string) string {
 	return b.String()
 }
 
+var plainSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// SessionKeyToken is the session's token in a delivery ledger key of ListenerStateBucket
+// (ListenerLedgerPrefix, internal/dedupe) and in its last-seen key of LastSeenBucket (LastSeenKey,
+// internal/session): the id itself when plainSessionID holds, so an operator reading the bucket
+// sees whose record it is, else "=" and the first 32 hex of the id's sha256, since an id can hold a
+// character a KV key refuses (a dot splits a token, `:` leaves nats.go's key alphabet) or run past
+// the key bound. A plain id holds no "=", so the two forms never meet.
+func SessionKeyToken(sessionID string) string {
+	if plainSessionID.MatchString(sessionID) {
+		return sessionID
+	}
+	sum := sha256.Sum256([]byte(sessionID))
+	return "=" + hex.EncodeToString(sum[:16])
+}
+
 // NotificationTopicPrefix begins every notification topic: the subjects the stream carries, the
 // role lanes and the exception lanes.
 const NotificationTopicPrefix = "notifications."
@@ -393,11 +409,12 @@ func IsLegionWakeSubject(topic string) bool {
 	return legion && wake && token != "" && !strings.Contains(token, ".")
 }
 
-// PrivateLegionWakeSubjects are the private wake lane's subjects: private.*. followed by every
-// project's wake subject (contracts.LegionWakeSubject). No program of this module publishes on the
-// lane; the account layout crosses it from fan-out's account (natslayout).
+// PrivateLegionWakeSubjects are the private wake lane's subjects: every private project's own form
+// of LegionWakeTopic (contracts.PrivateSubject), which that project's daemon reads. The role service
+// publishes there, and the account layout crosses the lane from its account and from fan-out's
+// (natslayout).
 func PrivateLegionWakeSubjects() string {
-	return "private.*." + contracts.LegionWakeSubject("*")
+	return contracts.PrivateSubject("*", LegionWakeTopic)
 }
 
 // LegionReportSubject is where the listener stores a Legion project's role message reports,
@@ -1034,24 +1051,30 @@ const (
 )
 
 func (c *Client) connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Conn) (bool, error) {
-	version, err := c.versionRead()(ctx, conn)
+	version, err := c.connectedVersion(ctx, conn)
 	if err != nil {
 		return false, err
 	}
 	return serverDefaultsAnUnsetCap(version), nil
 }
 
-func (c *Client) versionRead() func(context.Context, *nats.Conn) (string, error) {
-	if c.connectedVersion == nil {
-		return natsversion.ConnectedVersion
-	}
-	return c.connectedVersion
+func reportedVersion(_ context.Context, conn *nats.Conn) string {
+	return conn.ConnectedServerVersion()
 }
 
-// WithConnectedVersion supplies a test's stand-in for the connected server's version.
-// No program sets it.
+// WithConnectedVersion supplies a test's stand-in for the connected server's version. A batch takes
+// an error of read for a connection that reports no version. No program sets it.
 func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.connectedVersion = read })
+	return clientOption(func(o *connectOpts) {
+		o.connectedVersion = read
+		o.batchGateVersion = func(ctx context.Context, conn *nats.Conn) string {
+			version, err := read(ctx, conn)
+			if err != nil {
+				return ""
+			}
+			return version
+		}
+	})
 }
 
 func serverDefaultsAnUnsetCap(serverVersion string) bool {

@@ -43,6 +43,7 @@
     "/projects/{key}/delivery",
     "/projects/{key}/documents",
     "/projects/{key}/documents/{slug}",
+    "/projects/{key}/finished",
     "/projects/{key}/issues",
     "/projects/{key}/pipeline",
     "/replies",
