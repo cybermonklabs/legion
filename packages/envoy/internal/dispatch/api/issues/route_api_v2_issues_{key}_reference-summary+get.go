@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -27,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "reference-summary", Kind: core.KindReportForAPI,
 		Shape: core.RouteShape{Status: http.StatusOK, Response: referenceSummaryV2{}},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, {Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout},
+			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, {Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout},
 		},
 		RefusalForm: core.RefusalProblem,
 	}

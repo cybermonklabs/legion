@@ -164,6 +164,12 @@ func (c *Branches) ApplyCommitOnBranch(
 type StoredBranchObservation struct {
 	branch string
 	answer BranchAnswer
+	reused bool
+}
+
+// ReusedMembership reports whether the comparison used previously recorded membership.
+func (o StoredBranchObservation) ReusedMembership() bool {
+	return o.reused
 }
 
 // StillCurrent compares with stored membership only; it does not refresh the answer via GitHub.
@@ -262,6 +268,7 @@ func (c *Branches) readCommitOnBranch(
 		stored, found = BranchCommit{OnBranch: true, CheckedAt: now}, true
 	}
 	if found && stored.stands(now) {
+		observation.reused = true
 		return branchRead{answer: branchAnswerOf(stored.OnBranch)}
 	}
 	if read != RepositoryReadable {
@@ -274,6 +281,13 @@ func (c *Branches) readCommitOnBranch(
 		answer, err = askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
 	}
 	if err != nil {
+		if errors.Is(err, githubapp.ErrCompareNotFound) && errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+			if held, fresh := c.get(carry, repoFull, now); fresh && held.read == RepositoryReadable && held.branch != "" && held.branch != branch {
+				if exists, refErr := RepositoryHasBranch(ctx, client, repoFull, branch, held.branch); refErr == nil && !exists {
+					return branchRead{answer: BranchDoesNotCarry}
+				}
+			}
+		}
 		if !cannotSeeRepository(err) {
 			slog.Warn("dispatch: ask whether a commit is on a branch", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 			return branchRead{answer: BranchUnknown}
@@ -449,6 +463,27 @@ func readRepository(ctx context.Context, client *githubapp.Client, repoFull stri
 		return githubapp.RepositoryAnswer{}, err
 	}
 	return client.Repository(ctx, token, owner, repo)
+}
+
+// RepositoryHasBranch checks an exact ref and confirms visibility before treating a 404 as absence.
+func RepositoryHasBranch(ctx context.Context, client *githubapp.Client, repoFull, branch, defaultBranch string) (bool, error) {
+	head, err := RepositoryBranchHead(ctx, client, repoFull, branch, defaultBranch)
+	return head != "", err
+}
+
+// RepositoryBranchHead returns an empty head without error when the exact ref is
+// missing and the known default branch is still visible.
+func RepositoryBranchHead(ctx context.Context, client *githubapp.Client, repoFull, branch, defaultBranch string) (string, error) {
+	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+	if err != nil {
+		return "", err
+	}
+	head, err := client.Branch(ctx, token, owner, repo, branch)
+	if errors.Is(err, githubapp.ErrBranchRefNotFound) && defaultBranch != "" && defaultBranch != branch {
+		_, err = client.Branch(ctx, token, owner, repo, defaultBranch)
+		return "", err
+	}
+	return head, err
 }
 
 func askGitHubCommitOnBranch(ctx context.Context, client *githubapp.Client, repoFull, branch, sha string) (bool, error) {

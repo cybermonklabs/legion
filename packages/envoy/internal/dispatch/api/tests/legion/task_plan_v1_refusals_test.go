@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
 // Once Dispatch records an issue's plan task, core.RequireTaskPlanSelection holds a write of a plan
@@ -31,7 +32,7 @@ func TestAV1TaskPlanWriteAnswersThePlanTaskCustodyRefusal(t *testing.T) {
 		testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), "acme/source")
 		rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 		holder, team := testserver.ActiveTaskTeam(t, rig.RouteTour)
-		workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the issue's plan task",
+		workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the issue's plan task",
 			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 		if workflow.PlanCustody == nil {
 			t.Fatalf("missing the issue's plan task: %+v", workflow)
