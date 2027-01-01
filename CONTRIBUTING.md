@@ -13,6 +13,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
+  It also selects the small `//scripts:check_biome_tree_<part>` test for each part with a changed file Biome reads.
+  A change to a Biome configuration, ignore file, `.editorconfig`, `bun.lock`, or `package.json` selects all five parts.
+  Each test reads the whole tree for import resolution and reports lint, format, and assist diagnostics for its own paths.
   For a change in `packages/contracts`, `packages/envoy-client` or `packages/pi-shared`, which both Oh My Pi plugins bundle, it selects each plugin's `bun_test_schemas_at_import` too.
   For a change to `//packages/contracts:api_documents` or a file of it, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
   If a route or an operation goes, it also selects the test that `REMOVED_ROUTE_READERS` in that script names, and each small, non-manual test that holds `//packages/contracts:api_documents` or `//packages/contracts:api_generated` itself or through one rule of its own package.
