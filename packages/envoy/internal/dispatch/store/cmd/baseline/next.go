@@ -742,9 +742,11 @@ func (c *nextCut) calibrationIn(baseline string) (calibration.Record, error) {
 		return calibration.Record{}, fmt.Errorf("--calibration holds %d records of %d jobs, and a calibration is 3 records of 3 jobs: give the directory that `gh run download` filled", len(records), len(jobs))
 	}
 	for _, record := range records {
-		c.printf("cut: the 20 s figure is %d blocks in %s on %s (%s), at a load average of %s\n", record.Figure(20), record.Job, record.Runner, record.Processor, record.Load)
+		c.printf("cut: the %d s figure is %d blocks in %s on %s (%s), at a load average of %s\n", calibration.Limit, record.Figure(calibration.Limit), record.Job, record.Runner, record.Processor, record.Load)
 	}
-	return slices.MinFunc(records, func(a, b calibration.Record) int { return int(a.Figure(20) - b.Figure(20)) }), nil
+	return slices.MinFunc(records, func(a, b calibration.Record) int {
+		return int(a.Figure(calibration.Limit) - b.Figure(calibration.Limit))
+	}), nil
 }
 
 func recordIn(file string) (calibration.Record, error) {

@@ -1100,12 +1100,15 @@ type Config struct {
 	// maps to a person, since a person's account shares no session name with another principal.
 	// Unset, blank and [] declare no handover.
 	SessionHandovers []oauthstore.SessionHandover
-	// BROKER_SESSION_MOVE_LEGACY_ACCOUNT: the bare Kubernetes service-account subject whose live
+	// BROKER_LEGACY_SESSION_MOVE_ACCOUNT: the bare Kubernetes service-account subject whose live
 	// session-name binding an attested person's pod may take for the session its Sandbox records.
-	// Fixed and reserved names cannot move. Introspection carries keyed prior registration evidence
-	// only from that Sandbox, for the exact Envoy principal service:<subject>. Requires the
-	// destination's attestation cutoff and watch-only admission of the move annotation to take effect.
-	// Unset, no legacy session-name takeover or prior registration evidence is enabled.
+	// The take ends every token that account holds under the name. Fixed and reserved names cannot
+	// move. Introspection carries keyed prior registration evidence only from that Sandbox, for the
+	// exact Envoy principal service:<subject>. Requires the destination's attestation cutoff and
+	// watch-only admission of the move annotation to take effect. Unset, no legacy session-name
+	// takeover or prior registration evidence is enabled. Releases before the take ended those
+	// tokens read BROKER_SESSION_MOVE_LEGACY_ACCOUNT, which this one ignores (ignoredVars), so a
+	// broker rolled back to one of them moves nothing.
 	SessionMoveLegacyAccount string
 	// BROKER_RESULT_GRANT_TEST_SECONDS: how long a result grant lasts, 1 to 900 seconds, in place
 	// of the production lifetime (fifteen minutes, or BROKER_ACCESS_TOKEN_SECONDS when that is
@@ -1155,7 +1158,7 @@ type Config struct {
 	// that service neither on nor off. An entry is refused at start as one of BROKER_NATS_URLS is.
 	// Unset, the lane uses BROKER_NATS_URLS. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
 	EnvoyWakeURLs []string
-	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
+	// BROKER_NATS_URLS, BROKER_NATIVE_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
@@ -1169,6 +1172,12 @@ type Config struct {
 	// the hub's servers, comma separated, each refused at start, by its place in the list and
 	// never its text, when it carries user info, an "@" after its host, a query or a fragment, or
 	// is no URL: the service connects as its seed's user, and the URLs are written to its log;
+	// BROKER_NATIVE_NATS_URLS the new servers, in the same form, a set of their own that the service
+	// answers beside the hub's (the layout step natslayout.StepNative): with the same keys, entries and
+	// audiences, each program in the account that the layout names for it, and no session. The start is
+	// refused where it is set without BROKER_NATS_URLS, or where an address stands in both lists, however
+	// each spells it, but no check knows a second name of one server. Unset, the service answers the hub
+	// alone. Nothing of this set holds up the start or the health of the broker;
 	// BROKER_NATS_SEED_FILE the service's own NATS user seed, a user the hub lists as an auth
 	// user; BROKER_NATS_ISSUER_SEED_FILE the account seed the hub names as its auth_callout
 	// issuer, which signs every user the service admits; BROKER_NATS_XKEY_SEED_FILE the curve
@@ -1199,7 +1208,9 @@ type Config struct {
 	// is admitted;
 	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
 	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
-	// deployment lists one for each account its Legion pods run under; proof-frontier reads only
+	// deployment lists one for each account its Legion pods run under. On a server with the tag
+	// envoy-layout-native it signs in as jsread-<account word>, once for each account with stores
+	// (natscred.ReaderUserPrefix), and elsewhere as service; proof-frontier reads only
 	// the Dispatch consumers for its listed projects (natsgrant.ProofFrontier). List at most one
 	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
 	// -, or empty;
@@ -1219,7 +1230,7 @@ type Config struct {
 	// so the deployment runs that account only in the Job of its apply; each of the two takes no
 	// machine id and refuses -;
 	// topology, the provisioning Job that applies topology's public table, whose grant creates
-	// and updates only the declared streams and their declared consumers (natsgrant.Topology): a
+	// and updates only the declared streams and their declared consumers, and updates the log (natsgrant.Topology): a
 	// stream create or update carries a configuration whose source or republish can read any
 	// stream of the account, so the deployment runs that account only in that Job, under an
 	// account that holds no other entry for the CONNECT user service; its entry takes no machine
@@ -1266,9 +1277,10 @@ type Config struct {
 	// while the writer hold is held;
 	// session-move, the tool that moves a session's mail to its other path, which also calls
 	// /v1/nats/sessions with its platform token as the operator does, and whose grant writes the
-	// records of moves, reads the stores that a move is decided on and subscribes its own inbox
-	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
-	// account can write any session's record, so only an administrator may be able to start it;
+	// records of moves, reads the stores that a move is decided on, asks the read service to end a
+	// session's list and subscribes its own inbox (natsgrant.SessionMove): its entry takes no machine id
+	// and requires *, and what runs under its account can write any session's record, so only an
+	// administrator may be able to start it;
 	// session-watch, theorem-session's watch, whose grant creates and reads one durable of
 	// ENVOY_NOTIFICATIONS, theorem-session-watch-wake, filtered on notifications.legion.wake, reads
 	// the private projects bucket and subscribes only _INBOX_envoy._session_watch.>
@@ -1276,7 +1288,9 @@ type Config struct {
 	// ServiceAccount, and a deployment lists one, since two readers of the one durable would each
 	// take a share of the wakes;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
-	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
+	// and whose token alone writes the hold through /v1/nats-hold, and which may also list and end
+	// any person's sign-ins (/v1/person-signins) and that person's own machine logins
+	// (/v1/launcher-credentials), as Dispatch does; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
 	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
 	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
@@ -1348,7 +1362,7 @@ type Config struct {
 	// audit/drill, a stream that cannot exist: false, every client is answered its kind's grant
 	// whole, stream calls included, so a program that makes its own streams keeps the calls its start
 	// sends; true, only the operator and the topology Job, which keeps the create and update of the
-	// topology table's streams by name (natsgrant.Topology), make or change a stream, and only the
+	// topology table's streams by name and the update of the log (natsgrant.Topology), make or change a stream, and only the
 	// operator removes one, for a hub whose every other program beside the auth service starts with
 	// ENVOY_STREAMS_OPERATOR_MADE=1 and only reads its streams, so it is set true only after each of
 	// them does and the hub holds every store they need: the operator's grant holds those calls only
@@ -1617,10 +1631,11 @@ var removedVars = []struct{ name, reason string }{
 
 var ignoredVars = []struct{ name, reason string }{
 	{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", "replaced by BROKER_EXCHANGE_ISSUE_CREATE_PODS, <account>=<pod name> pairs: an account listed in the old setting holds no issue-create"},
+	{"BROKER_SESSION_MOVE_LEGACY_ACCOUNT", "replaced by BROKER_LEGACY_SESSION_MOVE_ACCOUNT, whose take of a legacy session name also ends the legacy account's tokens under it; a release that reads the old name moves the name and leaves those tokens live, so no release reads both. Until the new name is set, no legacy session name moves"},
 }
 
 type NATSCallout struct {
-	URLs                                   []string
+	URLs, NativeURLs                       []string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	Protected                              *natsgrant.ProtectedConsumers
 	Services                               []NATSService
@@ -3436,7 +3451,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.SessionHandovers, err = parseSessionHandovers("BROKER_SESSION_HANDOVERS", getenv("BROKER_SESSION_HANDOVERS")); err != nil {
 		return Config{}, err
 	}
-	const moveLegacySetting = "BROKER_SESSION_MOVE_LEGACY_ACCOUNT"
+	const moveLegacySetting = "BROKER_LEGACY_SESSION_MOVE_ACCOUNT"
 	if account := getenv(moveLegacySetting); account != "" {
 		if cfg.SessionMoveLegacyAccount, err = boot.ParsePodAccount(moveLegacySetting, account, account); err != nil {
 			return Config{}, err

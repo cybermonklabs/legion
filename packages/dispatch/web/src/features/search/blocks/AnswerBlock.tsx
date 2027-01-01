@@ -1,6 +1,5 @@
+import type { GoingBlockData } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { GoingBlockData } from "../../../api/types";
 import { clockWords } from "../../../lib/clock-words";
 import { textSecondaryOnSurface } from "../../../theme/shell-classes";
 import { AgentStatusBlock } from "./AgentStatusBlock";

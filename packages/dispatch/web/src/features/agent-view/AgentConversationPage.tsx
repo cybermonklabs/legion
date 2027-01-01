@@ -77,6 +77,7 @@ import { useLiveViews } from "./live-views";
 import { useColumnWidth } from "./reasoning-body";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import { SubagentTranscript } from "./SubagentTranscript";
+import { heldLine } from "./send-status";
 import { SubagentOpener, useOpenedSubagent } from "./subagent-opener";
 import {
   HIDDEN_WITH_KEYBOARD,
@@ -552,6 +553,11 @@ export function AgentConversationPage({
           {noDelivery}
         </p>
       ) : null}
+      {current && agent?.held_messages?.count ? (
+        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-holds-messages">
+          {heldLine(agent.held_messages.count, agent.held_messages.reason)}
+        </p>
+      ) : null}
       {switchRefusal === null ? null : (
         <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-send-error">
           {}
@@ -597,6 +603,7 @@ export function AgentConversationPage({
           sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
+          sessionHeld={current ? agent?.held_messages : undefined}
           sessionListed={current ? agent !== undefined : undefined}
           stop={{
             control:

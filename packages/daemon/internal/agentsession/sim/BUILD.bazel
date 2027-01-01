@@ -96,6 +96,7 @@ go_test(
     deadline = 59,  # keep
     embed = [":sim"],
     gotags = ["simparts"],  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = SIM_TAGS,  # keep
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep

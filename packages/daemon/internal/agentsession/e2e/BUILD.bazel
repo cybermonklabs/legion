@@ -278,6 +278,7 @@ go_test(
     deadline = E2E_DEADLINE,  # keep
     env = E2E_ENV,  # keep
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     visibility = [
@@ -322,6 +323,7 @@ go_test(
     env = TOOLUSER_ENV,
     images = CREDENTIAL_IMAGES,
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,
     tags = [
         "requires-docker",
@@ -637,7 +639,7 @@ go_control_run_test(
         "nightly-harness-control",
         "x86_64",
     ],
-    test = ":e2e_test",
+    test = ":e2e_test_shard_1",
 )
 
 # keep
@@ -763,7 +765,7 @@ _RUN_CONTROLS = [
         "log_permits_every_actor",
         "log-permits-every-actor",
         "access",
-        "e2e_test",
+        "e2e_test_shard_1",
         "TestActorsAcceptance",
         "^TestActorsAcceptance$",
     ),
@@ -889,7 +891,7 @@ go_control_run_test(
     message = "less than its minimum",
     patch = "controls/accept-unshrinking-shake.patch",
     services = ["postgres"],
-    test = "//packages/daemon/internal/agentsession/driver:driver_test",
+    test = "//packages/daemon/internal/agentsession/driver:driver_test_shard_1",
 )
 
 # keep

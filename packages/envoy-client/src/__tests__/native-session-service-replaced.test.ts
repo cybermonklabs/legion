@@ -206,6 +206,32 @@ describe("a replaced session that runs again", () => {
     ]);
   });
 
+  test("hears maybe of each event that its reader can have finished in another mailbox, and never of mail to it alone", async () => {
+    const all = bench();
+    const { program, service, another } = all;
+    for (const session of [A, B]) service.predecessor(session, "gone", RIGHTS);
+    const event = (n: number, more = {}) =>
+      service.storeForAll([B, A], { id: digest(n), body: "{}", ...more });
+    event(1);
+    event(2, DIRECT);
+    event(3);
+    event(4);
+    await program.replaces([B, A]);
+    const finished = (await program.page()).copies.find(
+      ({ message_id }) => message_id === digest(3)
+    );
+    if (finished === undefined) throw new Error("no third event");
+    const { message_id, log_id, log_seq } = finished;
+    await program.receipt({ handled: { message_id, log_id, log_seq } });
+
+    const before = another(A);
+    await before.stored({ base: service.list(A) ?? null });
+    const page = await before.page();
+    expect(
+      page.copies.map((copy) => "handled_elsewhere" in copy && copy.handled_elsewhere)
+    ).toEqual(["maybe", "no", "maybe", "no"]);
+  });
+
   test("after its own end it hears no_list, and an end over the handover ends nothing", async () => {
     const all = bench();
     const before = all.another(A);
