@@ -52,9 +52,11 @@ function ServesAbove({ row }: { readonly row: TreeRow }): ReactNode {
 
 function Check({
   id,
+  named,
   reading,
 }: {
   readonly id: string;
+  readonly named: string | undefined;
   readonly reading: CheckReading | undefined;
 }): ReactNode {
   const { maySettle, tree } = useView();
@@ -110,7 +112,7 @@ function Check({
         <div className="mt-1 flex flex-wrap items-center gap-x-1 text-xs">{parts}</div>
       )}
       <ServesAbove row={row} />
-      {reading === undefined ? null : <CheckResults reading={reading} />}
+      {reading === undefined ? null : <CheckResults named={named} reading={reading} />}
     </Item>
   );
 }
@@ -218,6 +220,7 @@ export function VerificationView(): ReactNode {
                   <Check
                     id={check}
                     key={check}
+                    named={reading.commit}
                     reading={told ? reading.checks.get(check) : undefined}
                   />
                 ))
@@ -234,6 +237,7 @@ export function VerificationView(): ReactNode {
               <Check
                 id={check}
                 key={check}
+                named={reading.commit}
                 reading={told ? reading.checks.get(check) : undefined}
               />
             ))}

@@ -83,7 +83,7 @@ function Requirement({ id }: { readonly id: string }): ReactNode {
 }
 
 const BESIDE =
-  "min-w-0 pb-4 pl-6 @min-[960px]/view:col-start-2 @min-[960px]/view:row-start-[span_var(--source-lines)] @min-[960px]/view:pt-4 @min-[960px]/view:pl-0";
+  "min-w-0 pb-4 @min-[960px]/view:col-start-2 @min-[960px]/view:row-start-[span_var(--source-lines)] @min-[960px]/view:pt-4";
 
 export function SpecView(): ReactNode {
   const { tree } = useView();

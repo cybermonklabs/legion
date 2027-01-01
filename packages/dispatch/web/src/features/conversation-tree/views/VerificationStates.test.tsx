@@ -310,10 +310,11 @@ test("the filter shows only the statements in the chosen state, says when none i
   }
 });
 
-test("a check says its newest verdict once, in its state word; the newest result has its commit and what was observed, and one press opens the earlier results with verdict, author and time", async () => {
+test("a check says its newest verdict once, in its state word; the newest result has what was observed, and its commit only where the head names another, and one press opens the earlier results with verdict, commit, author and time", async () => {
   const nodes = [
     statement(1, "Tested twice."),
     checkNode(11, [address("requirement", uuid(1))], "Runs twice."),
+    checkNode(12, [address("requirement", uuid(1))], "Ran at an older commit."),
   ];
   const checks = [
     block(
@@ -324,16 +325,25 @@ test("a check says its newest verdict once, in its state word; the newest result
       ],
       { answer: "yes" }
     ),
+    block(12, [result("older", "fail", OTHER, "2026-12-21T09:00:00Z")], { answer: "no" }),
   ];
   const view = draw("verification", nodes, { checks });
   try {
+    expect(view.part("[data-view-commit]").getAttribute("data-view-commit")).toBe(COMMIT);
     const results = view.part(`${inRow("check", 11)} [data-view-results]`);
     const lines = () => [...results.querySelectorAll("[data-view-result]")];
     expect(lines().map((line) => line.getAttribute("data-view-result"))).toEqual(["new"]);
     const newest = lines()[0] as HTMLElement;
-    expect(wordsOf(newest)).toContain(shortCommit(COMMIT));
+    expect(wordsOf(newest), "the head already names this commit").not.toContain(
+      shortCommit(COMMIT)
+    );
+    expect(newest.querySelector("code")).toBeNull();
     expect(wordsOf(newest)).toContain("Observed for new.");
     expect(wordsOf(newest)).not.toContain(VIEW_WORDS.verdicts.pass ?? "");
+    expect(
+      wordsOf(view.part(`${inRow("check", 12)} [data-view-result="older"]`)),
+      "a newest result at another commit than the head's names its commit"
+    ).toContain(shortCommit(OTHER));
     const check = view.part(inRow("check", 11));
     expect(
       wordsOf(check).match(/\bPass/gu)?.length,
@@ -347,6 +357,7 @@ test("a check says its newest verdict once, in its state word; the newest result
     expect(lines().map((line) => line.getAttribute("data-view-result"))).toEqual(["new", "old"]);
     expect(lines()[1]?.querySelector("[data-view-result-told]")).not.toBeNull();
     expect(wordsOf(lines()[1] as HTMLElement)).toContain(VIEW_WORDS.verdicts.fail ?? "");
+    expect(wordsOf(lines()[1] as HTMLElement)).toContain(shortCommit(OTHER));
     expect(lines()[0]?.querySelector("[data-view-result-told]")).toBeNull();
   } finally {
     view.page.unmount();

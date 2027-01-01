@@ -244,6 +244,17 @@ test("Spec's check count opens Verification at its statement, Verification draws
     soft(await spec.innerText(), `${width}: "waits for you" on a Spec row`).not.toContain(
       "waits for you"
     );
+    if (width < 960) {
+      const left = (part: string) =>
+        spec
+          .locator(part)
+          .first()
+          .evaluate((each) => Math.round(each.getBoundingClientRect().left));
+      soft(
+        (await left("[data-view-source]")) - (await left("[data-view-requirement]")),
+        `${width}: the source stands deeper than the statements it caused, as if it were the last one's child`
+      ).toBe(0);
+    }
     const link = spec.locator(`[data-view-verify="${tabs}"]`);
     await link.scrollIntoViewIfNeeded();
     const before = await link.evaluate((each) => each.getBoundingClientRect().top);
@@ -330,8 +341,15 @@ test("Spec's check count opens Verification at its statement, Verification draws
     ).toBe(true);
     const lines = verification.locator(`[data-view-check="${twoTabs}"] [data-view-result]`);
     await soft(lines).toHaveCount(1);
+    soft(
+      await lines.first().innerText(),
+      `${width}: the newest result repeats the commit the head names`
+    ).not.toContain(COMMIT.slice(0, 10));
     await verification.locator(`[data-view-check="${twoTabs}"] [data-view-earlier]`).click();
     await soft(lines).toHaveCount(2);
+    await soft(lines.nth(1), `${width}: an earlier result names its commit`).toContainText(
+      OLDER.slice(0, 10)
+    );
     await verification.locator('[data-view-filter="met"]').click();
     await soft(verification.locator("[data-view-requirement]")).toHaveCount(1);
     await verification.locator('[data-view-filter="all"]').click();

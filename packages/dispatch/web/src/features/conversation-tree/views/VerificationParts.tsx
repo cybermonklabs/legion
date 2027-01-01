@@ -86,14 +86,17 @@ export function CheckMark({ state }: { readonly state: CheckState }): ReactNode 
 
 /**
  * One result. The newest result stands under the check's state word, which already says its
- * verdict, so only an earlier result says its own verdict, with its author and time.
+ * verdict, so only an earlier result says its own verdict, with its author and time; and the
+ * newest says its commit only where the head names another.
  */
 function ResultLine({
   result,
   earlier,
+  named,
 }: {
   readonly result: CheckResult;
   readonly earlier: boolean;
+  readonly named?: string | undefined;
 }): ReactNode {
   const head: ReactNode[] = [];
   const add = (key: string, part: ReactNode): void => {
@@ -112,7 +115,7 @@ function ResultLine({
       </span>
     );
   }
-  if (result.commit_sha !== "") {
+  if (result.commit_sha !== "" && (earlier || result.commit_sha !== named)) {
     add("commit", <code className="font-mono">{shortCommit(result.commit_sha)}</code>);
   }
   if (result.retracted !== undefined) add("retracted", VIEW_WORDS.retracted);
@@ -159,7 +162,13 @@ function Press({
   );
 }
 
-export function CheckResults({ reading }: { readonly reading: CheckReading }): ReactNode {
+export function CheckResults({
+  reading,
+  named,
+}: {
+  readonly reading: CheckReading;
+  readonly named: string | undefined;
+}): ReactNode {
   const { issueKey } = useView();
   const [open, setOpen] = useState(false);
   const block = reading.block;
@@ -175,7 +184,7 @@ export function CheckResults({ reading }: { readonly reading: CheckReading }): R
   const waiting = open && reading.count > reading.results.length && read === undefined;
   return (
     <div data-view-results="">
-      <ResultLine earlier={false} result={latest} />
+      <ResultLine earlier={false} named={named} result={latest} />
       {earlier <= 0 ? null : (
         <PaletteScope name="page">
           <div className="mt-1 text-xs text-page-quiet">

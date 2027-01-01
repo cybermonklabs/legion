@@ -160,8 +160,8 @@ function rowStateOf(row: Row): RowLabelState | undefined {
   return { tone, value: row.state, word: sentenceCase(word) };
 }
 
-/** While the reader may settle a proposed row, the tree draws its acts where its state stands. */
-export function actsStand(row: Row, maySettle: boolean): boolean {
+/** While the reader may settle a proposed row, the tree draws its acts where its state stands (TreeRow's `waits`). */
+function actsStand(row: Row, maySettle: boolean): boolean {
   return isProposalKind(row.kind) && row.state === "proposed" && maySettle;
 }
 
