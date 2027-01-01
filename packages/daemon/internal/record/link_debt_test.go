@@ -264,10 +264,8 @@ func TestOwnLinkReplacementSeesAFreeCommittedWhileItsInsertWaited(t *testing.T) 
 func TestOwnLinkReplacementRefusesRepeatableRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	conn, err := pgx.Connect(ctx, testpg.Clone(t, "legion_record_test"))
-	must(t, err)
-	defer conn.Close(ctx)
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	pool := testpg.ClonePool(t, "legion_record_test")
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	must(t, err)
 	defer tx.Rollback(ctx)
 	if _, err := record.NewStore().ReplaceOwnPullRequestLinks(ctx, tx, "LEGION-301", nil, nil, 1); err == nil || !strings.Contains(err.Error(), "requires read committed") {

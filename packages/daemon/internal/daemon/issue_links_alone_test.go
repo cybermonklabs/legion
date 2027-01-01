@@ -429,11 +429,17 @@ func finishLinkReadRetro(t *testing.T, rig *issueReconcileRig, retro intake.Hand
 	}
 	key := retro.Issue
 	issue := readIssue(t, rig.w.pool, key)
-	if issue == nil || !wantHold && issue.Phase != phase.Verifying {
-		t.Errorf("retrospective after the rejected link: issue %+v, want verifying without a merger", issue)
+	wantPhase, wantStarts := phase.Verifying, 0
+	if wantHold {
+		wantPhase, wantStarts = phase.Merging, 1
 	}
-	if issue == nil || issue.MergerCompletionOwed != wantHold {
-		t.Errorf("retrospective merger obligation = %+v, want owed %t", issue, wantHold)
+	var starts int
+	if err := rig.w.pool.QueryRow(t.Context(), `select count(*) from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'merger'`, key).Scan(&starts); err != nil {
+		t.Fatal(err)
+	}
+	if issue == nil || issue.Phase != wantPhase || starts != wantStarts {
+		t.Errorf("retrospective merger obligation = %d starts, issue %+v, want %d starts in %s", starts, issue, wantStarts, wantPhase)
 	}
 	notices := noticesOfKind(t, rig.w.pool, key, record.NoticeKind("pr-holds-close"))
 	if wantHold {
@@ -444,11 +450,6 @@ func finishLinkReadRetro(t *testing.T, rig *issueReconcileRig, retro intake.Hand
 	}
 	if len(notices) != 0 {
 		t.Errorf("the rejected read held the retrospective close and queued a pr-holds-close notice: %+v", notices)
-	}
-	var merger bool
-	if err := rig.w.pool.QueryRow(t.Context(), `select exists (select 1 from outbox
-		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'merger')`, key).Scan(&merger); err != nil || merger {
-		t.Errorf("the rejected read started a merger: %t, error %v", merger, err)
 	}
 }
 

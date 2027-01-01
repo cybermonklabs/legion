@@ -379,13 +379,15 @@ func linkFromChildFold(t *testing.T) {
 		w.taskIssues = rig.queue
 		w.engine.UseNativeLinks(workflow.NativeLinks{Owns: w.nativeLinkIssue, Owed: w.wakeLinkDebt})
 		board := w.dispatch.(*nativeRecoveryBoard)
+		closedAt := catchUpClock()
 		close := issueEvent(foldEffectsChild, 2, "issue.closed", foldEffectsPerson(), map[string]any{
-			"key": foldEffectsChild, "parent": foldEffectsRoot, "status": record.DoneStatus, "closed_at": catchUpClock(),
+			"key": foldEffectsChild, "parent": foldEffectsRoot, "status": record.DoneStatus, "closed_at": closedAt,
 			"close":         map[string]any{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"},
 			"resolved_repo": "acme/widgets", "external_links": entryLinkFields(107),
 		})
 		board.log[foldEffectsChild][1], board.events[1002] = close, close
-		if _, err := w.pool.Exec(t.Context(), `update issues set last_dispatch_seq = 1 where key = $1`, foldEffectsChild); err != nil {
+		if _, err := w.pool.Exec(t.Context(), `update issues set last_dispatch_seq = 1, phase = 'implementing',
+			status = 'in_progress', dispatch_status = 'in_progress', closed_on_checks_at = null where key = $1`, foldEffectsChild); err != nil {
 			t.Fatal(err)
 		}
 		x := watchLinkEntry(t, w, foldEffectsChild, foldEffectsRoot)
@@ -394,7 +396,7 @@ func linkFromChildFold(t *testing.T) {
 			t.Fatalf("the bound child's history did not select a terminal fold: matched=%t resumed=%t error=%v", matched, resumed, err)
 		}
 		got := x.require(t, "dispatch", intake.DispatchEventID(1002), 2, 107, false)
-		if got.LastDispatchSeq != 2 || got.Status != record.DoneStatus {
+		if got.LastDispatchSeq != 2 || got.Status != record.DoneStatus || got.ClosedOnChecksAt == nil || !got.ClosedOnChecksAt.Equal(closedAt) {
 			t.Fatalf("the terminal fold did not settle the stored close: %+v", got)
 		}
 		completed++

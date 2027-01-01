@@ -256,6 +256,12 @@ func TestOtherFactsDoNotAccelerateRetriesOfMissingLinkDetail(t *testing.T) {
 	rig := newIssueReconcileRig(t)
 	rig.useTaskIssueWorker(t)
 	a, b := reconcileRunning, reconcileWaiting
+	rig.client.mu.Lock()
+	rig.client.listed[1].LastSeq = 100
+	rig.client.mu.Unlock()
+	if _, err := rig.w.pool.Exec(t.Context(), `update issues set last_dispatch_seq = 100 where key = $1`, b); err != nil {
+		t.Fatal(err)
+	}
 	event := rig.client.linkPullRequest(t, a, aloneLinkURL)
 	rig.client.rowErrs = map[string]error{a: missingLinkDetail()}
 	applyStoredLinkFact(t, rig, event)
@@ -329,11 +335,13 @@ func TestLinkDebtYieldsAndResumesWhenOrdinaryWorkWakes(t *testing.T) {
 			url = "https://github.com/acme/widgets/pull/9"
 		}
 		event := rig.client.linkPullRequest(t, key, url)
-		deliverEntryHint(t, rig.w, intake.IssueHint{Issue: key, Kind: "issue.updated", Revision: event.Seq, Event: 1000 + event.Seq, Links: true})
+		if err := rig.w.noteLinkDebt(t.Context(), key, event.Seq); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var read []string
-	for len(rig.w.issueReconcileWake) != 0 {
-		<-rig.w.issueReconcileWake
+	if rig.w.owesIssueReconcile() || len(rig.w.issueReconcileWake) != 0 {
+		t.Fatal("only link debt should be owed before the first detail read")
 	}
 	rig.w.dispatch = linkDebtOrderClient{Client: rig.w.dispatch, read: func(key string) {
 		read = append(read, key)
