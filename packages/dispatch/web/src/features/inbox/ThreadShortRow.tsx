@@ -18,7 +18,6 @@ import {
   rowId,
   rowLastActivityAt,
   rowPriority,
-  rowStatus,
   rowType,
   rowUrgency,
   threadReferenceRoute,
@@ -90,12 +89,11 @@ export function RowWriteNote({
 
 export function shortRowMarks(
   row: InboxListRow
-): Pick<ComponentProps<typeof ShortRowFrame>, "at" | "id" | "priority" | "status" | "urgency"> {
+): Pick<ComponentProps<typeof ShortRowFrame>, "at" | "id" | "priority" | "urgency"> {
   return {
     at: rowLastActivityAt(row),
     id: rowId(row),
     priority: rowPriority(row),
-    status: rowStatus(row),
     urgency: rowUrgency(row),
   };
 }
@@ -135,8 +133,7 @@ export function ThreadShortRow({
   }): ReactNode {
   const reference = threadReferenceRoute(thread);
   const inIssue = withinIssue !== undefined && thread.issue?.key === withinIssue;
-  const copy = (className?: string) =>
-    reference === undefined ? null : <CopyRefButton className={className} route={reference} />;
+  const copy = reference === undefined ? null : <CopyRefButton route={reference} />;
   // The column draws an ask's thread with the ask's card, whose reply the Inbox holds by ask
   // (`AskReplyWritesContext`): it can be out or failed while the column shows another row. The
   // row then says it is out, or why it failed; the Retry is the card's, once the column shows the
@@ -189,7 +186,7 @@ export function ThreadShortRow({
               />
             );
           case "end":
-            return inIssue ? copy() : null;
+            return inIssue ? copy : null;
           case "owner":
             return (
               <>
@@ -199,7 +196,7 @@ export function ThreadShortRow({
                   thread={thread}
                 />
                 <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-                  {copy("max-md:-mr-2 max-md:-ml-3")}
+                  {copy}
                   <DismissControl shown={selected} thread={thread} />
                 </div>
               </>
