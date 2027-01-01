@@ -252,7 +252,14 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}
 		evs := make([]event.Event, 0, len(added))
 		for _, e := range added {
-			ev, err := driverEvent(e, logged)
+			if e.Kind == string(event.KindCheckpoint) && e.Covers != 0 {
+				seqs := r.projectedSeqs(logged)
+				if e.Covers < 0 || e.Covers > int64(len(seqs)) {
+					return fmt.Errorf("checkpoint covers %d of %d projected rows", e.Covers, len(seqs))
+				}
+				e.Covers = seqs[e.Covers-1]
+			}
+			ev, err := driverEvent(e, slices.Concat(logged, evs))
 			if err != nil {
 				return err
 			}
@@ -657,7 +664,10 @@ func driverEvent(e entry, evs []event.Event) (event.Event, error) {
 				}
 			}
 		}
-		body = event.ModelReply{Turn: int(e.Turn), Step: step, Provider: "sim", API: "sim", Model: "sim", Finish: "stop"}
+		if len(evs) == 0 || evs[len(evs)-1].Seq <= 0 {
+			return event.Event{}, errors.New("model reply requires a committed log head")
+		}
+		body = event.ModelReply{Turn: int(e.Turn), Step: step, RequestSeq: evs[len(evs)-1].Seq, Provider: "sim", API: "sim", Model: "sim", Finish: "stop"}
 	case event.KindToolPlanned:
 		body = event.ToolPlanned{Turn: int(e.Turn), CallID: e.Call, Name: "sim", Args: toolArgsJSON(e.Call), Placement: event.PlacementExecutor}
 	case event.KindTurnEnded:
@@ -676,29 +686,110 @@ func driverEvent(e entry, evs []event.Event) (event.Event, error) {
 }
 
 func turnInputs(evs []event.Event, turn int64) ([]int64, error) {
-	taken := map[int64]bool{}
+	waiting, current := []int64{}, []int64{}
+	started := false
 	for _, ev := range evs {
-		if ev.Kind != event.KindTurnStarted {
-			continue
-		}
-		b, err := event.Decode[event.TurnStarted](ev.Body)
-		if err != nil {
-			return nil, err
-		}
-		if int64(b.Turn) == turn {
-			return b.InputSeqs, nil
-		}
-		for _, s := range b.InputSeqs {
-			taken[s] = true
+		switch ev.Kind {
+		case event.KindInput:
+			waiting = append(waiting, ev.Seq)
+		case event.KindTurnStarted:
+			b, err := event.Decode[event.TurnStarted](ev.Body)
+			if err != nil {
+				return nil, err
+			}
+			waiting = slices.DeleteFunc(waiting, func(seq int64) bool { return slices.Contains(b.InputSeqs, seq) })
+			if int64(b.Turn) == turn {
+				started = true
+				current = slices.Clone(b.InputSeqs)
+			}
+		case event.KindModelReply:
+			b, err := event.Decode[event.ModelReply](ev.Body)
+			if err != nil {
+				return nil, err
+			}
+			n := 0
+			for n < len(waiting) && waiting[n] <= b.RequestSeq {
+				n++
+			}
+			if int64(b.Turn) == turn {
+				current = append(current, waiting[:n]...)
+			}
+			waiting = waiting[n:]
 		}
 	}
-	inputs := []int64{}
-	for _, ev := range evs {
-		if ev.Kind == event.KindInput && !taken[ev.Seq] {
-			inputs = append(inputs, ev.Seq)
-		}
+	if started {
+		return current, nil
 	}
-	return inputs, nil
+	return waiting, nil
+}
+
+func TestReplayReplyConsumesOnlyInputsThroughItsRequest(t *testing.T) {
+	input := func(id string) event.Event {
+		return mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: id, Source: event.SourceACP, Wake: true, Items: []event.Item{}})
+	}
+	history := []event.Event{
+		input("u2"),
+		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1, InputSeqs: []int64{1}}),
+		input("u1"),
+		mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Method: event.MethodShake, CoversToSeq: 3}),
+	}
+	for i := range history {
+		history[i].Seq = int64(i + 1)
+	}
+	reply, err := driverEvent(entry{Kind: "model_reply", Turn: 1}, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := event.Decode[event.ModelReply](reply.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body.RequestSeq != 4 {
+		t.Fatalf("request at %d, want checkpoint at 4", body.RequestSeq)
+	}
+	end, err := driverEvent(entry{Kind: "turn_ended", Turn: 1, Status: "done"}, slices.Concat(history, []event.Event{reply}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, err := event.Decode[event.TurnEnded](end.Body)
+	if err != nil || !slices.Equal(ended.InputSeqs, []int64{1, 3}) {
+		t.Fatalf("turn 1 ends with inputs %v, %v; want 1 and 3", ended.InputSeqs, err)
+	}
+	if _, err := driverEvent(entry{Kind: "model_reply", Turn: 1}, slices.Concat(history, []event.Event{end})); err == nil {
+		t.Fatal("a reply after an unsequenced row of its own write took a request head")
+	}
+	atCut, err := driverEvent(entry{Kind: "model_reply", Turn: 1}, history[:3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined, err := turnInputs(append(slices.Clone(history[:3]), atCut), 1)
+	if err != nil || !slices.Equal(joined, []int64{1, 3}) {
+		t.Fatalf("turn takes %v, %v; want inputs 1 and 3", joined, err)
+	}
+	for _, kind := range []string{"reaper", "call"} {
+		ev := mustEvent(t, event.KindLaunchReserved, event.AuthorExecutor, event.LaunchReserved{LaunchKind: kind, Generation: 1})
+		ev.Seq = int64(len(history) + 1)
+		history = append(history, ev)
+	}
+	run := replayRun{alone: map[int64]bool{}}
+	if got := run.projectedSeqs(history); !slices.Equal(got, []int64{1, 2, 3, 4, 6}) {
+		t.Fatalf("projected sequences %v", got)
+	}
+	after, err := driverEvent(entry{Kind: "model_reply", Turn: 1}, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := event.Decode[event.ModelReply](after.Body)
+	if err != nil || decoded.RequestSeq != 6 {
+		t.Fatalf("reply after folded row reads through %d, %v", decoded.RequestSeq, err)
+	}
+	history = history[:4]
+	late := input("late")
+	late.Seq, reply.Seq = 5, 6
+	next, err := turnInputs(append(history, late, reply), 2)
+	if err != nil || !slices.Equal(next, []int64{5}) {
+		t.Fatalf("next turn takes %v, %v; want only input 5", next, err)
+	}
 }
 
 func project(ev event.Event) (entry, error) {
@@ -755,6 +846,8 @@ func (r *replayRun) compare(want modelState) error {
 	got := make([]entry, 0, len(evs))
 	delivery := map[int64]string{} // an input row's seq -> its delivery
 	taken := map[int64]bool{}      // input rows a turn_started or model_reply already took
+	var turnSeqs []int64
+	var keptSeqs []int64
 	instances := map[int64][]uint64{}
 	takeUpTo := func(e *entry, upTo int64) {
 		var seqs []int64
@@ -766,6 +859,7 @@ func (r *replayRun) compare(want modelState) error {
 		e.Taken = []string{}
 		for _, s := range seqs {
 			taken[s] = true
+			turnSeqs = append(turnSeqs, s)
 			e.Taken = append(e.Taken, delivery[s])
 		}
 		slices.Sort(e.Taken)
@@ -787,6 +881,7 @@ func (r *replayRun) compare(want modelState) error {
 				return err
 			}
 			e.Taken = []string{}
+			turnSeqs = slices.Clone(b.InputSeqs)
 			for _, s := range b.InputSeqs {
 				d, ok := delivery[s]
 				if !ok {
@@ -801,7 +896,18 @@ func (r *replayRun) compare(want modelState) error {
 			if err != nil {
 				return err
 			}
+			if b.RequestSeq != ev.Seq-1 {
+				return fmt.Errorf("atomic replay reply at %d reads through %d", ev.Seq, b.RequestSeq)
+			}
 			takeUpTo(&e, b.RequestSeq)
+		case event.KindTurnEnded:
+			b, err := event.Decode[event.TurnEnded](ev.Body)
+			if err != nil {
+				return err
+			}
+			if b.Code == event.CodeDone && !slices.Equal(b.InputSeqs, turnSeqs) {
+				return fmt.Errorf("turn %d ended with inputs %v, want %v", b.Turn, b.InputSeqs, turnSeqs)
+			}
 		case event.KindLaunchReserved:
 			b, err := event.Decode[event.LaunchReserved](ev.Body)
 			if err != nil {
@@ -820,6 +926,14 @@ func (r *replayRun) compare(want modelState) error {
 			}
 			e.Instance = int64(slices.Index(instances[e.Inc], b.CgroupID) + 1)
 		}
+		if ev.Kind == event.KindCheckpoint && e.Covers != 0 {
+			pos, ok := slices.BinarySearch(keptSeqs, e.Covers)
+			if !ok {
+				return fmt.Errorf("checkpoint covers missing or folded row %d", e.Covers)
+			}
+			e.Covers = int64(pos + 1)
+		}
+		keptSeqs = append(keptSeqs, ev.Seq)
 		got = append(got, e)
 	}
 	started := map[string]bool{}
@@ -930,6 +1044,16 @@ func (r *replayRun) folded(evs []event.Event, i int) bool {
 	return err == nil && next.LaunchKind == "call" && next.Incarnation == b.Incarnation && next.Generation == b.Generation
 }
 
+func (r *replayRun) projectedSeqs(before []event.Event) []int64 {
+	var seqOf []int64
+	for i, ev := range before {
+		if !r.folded(before, i) {
+			seqOf = append(seqOf, ev.Seq)
+		}
+	}
+	return seqOf
+}
+
 func (r *replayRun) probe(s modelState) error {
 	before, err := r.db.events(r.ctx, r.sid)
 	if err != nil {
@@ -937,12 +1061,7 @@ func (r *replayRun) probe(s modelState) error {
 	}
 	// The model's i-th row is the harness's i-th row the projection keeps; the probes expect the
 	// harness's own seqs, which also count the folded reaper rows.
-	var seqOf []int64
-	for i, ev := range before {
-		if !r.folded(before, i) {
-			seqOf = append(seqOf, ev.Seq)
-		}
-	}
+	seqOf := r.projectedSeqs(before)
 	if len(seqOf) != len(s.Log) {
 		return fmt.Errorf("the projected log holds %d rows, the model's %d", len(seqOf), len(s.Log))
 	}
