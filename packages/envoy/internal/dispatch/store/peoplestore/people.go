@@ -278,6 +278,11 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 			return "", false, err
 		}
 	}
+	if held {
+		if err := noteHeld(ctx, tx, email); err != nil {
+			return "", false, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", false, fmt.Errorf("record a sign-in: %w", err)
 	}
@@ -510,10 +515,27 @@ func (s *PgPeopleStore) EndJudged(ctx context.Context, email string, judged auth
 	if _, err := tx.Exec(ctx, write, email); err != nil {
 		return false, fmt.Errorf("end a person's membership: %w", err)
 	}
+	if mode == auth.EndHold {
+		if err := noteHeld(ctx, tx, email); err != nil {
+			return false, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("end a sign-in: %w", err)
 	}
 	return true, nil
+}
+
+// noteHeld records the same timestamp as the hold. The caller holds the person's row lock, and a
+// failure to queue the note rolls back the hold with it.
+func noteHeld(ctx context.Context, tx pgx.Tx, email string) error {
+	if _, err := tx.Exec(ctx, `
+		insert into access_losses (person, held, recorded_at)
+		values ($1, true, (select held_since from people where email = $1))
+	`, email); err != nil {
+		return fmt.Errorf("note the hold of a person's credentials: %w", err)
+	}
+	return nil
 }
 
 func (s *PgPeopleStore) KeepAfterSignOut(ctx context.Context, email string, signedInAt time.Time) (bool, error) {

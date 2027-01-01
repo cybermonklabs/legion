@@ -484,6 +484,8 @@ type AccessLoss struct {
 	Project string `json:"project,omitempty"`
 	// Whether the person became a limited member, who sees only the projects that name them.
 	Limited bool `json:"limited,omitempty"`
+	// Whether Dispatch held the person's credentials.
+	Held bool `json:"held,omitempty"`
 	// When Dispatch recorded the loss (RFC 3339).
 	RecordedAt time.Time `json:"recorded_at"`
 }
