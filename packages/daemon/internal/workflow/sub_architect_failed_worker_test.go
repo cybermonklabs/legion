@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// failedOwnerWorker is a claim that holds a launch of one of the child's tasks when the child's own architect fails.
 type failedOwnerWorker struct {
 	role       claim.Role
 	state      supervise.ClaimState
@@ -35,7 +34,6 @@ type failedOwnerWorker struct {
 	taskOf     string // the issue of its task, where its team took it from another one
 }
 
-// workerDelivery is what the claim of a worker still holds to give it. It does not say whether its task is open.
 type workerDelivery string
 
 const (
@@ -211,8 +209,7 @@ func TestAFailedArchitectTellsTheWorkersItAnsweredForBelowItsOwnIssue(t *testing
 		return failed + "'s own architect failed. Until it runs again, send what you would ask it to notifications.role." + architect(owner) + "."
 	}
 	for _, tc := range []struct {
-		name string
-		// the state of the grandchild's own architect; empty where it never had one
+		name    string
 		own     supervise.ClaimState
 		workers []string
 		fails   []string
