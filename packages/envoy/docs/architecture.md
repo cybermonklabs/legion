@@ -5270,6 +5270,7 @@ The first expiry notice takes the first try and the doubt over into `outbox_role
 The statement that claims a row to keep its copy again opens that try (`expiryClaimQuery`), and `recordExpiredCopies` closes it.
 The deletion pass keeps a role's row for the 72 hours that the role service keeps a copy, and a day more, after the event was published, so that the first notice finds it (`store.DeleteUnlistedRecipients`).
 The comment gives the first try, or the first keep where none is recorded before it, and says that the time is not known where an older build may have tried the copy (`first_try_unknown`).
+Such a try can have lost its answer, which no column tells, so the comment then says that Dispatch does not know whether the copy arrived.
 The commit's recipient writer sets `first_try_unknown` to false.
 With recipient recording at commit off, the outbox sets it when it inserts the role's row, from the event as its batch read it: a counted attempt or any reached or refused destination means an older build may have tried.
 The event's `owed_keys` is no such sign, since a record writes it for an event that its batch only read too.
@@ -5342,7 +5343,7 @@ A try at the role service puts that service's own cause (`rolesend.UnconfirmedCa
 Where no earlier answer was lost, a try that is on its way has no cause in its row, and neither has one that Dispatch stopped before its record: `loadEventIntents` tells them apart, since it reads the row before the batch's own tries.
 A tried row without a cause means that a send may have begun and that nothing was recorded after it, and nothing else (`rolesend.EarlierCause`).
 So a try that sends nothing, since nobody holds the role or its holder lacks the mode, writes its cause together with its time (`stampTry`).
-After a lost answer another copy of that comment goes under the mention's key to a session that can have the mention, which then drops the copy, and under its own key to every other session (`decideRoleIntentCopy`, `decidePostIntentCopy`, `mayHaveReached`).
+After a lost answer another copy of that comment goes under the mention's key to a session that can have the mention, which then drops the copy, and under its own key to every other session (`decideRoleIntentCopy`, `decidePostIntentCopy`, `decideUndecidedCopy`, `mayHaveReached`).
 A session can have it where the attempt names it, or where it held the role at the send.
 `delivery_intents.holder_at_send` says who that was, by Dispatch's own read right before the send: a session, the empty text where the read found nobody, or null where it had no answer or an older build sent.
 `delivery_intents.holder_epoch_at_send` is the epoch of that session's claim, or null where the read told none.

@@ -459,7 +459,7 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 			rig.pass(t)
 			rig.age(t, 73*time.Hour)
 			rig.pass(t)
-			rig.requireEventTold(t, event, time.Time{}, notDelivered)
+			rig.requireEventTold(t, event, time.Time{}, mayBeThere, lookFirst)
 		})
 	}
 
@@ -760,7 +760,7 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 			rig.requireTried(t, event, first, failure)
 			rig.age(t, 61*time.Minute)
 			rig.pass(t)
-			rig.requireEventTold(t, event, time.Time{}, notDelivered, rig.failureWords())
+			rig.requireEventTold(t, event, time.Time{}, mayBeThere, lookFirst)
 		})
 	}
 
@@ -1148,10 +1148,11 @@ func TestTheFirstTryOutlivesTheRecipientsDeletion(t *testing.T) {
 	for _, row := range []struct {
 		event model.Event
 		first time.Time
-	}{{tried, first}, {unknown, time.Time{}}, {waited, kept}} {
+		says  string
+	}{{tried, first, notDelivered}, {unknown, time.Time{}, mayBeThere}, {waited, kept, notDelivered}} {
 		for range maxRoleKeeps {
 			rig.expireNewest(t, row.event, false)
 		}
-		rig.requireEventTold(t, row.event, row.first, notDelivered, "and no session took it")
+		rig.requireEventTold(t, row.event, row.first, row.says, "and no session took it")
 	}
 }

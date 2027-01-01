@@ -200,10 +200,10 @@ func (a mentionAttempt) heldKey(deps Deps, commentID, sessionID string) string {
 
 // intentAttemptStateSQL is the state a copy decision reads of the comment_deliveries row named d, and
 // atService is the parameter that says whether roles go through the role service. Through the listener a
-// pending attempt whose mention a later attempt delivered reads failed: the relay sends it no more, and an
-// earlier send of it may have landed, so the copy goes under its key. Through the role service the later
-// attempt can still end unread, and this one is then sent again, so it stays pending: the copy does not wait
-// for it (goesBeforeTheCopy), and does not go under its key (mayStillCome).
+// pending attempt whose mention a later attempt delivered reads failed: the relay sends it again only where the
+// later one ends unread, and an earlier send of it may have landed, so the copy goes under its key. Through the
+// role service it stays pending: the copy does not wait for it (goesBeforeTheCopy), and does not go under its key,
+// under which it could still come (mayStillCome).
 func intentAttemptStateSQL(atService string) string {
 	return `case when not ` + atService + ` and d.state = 'pending' and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` then 'failed' else d.state end`
 }
@@ -424,8 +424,8 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // later one on this session's chain: an edit's, where the edit added the mention and a Retry put it
 // on the comment's event too.
 //
-// An attempt of a role target that does not name sessionID holds the copy of the role's holder alone
-// (mayReachSession).
+// An attempt of a role target that does not name sessionID holds the copy of the role's holder alone, or every
+// session's, where it is a Retry under way (mayReachSession).
 //
 // No copy waits for an attempt that reads abandoned (model.MentionAbandonedSQL), whoever holds its
 // role: no send is coming for it, so nothing would end the wait.

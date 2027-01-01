@@ -8,6 +8,9 @@ body: |-
   earlier attempt with an error, the comment says that an earlier try may have arrived. It said that Dispatch
   did not deliver the message.
 
+  Where an older Dispatch may have tried an event's copy for a role, the comment about the copy's end says that
+  Dispatch does not know whether it arrived. It said that Dispatch did not deliver it.
+
   Where a Dispatch process loses its turn to send before it records that Envoy keeps an event's copy for a role,
   the next one sends the copy again. The late record could count the event as sent after Envoy had dropped the
   copy, and then nobody was told.
