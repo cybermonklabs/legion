@@ -1,8 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -48,15 +50,47 @@ func noteIndexWorkers(config *pgx.ConnConfig) {
 	}
 }
 
-// runIndexBuild runs the definition of one index, and records the parallel workers that a keyword
-// index's build started.
+// runIndexBuild runs the definition of one index. The build of a keyword index fails where the server
+// planned parallel workers for it and can start none of them, as beside a server that builds its
+// meaning graphs: that one failure is tried again, and after copyWorkerStarts of them the build runs without
+// any worker, since a slower build is better than a copy that ends after many hours.
 func (mp *copyMultiplier) runIndexBuild(ctx context.Context, logger *log.Logger, tx pgx.Tx, build copyIndexBuild) error {
-	said := tx.Conn().PgConn().CustomData()
-	delete(said, copyIndexWorkersKey)
-	if _, err := tx.Exec(ctx, build.definition); err != nil || !strings.Contains(build.definition, " USING bm25 ") {
+	if !strings.Contains(build.definition, " USING bm25 ") {
+		_, err := tx.Exec(ctx, build.definition)
 		return err
 	}
+	said := tx.Conn().PgConn().CustomData()
 	record := copyIndexWorkers{Index: build.name, Workers: "none"}
+	for {
+		delete(said, copyIndexWorkersKey)
+		err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, build.definition)
+			return err
+		})
+		if err == nil {
+			break
+		}
+		var pgErr *pgconn.PgError
+		if record.WithoutWorkers || !errors.As(err, &pgErr) || pgErr.Message != copyNoWorkerStarted {
+			return err
+		}
+		record.FailedStarts++
+		if record.FailedStarts == copyWorkerStarts {
+			if _, err := tx.Exec(ctx, `set local max_parallel_maintenance_workers = 0`); err != nil {
+				return fmt.Errorf("have the build run without parallel workers: %w", err)
+			}
+			record.WithoutWorkers = true
+			logger.Printf("the server started no parallel worker for the index %s at %d starts, so its build runs without any, which takes longer", build.name, record.FailedStarts)
+			continue
+		}
+		pause := cmp.Or(build.set.workerPause, copyWorkerPause)
+		logger.Printf("the server started no parallel worker for the index %s, start %d of %d; the next is in %s", build.name, record.FailedStarts, copyWorkerStarts, pause)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pause):
+		}
+	}
 	if launched, ok := said[copyIndexWorkersKey].(string); ok {
 		record.Workers = launched
 	}
