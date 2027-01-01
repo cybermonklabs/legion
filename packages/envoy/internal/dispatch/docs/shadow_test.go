@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -7,8 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -179,22 +179,6 @@ func TestAShadowIsFreedWhenItsRoomFails(t *testing.T) {
 	if residentShadow(service, artifactID) != nil {
 		t.Fatal("the record that replaced the failed room's holds a shadow")
 	}
-}
-
-func documentOf(t *testing.T, markdown string) *crdt.Doc {
-	t.Helper()
-	tree, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatalf("parse the document: %v", err)
-	}
-	doc := newDocumentCopy()
-	fragment := doc.GetXmlFragment(fragmentName)
-	doc.Transact(func(txn *crdt.Transaction) {
-		if err := pmdoc.Update(txn, fragment, tree); err != nil {
-			t.Errorf("write the document: %v", err)
-		}
-	})
-	return doc
 }
 
 // If this test fails because it is brittle, delete it.

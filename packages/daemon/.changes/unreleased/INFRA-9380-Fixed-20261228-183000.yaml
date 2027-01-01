@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  With `scoped_nats_intake` off, one new Dispatch event that keeps failing after a start no longer holds the issues that the start's listing named, although everything from before the start is handled.
+  The daemon waited for its Dispatch consumer to reach the last message of the whole notification stream, which is mostly somebody else's and which that consumer never acknowledges. It now waits for the last message on the consumer's own subjects.
+time: 2026-12-28T18:30:00Z
+custom:
+  Issue: INFRA-9380

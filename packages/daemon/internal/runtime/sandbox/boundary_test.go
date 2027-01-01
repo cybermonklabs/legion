@@ -35,11 +35,9 @@ import (
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
-	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -101,11 +99,13 @@ func newInitRigOf(t *testing.T, legion string, opts Options) *initRig {
 	rig.cpus = podCPUs(opts.Resources.Issue.Limits[corev1.ResourceCPU])
 	for _, name := range []string{"git", "jj"} {
 		real, err := exec.LookPath(name)
+		if err == nil {
+			real, err = filepath.Abs(real)
+		}
 		if err != nil {
 			t.Fatalf("the rig drives a real %s: %v", name, err)
 		}
-		script := "#!/bin/sh\nexec " + shellprefix.Literal(real) + ` "$@"` + "\n"
-		if err := execfile.Write(filepath.Join(rig.bin, name), []byte(script), 0o700); err != nil {
+		if err := os.Symlink(real, filepath.Join(rig.bin, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -298,6 +298,7 @@ func (rig *initRig) runContainer(podDir string, volumes map[string]string, c cor
 		env = append(env, "TMPDIR="+tmp)
 	}
 	env = append(env, "PATH="+rig.bin+":/usr/bin:/bin", "HOME="+home)
+	env = append(env, "GIT_COMMITTER_NAME=Legion test", "GIT_COMMITTER_EMAIL=legion-test@example.invalid")
 	env = append(env, rig.network...)
 	env = append(env, podCPUs(c.Resources.Limits[corev1.ResourceCPU])...)
 	argv := make([]string, len(c.Command))
@@ -423,98 +424,98 @@ func mountsClaim(t *testing.T, pod *rigPod, name string) {
 	}
 }
 
-func TestAKeptVolumeCarriesItsWorkspaceToTheIssuesNextPod(t *testing.T) {
+func TestAKeptVolumeCarriesAMicroVMIssuesWorkspaceToItsNextPod(t *testing.T) {
 	t.Parallel()
-	legion := buildLegion(t)
-	for _, tc := range []struct {
-		name     string
-		kind     SandboxType
-		keep     bool
-		canaries []string
+	checkTheIssuesNextPod(t, SandboxMicroVM, true)
+}
+
+func TestAKeptVolumeCarriesAGVisorCanarysWorkspaceToItsNextPod(t *testing.T) {
+	t.Parallel()
+	checkTheIssuesNextPod(t, SandboxGVisor, true, testTree)
+}
+
+func TestAMicroVMProjectThatKeepsNoVolumeGivesTheIssuesNextPodAFreshDisk(t *testing.T) {
+	t.Parallel()
+	checkTheIssuesNextPod(t, SandboxMicroVM, false)
+}
+
+func checkTheIssuesNextPod(t *testing.T, kind SandboxType, keep bool, canaries ...string) {
+	t.Helper()
+	rig := newMicroVMInitRig(t, buildLegion(t), kind, keep, canaries...)
+	first, err := rig.start(rig.launch(rootSpec(t)))
+	if err != nil {
+		t.Fatalf("the issue's first pod: %v", err)
+	}
+	if keep {
+		mountsClaim(t, first, IssueClaimName(rootToken))
+	} else if source := podDiskSource(t, first.spec); source.Ephemeral == nil {
+		t.Fatalf("the first pod's disk is %+v, want an ephemeral volume of its own", source)
+	}
+	created, ok, err := workspace.Created(first.workspace(testTree))
+	if err != nil || !ok {
+		t.Fatalf("the first pod's workspace holds no creation record (%t, %v)", ok, err)
+	}
+
+	left := []struct {
+		what string
+		path func(pod *rigPod) string
+		body string
 	}{
-		{name: "a microVM issue of a microvm project", kind: SandboxMicroVM, keep: true},
-		{name: "a canary of a gvisor project", kind: SandboxGVisor, keep: true, canaries: []string{testTree}},
-		{name: "a microVM issue of a microvm project that keeps no volume", kind: SandboxMicroVM},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newMicroVMInitRig(t, legion, tc.kind, tc.keep, tc.canaries...)
-			first, err := rig.start(rig.launch(rootSpec(t)))
-			if err != nil {
-				t.Fatalf("the issue's first pod: %v", err)
-			}
-			if tc.keep {
-				mountsClaim(t, first, IssueClaimName(rootToken))
-			} else if source := podDiskSource(t, first.spec); source.Ephemeral == nil {
-				t.Fatalf("the first pod's disk is %+v, want an ephemeral volume of its own", source)
-			}
-			created, ok, err := workspace.Created(first.workspace(testTree))
-			if err != nil || !ok {
-				t.Fatalf("the first pod's workspace holds no creation record (%t, %v)", ok, err)
-			}
+		{"the commit's own file", func(pod *rigPod) string { return filepath.Join(pod.workspace(testTree), "work.txt") }, "work that no remote holds\n"},
+		{"the file that .gitignore names", func(pod *rigPod) string { return filepath.Join(pod.workspace(testTree), "out", "build.log") }, "ignored output\n"},
+		{"the file under scratch", func(pod *rigPod) string { return filepath.Join(pod.disk, "scratch", "notes.md") }, "scratch notes\n"},
+		{"the file under go", func(pod *rigPod) string {
+			return filepath.Join(pod.disk, "go", "pkg", "mod", "cache", "download", "kept.txt")
+		}, "a module cache entry\n"},
+	}
+	agent, jj, ws := rig.agent(), filepath.Join(rig.bin, "jj"), first.workspace(testTree)
+	writeFile(t, filepath.Join(ws, ".gitignore"), "/out/\n")
+	writeFile(t, left[0].path(first), left[0].body)
+	agent.Run(ws, jj, "commit", "-m", "Work that no remote holds")
+	commit := strings.TrimSpace(agent.Out(ws, jj, "log", "--no-graph", "-r", "@-", "-T", "commit_id"))
+	for _, file := range left[1:] {
+		writeFile(t, file.path(first), file.body)
+	}
 
-			left := []struct {
-				what string
-				path func(pod *rigPod) string
-				body string
-			}{
-				{"the commit's own file", func(pod *rigPod) string { return filepath.Join(pod.workspace(testTree), "work.txt") }, "work that no remote holds\n"},
-				{"the file that .gitignore names", func(pod *rigPod) string { return filepath.Join(pod.workspace(testTree), "out", "build.log") }, "ignored output\n"},
-				{"the file under scratch", func(pod *rigPod) string { return filepath.Join(pod.disk, "scratch", "notes.md") }, "scratch notes\n"},
-				{"the file under go", func(pod *rigPod) string {
-					return filepath.Join(pod.disk, "go", "pkg", "mod", "cache", "download", "kept.txt")
-				}, "a module cache entry\n"},
+	rig.delete(first)
+	next, err := rig.start(rig.launch(workerSpec(t)))
+	if err != nil {
+		t.Fatalf("the issue's next pod: %v", err)
+	}
+	ws = next.workspace(testTree)
+	held := strings.TrimSpace(agent.Out(ws, jj, "log", "--no-graph", "-r", "present("+commit+") & ::@", "-T", "commit_id"))
+	recreated, ok, err := workspace.Created(ws)
+	if err != nil || !ok {
+		t.Fatalf("the next pod's workspace holds no creation record (%t, %v)", ok, err)
+	}
+	if !keep {
+		if source := podDiskSource(t, next.spec); source.Ephemeral == nil {
+			t.Fatalf("the next pod's disk is %+v, want an ephemeral volume of its own", source)
+		}
+		if held != "" {
+			t.Errorf("the next pod's workspace holds in its history the commit %s that the first pod's agent made", commit)
+		}
+		for _, file := range left {
+			if _, err := os.Lstat(file.path(next)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the next pod's disk holds %s at %s, which the first pod's agent wrote (%v)", file.what, file.path(next), err)
 			}
-			agent, jj, ws := rig.agent(), filepath.Join(rig.bin, "jj"), first.workspace(testTree)
-			writeFile(t, filepath.Join(ws, ".gitignore"), "/out/\n")
-			writeFile(t, left[0].path(first), left[0].body)
-			agent.Run(ws, jj, "commit", "-m", "Work that no remote holds")
-			commit := strings.TrimSpace(agent.Out(ws, jj, "log", "--no-graph", "-r", "@-", "-T", "commit_id"))
-			for _, file := range left[1:] {
-				writeFile(t, file.path(first), file.body)
-			}
-
-			rig.delete(first)
-			next, err := rig.start(rig.launch(workerSpec(t)))
-			if err != nil {
-				t.Fatalf("the issue's next pod: %v", err)
-			}
-			ws = next.workspace(testTree)
-			held := strings.TrimSpace(agent.Out(ws, jj, "log", "--no-graph", "-r", "present("+commit+") & ::@", "-T", "commit_id"))
-			recreated, ok, err := workspace.Created(ws)
-			if err != nil || !ok {
-				t.Fatalf("the next pod's workspace holds no creation record (%t, %v)", ok, err)
-			}
-			if !tc.keep {
-				if source := podDiskSource(t, next.spec); source.Ephemeral == nil {
-					t.Fatalf("the next pod's disk is %+v, want an ephemeral volume of its own", source)
-				}
-				if held != "" {
-					t.Errorf("the next pod's workspace holds in its history the commit %s that the first pod's agent made", commit)
-				}
-				for _, file := range left {
-					if _, err := os.Lstat(file.path(next)); !errors.Is(err, fs.ErrNotExist) {
-						t.Errorf("the next pod's disk holds %s at %s, which the first pod's agent wrote (%v)", file.what, file.path(next), err)
-					}
-				}
-				if recreated.Equal(created) {
-					t.Errorf("the next pod's workspace records the first pod's creation, %v, on a disk of its own", created)
-				}
-				return
-			}
-			mountsClaim(t, next, IssueClaimName(rootToken))
-			if held != commit {
-				t.Errorf("the next pod's workspace holds %q in its history, want the commit %s that no remote holds", held, commit)
-			}
-			for _, file := range left {
-				if err := fileHolds(file.path(next), file.body); err != nil {
-					t.Errorf("the next pod's disk does not hold %s as the first pod's agent left it: %v", file.what, err)
-				}
-			}
-			if !recreated.Equal(created) {
-				t.Errorf("the next pod's workspace records its creation at %v, want the first pod's %v", recreated, created)
-			}
-		})
+		}
+		if recreated.Equal(created) {
+			t.Errorf("the next pod's workspace records the first pod's creation, %v, on a disk of its own", created)
+		}
+		return
+	}
+	mountsClaim(t, next, IssueClaimName(rootToken))
+	if held != commit {
+		t.Errorf("the next pod's workspace holds %q in its history, want the commit %s that no remote holds", held, commit)
+	}
+	for _, file := range left {
+		if err := fileHolds(file.path(next), file.body); err != nil {
+			t.Errorf("the next pod's disk does not hold %s as the first pod's agent left it: %v", file.what, err)
+		}
+	}
+	if !recreated.Equal(created) {
+		t.Errorf("the next pod's workspace records its creation at %v, want the first pod's %v", recreated, created)
 	}
 }
 

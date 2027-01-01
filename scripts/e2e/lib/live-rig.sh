@@ -275,9 +275,9 @@ json.dump(grants, sys.stdout, indent=2)
 EOF
     note "the grants of $grants_release in $evidence/grants.json, prebuilt, their revision $grants_revision"
   else
-    cp "$root/scripts/e2e/lib/live-rig-grants.go" "$work/grants-src/packages/envoy/infra/live-rig-grants.go" ||
+    cp "$root/scripts/e2e/lib/live-rig-grants.go.txt" "$work/grants-src/packages/envoy/infra/live-rig-grants.go" ||
       fail "could not lay live-rig-grants.go into the tree of $grants_revision"
-    (cd "$work/grants-src/packages/envoy/infra" && env -u GOWORK go run ./live-rig-grants.go "$rig_machine") \
+    (cd "$work/grants-src/packages/envoy/infra" && env -u GOWORK go run $(nats_server_stamp ..) ./live-rig-grants.go "$rig_machine") \
       >"$work/grants.raw.json" 2>>"$evidence/listener-build.log" ||
       fail "the grants of $grants_revision could not be read; see $evidence/listener-build.log"
     python3 - "$work/grants.raw.json" "$grants_revision" >"$evidence/grants.json" <<'EOF' || fail "could not record the grants"
@@ -299,7 +299,7 @@ EOF
   : >"$evidence/daemon.log"
   rm -f "$evidence/proof.log"
   env -u ENVOY_CONFIG_FILE -u ENVOY_MACHINE_ID -u ENVOY_URL -u ENVOY_TOKEN -u ENVOY_TOKEN_FILE \
-    -u ENVOY_NATS_URL -u ENVOY_SESSION_ID -u ENVOY_ROLE_TOPICS -u ENVOY_INBOUND \
+    -u ENVOY_NATS_URL -u ENVOY_NATIVE_NATS_URL -u ENVOY_SESSION_ID -u ENVOY_ROLE_TOPICS -u ENVOY_INBOUND \
     -u DISPATCH_URL -u DISPATCH_PUBLIC_URL -u DISPATCH_HOST -u DISPATCH_PROXY_SOCKET -u DISPATCH_TOKEN \
     -u DISPATCH_TOKEN_FILE -u DISPATCH_TOKEN_BROKER -u DISPATCH_TOKEN_BROKER_READ -u DISPATCH_TOKEN_BROKER_AS_OF \
     -u DISPATCH_BROKER_TOKEN_FILE -u DISPATCH_BROKER_DPOP_KEY_FILE -u DISPATCH_RESULTS_TOKEN \

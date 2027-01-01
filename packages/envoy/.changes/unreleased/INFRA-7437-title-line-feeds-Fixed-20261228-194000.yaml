@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A line break in the title of a link or an image keeps its place in a stored Dispatch
+  document. The stored Markdown writes it as `&#10;`, so a title with a blank line, or one
+  in a heading or a table cell, reads back as it was written, and an upload that holds one
+  is taken.
+time: 2026-12-28T19:40:00Z
+custom:
+  Issue: INFRA-7437

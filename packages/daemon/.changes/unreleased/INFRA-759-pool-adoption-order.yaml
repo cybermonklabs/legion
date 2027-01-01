@@ -1,4 +1,0 @@
-kind: Fixed
-custom:
-  Issue: INFRA-759
-body: The warm pool launcher test checks adoption order without racing replies from separate connections.

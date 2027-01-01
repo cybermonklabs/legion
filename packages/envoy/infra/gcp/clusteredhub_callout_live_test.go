@@ -267,7 +267,7 @@ func hubConnections(t *testing.T, server *testnats.Server, state string) []hubCo
 	var connz struct {
 		Connections []hubConnection `json:"connections"`
 	}
-	require.NoError(t, getJSON(server.MonitorURL()+"/connz?auth=1&limit=10000&state="+state, &connz), "the hub's /connz")
+	requireJSON(t, server.MonitorURL()+"/connz?auth=1&limit=10000&state="+state, &connz)
 	return connz.Connections
 }
 

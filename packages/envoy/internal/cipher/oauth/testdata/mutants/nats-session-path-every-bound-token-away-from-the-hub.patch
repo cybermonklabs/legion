@@ -1,0 +1,14 @@
+# nats-session-path-every-bound-token-away-from-the-hub: a session whose entry names the hub beside a listener counts as one that the hub does not take, so it starts on legacy after new sessions start on native.
+# package: ./internal/cipher/oauth/
+# must fail: TestASessionWhoseTokensTheHubDoesNotTakeStartsOnTheOldPath/bound-to-the-listener-and-the-hub
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -62,7 +62,7 @@
+ 	asked := sessionpath.TokenRequest{
+ 		Session: claims.Session, Holder: sessionpath.HolderOf(claims.Person, claims.Service),
+ 		Programs: programPaths(form), Replaces: replacedSessions(form),
+-		AwayFromHub: claims.Introspectors != nil && !slices.Contains(claims.Introspectors, introspectorName(p.paths.Hub)),
++		AwayFromHub: claims.Introspectors != nil,
+ 	}
+ 	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
+ 	told, err := p.paths.Tell(read, asked)

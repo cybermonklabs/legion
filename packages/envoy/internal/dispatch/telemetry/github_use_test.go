@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var githubUseDir = filepath.Join("testdata", "github-use")
@@ -37,6 +38,17 @@ func githubUseFigures(t *testing.T, store *telemetrytest.Store) map[string]strin
 		figures[read.name] = store.Query(t, telemetrytest.Reader, read.query)
 	}
 	return figures
+}
+
+func githubUseFigure(t *testing.T, store *telemetrytest.Store, name string) string {
+	t.Helper()
+	for _, read := range githubUseReads {
+		if read.name == name {
+			return store.Query(t, telemetrytest.Reader, read.query)
+		}
+	}
+	t.Fatalf("no read of the GitHub use views is named %q", name)
+	return ""
 }
 
 func githubUseHandCount(t *testing.T) map[string]string {
@@ -101,7 +113,7 @@ var githubUseWrongCopies = []struct {
 		{"GROUP BY program, hold_key", "GROUP BY program, hold_key\nHAVING dateDiff('second', started_at, until) >= 60"},
 	}, "holds", nil, "\tapp\t"},
 	{"a quiet hour read as no data", githubUseEngine, [][2]string{
-		{"AS heard_from\n            WHERE (", "AS heard_from\n            WHERE (hour, scope_kind, scope_id, program) IN (SELECT hour, scope_kind, scope_id, program FROM events.github_rate_hour_cells WHERE caller != '') AND ("},
+		{"AS heard_from\n            PREWHERE (", "AS heard_from\n            PREWHERE (hour, scope_kind, scope_id, program) IN (SELECT hour, scope_kind, scope_id, program FROM events.github_rate_hour_cells WHERE caller != '') AND ("},
 	}, "calls", []string{
 		"2026-12-18 12:00:00\tinstallation\t171974194\tdispatch\tidle_caller\t\t\t\\N\tnot collected",
 		"2026-12-18 12:00:00\tapp\t5341305\tdispatch\tplanted_caller\t\t\t\\N\tnot collected",
@@ -381,7 +393,7 @@ func TestGithubUseViewsAnchorWindowOnVisibleHours(t *testing.T) {
 func githubUsePayload(t *testing.T, process, started string, seq int, readAt string, previous any, calls int, holds []any, absent bool) json.RawMessage {
 	t.Helper()
 	payload := map[string]any{
-		"scope_kind": "installation", "scope_id": "171974194", "app_id": 5341305, "installation_id": 171974194, "account": "theorem-labs",
+		"scope_kind": "installation", "scope_id": "171974194", "app_id": 5341305, "installation_id": 171974194, "account": "example-org",
 		"deployment": "dispatch", "project": "", "program": "dispatch", "process": process, "process_started_at": started,
 		"seq": seq, "read_at": readAt, "previous_read_at": previous, "leaving": false,
 		"windows":   []any{},
@@ -426,12 +438,21 @@ func TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete(t *testing.T) {
 		query := fmt.Sprintf("SELECT state, sum(calls) FROM events.github_use_hourly WHERE scope_kind = 'installation' AND scope_id = '171974194' AND program = 'dispatch' AND caller = 'planted_caller' AND hour = toDateTime('%s', 'UTC') GROUP BY state", at.UTC().Format("2006-01-02 15:04:05"))
 		return store.Query(t, telemetrytest.Reader, query)
 	}
+	settle := func(messages int) {
+		t.Helper()
+		store.Settle(t)
+		testwait.Until(t, "the store to hold the test's "+strconv.Itoa(messages)+" github_rate messages, its reader's insert done", func() (string, bool) {
+			got := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.github_rate FINAL WHERE scope_id = '171974194'")
+			inserting := store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.processes WHERE user = 'legion_connect'")
+			return got, got == strconv.Itoa(messages) && inserting == "0"
+		})
+	}
 	old := hour.Add(10 * time.Minute)
 	other := hour.Add(12 * time.Minute)
 	publish("stopped/1", 1, old, nil, 3, false)
 	publish("running/1", 1, other, nil, 4, false)
 	publish("running/1", 2, now, stamp(other), 0, false)
-	store.Settle(t)
+	settle(3)
 	if got := stateAt(hour); got != "incomplete\t7" {
 		t.Errorf("the last hour of the unclosed process, with another process reporting, is %q; want incomplete and 7 observed calls", got)
 	}
@@ -440,23 +461,22 @@ func TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete(t *testing.T) {
 	}
 
 	publish("stopped/1", 2, hour.Add(20*time.Minute), stamp(old), 0, true)
-	store.Settle(t)
+	settle(4)
 	if got := stateAt(hour); got != "collected\t7" {
 		t.Errorf("control: the same process's final leaving message makes its hour %q; want collected and 7 calls", got)
 	}
 
 	delayed := hour.Add(30 * time.Minute)
 	publish("delayed/1", 1, delayed, nil, 5, false)
-	store.Settle(t)
+	settle(5)
 	if got := stateAt(hour); got != "incomplete\t12" {
 		t.Errorf("the delayed process's last hour is %q; want incomplete and 12 observed calls", got)
 	}
 	publish("delayed/1", 2, now, stamp(delayed), 0, false)
-	store.Settle(t)
+	settle(6)
 	if got := stateAt(hour); got != "collected\t12" {
 		t.Errorf("the delayed process's later message makes its earlier hour %q; want collected and 12 calls", got)
 	}
-	t.Run("a minute in parts", func(t *testing.T) { githubUseReadsAMinuteInParts(t, store, hour.Add(40*time.Minute)) })
 }
 
 func TestGithubUseViewsKeepPrivateStopsOutOfIncomplete(t *testing.T) {
@@ -498,8 +518,8 @@ func TestGithubUseViewsKeepPrivateStopsOutOfIncomplete(t *testing.T) {
 		t.Errorf("legion_reader sees %q for the public hour, want collected and 1 call", got)
 	}
 	view := githubUseViews(t)[githubUseEngine]
-	const rule = "FROM events.github_rate_stream_days\n            WHERE (project = '' OR project IN (SELECT project_key FROM events.public_projects))\n            GROUP BY program, scope_kind, scope_id, project, deployment, process, process_started"
-	const without = "FROM events.github_rate_stream_days\n            WHERE 1\n            GROUP BY program, scope_kind, scope_id, project, deployment, process, process_started"
+	const rule = "FROM events.github_rate_stream_days\n            PREWHERE (project = '' OR project IN (SELECT project_key FROM events.public_projects))\n            GROUP BY program, scope_kind, scope_id, project, deployment, process, process_started"
+	const without = "FROM events.github_rate_stream_days\n            PREWHERE 1\n            GROUP BY program, scope_kind, scope_id, project, deployment, process, process_started"
 	if n := strings.Count(view, rule); n != 1 {
 		t.Fatalf("control: the timeout step's project rule occurs %d times, want 1", n)
 	}
@@ -653,6 +673,7 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{{Project: "PUBLIC", Visibility: model.ProjectPublic, EventID: 1}}); err != nil {
 		t.Fatalf("mark PUBLIC public: %v", err)
 	}
+	githubRateHourCellsKeepBefore(t, store)
 	publishes, err := telemetrytest.LoadGithubUseFixture(filepath.Join(githubUseDir, "fixture.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -676,6 +697,7 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 		t.Fatalf("with B's and C's %d messages written twice, the views differ from the hand count:\n%s", copied, difference)
 	}
 	t.Logf("B's and C's %d messages written twice: the views give the hand count", copied)
+	githubRateHourCellsMatchBefore(t, store)
 
 	views := githubUseViews(t)
 	for _, control := range []struct{ view, read, rule, wrong, twice, what string }{
@@ -691,9 +713,9 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), strings.Replace(statement, control.rule, control.wrong, 1)); err != nil {
 			t.Fatalf("control: events.%s read from the sums: %v", control.view, err)
 		}
-		got := githubUseFigures(t, store)
-		if !slices.Contains(strings.Split(got[control.read], "\n"), control.twice) {
-			t.Errorf("control: events.%s read from the sums gives no line %q, %s:\n%s", control.view, control.twice, control.what, got[control.read])
+		got := githubUseFigure(t, store, control.read)
+		if !slices.Contains(strings.Split(got, "\n"), control.twice) {
+			t.Errorf("control: events.%s read from the sums gives no line %q, %s:\n%s", control.view, control.twice, control.what, got)
 		} else {
 			t.Logf("control: read from the sums, events.%s gives %q, %s", control.view, control.twice, control.what)
 		}
@@ -701,6 +723,7 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 			t.Fatalf("put events.%s back: %v", control.view, err)
 		}
 	}
+	githubRateHourCellsTakeFullMessagesUnder256MiB(t, store)
 }
 
 func githubUseFixtureInstant(t *testing.T, store *telemetrytest.Store) string {
@@ -953,9 +976,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 			t.Errorf("the panel's read, %s: %v, want an answer", read.label, err)
 		}
 	}
-	if err := admin.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	for i, read := range reads {
 		comment := "github-use-thirty-days-" + strconv.Itoa(i)
 		got := strings.Split(store.Query(t, telemetrytest.Admin, "SELECT read_bytes, query_duration_ms, exception_code FROM system.query_log "+

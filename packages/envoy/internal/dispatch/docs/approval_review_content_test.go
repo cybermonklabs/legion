@@ -33,7 +33,7 @@ func reviewHashFixture(t *testing.T) (*store.Store, model.Artifact) {
 	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, $2, '[]')`, id, changedUTF8); err != nil {
 		t.Fatal(err)
 	}
-	artifact, _, err := reviewedArtifact(ctx, database.Pool, id)
+	artifact, err := reviewedArtifact(ctx, database.Pool, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func writeHashReview(t *testing.T, database *store.Store, artifact model.Artifac
 	var review model.ArtifactReview
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		return QueueReview(b, events.NewBroker(), artifact, version, "approved", ReviewKindPerson,
+		return new(Ledger).QueueReview(b, events.NewBroker(), artifact, version, "approved", ReviewKindPerson,
 			model.Actor{Kind: "user", ID: "alice"}, nil, nil, func(written model.ArtifactReview, appended model.Event) {
 				review, event = written, appended
 			})
@@ -88,7 +88,7 @@ func TestTheReviewHashIsTheVersionsUTF8Bytes(t *testing.T) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.ContentSHA256 == nil || *payload.ContentSHA256 != reviewTextHash(approvedUTF8) || payload.ContentSHA256Source == nil || *payload.ContentSHA256Source != "insert" {
+	if hash, source := payload.ContentSHA256.Value, payload.ContentSHA256Source.Value; hash == nil || *hash != reviewTextHash(approvedUTF8) || source == nil || *source != "insert" {
 		t.Fatalf("event pin = %#v", payload)
 	}
 }
@@ -122,68 +122,6 @@ func TestAReviewsHashNeverChanges(t *testing.T) {
 	}
 	if _, err := database.Pool.Exec(ctx, `update artifact_reviews set event_seq = event_seq where id = $1`, review.ID); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestFillReviewContentHashesFillsOldRowsOnceAsBackfill(t *testing.T) {
-	t.Parallel()
-	database, artifact := reviewHashFixture(t)
-	inserted, _ := writeHashReview(t, database, artifact, 1)
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `alter table artifact_reviews disable trigger artifact_reviews_content_sha256_insert`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `insert into artifact_reviews (artifact_id, version, state, actor) select $1, n, 'approved', '{"kind":"user","id":"alice"}' from unnest(array[1,2,9]) n`, artifact.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `alter table artifact_reviews enable trigger artifact_reviews_content_sha256_insert`); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	got, err := FillReviewContentHashes(ctx, database.Pool)
-	if err != nil || got != (ReviewHashFill{Filled: 2, Unhashable: 1}) {
-		t.Fatalf("fill = %+v, %v", got, err)
-	}
-	rows, err := database.Pool.Query(ctx, `select `+ReviewColumns+` from artifact_reviews order by version`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		review, err := ScanReview(rows)
-		if err != nil {
-			t.Fatal(err)
-		}
-		switch {
-		case review.ID == inserted.ID:
-			requireReviewPin(t, review, approvedUTF8, "insert")
-		case review.Version == 1:
-			requireReviewPin(t, review, approvedUTF8, "backfill")
-		case review.Version == 2:
-			requireReviewPin(t, review, changedUTF8, "backfill")
-		default:
-			if review.ContentSHA256 != nil || review.ContentSHA256Source != nil {
-				t.Fatalf("unhashable review = %#v", review)
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	rows.Close()
-	again, err := FillReviewContentHashes(ctx, database.Pool)
-	if err != nil || again != (ReviewHashFill{Filled: 0, Unhashable: 1}) {
-		t.Fatalf("second fill = %+v, %v", again, err)
 	}
 }
 

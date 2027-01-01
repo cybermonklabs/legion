@@ -1,11 +1,11 @@
 import type { BrowserContext, Locator, Page } from "@playwright/test";
 
-import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+import { userPreferenceStorageKey } from "../web/src/hooks/userPreference";
 import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
 import { hasReadingPane } from "./reading-pane";
 import {
-  inboxApprovalDrawn,
+  inboxApprovalCardDrawn,
   type ReviewedRoute,
   type ReviewSeed,
   reviewRoutes,
@@ -204,7 +204,7 @@ const inboxItemOpened: LayoutState = {
 const inboxApprovalOpened: LayoutState = {
   act: async (page, seed) => {
     await openInboxRow(page, seed.inboxApproval);
-    await inboxApprovalDrawn(page).first().waitFor();
+    await inboxApprovalCardDrawn(page).first().waitFor();
   },
   name: "approval-opened",
 };
@@ -319,7 +319,6 @@ const additions: Readonly<
   "issue-dashboard": { states: [...ISSUE_STATES, dashboardTilesOpen] },
   inbox: { states: [inboxItemOpened, inboxBackToList, inboxApprovalOpened] },
   machine: { minElements: shortPage(46), reuseWide: true },
-  machines: { minElements: shortPage(15), reuseWide: true },
   "not-found": { minElements: shortPage(4), reuseWide: true },
   person: { minElements: shortPage(27), reuseWide: true },
   priority: { states: [priorityLabelsShown] },

@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The daemon tells an issue's agents of a failed CI job also while a retro of the issue runs. It told
+  nobody until the retro had reported. A running merger still handles the failures of its own pull
+  request itself.
+time: 2027-01-01T09:30:00Z
+custom:
+  Issue: ci-failure-beside-retro

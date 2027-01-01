@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -38,7 +38,7 @@
+ 	}
+ 	s.order, s.held = s.order[:0], Counts{}
+ 	if !s.addDirect(m, &verdict) && !closed {
+-		s.addTopics(m)
++		s.addTopics(Message{Subject: msg.copied.Text().Topic, StoredAt: m.StoredAt})
+ 	}
+ 	slices.Sort(s.order)
+ 	for i, id := range s.order {

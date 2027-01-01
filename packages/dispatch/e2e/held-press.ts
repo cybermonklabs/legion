@@ -36,28 +36,29 @@ export async function holdRequests(
 }
 
 export async function untilRoutesSeeRequests(page: Page): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  for (let probes = 1; ; probes += 1) {
-    const path = `/__e2e-route-probe/${randomUUID()}`;
-    const probe = (url: URL) => url.pathname === path;
-    let reached = false;
-    const answer = async (route: Route) => {
-      reached = true;
-      await route.fulfill({ status: 204 });
-    };
-    await page.route(probe, answer);
-    try {
-      await page.evaluate(async (probePath) => {
-        await fetch(probePath).catch(() => undefined);
-      }, path);
-    } finally {
-      await page.unroute(probe, answer);
-    }
-    if (reached) return;
-    if (Date.now() > deadline) {
-      throw new Error(`no request of the page reached its routes after ${probes} probes`);
-    }
-  }
+  await expect
+    .poll(
+      async () => {
+        const path = `/__e2e-route-probe/${randomUUID()}`;
+        const probe = (url: URL) => url.pathname === path;
+        let reached = false;
+        const answer = async (route: Route) => {
+          reached = true;
+          await route.fulfill({ status: 204 });
+        };
+        await page.route(probe, answer);
+        try {
+          await page.evaluate(async (probePath) => {
+            await fetch(probePath).catch(() => undefined);
+          }, path);
+        } finally {
+          await page.unroute(probe, answer);
+        }
+        return reached;
+      },
+      { message: "no request of the page reached its routes", timeout: 0 }
+    )
+    .toBe(true);
 }
 
 export async function captureControl(control: Locator, label: string) {
@@ -135,6 +136,18 @@ export function afterPress(page: Page): Promise<void> {
     requestAnimationFrame(() => requestAnimationFrame(() => frame.resolve()));
     return frame.promise;
   });
+}
+
+export async function holdEnter(page: Page, control: Locator): Promise<void> {
+  await control.focus();
+  await page.keyboard.down("Enter");
+  await expect(control, "the press takes its button away").toHaveCount(0);
+  await afterPress(page);
+  for (let repeat = 1; repeat <= 10; repeat += 1) {
+    await page.keyboard.down("Enter");
+    await afterPress(page);
+  }
+  await page.keyboard.up("Enter");
 }
 
 export async function expectHeld(

@@ -36,6 +36,11 @@ func TestAFormsCopyIsDecidedForTheSessionItsSubjectNames(t *testing.T) {
 	harness := newListenerDeliveryHarness(t)
 	ctx := testwait.Context(t)
 	const agent, stranger, recorded, malformed = "ses-form-stopped-agent", "ses-form-stranger", "ses-form-recorded", "ses-form-malformed"
+	const conflicted = "ses-form-merge-state-stranger"
+	mergeState, err := native.MergeStateSubject("acme", "widgets", "7", conflicted)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	agents, err := legionagents.Open(t.Context(), harness.client.Conn, legionagents.WithReplicas(1))
 	if err != nil {
@@ -90,6 +95,8 @@ func TestAFormsCopyIsDecidedForTheSessionItsSubjectNames(t *testing.T) {
 
 	deliver(formSubject(t, contracts.NoProject, stranger), envelopeFor(contracts.AgentSubject(contracts.NoProject, stranger), "form-stranger-"+id.New(), "dispatch"))
 	awaitWake(t, wakes, wakeKindAgent, stranger)
+	deliver(mergeState, envelopeFor(contracts.LegacyAgentSubject(conflicted), "form-merge-state-"+id.New(), "github"))
+	awaitWake(t, wakes, wakeKindAgent, conflicted)
 
 	for _, tc := range []struct{ subject, named string }{
 		{formSubject(t, "INFRA", agent) + ".extra", agent},
@@ -102,7 +109,7 @@ func TestAFormsCopyIsDecidedForTheSessionItsSubjectNames(t *testing.T) {
 		deliver(tc.subject, envelopeFor(contracts.LegacyAgentSubject(tc.named), "form-malformed-"+id.New(), "dispatch"))
 	}
 	requireHandoffs(2, "copies under Dispatch's form's prefix that name no session")
-	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, malformed)
+	requireNoWake(t, newTestWakeReporter(t, harness.client), wakes, wakeKindAgent, malformed)
 }
 
 func TestTheTakeoverPassCopiesTheFormsInStreamOrder(t *testing.T) {
@@ -183,6 +190,16 @@ func TestTheTakeoverPassCopiesTheFormsInStreamOrder(t *testing.T) {
 	}
 }
 
+func storeListedForm(t *testing.T, client *bus.Client, session string) uint64 {
+	t.Helper()
+	subject := formSubject(t, "INFRA", session)
+	ack, err := client.JS().Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(contracts.LegacyAgentSubject(session), "listed-"+id.New())))
+	if err != nil {
+		t.Fatalf("store a read message on %s: %v", subject, err)
+	}
+	return ack.Sequence
+}
+
 func TestTheOwnSubjectScanReadsAgainASubjectItFoundEmpty(t *testing.T) {
 	t.Parallel()
 	const session = "ses_scan_between"
@@ -191,7 +208,8 @@ func TestTheOwnSubjectScanReadsAgainASubjectItFoundEmpty(t *testing.T) {
 	owner := setupPublishTestClientOn(t, url)
 	proxy := testnats.StartProxy(t, url)
 	scan := newTakenSubjectScan(setupPublishTestClientOn(t, proxy.URL()), session, 0, nil)
-	read := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":"`+native.DispatchAgentPrefix+"*."+session+`"`)
+	from := storeListedForm(t, owner, session) + 1
+	read := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":"`+formSubject(t, "INFRA", session)+`"`)
 	t.Cleanup(read.Release)
 	type answer struct {
 		message bus.StoredMessage
@@ -199,15 +217,15 @@ func TestTheOwnSubjectScanReadsAgainASubjectItFoundEmpty(t *testing.T) {
 	}
 	first := make(chan answer, 1)
 	go func() {
-		message, err := scan.next(ctx, 1)
+		message, err := scan.next(ctx, from)
 		first <- answer{message, err}
 	}()
 	select {
 	case <-read.Held():
 	case got := <-first:
-		t.Fatalf("the scan returned %d, %v before reading Dispatch's filtered metadata", got.message.Sequence, got.err)
+		t.Fatalf("the scan returned %d, %v before reading the end of its listed form", got.message.Sequence, got.err)
 	case <-ctx.Done():
-		t.Fatalf("wait for Dispatch's filtered metadata: %v", ctx.Err())
+		t.Fatalf("wait for the read of the listed form's end: %v", ctx.Err())
 	}
 	var stored []uint64
 	for _, subject := range []string{contracts.LegacyAgentSubject(session), formSubject(t, "INFRA", session)} {
@@ -226,134 +244,7 @@ func TestTheOwnSubjectScanReadsAgainASubjectItFoundEmpty(t *testing.T) {
 	}
 }
 
-func TestAHandoverWithNoFloorKeepsCopiesStoredBetweenItsOwnSubjectReads(t *testing.T) {
-	t.Parallel()
-	const role, previous, successor = "forms-floor", "ses_forms_floor_old", "ses_forms_floor_new"
-	url := testnats.URL(t)
-	proxy := testnats.StartProxy(t, url)
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, proxy.URL()))
-	ctx := testwait.Context(t)
-	cfg := harness.config
-	cfg.known = openKnownSessionsOn(t, harness.client.Conn, time.Now)
-	registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
-	if _, _, err := harness.registry.SetRole(successor, cfg.machineID, role, false); err != nil {
-		t.Fatalf("claim the role for the successor: %v", err)
-	}
-	subject := bus.HandoverSubject(role, previous, successor)
-	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), FloorMissed: true}
-	if err := harness.client.WriteHandoverRecord(ctx, subject, record); err != nil {
-		t.Fatalf("write the handover record: %v", err)
-	}
-	records, err := harness.client.TakeoverRecords(ctx, role)
-	if err != nil || len(records) != 1 {
-		t.Fatalf("read the handover record: %v, %v", records, err)
-	}
-	if floor, known, err := harness.client.SessionReadFloor(ctx, previous); err != nil || known {
-		t.Fatalf("the previous session's floor is %d, known=%v, error=%v; want no consumer or resume floor", floor, known, err)
-	}
-	read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":"`+native.DispatchAgentPrefix+"*."+previous+`"`)
-	t.Cleanup(read.Release)
-	type passResult struct {
-		result takeoverPassResult
-		err    error
-	}
-	returned := make(chan passResult, 1)
-	go func() {
-		result, err := runTakeoverPass(ctx, cfg, records[0])
-		returned <- passResult{result, err}
-	}()
-	testwait.Receive(t, "the Dispatch-form read after the empty agent-subject reads", read.Held())
-	direct, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	agent := contracts.LegacyAgentSubject(previous)
-	first := listenerTestEnvelope(agent, contracts.AgentSendDedupeKey(previous, id.New()))
-	second := listenerTestEnvelope(agent, contracts.AgentSendDedupeKey(previous, id.New()))
-	ack, err := direct.Publish(agent, marshalListenerEnvelope(t, first))
-	if err != nil {
-		t.Fatalf("store the earlier agent copy: %v", err)
-	}
-	next, err := direct.Publish(formSubject(t, "INFRA", previous), marshalListenerEnvelope(t, second))
-	if err != nil {
-		t.Fatalf("store the later Dispatch copy: %v", err)
-	}
-	if next.Sequence != ack.Sequence+1 {
-		t.Fatalf("the interleaved copies stored at %d and %d, want consecutive sequences", ack.Sequence, next.Sequence)
-	}
-	read.Release()
-	pass := testwait.Receive(t, "the handover pass to return", returned)
-	if pass.err != nil {
-		t.Fatalf("hand over the interleaved copies: %v", pass.err)
-	}
-	handed := storedEnvelopes(t, harness.client, contracts.LegacyAgentSubject(successor))
-	var got []string
-	for _, message := range handed {
-		got = append(got, message.item.EventID)
-	}
-	if want := []string{first.EventID, second.EventID}; !slices.Equal(got, want) {
-		t.Errorf("the pass handed over %q, want the earlier agent copy and later Dispatch copy in order: %q", got, want)
-	}
-	if pass.result.record.Record.Next != next.Sequence+1 {
-		t.Errorf("the pass persisted Next=%d, want %d", pass.result.record.Record.Next, next.Sequence+1)
-	}
-}
-
-func TestTheOwnSubjectScanReadsFreshTailsAfterItsPassBound(t *testing.T) {
-	t.Parallel()
-	const session = "ses_scan_bound"
-	ctx := testwait.Context(t)
-	url := testnats.URL(t)
-	owner := setupPublishTestClientOn(t, url)
-	proxy := testnats.StartProxy(t, url)
-	client := setupPublishTestClientOn(t, proxy.URL())
-	read := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":"`+native.DispatchAgentPrefix+"*."+session+`"`)
-	t.Cleanup(read.Release)
-	type boundResult struct {
-		last uint64
-		err  error
-	}
-	bound := make(chan boundResult, 1)
-	go func() {
-		last, err := lastTakenSequence(ctx, client, session)
-		bound <- boundResult{last, err}
-	}()
-	select {
-	case <-read.Held():
-	case got := <-bound:
-		t.Fatalf("the pass bound returned %d, %v before reading Dispatch's filtered metadata", got.last, got.err)
-	case <-ctx.Done():
-		t.Fatalf("wait for the pass bound's Dispatch metadata: %v", ctx.Err())
-	}
-	var stored []bus.StoredMessage
-	for _, subject := range []string{contracts.LegacyAgentSubject(session), formSubject(t, "INFRA", session)} {
-		data := marshalListenerEnvelope(t, listenerTestEnvelope(contracts.LegacyAgentSubject(session), "bound-"+id.New()))
-		ack, err := owner.JS().Publish(subject, data)
-		if err != nil {
-			t.Fatalf("store a copy on %s while the pass bound is being read: %v", subject, err)
-		}
-		stored = append(stored, bus.StoredMessage{Sequence: ack.Sequence, Subject: subject, Data: data})
-	}
-	read.Release()
-	got := testwait.Receive(t, "the pass bound after both copies were stored", bound)
-	if got.err != nil || got.last != stored[1].Sequence {
-		t.Fatalf("the pass bound is %d, %v; want the later Dispatch copy at %d", got.last, got.err, stored[1].Sequence)
-	}
-	scan := newTakenSubjectScan(client, session, got.last, nil)
-	from := stored[0].Sequence
-	for _, want := range stored {
-		message, err := scan.next(ctx, from)
-		if err != nil || message.Sequence != want.Sequence || message.Subject != want.Subject || string(message.Data) != string(want.Data) {
-			t.Fatalf("the bounded scan after %d returned %+v, %v; want the copy on %s at %d with body %s", from, message, err, want.Subject, want.Sequence, want.Data)
-		}
-		from = message.Sequence + 1
-	}
-	if message, err := scan.next(ctx, from); !errors.Is(err, natsgo.ErrMsgNotFound) {
-		t.Fatalf("the bounded scan after both copies returned %+v, %v; want no more mail", message, err)
-	}
-}
-
-func TestTheOwnSubjectScanRetriesItsHorizonRefreshAfterTailFailure(t *testing.T) {
+func TestTheOwnSubjectScanFailsWithItsCanceledRefresh(t *testing.T) {
 	t.Parallel()
 	const session = "ses_scan_refresh_retry"
 	ctx := testwait.Context(t)
@@ -361,10 +252,9 @@ func TestTheOwnSubjectScanRetriesItsHorizonRefreshAfterTailFailure(t *testing.T)
 	owner := setupPublishTestClientOn(t, url)
 	proxy := testnats.StartProxy(t, url)
 	scan := newTakenSubjectScan(setupPublishTestClientOn(t, proxy.URL()), session, 0, nil)
-	dispatch := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":"`+native.DispatchAgentPrefix+"*."+session+`"`)
-	t.Cleanup(dispatch.Release)
-	notice := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":"`+native.NoticePrefix+"*."+session+`"`)
-	t.Cleanup(notice.Release)
+	from := storeListedForm(t, owner, session) + 1
+	form := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":"`+formSubject(t, "INFRA", session)+`"`)
+	t.Cleanup(form.Release)
 	readCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type answer struct {
@@ -373,15 +263,15 @@ func TestTheOwnSubjectScanRetriesItsHorizonRefreshAfterTailFailure(t *testing.T)
 	}
 	returned := make(chan answer, 1)
 	go func() {
-		message, err := scan.next(readCtx, 1)
+		message, err := scan.next(readCtx, from)
 		returned <- answer{message, err}
 	}()
 	select {
-	case <-dispatch.Held():
+	case <-form.Held():
 	case got := <-returned:
-		t.Fatalf("the scan returned %d, %v before reading Dispatch's filtered metadata", got.message.Sequence, got.err)
+		t.Fatalf("the scan returned %d, %v before reading the end of its listed form", got.message.Sequence, got.err)
 	case <-ctx.Done():
-		t.Fatalf("wait for Dispatch's filtered metadata: %v", ctx.Err())
+		t.Fatalf("wait for the read of the listed form's end: %v", ctx.Err())
 	}
 	var stored []bus.StoredMessage
 	for _, subject := range []string{contracts.LegacyAgentSubject(session), formSubject(t, "INFRA", session)} {
@@ -392,37 +282,20 @@ func TestTheOwnSubjectScanRetriesItsHorizonRefreshAfterTailFailure(t *testing.T)
 		}
 		stored = append(stored, bus.StoredMessage{Sequence: ack.Sequence, Subject: subject, Data: data})
 	}
-	dispatch.Release()
-	select {
-	case <-notice.Held():
-	case got := <-returned:
-		t.Fatalf("the scan returned %d, %v before reaching the final form", got.message.Sequence, got.err)
-	case <-ctx.Done():
-		t.Fatalf("wait for the final form's filtered metadata: %v", ctx.Err())
-	}
 	recheck := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":"`+contracts.LegacyAgentSubject(session)+`"`)
 	t.Cleanup(recheck.Release)
-	notice.Release()
+	form.Release()
 	select {
 	case <-recheck.Held():
 	case got := <-returned:
 		t.Fatalf("the scan returned %d, %v without refreshing the empty agent head before the later Dispatch copy at %d", got.message.Sequence, got.err, stored[1].Sequence)
 	case <-ctx.Done():
-		t.Fatalf("wait for the empty agent head's metadata refresh: %v", ctx.Err())
+		t.Fatalf("wait for the empty agent head's second read: %v", ctx.Err())
 	}
 	cancel()
-	failed := testwait.Receive(t, "the canceled metadata refresh", returned)
+	failed := testwait.Receive(t, "the canceled refresh", returned)
 	if !errors.Is(failed.err, context.Canceled) || failed.message.Sequence != 0 {
-		t.Fatalf("the failed metadata refresh returned %+v, %v; want no message and cancellation", failed.message, failed.err)
-	}
-	recheck.Release()
-	from := uint64(1)
-	for _, want := range stored {
-		message, err := scan.next(ctx, from)
-		if err != nil || message.Sequence != want.Sequence || message.Subject != want.Subject || string(message.Data) != string(want.Data) {
-			t.Fatalf("retry after %d returned %+v, %v; want the earlier unread copy on %s at %d with body %s", from, message, err, want.Subject, want.Sequence, want.Data)
-		}
-		from = message.Sequence + 1
+		t.Fatalf("the failed refresh returned %+v, %v; want no message and cancellation", failed.message, failed.err)
 	}
 }
 
@@ -536,7 +409,7 @@ func TestAHandoverRetriesFailedMetadataWithoutAdvancingItsPersistedCursor(t *tes
 	}
 }
 
-func TestTheOwnSubjectScanRetriesAfterAReadFails(t *testing.T) {
+func TestTheOwnSubjectScanFailsWithAReadThatFails(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, api, field string
@@ -556,20 +429,23 @@ func TestTheOwnSubjectScanRetriesAfterAReadFails(t *testing.T) {
 			agent := contracts.LegacyAgentSubject(session)
 			var stored []bus.StoredMessage
 			form := formSubject(t, "INFRA", session)
-			for _, subject := range []string{form, form, agent} {
+			store := func(subject string) {
+				t.Helper()
 				data := marshalListenerEnvelope(t, listenerTestEnvelope(agent, "tail-retry-"+id.New()))
 				ack, err := owner.JS().Publish(subject, data)
 				if err != nil {
-					t.Fatalf("store a copy on %s before priming the scan: %v", subject, err)
+					t.Fatalf("store a copy on %s: %v", subject, err)
 				}
 				stored = append(stored, bus.StoredMessage{Sequence: ack.Sequence, Subject: subject, Data: data})
 			}
+			store(form)
+			store(agent)
 			scan := newTakenSubjectScan(client, session, 0, nil)
 			first, err := scan.next(ctx, 1)
 			if want := stored[0]; err != nil || first.Sequence != want.Sequence || first.Subject != want.Subject || string(first.Data) != string(want.Data) {
 				t.Fatalf("the initial scan returned %+v, %v; want the first form copy at %d with body %s", first, err, want.Sequence, want.Data)
 			}
-			read := proxy.Withhold(row.api+bus.Stream, `"`+row.field+`":"`+native.DispatchAgentPrefix+"*."+session+`"`)
+			read := proxy.Withhold(row.api+bus.Stream, `"`+row.field+`":"`+form+`"`)
 			t.Cleanup(read.Release)
 			readCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
@@ -586,25 +462,14 @@ func TestTheOwnSubjectScanRetriesAfterAReadFails(t *testing.T) {
 			select {
 			case <-read.Held():
 			case got := <-returned:
-				t.Fatalf("the scan after %d returned %+v, %v without reading the unread form copy's %s", from, got.message, got.err, row.name)
+				t.Fatalf("the scan after %d returned %+v, %v without a read of the form's %s", from, got.message, got.err, row.name)
 			case <-ctx.Done():
-				t.Fatalf("wait for the unread form copy's %s: %v", row.name, ctx.Err())
+				t.Fatalf("wait for the read of the form's %s: %v", row.name, ctx.Err())
 			}
 			cancel()
-			failed := testwait.Receive(t, "the canceled "+row.name+" tail read", returned)
+			failed := testwait.Receive(t, "the canceled read of the "+row.name, returned)
 			if !errors.Is(failed.err, context.Canceled) || failed.message.Sequence != 0 {
-				t.Fatalf("the failed %s tail read returned %+v, %v; want cancellation and no cached later message", row.name, failed.message, failed.err)
-			}
-			read.Release()
-			for _, want := range stored[1:] {
-				message, err := scan.next(ctx, from)
-				if err != nil || message.Sequence != want.Sequence || message.Subject != want.Subject || string(message.Data) != string(want.Data) {
-					t.Fatalf("retry after %d returned %+v, %v; want unread mail on %s at %d with body %s", from, message, err, want.Subject, want.Sequence, want.Data)
-				}
-				from = message.Sequence + 1
-			}
-			if message, err := scan.next(ctx, from); !errors.Is(err, natsgo.ErrMsgNotFound) {
-				t.Fatalf("the retried scan after both unread copies returned %+v, %v; want no more mail", message, err)
+				t.Fatalf("the failed read of the %s returned %+v, %v; want cancellation and no message", row.name, failed.message, failed.err)
 			}
 		})
 	}

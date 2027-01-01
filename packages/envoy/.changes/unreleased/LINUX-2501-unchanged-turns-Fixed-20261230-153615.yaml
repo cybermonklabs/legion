@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In an agent's live view, a new line in the last turn draws only that turn again. Until now every
+  loaded turn was drawn again with each line, so a long conversation grew slower the more of its
+  earlier turns were loaded.
+time: 2026-12-30T15:36:23Z
+custom:
+  Issue: LINUX-2501

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -44,44 +45,31 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not run: standalone readers require python3: %v", err)
 	}
-	for _, name := range []string{"bash", "curl", "jq", "git", "go"} {
+	for _, name := range []string{"bash", "curl", "jq"} {
 		if _, err := exec.LookPath(name); err != nil {
 			t.Fatalf("could not run: standalone readers require %s: %v", name, err)
 		}
 	}
-	databaseVariable := storetest.DatabaseURLEnv
-	if name := os.Getenv(storetest.DatabaseURLFromEnv); name != "" && os.Getenv(name) != "" {
-		databaseVariable = name
-	}
-	if os.Getenv(databaseVariable) == "" {
+	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		dsn := os.Getenv("LEGION_TEST_PG_DSN")
 		if dsn == "" {
 			t.Fatalf("could not run: set %s or LEGION_TEST_PG_DSN to a disposable test Postgres server", storetest.DatabaseURLEnv)
 		}
 		t.Setenv(storetest.DatabaseURLEnv, dsn)
 	}
-	if os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
-		t.Fatal("could not run: unset ENVOY_TEST_GO_OVERLAY so the server is built from the checkout being named")
+	if os.Getenv("ENVOY_TEST_BINARIES") == "" {
+		t.Fatal("could not run: //packages/envoy/cmd/dispatch:standalone_version_readers_test names the server and the two loadgens in ENVOY_TEST_BINARIES")
 	}
 
-	checkout := openCheckout(t)
-	commit, err := checkout.output(nil, "rev-parse", "--verify", "HEAD^{commit}")
-	if err != nil || !fullCommitID.MatchString(commit) {
-		t.Fatalf("could not run: read the checkout's actual commit: %q, %v", commit, err)
-	}
-	checkout.requireTree(t, commit, "before building the standalone readers' server")
-	binary := cmdtest.BuildStamped(t, "standalone-envoy-dispatch", commit, serverTag)
-	loadgen := cmdtest.BuildCommand(t, cmdtest.Command{
-		Name: "standalone-loadgen", Dir: filepath.Join(checkout.root, "packages/envoy"), Target: "./loadtest",
-	})
-	checkout.requireTree(t, commit, "after building the standalone readers' server and loadgen")
+	binary := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
+	loadgen := cmdtest.Build(t, "standalone-loadgen")
 
-	proof := &standaloneReaderProof{root: checkout.root, work: t.TempDir(), evidence: evidenceDirectory(t), bun: bun, python: python}
+	proof := &standaloneReaderProof{root: testcheckout.In(t, "../../../.."), work: t.TempDir(), evidence: evidenceDirectory(t), bun: bun, python: python}
 	proof.keepJSON(t, "builds.json", map[string]any{
-		"commit": commit, "go": runtime.Version(),
+		"go":       runtime.Version(),
 		"dispatch": proof.binary(t, binary), "loadgen": proof.binary(t, loadgen),
-		"dispatch_build": "cmdtest.BuildStamped: -X main.buildCommit=" + commit,
-		"loadgen_build":  "cmdtest.BuildCommand: ./loadtest",
+		"dispatch_build": "cmdtest.BuildStamped: -tags " + serverTag + " -X main.buildCommit=" + headBuildStamp,
+		"loadgen_build":  "//packages/envoy/loadtest",
 	})
 	for _, fault := range standaloneReaderFaults() {
 		proof.keep(t, "source/"+fault.path, standaloneReadFile(t, filepath.Join(proof.root, fault.path)))
@@ -89,28 +77,31 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 	rel := "packages/envoy/scripts/near-copy-replay.sh"
 	proof.keep(t, "source/"+rel, standaloneReadFile(t, filepath.Join(proof.root, rel)))
 
-	fixture := proof.fixture(t, binary, commit)
-	for _, name := range []string{"head", "census", "replay", "export", "count"} {
-		t.Run(name, func(t *testing.T) {
-			arm := &standaloneReaderArm{
-				proof: proof, fixture: fixture, name: name, loadgen: loadgen,
-				dir: filepath.Join(proof.work, name),
-			}
-			standaloneMkdir(t, arm.dir)
-			if name != "head" {
-				arm.prepareFault(t)
-			}
-			for _, reader := range []string{"census", "replay", "export", "count"} {
-				t.Run(reader, func(t *testing.T) { arm.checkReader(t, reader) })
-			}
-			proof.keepJSON(t, name+"/cases.json", arm.cases)
-			wantFaults := map[string]int{"head": 0, "census": 4, "replay": 3, "export": 5, "count": 3}[name]
-			if len(arm.cases) != 23 || arm.faults != wantFaults {
-				t.Errorf("arm %s recorded %d/23 cases and %d/%d reader-specific faults", name, len(arm.cases), arm.faults, wantFaults)
-			}
-			t.Logf("%s: %d original cases, %d reader-specific lost refusals", name, len(arm.cases), arm.faults)
-		})
-	}
+	fixture := proof.fixture(t, binary)
+	t.Run("arms", func(t *testing.T) {
+		for _, name := range []string{"head", "census", "replay", "export", "count"} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				arm := &standaloneReaderArm{
+					proof: proof, fixture: fixture, name: name, loadgen: loadgen,
+					dir: filepath.Join(proof.work, name),
+				}
+				standaloneMkdir(t, arm.dir)
+				if name != "head" {
+					arm.prepareFault(t)
+				}
+				for _, reader := range []string{"census", "replay", "export", "count"} {
+					t.Run(reader, func(t *testing.T) { arm.checkReader(t, reader) })
+				}
+				proof.keepJSON(t, name+"/cases.json", arm.cases)
+				wantFaults := map[string]int{"head": 0, "census": 4, "replay": 3, "export": 5, "count": 3}[name]
+				if len(arm.cases) != 23 || arm.faults != wantFaults {
+					t.Errorf("arm %s recorded %d/23 cases and %d/%d reader-specific faults", name, len(arm.cases), arm.faults, wantFaults)
+				}
+				t.Logf("%s: %d original cases, %d reader-specific lost refusals", name, len(arm.cases), arm.faults)
+			})
+		}
+	})
 	fixture.process.Terminate(t)
 	fixture.process.WaitExit(t, "all standalone reader arms")
 	if !fixture.process.Cmd.ProcessState.Success() {
@@ -251,20 +242,31 @@ func (arm *standaloneReaderArm) prepareFault(t *testing.T) {
 	case "census":
 		standaloneSymlink(t, filepath.Join(arm.proof.root, "packages"), filepath.Join(arm.source, "packages"))
 	case "replay":
-		overlay := filepath.Join(arm.dir, "overlay.json")
-		standaloneWriteFile(t, overlay, []byte(encodeJSON(t, map[string]any{
-			"Replace": map[string]string{filepath.Join(arm.proof.root, fault.path): path},
-		})))
-		arm.loadgen = cmdtest.BuildCommand(t, cmdtest.Command{
-			Name: "standalone-loadgen-without-attachment-check", Dir: filepath.Join(arm.proof.root, "packages/envoy"),
-			Target: "./loadtest", Flags: []string{"-overlay", overlay},
-		})
-		arm.proof.keep(t, arm.name+"/overlay.json", standaloneReadFile(t, overlay))
+		patch := standaloneReadFile(t, filepath.Join(arm.proof.root, "packages/envoy/loadtest/testdata/replay-fetch-without-attachment-check.patch"))
+		changed, before, after := standalonePatchChange(patch)
+		if changed != fault.path || before != fault.before || after != fault.after {
+			t.Fatalf("the patch of the loadgen without its attachment check is not this arm's fault:\n%s", patch)
+		}
+		arm.loadgen = cmdtest.Build(t, "standalone-loadgen-without-attachment-check")
+		arm.proof.keep(t, arm.name+"/loadgen.patch", patch)
 		arm.proof.keepJSON(t, arm.name+"/build.json", arm.proof.binary(t, arm.loadgen))
 	case "export":
 		rel := "packages/envoy/scripts/near-copy-replay.sh"
 		standaloneWriteFile(t, filepath.Join(arm.source, rel), standaloneReadFile(t, filepath.Join(arm.proof.root, rel)))
 	}
+}
+
+func standalonePatchChange(patch []byte) (path, before, after string) {
+	for line := range strings.Lines(string(patch)) {
+		if name, ok := strings.CutPrefix(line, "+++ b/"); ok {
+			path = strings.TrimSpace(name)
+		} else if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "--- a/") {
+			before += line[1:]
+		} else if strings.HasPrefix(line, "+") {
+			after += line[1:]
+		}
+	}
+	return path, before, after
 }
 
 func (arm *standaloneReaderArm) program(reader, relative string) string {

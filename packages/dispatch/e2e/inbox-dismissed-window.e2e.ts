@@ -104,7 +104,7 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     await expect(row(page, selected)).toBeFocused();
 
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("i");
     const peek = drawer(page);
@@ -249,7 +249,7 @@ async function scrollListBy(
 
 for (const [width, scroller, phone] of [
   [WIDE.width, "box", false],
-  [1000, "page", false],
+  [1000, "page", true],
   [700, "auto", true],
 ] as const) {
   // SLOW(>=2s): 400 threads seeded and dismissed, and the window scrolled down and back.

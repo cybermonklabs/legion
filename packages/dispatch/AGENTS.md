@@ -6,20 +6,11 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 `e2e/README.md` has the end-to-end suite, its projects and its Playwright configuration.
 `e2e/acceptance/README.md` has the acceptance drivers.
 `e2e/stub/README.md` has the stubbed layer.
-The repository's `docs/testing/` directory holds the unit test rules; `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md` cover browser tests.
-`ARCHITECTURE.md` holds the app's design: its parts, the one module each request, write, refresh, control, key, timestamp order and agent name goes through, what not to do with the editor, and how it is built and shipped.
+Read [ARCHITECTURE.md](ARCHITECTURE.md) for the shared modules, layout and page design, editor boundary, and build and release.
 
 ## Code (paths under `web/src/`)
 
 - Truncate inside a flex control with `components/TruncatedText.tsx`.
-
-- Use the shared controls and page address module named in `ARCHITECTURE.md`.
-
-- One primary per screen, chrome after it; type 22px, 15px, `text-sm`, `text-xs`; spacing in 4px steps; colour means state.
-
-- A control carries no help text: no sentence under a box, in a placeholder or in a tooltip that explains how the app works.
-  A control has no visible text at all where its icon or its place says what it does; it keeps its accessible name (`aria-label`).
-  How to use the app is explained on a help page, not on the controls.
 
 - Lint misses a namespace import (`import * as`) that shows an agent outside `features/refs/AgentName.tsx` (`ARCHITECTURE.md`), so review for it.
 

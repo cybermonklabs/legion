@@ -10,7 +10,10 @@ import type {
   IssueSummary,
   SearchResultKind,
 } from "@legion/contracts";
-import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf } from "@legion/contracts";
+import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf, overCapMessage } from "@legion/contracts";
+import { ISSUE_LABEL_MAX, MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
+import type { VerifiedCloseRecord } from "@legion/contracts/dispatch-api-v2";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
   AnswerCut,
@@ -18,17 +21,21 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  writeOutcomeUnknown,
 } from "../dispatch-http";
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, relatedCheckLines } from "../related-check";
 import { pageSummaryText, searchAnswer } from "../search-answer";
+import { overCountMessage, ToolInputError } from "../tool-input-errors";
 import { otherAdviceLines, renderAdvice } from "./advice";
 import { printsJson } from "./as-of";
 
 import {
   type CommandContext,
   type DispatchToolResult,
+  type DryRunContext,
+  type DryRunVerdict,
   defined,
   optionalBoolean,
   optionalComponents,
@@ -47,11 +54,13 @@ import {
   dispatchAnswered,
   refusalWithCode,
   searchNotRun,
+  unansweredDryRun,
   unsettledWithAccount,
   withAccount,
   writeMayHaveLanded,
 } from "./failures";
 import { linkFor } from "./links";
+import { comparedByMeaning } from "./meaning-check";
 import {
   refuseServerWithoutAdvances,
   refuseServerWithoutDueDate,
@@ -69,6 +78,83 @@ import {
 } from "./render-issue";
 import { notSubscribed, withWriteRecipients } from "./results";
 import { checkStatusChange, issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
+
+const REPO_LABEL = "repo:";
+const GITHUB_ISSUE_URL = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/[0-9]+$/;
+
+const labelKey = (label: string) => goTrimSpace(label).toLowerCase();
+
+function ownRepoLabel(issue: Pick<IssueDetails, "labels" | "external_links">): string | undefined {
+  const linked = (issue.external_links ?? []).flatMap(({ url }) => {
+    const repo = GITHUB_ISSUE_URL.exec(url)?.[1];
+    return repo === undefined ? [] : [`${REPO_LABEL}${repo.toLowerCase()}`];
+  });
+  return (issue.labels ?? []).map(labelKey).find((label) => linked.includes(label));
+}
+
+const isRepoLabel = (key: string) => key.startsWith(REPO_LABEL);
+
+function labelProblems(labels: readonly string[], isExempt: (key: string) => boolean): string[] {
+  const flag = fieldFlag("dispatch_issue_update", "labels");
+  const others = labels.flatMap((label, index) =>
+    isExempt(labelKey(label)) ? [] : [{ text: goTrimSpace(label), item: `${flag}[${index}]` }]
+  );
+  return [
+    ...others.flatMap(({ text, item }) => {
+      if (text === "") return [`${item} must not be blank`];
+      if (text.length <= ISSUE_LABEL_MAX) return [];
+      return [`${item} ${overCapMessage(text.length, ISSUE_LABEL_MAX)}`];
+    }),
+    ...(others.length > MAX_ISSUE_LABELS
+      ? [overCountMessage(flag, others.length, MAX_ISSUE_LABELS)]
+      : []),
+  ];
+}
+
+function unreadIssueVerdict(
+  context: DryRunContext,
+  labels: readonly string[],
+  error: unknown
+): DryRunVerdict {
+  const unread = (then: string) =>
+    unansweredDryRun(context, `read ${stringArg(context.args, "issue")}`, messageFor(error), then);
+  const refused = (problems: readonly string[]): DryRunVerdict => ({
+    kind: "refused",
+    refusal: new ToolInputError(context.tool, problems),
+  });
+  const certain = labelProblems(labels, isRepoLabel);
+  if (certain.length > 0) {
+    return refused([
+      ...certain,
+      unread("It checked no repo: label, since the issue's own is exempt from the limits."),
+    ]);
+  }
+  const fitsAsOwn = labels
+    .map(labelKey)
+    .find((own) => isRepoLabel(own) && labelProblems(labels, (key) => key === own).length === 0);
+  return fitsAsOwn === undefined
+    ? refused([unread("The call refuses these labels, since it exempts one repo: label at most.")])
+    : {
+        kind: "passed",
+        warning: `dispatch: warning: ${unread(`The call refuses these labels unless ${fitsAsOwn} is the issue's own repository label.`)}`,
+      };
+}
+
+export async function issueUpdateDryRun(context: DryRunContext): Promise<DryRunVerdict> {
+  const { tool, args, client } = context;
+  const labels = optionalStringArray(args, "labels") ?? [];
+  if (labelProblems(labels, () => false).length === 0) return { kind: "passed" };
+  let own: string | undefined;
+  try {
+    own = ownRepoLabel(await client().getIssue(stringArg(args, "issue")));
+  } catch (error) {
+    return unreadIssueVerdict(context, labels, error);
+  }
+  const problems = labelProblems(labels, (key) => key === own);
+  return problems.length === 0
+    ? { kind: "passed" }
+    : { kind: "refused", refusal: new ToolInputError(tool, problems) };
+}
 
 function componentsChange(input: IssueComponentsInput, after: IssueComponents): string {
   switch (input.mode) {
@@ -95,7 +181,7 @@ function linksWithout<Link extends { readonly url: string }>(
   return remaining;
 }
 
-function removalFence(issueKey: string, before: IssueDetails): number {
+function issueRevisionFence(issueKey: string, before: IssueDetails): number {
   if (Number.isSafeInteger(before.last_seq) && before.last_seq >= 1) return before.last_seq;
   throw new Error(
     `Dispatch read ${issueKey} without a valid last_seq. Nothing was sent. Upgrade the server or use ${fieldFlag("dispatch_issue_update", "expected_sequence")} from your own read.`
@@ -191,6 +277,27 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     });
     refuseUnsavedRepository(created.created ? "created" : "already holds", created, repo);
     refuseUnsavedDueDate(created.created ? "created" : "already holds", created, dueDate);
+    const href = linkFor(`/issues/${encodeURIComponent(created.key)}`, linkBase);
+    const assigned =
+      created.assignee === undefined
+        ? ""
+        : created.assignee === null
+          ? "; unassigned"
+          : `; assigned to ${created.assignee}`;
+    const suffixes = `${assigned}${await notSubscribed(issueTopic(created.key), input.subscriptions)}`;
+    const issueLine = created.created
+      ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
+      : `Dispatch already holds ${created.key}: ${created.title} → ${href}; nothing was created${suffixes}`;
+    const advice = await comparedByMeaning(
+      context,
+      {
+        line: issueLine,
+        project: created.project,
+        issue: created.key,
+        checked: { title: created.title, ...defined("text", spec) },
+      },
+      created.advice
+    );
     const adviceLines = await otherAdviceLines(async () => {
       const componentGuidance = await architectureGuidance(
         client,
@@ -204,22 +311,12 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
         ...(componentGuidance === undefined ? [] : [componentGuidance]),
       ];
     });
-    const href = linkFor(`/issues/${encodeURIComponent(created.key)}`, linkBase);
-    const assigned =
-      created.assignee === undefined
-        ? ""
-        : created.assignee === null
-          ? "; unassigned"
-          : `; assigned to ${created.assignee}`;
-    const suffixes = `${assigned}${await notSubscribed(issueTopic(created.key), input.subscriptions)}`;
     const result: DispatchToolResult = {
       text: [
-        created.created
-          ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
-          : `Dispatch already holds ${created.key}: ${created.title} → ${href}; nothing was created${suffixes}`,
+        issueLine,
         ...(created.created
           ? [
-              ...relatedCheckLines(created.advice?.suggestions, {
+              ...relatedCheckLines(advice?.suggestions, {
                 project: created.project,
                 text: title,
                 linkBase,
@@ -231,7 +328,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
       ].join("\n"),
       details: {
         issue: created.key,
-        ...(created.advice === undefined ? {} : { advice: created.advice }),
+        ...(advice === undefined ? {} : { advice }),
       },
     };
     return withWriteRecipients(result, created);
@@ -240,6 +337,9 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
       throw error;
     }
     const candidates = duplicateCandidates(error);
+    if (candidates.length === 0) {
+      return { text: error.message, details: { duplicates: candidates }, refused: true };
+    }
     return {
       text: [
         `Not created: "${title}" is a near copy of an open issue.`,
@@ -261,6 +361,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const issueKey = issue();
   const status = optionalString(args, "status");
   const reason = optionalString(args, "reason");
+  const foldedInto = optionalString(args, "folded_into");
   const title = optionalString(args, "title");
   const route = optionalString(args, "route");
   const parent = optionalNullableString(args, "parent");
@@ -281,6 +382,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     : undefined;
   const removeExternalLink = optionalString(args, "remove_external_link");
   const options = issueStatusOptionsOf(args);
+  if (args["ended"] === true) {
+    return await endedCloseCommand(context, issueKey, reason, expectedSequence);
+  }
   let before: IssueDetails;
   try {
     before = await client.getIssue(issueKey);
@@ -295,24 +399,42 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ? undefined
       : linksWithout(issueKey, existingLinks, removeExternalLink);
   const fence =
-    removeExternalLink === undefined
-      ? expectedSequence
-      : (expectedSequence ?? removalFence(issueKey, before));
+    expectedSequence ??
+    (removeExternalLink === undefined ? undefined : issueRevisionFence(issueKey, before));
   const advancesWrite =
     advances === undefined
       ? undefined
       : { advances, ...defined("advances_revision", advancesRevision) };
-  if (status === "done" && typeof before.closed_at === "string") {
+  if (status === "done" && foldedInto === undefined && typeof before.closed_at === "string") {
     throw refusalWithCode(
       new DispatchServiceError("ISSUE_CLOSED", 409, "issue is closed"),
       `${issueKey} closed at ${before.closed_at}, so the reason was not posted and the close was not sent`
     );
   }
+  const own = ownRepoLabel(before);
+  const problems = labelProblems(labels ?? [], (key) => key === own);
+  if (problems.length > 0) throw new ToolInputError("dispatch_issue_update", problems);
   const issuesBefore =
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
-  if (issuesBefore !== undefined && reason !== undefined) await checkStatusChange(context, options);
+  const linked = existingLinks.map((link) => link.url);
+  const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
+  const sentLinks =
+    remainingLinks ??
+    (requestedLinks === undefined
+      ? undefined
+      : requestedLinks.length === 0
+        ? []
+        : [...existingLinks, ...newLinks.map((url) => ({ url }))]);
+  const closeBasis = {
+    ...defined("external_links", sentLinks),
+    ...defined("repo", repo === "" ? null : repo),
+    ...defined("parent", parent === "" ? null : parent),
+  };
   let closingNote: ClosingNote | undefined;
-  if (reason !== undefined) {
+  // A fold posts no reason message ahead of its write, so only a close that posts one is checked
+  // first. A fold never comes with include_children or unlink_children: the command refuses that.
+  if (reason !== undefined && foldedInto === undefined) {
+    await checkStatusChange(context, options, closeBasis);
     try {
       const message = await client.message(issueKey, { body: reason, actor });
       closingNote = {
@@ -338,15 +460,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   if (issuesBefore !== undefined) {
     return statusChangeCommand(context, before, options, issuesBefore, closingNote);
   }
-  const linked = existingLinks.map((link) => link.url);
-  const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
-  const sentLinks =
-    remainingLinks ??
-    (requestedLinks === undefined
-      ? undefined
-      : requestedLinks.length === 0
-        ? []
-        : [...existingLinks, ...newLinks.map((url) => ({ url }))]);
   const rank =
     rankBefore === undefined && rankAfter === undefined
       ? undefined
@@ -358,24 +471,34 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   try {
     after = await client.updateIssue(issueKey, {
       ...(status === undefined ? {} : { status }),
+      ...defined("folded_into", foldedInto),
+      ...defined("fold_reason", foldedInto === undefined ? undefined : reason),
       ...(title === undefined ? {} : { title }),
       ...(labels === undefined ? {} : { labels }),
       ...(labelsAdd === undefined ? {} : { labels_add: labelsAdd }),
       ...(priority === undefined ? {} : { priority }),
       ...(assignee === undefined ? {} : { assignee }),
       ...(route === undefined ? {} : { route }),
-      ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
+      ...closeBasis,
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
-      ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),
       ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
-      ...(sentLinks === undefined ? {} : { external_links: sentLinks }),
       ...(rank === undefined ? {} : { rank }),
       ...defined("expected_sequence", fence),
       actor,
     });
   } catch (error) {
     if (error instanceof DispatchWriteLandedError) throw error;
+    if (
+      foldedInto !== undefined &&
+      expectedSequence !== undefined &&
+      error instanceof DispatchWriteUnsettledError
+    ) {
+      throw unsettledWithAccount(
+        error,
+        `the fold may already have taken effect. To recover the answer, repeat the same fold with --expected-sequence ${expectedSequence}`
+      );
+    }
     const answered = error instanceof DispatchWriteUnsettledError ? error.last : error;
     const taken =
       dispatchAnswered(answered, 500) && newLinks.length > 0
@@ -409,6 +532,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ? []
       : [`reason posted as message ${closingNote.id} (${closingNote.ref})`]),
     ...(status === undefined ? [] : [`status ${before.status} -> ${after.status}`]),
+    ...(foldedInto === undefined ? [] : [`folded into dispatch://${foldedInto}`]),
     ...(title === undefined ? [] : [`title "${after.title}"`]),
     ...(labels === undefined && labelsAdd === undefined
       ? []
@@ -483,6 +607,54 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   return withWriteRecipients(result, after, {
     additional: closingNote ? [closingNote.answer] : [],
   });
+}
+
+async function endedCloseCommand(
+  context: CommandContext,
+  issueKey: string,
+  reason: string | undefined,
+  expectedSequence: number | undefined
+): Promise<DispatchToolResult> {
+  if (reason === undefined || expectedSequence === undefined) {
+    throw new Error(
+      "--ended closes the issue through Dispatch's reasoned close and needs --status done, --reason and --expected-sequence"
+    );
+  }
+  let record: VerifiedCloseRecord;
+  try {
+    record = await context.client.closeIssue(issueKey, {
+      request_id: crypto.randomUUID(),
+      expected_revision: expectedSequence,
+      reason,
+    });
+  } catch (error) {
+    if (error instanceof DispatchWriteLandedError) throw error;
+    const told = `the close of ${issueKey} may already have taken effect. Read the issue: if it is not closed, run the command again, which sends a new request_id`;
+    if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, told);
+    if (writeOutcomeUnknown(error)) throw withAccount(error, told);
+    throw refusalWithCode(error, `${issueKey} was not closed`);
+  }
+  let disposition: "verified" | "cancelled" | undefined;
+  let told = "was already closed, so this close changed nothing";
+  if (record.outcome === "closed" && record.reason !== "") {
+    disposition = "cancelled";
+    told =
+      "closed as cancelled: Dispatch recorded the reason on the cancelled close, recorded no pass, and kept the check results";
+  } else if (record.outcome === "closed") {
+    disposition = "verified";
+    told =
+      "closed as verified: nothing blocked a verified close, so Dispatch recorded a verified close and kept the reason on the close request";
+  }
+  return {
+    text: `${issueKey} ${told} (request ${record.request_id}, revision ${record.revision}).`,
+    details: {
+      issue: issueKey,
+      request_id: record.request_id,
+      outcome: record.outcome,
+      ...defined("disposition", disposition),
+      revision: record.revision,
+    },
+  };
 }
 
 export async function claimCommand(context: CommandContext): Promise<DispatchToolResult> {

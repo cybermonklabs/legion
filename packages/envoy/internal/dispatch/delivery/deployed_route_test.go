@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"fmt"
-	"reflect"
 	"testing"
 	"time"
 
@@ -42,34 +41,14 @@ func TestIssueDeployedNamesOnlyADeployWithARun(t *testing.T) {
 		t.Fatalf("the marker of acme/widgets#502, which the route's deploy shipped, is set at %v, want unset", at)
 	}
 
-	prs, err := ListPullRequestsInWindow(ctx, pool, time.Unix(0, 0), time.Now())
-	if err != nil {
-		t.Fatal(err)
+	var ofRun int64
+	if err := pool.QueryRow(ctx, `select id from deploys where run_id = 900`).Scan(&ofRun); err != nil {
+		t.Fatalf("read the deploy of run 900: %v", err)
 	}
-	deployOf := map[int]*PullRequestDeploy{}
-	for _, pr := range prs {
-		deployOf[pr.Number] = pr.Deploy
+	if got := rig.deployOf(t, "acme/widgets", 501); got != ofRun {
+		t.Fatalf("acme/widgets#501 is deployed by %d, want run 900's deploy %d", got, ofRun)
 	}
-	if deploy := deployOf[501]; deploy == nil || deploy.RunID == nil || *deploy.RunID != 900 || !deploy.DeployedAt.Equal(merged.Add(70*time.Minute)) {
-		t.Fatalf("acme/widgets#501 reads the deploy %v, want run 900's, deployed at %v", deploy, merged.Add(70*time.Minute))
-	}
-	if deploy := deployOf[502]; deploy == nil || deploy.DeployID != route || deploy.RunID != nil || !deploy.DeployedAt.Equal(routeAt) {
-		t.Fatalf("acme/widgets#502 reads the deploy %v, want the route's deploy %d, deployed at %v, with no run", deploy, route, routeAt)
-	}
-	if status := rig.statusOf(t, "acme/widgets", 502); status != DeployedStatusDeployed {
-		t.Fatalf("acme/widgets#502 is %q, want deployed", status)
-	}
-
-	from, to := merged, merged.Add(24*time.Hour)
-	deploys, err := ReadDeploys(ctx, pool, settings, from, to)
-	if err != nil {
-		t.Fatalf("ReadDeploys: %v", err)
-	}
-	window, err := ListPullRequestsInWindow(ctx, pool, from, to)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := shippedIDs(deploys.ShippedBy(window)), map[int64][]string{900: {"acme/widgets#501"}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the deploys ship %v, want %v: run 900 ships the pull request attributed to its deploy, and no run ships the route's", got, want)
+	if got := rig.deployOf(t, "acme/widgets", 502); got != route {
+		t.Fatalf("acme/widgets#502 is deployed by %d, want the route's deploy %d", got, route)
 	}
 }

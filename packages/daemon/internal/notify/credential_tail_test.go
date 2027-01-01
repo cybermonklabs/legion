@@ -16,7 +16,7 @@ func TestThePublishersErrorsHoldNoTailOfThePassword(t *testing.T) {
 	} {
 		publisher := New(address, "envoy-token")
 		ctx := context.Background()
-		_, _, lookupErr := publisher.RoleHolder(ctx, "implementer")
+		_, lookupErr := publisher.RoleHolder(ctx, "implementer")
 		_, readErr := publisher.ReadSessionRegistration(ctx, "ses_x")
 		_, deleteErr := publisher.DeleteSession(ctx, "ses_x", DeleteConditions{NotRegisteredAfter: time.Unix(0, 0)})
 		_, publishErr := publisher.Publish(ctx, "notifications.role.implementer", "hello", map[string]string{}, "key-1")

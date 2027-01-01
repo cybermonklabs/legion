@@ -51,7 +51,9 @@ function projectRefusedTopics(
   return named.length === 0 ? undefined : { reason, topics: named };
 }
 
-export class NoRelaySubjectError extends Error {}
+export class NoRelaySubjectError extends Error {
+  override readonly name = "NoRelaySubjectError";
+}
 
 export class RegistrationStoppingError extends Error {
   override readonly name = "RegistrationStoppingError";

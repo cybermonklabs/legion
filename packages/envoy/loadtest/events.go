@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"maps"
@@ -409,17 +408,17 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 	var body map[string]any
 	switch p.kind {
 	case kindComment:
-		path, body = "/api/v1/issues/"+is.Key+"/comments", map[string]any{"body": tag + " " + sentence(r, 30)}
+		path, body = "/api/v2/issues/"+is.Key+"/comments", map[string]any{"body": tag + " " + sentence(r, 30)}
 	case kindAnchored:
-		path = "/api/v1/issues/" + is.Key + "/comments"
+		path = "/api/v2/issues/" + is.Key + "/comments"
 		body = map[string]any{"body": tag + " line comment: " + sentence(r, 20), "anchor": map[string]any{"artifact": "spec", "quote": p.quote}}
 	case kindReply:
-		path, body = "/api/v1/issues/"+is.Key+"/comments", map[string]any{"body": tag + " reply: " + sentence(r, 20), "reply_to": p.replyTo}
+		path, body = "/api/v2/issues/"+is.Key+"/comments", map[string]any{"body": tag + " reply: " + sentence(r, 20), "reply_to": p.replyTo}
 	case kindEdit:
 		w.locks[p.issue].Lock()
 		defer w.locks[p.issue].Unlock()
 		old := w.revs[p.issue]
-		path = "/api/v1/artifacts/" + is.ArtifactID + "/edits"
+		path = "/api/v2/artifacts/" + is.ArtifactID + "/edits"
 		body = map[string]any{
 			"ops":     []map[string]any{{"op": "replace", "find": revisionToken(old), "with": revisionToken(old + 1)}},
 			"summary": fmt.Sprintf("%s revision %d", tag, old+1),
@@ -443,7 +442,7 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 			return rec
 		}
 		content := strings.Replace(markdown, revisionToken(old), revisionToken(old+1), 1)
-		path = "/api/v1/issues/" + is.Key + "/artifacts"
+		path = "/api/v2/issues/" + is.Key + "/artifacts"
 		body = map[string]any{
 			"name": specName, "content": content, "summary": fmt.Sprintf("%s upload revision %d", tag, old+1),
 			"precondition": map[string]any{"document": token},
@@ -458,7 +457,7 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 		if !pg.known {
 			w.readPageGeneration(ctx, pg, p)
 		}
-		path = "/api/v1/artifacts/" + page.ArtifactID + "/edits"
+		path = "/api/v2/artifacts/" + page.ArtifactID + "/edits"
 		body = map[string]any{
 			"ops": []map[string]any{{"op": "replace",
 				"find": loopPageBody(pr.Index, page.Index, pg.gen, page.Bytes),
@@ -475,13 +474,13 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 			w.lg.Printf("write %s %s: %s", p.kind, is.Key, rec.TransportErr)
 			return rec
 		}
-		path = "/api/v1/issues/" + is.Key + "/comments"
+		path = "/api/v2/issues/" + is.Key + "/comments"
 		body = map[string]any{
 			"body":   loopWriteText(tag+" requirement: ", p.body),
 			"anchor": map[string]any{"artifact": doc, "quote": quote},
 		}
 	case kindStatus:
-		path = "/api/v1/issues/" + is.Key + "/comments"
+		path = "/api/v2/issues/" + is.Key + "/comments"
 		body = map[string]any{"body": loopWriteText(tag+" status: ", p.body), "reply_to": p.replyTo}
 	}
 	if !p.human {
@@ -570,7 +569,7 @@ func (w *writer) openPart(ctx context.Context, p eventPlan, id who, tag string, 
 	if !p.human {
 		body["actor"] = sessionActor(sessionID(p.session))
 	}
-	res := w.a.call(ctx, "POST", "/api/v1/issues/"+w.sf.Issues[p.issue].Key+"/artifacts", id, body)
+	res := w.a.call(ctx, "POST", "/api/v2/issues/"+w.sf.Issues[p.issue].Key+"/artifacts", id, body)
 	w.record(loopClassRequirementPart, res)
 	if !res.ok() {
 		w.lg.Printf("write %s %s: open a part document: %d %s %v", p.kind, w.sf.Issues[p.issue].Key, res.status, trunc(res.body), res.err)
@@ -594,11 +593,11 @@ func loopRunSpareRow(nonce int64, proposal, part, row int) string {
 }
 
 func (w *writer) resolveThread(ctx context.Context, p eventPlan, id who) {
-	body := map[string]any{}
+	body := map[string]any{"state": "resolved"}
 	if !p.human {
 		body["actor"] = sessionActor(sessionID(p.session))
 	}
-	res := w.a.call(ctx, "POST", "/api/v1/comments/"+p.replyTo+"/resolve", id, body)
+	res := w.a.call(ctx, "PUT", "/api/v2/comments/"+p.replyTo+"/state", id, body)
 	w.record(loopClassStatusResolve, res)
 	if !res.ok() {
 		w.lg.Printf("write %s resolve %s: %d %s %v", p.kind, w.sf.Issues[p.issue].Key, res.status, trunc(res.body), res.err)
@@ -610,14 +609,8 @@ func (w *writer) specText(ctx context.Context, issue int, id who) (callResult, s
 }
 
 func (w *writer) artifactText(ctx context.Context, artifact string, id who) (callResult, string, string) {
-	res := w.a.call(ctx, "GET", "/api/v1/artifacts/"+artifact+"/text", id, nil)
-	var doc struct {
-		Markdown string `json:"markdown"`
-		Token    string `json:"token"`
-	}
-	if res.ok() {
-		_ = json.Unmarshal(res.body, &doc)
-	}
+	res := w.a.call(ctx, "GET", documentTextPath(artifact), id, nil)
+	doc, _ := readDocumentText(res)
 	return res, doc.Markdown, doc.Token
 }
 

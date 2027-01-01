@@ -8,10 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const webhookApp = "901"
@@ -59,7 +62,7 @@ func TestAStatusIsRecordedOnlyFromTheWebhookOfTheListenersApp(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := captureLog(t)
-			recorder, publisher := &mockRecorder{statusRecords: 1}, &mockPublisher{}
+			recorder, publisher := &mockRecorder{statusRecords: []cistore.HeldRecord{{Decision: cistore.DecisionNew, Changed: true}}}, &mockPublisher{}
 			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(row.app))
 			response, lines := postStatus(t, handler, logged, body, row.headers)
 			if response.Code != http.StatusOK || response.Body.String() != "ok" {
@@ -91,40 +94,49 @@ func TestAStatusIsRecordedOnlyFromTheWebhookOfTheListenersApp(t *testing.T) {
 	}
 }
 
-// A status of the App's webhook that the store fails to write is answered 503 with a `github ci
-// status record` failure line and no outcome, so GitHub's redelivery sweep asks for it again. One
-// that a record past its bounds refuses (bus.ErrTooLarge) would meet the same refusal again: the
-// refusal is logged on the line the webhook-refused alarm counts, and the delivery is answered 200
-// with the records the store wrote before it.
 func TestAStatusTheStoreCannotWriteIsAnsweredByItsError(t *testing.T) {
 	body, err := json.Marshal(githubFixture(t, "status-example"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Run("a failed write", func(t *testing.T) {
-		logged := captureLog(t)
-		recorder := &mockRecorder{statusErr: errors.New("store unavailable")}
-		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(webhookApp))
-		response, lines := postStatus(t, handler, logged, body, appDelivery(webhookApp))
-		if failures := linesStarting(lines, "github ci status record "); response.Code != http.StatusServiceUnavailable || len(failures) != 1 {
-			t.Fatalf("status=%d failure lines=%q, want 503 and one `github ci status record` failure line", response.Code, failures)
-		}
-		if outcomes := linesStarting(lines, "github delivery outcome "); len(outcomes) != 0 {
-			t.Fatalf("a failed status write logged the outcomes %q, want none", outcomes)
-		}
-	})
+	for _, row := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"a failed write", errors.New("store unavailable"), http.StatusServiceUnavailable},
+		{"an unread record", &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "unread-record"}, http.StatusServiceUnavailable},
+		{"a size refusal not of the record's bound", fmt.Errorf("key-value write: %w", bus.ErrTooLarge), http.StatusUnprocessableEntity},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := captureLog(t)
+			recorder, publisher := &mockRecorder{statusErr: row.err}, &mockPublisher{}
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(webhookApp), withFixtureCICopies(), WithCISessionFollowers(alwaysFollowCI))
+			response, lines := postStatus(t, handler, logged, body, appDelivery(webhookApp))
+			if failures := linesStarting(lines, "github ci status record "); response.Code != row.status || len(failures) != 1 || !strings.Contains(failures[0], row.err.Error()) {
+				t.Fatalf("status=%d failure lines=%q, want %d and one `github ci status record` line naming %q", response.Code, failures, row.status, row.err)
+			}
+			if outcomes := linesStarting(lines, "github delivery outcome "); len(outcomes) != 0 {
+				t.Fatalf("a failed status write logged the outcomes %q, want none", outcomes)
+			}
+			requireStoredAndTold(t, publisher, false)
+		})
+	}
 	t.Run("a record past its bounds", func(t *testing.T) {
 		logged := captureLog(t)
-		refused := fmt.Errorf("publish: %w: a record would be past its bound", bus.ErrTooLarge)
-		recorder := &mockRecorder{statusRecords: 1, statusErr: refused}
-		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(webhookApp))
+		refused := fmt.Errorf("%w: %w: a record would be past its bound", contracts.ErrCIRecordBound, bus.ErrTooLarge)
+		recorder, publisher := &mockRecorder{statusRecords: []cistore.HeldRecord{{Decision: cistore.DecisionNew, Changed: true}}, statusErr: refused}, &mockPublisher{}
+		handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(webhookApp), withFixtureCICopies())
 		response, lines := postStatus(t, handler, logged, body, appDelivery(webhookApp))
-		if failures := linesStarting(lines, "github ci status record "); response.Code != http.StatusOK || len(failures) != 1 {
+		if failures := linesStarting(lines, "github ci status record refused: "); response.Code != http.StatusOK || len(failures) != 1 {
 			t.Fatalf("status=%d failure lines=%q, want 200 and one `github ci status record` refusal line", response.Code, failures)
 		}
 		want := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", "status-gate", webhookApp, "ci-recorded", 1)
 		if outcomes := linesStarting(lines, "github delivery outcome "); !slices.Equal(outcomes, []string{want}) {
 			t.Fatalf("the delivery logged the outcomes %q, want %q", outcomes, want)
+		}
+		if len(publisher.published) == 0 {
+			t.Fatal("the delivery past the refusing record published nothing, want its CI copy")
 		}
 	})
 }

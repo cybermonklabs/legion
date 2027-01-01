@@ -12,8 +12,9 @@ An empty `SERVER_REF` selects its HEAD, and an empty `PLUGINS_REF` selects no ol
 Its stdout is the absolute path of `EVIDENCE/two-tree-input.json`; build and source output goes to stderr.
 
 The helper obtains main's history before computing the release stamps.
-It archives each selected release under a private `TMPDIR` directory, installs that archive's dependencies, and builds its actual `legion` command with its own stamp linked into `api.contractOrder`.
+It archives each selected release under a private `TMPDIR` directory, installs that archive's dependencies, and builds its actual `legion` command with its own stamp linked into the API package that Go resolves in that tree.
 The client build uses the current checkout and its HEAD stamp.
+The source directories stay unchanged under nested modules or a repository-root module; linker package identities come from each selected tree's Go metadata.
 Explicit-tree mode refuses tracked or untracked source changes before builds, rechecks the client source before plugin installation, and refuses a changed HEAD.
 No-flag hosted mode does not take this explicit-tree preflight.
 
@@ -22,6 +23,7 @@ The input's `server`, `client` and optional `old` objects record `ref`, `commit`
 The two must agree.
 `version` and `entries` are that command's `version` and `version --contracts` output.
 `digests.legion` is its SHA-256.
+A release whose daemon is a command of its own also has `digests.legiond`, the SHA-256 of the `legiond` built beside it, which is the executable a boot runs and `daemon-boot` records.
 The live constructor hashes and invokes all three selected executables, including `old` when present.
 It requires the executable's commit, contract number and stamped map to match the input and its source evidence.
 It prints the command output it just observed, not a declaration substituted for that output.
@@ -32,6 +34,20 @@ The artifact binds that map to the source commit, tree, contract number and main
 `EVIDENCE/build-identities/server/`, `client/` and optional `old/` keep each build's `build.json`, `version.txt`, `entries.txt`, `source-api-paths.txt` and `source-contracts.json`.
 `main-basis.txt` records the main ref used to calculate the stamps, and `server-api-paths.txt` lists the selected server's actual API sources.
 These are source rebuild identities, not published archive digests.
+
+`two_tree_prepare` builds each tree with steps that a build without Git history also uses:
+
+- `two_tree_compile COMMIT STAMP SOURCE DEST` builds `legion` and `legiond` from `SOURCE` with that commit and stamp linked in.
+
+- `two_tree_identity REF COMMIT TREE STAMP MAIN_BASIS SOURCE_CONTRACT LEGION DEST` writes `version.txt`, `entries.txt` and `source-contracts.json` from that `legion`, and refuses a contract or entry map that disagrees with the source; the test checks the commit when it loads `build.json`.
+
+- `two_tree_seed_prepare ROOT COMMIT SOURCE DEST [CONTRACT]` and `two_tree_seed_build REF SOURCE SEED` prepare and build the tree's two-tree seed.
+
+- `two_tree_record REF COMMIT TREE STAMP ROOT LEGION SEED SEED_SOURCE FILES IDENTITY [PLUGINS]` writes `IDENTITY/build.json` from the files in `FILES`; `PLUGINS` names a directory of that tree's own `pi-envoy.tgz` and `pi-legion.tgz`, which the server profile installs in place of `LEGION_TEST_CHAIN_PLUGINS`.
+
+- `two_tree_input SERVER CLIENT OLD ROW BACKEND VIA_SUPPORT EVIDENCE` writes `EVIDENCE/two-tree-input.json` from the three `build.json` files.
+
+The Bazel build of [composed-workflows.sh](../composed-workflows.md#task-workflow-import)'s writers calls the same steps on each release's pinned source.
 
 `prepareProfile` uses the normal pack/install helpers and verifies the package paths that `omp plugin list --json` reports.
 Each build installs in a fresh staging HOME, then moves only its uniquely named profile into the runtime HOME, whose native module links already exist.

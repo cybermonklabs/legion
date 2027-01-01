@@ -2,6 +2,7 @@
 # render-nats.sh: regenerates manifests/nats.yaml, the cluster copy's three-pod NATS JetStream hub,
 # so that a run needs no helm and no chart download.
 #
+#   render-nats.sh -h | --help
 #   render-nats.sh [--out FILE] [--pin-from FILE]
 #
 # It renders chart nats/nats 2.15.1 from nats-2.15.1.tgz, the chart's archive vendored beside it,
@@ -22,10 +23,18 @@
 # --out FILE writes FILE instead of manifests/nats.yaml. --pin-from FILE takes each image's digest
 # from FILE (an earlier render) instead of the registry, and then needs no curl and no jq.
 # cluster.test.sh re-renders that way and compares, so a tag that moved since the committed render
-# does not fail the comparison.
+# does not fail the comparison. -h or --help prints this help and renders nothing.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+case ${1:-} in
+  -h | --help)
+    # shellcheck source=packages/envoy/loadtest/common.sh
+    # shellcheck disable=SC1091
+    source "$here/../common.sh"
+    help_text
+    ;;
+esac
 # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
 source "$here/cluster.sh"
 

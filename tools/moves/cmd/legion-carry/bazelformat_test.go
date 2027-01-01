@@ -20,28 +20,29 @@ import (
 const (
 	bazelGraph       = "e1d913cca477f8dc94e99aa99fec09691b0d4e78"
 	bazelGraphSource = "LEGION_TEST_BAZEL_GRAPH"
+	bazelGraphRepo   = "legion"
 )
 
 type nativeCheckout struct {
-	dir, bin string
-	started  bool
+	dir, bin   string
+	outputBase string
+	started    bool
 }
 
 func newNative(t *testing.T) *nativeCheckout {
 	t.Helper()
 	source := os.Getenv(bazelGraphSource)
+	if source == "" {
+		t.Skipf("%s is not set: by hand, set it to a git repository or URL that holds %s, the whole tree this test carries with native Bazel, as tools/moves/README.md, \"Test bazel_format\", says", bazelGraphSource, bazelGraph)
+	}
 	var missing []string
 	for _, tool := range []string{"bazel", "buildozer", "buildifier"} {
 		if _, err := exec.LookPath(tool); err != nil {
-			missing = append(missing, tool+" is not on PATH")
+			missing = append(missing, tool)
 		}
 	}
-	if source == "" {
-		missing = append(missing, bazelGraphSource+" is not set")
-	}
 	if len(missing) > 0 {
-		t.Skipf("%s: this test carries the whole tree of cybermonklabs/legion#6877 (%s) with native Bazel; put bazel, buildozer and buildifier on PATH and set %s to a git repository or URL that holds that commit, as tools/moves/README.md, \"Test bazel_format\", says",
-			strings.Join(missing, "; "), bazelGraph, bazelGraphSource)
+		t.Skipf("the machine lacks %s: this test carries a whole tree with native Bazel, which needs them on PATH", strings.Join(missing, " and "))
 	}
 	bin := testrepo.LegionCarry(t, ".")
 	fetch := func(dir string, args ...string) {
@@ -58,13 +59,17 @@ func newNative(t *testing.T) *nativeCheckout {
 	fetch(parent, "init", "-q", "-b", "main", dir)
 	fetch(dir, "fetch", "-q", "--depth=1", "--no-tags", source, bazelGraph)
 	fetch(dir, "checkout", "-q", "-B", "main", bazelGraph)
-	c := &nativeCheckout{dir: dir, bin: bin}
+	c := &nativeCheckout{dir: dir, bin: bin, outputBase: filepath.Join(parent, "output-base")}
 	t.Cleanup(func() {
 		if !c.started {
 			return
 		}
-		if code, _, stderr := nativeRun(dir, "bazel", "clean", "--expunge"); code != 0 {
+		if code, _, stderr := c.bazel("clean", "--expunge"); code != 0 {
 			t.Errorf("bazel clean --expunge in the test's checkout: exit %d\n%s", code, stderr)
+			if code, _, stderr := c.bazel("shutdown"); code != 0 {
+				t.Errorf("bazel shutdown in the test's checkout: exit %d\n%s", code, stderr)
+			}
+			nativeClockWritable(t, c.outputBase)
 		}
 	})
 	return c
@@ -97,7 +102,7 @@ func tail(s string) string {
 
 func (c *nativeCheckout) bazel(args ...string) (int, string, string) {
 	c.started = true
-	return nativeRun(c.dir, "bazel", args...)
+	return nativeRun(c.dir, "bazel", append([]string{"--output_base=" + c.outputBase}, args...)...)
 }
 
 func (c *nativeCheckout) requireGazelleClean(t *testing.T) {

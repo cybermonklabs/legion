@@ -20,62 +20,64 @@ const (
 	importedAfterPushMessage     = "dispatch architecture: imported after a push"
 	importAfterPushFailedMessage = "dispatch architecture: import after a push failed"
 	pushesUncoveredMessage       = "dispatch architecture: the process stopped before an import covered these pushes; the next process's five-minute import repairs them"
-	markDueFailedMessage         = "dispatch architecture: the sources of a push no import covered could not be marked for the next five-minute import; each is imported again once an hour has passed since its last successful sync"
 )
-
-const markDueTimeout = 5 * time.Second
 
 type pushedSource struct {
 	branch string
 	at     []time.Time
 }
 
-func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
+// Pushed marks each enabled source on repo at branch for the importer's next pass in tx, its
+// caller's transaction: succeeded_at null, which scheduledSources reads as due. It answers start,
+// which begins the import of those sources, and starts nothing itself. The caller runs start only
+// once tx has committed, so a mark that did not commit starts no import, and a mark that committed
+// leaves the source due at the next pass of any process until an import covers it: a process that
+// stops before start runs, and an import that fails without recording a refusal of the notes,
+// leave it due. An import that records a refusal of the notes clears the mark, as one that
+// succeeds does, and the pass then leaves the source until its next push or a person's sync.
+// start returns without waiting for the import.
+//
+// An importer with no GitHub App (HasApp false) marks nothing and answers a nil start. A start
+// run once the importer has begun to close (Close) starts nothing and logs so; the next process's
+// pass imports the marked sources.
+func (i *Importer) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (start func(), err error) {
 	if !i.HasApp() {
-		return nil
+		return nil, nil
 	}
-	if i.owner.Err() != nil {
-		slog.Warn(pushAfterCloseMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch))
-		i.readAtNextPass(repo, branch)
-		return nil
+	sources, err := markDue(ctx, tx, repo, branch)
+	if err != nil {
+		return nil, err
 	}
-	rows, err := i.store.Pool.Query(ctx, `
-		select project_key, repo from architecture_sources
+	return func() {
+		if i.owner.Err() != nil {
+			slog.Warn(pushAfterCloseMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch))
+			return
+		}
+		for _, source := range sources {
+			i.recordPush(source, branch)
+		}
+	}, nil
+}
+
+// markDue marks each enabled source on repo at branch for the next pass in tx and answers them.
+func markDue(ctx context.Context, tx pgx.Tx, repo, branch string) ([]EnabledSource, error) {
+	rows, err := tx.Query(ctx, `
+		update architecture_sources set succeeded_at = null
 		where enabled and lower(repo) = lower($1) and branch = $2
-		order by project_key, id
+		returning project_key, repo
 	`, repo, branch)
 	var sources []EnabledSource
 	if err == nil {
 		sources, err = pgx.CollectRows(rows, pgx.RowToStructByPos[EnabledSource])
 	}
 	if err != nil {
-		return fmt.Errorf("read the architecture sources on %s at branch %s: %w",
+		return nil, fmt.Errorf("mark the architecture sources on %s at branch %s for the next import: %w",
 			githubapp.ShownBody(repo), githubapp.ShownBody(branch), err)
 	}
-	refused := false
-	for _, source := range sources {
-		if !i.recordPush(source, branch) {
-			refused = true
-		}
-	}
-	if refused {
-		i.readAtNextPass(repo, branch)
-	}
-	return nil
+	return sources, nil
 }
 
-func (i *Importer) readAtNextPass(repo, branch string) {
-	ctx, cancel := context.WithTimeout(context.Background(), markDueTimeout)
-	defer cancel()
-	if _, err := i.store.Pool.Exec(ctx, `
-		update architecture_sources set succeeded_at = null
-		where enabled and lower(repo) = lower($1) and branch = $2
-	`, repo, branch); err != nil {
-		slog.Warn(markDueFailedMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch), "error", err)
-	}
-}
-
-func (i *Importer) recordPush(source EnabledSource, branch string) bool {
+func (i *Importer) recordPush(source EnabledSource, branch string) {
 	key := syncKey(source.Project, source.Repo)
 	i.pushMu.Lock()
 	defer i.pushMu.Unlock()
@@ -83,7 +85,7 @@ func (i *Importer) recordPush(source EnabledSource, branch string) bool {
 	if !running {
 		if !i.running.Begin(1) {
 			pushLogger(source, branch).Warn(pushRefusedMessage)
-			return false
+			return
 		}
 		pending = &pushedSource{}
 		i.pushes[key] = pending
@@ -91,7 +93,6 @@ func (i *Importer) recordPush(source EnabledSource, branch string) bool {
 	}
 	pending.branch = branch
 	pending.at = append(pending.at, time.Now())
-	return true
 }
 
 func (i *Importer) importPushes(source EnabledSource) {
@@ -104,7 +105,10 @@ func (i *Importer) importPushes(source EnabledSource) {
 		newest, branch := pending.at[len(pending.at)-1], pending.branch
 		i.pushMu.Unlock()
 		synced, servedAt, err := i.syncAfter(owner, source.Project, source.Repo, newest)
-		covered, uncovered, stopping, again := i.coverPushes(key, servedAt, err == nil || errors.Is(err, ErrNoSource))
+		i.runAfterPushSync()
+		var refused *contentFailure
+		read := err == nil || errors.Is(err, ErrNoSource) || errors.As(err, &refused)
+		covered, uncovered, stopping, again := i.coverPushes(key, servedAt, read)
 		switch {
 		case err == nil:
 			commit := ""
@@ -114,12 +118,10 @@ func (i *Importer) importPushes(source EnabledSource) {
 			pushLogger(source, branch).Info(importedAfterPushMessage, "commit", commit, "pushes", covered)
 		case errors.Is(err, ErrNoSource), stopping:
 		default:
-			pushLogger(source, branch).Warn(importAfterPushFailedMessage, "pushes", covered, "error", err)
-			i.readAtNextPass(source.Repo, branch)
+			pushLogger(source, branch).Warn(importAfterPushFailedMessage, "pushes", covered, "error", loggedFailure(err))
 		}
 		if uncovered > 0 {
 			pushLogger(source, branch).Warn(pushesUncoveredMessage, "pushes", uncovered)
-			i.readAtNextPass(source.Repo, branch)
 		}
 		if !again {
 			return

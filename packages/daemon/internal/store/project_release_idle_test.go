@@ -18,12 +18,12 @@ func TestAPodCloseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 	openRunningTree(t, st)
 	token := claim.Token("legion-legion-legion-208-implementer")
 	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
+		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatal(err)
 	}
 	closeRows := func(pods.IdleView) IdleReleaseMark {
 		return IdleReleaseMark{Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
+			{Kind: "issue_suspend", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
 		}}
 	}
 	written := func() (rows int) {
@@ -43,7 +43,7 @@ func TestAPodCloseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 
 	t.Run("the close of a left pod is refused while the project release runs", func(t *testing.T) {
 		asks := 0
-		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, time.Now(), func(view pods.IdleView) (IdleReleaseMark, error) {
 			asks++
 			return closeRows(view), nil
 		}, nil)
@@ -62,7 +62,7 @@ func TestAPodCloseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 		if _, err := st.EndProjectReleasesAtBoot(ctx, "legion", releaseBound.Add(time.Hour)); err != nil {
 			t.Fatalf("end the project release at the boot: %v", err)
 		}
-		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, time.Now(), func(view pods.IdleView) (IdleReleaseMark, error) {
 			return closeRows(view), nil
 		}, nil)
 		if err != nil || !marked {

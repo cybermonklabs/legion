@@ -1,0 +1,14 @@
+# nats-mailrules-finished-ignores-late-copy: a confirmed place hides an unconfirmed late copy.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAReplacedMailboxIsFinishedOnlyPastEveryLink/late_copy
+--- a/packages/envoy/internal/catchup/mailrules/handover.go
++++ b/packages/envoy/internal/catchup/mailrules/handover.go
+@@ -147,7 +147,7 @@
+ 	if f.StoreChanged || f.Place < f.Newest {
+ 		return false
+ 	}
+-	if f.GapsOpen || f.LateOpen || f.ReplayOpen || f.UnseenOpen {
++	if f.GapsOpen || f.ReplayOpen || f.UnseenOpen {
+ 		return false
+ 	}
+ 	if slices.ContainsFunc(f.MustAsk, func(asked CopyQuestion) bool { return !asked.endedBy(f.Now) }) {

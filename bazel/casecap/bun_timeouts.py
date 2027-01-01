@@ -1,7 +1,6 @@
 """Compare native Bun timeouts with the trusted change base and the case cap list."""
 
 import ast
-import fnmatch
 import hashlib
 import json
 import os
@@ -12,9 +11,10 @@ import subprocess
 import sys
 import tomllib
 from collections import defaultdict
+from itertools import islice
 from pathlib import Path, PurePosixPath
 
-from bazel_patterns import manifest_of
+from bazel_patterns import manifest_of, path_of
 from casecap.graph import EXCEPTIONS, read_rows
 
 DEFAULT_MS = 5_000
@@ -23,8 +23,53 @@ ONE_TEST = re.compile(r"bun[ \t]+test(?:[ \t]+[^\s;&|<>()`$'\"\\]+)*")
 BLACKHOLE = "bash e2e/__tests__/with-blackhole-network.sh "
 SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
 CHECKER = Path(__file__).resolve().parent
+# The flags a capped Bun run refuses (bazel/bun/case-timeout.sh refuses the same ones).
 FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--"))
-VALUE_FLAGS = frozenset(("--timeout", "--preload", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel", "--parallel-delay", "--max-concurrency", "--shard", "--seed"))
+# The flags of pinned Bun 1.4.4's `bun test`: those its `bun test --help` lists and those of `bun run --help` that
+# it also reads. bun_timeouts_test holds these tables to the pinned Bun's help, and the lists of
+# bazel/bun/case-timeout.sh to these tables. VALUE_FLAGS take the next word, whatever it is, as their value
+# where no `=` gives one, so `-t --timeout=60000` gives -t that value. The help shows `=<val>` after the flags of
+# VALUE_FLAGS and EQUALS_FLAGS alike, so bun_flag_probe_test runs the pinned Bun on each flag: each flag of
+# VALUE_FLAGS with a next word that starts with `-`, and the flags whose value Bun checks also with a value of their
+# kind. It fails where a flag takes the next word or leaves it as its table does not say: move each such flag, or
+# change how both readers take that word.
+PRELOAD_FLAGS = frozenset(("--preload", "-r", "--require", "--import"))
+VALUE_FLAGS = PRELOAD_FLAGS | frozenset((
+    "--conditions", "--console-depth", "--coverage-dir", "--coverage-reporter", "--cpu-prof-dir",
+    "--cpu-prof-interval", "--cpu-prof-name", "--cron-period", "--cron-title", "--cwd", "-d", "--define",
+    "--disable-warning", "--dns-result-order", "--drop", "-e", "--env-file", "--eval", "--extension-order",
+    "--feature", "--fetch-preconnect", "--heap-prof-dir", "--heap-prof-interval", "--heap-prof-name", "--install",
+    "--jsx-factory", "--jsx-fragment", "--jsx-import-source", "--jsx-runtime", "-l", "--loader", "--main-fields",
+    "--max-concurrency", "--max-http-header-size", "-p", "--parallel-delay", "--path-ignore-patterns", "--port",
+    "--print", "--redirect-warnings", "--reporter", "--reporter-outfile", "--rerun-each", "--retry", "--seed",
+    "--shard", "-t", "--test-name-pattern", "--timeout", "--timings", "--title", "--tsconfig-override",
+    "--unhandled-rejections", "--user-agent", "--watch-kill-signal",
+))
+# EQUALS_FLAGS take a value only after `=`: the word after one of them alone is a path or a filter.
+EQUALS_FLAGS = frozenset(("--bail", "-c", "--changed", "--config", "--inspect", "--inspect-brk", "--inspect-wait", "--parallel"))
+# PLAIN_FLAGS take no value: Bun exits 1 where `=` gives one a value.
+PLAIN_FLAGS = frozenset((
+    "--check", "--concurrent", "--coverage", "--cpu-prof", "--cpu-prof-md", "--dots", "--experimental-http2-fetch",
+    "--experimental-http3-fetch", "--experimental-stream-iter", "--expose-gc", "-h", "--heap-prof",
+    "--heap-prof-md", "--help", "--hot", "-i", "--if-present", "--ignore-dce-annotations",
+    "--insecure-http-parser", "--interactive", "--isolate", "--jsx-side-effects", "--no-addons",
+    "--no-clear-screen", "--no-deprecation", "--no-env-file", "--no-ffi-cc", "--no-install", "--no-isolate",
+    "--no-macros", "--no-orphans", "--no-warnings", "--only", "--only-failures", "--pass-with-no-tests",
+    "--pending-deprecation", "--prefer-latest", "--prefer-offline", "--preserve-symlinks",
+    "--preserve-symlinks-main", "--randomize", "--redis-preconnect", "--smol", "--sql-preconnect", "--test-worker",
+    "--throw-deprecation", "--tls-max-v1.2", "--tls-max-v1.3", "--tls-min-v1.0", "--tls-min-v1.1",
+    "--tls-min-v1.2", "--tls-min-v1.3", "--todo", "--trace-deprecation", "--trace-warnings", "-u",
+    "--update-snapshots", "--update-timings", "--use-bundled-ca", "--use-openssl-ca", "--use-system-ca", "--watch",
+    "--zero-fill-buffers",
+))
+# A word that starts with `-` and that none of these tables holds, or a PLAIN_FLAGS flag given `=`, is one these
+# readers do not read (bun_words): a flag Bun 1.4.4's `bun test` does not read, such as `bun run`'s --filter,
+# which Bun passes over or refuses, or short flags written as one word, such as `-ut` or `-tname`, which Bun
+# reads as -u and -t with a value. A capped run refuses it, here (command_timeout) and in case-timeout.sh, and
+# files_run does not judge a command that gives one (Unjudged).
+# UNREAD_FLAGS pick the files Bun runs in a way files_run does not read: --shard and --changed run some of
+# them, --cwd moves the directory that the words are read from, and -h, --help and --test-worker run none.
+UNREAD_FLAGS = frozenset(("--shard", "--changed", "--cwd", "--test-worker", "-h", "--help"))
 _CHECK_PATH = "bazel/casecap/bun_timeouts.py"
 _LAUNCH_FILES = frozenset((
     "BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel",
@@ -62,16 +107,52 @@ def command_words(command, manifest):
     return shlex.split(script)[2:] + command[3:]
 
 
-def command_timeout(words, *, enforce=True):
-    timeout = DEFAULT_MS
+class Unjudged(ValueError):
+    """files_run cannot tell which files a Bun command runs; the message says why."""
+
+
+def bun_words(words):
+    """Bun 1.4.4's reading of the words of a `bun test` command, in order: ("flag", flag, value, taken) for
+    each flag of VALUE_FLAGS, EQUALS_FLAGS or PLAIN_FLAGS, with its value, None where it has none, and the
+    words it takes; ("word", word, None, (word,)) for each word that is no flag and no flag's value, a path
+    or a filter; and ("unknown", word, None, (word,)) for each word that starts with `-` and that no table
+    holds, or that gives a PLAIN_FLAGS flag a value after `=`. `-` alone is a filter, and so is each word
+    after `--`."""
+    read = []
     args = iter(words)
-    for arg in args:
-        flag, equals, value = arg.partition("=")
+    for word in args:
+        flag, equals, value = word.partition("=")
+        if word == "-" or not word.startswith("-"):
+            read.append(("word", word, None, (word,)))
+        elif word == "--":
+            read.append(("flag", word, None, (word,)))
+            read += [("word", after, None, (after,)) for after in args]
+        elif flag in VALUE_FLAGS and not equals:
+            taken = (word, *islice(args, 1))
+            read.append(("flag", flag, taken[1] if len(taken) == 2 else None, taken))
+        elif flag in VALUE_FLAGS or flag in EQUALS_FLAGS or flag in PLAIN_FLAGS and not equals:
+            read.append(("flag", flag, value if equals else None, (word,)))
+        else:
+            read.append(("unknown", word, None, (word,)))
+    return read
+
+
+def command_timeout(words, *, enforce=True):
+    """The --timeout of a Bun command (bun_words), or DEFAULT_MS where it gives none. Where enforce, as for a
+    capped run, it refuses what bazel/bun/case-timeout.sh refuses: a flag of FLAGS, a word these readers do
+    not read, a flag of VALUE_FLAGS with no word left to take, and a --timeout above MAX_MS."""
+    timeout = DEFAULT_MS
+    for kind, flag, value, _ in bun_words(words):
+        if kind == "unknown" and enforce:
+            raise ValueError(f"{flag} is no flag that Bun 1.4.4's bun test reads, so a capped Bun run refuses it")
+        if kind != "flag":
+            continue
         if flag in FLAGS and enforce:
             raise ValueError(f"{flag} is not allowed in a capped Bun run")
-        if flag in VALUE_FLAGS and not equals:
-            value = next(args, "")
+        if flag in VALUE_FLAGS and value is None and enforce:
+            raise ValueError(f"{flag} requires a value")
         if flag == "--timeout":
+            value = value or ""
             if not re.fullmatch(r"[1-9][0-9]{0,9}", value) or int(value) >= 2**32:
                 raise ValueError(f"--timeout must be a positive integer literal, got {value!r}")
             if enforce and int(value) > MAX_MS:
@@ -81,19 +162,16 @@ def command_timeout(words, *, enforce=True):
 
 
 def track_words(words):
-    """Bun's paths, path ignores, and preloads, not operands of other flags."""
+    """Bun's paths, path ignores, and preloads (bun_words), not the values of other flags. A word these
+    readers do not read is passed over, as Bun 1.4.4 passes over a long flag that it does not read."""
     includes, excludes, preloads = [], [], []
-    args = iter(words)
-    for word in args:
-        flag, equals, value = word.partition("=")
-        if flag in VALUE_FLAGS and not equals:
-            value = next(args, "")
-        if flag == "--path-ignore-patterns":
+    for kind, flag, value, _ in bun_words(words):
+        if kind == "word":
+            includes.append(flag.lstrip("./"))
+        elif flag == "--path-ignore-patterns" and value is not None:
             excludes.append(value)
-        elif flag == "--preload":
+        elif flag in PRELOAD_FLAGS and value is not None:
             preloads.append(value)
-        elif not word.startswith("-"):
-            includes.append(word.lstrip("./"))
     return includes, excludes, preloads
 
 
@@ -217,16 +295,25 @@ def preload_paths(directory, words, files, exports):
     return tuple(dict.fromkeys(paths))
 
 
-def inherited_default(words, limit, preloads, ids, scanned, *, historical=False):
+def inherited_default(words, limit, preloads, ids, scanned, problems, *, historical=False, base_preload_ids=None):
     # In serial mode Bun resets setDefaultTimeout between files, so do not assume
     # all registrations share that preload's limit. Parallel workers load it anew.
     if not any(word == "--parallel" or word.startswith("--parallel=") for word in words):
         return limit
-    field = "resolved" if historical else "literal"
     for path in preloads:
-        for call in scanned.get(ids.get(path), {}).get("calls", ()):
-            if call.get("preloadMode") in ("always", "parallel") and call[field] is not None:
-                limit = call[field]
+        source = ids.get(path)
+        unchanged = source is not None and base_preload_ids is not None and base_preload_ids.get(path) == source
+        field = "resolved" if historical or unchanged else "literal"
+        for call in scanned.get(source, {}).get("calls", ()):
+            if call["kind"] != "default":
+                continue
+            value = call[field]
+            if base_preload_ids is not None and field == "literal" and (value is None or not 0 < value < 2**32):
+                problems.append(
+                    f"{path}:{call['line']}: Bun preload timeout must be a positive integer literal, got {call['raw']}"
+                )
+            elif value is not None and call.get("preloadMode") in ("always", "parallel"):
+                limit = value
     return limit
 
 
@@ -407,7 +494,222 @@ def applies(path, directory, words):
     includes, excludes, preloads = track_words(words)
     discovered = re.search(r"[._](?:test|spec)\.[cm]?[jt]sx?$", rel)
     picked = any(include in rel for include in includes) if includes else discovered
-    return (picked or rel in preloads) and not any(fnmatch.fnmatch(rel, pattern) for pattern in excludes)
+    return preloaded(rel, preloads) or picked and not ignored(rel, excludes)
+
+
+def preloaded(rel, preloads):
+    """Whether the file at rel (from Bun's working directory) is one of the preload values
+    (`--preload`, `-r`, `--require`, `--import`), which Bun loads whatever the ignore patterns
+    say. Bun finds a preload by a path that starts with `./`, `../` or `/`: `./setup.ts` is
+    setup.ts, and a bare `--preload setup.ts` makes Bun 1.4.4 exit 1 (preload not found)
+    before it runs any file."""
+    return rel in {posixpath.normpath(preload) for preload in preloads}
+
+
+def _glob(pattern):
+    """(negated, expression) of a Bun glob: `*` and `?` stop at `/`; `**` as a whole segment
+    matches any number of directories; `[...]` is one character of a set; `{a,b}` is either text;
+    each leading `!` turns the pattern round."""
+    negated = False
+    while pattern.startswith("!"):
+        negated, pattern = not negated, pattern[1:]
+    out, depth, at = [], 0, 0
+    while at < len(pattern):
+        char = pattern[at]
+        if pattern.startswith("**", at) and pattern[at - 1:at] in ("", "/") and pattern[at + 2:at + 3] in ("", "/"):
+            out.append(".*" if at + 2 == len(pattern) else "(?:.*/)?")
+            at += 3
+            continue
+        if char == "[" and "]" in pattern[at + 2:]:
+            end = pattern.index("]", at + 2)
+            body = pattern[at + 1:end]
+            out.append(f"[^/{body[1:]}]" if body[0] in "!^" else f"[{body}]")
+            at = end + 1
+            continue
+        if char == "\\" and at + 1 < len(pattern):
+            at += 1
+            out.append(re.escape(pattern[at]))
+        elif char == "{":
+            out.append("(?:")
+            depth += 1
+        elif char in "}," and depth:
+            out.append(")" if char == "}" else "|")
+            depth -= char == "}"
+        else:
+            out.append({"*": "[^/]*", "?": "[^/]"}.get(char) or re.escape(char))
+        at += 1
+    return negated, re.compile("".join(out) + ")" * depth)
+
+
+def ignored(rel, patterns):
+    """Whether Bun skips the file at rel (from its working directory) for its
+    --path-ignore-patterns: where a pattern, read as a glob (_glob), matches rel or a directory
+    above it, as Bun drops a directory it matches with all it holds."""
+    parts = rel.split("/")
+    heads = ["/".join(parts[:end]) for end in range(1, len(parts) + 1)]
+    for pattern in patterns:
+        negated, expression = _glob(pattern)
+        if any(bool(expression.fullmatch(head)) != negated for head in heads):
+            return True
+    return False
+
+
+_BUN_BINARY = "$(rlocationpath @bun//:bun)"
+_TEST_NAME = re.compile(r"[._](?:test|spec)\.[cm]?[jt]sx?$")
+
+
+def path_words(words):
+    """(paths, filters, other words) of a Bun command, as Bun 1.4.4 reads its positional words
+    (bun_words: those that are no flag and no flag's value). Where one of them starts with `./`,
+    `../` or `/`, Bun reads each of them as a path: it runs the one file a path names, whatever its
+    name, or the test files its scan of the directory a path names finds (bun_scan), and skips a
+    path that names nothing. Where none does, it reads each as a filter and runs the test files its
+    scan of its working directory finds whose path from there holds one; `.`, `..` and `-` alone
+    are filters. A command that gives a word these readers do not read is not judged (Unjudged)."""
+    positional, rest = [], []
+    for kind, word, _, taken in bun_words(words):
+        if kind == "unknown":
+            raise Unjudged(f"{word} is no flag that Bun 1.4.4's bun test reads (bun_words)")
+        if kind == "word":
+            positional.append(word)
+        else:
+            rest += taken
+    if any(word.startswith(("./", "../", "/")) for word in positional):
+        return positional, [], rest
+    return [], positional, rest
+
+
+def bun_scan(files, directory, roots):
+    """The files of `files` (paths from the repository root) that Bun 1.4.4 finds where it scans
+    each of roots (paths from the repository root, `.` for the root) in turn from its working
+    directory `directory`: a root that is one of the files, whatever its name, or else the test
+    files of the directory a root names and of each directory below it that the scan walks to.
+    The scan walks to no directory named node_modules or whose name starts with `.`, and to no
+    directory that Bun has read: it reads its working directory and each directory above it before
+    the first scan, and each directory a scan walks to. So a root above the working directory does
+    not run the test files of the directory below it that holds the working directory. A root that
+    Bun has read is scanned only while no scan has met a file or directory (any entry, one the scan
+    passes over too), so `./sub ..` and `./sub .` run the test files of sub alone.
+
+    This tree holds only `files`: a directory is one that holds one of them. Bun's tree also holds
+    what they do not, such as a file the target generates, a directory that only such files fill,
+    or what an absolute path names. So where a root names none of `files` and no directory that
+    holds one, whether Bun's scan of it met an entry is UNKNOWN, and a later root that Bun has read
+    is not judged (Unjudged): `./gen .` runs the test files of the working directory where gen does
+    not exist and none of them where gen holds a file."""
+
+    def entries(folder):
+        prefix = "" if folder == "." else folder + "/"
+        return {prefix + path[len(prefix):].split("/")[0] for path in files if path.startswith(prefix)}
+
+    parts = [] if directory == "." else directory.split("/")
+    read = {"/".join(parts[:end]) or "." for end in range(len(parts) + 1)}
+    found, met, dark = set(), False, None
+    for root in roots:
+        if root in files:
+            found.add(root)
+        elif root not in read or not met:
+            if root in read and dark is not None:
+                raise Unjudged(f"{dark} names no declared file and no directory that holds one, and Bun scans "
+                               f"{root} only where no earlier scan met a file or directory")
+            read.add(root)
+            folders = [root]
+            for folder in folders:
+                for entry in sorted(entries(folder)):
+                    met = True
+                    name = entry.rsplit("/", 1)[-1]
+                    if entry in files:
+                        if _TEST_NAME.search(entry):
+                            found.add(entry)
+                    elif not (name.startswith(".") or name.lower() == "node_modules" or entry in read):
+                        read.add(entry)
+                        folders.append(entry)
+            if not met:
+                dark = dark or root
+    return found
+
+
+def bun_command(graph, name, wrappers=()):
+    """(directory, words after `--`) of the Bun runner `name`, from its own args or, where a
+    service wrapper passes them (bazel/sh/defs.bzl's service_runner_test), from those of the
+    `wrappers` whose args name the pinned Bun; None where no args name it, or two commands do."""
+    holders = [name] if _BUN_BINARY in graph.values(name, "args") else [
+        wrapper for wrapper in wrappers if _BUN_BINARY in graph.values(wrapper, "args")]
+    commands = set()
+    for holder in holders:
+        args = list(graph.values(holder, "args"))
+        start = args.index(_BUN_BINARY)
+        if "--" in args[start + 3:]:
+            commands.add((args[start + 2], tuple(args[args.index("--", start + 3) + 1:])))
+    return next(iter(commands)) if len(commands) == 1 else None
+
+
+def files_run(graph, name, manifest_text, tracked, wrappers=()):
+    """The tracked files the Bun runner `name` runs, read from its command as Bun 1.4.4 reads it
+    (command_words, then path_words), or None where the test files of its data count as run
+    (bazel/test-inventory.sh).
+
+    A `bun test` command, or `bun run` of a script that is one literal `bun test`, runs the files
+    of its srcs and data that its words pick: its preloads; less its ignore patterns (ignored),
+    the file that a path names, or the test files that Bun's scan of the directory a path names
+    finds, or the test files that its scan of its directory finds whose path holds a filter, or
+    all of those where it names neither (bun_scan, over the declared files). A file it names that
+    the target does not declare is not in its sandbox, so this target does not run it. Another
+    command whose first word is `bun` (a type check, a lint) is no test run: it reads only the
+    declared files it names. A command whose first word is another program, such as a shell
+    script, may run the test files of its data, as codegraph-text-test.sh does, so it gives None;
+    so does a capped run whose command this module cannot read, which graph_commands reports.
+    It reads no bunfig.toml: not its test preloads, which Bun loads too, nor a test root, which
+    would narrow Bun's scan.
+
+    It does not judge (Unjudged) a `bun test` command that gives a word these readers do not read
+    (bun_words), a flag of UNREAD_FLAGS, or a path that names none of the declared files before a
+    path that Bun scans only where no scan has met a file or directory (bun_scan): held_files says
+    what the inventory does then. manifest_text(path) is the text of the package.json at path, or
+    None. wrappers are the service wrappers that start `name` (bun_command)."""
+    if not graph.listed(name, "tags", r"\bbun-runner\b"):
+        return None
+    found = bun_command(graph, name, wrappers)
+    if found is None or found[1][:1] != ("bun",):
+        return None
+    directory, command = found[0], list(found[1])
+    declared = {path for path in map(path_of, graph.values(name, "srcs") + graph.values(name, "data"))
+                if path in tracked}
+    try:
+        words = command_words(command, manifest_text(str(PurePosixPath(directory) / "package.json")) or "{}")
+    except ValueError:
+        if graph.listed(name, "tags", r"\bbun-case-cap\b"):
+            return None
+        return {posixpath.normpath(posixpath.join(directory, word)) for word in command} & declared
+    paths, filters, rest = path_words(words)
+    unread = [flag for kind, flag, _, _ in bun_words(rest) if kind == "flag" and flag in UNREAD_FLAGS]
+    if unread:
+        raise Unjudged(f"{unread[0]} picks the files Bun runs in a way that this reader does not read")
+    _, excludes, preloads = track_words(rest)
+    scanned = bun_scan(declared, directory or ".", [
+        posixpath.normpath(posixpath.join(directory, path)) for path in paths] or [directory or "."])
+
+    def picked(path):
+        rel = posixpath.relpath(path, directory or ".")
+        if preloaded(rel, preloads):
+            return True
+        if ignored(rel, excludes):
+            return False
+        return path in scanned and (not filters or any(word in rel for word in filters))
+
+    return {path for path in declared if picked(path)}
+
+
+def held_files(graph, name, manifest_text, tracked, wrappers, problems):
+    """files_run, for bazel/test-inventory.sh. Where files_run does not judge the command (Unjudged),
+    the target holds none of its data and problems names it and why: the inventory fails, and counts
+    as run no file that Bun may not run."""
+    try:
+        return files_run(graph, name, manifest_text, tracked, wrappers)
+    except Unjudged as error:
+        problems.append(f"{name}: the inventory cannot tell which files its Bun command runs: {error}; so it "
+                        "counts none of the target's data as run")
+        return set()
 
 
 def effective(calls, command_default, target, *, previous):
@@ -421,13 +723,14 @@ def effective(calls, command_default, target, *, previous):
         yield call, timeout if bound is None else bound
 
 
-def compare_sources(path, prior, current, commands, caps, problems, *, table_bounds=None):
+def compare_sources(path, prior, current, commands, caps, problems, *, table_bounds=None, moved=None):
     if not commands:
         commands = [("", DEFAULT_MS, DEFAULT_MS)]
     comparisons = [
         (
             target,
-            {site(item): value for item, value in effective(prior, before, target, previous=True)},
+            moved_values(moved or {}, target, after)
+            | {site(item): value for item, value in effective(prior, before, target, previous=True)},
             {site(item): value for item, value in effective(current, after, target, previous=False)},
             after,
         )
@@ -446,7 +749,10 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
         if call["raw"] is not None and call.get("map") is None and (bound is None or not 0 < bound < 2**32):
             # Introducing change: a pre-existing opaque legacy registration can neither be
             # copied nor edited. New or changed declarations must be reviewable literals.
-            if not old or old["raw"] != call["raw"] or old.get("resolved") != call.get("resolved"):
+            if (
+                not old or old["raw"] != call["raw"] or old.get("resolved") != call.get("resolved")
+                or old.get("rawText") != call.get("rawText")
+            ):
                 problems.append(f"{where}: timeout must be a positive integer literal, got {call['raw']}")
             continue
         if mapping := call.get("map"):
@@ -658,6 +964,96 @@ def site(call):
     return call["kind"], call["key"]
 
 
+def declaration(call):
+    return call["kind"], tuple(json.loads(call["key"])[:-1]), call["text"]
+
+
+def allocate_moves(added, deleted, kept, unusable=frozenset(), runners=None):
+    base_runners, head_runners = runners if runners else ({}, {})
+    holders = defaultdict(list)
+    for path, answer in sorted(deleted.items()):
+        for index, call in enumerate(answer["calls"]):
+            holders[declaration(call)].append((path, index, call.get("plain")))
+    blocked = {declaration(call) for calls in kept.values() for call in calls}
+
+    def holder(call, taken, destination):
+        found = holders.get(declaration(call), [])
+        paths = {path for path, _, _ in found}
+        if not call.get("plain") or declaration(call) in blocked or len(paths) != 1 or paths & unusable:
+            return None
+        # A donor's limit may reach no more target registrations than it already had: a file two
+        # targets run would give each of them the one target's limit, which the comparison refuses.
+        if len(head_runners.get(destination, ())) > len(base_runners.get(next(iter(paths)), ())):
+            return None
+        return next(((path, index) for path, index, plain in found if plain and (path, index) not in taken), None)
+
+    used, moves, sources = set(), {}, {}
+    for path, calls in sorted(added.items()):
+        rows = [call for call in calls if call["kind"] not in ("default", "hook")]
+        sources[path] = set()
+        for call in rows:
+            found = holder(call, used, path)
+            if found is None:
+                sources[path].add(None)
+                continue
+            used.add(found)
+            sources[path].add(found[0])
+            moves.setdefault(path, {})[site(call)] = (deleted[found[0]], found[1])
+    for path, calls in sorted(added.items()):
+        if None in sources[path] or len(sources[path]) > 1:
+            continue
+        used_here = set()
+        for call in calls:
+            if call["kind"] not in ("default", "hook"):
+                continue
+            found = holder(call, used_here, path)
+            if found is None or (sources[path] and found[0] not in sources[path]):
+                continue
+            used_here.add(found)
+            moves.setdefault(path, {})[site(call)] = (deleted[found[0]], found[1])
+    return moves
+
+
+def moved_values(moved, target, after):
+    values, cache = {}, {}
+    for key, (answer, index) in moved.items():
+        if id(answer) not in cache:
+            cache[id(answer)] = prior_values(answer["calls"], target, answer.get("setterValue"))
+        values[key] = max(cache[id(answer)][index], after)
+    return values
+
+
+def prior_values(calls, target, setter_value=False):
+    def bound_of(call):
+        bound = call.get("map", {}).get(target) if call.get("map") is not None else call["literal"]
+        return call.get("resolved") if bound is None else bound
+
+    floor = min(
+        (bound_of(call) or 0 for call in calls if call["kind"] == "default" and not call.get("plain")),
+        default=None,
+    )
+    if setter_value:
+        floor = 0
+    timeout, values = DEFAULT_MS, []
+    for call in calls:
+        bound = bound_of(call)
+        if call["kind"] == "default" and call.get("plain"):
+            timeout = bound or 0
+        if bound is None:
+            values.append(timeout if floor is None else min(timeout, floor))
+        else:
+            values.append(bound)
+    return values
+
+
+def literal_rows(answer):
+    """The rows a scanned file registers under a literal name, or None where the file registers a
+    name the code computes: only a complete census of a file can prove a name went away, and a
+    file with a computed name has none, however many literal names it holds beside it."""
+    if not answer or answer.get("computedNames"):
+        return None
+    return answer.get("staticRows")
+
 
 def stale_source_rows(previous, current, existing):
     """Only a complete literal registration census can prove a name went away."""
@@ -698,9 +1094,6 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         changed = set(subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, "--"], text=True).split("\0"))
         introduced = has_trusted_base and _CHECK_PATH in old_files
         scope = registration_scope(changed, introduced=introduced)
-        if scope is not None and not scope:
-            print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
-            return
         manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
         if scope is None:
             relevant = source_candidates() | {path for path in changed if SOURCE.search(path)}
@@ -726,18 +1119,25 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             if any(graph.values(rule, "tags") and "bun-case-cap" in graph.values(rule, "tags") for rule in graph.tests()):
                 raise ValueError("no commands for Bun case-cap actions")
             return
-        old_commands = {
-            label: (directory, words)
-            for label, directory, words in graph_commands(previous_graph, old, problems)
-        } if previous_graph is not None else {}
+        old_commands = {}
+        commands_changed = False
+        new_targets = set()
+        if previous_graph is not None:
+            compared_commands = list(graph_commands(previous_graph, old, problems))
+            old_commands = {target: (directory, words) for target, directory, words in compared_commands}
+            commands_changed = sorted(compared_commands) != sorted(current_commands)
+            if scope is not None and not scope and not commands_changed and not problems:
+                print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
+                return
+            new_targets = {target for target, _, _ in current_commands} - old_commands.keys()
         old_exports, head_exports = workspace_exports(old), workspace_exports(head)
         preload_sources = set()
         file_commands = []
         for target, directory, words in current_commands:
             after = command_timeout(words)
-            before_dir, before_words = old_commands.get(target, (directory, words))
+            before_dir, before_words = old_commands.get(target, (directory, () if target in new_targets else words))
             before = command_timeout(before_words, enforce=False)
-            if after > before:
+            if target not in new_targets and after > before:
                 problems.append(f"{target}: --timeout rose from {before} to {after} ms")
             held = graph.sources(graph.deps([target]))
             members = {label[2:].replace(":", "/", 1).lstrip("/") for label in held}
@@ -745,7 +1145,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             new_preloads = preload_paths(directory, words, head, head_exports)
             preload_sources.update(old_preloads + new_preloads)
             file_commands.append((target, directory, words, before_dir, before_words, before, after, members, old_preloads, new_preloads))
-        if scope is not None and changed & preload_sources:
+        if scope is not None and (commands_changed or changed & preload_sources):
             scope = None  # Other sources can inherit the changed command default.
             preload_sources.update(source_candidates())
         additional = preload_sources - relevant
@@ -775,14 +1175,59 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             apply_bootstrap_bounds(path, scanned[source]["calls"], old_bounds)
         effective = []
         for target, directory, words, old_dir, old_words, before, after, members, old_preloads, new_preloads in file_commands:
-            old_limit = inherited_default(old_words, before, old_preloads, before_ids, scanned, historical=True)
-            new_limit = inherited_default(words, after, new_preloads, after_ids, scanned)
-            if new_limit > old_limit:
+            old_limit = inherited_default(old_words, before, old_preloads, before_ids, scanned, problems, historical=True)
+            base_preload_ids = None
+            if previous_graph is not None:
+                base_preload_ids = (
+                    {path: before_ids[path] for path in old_preloads if path in before_ids and path not in changed}
+                    if target in old_commands else {}
+                )
+            new_limit = inherited_default(words, after, new_preloads, after_ids, scanned, problems, base_preload_ids=base_preload_ids)
+            if target not in new_targets and new_limit > old_limit:
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
             effective.append((target, directory, words, old_dir, old_words, old_limit, new_limit, members))
+        # A new target has no earlier limit of its own: an existing row keeps the highest limit that a
+        # target of the base gave its file.
+        given = {}
+        reused = {
+            path for target, directory, words, *_, members in effective if target in new_targets
+            for path in members & before_ids.keys() if applies(path, directory, words)
+        }
+        for target, (directory, words) in old_commands.items():
+            ran = {path for path in reused if applies(path, directory, words)}
+            if ran:
+                limit = inherited_default(
+                    words, command_timeout(words, enforce=False), preload_paths(directory, words, old, old_exports),
+                    before_ids, scanned, problems, historical=True,
+                )
+                held = previous_graph.sources(previous_graph.deps([target]))
+                for path in ran & {label[2:].replace(":", "/", 1).lstrip("/") for label in held}:
+                    given[path] = max(given.get(path, 0), limit)
+        deleted = {path: scanned[key] for path, key in before_ids.items() if path not in head_files}
         checked = after_ids if scope is None else {
             path: key for path, key in after_ids.items() if path in scope
         }
+        added = {path: scanned[key]["calls"] for path, key in checked.items() if path not in old_files}
+        moves = {}
+        if deleted and added:
+            kept = {
+                path: scanned[key]["calls"] for path, key in before_ids.items() if path in head_files and path in changed
+            }
+            base_runners, head_runners = defaultdict(set), defaultdict(set)
+            for target, (directory, words) in old_commands.items():
+                for label in previous_graph.sources(previous_graph.deps([target])):
+                    path = label[2:].replace(":", "/", 1).lstrip("/")
+                    if path in deleted and applies(path, directory, words):
+                        base_runners[path].add(target)
+            for target, directory, words, old_dir, old_words, old_limit, new_limit, members in effective:
+                for path in members & added.keys():
+                    if applies(path, directory, words):
+                        head_runners[path].add(target)
+            moves = allocate_moves(
+                added, deleted, kept,
+                {path for path in deleted if old_tables.get(path) or path not in base_runners},
+                runners=(base_runners, head_runners),
+            )
         for path, key in checked.items():
             current = scanned[key]
             prior = scanned.get(before_ids.get(path), {"calls": [], "problems": []})
@@ -792,7 +1237,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             for target, directory, words, old_dir, old_words, before, after, members in effective:
                 if path not in members and target not in maps:
                     continue
-                comparison = (target, before, after)
+                comparison = (target, given.get(path, before) if target in new_targets else before, after)
                 if target in maps or (applies(path, directory, words) and applies(path, old_dir, old_words)):
                     direct.add(comparison)
                 elif not re.search(r"[._](?:test|spec)\.[cm]?[jt]sx?$", path):
@@ -801,15 +1246,16 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 comparisons = direct
             elif comparisons:
                 comparisons = {max(comparisons, key=lambda command: command[1])}
-            problems.extend(set(current["problems"]) - set(prior["problems"]))
+            problems.extend(current["problems"] if path in changed else set(current["problems"]) - set(prior["problems"]))
             compare_sources(
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
                 table_bounds=old_tables.get(path),
+                moved=moves.get(path),
             )
         for path in changed & by_file.keys():
-            prior = scanned.get(before_ids.get(path), {}).get("staticRows")
+            prior = literal_rows(scanned.get(before_ids.get(path)))
             current = (
-                scanned.get(after_ids.get(path), {}).get("staticRows") if path in head_files else []
+                literal_rows(scanned.get(after_ids.get(path))) if path in head_files else []
             )
             lost = set(stale_source_rows(prior, current, [case for _, case in by_file[path]]))
             for target, case in by_file[path]:

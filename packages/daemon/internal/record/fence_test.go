@@ -81,10 +81,14 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
-	if _, err := st.Pool().Exec(ctx, fenceSeed); err != nil {
+	if _, err := st.Pool().Exec(ctx, fenceSeed+`;
+		insert into task_issue_custody (issue) values ('B-1')`); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	trees, none := treelock.ForTrees("A"), treelock.None()
+	exclusive := treelock.Exclusive()
+	const outsideGrant = `insert into task_outside_grants (team_run, issue, task_key, attempt)
+		select team_run, 'REMOTE-1', 'work', gen_random_uuid() from task_issue_custody where issue = 'B-1'`
 	for _, write := range []fenceWrite{
 		{"tree: a row of A", &trees, []string{`update issues set title = 'a.' where key = 'A-1'`}, true},
 		{"tree: a row of B", &trees, []string{`update issues set title = 'b.' where key = 'B-1'`}, false},
@@ -113,6 +117,8 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"exclusive: a row", &trees, []string{`insert into dispatch_issue_refills (project) values ('TEST')`}, false},
 		{"project release under a tree scope", &trees, []string{`insert into project_releases (project, started_at, bound_at) values ('test', now(), now())`}, false},
 		{"project release without a fence", nil, []string{`insert into project_releases (project, started_at, bound_at) values ('test', now(), now())`}, true},
+		{"outside grant under an unrelated tree scope", &trees, []string{outsideGrant}, false},
+		{"outside grant with the exclusive barrier", &exclusive, []string{outsideGrant}, true},
 		{"open: a row", &trees, []string{`insert into processed_events (source, event_id) values ('github', 'e-1')`}, true},
 		{"outbox: a state_change row of B", &trees, []string{outboxRow("state_change", "B-1")}, true},
 		{"outbox: a supervise row of B", &trees, []string{outboxRow("supervise", "B-1")}, false},
@@ -129,6 +135,30 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 
 	if err := writeUnder(ctx, st, &trees, `drop trigger issues_tree_fence on issues`, `update issues set title = 'b.' where key = 'B-1'`); err != nil {
 		t.Fatalf("control: write B's issue with issues_tree_fence dropped: %v", err)
+	}
+}
+
+func TestTaskRetroCannotBeOpenedInAForeignTree(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	if _, err := st.Pool().Exec(ctx, fenceSeed+`;
+		insert into run_retros (issue, generation, tree, started_at)
+		select key, generation, tree, now() from issues where key in ('A-1','B-1')`); err != nil {
+		t.Fatal(err)
+	}
+	const open = `insert into task_retros (issue, generation, task, tree, retro_started_at, opened_at, bound_at, agent, entry)
+		select issue, generation, 'task', tree, now(), now(), now() + interval '1 day', 'implementer', 0
+		from run_retros where issue = `
+	trees := treelock.ForTrees("A")
+	for _, test := range []fenceWrite{
+		{"own tree", &trees, []string{open + `'A-1'`}, true},
+		{"foreign tree", &trees, []string{open + `'B-1'`}, false},
+		{"same foreign row without the scope", nil, []string{open + `'B-1'`}, true},
+	} {
+		if verdict := fenceVerdict(writeUnder(ctx, st, test.scope, "", test.writes...), test.passes); verdict != "" {
+			t.Errorf("%s: %s", test.name, verdict)
+		}
 	}
 }
 
@@ -151,8 +181,10 @@ func TestTruncatingAFencedTableNeedsTheExclusiveBarrier(t *testing.T) {
 		{"exclusive barrier", &exclusive, true},
 		{"nothing taken", nil, true},
 	} {
-		if verdict := fenceVerdict(writeUnder(ctx, st, tc.scope, "", `truncate issue_holds`), tc.passes); verdict != "" {
-			t.Errorf("truncate issue_holds with %s: %s", tc.name, verdict)
+		for _, table := range []string{"issue_holds", "task_outside_grants"} {
+			if verdict := fenceVerdict(writeUnder(ctx, st, tc.scope, "", `truncate `+table), tc.passes); verdict != "" {
+				t.Errorf("truncate %s with %s: %s", table, tc.name, verdict)
+			}
 		}
 	}
 }
@@ -182,9 +214,8 @@ func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
 		}
 	}
 	if err := writeUnder(ctx, st, &scope, "",
-		`update core_obligation_tables set now = 1 where core = 'workflow' and project = 'TEST'`,
-		`insert into core_outage_origins values ('workflow', 'TEST', 1, 'B-1')`); err != nil {
-		t.Fatalf("write the project row and an outage origin in another tree: %v", err)
+		`update core_obligation_tables set now = 1 where core = 'workflow' and project = 'TEST'`); err != nil {
+		t.Fatalf("write the project row in another tree: %v", err)
 	}
 }
 
@@ -206,7 +237,7 @@ insert into issue_plans (issue, generation, version, source, artifact_id, given_
 	values ('Z-9', 1, 1, 'owner', 'plan', 'architect', now());
 insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
 	values ('Z-9', 1, 't1', 1, 'one', 'waiting'), ('Z-9', 1, 't2', 1, 'two', 'waiting');
-insert into plan_steps (issue, generation, task, position, role, type) values ('Z-9', 1, 't2', 1, 'implementer', 'work')`
+insert into retained_task_roles (issue, generation, task, member, role, type) values ('Z-9', 1, 't2', row(1, false), 'implementer', 'work')`
 
 const orphanTable = `create table fence_orphans (issue text not null);
 insert into fence_orphans (issue) values ('C-1');
@@ -283,8 +314,8 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 		{name: "an issue of A holding a slot, under A", scope: a, write: `delete from issues where key = 'A-2'`, refuser: "slots"},
 		{name: "an outbox row of an issue with no record, under A", scope: a, write: `delete from outbox where issue = 'C-1'`, refuser: "outbox"},
 		{name: "a plan task of an issue with no record, under A", scope: a, write: `delete from plan_tasks where issue = 'Z-9' and task = 't1'`, refuser: "plan_tasks"},
-		{name: "a plan step of an issue with no record, under A", scope: a, write: `delete from plan_steps where issue = 'Z-9'`, refuser: "plan_steps"},
-		{name: "a plan step of an issue with no record, under None()", scope: none, write: `delete from plan_steps where issue = 'Z-9'`, refuser: "plan_steps"},
+		{name: "a plan step of an issue with no record, under A", scope: a, write: `delete from retained_task_roles where issue = 'Z-9'`, refuser: "retained_task_roles"},
+		{name: "a plan step of an issue with no record, under None()", scope: none, write: `delete from retained_task_roles where issue = 'Z-9'`, refuser: "retained_task_roles"},
 		{name: "an orphan of a key added NOT VALID, under A", scope: a, prepare: orphanTable, write: `delete from fence_orphans`, refuser: "fence_orphans"},
 		{name: "an orphan of a cycle of cascading keys, under A", scope: a, prepare: cycleTables, write: `delete from fence_cycle_a`, refuser: "fence_cycle_a"},
 		{name: "an issue of A, through a fenced table whose column ends in 0, under A", scope: a, prepare: argumentTables("col10"), write: `delete from issues where key = 'A-1'`, refuser: "fence_arg_leaf", passes: true},
@@ -332,21 +363,22 @@ func outboxRow(kind, issue string) string {
 }
 
 var openTables = map[string]string{
-	"processed_events":            "the intake's mark of each event it applied, by source and event id",
+	"processed_events":            "the intake's mark of each event it applied, by source and event id, and each published notice key with the closed-child check notice it keeps",
 	"dispatch_issues":             "the copy of Dispatch's issues and their blockers that a Dispatch read writes; the daemon's own record of an issue is issues'",
 	"dispatch_claims":             "the copy of Dispatch's claims, by issue key, that a Dispatch read writes",
 	"github_rate_installations":   "the GitHub App installations a token_command released, by installation id, which each daemon on the database writes and its rate messages read",
-	"blocker_merge_reads":         "the evidence a blocker's Dispatch and GitHub reads write, by project and blocker; the daemon's own record of an issue is issues'",
 	"intake_failures":             "a consumer's messages that failed, by consumer and stream sequence",
 	"state_publication":           "the project's last published state event, one row a project",
 	"state_published":             "the highest state sequence the outbox has published, one row a project, raised as the state lane finishes its rows",
+	"selected_claim_states":       "the state lane's last published role states, one row an issue, which a root's change rewrites for each issue whose shown worker rested on it, under the project's state_publication lock",
 	"admission_rank":              "admission's rank decision, one row a project, which each write keeps by its version (M6)",
+	"admission_blockers":          "the blockers Dispatch showed of the project's issues, one row a project, which only a holder of the admission lock writes",
 	"schema_version":              "the migrator's record of the migrations it applied",
 	"consumer_positions":          "each consumer's stream position, one row a consumer",
 	"leader":                      "one writer epoch per project, serialized by the project writer's epoch lock",
-	"intake_consumers":            "logical consumer names and their provisioning revisions",
+	"intake_consumers":            "the records of generated consumer names, not read or written by the daemon",
+	"role_epochs":                 "the highest epoch seen of each role's holder, the controller's too, which each write compares and raises in one statement",
 	"core_obligation_tables":      "the composed workflow's project row, locked before loading or carrying obligations",
-	"core_outage_origins":         "the originating issue of a project outage, serialized by the project obligation row's lock",
 	"kept_pull_request_facts":     "intake stores a fact under the pull request identity lock before its issue may be known",
 	"agent_conversations":         "the answer loop's per-session conversation records",
 	"answer_questions":            "the answer loop's independently claimed question deliveries",

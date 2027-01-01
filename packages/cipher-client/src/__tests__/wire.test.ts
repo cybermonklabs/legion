@@ -7,17 +7,25 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { writeDeviceLoginFile } from "../../test/device-logins";
 import { DeviceLoginIdentity } from "../device-login";
 import { newDpopKey } from "../dpop";
+import {
+  IDENTITY_OIDC,
+  IDENTITY_VAR,
+  MACHINE_TOKEN_FILE_VAR,
+  machineIdentity,
+} from "../environment";
 import { githubActionsIdentity } from "../github-actions-identity";
 import { metadataIdentity } from "../metadata-identity";
 import { projectedToken } from "../projected-token";
 import type { SubjectToken, TokenSource } from "../source";
 import { type BrokerToken, BrokerTokenClient } from "../token-client";
-import { BrokerRefusedError } from "../token-errors";
+import { isFinalRefusal } from "../token-errors";
 import {
   FORM_APPROVE,
   FORM_AS_OF,
   FORM_LAUNCHER_CREDENTIAL,
   FORM_LAUNCHER_CREDENTIAL_DECLINED,
+  FORM_PATHS,
+  FORM_REPLACES,
   FORM_SCOPE,
   TOKEN_PATH,
 } from "../wire";
@@ -37,6 +45,11 @@ const TOKEN_FIELD_NAMES = {
   credentialExpiresAt: "credential_expires_at",
   scope: "scope",
   approveRequest: "approve_request",
+  path: "envoy_path",
+  pathPlace: "envoy_path_place",
+  pathProblem: "envoy_path_problem",
+  listDiffers: "envoy_list_differs",
+  authority: "authority",
 } as const satisfies Record<keyof BrokerToken, string>;
 
 interface CorpusToken {
@@ -57,12 +70,15 @@ interface CorpusExchange {
     readonly claims: Record<string, unknown>;
   };
   readonly answer: { readonly status: number; readonly body: Record<string, unknown> };
-  readonly expect: {
-    readonly outcome: string;
-    readonly permanent?: boolean;
-    readonly token?: Record<string, unknown>;
-    readonly error_contains?: string;
-  };
+  readonly expect: CorpusOutcome;
+  readonly expect_typescript?: CorpusOutcome;
+}
+
+interface CorpusOutcome {
+  readonly outcome: string;
+  readonly permanent?: boolean;
+  readonly token?: Record<string, unknown>;
+  readonly error_contains?: string;
 }
 
 interface Corpus {
@@ -178,6 +194,16 @@ async function corpusSource(spec: CorpusToken, brokerUrl: string): Promise<Token
       const path = join(makeDirectory(), "token");
       await writeFile(path, `${spec.token}\n`, { mode: 0o600 });
       return projectedToken(path, "AGENT_SECRETS_MACHINE_TOKEN_FILE");
+    }
+    case "oidc-token-file": {
+      const path = join(makeDirectory(), "token");
+      await writeFile(path, `${spec.token}\n`, { mode: 0o600 });
+      const source = machineIdentity({
+        [IDENTITY_VAR]: IDENTITY_OIDC,
+        [MACHINE_TOKEN_FILE_VAR]: path,
+      });
+      if (source === undefined) throw new Error(`${IDENTITY_VAR}=${IDENTITY_OIDC} built no source`);
+      return source;
     }
     case "google-metadata":
       return metadataSource(spec.token);
@@ -310,8 +336,14 @@ function tokenAsCorpus(token: BrokerToken): Record<string, unknown> {
     } else if (name === "credential_expires_at") {
       if (value === null) continue;
       read[name] = (value as Date).toISOString().replace(/\.\d{3}Z$/, "Z");
-    } else if (name === "scope" && value === "") {
-      continue;
+    } else if (
+      ((name === "scope" ||
+        name === "envoy_path" ||
+        name === "envoy_path_problem" ||
+        name === "envoy_list_differs") &&
+        value === "") ||
+      ((name === "authority" || name === "envoy_path_place") && value === null)
+    ) {
     } else if (name === "approve_request") {
       const request = token.approveRequest;
       if (request === null) continue;
@@ -354,6 +386,8 @@ test("the wire corpus holds this client", async () => {
       scope: exchange.form[FORM_SCOPE],
       asOf: exchange.form[FORM_AS_OF],
       approveRequest: exchange.form[FORM_APPROVE] === "true",
+      paths: exchange.form[FORM_PATHS]?.split(" "),
+      replaces: exchange.form[FORM_REPLACES]?.split(" "),
       sleep: (_ms: number, signal?: AbortSignal) => {
         caller.abort();
         const { promise, resolve } = Promise.withResolvers<void>();
@@ -373,10 +407,11 @@ test("the wire corpus holds this client", async () => {
     }
     expect(broker.requests.length, `${exchange.name}: the client's trades`).toBe(1);
     checkRequest(exchange, broker.url, broker.requests[0] as StubRequest);
-    if (exchange.expect.outcome === "accept") {
+    const expected = exchange.expect_typescript ?? exchange.expect;
+    if (expected.outcome === "accept") {
       expect(refusal, `${exchange.name}: ${refusal}`).toBeUndefined();
       const got = tokenAsCorpus(token as BrokerToken);
-      const want = exchange.expect.token as Record<string, unknown>;
+      const want = expected.token as Record<string, unknown>;
       checkNames(
         `${exchange.name}: the token the client took`,
         Object.keys(want),
@@ -387,16 +422,14 @@ test("the wire corpus holds this client", async () => {
       }
       continue;
     }
-    expect(exchange.expect.outcome, `${exchange.name}: this suite knows accept and refuse`).toBe(
-      "refuse"
-    );
+    expect(expected.outcome, `${exchange.name}: this suite knows accept and refuse`).toBe("refuse");
     expect(token, `${exchange.name}: a refused trade hands its caller no identity at all`).toBe(
       undefined
     );
-    expect((refusal as Error).message).toContain(exchange.expect.error_contains as string);
+    expect((refusal as Error).message).toContain(expected.error_contains as string);
     expect(
-      refusal instanceof BrokerRefusedError && refusal.permanent,
+      isFinalRefusal(refusal),
       `${exchange.name}: only a refusal no later trade can cure stops a renewal loop, and an outage (a 408 or a 429) is not one`
-    ).toBe(exchange.expect.permanent as boolean);
+    ).toBe(expected.permanent as boolean);
   }
 });

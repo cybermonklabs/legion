@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// faultRole is the role both sessions claim. A role names its claim's key in the role bucket
-// (store.Registry.SetRoleWithPrevious writes the claim at the role itself).
 const faultRole = "lastseq-fault-role"
 
 // Row A4: two sessions claim one role the way POST /v1/roles/set claims it when it read the role
@@ -49,7 +47,6 @@ func TestLastSeqFaultTheRoleClaimBeforeLanding(t *testing.T) {
 	lastseqfault.Run(t, roleClaimCase(lastseqfault.BeforeLanding))
 }
 
-// roleClaimCase is row A4's case in shape.
 func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 	noRead := ""
 	if shape == lastseqfault.BeforeLanding {
@@ -60,13 +57,15 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 		Row:                "A4",
 		Writer:             asks.WriterListener,
 		Record:             fmt.Sprintf("a role's claim (store.Registry.SetRoleWithPrevious, internal/store/role_claim.go), %s", shape),
-		Owner:              "INFRA-7052",
+		Issue:              "INFRA-7052",
 		NamedOutcome:       "two sessions acting as one role's holder",
 		NamedOutcomeSource: "dispatch://INFRA-7052/spec#b-storage-expect-empty",
+		ControlsShow:       "two_holders",
 		NoRead:             noRead,
 		Account:            "$G",
 		Stream:             "KV_" + bus.RoleClaimBucket,
-		Subject:            "$KV." + bus.RoleClaimBucket + "." + faultRole,
+		Subject:            claimSubject,
+		Reads:              []string{claimSubject},
 		Shape:              shape,
 		Provision: func(t *testing.T, rig *lastseqfault.Rig) {
 			conn := bustest.Fixture(testnats.Connect(t, rig.Cluster.URL()))
@@ -82,7 +81,6 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 				}
 			}
 		},
-		EveryCopyOnMemoryFilesystem: true,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, _ lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			first, firstRegistry := claimant(t, rig, 1, "session-a")
 			second, secondRegistry := claimant(t, rig, 2, "session-b")
@@ -98,18 +96,26 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 	}
 }
 
-// roleClaimExpect is what A4's planted controls show where it is not the default, by shape. A4's
-// harm of Envoy's code, the first claim lost under the second's write, is in asks.Declared.
+const claimSubject = "$KV." + bus.RoleClaimBucket + "." + faultRole
+
 var roleClaimExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
 	lastseqfault.AfterLanding: {
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:   {Harms: []string{"two_holders", "lost"}},
 		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}: {
-			None: "the second claim reads the first one and writes nothing, so no write's answer meets the fault for the planted claim to act on",
+			None:       "the second claim reads the first one and writes nothing, so no write's answer meets the fault for the planted claim to act on",
+			EveryBuild: true,
 		},
+	},
+	lastseqfault.BeforeLanding: {
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}:                                       {Harms: []string{"two_holders", "lost"}},
 	},
 }
 
-// readClaims reads faultRole's claim through each contender's registry, and answers each reading,
-// naming the contender whose session the claim names.
 func readClaims(ctx context.Context, registries map[string]*store.Registry, contenders ...*lastseqfault.Contender) []lastseqfault.Reading {
 	sessions := map[string]string{}
 	for _, who := range contenders {
@@ -131,11 +137,8 @@ func readClaims(ctx context.Context, registries map[string]*store.Registry, cont
 	return readings
 }
 
-// sessionOf is the session a contender's connection name names.
 func sessionOf(name string) string { return name[len("lastseqfault-"):] }
 
-// claimant is session's claim of faultRole, through a registry of its own on a connection to the
-// rig's member for contender n, and that registry.
 func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*lastseqfault.Contender, *store.Registry) {
 	t.Helper()
 	name := "lastseqfault-" + session
@@ -171,7 +174,7 @@ func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*last
 		},
 		Gate: func(ctx context.Context) (bool, string) {
 			record := store.Interest{SessionID: session, MachineID: machine, Topics: []string{contracts.RoleTopicPrefix + faultRole}}
-			renewal, err := reg.RenewRoleClaims(ctx, session, instance, record, time.Now().UnixMilli(), nil, nil, nil)
+			renewal, err := reg.RenewRoleClaims(ctx, session, instance, record, time.Now().UnixMilli(), nil, store.HolderStatement{})
 			switch {
 			case err != nil:
 				return false, "its renewal failed: " + err.Error()

@@ -37,7 +37,16 @@ func (s *Postgres) GoalChecks(ctx context.Context, tx pgx.Tx, project string) (m
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `select `+goalCheckColumns+` from goal_checks where project = $1`, project)
+	return goalChecks(ctx, tx, "", project)
+}
+
+// GoalChecksOfIssue reads of one issue what GoalChecks reads of its project.
+func (s *Postgres) GoalChecksOfIssue(ctx context.Context, tx pgx.Tx, project, issue string) (map[string]GoalCheck, error) {
+	return goalChecks(ctx, tx, " and issue = $2", project, issue)
+}
+
+func goalChecks(ctx context.Context, tx pgx.Tx, of, project string, more ...any) (map[string]GoalCheck, error) {
+	rows, err := tx.Query(ctx, `select `+goalCheckColumns+` from goal_checks where project = $1`+of, append([]any{project}, more...)...)
 	if err != nil {
 		return nil, fmt.Errorf("read the goals of %s: %w", project, err)
 	}
@@ -114,11 +123,11 @@ func endGoalChecks(ctx context.Context, tx pgx.Tx, scope, key string) ([]Dropped
 
 const goalCheckNoticeRow = `outbox.kind = 'notice' and outbox.payload->>'kind' = 'goal-check'`
 
-func (s *Postgres) GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, issue, opening string, except int64) (bool, error) {
+func (s *Postgres) GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, issue, opening string) (bool, error) {
 	var pending bool
 	err := tx.QueryRow(ctx, `select exists (
-		select 1 from outbox where issue = $1 and `+goalCheckNoticeRow+` and payload->'goalCheck'->>'opening' = $2 and id <> $3
-	)`, issue, opening, except).Scan(&pending)
+		select 1 from outbox where issue = $1 and `+goalCheckNoticeRow+` and payload->'goalCheck'->>'opening' = $2
+	)`, issue, opening).Scan(&pending)
 	if err != nil {
 		return false, fmt.Errorf("read pending goal check of %s: %w", issue, err)
 	}

@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const slackSeedFixture = `{"client_id":"1601185624273.8899143856786","token_url":"https://slack.com/api/oauth.v2.user.access","resource":"https://mcp.slack.com","refresh_token":"xoxe-1-test"}`
@@ -74,10 +76,6 @@ const (
 	slackRefresh2 = "xoxe-1-R2"
 	slackRefresh3 = "xoxe-1-R3"
 )
-
-type slackTransport func(*http.Request) (*http.Response, error)
-
-func (fn slackTransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 type slackTestSealer struct {
 	cipher.AEAD
@@ -168,7 +166,7 @@ func newSlackFixture(t *testing.T) *slackFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	httpClient := &http.Client{Transport: slackTransport(func(r *http.Request) (*http.Response, error) {
+	httpClient := &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "slack.com" && r.URL.Host != addr.Host {
 			return nil, errors.New("unexpected fixture host")
 		}
@@ -192,6 +190,23 @@ func slackFixtureArm(t *testing.T) WaitArm {
 			end = own
 		}
 		return context.WithDeadline(ctx, end)
+	}
+}
+
+func (f *slackFixture) recordBounds() func() []time.Duration {
+	arm := f.minter.WaitArm
+	var mu sync.Mutex
+	var bounds []time.Duration
+	f.minter.WaitArm = func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		mu.Lock()
+		bounds = append(bounds, bound)
+		mu.Unlock()
+		return arm(ctx, bound)
+	}
+	return func() []time.Duration {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(bounds)
 	}
 }
 
@@ -420,11 +435,15 @@ func TestSlackLoginOkFalseIsNotATokenAnswer(t *testing.T) {
 	f.serveRefresh = func(_ int, w http.ResponseWriter) {
 		_, _ = io.WriteString(w, `{"ok":false,"error":"invalid_refresh_token"}`)
 	}
-	for range 2 {
+	bounds := f.recordBounds()
+	for mint := range 2 {
 		got, err := f.minter.Mint(t.Context(), f.req)
 		expectSlackError(t, got, err, ErrMintRefused)
 		if !strings.Contains(err.Error(), "needs a new sign-in: invalid_refresh_token") {
 			t.Fatal(err)
+		}
+		if want := []time.Duration{20 * time.Second, 25 * time.Second, 5 * time.Second, 5 * time.Second}; mint == 0 && !slices.Equal(bounds(), want) {
+			t.Fatalf("the refused refresh bounded its source lock, its refresh, its call and its settle by %v, want %v", bounds(), want)
 		}
 	}
 	row := f.row()
@@ -438,6 +457,7 @@ func TestSlackLoginStoresBeforeAnswering(t *testing.T) {
 	t.Parallel()
 	f := newSlackFixture(t)
 	f.sealer.failSeal.Store(1)
+	bounds := f.recordBounds()
 	got, err := f.minter.Mint(t.Context(), f.req)
 	expectSlackError(t, got, err, ErrMintUpstream)
 	waitSlack(t, func() bool {
@@ -447,8 +467,63 @@ func TestSlackLoginStoresBeforeAnswering(t *testing.T) {
 	if row := f.row(); row.marker || row.count != 1 || row.digest != fixtureSlackDigest(slackRefresh1) {
 		t.Fatal("late store did not commit the pair")
 	}
+	late := 0
+	for _, bound := range bounds() {
+		if bound == 10*time.Second {
+			late++
+		}
+	}
+	if late != 1 {
+		t.Fatalf("the mint and its late store took the bounds %v, want the late store's 10 s once", bounds())
+	}
 	f.expectMint(slackAccess1)
 	f.expectForms("xoxe-1-test")
+}
+
+func TestSlackSourceLockWaitsUnderTheShippedLimitWithNoGiveUpSet(t *testing.T) {
+	t.Parallel()
+	const source = "fixture/slack"
+	ctx := testwait.Context(t)
+	st := storetest.Open(t)
+	db := st.SecretStoreDatabase()
+	lockTimedOut := func(err error) bool { return err != nil && strings.Contains(err.Error(), "SQLSTATE 55P03") }
+	second := make(chan error, 1)
+	if err := db.InTx(ctx, func(holder secretstore.Tx) error {
+		if err := lockSlackSource(ctx, holder, source, nil); err != nil {
+			return err
+		}
+		var limit string
+		var holderPID int32
+		if err := holder.QueryRow(ctx, `select current_setting('lock_timeout'), pg_backend_pid()`).Scan(&limit, &holderPID); err != nil {
+			return err
+		}
+		if limit != "20s" {
+			t.Errorf("the source's lock waits under lock_timeout %s, want 20s", limit)
+		}
+		asked := time.Now()
+		go func() {
+			second <- db.InTx(ctx, func(tx secretstore.Tx) error { return lockSlackSource(ctx, tx, source, nil) })
+		}()
+		testwait.Until(t, "a second caller to wait for the source's lock", func() ([]int32, bool) {
+			select {
+			case err := <-second:
+				second <- err
+				if waited := time.Since(asked); !lockTimedOut(err) || waited < 20*time.Second {
+					t.Fatalf("a second caller ended with %v after %s while the first held the source's lock, want it to wait until its 20s lock_timeout (SQLSTATE 55P03)", err, waited)
+				}
+				return nil, true
+			default:
+			}
+			waiting := storetest.LockWaitersBehind(t, st.Pool, uint32(holderPID))
+			return waiting, len(waiting) == 1
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the second caller to end once the first let the lock go", second); err != nil && !lockTimedOut(err) {
+		t.Fatalf("the second caller ended with %v once the first let the source's lock go, want the lock or SQLSTATE 55P03", err)
+	}
 }
 
 func TestSlackLoginStoreFailureOnOneBrokerKeepsOneChain(t *testing.T) {
@@ -830,7 +905,7 @@ func TestSlackLoginDoesNotForwardTheRefreshTokenOnRedirect(t *testing.T) {
 		w.WriteHeader(http.StatusTemporaryRedirect)
 	}
 	original := f.minter.HTTP.Transport
-	f.minter.HTTP.Transport = slackTransport(func(r *http.Request) (*http.Response, error) {
+	f.minter.HTTP.Transport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "slack.com" {
 			return original.RoundTrip(r)
 		}
@@ -1006,7 +1081,7 @@ func TestSlackLoginWaiterChecksTheTokenStoredByAnotherReplica(t *testing.T) {
 	b := f.replica()
 	b.onWait = sync.OnceFunc(func() { close(waiting) })
 	original := b.HTTP.Transport
-	b.HTTP = &http.Client{Transport: slackTransport(func(r *http.Request) (*http.Response, error) {
+	b.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/api/auth.test" && r.Header.Get("Authorization") == "Bearer "+slackAccess2 {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":false,"error":"token_revoked"}`))}, nil
 		}

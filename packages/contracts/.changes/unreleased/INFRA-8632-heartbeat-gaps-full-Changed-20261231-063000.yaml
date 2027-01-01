@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Unknown mail in the answer to a heartbeat has no `gaps_full` any more, in the TypeScript and in the Go codec.
+  The read service always finds room in a session's record for the gap of a lost list or mailbox, so a
+  heartbeat never has to say that there is none. A page and the refusal of `list` keep the field.
+time: 2026-12-31T06:30:00Z
+custom:
+  Issue: INFRA-8632

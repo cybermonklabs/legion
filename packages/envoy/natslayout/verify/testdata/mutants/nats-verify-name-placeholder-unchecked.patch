@@ -1,0 +1,18 @@
+# nats-verify-name-placeholder-unchecked: the verifier judges a layout whose names hold a mapping placeholder, each name as written.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/catchup-session-import-of-a-placeholder
+# must fail: TestTheVerifierRefuses/catchup-session-import-of-a-placeholder-at-containment
+# must fail: TestTheVerifierRefuses/catchup-session-stream-under-a-placeholder-prefix
+# must fail: TestTheVerifierRefuses/catchup-session-stream-under-a-placeholder-prefix-at-containment
+# must fail: TestAPlaceholderInAnyNameOfALayoutIsRefused
+--- a/packages/envoy/natslayout/verify/verify.go
++++ b/packages/envoy/natslayout/verify/verify.go
+@@ -226,7 +226,7 @@
+ // that passes. A layout with a placeholder in a name draws NamePlaceholders' refusals alone, since
+ // every other rule judges a name as written.
+ func Check(in Input) []Refusal {
+-	if refusals := NamePlaceholders(in.Layout); len(refusals) > 0 {
++	if refusals := NamePlaceholders(in.Layout); len(refusals) > 0 && false {
+ 		return refusals
+ 	}
+ 	if in.rows == nil {

@@ -54,7 +54,7 @@ func planVersionDocs(cfg runConfig, sf seedFile) []docVersions {
 }
 
 func runPlanDocs(args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("plan-docs", flag.ExitOnError)
+	fs := newCommandFlagSet("plan-docs", flag.ExitOnError)
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	events := fs.Float64("events", -1, "the step's events per second (required)")
 	sessions := fs.Int("sessions", -1, "the step's sessions (required)")
@@ -65,7 +65,9 @@ func runPlanDocs(args []string, out io.Writer) error {
 	rngSeed := fs.Uint64("rng-seed", 1, "the step's seed of the event schedule")
 	top := fs.Int("top", 20, "documents to print, the most written first")
 	asJSON := fs.Bool("json", false, "print a JSON array: each document's artifact id and its planned edits, uploads and versions")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

@@ -1,20 +1,23 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
+import { logFields } from "../../scripts/dispatch-log-line";
+
 export interface ServerLine {
   readonly line: string;
   readonly msg: string;
   readonly fields: Readonly<Record<string, string>>;
+  readonly exactTime: boolean;
 }
 
 export function parseServerLine(line: string): ServerLine | undefined {
+  const parsed = logFields(line);
+  if (typeof parsed?.time !== "string" || typeof parsed.message !== "string") return undefined;
   const fields: Record<string, string> = {};
-  const field = /([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)/g;
-  for (const [, key, raw] of line.matchAll(field)) {
-    fields[key] = raw.startsWith('"') ? (JSON.parse(raw) as string) : raw;
+  for (const [key, value] of Object.entries(parsed)) {
+    fields[key] = typeof value === "string" ? value : JSON.stringify(value);
   }
-  if (fields.time === undefined || fields.msg === undefined) return undefined;
-  return { fields, line, msg: fields.msg };
+  return { exactTime: line.startsWith("{"), fields, line, msg: parsed.message };
 }
 
 interface OwedEvent {
@@ -43,6 +46,11 @@ interface Owed {
   readonly perRead: boolean;
 }
 
+// The server's log hides the slug of a document in the address of a node.
+function loggedNode(node: string): string {
+  return node.replace(/^([A-Z][A-Z0-9]{1,9}(?:-\d+)?|agent\/[^/]+)\/[^/#]+/, "$1/{slug}");
+}
+
 function owedLogs(value: unknown, found: Owed[] = []): Owed[] {
   if (Array.isArray(value)) {
     for (const item of value) owedLogs(item, found);
@@ -64,9 +72,9 @@ function owedLogs(value: unknown, found: Owed[] = []): Owed[] {
       owed.events !== null && typeof owed.events === "object"
         ? Object.values(owed.events as Record<string, OwedEvent | null>)
         : [];
-    const reads = (owed.reads ?? []).filter(
-      (read): read is OwedRead => typeof read.node === "string"
-    );
+    const reads = (owed.reads ?? [])
+      .filter((read): read is OwedRead => typeof read.node === "string")
+      .map((read) => ({ ...read, node: loggedNode(read.node) }));
     found.push({
       absent: Array.isArray(owed.absent) ? owed.absent.map(String) : [],
       events: events.filter((event): event is OwedEvent => event !== null),
@@ -161,14 +169,14 @@ function serverLines(log: string): (ServerLine & { lineNumber: number })[] {
   });
 }
 
-function timestampInterval(time: string): Interval | undefined {
+function timestampInterval(time: string, exact: boolean): Interval | undefined {
   const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)$/.exec(time);
   if (match === null) return undefined;
   const [, seconds, fraction = "", zone] = match;
   const epoch = Date.parse(`${seconds}${zone}`);
   if (!Number.isFinite(epoch)) return undefined;
   const start = BigInt(epoch) * 1_000_000n + BigInt(fraction.padEnd(9, "0"));
-  return { end: start + 10n ** BigInt(9 - fraction.length), start };
+  return { end: start + (exact ? 1n : 10n ** BigInt(9 - fraction.length)), start };
 }
 
 function requestInterval(read: OwedRead): Interval | undefined {
@@ -284,7 +292,7 @@ export function matchOwedLines(report: unknown, log: string): MatchedEvent[] {
   }
   const obligations = [...pending.values()];
   for (const line of serverLines(log)) {
-    const time = timestampInterval(line.fields.time);
+    const time = timestampInterval(line.fields.time, line.exactTime);
     const record: MatchedRecord = {
       line: line.line,
       lineNumber: line.lineNumber,
@@ -390,10 +398,10 @@ export function matchAbsentLines(report: unknown, log: string): AbsentEvent[] {
           const interval = read === undefined ? undefined : requestInterval(read);
           const node = read?.node;
           const owedSomewhere = owing.has(`${message}\n${node}`);
-          const logged = lines.filter(({ fields, msg }) => {
+          const logged = lines.filter(({ exactTime, fields, msg }) => {
             if (msg !== message || fields.node !== node) return false;
             if (!owedSomewhere) return true;
-            const time = timestampInterval(fields.time);
+            const time = timestampInterval(fields.time, exactTime);
             return interval === undefined || time === undefined || overlaps(time, interval);
           });
           absent.push({

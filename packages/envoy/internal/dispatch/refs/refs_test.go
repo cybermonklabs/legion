@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -195,7 +196,7 @@ func TestABlockTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 			createReferenceProject(t, tx, "ACME")
 			citer, _ := createReferenceArtifact(t, tx, "", "ACME", "citer")
 			citingBlock := random(t, text.MaxBlockIDBytes)
-			blocks := []model.ArtifactBlock{{ID: citingBlock, Type: "paragraph", From: 0, To: len(markdown)}}
+			blocks := []pmdoc.BlockOffset{{ID: citingBlock, Type: "paragraph", From: 0, To: len(markdown)}}
 			if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{}); err != nil {
 				t.Fatalf("write the reference at the bound from a block of %d bytes: %v", text.MaxBlockIDBytes, err)
 			}
@@ -269,7 +270,7 @@ func TestEveryTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 		t.Fatalf("write the references at the bound from a document: %v", err)
 	}
 	citingBlock := random(t, text.MaxBlockIDBytes)
-	blocks := []model.ArtifactBlock{{ID: citingBlock, Type: "paragraph", From: 0, To: len(markdown)}}
+	blocks := []pmdoc.BlockOffset{{ID: citingBlock, Type: "paragraph", From: 0, To: len(markdown)}}
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("write the references at the bound from a block of %d bytes: %v", text.MaxBlockIDBytes, err)
 	}
@@ -384,6 +385,20 @@ func readProvenance(t *testing.T, database *store.Store, fromKind, fromID string
 		t.Fatalf("iterate provenance: %v", err)
 	}
 	return got
+}
+
+func replaceRefs(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, whole bool) ([]Target, error) {
+	replacement, err := PlanReplace(ctx, tx, fromKind, fromID, found, insertedAt)
+	if err != nil {
+		return nil, err
+	}
+	if whole {
+		replacement = replacement.SettlingForms()
+	}
+	if err := writeReplacement(ctx, tx, replacement); err != nil {
+		return nil, err
+	}
+	return replacement.Changed(), nil
 }
 
 func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body string, eventID int64, insertedAt *time.Time) {
@@ -527,7 +542,7 @@ func TestReferencedByIncludesArtifactSources(t *testing.T) {
 		t.Fatalf("commit fixture: %v", err)
 	}
 
-	got, err := ReferencedBy(ctx, database.Pool, model.Actor{}, d2RefKey, text.Origins{})
+	got, err := ReferencedBy(ctx, database.Pool, model.ServerReader, d2RefKey, text.Origins{})
 	if err != nil {
 		t.Fatalf("read artifact sources: %v", err)
 	}
@@ -552,7 +567,7 @@ func TestReferencedByListsAnAskCitingFromItsParts(t *testing.T) {
 	writeAskAnswer(t, tx, &ask, "bob", []string{"gRPC"}, "Ship it, as dispatch://"+refKey+" says.")
 	indexAskPartsAt(t, tx, ask, 1)
 
-	got, err := ReferencedBy(ctx, tx, model.Actor{}, refKey, text.Origins{})
+	got, err := ReferencedBy(ctx, tx, model.ServerReader, refKey, text.Origins{})
 	if err != nil {
 		t.Fatalf("read the citers of %s: %v", refKey, err)
 	}
@@ -582,21 +597,21 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	insertReference(t, tx, "comment", commentID, "future", "x#y")
 	insertReference(t, tx, "future", "x#y", "issue", "OPS-1")
 
-	incoming, err := Edges(ctx, tx, model.Actor{}, Query{Direction: "in", Kind: "issue", ID: "CORE-1", Kinds: []string{"mentions"}})
+	incoming, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "CORE-1", Kinds: []string{"mentions"}})
 	if err != nil {
 		t.Errorf("read CORE-1 backlinks: %v", err)
 	} else if len(incoming) != 1 || incoming[0].Kind != "mentions" || incoming[0].Direction != "in" || incoming[0].Node.Kind != "comment" || incoming[0].Node.ID != commentID {
 		t.Errorf("CORE-1 backlinks = %#v; want only the mention from comment %q", incoming, commentID)
 	}
 
-	outgoing, err := Edges(ctx, tx, model.Actor{}, Query{Direction: "out", Kind: "comment", ID: commentID})
+	outgoing, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "out", Kind: "comment", ID: commentID})
 	if err != nil {
 		t.Errorf("read comment links: %v", err)
 	} else if len(outgoing) != 1 || outgoing[0].Kind != "mentions" || outgoing[0].Direction != "out" || outgoing[0].Node.Kind != "issue" || outgoing[0].Node.ID != "CORE-1" {
 		t.Errorf("comment links = %#v; want only the mention of CORE-1", outgoing)
 	}
 
-	unknownOnly, err := Edges(ctx, tx, model.Actor{}, Query{Direction: "in", Kind: "issue", ID: "OPS-1"})
+	unknownOnly, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "OPS-1"})
 	if err != nil {
 		t.Errorf("read OPS-1 backlinks: %v", err)
 	} else if unknownOnly == nil || len(unknownOnly) != 0 {
@@ -717,8 +732,13 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 	createReferenceIssue(t, tx, "CORE-1", "CORE")
 	specID, specKey := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
 	runbookID, runbookKey := createReferenceArtifact(t, tx, "", "CORE", "runbook")
-	askID, commentID, messageID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	askID, commentID, messageID, runbookAskID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	insertItemWithID(t, tx, ItemAsk, askID, "CORE-1")
+	if _, err := tx.Exec(ctx, `
+		insert into asks (id, artifact_id, author, question) values ($1, $2, '{"kind":"user","id":"alice"}', 'Which runbook?')
+	`, runbookAskID, runbookID); err != nil {
+		t.Fatalf("ask on the runbook: %v", err)
+	}
 	insertItemWithID(t, tx, ItemComment, commentID, "CORE-1")
 	insertItemWithID(t, tx, ItemMessage, messageID, "CORE-1")
 
@@ -747,6 +767,9 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 		{"a block of that message", blockOf(ItemMessage, messageID), []model.ChangedReference{issue}},
 		{"a document of a project, which no issue holds", Target{Kind: "artifact", ID: runbookKey}, []model.ChangedReference{
 			{Kind: "artifact", ID: runbookID, Ref: "dispatch://CORE/artifact/runbook"},
+		}},
+		{"an ask on that document", Target{Kind: "ask", ID: runbookAskID}, []model.ChangedReference{
+			{Kind: "ask", ID: runbookAskID, ArtifactID: &runbookID, Project: new("CORE")},
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -812,6 +835,9 @@ func changedLines(references []model.ChangedReference) []string {
 		}
 		if reference.Ref != "" {
 			line += " ref " + reference.Ref
+		}
+		if reference.Project != nil {
+			line += " project " + *reference.Project
 		}
 		lines[index] = line
 	}

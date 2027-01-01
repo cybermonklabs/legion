@@ -1,9 +1,14 @@
+//go:build testhooks
+
 package cistore
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const verifyHeld = "checks verify request held; Dispatch read that GitHub still runs a check suite of the head"
@@ -62,6 +68,7 @@ func holdCached(t *testing.T, writer *Writer, s *Store, fake *clocktest.Fake, re
 
 // If this test fails because it is brittle, delete it.
 func TestARequestDispatchHoldsLogsNoErrorUntilItStopsHolding(t *testing.T) {
+	t.Parallel()
 	const minute = time.Minute
 	for _, tc := range []struct {
 		name         string
@@ -115,6 +122,7 @@ func TestARequestDispatchHoldsLogsNoErrorUntilItStopsHolding(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestATakeoverCountsNoHoldWrittenBeforeIt(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -153,6 +161,7 @@ func TestATakeoverCountsNoHoldWrittenBeforeIt(t *testing.T) {
 }
 
 func TestAHoldWritesOnlyANewerHoldOnARecordTheBucketHolds(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -185,8 +194,362 @@ func TestAHoldWritesOnlyANewerHoldOnARecordTheBucketHolds(t *testing.T) {
 	}
 }
 
+func TestVerifyPlacesReadsEachRequestsHoldFromItsRecordWhicheverProcessWroteIt(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := verifyFake()
+	s := openVerifyingStore(t, conn, fake)
+	holder := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+	other := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+	third := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+	stream := streamOf(t, holder)
+	ctx := context.Background()
+	request := contracts.CIVerifyRequest{Head: verifyHead, Revision: 5, Stream: stream}
+	noRecord := contracts.CIVerifyRequest{Head: contracts.CIHead{Owner: "verify", Repo: "requests", Number: "2", SHA: "0123456789abcdef0123456789abcdef01234567"}, Revision: 7, Stream: stream}
+	holds := func(writer *Writer, requests ...contracts.CIVerifyRequest) []time.Time {
+		t.Helper()
+		places, err := writer.VerifyPlaces(ctx, requests)
+		if err != nil {
+			t.Fatalf("VerifyPlaces: %v", err)
+		}
+		held := make([]time.Time, len(places))
+		for i, place := range places {
+			held[i] = place.Held
+		}
+		return held
+	}
+
+	readyHead(t, s)
+	if got := holds(third, request, noRecord); !got[0].IsZero() || !got[1].IsZero() {
+		t.Fatalf("before any hold the records answered %v, want no hold of either request", got)
+	}
+	held := time.UnixMilli(fake.Now().UnixMilli())
+	if marked, err := holder.MarkHeld(ctx, verifyHead, request.Revision, stream); err != nil || !marked {
+		t.Fatalf("a hold of request %d: marked %v, %v", request.Revision, marked, err)
+	}
+	if got := holds(other, request, noRecord); !got[0].Equal(held) || !got[1].IsZero() {
+		t.Fatalf("the other process read the holds %v, want request %d held at %v, as the record holds it, and none of a head with no record", got, request.Revision, held)
+	}
+	for _, unheld := range []contracts.CIVerifyRequest{
+		{Head: verifyHead, Revision: request.Revision + 1, Stream: stream},
+		{Head: verifyHead, Revision: request.Revision, Stream: stream + 1},
+	} {
+		if got := holds(third, unheld); !got[0].IsZero() {
+			t.Fatalf("a request at revision %d of stream %d, which the record's hold is not of, read held at %v", unheld.Revision, unheld.Stream, got[0])
+		}
+	}
+
+	fake.Advance(30 * time.Second)
+	again := time.UnixMilli(fake.Now().UnixMilli())
+	if marked, err := holder.MarkHeld(ctx, verifyHead, request.Revision, stream); err != nil || !marked {
+		t.Fatalf("a second hold of request %d: marked %v, %v", request.Revision, marked, err)
+	}
+	if got := holds(holder, request); !got[0].Equal(again) {
+		t.Fatalf("the process that held request %d again read its hold at %v, want %v", request.Revision, got[0], again)
+	}
+}
+
+func TestVerifyPlacesRefreshesAnAbsentHoldAnotherProcessWroteBeforeFreshnessExpires(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := verifyFake()
+	s := openVerifyingStore(t, conn, fake)
+	readyHead(t, s)
+	reader := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+	holder := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+	request := contracts.CIVerifyRequest{Head: verifyHead, Revision: 5, Stream: streamOf(t, reader)}
+	requests := []contracts.CIVerifyRequest{request}
+	if places, err := reader.VerifyPlaces(t.Context(), requests); err != nil || len(places) != 1 || !places[0].Held.IsZero() {
+		t.Fatalf("before any held answer the record is placed as %+v, %v; want no hold", places, err)
+	}
+	fake.Advance(time.Second)
+	held := time.UnixMilli(fake.Now().UnixMilli())
+	if marked, err := holder.MarkHeld(t.Context(), request.Head, request.Revision, request.Stream); err != nil || !marked {
+		t.Fatalf("the other process's held answer: marked %v, %v", marked, err)
+	}
+
+	places, err := reader.VerifyPlaces(t.Context(), requests)
+
+	if err != nil || len(places) != 1 || !places[0].Held.Equal(held) {
+		t.Fatalf("after the other process held the answer, placement = %+v, %v; want the record's hold at %s despite the one-second-old cached absence", places, err, held)
+	}
+}
+
+type laggingPlacementGets struct {
+	jetstream.KeyValue
+	key   string
+	entry jetstream.KeyValueEntry
+}
+
+func (g laggingPlacementGets) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+	if key != g.key {
+		return g.KeyValue.Get(ctx, key)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if g.entry == nil {
+		return nil, jetstream.ErrKeyNotFound
+	}
+	return g.entry, nil
+}
+
+func TestVerifyPlacesUsesTheLatestHeldTimestampWhenDirectReadsLag(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		absent bool
+	}{
+		{name: "an earlier held record"},
+		{name: "an absent record", absent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			fake := verifyFake()
+			s := openVerifyingStore(t, conn, fake)
+			readyHead(t, s)
+			holder := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			revision, err := s.requestVerify(t.Context(), verifyHead, 1, "")
+			if err != nil {
+				t.Fatalf("write the verify request: %v", err)
+			}
+			request := listedRequest(t, holder, revision)
+			if listed, written, ok, err := holder.VerifyRequest(verifyHead); err != nil || !ok || listed != request {
+				t.Fatalf("the holder's request = %+v, %t, %v; want %+v", listed, ok, err, request)
+			} else {
+				fake.Set(written.Truncate(time.Millisecond).Add(time.Minute))
+			}
+			earlier := fake.Now()
+			if marked, err := holder.MarkHeld(t.Context(), request.Head, request.Revision, request.Stream); err != nil || !marked {
+				t.Fatalf("write the earlier hold: marked %t, %v", marked, err)
+			}
+			stale, err := s.kv().WatchHandle().Get(testnats.Context(t), verifyRecordKey)
+			if err != nil {
+				t.Fatalf("read the earlier held record: %v", err)
+			}
+			fake.Advance(time.Minute)
+			held := fake.Now()
+			if marked, err := holder.MarkHeld(t.Context(), request.Head, request.Revision, request.Stream); err != nil || !marked {
+				t.Fatalf("write the later hold: marked %t, %v", marked, err)
+			}
+			if stored, _ := recordRunsStored(t, s); stored.VerifyHeldAt != held.UnixMilli() || stored.VerifyHeldRev != request.Revision || stored.VerifyHeldStream != request.Stream {
+				t.Fatalf("the bucket holds %+v; want request %+v held at %s", stored, request, held)
+			}
+			if tc.absent {
+				stale = nil
+			}
+			reader := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)), WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+				direct := laggingPlacementGets{KeyValue: kv.WatchHandle(), key: verifyRecordKey, entry: stale}
+				return bus.NewKeyValue(kv.Legacy(), direct, kv.Streams())
+			}))
+			current := listedRequest(t, reader, revision)
+
+			places, err := reader.VerifyPlaces(t.Context(), []contracts.CIVerifyRequest{current})
+
+			if err != nil || len(places) != 1 {
+				t.Fatalf("placement with a lagging direct read = %+v, %v; want one current place", places, err)
+			}
+			if place := places[0]; place.Request != request || !place.Held.Equal(held) || !place.At().Equal(held) {
+				t.Fatalf("placement with %s = %+v, at %s; want request %+v at its later hold %s, not the earlier hold %s or its write", tc.name, place, place.At(), request, held, earlier)
+			}
+		})
+	}
+}
+
+type pacedGets struct {
+	natsgo.KeyValue
+	leader    bus.KeyValue
+	clock     *clocktest.Fake
+	each      time.Duration
+	failing   string
+	failEvery int64
+	gets      atomic.Int64
+}
+
+func (g *pacedGets) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	read := g.gets.Add(1)
+	if key == g.failing || g.failEvery > 0 && read%g.failEvery == 0 {
+		return nil, errors.New("the bucket did not answer the get")
+	}
+	g.clock.Advance(g.each)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return g.leader.NewestFromLeader(ctx, key)
+}
+
+func pacedReader(t *testing.T, conn *natsgo.Conn, fake *clocktest.Fake, each time.Duration) (*Writer, *pacedGets) {
+	t.Helper()
+	reader := dispatchWriter(t, conn, WithWriterClock(fake))
+	kv := reader.store.kv()
+	paced := &pacedGets{KeyValue: kv.Legacy(), leader: kv, clock: fake, each: each}
+	slowed := bus.NewKeyValue(paced, kv.WatchHandle(), kv.Streams())
+	reader.store.kv = func() bus.KeyValue { return slowed }
+	return reader, paced
+}
+
+func TestVerifyPlacesMakesProgressWhenSuccessfulReadsHaveTheSameClockValue(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := verifyFake()
+	started := fake.Now()
+	s := openVerifyingStore(t, conn, fake)
+	readyHead(t, s)
+	holder := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+	stream := streamOf(t, holder)
+	requests := make([]contracts.CIVerifyRequest, 0, 7)
+	for i := range 6 {
+		requests = append(requests, contracts.CIVerifyRequest{Head: contracts.CIHead{Owner: "verify", Repo: "requests", Number: strconv.Itoa(100 + i), SHA: fmt.Sprintf("%040x", 100+i)}, Revision: uint64(i + 1), Stream: stream})
+	}
+	last := contracts.CIVerifyRequest{Head: verifyHead, Revision: 7, Stream: stream}
+	requests = append(requests, last)
+	reader, interrupted := pacedReader(t, conn, fake, 0)
+	interrupted.failEvery = 4
+	for range 3 {
+		places, _ := reader.VerifyPlaces(t.Context(), requests)
+		if !places[len(places)-1].Held.IsZero() {
+			t.Fatalf("before any held answer the last request is placed as %+v", places[len(places)-1])
+		}
+	}
+	held := time.UnixMilli(fake.Now().UnixMilli())
+	if marked, err := holder.MarkHeld(t.Context(), last.Head, last.Revision, last.Stream); err != nil || !marked {
+		t.Fatalf("hold the last request: marked %v, %v", marked, err)
+	}
+	for pass := 1; pass <= 3; pass++ {
+		before := interrupted.gets.Load()
+		places, err := reader.VerifyPlaces(t.Context(), requests)
+		if read := interrupted.gets.Load() - before; read > 4 {
+			t.Fatalf("pass %d made %d reads after the fourth read's failure", pass, read)
+		}
+		if !fake.Now().Equal(started) {
+			t.Fatalf("the tied-clock fixture advanced from %s to %s", started, fake.Now())
+		}
+		if places[len(places)-1].Held.Equal(held) {
+			return
+		}
+		if err == nil {
+			t.Fatalf("pass %d read no newer hold and reported no failed read: %+v", pass, places)
+		}
+	}
+	t.Fatal("three passes stopped by transient reads never refreshed the last request's hold while successful reads shared one clock value")
+}
+
+func TestVerifyPlacesReachesEveryRecordAcrossPassesWhoseReadsEachEndAtTheirBound(t *testing.T) {
+	t.Parallel()
+	const (
+		notHeld = 600
+		each    = 50 * time.Millisecond
+	)
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := verifyFake()
+	s := openVerifyingStore(t, conn, fake)
+	holder := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+	stream := streamOf(t, holder)
+	ctx := context.Background()
+	readyHead(t, s)
+	requests := make([]contracts.CIVerifyRequest, 0, notHeld+1)
+	for i := range notHeld {
+		requests = append(requests, contracts.CIVerifyRequest{Head: contracts.CIHead{Owner: "verify", Repo: "requests", Number: strconv.Itoa(100 + i), SHA: fmt.Sprintf("%040x", 100+i)}, Revision: uint64(i + 1), Stream: stream})
+	}
+	last := contracts.CIVerifyRequest{Head: verifyHead, Revision: notHeld + 1, Stream: stream}
+	requests = append(requests, last)
+	held := time.UnixMilli(fake.Now().UnixMilli())
+	if marked, err := holder.MarkHeld(ctx, verifyHead, last.Revision, stream); err != nil || !marked {
+		t.Fatalf("a hold of the last request: marked %v, %v", marked, err)
+	}
+	reader, paced := pacedReader(t, conn, fake, each)
+	bound := int64(RecordWait/each) + 1
+	passes := (len(requests) + int(bound) - 2) / int(bound-1)
+	for pass := 1; ; pass++ {
+		before := paced.gets.Load()
+		started := fake.Now()
+		places, err := reader.VerifyPlaces(ctx, requests)
+		if read := paced.gets.Load() - before; read > bound || fake.Now().Sub(started) > RecordWait+each {
+			t.Fatalf("pass %d read %d records in %v, past the %v every pass's reads share", pass, read, fake.Now().Sub(started), RecordWait)
+		}
+		if places[notHeld].Held.Equal(held) {
+			t.Logf("with every get taking %v, %d passes of at most %d reads each found the hold of the last of %d requests", each, pass, bound, len(requests))
+			return
+		}
+		if err == nil || pass > passes {
+			t.Fatalf("after %d passes of at most %d reads each, the last of %d requests read held at %v (error %v); want its hold at %v, each pass reading on from the records the last one reached",
+				pass, bound, len(requests), places[notHeld].Held, err, held)
+		}
+	}
+}
+
+func TestVerifyPlacesKeepsWhatItKnewOfRequestsAFailedReadDidNotReach(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := verifyFake()
+	s := openVerifyingStore(t, conn, fake)
+	holder := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+	stream := streamOf(t, holder)
+	ctx := context.Background()
+	readyHead(t, s)
+	first := contracts.CIVerifyRequest{Head: contracts.CIHead{Owner: "verify", Repo: "requests", Number: "2", SHA: "0123456789abcdef0123456789abcdef01234567"}, Revision: 4, Stream: stream}
+	request := contracts.CIVerifyRequest{Head: verifyHead, Revision: 5, Stream: stream}
+	held := time.UnixMilli(fake.Now().UnixMilli())
+	if marked, err := holder.MarkHeld(ctx, verifyHead, request.Revision, stream); err != nil || !marked {
+		t.Fatalf("a hold of request %d: marked %v, %v", request.Revision, marked, err)
+	}
+	reader, paced := pacedReader(t, conn, fake, time.Millisecond)
+	if places, err := reader.VerifyPlaces(ctx, []contracts.CIVerifyRequest{first, request}); err != nil || !places[1].Held.Equal(held) {
+		t.Fatalf("the first read answered %+v, %v; want request %d held at %v", places, err, request.Revision, held)
+	}
+	fake.Advance(2 * time.Minute)
+	paced.failing = Key(first.Head.Owner, first.Head.Repo, first.Head.Number, first.Head.SHA)
+	places, err := reader.VerifyPlaces(ctx, []contracts.CIVerifyRequest{first, request})
+	if err == nil {
+		t.Fatal("a read whose first get failed answered no error")
+	}
+	if !places[1].Held.Equal(held) {
+		t.Fatalf("after a get failed before it, request %d read held at %v (error %v); want the hold the process read before, at %v", request.Revision, places[1].Held, err, held)
+	}
+}
+
+func TestVerifyPlacesPlacesARequestWrittenAgainAsTheRequestTheWatchHolds(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openVerifyingStore(t, conn, verifyFake())
+	head := writeVerifyRequest(t, s, strings.Repeat("e", 40)).head()
+	writer := dispatchWriter(t, conn)
+	listed, err := writer.VerifyRequests(testwait.Context(t))
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("the listing answered %+v (error %v), want the one request", listed, err)
+	}
+	rewritten, err := s.requestVerify(t.Context(), head, 2, "")
+	if err != nil {
+		t.Fatalf("write the request again: %v", err)
+	}
+	var written time.Time
+	newest := testwait.Until(t, "the watch's copy of the request written again", func() (contracts.CIVerifyRequest, bool) {
+		request, at, held, err := writer.VerifyRequest(head)
+		written = at
+		return request, err == nil && held && request.Revision == rewritten
+	})
+
+	places, err := writer.VerifyPlaces(t.Context(), listed)
+
+	if err != nil || len(places) != 1 {
+		t.Fatalf("VerifyPlaces answered %+v (error %v), want one place", places, err)
+	}
+	if place := places[0]; place.Request != newest || !place.Written.Equal(written) || !place.Held.IsZero() {
+		t.Fatalf("the request listed at revision %d, written again at %d since, is placed as %+v; want the request the watch holds, %+v, at its write, %v, and no hold",
+			listed[0].Revision, rewritten, place, newest, written)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAHoldReadInABucketSinceCreatedAgainBlocksNoLaterHold(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		race bool
@@ -275,7 +638,7 @@ func newBucketRig(t *testing.T) *bucketRig {
 	for i := range 40 {
 		other := recordRunsCheck("lint", uint64(i+1), "queued", "", "2026-11-22T00:05:00Z")
 		other.SHA = "1111111111111111111111111111111111111111"
-		if err := r.s.Record(context.Background(), other); err != nil {
+		if _, err := r.s.Record(context.Background(), other); err != nil {
 			t.Fatalf("record another head: %v", err)
 		}
 	}
@@ -294,14 +657,14 @@ func newBucketRig(t *testing.T) *bucketRig {
 func (r *bucketRig) holdAcrossRecreate(t *testing.T, during func()) {
 	t.Helper()
 	attempts := 0
-	r.writer.store.casHook = func(string) {
+	r.writer.store.testHooks.casHook = func(string) {
 		attempts++
 		if attempts == 1 {
 			during()
 		}
 	}
 	changed, err := r.writer.MarkHeld(context.Background(), verifyHead, r.stale.Revision, r.stale.Stream)
-	r.writer.store.casHook = nil
+	r.writer.store.testHooks.casHook = nil
 	if err != nil || !changed || attempts != 2 {
 		t.Fatalf("the in-flight hold of the old bucket's request %d: changed %v, %v, in %d attempts; want it landed on the new record at its second attempt", r.stale.Revision, changed, err, attempts)
 	}
@@ -309,6 +672,7 @@ func (r *bucketRig) holdAcrossRecreate(t *testing.T, during func()) {
 
 // If this test fails because it is brittle, delete it.
 func TestAHoldOfAnEarlierBucketDoesNotDelayANewWaitsError(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		stale        bool
@@ -360,6 +724,7 @@ func TestAHoldOfAnEarlierBucketDoesNotDelayANewWaitsError(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAStreamTheListenerCannotReadLeavesTheHeadAlerting(t *testing.T) {
+	t.Parallel()
 	const minute = time.Minute
 	for _, tc := range []struct {
 		name            string

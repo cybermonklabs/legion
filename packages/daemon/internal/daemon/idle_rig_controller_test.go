@@ -194,9 +194,9 @@ func (r *idleWakeRig) awaitControllerRoleFree() {
 	lookup := notify.New(r.listener.url, "")
 	var last string
 	idleRigEventually(r.t, "the listener freeing the controller role's claim", func() bool {
-		holder, state, err := lookup.RoleHolder(context.Background(), r.controllerRole())
-		last = fmt.Sprintf("holder %q, state %q, error %v", holder, state, err)
-		return err == nil && holder == ""
+		holder, err := lookup.RoleHolder(context.Background(), r.controllerRole())
+		last = fmt.Sprintf("holder %q, state %q, error %v", holder.Session, holder.State, err)
+		return err == nil && holder.Session == ""
 	})
 	r.t.Logf("the controller role is free (%s)", last)
 }

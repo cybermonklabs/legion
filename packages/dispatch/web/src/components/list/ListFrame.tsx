@@ -1,3 +1,4 @@
+import { DisclosureButton } from "@legion/design/ui";
 import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import {
   type CSSProperties,
@@ -8,19 +9,16 @@ import {
   type RefObject,
 } from "react";
 
-import { textMutedOnCanvas } from "../../theme/classes";
 import {
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
-import { DisclosureToggle } from "../DisclosureToggle";
+import { TruncatedText } from "../TruncatedText";
 
 export const HAND_OFF_CONTAINER_ATTRIBUTE = "data-hand-off-container";
 
 export const HAND_OFF_CONTAINER = { [HAND_OFF_CONTAINER_ATTRIBUTE]: "" } as const;
-
-export const WINDOW_OVERSCAN = 12;
 
 export type FrameWindow = Virtualizer<HTMLDivElement, Element>;
 
@@ -158,7 +156,7 @@ interface TableGroupRow extends GroupToggle {
   readonly count?: string;
   readonly index: number;
   readonly measure: (element: Element | null) => void;
-  readonly title: string | null;
+  readonly title: string;
   readonly width: number;
 }
 
@@ -170,15 +168,13 @@ export function ListGroupRow(props: TableGroupRow | ListGroupHeading): ReactNode
   if (props.form === "list") {
     const { expanded, label, onToggle } = props;
     return (
-      <li className="pt-2">
-        {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently */}
-        <h2 className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
-          <DisclosureToggle
-            expanded={expanded}
-            label={label}
-            onToggle={onToggle}
-            textClassName={textMutedOnCanvas}
-          />
+      <li
+        className={`flex h-9 items-center rounded-md px-2 any-pointer-coarse:h-11 ${surfaceMutedBg}`}
+      >
+        <h2 className={`min-w-0 text-xs font-semibold ${textMutedOnSurfaceMuted}`}>
+          <DisclosureButton data-list-group-toggle="" dense onClick={onToggle} open={expanded}>
+            <TruncatedText title={label}>{label}</TruncatedText>
+          </DisclosureButton>
         </h2>
       </li>
     );
@@ -201,28 +197,30 @@ function TableGroupLine({
 }: TableGroupRow): ReactNode {
   return (
     <tr {...HAND_OFF_CONTAINER} className={surfaceMutedBg} data-index={index} ref={measure}>
-      <td className="px-2 py-2" colSpan={columns}>
+      <td className="h-9 px-2 py-0" colSpan={columns}>
         <div
           className="sticky left-0 flex flex-wrap items-center gap-x-4 gap-y-1"
           style={{ width }}
         >
-          {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
-          <button
-            aria-expanded={expanded}
-            aria-label={label}
-            className={`flex min-w-0 items-center gap-2 text-left font-semibold ${textPrimaryOnCanvas}`}
-            onClick={onToggle}
-            type="button"
+          <span
+            className={`flex min-w-0 items-center font-semibold any-pointer-coarse:min-h-11 ${textPrimaryOnCanvas}`}
           >
-            <span className={`w-4 ${textMutedOnSurfaceMuted}`}>{expanded ? "▾" : "▸"}</span>
-            {title}
-            {continued ? (
-              <span className={`font-normal ${textMutedOnSurfaceMuted}`}>(continued)</span>
-            ) : null}
-            {count === undefined ? null : (
-              <span className={`font-normal ${textMutedOnSurfaceMuted}`}>{count}</span>
-            )}
-          </button>
+            <DisclosureButton
+              aria-label={label}
+              data-list-group-toggle=""
+              dense
+              onClick={onToggle}
+              open={expanded}
+            >
+              {title}
+              {continued ? (
+                <span className={`font-normal ${textMutedOnSurfaceMuted}`}>(continued)</span>
+              ) : null}
+              {count === undefined ? null : (
+                <span className={`font-normal ${textMutedOnSurfaceMuted}`}>{count}</span>
+              )}
+            </DisclosureButton>
+          </span>
           {children}
         </div>
       </td>

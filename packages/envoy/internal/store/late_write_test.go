@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -136,8 +138,44 @@ func TestALateSoftClaimIsRefusedOverAReleaseMadeAfterItsRead(t *testing.T) {
 		t.Fatalf("the role is held by %q at revision %d after the late soft claim (answered %v): the claim read on no record landed over the release made after its read",
 			stood.HolderSessionID, stood.Revision, err)
 	}
-	if !errors.Is(err, natsgo.ErrKeyExists) {
-		t.Fatalf("the late soft claim answered %v, want its write's refusal (nats.ErrKeyExists)", err)
+	if !errors.Is(err, bus.ErrWriteUnknown) || errors.Is(err, natsgo.ErrKeyExists) {
+		t.Fatalf("the late soft claim answered %v, want the guard's unknown answer (bus.ErrWriteUnknown), never another writer's win", err)
+	}
+}
+
+func TestALateOutrightClaimOverAReleaseMadeAfterItsReadAnswersItsWriteUnknown(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	reg, _ := coldRegistry(t, conn)
+	const (
+		role     = "legion-implementer"
+		claimant = "ses_late_outright_claimant"
+		other    = "ses_claimed_and_released_under_the_outright_claim"
+	)
+	raw := reg.roleKV.Legacy()
+	late := &lateKeyWrite{KeyValue: raw, key: role, late: func() {
+		createdAndDeleted(t, raw, role, []byte(`{"holder_session_id":"`+other+`"}`))
+	}}
+	reg.roleKV = withTwin(late, reg.roleKV)
+
+	_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+		SessionID: claimant,
+		MachineID: "example-host",
+		Role:      role,
+	})
+	if late.writes == 0 {
+		t.Fatal("the claim never reached its write, so nothing overtook it")
+	}
+	if stood := storedRoleClaim(t, reg, role); stood.HolderSessionID != "" {
+		t.Fatalf("the role is held by %q at revision %d after the late outright claim (answered %v): the claim read on no record landed over the release made after its read",
+			stood.HolderSessionID, stood.Revision, err)
+	}
+	if !errors.Is(err, bus.ErrWriteUnknown) || errors.Is(err, natsgo.ErrKeyExists) || errors.Is(err, ErrRoleClaimContended) {
+		t.Fatalf("the late outright claim answered %v, want the guard's unknown answer (bus.ErrWriteUnknown), never success, another writer's win or a contended claim", err)
+	}
+	if row := registeredRow(t, reg, claimant); len(row.Topics) != 0 {
+		t.Fatalf("%s's interest record follows %v after its claim answered the unknown, want no topic: only a claim that holds the role keeps its role topic", claimant, row.Topics)
 	}
 }
 
@@ -207,7 +245,7 @@ func TestALateOutrightClaimItsCallerAbandonedIsRefusedOverAReleaseMadeAfterItsRe
 }
 
 // If this test fails because it is brittle, delete it.
-func TestALateConditionalClaimOverAClaimAndItsReleaseSaysItsWriteLost(t *testing.T) {
+func TestALateConditionalClaimOverAClaimAndItsReleaseAnswersItsWriteUnknown(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
@@ -236,12 +274,161 @@ func TestALateConditionalClaimOverAClaimAndItsReleaseSaysItsWriteLost(t *testing
 	if err == nil {
 		t.Fatal("the late conditional claim answered success: it landed over the release made after its read")
 	}
+	if stood := storedRoleClaim(t, reg, role); stood.HolderSessionID != "" {
+		t.Fatalf("the role is held by %q at revision %d after the late conditional claim (answered %v): it landed over the release made after its read",
+			stood.HolderSessionID, stood.Revision, err)
+	}
 	var mismatch *ErrRoleClaimRevisionMismatch
-	if !errors.As(err, &mismatch) || mismatch.Expected != 0 || mismatch.Actual != 0 || mismatch.Holder != "" {
-		t.Fatalf("the late conditional claim answered %v (%+v), want a mismatch whose required and read revisions are both 0 and that names no holder", err, mismatch)
+	if !errors.Is(err, bus.ErrWriteUnknown) || errors.As(err, &mismatch) {
+		t.Fatalf("the late conditional claim answered %v, want the guard's unknown answer (bus.ErrWriteUnknown), never a mismatch that says another writer won", err)
 	}
-	want := "role " + role + "'s claim changed after this claim read it at revision 0: its conditional write lost to a write that landed since"
-	if got := mismatch.Error(); got != want {
-		t.Fatalf("the late conditional claim's refusal reads %q, want %q", got, want)
+}
+
+type unansweredRowWrite struct {
+	natsgo.KeyValue
+
+	key    string
+	answer error
+	held   []heldRowWrite
+}
+
+type heldRowWrite struct {
+	value    []byte
+	revision uint64
+}
+
+func (kv *unansweredRowWrite) Update(key string, value []byte, revision uint64) (uint64, error) {
+	if kv.holds(key, value, revision) {
+		return 0, kv.answer
 	}
+	return kv.KeyValue.Update(key, value, revision)
+}
+
+func (kv *unansweredRowWrite) holds(key string, value []byte, revision uint64) bool {
+	if kv.answer == nil || key != kv.key {
+		return false
+	}
+	kv.held = append(kv.held, heldRowWrite{value: slices.Clone(value), revision: revision})
+	return true
+}
+
+// registryHoldingRowWrites opens a registry whose updates of the session's interest row are kept
+// back while answer is set, and answered with it.
+func registryHoldingRowWrites(t *testing.T, sessionID string) (*Registry, natsgo.KeyValue, *unansweredRowWrite) {
+	t.Helper()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	reg, kv := coldRegistry(t, conn)
+	writes := &unansweredRowWrite{KeyValue: kv, key: sessionID}
+	handle, err := bus.WrapKeyValue(conn, writes)
+	if err != nil {
+		t.Fatalf("wrap the bucket the held writes go through: %v", err)
+	}
+	reg.watcher = kvwatch.New("interest registry", withTwin(writes, handle), interestCache{reg})
+	return reg, kv, writes
+}
+
+func TestATopicFollowedAgainOutlastsItsRemovalThatGotNoAnswer(t *testing.T) {
+	t.Parallel()
+	const sessionID, left = "ses_followed_again", "notifications.team.left"
+	for _, row := range []struct {
+		name   string
+		follow func(t *testing.T, reg *Registry)
+	}{
+		{name: "a registration", follow: func(t *testing.T, reg *Registry) {
+			t.Helper()
+			upsertOrFail(t, reg, sessionID, left)
+		}},
+		{name: "a role claim", follow: func(t *testing.T, reg *Registry) {
+			t.Helper()
+			if _, _, err := reg.SetRoleWithPrevious(testwait.Context(t), RoleClaimRequest{SessionID: sessionID, MachineID: "m1", Role: "followed-again", ClientInstanceID: roleClaimInstance}); err != nil {
+				t.Fatalf("claim the role for %s: %v", sessionID, err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reg, kv, writes := registryHoldingRowWrites(t, sessionID)
+			upsertOrFail(t, reg, sessionID, left)
+			row.follow(t, reg)
+			writes.answer = natsgo.ErrTimeout
+			if _, err := reg.Remove(context.Background(), sessionID, []string{left}, RoleReleaseAuthority{}, nil); !errors.Is(err, natsgo.ErrTimeout) {
+				t.Fatalf("the removal of %s, whose write got no answer, answered %v, want %v", left, err, natsgo.ErrTimeout)
+			}
+			writes.answer = nil
+			if len(writes.held) != 1 {
+				t.Fatalf("the removal of %s sent %d writes of the row, want 1", left, len(writes.held))
+			}
+
+			row.follow(t, reg)
+			late := writes.held[0]
+			if revision, err := kv.Update(sessionID, late.value, late.revision); err == nil {
+				t.Errorf("the bucket stored the late removal at revision %d, over the row that followed %s again", revision, left)
+			}
+			stored, followed, err := reg.RefreshAt(context.Background(), sessionID)
+			if err != nil || !slices.Contains(stored.Topics, left) {
+				t.Errorf("after the late removal %s's row holds %v (%v), want %s, which it followed again", sessionID, stored.Topics, err, left)
+			}
+			row.follow(t, reg)
+			if revision := interestRevision(t, kv, sessionID); revision != followed {
+				t.Errorf("the second unchanged follow moved the row from revision %d to %d, want no write: the row's own write ended what the removal left open", followed, revision)
+			}
+		})
+	}
+}
+
+func TestARemovalThatTheBucketAnsweredLeavesAnUnchangedRowUnwritten(t *testing.T) {
+	t.Parallel()
+	const sessionID, left = "ses_removal_answered", "notifications.team.left"
+	for _, row := range []struct {
+		name         string
+		answer, want error
+	}{
+		{name: "a refusal before the server stored it", answer: bus.ErrRefused, want: bus.ErrRefused},
+		{name: "an error of the server", answer: &natsgo.APIError{Code: 503, ErrorCode: 10077, Description: "maximum bytes exceeded"}, want: &natsgo.APIError{Code: 503, ErrorCode: 10077}},
+		{name: "lost compare-and-swaps", answer: natsgo.ErrKeyRevisionMismatch, want: ErrInterestTopicsNotRemoved},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reg, kv, writes := registryHoldingRowWrites(t, sessionID)
+			upsertOrFail(t, reg, sessionID, left)
+			before := interestRevision(t, kv, sessionID)
+			writes.answer = row.answer
+			if _, err := reg.Remove(context.Background(), sessionID, []string{left}, RoleReleaseAuthority{}, nil); !errors.Is(err, row.want) {
+				t.Fatalf("the removal of %s answered %v, want %v", left, err, row.want)
+			}
+			writes.answer = nil
+			upsertOrFail(t, reg, sessionID, left)
+			if revision := interestRevision(t, kv, sessionID); revision != before {
+				t.Errorf("the unchanged follow moved the row from revision %d to %d, want no write: no removal can still land", before, revision)
+			}
+		})
+	}
+}
+
+func TestTheRegistryForgetsAnUnansweredRemovalOnceItsRowIsOldEnoughToBeWritten(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
+	clock := &manualClock{at: start}
+	reg := &Registry{now: clock.Now}
+	requireNoted := func(when string, want map[string]uint64) {
+		t.Helper()
+		if len(reg.unanswered) != len(want) {
+			t.Errorf("%s the registry holds %d removals that got no answer, want %d", when, len(reg.unanswered), len(want))
+		}
+		for sessionID, revision := range want {
+			if !reg.RemovalUnanswered(sessionID, revision) {
+				t.Errorf("%s the registry holds no removal from the row of %s at revision %d that got no answer", when, sessionID, revision)
+			}
+		}
+	}
+	reg.noteUnansweredRemoval("ses_first", 7)
+	clock.Set(start.Add(InterestRefreshAge))
+	reg.noteUnansweredRemoval("ses_second", 9)
+	requireNoted("at the first removal's InterestRefreshAge", map[string]uint64{"ses_first": 7, "ses_second": 9})
+	clock.Set(start.Add(InterestRefreshAge + time.Millisecond))
+	reg.noteUnansweredRemoval("ses_third", 11)
+	requireNoted("past the first removal's InterestRefreshAge", map[string]uint64{"ses_second": 9, "ses_third": 11})
+	reg.noteUnansweredRemoval("ses_third", 10)
+	requireNoted("after a removal from an older revision of the third row", map[string]uint64{"ses_second": 9, "ses_third": 11})
 }

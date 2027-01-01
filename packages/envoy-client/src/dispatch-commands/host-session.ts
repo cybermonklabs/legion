@@ -6,7 +6,7 @@ import {
   tokenFilesSet,
 } from "../dispatch-config";
 import type { DispatchHost } from "../dispatch-cwd";
-import { sessionDirectory } from "../dispatch-session-directory";
+import { registeredCodexSession, sessionDirectory } from "../dispatch-session-directory";
 import { formatDispatchWarning } from "../dispatch-warning";
 import type { EnvoyConfig, SectionOff } from "../envoy-config";
 import { messageFor } from "../errors";
@@ -56,19 +56,19 @@ function hostSession(
   const [sessionId, sessionVariable] =
     host === "claude"
       ? [
-          env.ENVOY_SESSION_ID ?? env.CLAUDE_CODE_SESSION_ID,
+          env["ENVOY_SESSION_ID"] ?? env["CLAUDE_CODE_SESSION_ID"],
           "ENVOY_SESSION_ID or CLAUDE_CODE_SESSION_ID",
         ]
       : host === "codex"
-        ? [env.CODEX_THREAD_ID, "CODEX_THREAD_ID"]
-        : [env.DISPATCH_SESSION_ID, "DISPATCH_SESSION_ID"];
+        ? [registeredCodexSession(env) ?? env["CODEX_THREAD_ID"], "CODEX_THREAD_ID"]
+        : [env["DISPATCH_SESSION_ID"], "DISPATCH_SESSION_ID"];
   if (sessionId === undefined) {
     return {
       problem: `dispatch: ${sessionVariable} is not set, so this call has no session to act as. The host plugin sets it in an agent's shell.`,
     };
   }
   const file =
-    (env.DISPATCH_HOST === undefined ? null : handedConfigFile(env)) ??
+    (env["DISPATCH_HOST"] === undefined ? null : handedConfigFile(env)) ??
     sessionConfigFile(host, env);
   return { host, sessionId, file };
 }
@@ -132,7 +132,7 @@ export async function unhostedDispatch(
   command: string
 ): Promise<{ readonly config: ActiveDispatchConfig } | { readonly problem: string }> {
   const resolution = await dispatchSettings(env, NO_FILE, {
-    session: env.DISPATCH_SESSION_ID,
+    session: env["DISPATCH_SESSION_ID"],
     tokenFiles: true,
   });
   if (resolution.enabled) return { config: resolution };
@@ -159,7 +159,12 @@ export function callSession(
   env: Readonly<Record<string, string>>
 ): CallSession | { readonly problem: string } {
   if (!hostless) return hostSessionDirectory(hostName, env);
-  return { host: undefined, sessionId: env.DISPATCH_SESSION_ID, file: undefined, dir: undefined };
+  return {
+    host: undefined,
+    sessionId: env["DISPATCH_SESSION_ID"],
+    file: undefined,
+    dir: undefined,
+  };
 }
 
 export async function callDispatch(

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -388,10 +389,13 @@ func TestAPassWaitsUntilClickHousesDurableReadsTheLane(t *testing.T) {
 	}
 	accumulator.Record(call)
 	pass.Once(t.Context(), at.Add(2*time.Minute))
-	info, err := legacy.ConsumerInfo(bus.Stream, bus.ClickHouseDurable)
-	if err != nil {
-		t.Fatal(err)
-	}
+	info := testwait.Until(t, "ClickHouse's durable to count the three messages", func() (*natsgo.ConsumerInfo, bool) {
+		info, err := legacy.ConsumerInfo(bus.Stream, bus.ClickHouseDurable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info, info.NumPending >= 3
+	})
 	if info.NumPending != 3 {
 		t.Fatalf("ClickHouse's durable holds %d messages, want both held minutes and the current minute", info.NumPending)
 	}
@@ -425,6 +429,9 @@ func TestAPassWaitsUntilClickHousesDurableReadsTheLane(t *testing.T) {
 			(i > 0 && len(payload.HoldsSet) != 0) {
 			t.Errorf("message %d has holds %+v, want the first minute's hold only", i, payload.HoldsSet)
 		}
+	}
+	if got := stored(); got != 3 {
+		t.Fatalf("the notification stream holds %d messages, want both held minutes and the current minute", got)
 	}
 }
 
@@ -828,6 +835,46 @@ func TestARunStopsByItsStopByAndCountsWhatItDidNotSend(t *testing.T) {
 	}
 	if want := []string{"messages=1 leaving=2"}; !slices.Equal(counted, want) {
 		t.Fatalf("loss lines %v, want %v: the one buffered minute and the two leaving messages not sent\n%s", counted, want, logged.String())
+	}
+}
+
+func TestRunsPassesComeAtWholeMinutes(t *testing.T) {
+	start := time.Date(2026, 12, 19, 3, 42, 10, 0, time.UTC)
+	minute := func(m int) time.Time { return time.Date(2026, 12, 19, 3, m, 0, 0, time.UTC) }
+	passes := []time.Time{minute(43), minute(44), minute(45)}
+	fake := clocktest.New(start)
+	var read []time.Time
+	pass := NewPass(Config{
+		Identity:    Identity{Program: ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: start.Add(-time.Hour)},
+		Accumulator: githubrate.NewAccumulator(),
+		Scopes:      func() []Scope { return []Scope{NoneScope(ProgramDispatch)} },
+		Publish: func(_ context.Context, item listenerwire.Envelope) error {
+			var payload Payload
+			if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil {
+				return err
+			}
+			if !payload.Leaving {
+				read = append(read, payload.ReadAt)
+			}
+			return nil
+		},
+		Log: slog.New(slog.DiscardHandler), Clock: fake,
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		pass.Run(ctx)
+	}()
+	for i, at := range passes {
+		fake.AwaitArmedAt(t, fmt.Sprintf("pass %d of Run", i+1), at)
+		fake.Set(at)
+	}
+	fake.AwaitArmed(t, "the pass after the last the test reads", 1)
+	cancel()
+	<-ran
+	if !slices.EqualFunc(read, passes, time.Time.Equal) {
+		t.Fatalf("Run's passes read at %v, want %v", read, passes)
 	}
 }
 

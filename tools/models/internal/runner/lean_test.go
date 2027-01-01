@@ -48,7 +48,6 @@ func linkedLeanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer, *b
 
 package model
 // #cgo CFLAGS: -I${SRCDIR}/.lake/build/cgo/include
-// #cgo LDFLAGS: -L${SRCDIR}/.lake/build/cgo -lmodel -lanswer
 // #include "answer.h"
 // extern int legion_named_answer;
 // extern int legion_direct_answer;
@@ -82,10 +81,51 @@ func TestComparison(t *testing.T) {
 	return r, m, out, &omitFaultLibrary
 }
 
+func readLakeHeader(t *testing.T, root string) {
+	t.Helper()
+	file(t, root, "lean/link.go", `//go:build leanlink
+
+package model
+import (
+	"fmt"
+	"os"
+)
+func answer() (got int) {
+	header, err := os.ReadFile(".lake/build/cgo/include/answer.h")
+	if err != nil { panic(err) }
+	if _, err := fmt.Sscanf(string(header), "#define ANSWER %d", &got); err != nil { panic(err) }
+	return got
+}
+`)
+}
+
 func TestLinkedLeanBuildGoLinksTheLakeOutput(t *testing.T) {
 	r, m, _, _ := linkedLeanFixture(t)
+	capture, flags := r.Capture, ""
+	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "go" && c.Args[1] == "test" {
+			flags = c.Env["CGO_LDFLAGS"]
+		}
+		return capture(ctx, c)
+	}
 	if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
 		t.Fatal(err)
+	}
+	_, group, _ := strings.Cut(flags, " -Wl,--start-group ")
+	group, closed := strings.CutSuffix(group, " -Wl,--end-group")
+	if archives := strings.Fields(group); !closed || len(archives) != 2 {
+		t.Errorf("CGO_LDFLAGS %q: want Lake's two libraries in one linker group, since either may need the other", flags)
+	}
+}
+
+func TestCgoFlagQuotesAnArgumentGoWouldSplit(t *testing.T) {
+	for arg, want := range map[string]string{"/a/libm.a": "/a/libm.a", "/a b/libm.a": "'/a b/libm.a'", "/a b/it's.a": `"/a b/it's.a"`} {
+		if got, err := cgoFlag(arg); err != nil || got != want {
+			t.Errorf("cgoFlag(%q) = %q, %v; want %q", arg, got, err, want)
+		}
+	}
+	if got, err := cgoFlag(`/a b/it's "x".a`); err == nil {
+		t.Errorf("cgoFlag of both quotes = %q, want an error", got)
 	}
 }
 
@@ -124,6 +164,43 @@ func TestLeanGoCheckCompilesAgainstLakeOutput(t *testing.T) {
 	})
 }
 
+func TestADeclaredGoTestBinaryComparesWithTheBuiltLeanProgram(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("linked=%t", linked), func(t *testing.T) {
+			r, m, out := leanFixture(t)
+			m.Lean.Cgo = linked
+			m.Properties = []manifest.Property{{Name: "agrees", GoTest: "comparison"}}
+			m.Stages = []string{"go-tests"}
+			m.GoTests = []manifest.GoTest{{Name: "comparison", Module: "mod", Package: "./checks", Run: "^TestComparison$"}}
+			file(t, r.Root, "mod/go.mod", "module example.com\ngo 1.27.3\n")
+			file(t, r.Root, "mod/checks/checks_test.go", "package checks\n")
+			runfiles := t.TempDir()
+			t.Setenv("TEST_SRCDIR", runfiles)
+			t.Setenv("MODELS_GO_TEST_BINARY", `{"model":"airlock","module":"mod","package":"./checks","import_path":"example.com/checks","binary":"_main/checks.test","test2json":"_main/test2json"}`)
+			var declared []string
+			r.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if c.Args[0] == "lake" {
+					return lakeOutput(t, c)
+				}
+				if c.Args[0] != filepath.Join(runfiles, "_main/test2json") {
+					return checker.Output{Code: 1, Text: "no Go toolchain"}
+				}
+				info, err := os.Stat(c.Env["MODEL_EXE"])
+				if err != nil || !info.Mode().IsRegular() {
+					t.Errorf("the declared binary got MODEL_EXE=%q: %v", c.Env["MODEL_EXE"], err)
+				}
+				declared = append(declared, c.Args[len(c.Args)-1])
+				return checker.Output{Text: goEvents("TestComparison", "pass")}
+			}
+			status := map[bool]int{false: 0, true: 1}[linked]
+			run(t, r, []selection.Model{m}, Options{Depth: "ci"}, status)
+			if want := []string{"-test.run=^TestComparison$"}; linked && declared != nil || !linked && !slices.Equal(declared, want) {
+				t.Fatalf("the declared binary ran with %q:\n%s", declared, out)
+			}
+		})
+	}
+}
+
 func TestAFailedCgoHandOffFailsEveryEntryOfItsTree(t *testing.T) {
 	r, m, out, _ := linkedLeanFixture(t)
 	capture := r.Capture
@@ -145,7 +222,19 @@ func TestAFailedCgoHandOffFailsEveryEntryOfItsTree(t *testing.T) {
 }
 
 func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
-	r, m, out, _ := linkedLeanFixture(t)
+	r, _, out, _ := linkedLeanFixture(t)
+	readLakeHeader(t, r.Root)
+	capture, headers := r.Capture, map[string]string{}
+	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "go" && c.Args[1] == "test" {
+			flags, header := c.Env["CGO_CFLAGS"], contents(t, filepath.Join(c.Dir, ".lake/build/cgo/include/answer.h"))
+			if used, ok := headers[flags]; ok && used != header {
+				t.Errorf("CGO_CFLAGS %q is the same for the headers %q and %q, so go could reuse a compile of the other", flags, used, header)
+			}
+			headers[flags] = header
+		}
+		return capture(ctx, c)
+	}
 	t.Run("fast fault cannot see deep inputs", func(t *testing.T) {
 		out.Reset()
 		file(t, r.Root, "wire/deep.h", "#define ANSWER 43\n")
@@ -191,7 +280,7 @@ func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
 			linked := r
 			linked.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 				if !slices.Equal(c.Args, []string{"lake", "build"}) {
-					return checker.Capture(ctx, c)
+					return r.Capture(ctx, c)
 				}
 				b, err := os.ReadFile(filepath.Join(c.Dir, "..", source))
 				if err != nil {
@@ -212,8 +301,7 @@ func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
 	}
 	t.Run("disabled cgo does not pass via Go fallback", func(t *testing.T) {
 		t.Setenv("CGO_ENABLED", "0")
-		m.Faults = nil
-		out.Reset()
+		r, m, out, _ := linkedLeanFixture(t)
 		file(t, r.Root, "lean/fallback.go", `//go:build !cgo
 
 package model
@@ -359,6 +447,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 			m.Inputs = []manifest.Input{{Use: "go-test-data", Depth: "ci", Path: "lean/input"}}
 			m.Faults = []manifest.Fault{{Name: "example-fault", Patch: "lean/fault.patch", Violates: "agrees"}}
 			file(t, r.Root, "lean/input", "")
+			file(t, r.Root, stampHelper, "")
 			cache := t.TempDir()
 			corpus := filepath.Join("fuzz", goPackage, "FuzzComparison")
 			file(t, cache, filepath.Join(corpus, "entry"), "abc")
@@ -375,6 +464,9 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 				calls = append(calls, c.Args)
 				if c.Args[0] == "lake" {
 					return lakeOutput(t, c)
+				}
+				if c.Args[0] == "bash" {
+					return checker.Output{Text: "-stamp-of-the-tree\n"}
 				}
 				if c.Env["LEGION_TEST_PG_DSN"] != "test-dsn" || !manifest.RegularFile(c.Env["MODEL_EXE"]) || c.Env["LEGION_MODEL_INPUTS"] != filepath.Join(c.Dir, "input") || c.Env["LEGION_MODEL_SEEDS"] != "1,42" || c.Env["LEGION_MODEL_CASES"] != "7" {
 					t.Fatalf("env: %+v", c.Env)
@@ -399,7 +491,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 			}
 			o := Options{Depth: "ci", EnforceLimit: true, Report: filepath.Join(r.Root, "report.jsonl")}
 			run(t, r, []selection.Model{m}, o, test.status)
-			want := [][]string{{"lake", "build"}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-trimpath", "-count=1", "-json", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "-parallel", workers, "."}}
+			want := [][]string{{"lake", "build"}, {"bash", filepath.Join(r.Root, stampHelper)}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-trimpath", "-count=1", "-stamp-of-the-tree", "-json", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "-parallel", workers, "."}}
 			if !slices.EqualFunc(calls, want, slices.Equal[[]string, string]) {
 				t.Fatalf("%v, want %v", calls, want)
 			}

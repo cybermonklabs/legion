@@ -7,11 +7,19 @@ Usage:
 
 shared prints each path changed between BASE and HEAD that shapes how every test builds or runs
 while no target declares it, so a change to it must select every target: any *.bazelrc and the
-files .bazelrc imports, .bazelversion, tools/bazel, WORKSPACE files, REPO.bazel, MODULE.bazel,
-MODULE.bazel.lock and module includes (toolchain registration can change the compiler without
-changing a target's hash), go.work (the Go SDK version), the workflows that run the tests and
-the files their steps read outside Bazel: the setup-bazel action, the CI tool pins and their reader,
-the platform identity, the isolated test Docker, the staged change base and the selector helpers.
+files .bazelrc imports, .bazelversion, tools/bazel, WORKSPACE files, REPO.bazel, module includes,
+MODULE.bazel.lock, go.work (the Go SDK version), the workflows that run the tests and the scripts
+their steps run in place of a run: block (.github/scripts/ci-steps), and the files their steps read
+outside Bazel: the setup-bazel action, the CI tool pins' reader, the platform identity, the isolated
+test Docker, the staged change base, the selector helpers and the division of main's selection into
+parts. The CI tool pins count where a row that those steps fetch,
+or a key beside the row lists, differs: Bazel-diff follows the file itself to every target that
+holds it or uses a tool that a repository rule fetches by it.
+MODULE.bazel counts where one of its statements changes, and not where only its comments or layout
+change (module_statements; a carriage return or another spelling of a literal counts). Bazel-diff
+cannot follow a changed statement to every test it reaches: its query does not show which
+toolchain a test resolves, and a registered toolchain's implementation can read any repository, so
+a new definition of one repository can change a test that names no label of it.
 Imports and includes are followed at both commits, so a path that either commit reads counts.
 
 run-under prints the label of each program HEAD's .bazelrc (and the files it imports) runs tests
@@ -24,16 +32,21 @@ cannot be followed, the mode prints //... to select every target.
 """
 
 import ast
+import re
 import shlex
 import subprocess
 import sys
 from pathlib import PurePosixPath
 
+import yaml
+
+CI_TOOLS = '.github/ci-tools.yaml'
+CI_TOOLS_READER = '.github/scripts/ci-tools.sh'
 SHARED_FILES = {
     '.bazelrc',
     '.bazelversion',
     'tools/bazel',
-    'MODULE.bazel',
+    # MODULE.bazel counts where a statement changes (module_statements), its includes whole.
     'MODULE.bazel.lock',
     'REPO.bazel',
     'WORKSPACE',
@@ -41,16 +54,28 @@ SHARED_FILES = {
     'WORKSPACE.bzlmod',
     'go.work',
     '.github/workflows/ci.yaml',
+    '.github/workflows/ci-full.yaml',
     '.github/workflows/main-cache.yaml',
-    '.github/ci-tools.yaml',
+    CI_TOOLS,
+    '.github/scripts/build-service.sh',
     '.github/scripts/ci-build-and-test.sh',
+    '.github/scripts/ci-disk-floor.py',
     '.github/scripts/ci-selection-inputs.py',
-    '.github/scripts/ci-tools.sh',
+    CI_TOOLS_READER,
+    '.github/scripts/main-cache-parts.py',
+    '.github/scripts/main-cache-base.sh',
+    '.github/scripts/ci-larger-parts.py',
     'bazel/sh/platform-identity.sh',
     'bazel/tools/test-docker.sh',
     'bazel/stage-change-base.py',
 }
-SHARED_DIRECTORIES = ('.github/actions/setup-bazel/',)
+SHARED_DIRECTORIES = ('.github/actions/setup-bazel/', '.github/scripts/ci-steps/')
+
+# In a shell script: a call of CI_TOOLS_READER, and a whole word that is a literal or one variable.
+CI_TOOLS_CALL = re.compile(r'\bci_tools_\w+[ \t]*')
+WORD_END = r'(?=[\s;&|<>)`]|$)'
+LITERAL = re.compile(r"""(["']?)([\w.-]+)\1""" + WORD_END)
+VARIABLE = re.compile(r'("?)\$(\{)?(\w+)(?(2)\})\1' + WORD_END)
 
 
 def git(*args):
@@ -144,14 +169,34 @@ def module_includes(text):
 
 
 def module_files(commit):
-    """MODULE.bazel and its transitive includes."""
-    seen, pending = set(), ['MODULE.bazel']
+    """MODULE.bazel and its transitive includes, each path with its text."""
+    files, pending = {}, ['MODULE.bazel']
     while pending:
         path = pending.pop()
-        if path not in seen:
-            seen.add(path)
-            pending.extend(module_includes(read_config(commit, path)))
-    return seen
+        if path not in files:
+            files[path] = read_config(commit, path)
+            pending.extend(module_includes(files[path]))
+    return files
+
+
+def module_statements(text):
+    """The statements of a module file without its comments and layout, for a comparison.
+
+    Python's parser reads some text differently from Bazel's, so these count as a change too: a
+    carriage return anywhere (it ends a comment for Python and not for Bazel, and Python drops it
+    from a string), and another spelling of a literal (Python decodes an escape such as \\303 to a
+    code point, where Bazel takes a byte).
+    """
+    if '\r' in text:
+        return [text]
+    module = ast.parse(text)
+    try:
+        statements = [ast.dump(module)]
+    except RecursionError:
+        # The module wrapper can exhaust Python's stack before a statement does.
+        statements = [ast.dump(statement) for statement in module.body]
+    return statements + [ast.get_source_segment(text, node) for node in ast.walk(module)
+                         if isinstance(node, ast.Constant)]
 
 
 def rc_lines(text):
@@ -247,10 +292,99 @@ def run_under(head):
                    for label in rc_run_under(text)})
 
 
+def shell_scripts(path, text):
+    """The shell scripts in a file, and the variables that a workflow or action sets for them."""
+    suffix = PurePosixPath(path).suffix
+    if suffix in ('', '.sh'):
+        return [text], set()
+    scripts, environment = [], set()
+    nodes = [yaml.safe_load(text)] if suffix in ('.yaml', '.yml') else []
+    for node in nodes:
+        if isinstance(node, list):
+            nodes.extend(node)
+        elif isinstance(node, dict):
+            nodes.extend(node.values())
+            environment.update(node.get('env') or ())
+            if isinstance(node.get('run'), str):
+                scripts.append(node['run'])
+    return scripts, environment
+
+
+def assigned_literals(script, variable):
+    """The literals that a script assigns to a variable; none if it can also hold another value."""
+    literals = set()
+    script = re.sub(rf'\$(?:{variable}\b|\{{{variable}\}})', '', script)
+    # A loop, `read` and `${name:=word}` also set a variable, so any other mention counts as one.
+    for mention in re.finditer(rf'\b{variable}\b(=?)', script):
+        literal = LITERAL.match(script, mention.end())
+        if not mention[1] or not literal:
+            return set()
+        literals.add(literal[2])
+    return literals
+
+
+def ci_tools_step_rows(commit):
+    """The names of the rows that the job's own steps give CI_TOOLS_READER."""
+    names = set()
+    paths = git('ls-tree', '-r', '--name-only', commit, '--', *SHARED_FILES, *SHARED_DIRECTORIES)
+    for path in paths.decode().splitlines():
+        if path == CI_TOOLS_READER:
+            continue
+        scripts, environment = shell_scripts(path, read_config(commit, path))
+        for script in scripts:
+            script = re.sub(r'^\s*#.*', '', script, flags=re.MULTILINE)
+            for call in CI_TOOLS_CALL.finditer(script):
+                literal = LITERAL.match(script, call.end())
+                variable = VARIABLE.match(script, call.end())
+                if literal:
+                    named = {literal[2]}
+                elif variable and variable[3] not in environment:
+                    named = assigned_literals(script, variable[3])
+                else:
+                    named = set()
+                if not named:
+                    line = script[call.start():].partition('\n')[0]
+                    raise ValueError(f'{path} has a call whose row this script cannot find: {line}')
+                names |= named
+    if not names:
+        raise ValueError(f'no shared file has a call of {CI_TOOLS_READER}')
+    return names
+
+
+def ci_tools_step_pins(commit, names):
+    """What CI_TOOLS says to the job's own steps: the named rows and the keys beside the row lists."""
+    manifest = yaml.safe_load(read_config(commit, CI_TOOLS))
+    if not isinstance(manifest, dict):
+        raise ValueError(f'{CI_TOOLS} is no mapping at {commit}')
+    tools, unread = (manifest.pop(section, None) for section in ('tools', 'no_second_source'))
+    for rows in (tools, unread):
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError(f'{CI_TOOLS} holds a section that is no list of rows at {commit}')
+    named = [row.get('name') for row in tools]
+    if not all(isinstance(name, str) for name in named) or len(set(named)) != len(named):
+        raise ValueError(f'{CI_TOOLS} holds a tool without a name of its own at {commit}')
+    if not names <= set(named):
+        missing = ', '.join(sorted(names - set(named)))
+        raise ValueError(f'{CI_TOOLS} holds no tool {missing} at {commit}, and a step names it')
+    # The steps read a value as text, and 2, 2.0 and True differ there though 2 == 2.0.
+    return repr((manifest, [row for row in tools if row['name'] in names]))
+
+
 def shared(base, head):
     paths = changed(base, head)
-    named = (SHARED_FILES | module_files(base) | module_files(head)
-             | rc_files(base).keys() | rc_files(head).keys())
+    if CI_TOOLS in paths:
+        # A change to the files that name the rows selects every target by itself, so HEAD's do.
+        names = ci_tools_step_rows(head)
+        if ci_tools_step_pins(base, names) == ci_tools_step_pins(head, names):
+            paths.remove(CI_TOOLS)
+    before, after = module_files(base), module_files(head)
+    named = SHARED_FILES | rc_files(base).keys() | rc_files(head).keys()
+    if ('MODULE.bazel' in paths and 'MODULE.bazel' not in named
+            and module_statements(before['MODULE.bazel']) == module_statements(after['MODULE.bazel'])):
+        paths.remove('MODULE.bazel')
+    # A module include counts whole: a test that reads one through @registry_head_bazel declares
+    # MODULE.bazel alone (tools/moves/registry/BUILD.bazel).
+    named |= before.keys() | after.keys()
     return sorted(
         path for path in paths
         if path in named or path.endswith('.bazelrc') or path.startswith(SHARED_DIRECTORIES)
@@ -264,7 +398,7 @@ def main():
     function, _ = modes[sys.argv[1]]
     try:
         lines = function(*sys.argv[2:])
-    except (SyntaxError, ValueError) as error:
+    except (SyntaxError, ValueError, yaml.YAMLError) as error:
         print(f'Cannot follow shared Bazel inputs: {error}', file=sys.stderr)
         lines = ['//...']
     for line in lines:
