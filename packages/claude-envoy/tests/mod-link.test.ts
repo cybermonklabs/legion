@@ -43,6 +43,7 @@ import {
   MOD_POLL_HOLD_VARIABLE,
   type ModLink,
   type ModLinkOptions,
+  type ModLinkTimers,
   ModRequestGoneError,
   ModRequestLateError,
   ModRequestNotSentError,
@@ -928,6 +929,57 @@ test("a turn's end answers the held poll at once and keeps the polls of the next
   expect(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})).toEqual(none)
   expect(Date.now() - askedAt).toBeLessThan(MOD_POLL_HOLD_MS)
 })
+
+class TimersOfTheirOwn {
+  readonly running = new Set<unknown>()
+  setTimeout(look: () => void, ms?: number): ReturnType<typeof setTimeout> {
+    const timer = setTimeout(() => {
+      this.running.delete(timer)
+      look()
+    }, ms)
+    this.running.add(timer)
+    return timer
+  }
+  clearTimeout(timer?: ReturnType<typeof setTimeout>): void {
+    this.running.delete(timer)
+    clearTimeout(timer)
+  }
+  setInterval(look: () => void, ms?: number): ReturnType<typeof setInterval> {
+    return setInterval(look, ms)
+  }
+  clearInterval(timer?: ReturnType<typeof setInterval>): void {
+    clearInterval(timer)
+  }
+}
+
+test.each([
+  [
+    "a turn's end",
+    (link: ModLink) =>
+      call(link.socketPath, "POST", MOD_ROUTE_EVENTS, {
+        events: [{ kind: "turn-complete", turnId: "t1", stopReason: "answer" }],
+      }),
+  ],
+  ["the link's close", (link: ModLink) => link.close()],
+] as const)(
+  "%s answers a held poll through timers whose methods use their own object, and leaves none of them running",
+  async (_, answers) => {
+    const timers = new TimersOfTheirOwn()
+    const link = await start(await directory(), "s31", {
+      timers: timers as unknown as ModLinkTimers,
+    })
+    await onHeldPoll(link, async (poll) => {
+      await answers(link)
+      const answer = unwrap(
+        await settledInRealTime("the held poll's answer", poll, connection(link)),
+      )
+      expect({ answer, running: timers.running.size }).toEqual({
+        answer: { status: 200, body: { requests: [] } },
+        running: 0,
+      })
+    })
+  },
+)
 
 test("a request made while a poll is held is answered at once, not after the hold", async () => {
   const dir = await directory()

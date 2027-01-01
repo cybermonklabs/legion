@@ -319,9 +319,12 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
   const givenUpListeners: (() => void)[] = []
   const holdMs = shorterInterval(options.env, MOD_POLL_HOLD_VARIABLE, MOD_POLL_HOLD_MS, warn)
   const timers: ModLinkTimers = options.timers ?? globalThis
-  const seat = createModSeat(() => {
-    for (const listener of givenUpListeners) listener()
-  }, timers.clearTimeout)
+  const seat = createModSeat(
+    () => {
+      for (const listener of givenUpListeners) listener()
+    },
+    (timer) => timers.clearTimeout(timer),
+  )
   const refusedMods = new Set<string>()
   let turnEndedAt = Number.NEGATIVE_INFINITY
   let closed = false
