@@ -1224,7 +1224,7 @@ function InboxBody({
       true,
       (into) => fromRow?.contains(into) === true || paneRef?.current?.contains(into) === true
     );
-    keepPlace(answered);
+    if ((window.event as MouseEvent | undefined)?.detail === 0) keepPlace(answered);
     setChanging((current) => ({
       askId: answered.id,
       open: true,
