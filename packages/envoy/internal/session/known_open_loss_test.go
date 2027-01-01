@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -67,6 +68,10 @@ func TestAKnownBucketOpenLostWithItsConnectionLetsRepairMuGo(t *testing.T) {
 	if known.Opened() || !known.BucketMissing() {
 		t.Fatalf("control: the store did not find its bucket missing (opened %t, missing %t), so no repair attempts the bucket", known.Opened(), known.BucketMissing())
 	}
+	beforeTheOpen := known.Look()
+	if _, held, err := beforeTheOpen.Lookup("ses_a"); held || err != nil {
+		t.Errorf("a look at a missing bucket answers a session held %t, %v, want that the store holds none", held, err)
+	}
 	first := timers.Now().Add(knownBucketRetryFirst)
 	timers.AwaitArmedAt(t, "the repair's wait before its first attempt", first)
 
@@ -95,5 +100,8 @@ func TestAKnownBucketOpenLostWithItsConnectionLetsRepairMuGo(t *testing.T) {
 	}
 	if known.BucketMissing() || known.Unreadable() {
 		t.Fatalf("the repair attempt reported opening the bucket, but the store has no watcher (missing %t, unreadable %t)", known.BucketMissing(), known.Unreadable())
+	}
+	if _, _, err := beforeTheOpen.Lookup("ses_a"); !errors.Is(err, kvwatch.ErrRefilling) {
+		t.Errorf("a look from before the bucket opened answers a session %v, want kvwatch.ErrRefilling: the copy can be half filled", err)
 	}
 }

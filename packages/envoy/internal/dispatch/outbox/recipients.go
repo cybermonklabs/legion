@@ -127,9 +127,9 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 		return nil
 	}
 	alone := event.outcome.reached
-	if len(event.outcome.batched) != 0 {
+	if len(event.outcome.whileHeld) != 0 {
 		alone = slices.DeleteFunc(slices.Clone(alone), func(subject string) bool {
-			return slices.Contains(event.outcome.batched, subject)
+			return slices.Contains(event.outcome.whileHeld, subject)
 		})
 	}
 	var rows []eventRecipient
@@ -142,7 +142,7 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 			continue
 		}
 		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread,
-			Place: index + 1, Batched: !recorded && reachedAddressee(event.outcome.batched, dest) && !reachedAddressee(alone, dest)}
+			Place: index + 1, WhileHeld: !recorded && reachedAddressee(event.outcome.whileHeld, dest) && !reachedAddressee(alone, dest)}
 		if dest.role == "" {
 			session, ok := subjectnames.AgentSession(dest.subject)
 			if !ok {

@@ -737,17 +737,28 @@ func TestAHiddenSessionAnswersAsAnUnknownOneWhileTheCopyOfTheRecordsTurns(t *tes
 		{"serves no more after the first look", true, false},
 		{"serves again after the first look", false, true},
 	} {
-		for what, path := range map[string]string{
-			"the list": "/v1/sessions?include=unresponsive&ids=%s",
-			"the read": "/v1/registry/%s?include=unresponsive",
+		for what, question := range map[string]struct {
+			path   string
+			served int
+		}{
+			"the list":       {"/v1/sessions?include=unresponsive&ids=%s", http.StatusOK},
+			"the read":       {"/v1/registry/%s?include=unresponsive", http.StatusNotFound},
+			"the interests":  {"/v1/interests/%s", http.StatusNotFound},
+			"the successors": {"/v1/sessions/%s/successors", http.StatusOK},
 		} {
-			answer := func(sessionID string) string {
-				turn(copyOf.first, copyOf.then)
-				got := rig.call(t, http.MethodGet, token, fmt.Sprintf(path, sessionID), "")
-				return fmt.Sprintf("%d %s", got.Code, strings.ReplaceAll(got.Body.String(), sessionID, "<id>"))
+			want := http.StatusServiceUnavailable
+			if copyOf.first {
+				want = question.served
 			}
-			if hidden, unknown := answer(privOwner), answer("ses_no_such_session"); hidden != unknown {
-				t.Errorf("%s of a hidden session answers %s, and of an unknown one %s, where the copy %s: want one answer", what, hidden, unknown, copyOf.name)
+			answer := func(sessionID string) (status int, body string) {
+				turn(copyOf.first, copyOf.then)
+				got := rig.call(t, http.MethodGet, token, fmt.Sprintf(question.path, sessionID), "")
+				return got.Code, strings.ReplaceAll(got.Body.String(), sessionID, "<id>")
+			}
+			hiddenStatus, hidden := answer(privOwner)
+			unknownStatus, unknown := answer("ses_no_such_session")
+			if hiddenStatus != want || unknownStatus != want || hidden != unknown {
+				t.Errorf("%s of a hidden session answers %d %s, and of an unknown one %d %s, where the copy %s: want %d and one answer", what, hiddenStatus, hidden, unknownStatus, unknown, copyOf.name, want)
 			}
 		}
 	}
