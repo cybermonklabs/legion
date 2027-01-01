@@ -63,6 +63,7 @@ const (
 )
 
 type pluginGate struct {
+	diagnosticTrace string
 	env             map[string]string
 	workDir         string
 	probeTempDir    string
@@ -130,31 +131,47 @@ func (g pluginGate) label() string {
 	return g.name
 }
 
+func taskImportBootDiagnostic(log *slog.Logger, phase string, start time.Time) {
+	if os.Getenv("LEGION_TASK_IMPORT_DIAGNOSTIC") == "1" {
+		log.Info("task import boot timing", "phase", phase, "elapsed_ns", time.Since(start).Nanoseconds())
+	}
+}
+
 func (g pluginGate) verify(ctx context.Context) error {
 	if g.pane != nil {
 		return g.verifyAsThePaneUser(ctx)
 	}
+	phaseStart := time.Now()
 	lane, err := g.lane()
+	taskImportBootDiagnostic(g.log, "plugin-lane-resolution", phaseStart)
 	if err != nil {
 		return err
 	}
+	phaseStart = time.Now()
 	plugin, err := readPluginManifest(lane.manifest, lane.installInto, g.contract)
+	taskImportBootDiagnostic(g.log, "plugin-manifest-read", phaseStart)
 	if err != nil {
 		return err
 	}
+	phaseStart = time.Now()
 	names, err := promptReferences(lane.manifest, plugin.skills)
+	taskImportBootDiagnostic(g.log, "prompt-reference-read", phaseStart)
 	if err != nil {
 		return err
 	}
 	names.Merge(g.roleReferences)
 	check := promptCheck{names: names, skipAgentModels: g.skipAgentModels}
+	phaseStart = time.Now()
 	from, err := g.loadedFrom(ctx, lane, plugin.version, check)
+	taskImportBootDiagnostic(g.log, "plugin-load-and-retries", phaseStart)
 	if err != nil {
 		return err
 	}
+	phaseStart = time.Now()
 	if err := lane.verifyLoadedFrom(from.legion, g.contract); err != nil {
 		return err
 	}
+	taskImportBootDiagnostic(g.log, "loaded-plugin-origin-check", phaseStart)
 	g.log.Info("boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy",
 		"lane", lane.described, "manifest", lane.manifest, "version", plugin.version, "daemonApiVersion", g.contract,
 		"envoyInterface", from.envoyInterface, "envoyFrom", from.envoy)
@@ -402,7 +419,9 @@ type loaded struct {
 }
 
 func (g pluginGate) loadedFrom(ctx context.Context, lane pluginLane, version string, check promptCheck) (loaded, error) {
+	phaseStart := time.Now()
 	dir, probe, err := g.writeProbe("legion-plugin-probe-", pluginLoadProbe)
+	taskImportBootDiagnostic(g.log, "probe-file-ready", phaseStart)
 	if err != nil {
 		return loaded{}, err
 	}
@@ -510,12 +529,40 @@ func readLoadAnswer(output string) loadAnswer {
 	return answer
 }
 
+func taskImportProbeDiagnostics(log *slog.Logger, path string) {
+	if path == "" {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	for line := range strings.Lines(string(data)) {
+		fields := strings.Fields(line)
+		if len(fields) != 3 || (fields[2] != "completed" && fields[2] != "skipped" && fields[2] != "unresolvable") {
+			continue
+		}
+		switch fields[0] {
+		case "omp-before-extension-callback", "agent-discovery", "skill-discovery", "agent-models":
+			if ns, err := strconv.ParseInt(fields[1], 10, 64); err == nil && ns >= 0 {
+				log.Info("task import boot timing", "phase", fields[0], "elapsed_ns", ns, "outcome", fields[2])
+			}
+		}
+	}
+}
+
 func (g pluginGate) probeLoad(ctx context.Context, launch, probe string, lane pluginLane, version string, check promptCheck) (bootprobe.Outcome, loaded) {
 	script := `exec ` + launch + ` models ` + lane.flags + ` --json >/dev/null`
 	if exports := append(check.assignments(), lane.exports...); len(exports) > 0 {
 		script = "export " + strings.Join(exports, " ") + "; " + script
 	}
 	args := append(slices.Clone(lane.roots), probe)
+	if os.Getenv("LEGION_TASK_IMPORT_DIAGNOSTIC") == "1" {
+		if trace, err := os.CreateTemp(filepath.Dir(probe), "diagnostic-*.log"); err == nil {
+			g.diagnosticTrace = trace.Name()
+			_ = trace.Close()
+		}
+	}
 	r, err := g.run(ctx, script, args...)
 	if err != nil {
 		return bootprobe.Outcome{Refusal: fmt.Errorf("%s: run the pi-legion load probe: %w", g.label(), err)}, loaded{}
@@ -526,13 +573,16 @@ func (g pluginGate) probeLoad(ctx context.Context, launch, probe string, lane pl
 	}
 	isLoaded := strings.Contains(r.output, loadedMarker)
 	if r.exit == 0 && isLoaded {
+		phaseStart := time.Now()
 		from, err := lane.judgeLoaded(readLoadAnswer(r.output), version)
 		if err == nil {
 			err = check.refusal(r.output, lane.described)
 		}
+		taskImportBootDiagnostic(g.log, "probe-answer-validation", phaseStart)
 		if err != nil {
 			return bootprobe.Outcome{Refusal: err}, loaded{}
 		}
+		taskImportProbeDiagnostics(g.log, g.diagnosticTrace)
 		return bootprobe.Outcome{Passed: true}, from
 	}
 	if r.exit != 0 && isLoaded {
@@ -702,6 +752,9 @@ func (g pluginGate) run(ctx context.Context, script string, args ...string) (ran
 	job := foreground.Of(g.stdin, g.echo)
 	cmd := exec.CommandContext(attempt, "sh", append([]string{"-c", job.Script(script), "sh"}, args...)...)
 	cmd.Env = environPairs(g.env)
+	if g.diagnosticTrace != "" {
+		cmd.Env = append(cmd.Env, "LEGION_TASK_IMPORT_PROBE_TRACE="+g.diagnosticTrace)
+	}
 	cmd.Dir = g.workDir
 	cmd.Stdin = g.stdin
 	var stdout, stderr bytes.Buffer
@@ -711,6 +764,10 @@ func (g pluginGate) run(ctx context.Context, script string, args ...string) (ran
 	started := time.Now()
 	err := cmd.Run()
 	job.Release()
+	if state := cmd.ProcessState; state != nil && os.Getenv("LEGION_TASK_IMPORT_DIAGNOSTIC") == "1" {
+		g.log.Info("task import boot timing", "phase", "omp-subprocess", "elapsed_ns", time.Since(started).Nanoseconds(),
+			"user_ns", state.UserTime().Nanoseconds(), "system_ns", state.SystemTime().Nanoseconds(), "exit", state.ExitCode())
+	}
 	if ctx.Err() != nil {
 		return ran{}, ctx.Err()
 	}

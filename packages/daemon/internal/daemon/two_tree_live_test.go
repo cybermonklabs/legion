@@ -311,6 +311,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	}
 	h.currentServer = server
 	h.bootCount++
+	taskImportDiagnosticMark(h.t, "boot-enter")
 	h.logCursor = 0
 	var storeBefore map[string]any
 	if h.viaSupport {
@@ -320,7 +321,9 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	gate := h.prepareProfile(server)
 	client := h.prepareProfile(helpers)
 	h.prepareLaunchers()
+	taskImportDiagnosticMark(h.t, "boot-profiles-and-launchers-ready")
 	h.activateProfile(gate)
+	taskImportDiagnosticMark(h.t, "boot-gate-profile-active")
 	for _, name := range []string{"jj", "bun"} {
 		if _, err := exec.LookPath(name); err != nil {
 			h.t.Fatal(err)
@@ -339,7 +342,9 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		h.t.Fatal(err)
 	}
 	path := filepath.Join(bin, "legion")
+	taskImportDiagnosticMark(h.t, "boot-server-cli-copy-start")
 	h.copyExecutable(server.Legion, path+".server-next")
+	taskImportDiagnosticMark(h.t, "boot-server-cli-copy-done")
 	if err := os.Rename(path+".server-next", path); err != nil {
 		h.t.Fatal(err)
 	}
@@ -347,8 +352,12 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	legiond := filepath.Join(bin, "legiond")
 	sourceDaemon := filepath.Join(filepath.Dir(server.Legion), "legiond")
 	if _, err := os.Stat(sourceDaemon); err == nil {
+		taskImportDiagnosticMark(h.t, "boot-separate-daemon-digest-start")
 		daemonPath, daemonDigest = legiond, twoTreeDigest(h.t, sourceDaemon)
+		taskImportDiagnosticMark(h.t, "boot-separate-daemon-digest-done")
+		taskImportDiagnosticMark(h.t, "boot-separate-daemon-copy-start")
 		h.copyExecutable(sourceDaemon, legiond+".server-next")
+		taskImportDiagnosticMark(h.t, "boot-separate-daemon-copy-done")
 		if err := os.Rename(legiond+".server-next", legiond); err != nil {
 			h.t.Fatal(err)
 		}
@@ -411,6 +420,9 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if h.cfg.DispatchTokenBroker {
 		env = sharedScratchBroker().withDaemonIdentity(env)
 	}
+	if os.Getenv("LEGION_E2E_TASK_UPGRADE") == "1" {
+		env = append(env, "LEGION_TASK_IMPORT_DIAGNOSTIC=1")
+	}
 	env = append(env, "LEGION_LISTEN_FD=3", toolEnv("gh")+"="+gh)
 	if h.claude.Binary != "" {
 		env = append(env, "LEGION_CLAUDE_PATH="+h.claudeLauncher, "LEGION_BUN_PATH="+h.claude.Bun,
@@ -419,7 +431,9 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	check := exec.CommandContext(testwait.Context(h.t), path, "config", "check", "--config", cfg)
 	check.Dir, check.Env = h.home, env
 	check.ExtraFiles = []*os.File{h.socket}
+	taskImportDiagnosticMark(h.t, "boot-config-check-start")
 	checked, err := check.CombinedOutput()
+	taskImportDiagnosticMark(h.t, "boot-config-check-done")
 	if err != nil {
 		h.t.Fatalf("config-check: %s refused the harness's legion.yaml: %v\n%s", server.Commit, err, checked)
 	}
@@ -439,23 +453,30 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	h.process, h.exited = cmd, make(chan struct{})
 	exited := h.exited
 	go func() { _ = cmd.Wait(); close(exited) }()
+	taskImportDiagnosticMark(h.t, "boot-daemon-started")
 	proc := fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)
 	h.await("the selected daemon executable", func() bool {
 		got, err := os.Readlink(proc)
 		return err == nil && strings.TrimSuffix(got, " (deleted)") == daemonPath
 	})
+	taskImportDiagnosticMark(h.t, "boot-daemon-first-digest-start")
 	actual := twoTreeDigest(h.t, proc)
+	taskImportDiagnosticMark(h.t, "boot-daemon-first-digest-done")
 	if actual != daemonDigest {
 		h.t.Fatalf("tree-identities: daemon PID %d digest %s, want server %s", cmd.Process.Pid, actual, daemonDigest)
 	}
 	fmt.Printf("   daemon pid=%d path=%s commit=%s tree=%s contract=%d /proc/exe-sha256=%s\n", cmd.Process.Pid, daemonPath, server.Commit, server.Tree, server.Contract, actual)
+	taskImportDiagnosticMark(h.t, "boot-helper-copy-start")
 	h.copyExecutable(helpers.Legion, path+".next")
+	taskImportDiagnosticMark(h.t, "boot-helper-copy-done")
 	if err := os.Rename(path+".next", path); err != nil {
 		h.t.Fatal(err)
 	}
+	taskImportDiagnosticMark(h.t, "boot-daemon-second-digest-start")
 	if actual := twoTreeDigest(h.t, proc); actual != daemonDigest {
 		h.t.Fatalf("tree-identities: swapping helpers changed daemon %s", actual)
 	}
+	taskImportDiagnosticMark(h.t, "boot-daemon-second-digest-done")
 	h.daemon = &daemon{t: h.t, cfg: h.cfg, base: h.cfg.DaemonURL, client: &http.Client{Timeout: 10 * time.Second}}
 	h.await("the selected daemon's /healthz", func() bool {
 		resp, err := h.daemon.client.Get(h.cfg.DaemonURL + "/healthz")
@@ -492,6 +513,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		h.observe("store-transition", map[string]any{"before": storeBefore, "after": h.storeEvidence()})
 	}
 	h.activateProfile(client)
+	taskImportDiagnosticMark(h.t, "boot-runtime-profile-active")
 	if h.initialPause {
 		status, body := h.daemon.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true)
 		if status != http.StatusOK {
@@ -500,6 +522,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		h.initialPause = false
 	}
 	h.t.Cleanup(h.close)
+	taskImportDiagnosticMark(h.t, "boot-exit")
 	return h.daemon
 }
 

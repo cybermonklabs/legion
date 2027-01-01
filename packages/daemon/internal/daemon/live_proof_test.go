@@ -37,6 +37,12 @@ type composedRole struct {
 	root bool
 }
 
+func taskImportDiagnosticMark(t testing.TB, phase string) {
+	if os.Getenv("LEGION_E2E_TASK_UPGRADE") == "1" {
+		fmt.Printf("TASK_IMPORT_PHASE %s %s %s\n", time.Now().UTC().Format(time.RFC3339Nano), t.Name(), phase)
+	}
+}
+
 type liveProof struct {
 	t       *testing.T
 	cfg     config.Config
@@ -65,9 +71,12 @@ func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 
 func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) liveProof {
 	t.Helper()
+	taskImportDiagnosticMark(t, "workflow-config-start")
 	cfg := workflowConfig(t, natsURL)
+	taskImportDiagnosticMark(t, "workflow-config-ready")
 	if !migrate {
 		cfg.PostgresDSN = testdb.Database(t, "legion_daemon_upgrade")
+		taskImportDiagnosticMark(t, "upgrade-database-ready")
 	}
 	return newLiveProofWithConfig(t, cfg, createStream, migrate)
 }
@@ -75,8 +84,10 @@ func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) 
 func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migrate bool) liveProof {
 	t.Helper()
 	js := workflowJetStream(t, cfg.NatsURLs[0])
+	taskImportDiagnosticMark(t, "broker-connection-ready")
 	if createStream {
 		testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+		taskImportDiagnosticMark(t, "rate-stream-ready")
 	}
 	return newLiveProofThrough(t, cfg, js, migrate)
 }
@@ -98,6 +109,7 @@ func newLiveProofThrough(t *testing.T, cfg config.Config, js jetstream.JetStream
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(p.st.Close)
+	taskImportDiagnosticMark(t, "legion-store-open")
 	if !migrate {
 		return p
 	}
