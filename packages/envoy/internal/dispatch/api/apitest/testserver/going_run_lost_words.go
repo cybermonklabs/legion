@@ -34,8 +34,14 @@ func (w CommandWitness) PlanFromVault(t *testing.T, words string, decisions *api
 	t.Helper()
 	CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
+	path, plan, _ := w.PlanAfter(t, "what is VAULT-1 about", words, decisions)
+	return path, plan
+}
+
+func (w CommandWitness) PlanAfter(t *testing.T, question, words string, decisions *apitest.ScriptedDecisions) (string, goingplan.Plan, string) {
+	t.Helper()
 	c := w.Converse(t, w.Bob)
-	c.Ask(t, "what is VAULT-1 about", apitest.HarbourAnswer, &apitest.ScriptedDecisions{})
+	given := c.Ask(t, question, apitest.HarbourAnswer, &apitest.ScriptedDecisions{})
 	c.Script.Store(decisions)
 	c.Writer.Say(`{"issues":[{"title":"Change the lock of the gate"}]}`)
 	res := apitest.DispatchRequest(t, w.Bob, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "do", Continues: c.Last}, "")
@@ -49,5 +55,5 @@ func (w CommandWitness) PlanFromVault(t *testing.T, words string, decisions *api
 	})
 	read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, "")
 	apitest.RequireCommandStatus(t, "read the plan", read, http.StatusOK)
-	return path, apitest.DecodeBody[goingplan.Plan](t, read)
+	return path, apitest.DecodeBody[goingplan.Plan](t, read), given
 }

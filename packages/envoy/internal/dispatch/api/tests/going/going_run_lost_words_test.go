@@ -199,6 +199,48 @@ func TestAPlanIsApprovedOnlyWhileItsPersonSeesWhatItWasMadeFrom(t *testing.T) {
 	}
 }
 
+func TestAPlanMadeFromACommentDeletedSinceIsRefusedItsApprovalAndStaysReadable(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
+	commented := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/FERRY-1/comments", map[string]any{"body": "The harbour code is " + apitest.HarbourCode}, "")
+	apitest.RequireCommandStatus(t, "comment the harbour code", commented, http.StatusCreated)
+	comment := apitest.DecodeBody[struct {
+		ID string `json:"id"`
+	}](t, commented).ID
+	path, plan, given := w.PlanAfter(t, "what is FERRY-1 about", fileFromVault, filesOneIssue())
+	if !strings.Contains(given, apitest.HarbourCode) {
+		t.Fatalf("control: the first answer was not made from the comment:\n%s", given)
+	}
+	bob := model.Actor{Kind: "user", ID: apitest.CommandWitnessBob, Credential: core.PersonCredentialForTest, Proven: true}
+	hides := func() bool {
+		t.Helper()
+		hidden, err := api.ServerHidesRunWordsForTest(w.Server, t.Context(), bob, apitest.RunIDOf(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hidden
+	}
+	if hides() {
+		t.Fatal("control: the plan's words are hidden from bob before the comment is deleted")
+	}
+	if res := apitest.DispatchRequest(t, w.Alice, http.MethodDelete, "/api/v1/comments/"+comment, nil, ""); res.Code/100 != 2 {
+		t.Fatalf("delete the comment: HTTP %d %s", res.Code, res.Body)
+	}
+	if !hides() {
+		t.Fatal("control: the plan's words are still shown to bob after the comment they were made from was deleted")
+	}
+	refused := w.ApproveEveryRow(t, w.Bob, path, plan)
+	apitest.RequireRefused(t, refused, http.StatusForbidden, "GOING_PLAN_SOURCE_LOST")
+	if said := refused.Body.String(); strings.Contains(said, apitest.HarbourCode) || !strings.Contains(said, "no longer see") {
+		t.Errorf("the refusal says %s, want the reason and nothing of the deleted comment", said)
+	}
+	read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, "")
+	if run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, read); read.Code != http.StatusOK || run.State != "waiting" || run.Plan == nil || run.Plan.State != "waiting" {
+		t.Fatalf("after the refusal the run answers %d %s, want it readable, and it and its plan waiting", read.Code, read.Body)
+	}
+}
+
 func TestAnApprovedRowIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *testing.T) {
 	t.Parallel()
 	for name, loses := range map[string]bool{"bob still sees VAULT": false, "bob lost VAULT after he approved": true} {
