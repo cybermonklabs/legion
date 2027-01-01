@@ -42,9 +42,10 @@ func (b *Batch) Queue(batch *pgx.Batch, t Take) QueuedTake {
 // The callback reads the take's own result alone, through results whose first read the registry
 // answers (takeResults): the registry reads the take's clock, and a try's answer, off the result
 // and hands the callback the statement's own command tag, rows or row, so a granted try keeps its
-// hold and its recorder take whichever of them the callback reads. Close reads the answers of the
-// statements Send adds around the take. A take that a statement of the caller's embeds (Embed) goes
-// out alone, never in a batch.
+// hold and its recorder take whichever of them the callback reads. Once the callback returns, the
+// registry closes the rows it opened through Query or QueryRow and left open, as Send does for the
+// caller's other callbacks. Close reads the answers of the statements Send adds around the take. A
+// take that a statement of the caller's embeds (Embed) goes out alone, never in a batch.
 func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 	if t.embedded {
 		panic("advisorystore: an embedded take of " + t.row.Name + " goes out alone, never in a batch")
@@ -65,7 +66,9 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 		var err error
 		switch {
 		case fn != nil && !a.sent.failing():
-			err = fn(&takeResults{BatchResults: results, item: item})
+			r := &takeResults{BatchResults: results, item: item}
+			err = fn(r)
+			a.sent.closeOpened(err, r.rows)
 		case t.statement.Mode == Tried && !t.owners:
 			_, err = item.try(results)
 		default:
@@ -116,7 +119,8 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // read nothing and answer an error.
 // Before the last take or statement over keys, Send wraps the caller's callbacks
 // (sentPart.callback): it retains their first error, skips their later callbacks, closes the rows a
-// callback opened through Query and left open, and lets pgx keep reading. Close answers that error.
+// callback opened through Query or QueryRow and left open, and lets pgx keep reading. Close answers
+// that error.
 // If the callback read its result cleanly before returning its own error, such as pgx.ErrNoRows,
 // later takes and statements over keys are still read and timed and their holds last to the
 // transaction's end.
@@ -180,6 +184,7 @@ type sentPart struct {
 	arm      clockArm
 	clockArg [1]any
 	failed   error
+	seen     bool
 	calls    int
 	opened   openedRows
 	open     bool
@@ -238,59 +243,6 @@ func (p *sentPart) queue(queued []*pgx.QueuedQuery, added, callbacks int) []*pgx
 		p.attempts = append(p.attempts, a)
 	}
 	return sent
-}
-
-func (p *sentPart) callback(fn func(pgx.BatchResults) error) func(pgx.BatchResults) error {
-	return func(results pgx.BatchResults) error {
-		p.called()
-		if p.failed != nil {
-			_, err := results.Exec()
-			return err
-		}
-		p.opened = openedRows{BatchResults: results}
-		p.fail(fn(&p.opened))
-		if p.opened.rows != nil {
-			p.opened.rows.Close()
-		}
-		p.opened = openedRows{}
-		return nil
-	}
-}
-
-type openedRows struct {
-	pgx.BatchResults
-	rows pgx.Rows
-}
-
-func (r *openedRows) Query() (pgx.Rows, error) {
-	rows, err := r.BatchResults.Query()
-	r.rows = rows
-	return rows, err
-}
-
-func (p *sentPart) fail(err error) {
-	if p.failed == nil {
-		p.failed = err
-	}
-}
-
-func (p *sentPart) failing() bool { return p != nil && p.failed != nil }
-
-func (p *sentPart) called() {
-	if p != nil {
-		p.calls++
-	}
-}
-
-func (p *sentPart) read(a *attempt, err error) error {
-	if p == nil {
-		return err
-	}
-	p.fail(err)
-	if a == p.last {
-		return p.failed
-	}
-	return nil
 }
 
 // openTake is the first take of the part that has not run and whose timed statement is sql, nil
@@ -407,86 +359,11 @@ func (p *sentPart) unrun(a *attempt, state *connection, err error) {
 	a.abandon()
 }
 
-func (p *sentPart) unsent(a *attempt, conn *pgx.Conn, state *connection, err error) bool {
-	if p == nil || err == nil {
-		return false
-	}
-	var server *pgconn.PgError
-	if errors.As(err, &server) && !connectionFatal(server) && !conn.IsClosed() {
-		return false
-	}
-	p.unrun(a, state, err)
-	return true
-}
-
-func connectionFatal(err *pgconn.PgError) bool {
-	severity := err.SeverityUnlocalized
-	if severity == "" {
-		severity = err.Severity
-	}
-	return severity == "FATAL" || severity == "PANIC"
-}
-
-type partResults struct {
-	pgx.BatchResults
-	part *sentPart
-}
-
-var errKeysReadByClose = errors.New("advisorystore: the results of a part that holds a statement over keys are read only by Close")
-
-func (r *partResults) handRead() error {
-	if len(r.part.answers) > 0 {
-		return errKeysReadByClose
-	}
-	if r.part.t0Read || !r.part.timed {
-		return nil
-	}
-	return r.part.readT0(r.BatchResults)
-}
-
-func (r *partResults) Exec() (pgconn.CommandTag, error) {
-	if err := r.handRead(); err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	return r.BatchResults.Exec()
-}
-
-func (r *partResults) Query() (pgx.Rows, error) {
-	if err := r.handRead(); err != nil {
-		return failedRows{err}, err
-	}
-	return r.BatchResults.Query()
-}
-
-func (r *partResults) QueryRow() pgx.Row {
-	if err := r.handRead(); err != nil {
-		return failedRows{err}
-	}
-	return r.BatchResults.QueryRow()
-}
-
-func (r *partResults) Close() error {
-	err := r.BatchResults.Close()
-	for _, k := range r.part.answers {
-		if !k.probed {
-			k.unrun(err)
-		}
-		k.attempt.abandon()
-	}
-	if r.part.failed != nil {
-		err = r.part.failed
-	}
-	r.part.releaseClock()
-	for _, a := range r.part.attempts {
-		a.abandon()
-	}
-	return err
-}
-
 type takeResults struct {
 	pgx.BatchResults
 	item QueuedTake
 	read bool
+	rows pgx.Rows
 }
 
 func (r *takeResults) Exec() (pgconn.CommandTag, error) {
@@ -498,19 +375,20 @@ func (r *takeResults) Exec() (pgconn.CommandTag, error) {
 }
 
 func (r *takeResults) Query() (pgx.Rows, error) {
+	var rows pgx.Rows
+	var err error
 	if r.read {
-		return r.BatchResults.Query()
+		rows, err = r.BatchResults.Query()
+	} else {
+		r.read = true
+		rows, err = r.item.ownRows(r.BatchResults)
 	}
-	r.read = true
-	return r.item.ownRows(r.BatchResults)
+	r.rows = rows
+	return rows, err
 }
 
 func (r *takeResults) QueryRow() pgx.Row {
-	if r.read {
-		return r.BatchResults.QueryRow()
-	}
-	r.read = true
-	rows, _ := r.item.ownRows(r.BatchResults)
+	rows, _ := r.Query()
 	return takeRow{rows}
 }
 

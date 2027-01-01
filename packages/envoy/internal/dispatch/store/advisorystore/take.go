@@ -52,6 +52,7 @@ type Take struct {
 	statement     Statement
 	args          []any
 	key           string
+	spelled       string
 	keys          []string
 	modes         []Mode
 	owners        bool
@@ -166,7 +167,9 @@ func LockSessionTie(session string) Take {
 }
 
 func LockMachineLoginApprovals(email string, mode Mode) Take {
-	return take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
+	t := take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
+	t.spelled = email
+	return t
 }
 
 func LockAccessGroupName(name string) Take {

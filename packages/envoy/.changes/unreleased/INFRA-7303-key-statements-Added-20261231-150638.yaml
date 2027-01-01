@@ -6,11 +6,11 @@ body: |-
   answers which keys it took before the read queued behind it runs, and times, holds and records
   each lock's keys as it does its own takes; a wait takes the keys in the order of their numbers,
   the order of the locks' own statements over several keys. The registry sends a probe right before
-  the statement; to a sender that keeps `advisorystore.Batch.Send`'s rule, as store's `SendBatch`
-  does, where Postgres skipped the statement, or the connection ended before the probe answered,
-  the statement holds no key and answers `advisorystore.ErrNotRun`. One that may have run
-  but could not be read answers `advisorystore.ErrNotRead`. Only closing its batch's results reads a
-  part that holds such a statement.
+  the statement, in the same pipeline; to a sender that keeps `advisorystore.Batch.Send`'s rule, as
+  store's `SendBatch` does, the statement answers `advisorystore.ErrNotRun` only where the registry
+  knows it holds no key (the probe's own failure of the server's, a closed connection, or a batch
+  pgx never sent), and `advisorystore.ErrNotRead` where it may have run but could not be read.
+  Only closing its batch's results reads a part that holds such a statement.
 time: 2026-12-31T15:06:38Z
 custom:
     Issue: INFRA-7303
