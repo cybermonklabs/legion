@@ -580,6 +580,43 @@ test("Continue after a Stop of a waiting line's start that had no run yet keeps 
   }
 });
 
+test("a follow-up at the side whose chip the person can no longer see says so, and Ask without it drops the chip for this and later follow-ups", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open: DEMO-7 and DEMO-10.");
+    await flush();
+    const makes = shell.answers.get("POST /api/v2/going-runs");
+    shell.answers.set("POST /api/v2/going-runs", (body) => {
+      if ((body as Started).context.project === "DEMO")
+        throw new ApiError(404, { code: "PROJECT_NOT_FOUND", error: "project not found" });
+      return makes?.(body);
+    });
+    await followUp(shell, "and close DEMO-7");
+    const notice = within(panel())
+      .getAllByText("You can no longer see DEMO, so this request cannot use it.")
+      .filter((one) => one.getAttribute("role") !== "status");
+    expect(notice).toHaveLength(1);
+    expect(within(panel()).getByTestId("search-scope").textContent).toContain("DEMO");
+    await shell.user.click(within(panel()).getByRole("button", { name: "Ask without DEMO" }));
+    await flush();
+    expect(within(panel()).queryByTestId("search-scope")).toBeNull();
+    await answered(shell, "run-2", "DEMO-7 is closed.");
+    await flush();
+    expect(within(panel()).getByTestId("plan-run").textContent).toContain("DEMO-7 is closed.");
+    await followUp(shell, "and DEMO-10 too");
+    const sent = startsSent(shell) as readonly Started[];
+    expect(sent.map((one) => [one.words, one.context.project, one.context.issue])).toEqual([
+      [ASKED, "DEMO", "DEMO-1"],
+      ["and close DEMO-7", "DEMO", "DEMO-1"],
+      ["and close DEMO-7", "", ""],
+      ["and DEMO-10 too", "", ""],
+    ]);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("Close leaves the page with no panel", async () => {
   const shell = openShell();
   try {

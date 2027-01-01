@@ -11,7 +11,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { refusedOutright } from "../../../api/client";
+import { ApiError, refusedOutright } from "../../../api/client";
 import { approvalModeQuery } from "../../../api/queries";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
@@ -58,6 +58,7 @@ import {
 import {
   type ChangePlan,
   type ChangeRun,
+  NO_PLACE,
   type RunPlace,
   runEnded,
   runGone,
@@ -142,6 +143,7 @@ const WORDS_WAIT_WHILE_BUSY = "Dispatch is still answering. Your words wait in t
 export interface PlanBarInput {
   readonly asks: boolean;
   readonly canChange: boolean;
+  readonly dropChip?: () => void;
   readonly followsPage?: boolean;
   readonly inputRef: RefObject<HTMLTextAreaElement | null>;
   readonly keyOrTitle: boolean;
@@ -268,6 +270,18 @@ interface Shown {
   readonly retryKey: string | undefined;
   readonly stopped: boolean;
   readonly ticket: Ticket;
+  readonly unseen?: string;
+}
+
+function unseenChip(error: unknown, place: RunPlace): string | undefined {
+  if (!(error instanceof ApiError) || error.status !== 404) return undefined;
+  const key =
+    error.code === "PROJECT_NOT_FOUND"
+      ? place.context.project
+      : error.code === "ISSUE_NOT_FOUND"
+        ? place.context.issue
+        : "";
+  return key === "" ? undefined : key;
 }
 
 function wordsBack(shown: Shown): string {
@@ -1423,7 +1437,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       },
       (error: unknown) => {
         if (ticket.cancelled) return;
-        const vanished = runGone(error);
+        const unseen = unseenChip(error, place);
+        const vanished = unseen === undefined && runGone(error);
         if ((runNotLatest(error) || vanished) && ticket.sent?.id !== undefined) {
           if (vanished) markGone(ticket.sent.id);
           carryQueue(
@@ -1443,10 +1458,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           );
           return;
         }
-        const failed = errorWords(error, "Dispatch could not start the change.");
+        const failed =
+          unseen === undefined
+            ? errorWords(error, "Dispatch could not start the change.")
+            : `You can no longer see ${unseen}, so this request cannot use it.`;
         const retryKey = refusedOutright(error) ? undefined : key;
         setShown((current) =>
-          current?.ticket === ticket ? { ...current, error: failed, retryKey } : current
+          current?.ticket === ticket ? { ...current, error: failed, retryKey, unseen } : current
         );
       }
     );
@@ -1850,15 +1868,19 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             shown.retryKey !== undefined && keptSend === undefined
               ? undefined
               : {
-                  label: ACTION_LABELS.retry,
+                  label:
+                    shown.unseen === undefined
+                      ? ACTION_LABELS.retry
+                      : `Ask without ${shown.unseen}`,
                   run: () =>
-                    once(ticket, () =>
+                    once(ticket, () => {
+                      if (shown.unseen !== undefined) input.dropChip?.();
                       carryQueue(
                         ticket,
                         start({
                           back: ticket.back,
                           choices: shown.choices,
-                          place: shown.place,
+                          place: shown.unseen === undefined ? shown.place : NO_PLACE,
                           continues: ticket.continues,
                           earlier: shown.earlier,
                           from: ticket,
@@ -1870,8 +1892,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                           typed: ticket.typed,
                           words: ticket.words,
                         })
-                      )
-                    ),
+                      );
+                    }),
                 },
           text: startFailed,
         }

@@ -7,6 +7,7 @@ import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   ASKED,
+  answered,
   type Bar,
   box,
   flush,
@@ -27,7 +28,7 @@ import {
   writes,
 } from "./plan-bar-fixture";
 import { changePlan, changeRun, planRow } from "./plan-fixture";
-import type { ChangeRun, PlanRow } from "./run-api";
+import type { ChangeRun, PlanRow, RunContext } from "./run-api";
 import { keptChoices, resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
@@ -1250,6 +1251,52 @@ test("words typed after a lost answer and cleared again bring back the lock and 
     const [first, next] = startsOf(bar);
     expect(next?.key).toBe(first?.key);
     expect(next?.body).toEqual(first?.body);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a follow-up whose chip the person can no longer see says so in one line, and Ask without it sends the words with no chip and is answered", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await answered(bar, "run-1", "Two are open: DEMO-7 and DEMO-10.");
+    await flush();
+    const makes = bar.answers.get("POST /api/v2/going-runs");
+    bar.answers.set("POST /api/v2/going-runs", (body) => {
+      const context = Reflect.get(body as object, "context") as RunContext;
+      if (context.project === "DEMO")
+        throw new ApiError(404, { code: "PROJECT_NOT_FOUND", error: "project not found" });
+      return makes?.(body);
+    });
+    await typeWords(bar, "and close DEMO-7");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    const notice = screen
+      .getAllByText("You can no longer see DEMO, so this request cannot use it.")
+      .filter((one) => one.getAttribute("role") !== "status");
+    expect(notice).toHaveLength(1);
+    expect(startsOf(bar)).toHaveLength(2);
+    expect(runView().textContent).toContain("Two are open: DEMO-7 and DEMO-10.");
+    expect(runView().textContent).not.toContain("Dispatch can no longer show this.");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByTestId("search-scope").textContent).toContain("DEMO");
+    await bar.user.click(screen.getByRole("button", { name: "Ask without DEMO" }));
+    await flush();
+    const [, refused, asked] = startsOf(bar);
+    expect(asked?.key).not.toBe(refused?.key);
+    expect(asked?.body).toEqual(
+      expect.objectContaining({
+        context: expect.objectContaining({ issue: "", path: "", project: "" }),
+        continues: "run-1",
+        words: "and close DEMO-7",
+      })
+    );
+    expect(screen.queryByTestId("search-scope")).toBeNull();
+    expect(screen.queryByText(/You can no longer see/u)).toBeNull();
+    await answered(bar, "run-2", "DEMO-7 is closed.");
+    await flush();
+    expect(runView().textContent).toContain("DEMO-7 is closed.");
   } finally {
     bar.restore();
   }

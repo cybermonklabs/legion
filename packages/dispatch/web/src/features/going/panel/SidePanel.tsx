@@ -95,6 +95,7 @@ function PanelBody({
   const changeBar = usePlanBar({
     asks: true,
     canChange: true,
+    dropChip: scope.drop,
     followsPage: true,
     inputRef,
     keyOrTitle: false,
@@ -188,7 +189,6 @@ function PanelBody({
     }
   };
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: only the links in the conversation act on the click.
     // biome-ignore lint/a11y/useKeyWithClickEvents: Enter on a link makes its own click.
     <aside
       aria-label="Command bar at the side"
