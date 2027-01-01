@@ -77,3 +77,18 @@ func (r *workerAloneRig) seedIssues() {
 	})
 	r.exec(`insert into comments (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Term statistics input zqxpl.')`)
 }
+
+func (r *workerAloneRig) zzKeyFill() {
+	from := time.Now()
+	defer func() {
+		var line string
+		if err := r.db.Pool.QueryRow(context.Background(), `select format('steps %s, open %s, first start to last end %s, sum of steps %s, slowest: %s; open: %s',
+			count(*), count(*) filter (where done_at is null), max(done_at) - min(started_at), sum(done_at - started_at),
+			(select string_agg(table_name || ' ' || (done_at - started_at), ', ') from (select * from key_fills where started_at is not null and done_at is not null order by done_at - started_at desc limit 6) s),
+			(select string_agg(table_name || ' started ' || coalesce((now() - started_at)::text, 'never'), ', ') from key_fills where done_at is null)) from key_fills`).Scan(&line); err != nil {
+			line = err.Error()
+		}
+		r.t.Errorf("zz key fill waited %s: %s", time.Since(from).Round(time.Millisecond), line)
+	}()
+	r.waitSQL(`select count(*) > 0 and bool_and(done_at is not null) from key_fills`)
+}
