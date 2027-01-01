@@ -2879,14 +2879,18 @@ func TestAWaitForATurnEndsWithItsContext(t *testing.T) {
 func TestAWaitToReadTheCountAgainEndsWithItsContextAndGivesTheLastFailure(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		unnamed := func(int64, string, func(githubrate.Window) int, time.Duration, bool) (*githubrate.Ticket, githubrate.AdmitResult) {
+		tries := 0
+		unnamedAtFirst := func(int64, string, func(githubrate.Window) int, time.Duration, bool) (*githubrate.Ticket, githubrate.AdmitResult) {
+			if tries++; tries > 1 {
+				return nil, githubrate.AdmitResult{Verdict: githubrate.AtCeiling}
+			}
 			return nil, githubrate.AdmitResult{Verdict: githubrate.NeedProbe}
 		}
 		step := &RepairStep{Publisher: &lanerepair.Publisher{}, CountRetryPace: time.Hour, CountRetryFor: 2 * time.Hour}
 		began := time.Now()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		_, err := step.readCountInTime(ctx, &installationReads{admit: unnamed}, 101)
+		_, err := step.readCountInTime(ctx, &installationReads{admit: unnamedAtFirst}, 101)
 		if waited := time.Since(began); !errors.Is(err, githubapp.ErrNoAppKey) || waited != time.Minute {
 			t.Errorf("a count to be read again in an hour answered %v after %v, want the first try's failure after a minute", err, waited)
 		}

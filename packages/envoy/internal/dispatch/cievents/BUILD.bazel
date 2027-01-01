@@ -47,6 +47,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
         "//packages/envoy/githubbody",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
