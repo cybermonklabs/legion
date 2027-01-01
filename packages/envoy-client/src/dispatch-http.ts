@@ -132,7 +132,9 @@ import {
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
+import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
 import {
+  type AgentStateRow,
   type AnswerAskStateInput,
   type ArchitectureSource,
   type ArtifactUploadV2,
@@ -150,6 +152,7 @@ import {
   type MergeBotStagingsV2,
   type NodeOperationsInput,
   type NodeOperationsWritten,
+  type PageOfAgentStateRow,
   type PageOfArchitectureSource,
   type PageOfArtifactReviewRead,
   type PageOfArtifactV2,
@@ -170,6 +173,7 @@ import {
   type WorkflowWaitAcknowledgement,
   type WorkflowWaitRequest,
 } from "@legion/contracts/dispatch-api-v2";
+import { referenceTargetFits } from "@legion/contracts/dispatch-text-rules";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -2190,8 +2194,16 @@ export class DispatchClient {
     );
   }
 
-  async listAgents(): Promise<Agent[]> {
-    return this.#json("GET", ["api", "v1", "agents"]);
+  async agentStates(sessions: readonly string[]): Promise<readonly AgentStateRow[]> {
+    const named = [...new Set(sessions)].filter(referenceTargetFits);
+    const pages = await Promise.all(
+      Array.from({ length: Math.ceil(named.length / KNOWN_SESSIONS_MAX) }, (_, page) =>
+        this.#json<PageOfAgentStateRow>("GET", ["api", "v2", "agents", "states"], undefined, {
+          id: named.slice(page * KNOWN_SESSIONS_MAX, (page + 1) * KNOWN_SESSIONS_MAX),
+        })
+      )
+    );
+    return pages.flatMap((page) => page.items ?? []);
   }
 
   async whoami(): Promise<WhoamiResponse> {
