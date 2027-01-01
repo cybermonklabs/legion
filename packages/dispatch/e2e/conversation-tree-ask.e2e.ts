@@ -280,17 +280,20 @@ for (const [width, height] of [
 const DEFINED = "row save";
 const MEANING = "The moment Dispatch keeps the words a writer left in a row.";
 
-interface Box {
+interface Selected {
+  readonly words: string;
   readonly top: number;
   readonly bottom: number;
 }
 
-function selectionBox(page: Page): Promise<Box | null> {
-  return page.evaluate(() => {
+function selectionBox(scope: Locator): Promise<Selected | null> {
+  return scope.evaluate((root) => {
     const selection = window.getSelection();
     if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return null;
-    const { bottom, top } = selection.getRangeAt(0).getBoundingClientRect();
-    return { bottom, top };
+    const range = selection.getRangeAt(0);
+    if (!root.contains(range.commonAncestorContainer)) return null;
+    const { bottom, top } = range.getBoundingClientRect();
+    return { bottom, top, words: selection.toString() };
   });
 }
 
@@ -372,8 +375,11 @@ for (const [width, height, touch] of [
         { ask_id: id, words: [DEFINED] },
       ]);
       const shown = await popover.boundingBox();
-      const selected = await selectionBox(page);
-      if (selected === null || shown === null) throw new Error("no selection or no popover box");
+      const selected = await selectionBox(words);
+      if (shown === null) throw new Error("no popover box");
+      if (selected === null)
+        throw new Error("no selection in the question's words once the definition shows");
+      expect(selected.words, "the selection is still the words defined").toBe(DEFINED);
       const below = shown.y - selected.bottom;
       const above = selected.top - (shown.y + shown.height);
       expect(
