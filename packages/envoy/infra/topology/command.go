@@ -31,7 +31,7 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--set <set>] [--stores <names>] [--max-store-bytes <bytes>] [--admit-wait <duration>] [--webhook-intake]
        envoy-infra topology list --json [--set <set>] [--webhook-intake]
   apply makes missing stores and their declared consumers, and updates toward the declared
-    settings without deleting anything or lowering a limit. While every failure of a run is a
+    settings without deleting any of them or lowering a limit. While every failure of a run is a
     create, or an update that raises a stream's replicas, answered "no suitable peers for
     placement, peer offline" (error code 10005), as a hub answers after a member's route pool
     registers again until that member's next statistics reach the meta leader and while a member
@@ -62,7 +62,13 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     such stream, apply says so on standard error and is not failed by it. check prints each named
     lane that the stream lacks as a difference. Unset or empty, neither looks at that stream's lanes.
     Set it only once the hub's login level denies these lanes to every login but their writers.
-  Beside those readers and lanes, apply and check act only on the selected rows.
+  Where a run takes fan-out's readers, it also looks for the stream ENVOY_CI_REVISIONS, a leftover of
+    earlier releases. apply deletes it if it was never used, and prints a line that says so or why it
+    stays: a message was once stored in it, a program waits on its consumer dispatch-ci-revisions, or
+    it has another consumer. check prints a line while it stands. Neither is failed by it, nor by an
+    auth service of an earlier release that refuses these calls: then one line on standard error says
+    so.
+  Beside those readers, those lanes and that stream, apply and check act only on the selected rows.
   list prints the selected rows as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
     more for Raft; an unbounded bucket adds nothing), each store's name, kind, byte and
@@ -238,6 +244,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 			return usage("selecting KV_envoy_webhook_handled requires --webhook-intake")
 		}
 	}
+	leftover := len(readers) > 0
 	rows, others, err := divideRows(*set, rows)
 	if err != nil {
 		stderrf(stderr, "%s: %v\n", program, err)
@@ -294,6 +301,9 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 			return 1
 		}
 		nameStrays(wait.held.work, wait.held, *set, others, program, stdout, stderr)
+		if leftover {
+			clearLeftover(wait.held.work, wait.held, true, program, stdout, stderr)
+		}
 		return 0
 	}
 	held, err := admit(ctx, false)
@@ -325,6 +335,9 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	nameStrays(held.work, held, *set, others, program, stdout, stderr)
+	if leftover {
+		clearLeftover(held.work, held, false, program, stdout, stderr)
+	}
 	if len(differences) > 0 {
 		return 1
 	}
