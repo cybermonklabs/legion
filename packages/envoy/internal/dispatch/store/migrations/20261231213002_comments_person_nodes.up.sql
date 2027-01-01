@@ -8,8 +8,10 @@
 -- A repair by hand that moves or deletes a comment, or moves its document to another project, can
 -- leave the row and its count at the old project or hour in two cases: while a save gives the comment
 -- its first tie to a person, as neither sees what the other has not committed, and after
--- 20261231213001 where this migration or the next is not applied yet. Nothing puts them right later.
--- Once the repair and every save beside it have committed, run this for the comments that it touched:
+-- 20261231213001 where this migration or the next is not applied yet. Nothing puts them right later:
+-- a page leaves out a comment that no longer stands on an issue or a project's document, and the
+-- total still counts it. Once the repair and every save beside it have committed, run this for the
+-- comments that it touched:
 --
 --   select person_nodes_bring(array_agg(login), array_agg(kind), array_agg(id), array_agg(null::text))
 --   from person_nodes where kind = 'comment' and id = any('{<comment ids>}')

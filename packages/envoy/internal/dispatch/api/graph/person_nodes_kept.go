@@ -132,4 +132,5 @@ var personNodesKeptQuery = `with recursive ` + personNodeProjects + `, unlike as
 		from chosen
 		left join unlike on chosen.kind = '` + graphstore.KindComment + `' and unlike.id = chosen.id
 	) page
-	` + personNodesPageTexts("c.body")
+	` + personNodesPageTexts("c.body") + `where page.kind <> '` + graphstore.KindComment + `' or comment.issue_key is not null or comment.project_key is not null
+	` + personNodesPageOrder

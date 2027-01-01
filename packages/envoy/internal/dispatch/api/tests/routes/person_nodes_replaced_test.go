@@ -483,6 +483,54 @@ func personNodesDifference(got, want string) string {
 // TestThePersonNodesAnswerAsTheStatementTheyReplaced compares the live writes and loses a kept row
 // before it makes a project private, because person_nodes answers only until then. Afterwards the lost
 // row would show in any page that still came from there.
+func TestAPageLeavesOutAKeptCommentThatARepairByHandTookAway(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "OPEN", "An issue", "# Spec\n\nA passage.\n").Key
+	var written []string
+	for _, body := range []string{"The first", "Deleted by hand", "Moved by hand to a session's file", "The last"} {
+		written = append(written, apitest.CreateThreadComment(t, handler, issue, map[string]any{"body": body}, "bob").ID)
+	}
+	apitest.SeedExec(t, database, "a session's file", `
+		insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ('7292c000-0000-4000-8000-0000000000d2', 'ses_files', 'notes-md', 'notes.md', 'doc', '{"kind":"session","id":"ses_files"}')`)
+	for _, repair := range []struct{ trigger, sql, id string }{
+		{"person_nodes_note_comment_deleted", `delete from comments where id = $1::uuid`, written[1]},
+		{"person_nodes_note_comment_updated", `update comments set issue_key = null, artifact_id = '7292c000-0000-4000-8000-0000000000d2' where id = $1::uuid`, written[2]},
+	} {
+		apitest.SeedExec(t, database, "the trigger off", `alter table comments disable trigger `+repair.trigger)
+		apitest.SeedExec(t, database, "the repair", repair.sql, repair.id)
+		apitest.SeedExec(t, database, "the trigger on", `alter table comments enable trigger `+repair.trigger)
+	}
+	requireBobsList := func(when string, total int) {
+		t.Helper()
+		for _, address := range []string{"/api/v1/people/bob/nodes", "/api/v2/nodes?person=bob"} {
+			answer := apitest.DispatchRequest(t, handler, http.MethodGet, address, nil, "carol")
+			if answer.Code != http.StatusOK {
+				t.Errorf("%s: %s answers %d %s, want 200", when, address, answer.Code, answer.Body.String())
+				continue
+			}
+			listed := apitest.DecodeBody[struct {
+				Total int
+				Rows  []struct{ ID string }
+				Items []struct{ ID string }
+			}](t, answer)
+			var ids []string
+			for _, row := range append(listed.Rows, listed.Items...) {
+				ids = append(ids, row.ID)
+			}
+			if want := []string{written[3], written[0]}; !slices.Equal(ids, want) || listed.Total != total {
+				t.Errorf("%s: %s lists %v of %d, want %v of %d", when, address, ids, listed.Total, want, total)
+			}
+		}
+	}
+	requireBobsList("before the call by hand", 4)
+	apitest.SeedExec(t, database, "the call by hand", `
+		select person_nodes_bring(array_agg(login), array_agg(kind), array_agg(id), array_agg(null::text))
+		from person_nodes where kind = 'comment' and id = any($1)`, written[1:3])
+	requireBobsList("after the call by hand", 2)
+}
+
 func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 	t.Parallel()
 	rig := &testserver.IdentityRig{BrokerTokenRig: *testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: testserver.NewIdentityListener(t)})}

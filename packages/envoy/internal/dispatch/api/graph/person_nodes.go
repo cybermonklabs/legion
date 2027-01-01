@@ -206,8 +206,10 @@ func personNodesPageTexts(body string) string {
 		where page.kind <> '` + graphstore.KindComment + `' and n.kind = page.stored_kind and n.id = page.id
 		limit 1
 	) stored on true
-	order by page.created_at desc, page.kind, page.id desc`
+	`
 }
+
+const personNodesPageOrder = `order by page.created_at desc, page.kind, page.id desc`
 
 var personNodesHidingQuery = personNodeTies("$7") + `, unlike as (
 		` + refs.UnlikeComments("$2") + `
@@ -276,7 +278,7 @@ var personNodesHidingQuery = personNodeTies("$7") + `, unlike as (
 		left join related on chosen.kind = '` + graphstore.KindComment + `' and related.from_id = chosen.id
 		left join unlike on chosen.kind = '` + graphstore.KindComment + `' and unlike.id = chosen.id
 	) page
-	` + personNodesPageTexts(refs.StatusCommentBodySQL("c.body", "c.author", "$6")+` as body`)
+	` + personNodesPageTexts(refs.StatusCommentBodySQL("c.body", "c.author", "$6")+` as body`) + personNodesPageOrder
 
 func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (PersonNodes, bool, error) {
 	login := model.CanonicalLogin(rawLogin)
