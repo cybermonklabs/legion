@@ -88,7 +88,19 @@ func (r *stagingRig) ageSendAndRead(t *testing.T, s mergebot.Staging, n int, sen
 	}
 }
 
-// dbTimeAgo is the database's now less age.
+func (r *stagingRig) appendAgedBuildEvent(t *testing.T, e mergebot.BuildEvent, age string) {
+	t.Helper()
+	e.At = r.dbTimeAgo(t, age)
+	payload, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.p.Exec(t.Context(), `insert into merge_bot_build_journal(repo,staging,push,kind,job,payload,recorded_at) values($1,$2,$3,$4,$5,$6,$7)`,
+		e.Repo, e.Staging, e.Push, e.Kind, e.Job, payload, e.At); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (r *stagingRig) dbTimeAgo(t *testing.T, age string) time.Time {
 	t.Helper()
 	var at time.Time
@@ -435,10 +447,8 @@ func TestStagingStartedBuildWhoseResultTheJournalHoldsIsLostOnlyOnceNoBotActsOnI
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r, s := startedLongAgoBuildRig(t, nil, noBuildTester, "9 hours 30 minutes")
-			if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: stagingRepo, Staging: s.ID, Push: 1,
-				Kind: mergebot.BuildResult, Result: "passed", At: r.dbTimeAgo(t, row.recorded)}); err != nil {
-				t.Fatal(err)
-			}
+			r.appendAgedBuildEvent(t, mergebot.BuildEvent{Repo: stagingRepo, Staging: s.ID, Push: 1,
+				Kind: mergebot.BuildResult, Result: "passed"}, row.recorded)
 			r.ageSend(t, s, 1, "9 hours 31 minutes")
 			r.step(t)
 			if row.lost {
