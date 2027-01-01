@@ -71,7 +71,6 @@ export interface Entry {
   replaces: readonly string[];
   readonly endsWithSession: boolean;
   readonly inline: InlineRefusal;
-  out: boolean;
 }
 
 export function resumedFrom(state: KeptState): From {
@@ -104,7 +103,6 @@ export function newEntry(
     held: false,
     inline: false,
     keeping: undefined,
-    out: false,
     outdated: false,
     press: undefined,
     replaces: [],
