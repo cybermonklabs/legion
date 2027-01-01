@@ -18,6 +18,13 @@ import {
   type Turn,
   text,
 } from "../test/card-delivery-fixture";
+import {
+  attemptsIn,
+  commandsIn,
+  completionsIn,
+  handOversIn,
+  storedEntries,
+} from "../test/stored-records";
 
 const { cleanup, cleanupRow, skip, startSession } = createCardDeliveryFixture();
 afterEach(cleanupRow);
@@ -305,8 +312,114 @@ test.skipIf(skip)(
 const CardEntrySchema = z.object({
   type: z.literal("custom_message"),
   customType: z.literal("envoy-message"),
+  content: z.unknown(),
   details: z.object({ handOver: z.string() }),
 });
+
+test.skipIf(skip).each([
+  { card: "a card that Oh My Pi still has at the next heartbeat", heartbeatMs: 200, then: [] },
+  {
+    card: "a card that Oh My Pi drops with a cleared context",
+    heartbeatMs: 1_000,
+    then: ["clear_context"],
+  },
+])("an RPC abort leaves $card in the conversation once", async ({ heartbeatMs, then }) => {
+  const session = await startSession({ heartbeatMs });
+  await session.command({ type: "prompt", message: "Start case h." });
+  await session.nextTurn("the request that the abort cuts");
+  const card = await session.card("h1");
+  const copies = (written: string) => written.split(card).length - 1;
+  const lines = async () =>
+    (await session.cardEntries())
+      .filter((entry) => entry.includes(card))
+      .map((entry) => CardEntrySchema.parse(JSON.parse(entry)));
+  await session.until("the plugin to hand the card to Oh My Pi", async () => {
+    const { sessionFile } = await session.state();
+    if (sessionFile === undefined || !(await Bun.file(sessionFile).exists())) return undefined;
+    return handOversIn(await storedEntries(sessionFile)).length > 0 ? true : undefined;
+  });
+  await session.heartbeats(2);
+  for (const type of ["abort", ...then]) await session.command({ type });
+
+  const woken = await session.nextTurn("the turn that the card gets");
+  expect(conversation(woken.request)).toContain(card);
+  woken.reply([text("Read the card.")]);
+  await session.until("the session to settle or to ask the model again", async () =>
+    session.turns.length > woken.index + 1 || (await session.state()).isSettled ? true : undefined
+  );
+  expect((await lines()).map(({ details }) => details.handOver)).toEqual(["startup"]);
+
+  await session.heartbeats(2);
+  const last = await probe(session, woken.index + 1);
+  const stored = await lines();
+  expect(stored.map(({ details }) => details.handOver)).toEqual(["startup"]);
+  expect(copies(conversation(last))).toBe(copies(JSON.stringify(stored[0]?.content)));
+});
+
+test.skipIf(skip).each([
+  { what: "a skill", line: "/skill:case-k", waits: commandsIn },
+  { what: "a text", line: undefined, waits: attemptsIn },
+])(
+  "$what sent as an Aside is read once, and its person gets no answer of the plugin, where a compaction cuts the run that it waits for",
+  async ({ line, waits }) => {
+    const id = randomUUID();
+    const words = `ASIDE-${randomUUID()}`;
+    const session = await startSession({
+      config: [
+        "compaction:",
+        "  asyncEnabled: false",
+        "  keepRecentTokens: 1",
+        "  methodOrder: [soft]",
+      ],
+      heartbeatMs: 200,
+      skill: { name: "case-k", words },
+    });
+    await session.command({ type: "prompt", message: "Start case k." });
+    (await session.nextTurn("the first model request")).reply([text("Started case k.")]);
+    await session.settled();
+    await session.command({ type: "prompt", message: "Work on case k." });
+    await session.nextTurn("the request that the compaction cuts");
+    await session.send("k1", { id, body: line ?? words }, { isGivenAgain: true, mode: "aside" });
+    await session.until("the plugin to hand the Aside over", async () => {
+      const { sessionFile } = await session.state();
+      if (sessionFile === undefined) return undefined;
+      return waits(await storedEntries(sessionFile)).length > 0 ? true : undefined;
+    });
+    await session.heartbeats(2);
+
+    const compaction = session.command({ type: "compact" });
+    let asked = await session.nextTurn("the compaction's summary request");
+    expect(isSummarization(asked.request)).toBe(true);
+    await session.heartbeats(3);
+    while (isSummarization(asked.request)) {
+      asked.reply([text("The conversation so far.")]);
+      asked = await session.nextTurn("the turn after the compaction");
+    }
+    await compaction;
+    await session.heartbeats(2);
+
+    let answered = asked.index;
+    const outcomes = await session.until("the plugin to be done with the Aside", async () => {
+      for (const turn of session.turns.slice(answered)) turn.reply([text("Case k goes on.")]);
+      answered = session.turns.length;
+      const { isSettled, sessionFile } = await session.state();
+      if (!isSettled || sessionFile === undefined) return undefined;
+      const ends = completionsIn(await storedEntries(sessionFile)).filter(
+        ({ identity }) => identity.person?.id === id
+      );
+      return ends.length > 0 ? ends.map(({ outcome }) => outcome.kind) : undefined;
+    });
+    expect(outcomes).toEqual(["conversation"]);
+    expect(session.replied(id)).toBe(false);
+    const question = `What did case k say? ${randomUUID()}`;
+    await session.command({ type: "prompt", message: question });
+    const last = await session.nextTurn("the request after the skill", ({ request }) =>
+      newestMessage(request.body).includes(question)
+    );
+    last.reply([text("It is read.")]);
+    expect(conversation(last.request).split(words)).toHaveLength(2);
+  }
+);
 
 test.skipIf(skip)(
   "a card that reaches an idle session starts a turn, and its hand-over state reaches the file",
