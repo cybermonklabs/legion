@@ -62,7 +62,7 @@ test("the first retry of an overtaken list goes at once", () => {
 test("the first retry of an overtaken list may wait for all of a wait that the service has named", () => {
   const b = overtaken(0);
   const older = send(b);
-  b.now += 6_250;
+  b.now += 12_500;
   const newer = send(b);
   b.refuse(older, "unavailable", 4_000);
   hearsChanged(b, newer);
