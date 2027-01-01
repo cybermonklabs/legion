@@ -129,7 +129,17 @@ func holdUpkeep(t *testing.T, f *fixture) uuid.UUID {
 	return id
 }
 
-func oneConnection(t *testing.T, config *pgxpool.Config) (*pgxpool.Pool, uint32) {
+type loneLeases struct{ *pgxpool.Pool }
+
+func (l loneLeases) AcquireForHold(ctx context.Context) (duty.HoldConn, error) {
+	conn, err := l.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
+func oneConnection(t *testing.T, config *pgxpool.Config) (loneLeases, uint32) {
 	t.Helper()
 	config = config.Copy()
 	config.MinConns, config.MaxConns = 0, 1
@@ -140,5 +150,5 @@ func oneConnection(t *testing.T, config *pgxpool.Config) (*pgxpool.Pool, uint32)
 	must(t, err)
 	pid := connection.Conn().PgConn().PID()
 	connection.Release()
-	return pool, pid
+	return loneLeases{pool}, pid
 }
