@@ -340,21 +340,23 @@ type hiddenTwinWorld struct {
 	itemsMu  sync.Mutex
 	walked   map[string]bool
 	read     map[string]bool
+	lists    core.SearchKeywordListsForTest
 }
 
-func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode) *hiddenTwinWorld {
+func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode, lists core.SearchKeywordListsForTest) *hiddenTwinWorld {
 	t.Helper()
 	filled := hiddenRowsBaseFilled(t)
 	if meaning != hiddenRowsArmsOff {
 		filled = hiddenRowsVectorBaseFilled(t)
 	}
-	return newHiddenTwinWorldOn(t, side, meaning, storetest.OpenFilled(t, filled))
+	return newHiddenTwinWorldOn(t, side, meaning, storetest.OpenFilled(t, filled), lists)
 }
 
-func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store) *hiddenTwinWorld {
+func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store, lists core.SearchKeywordListsForTest) *hiddenTwinWorld {
 	t.Helper()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	options := hiddenRowsServerOptions(t, database)
+	options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
 	if meaning != hiddenRowsArmsOff {
 		options.MeaningVectorArms = true
 		options.ForceMeaningVectorWalk = meaning == hiddenRowsWholeGraphs
@@ -363,7 +365,7 @@ func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMo
 	w := &hiddenTwinWorld{
 		side: side, handler: handler, database: database, deps: deps, served: served, base: readHiddenRowsBase(t, database),
 		hidden: map[string]map[string]bool{hiddenRowsReader: {}, hiddenRowsScopedReader: {}, hiddenRowsRestrictedReader: {}},
-		labels: map[string]string{}, meaning: meaning, walked: map[string]bool{}, read: map[string]bool{},
+		labels: map[string]string{}, meaning: meaning, lists: lists, walked: map[string]bool{}, read: map[string]bool{},
 	}
 	if meaning != hiddenRowsArmsOff {
 		core.NewMeaningVectorResidency().Prewarm(t.Context(), database, time.Minute)
@@ -709,8 +711,8 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 		results, total, reachable, capped, degraded = found.Results, found.Total, found.Reachable, found.TotalCapped, found.Degraded
 	}
 	answer := hiddenTwinAnswer{path: searchReadPath(t, w.database, w.served, what, response)}
-	if answer.path != path {
-		t.Errorf("%s read its keywords on the path %q, want %q", what, answer.path, path)
+	if want := pathOf(w.lists, path); answer.path != want {
+		t.Errorf("%s read its keywords on the path %q, want %q", what, answer.path, want)
 	}
 	ranked := make([]string, len(results))
 	for index, result := range results {
@@ -936,14 +938,18 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 				return w.relatedAnswer(t, method, target, body, hiddenRowsReader)
 			}}
 	}
+	answerer := func(name string, family hiddenRowsReaderFamily) hiddenRowsRead {
+		return hiddenRowsRead{name: name, reader: hiddenRowsReader, family: family,
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
+				return w.answererAnswer(t, hiddenRowsReader, "HOME")
+			}}
+	}
 	reads = append(reads,
 		related("the related-item check, POST /api/v1/projects/{key}/related", http.MethodPost, "/api/v1/projects/HOME/related", check),
 		related("the related-item check, GET /api/v1/projects/{key}/related", http.MethodGet, "/api/v1/projects/HOME/related?"+checkQuery, nil),
 		related("the related-item check, POST /api/v2/projects/{key}/related-searches", http.MethodPost, "/api/v2/projects/HOME/related-searches?include=other_projects", check),
-		hiddenRowsRead{name: "the answerer's search of HOME", reader: hiddenRowsReader,
-			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
-				return w.answererAnswer(t, hiddenRowsReader, "HOME")
-			}},
+		answerer("the answerer's search of HOME", hiddenRowsOtherReaders),
+		answerer("the answerer's search of HOME, beside the full searches", hiddenRowsFullReaders),
 		hiddenRowsRead{name: "the refused create through POST /api/v1/issues", reader: hiddenRowsReader,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer { return w.refusedCreateAnswer(t) }},
 	)
@@ -1213,7 +1219,7 @@ func (w *hiddenTwinWorld) awaitRewriteDropsDeletes(t *testing.T, drained string)
 	}
 }
 
-func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool) {
+func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, lists core.SearchKeywordListsForTest) {
 	meaning := hiddenRowsArmsOff
 	if family != hiddenRowsKeywordReaders {
 		meaning = hiddenRowsExactSlices
@@ -1221,7 +1227,7 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 			meaning = hiddenRowsWholeGraphs
 		}
 	}
-	walk := &hiddenRowsWalk{beforeSteps: true, fixture: newHiddenTwinWorld(t, "fixture", meaning), twin: newHiddenTwinWorld(t, "twin", meaning),
+	walk := &hiddenRowsWalk{beforeSteps: true, fixture: newHiddenTwinWorld(t, "fixture", meaning, lists), twin: newHiddenTwinWorld(t, "twin", meaning, lists),
 		reads: routes.of(hiddenRowsReads(family)), paths: map[string]int{}}
 	hiddenRowsMeaningBounds(t, walk.fixture, walk.twin)
 	walk.read(t, "before the steps", walk.reads, true)
@@ -1281,7 +1287,7 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 	walk.fixture.requireWholeGraphsWalked(t)
 	walk.twin.requireWholeGraphsWalked(t)
 	if family != hiddenRowsOtherReaders {
-		requireBothPaths(t, "the walk's compared searches", walk.paths)
+		requireBothPathsOf(t, "the walk's compared searches", walk.paths, lists)
 	}
 	if stopped {
 		return
@@ -1302,21 +1308,42 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 // control.
 func TestRowsAReaderMayNotReadChangeNoneOfItsAnswers(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsOtherRoutes, false)
+	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsOtherRoutes, false, kindLists)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsAnswersOnTheOneKeywordList compares the same answers with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestRowsAReaderMayNotReadChangeNoneOfItsAnswersOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsOtherRoutes, false, oneList)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRoute compares the keyword answers
 // and counts of /api/v1/search/results through the same steps, and at a past time.
 func TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRoute(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsResultsRoute, false)
+	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsResultsRoute, false, kindLists)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRouteOnTheOneKeywordList compares the same answers with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRouteOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsResultsRoute, false, oneList)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStopped compares the keyword answers
 // and counts of every route through the same steps while the search items worker takes none of them.
 func TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStopped(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsEveryRoute, true)
+	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsEveryRoute, true, kindLists)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStoppedOnTheOneKeywordList compares the same answers with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStoppedOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsEveryRoute, true, oneList)
 }
 
 // TestHiddenRowsMadeReadableAppearInTheReadersAnswers makes the hidden rows of the comparisons
@@ -1325,7 +1352,19 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStopped(t *test
 // satisfy the visibility checks.
 func TestHiddenRowsMadeReadableAppearInTheReadersAnswers(t *testing.T) {
 	t.Parallel()
-	w := newHiddenTwinWorld(t, "control", hiddenRowsWholeGraphs)
+	hiddenRowsMadeReadableAppear(t, kindLists)
+}
+
+// TestHiddenRowsMadeReadableAppearInTheReadersAnswersOnTheOneKeywordList is the control of the
+// comparisons with DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestHiddenRowsMadeReadableAppearInTheReadersAnswersOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	hiddenRowsMadeReadableAppear(t, oneList)
+}
+
+func hiddenRowsMadeReadableAppear(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	w := newHiddenTwinWorld(t, "control", hiddenRowsWholeGraphs, lists)
 	hiddenRowsMeaningBounds(t, w)
 	w.addRowsOfAnotherProject(t)
 	w.settle(t)
@@ -1358,21 +1397,42 @@ func TestHiddenRowsMadeReadableAppearInTheReadersAnswers(t *testing.T) {
 // /api/v1/search/results.
 func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsOtherRoutes, false)
+	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsOtherRoutes, false, kindLists)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersOnTheOneKeywordList compares the same answers with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsOtherRoutes, false, oneList)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute compares the fused
 // answers of /api/v1/search/results with the vector arms walking the whole small graphs, and at a past time.
 func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsResultsRoute, false)
+	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsResultsRoute, false, kindLists)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRouteOnTheOneKeywordList compares the same answers with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRouteOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsResultsRoute, false, oneList)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped compares the fused
 // answers with the vector arms walking the whole small graphs while the search items worker takes no step.
 func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsEveryRoute, true)
+	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsEveryRoute, true, kindLists)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStoppedOnTheOneKeywordList compares the same answers with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStoppedOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsEveryRoute, true, oneList)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers compares items, order and ranks
@@ -1380,14 +1440,28 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopp
 // whole small graphs on /api/v1/search/results and at a past time.
 func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsResultsRoute, false)
+	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsResultsRoute, false, kindLists)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersOnTheOneKeywordList compares the same answers with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsResultsRoute, false, oneList)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes compares the
 // meaning lists with the vector arms on and small slices read exactly, on every other search route.
 func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsOtherRoutes, false)
+	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsOtherRoutes, false, kindLists)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutesOnTheOneKeywordList compares the same answers with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutesOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsOtherRoutes, false, oneList)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped compares the
@@ -1395,14 +1469,21 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRou
 // takes no step.
 func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsEveryRoute, true)
+	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsEveryRoute, true, kindLists)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStoppedOnTheOneKeywordList compares the same answers with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStoppedOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsEveryRoute, true, oneList)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers keeps picker statistics, duplicate verdicts,
 // related offers, answerer hits and replay bytes independent of unreadable rows, with the vector arms on.
 func TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsOtherReaders, hiddenRowsEveryRoute, false)
+	runHiddenRowsWalk(t, hiddenRowsOtherReaders, hiddenRowsEveryRoute, false, kindLists)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped keeps the same answers
@@ -1410,9 +1491,8 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers(t *testing.T) {
 // items worker takes no step.
 func TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsOtherReaders, hiddenRowsEveryRoute, true)
+	runHiddenRowsWalk(t, hiddenRowsOtherReaders, hiddenRowsEveryRoute, true, kindLists)
 }
-
 func requireSearchesHold(t *testing.T, w *hiddenTwinWorld, state string, matched, near []string) {
 	t.Helper()
 	query := url.QueryEscape(hiddenTwinQuery)
@@ -1479,10 +1559,11 @@ func searchReadPath(t *testing.T, database *store.Store, served *api.ServerForTe
 	return path
 }
 
-func requireBothPaths(t *testing.T, searches string, paths map[string]int) {
+func requireBothPathsOf(t *testing.T, searches string, paths map[string]int, lists core.SearchKeywordListsForTest) {
 	t.Helper()
-	if paths[hiddenRowsWide] == 0 || paths[hiddenRowsNarrow] == 0 {
-		t.Errorf("%s read their keywords on the wide path %d times and on the narrow path %d times, want each path at least once",
-			searches, paths[hiddenRowsWide], paths[hiddenRowsNarrow])
+	wide, narrow := pathOf(lists, hiddenRowsWide), pathOf(lists, hiddenRowsNarrow)
+	if paths[wide] == 0 || paths[narrow] == 0 {
+		t.Errorf("%s read their keywords on the path %s %d times and on the path %s %d times, want each path at least once",
+			searches, wide, paths[wide], narrow, paths[narrow])
 	}
 }

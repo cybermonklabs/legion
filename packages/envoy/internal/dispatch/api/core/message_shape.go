@@ -80,6 +80,8 @@ func (route messageRoute) answer(value any, trees bool) any {
 			return IssueMessageResponse{ShapedMessage: shaped, People: value.People}
 		}
 		return message
+	case displaymodel.EditedComment:
+		return route.answer(value.ShapedComment, trees)
 	case displaymodel.ShapedComment:
 		if !route.shaped {
 			return MessageOfComment(value.Comment)

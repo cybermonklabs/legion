@@ -3,14 +3,14 @@ import {
   type DeliveryAttemptState,
 } from "@legion/contracts/dispatch-api-constants";
 import { Button } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 
 import type { Actor, MessageDeliveryMode } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import { secondaryButtonBorder, textMutedOnSurface } from "../../theme/shell-classes";
-import { type AgentPart, AgentParts } from "../refs/AgentName";
+import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
 import { Avatar } from "./Avatar";
@@ -96,6 +96,70 @@ function resendLabel(mode: MessageDeliveryMode, used: MessageDeliveryMode, again
   return mode === used ? "Send again" : `Send again as ${MODE_LABELS[mode]}`;
 }
 
+function resendRefusal(
+  capabilities: readonly string[] | undefined,
+  mode: MessageDeliveryMode
+): string | undefined {
+  if (takesMode(capabilities, mode)) return undefined;
+  const other =
+    mode === "steer" && takesMode(capabilities, "btw") ? ` — use ${MODE_LABELS.btw}.` : ".";
+  return `does not support ${MODE_LABELS[mode]}${other}`;
+}
+
+const MODE_BUTTON_BOX = {
+  link: "flex min-h-8 any-pointer-coarse:min-h-11",
+  secondary: "flex items-center max-xl:any-pointer-coarse:min-h-11",
+} as const;
+
+function DeliveryModeRetry({
+  children,
+  description,
+  onRetry,
+  refusal,
+  retrying,
+  targetName,
+  variant,
+}: {
+  readonly children: string;
+  readonly description?: string | undefined;
+  readonly onRetry: () => void;
+  readonly refusal: string | undefined;
+  readonly retrying: boolean;
+  readonly targetName: AgentPart;
+  readonly variant: keyof typeof MODE_BUTTON_BOX;
+}): ReactNode {
+  const agentText = useAgentText(targetName);
+  const reasonId = useId();
+  const reason =
+    refusal === undefined
+      ? undefined
+      : { id: reasonId, words: `${agentText.part(targetName)} ${refusal}` };
+  return (
+    <div>
+      <div className={MODE_BUTTON_BOX[variant]}>
+        <Button
+          aria-description={description}
+          onClick={(event) => {
+            armHeldClick(event);
+            onRetry();
+          }}
+          pending={retrying}
+          {...refusedFor(reason)}
+          variant={variant}
+          wrap
+        >
+          {children}
+        </Button>
+      </div>
+      {refusal === undefined ? null : (
+        <p className={`mt-1 text-xs any-pointer-coarse:mt-2 ${textMutedOnSurface}`} id={reasonId}>
+          <AgentParts parts={[targetName, ` ${refusal}`]} />
+        </p>
+      )}
+    </div>
+  );
+}
+
 /**
  * A button for each mode but `used`. Once the recipient has the post, another send is a second one,
  * so the buttons say "Send again" and `used` is offered too, first. An attempt a stop withdrew stays
@@ -117,38 +181,23 @@ export function ResendModes({
   state: DeliveryAttemptState | undefined;
   targetName: AgentPart;
   used: MessageDeliveryMode;
-  variant: "link" | "secondary";
+  variant: keyof typeof MODE_BUTTON_BOX;
   withdrawn: boolean;
 }): ReactNode {
   const again = state === "sent" && !withdrawn;
   const others = DELIVERY_CAPABILITIES.filter((mode) => mode !== used);
   return (again ? [used, ...others] : others).map((mode) => (
-    <div key={mode}>
-      <Button
-        {...heldPress(retrying, () => onRetry(mode))}
-        aria-description={again ? "The agent may see this again." : undefined}
-        pending={retrying}
-        refused={
-          takesMode(capabilities, mode) ? undefined : `${MODE_LABELS[mode]} is not supported here`
-        }
-        variant={variant}
-      >
-        {resendLabel(mode, used, again)}
-      </Button>
-      {takesMode(capabilities, mode) ? null : (
-        <p className={`mt-1 text-xs any-pointer-coarse:mt-3 ${textMutedOnSurface}`}>
-          <AgentParts
-            parts={[
-              targetName,
-              ` does not support ${MODE_LABELS[mode]}`,
-              mode === "steer" && takesMode(capabilities, "btw")
-                ? ` — use ${MODE_LABELS.btw}.`
-                : ".",
-            ]}
-          />
-        </p>
-      )}
-    </div>
+    <DeliveryModeRetry
+      description={again ? "The agent may see this again." : undefined}
+      key={mode}
+      onRetry={() => onRetry(mode)}
+      refusal={resendRefusal(capabilities, mode)}
+      retrying={retrying}
+      targetName={targetName}
+      variant={variant}
+    >
+      {resendLabel(mode, used, again)}
+    </DeliveryModeRetry>
   ));
 }
 
@@ -173,24 +222,17 @@ export function DeliveryRetry({
   const mode = latest?.delivery ?? "steer";
   const withdrawn = latest?.withdrawnAt != null;
   return (
-    <div className="mt-3 flex flex-wrap gap-3">
+    <div className="mt-3 flex flex-wrap gap-3 xl:any-pointer-coarse:gap-y-4">
       {latest?.state !== "failed" && !withdrawn ? null : (
-        <div>
-          <Button
-            {...heldPress(retrying, () => onRetry(mode))}
-            pending={retrying}
-            refused={
-              takesMode(taken, mode) ? undefined : `${MODE_LABELS[mode]} is not supported here`
-            }
-          >
-            Retry
-          </Button>
-          {takesMode(taken, mode) ? null : (
-            <p className={`mt-1 text-xs any-pointer-coarse:mt-3 ${textMutedOnSurface}`}>
-              <AgentParts parts={[targetName, ` does not support ${MODE_LABELS[mode]}.`]} />
-            </p>
-          )}
-        </div>
+        <DeliveryModeRetry
+          onRetry={() => onRetry(mode)}
+          refusal={takesMode(taken, mode) ? undefined : `does not support ${MODE_LABELS[mode]}.`}
+          retrying={retrying}
+          targetName={targetName}
+          variant="secondary"
+        >
+          Retry
+        </DeliveryModeRetry>
       )}
       <ResendModes
         capabilities={taken}

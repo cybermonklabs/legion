@@ -1083,6 +1083,7 @@ func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	w.Header().Set("Connection", "close")
+	w.Header().Set("Cache-Control", "no-store")
 	apirefusal.WriteBody(w, req, form, code, 0, func(name string) any {
 		return hintedBody{Code: name, Error: message, Hint: hint}
 	})

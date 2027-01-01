@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
@@ -36,7 +36,7 @@ func (s *Server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model
 	if err := core.RefuseClosed(open, core.RefusedWhenClosed); err != nil {
 		return model.Comment{}, err
 	}
-	return comment, nil
+	return comment, core.ClaimCommented(tx, comment)
 }
 
 func (s *Server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id string) (model.Comment, store.OwnerLock, error) {
@@ -83,11 +83,12 @@ func (s *Server) requireCommentReads(w http.ResponseWriter, r *http.Request) boo
 }
 
 func (s *Server) beginCommentCorrection(ctx context.Context, id string, actor model.Actor, verb string) (pgx.Tx, model.Comment, error) {
-	var alsoLock func(context.Context, pgx.Tx, model.Comment) error
-	if verb == "delete" {
-		alsoLock = core.LockSuggestionPlanHolder
-	}
-	tx, comment, _, err := s.beginStoredCommentWrite(ctx, id, alsoLock)
+	tx, comment, _, err := s.beginStoredCommentWrite(ctx, id, func(ctx context.Context, tx pgx.Tx, comment model.Comment) error {
+		if err := s.claimMarked(ctx, tx, comment); err != nil || verb != "delete" {
+			return err
+		}
+		return core.LockSuggestionPlanHolder(ctx, tx, comment)
+	})
 	if err != nil {
 		return nil, model.Comment{}, err
 	}
@@ -247,10 +248,11 @@ func ReopenRefusal(comment model.Comment) error {
 }
 
 type EditCommentInput struct {
-	Body         string               `json:"body" required:"true"`
-	Actor        *model.Actor         `json:"actor"`
-	BaseRevision *int                 `json:"base_revision"`
-	Blocks       []itemblocks.Carried `json:"blocks"`
+	Body          string               `json:"body" required:"true"`
+	Actor         *model.Actor         `json:"actor"`
+	BaseRevision  *int                 `json:"base_revision"`
+	Blocks        []itemblocks.Carried `json:"blocks"`
+	WordsRevision *string              `json:"words_revision" description:"The revision of the comment's words that the edit was made over, as the conversation tree read's words_revision or the answer of the last edit gave it. An edit that names another one than the comment has now is refused 409 NODE_CHANGED and stores nothing; one that names none is written over whatever the comment holds."`
 }
 
 func (input EditCommentInput) CarriedEdit() *refs.CarriedEdit {
@@ -304,6 +306,12 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
+	if input.WordsRevision != nil {
+		if err := refs.RefuseChangedWords(r.Context(), tx, refs.ItemComment, comment.ID, *input.WordsRevision); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	if match != nil {
 		present, err := commentBodyPrecondition(r.Context(), tx, comment, *match)
 		if err != nil {
@@ -312,6 +320,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		input.BaseRevision = &present.revision
 		if commentBodyUnchanged(actor, comment, input, present) {
+			texttrees.ShapeBuilt(texttrees.Wanted(r), present.Shape)
 			writeCommentBody(w, present)
 			return
 		}
@@ -426,17 +435,9 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if s.BeforeDeliveryCommit != nil {
-			if err := ledger.AfterWrites(func(*store.WriteBatch) error {
-				return s.BeforeDeliveryCommit(r.Context(), tx, core.DeliveryWrite{
-					PostKind:  model.IntentPostComment,
-					PostID:    comment.ID,
-					IntentIDs: intentIDs,
-				})
-			}); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
+		if err := s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 	}
 	if match != nil {
@@ -451,6 +452,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		s.Publish(r.Context(), *event)
 		s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+		texttrees.ShapeBuilt(texttrees.Wanted(r), written.Shape)
 		writeCommentBody(w, written)
 		return
 	}
@@ -461,7 +463,9 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	comment = hydrated[0]
 	comment.Anchor = core.AnchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
+	edited := displaymodel.EditedComment{}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		refs.QueueWordsRevision(b, refs.ItemComment, comment.ID, &edited.WordsRevision)
 		graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
@@ -483,7 +487,8 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.Publish(r.Context(), *event)
 	s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-	core.AnswerPost(w, r, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+	edited.ShapedComment = texttrees.NewShapedComment(comment, texttrees.Wanted(r))
+	core.AnswerPost(w, r, http.StatusOK, edited)
 }
 
 func EditCommentRefusal(input EditCommentInput, preconditioned bool) error {
@@ -825,11 +830,11 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.PublishFirst(r.Context(), ledger, events...)
 	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), core.AppendedEvents(events...)...)
 	if action == "accept" {
 		lost, known := ledger.LostOps(comment.Anchor.ArtifactID)
 		accepted := core.AcceptedComment{ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r))}

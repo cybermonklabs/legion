@@ -18,6 +18,7 @@ import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "r
 import { commentDeliveryFields, movedThreads } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
+import { enterPresses, ONCE } from "../../__tests__/held-enter";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
@@ -410,6 +411,7 @@ test("a failed read of the subscribed agents says so, with Retry", async () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(document.activeElement, "the focus fell to the page with Retry").toBe(subscribers);
 
+    expect(enterPresses(subscribers), "Enter held on Subscribers").toEqual(ONCE);
     await userEvent.click(subscribers);
     await screen.findByRole("button", { name: "Unsubscribe" });
     getIssueSubscribers.mockRejectedValueOnce(
@@ -1109,6 +1111,7 @@ test("each following of the collaborators' address opens their list, though the 
   try {
     const collaborators = screen.getByRole("button", { name: PROPERTY_LABELS.collaborators });
     expect(collaborators.getAttribute("aria-expanded")).toBe("true");
+    expect(enterPresses(collaborators), "Enter held on Collaborators").toEqual(ONCE);
     await userEvent.click(collaborators);
     expect(collaborators.getAttribute("aria-expanded")).toBe("false");
 
@@ -1360,6 +1363,7 @@ test("a focused question's facts draw its edit history, its recipients and its c
     expect(drawnHandles(), "the handles were open before the asker's name was pressed").toEqual([]);
     const asker = within(facts).getByRole("button", { name: "Planner" });
     expect(asker.getAttribute("aria-expanded")).toBe("false");
+    expect(enterPresses(asker), "Enter held on the asker's name").toEqual(ONCE);
     await userEvent.click(asker);
     expect(asker.getAttribute("aria-expanded")).toBe("true");
     expect(drawnHandles()).toEqual(handles);

@@ -13,10 +13,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 const (
@@ -181,6 +185,36 @@ func TestABroadcastShowsOnlyTheCopiesItsReaderSees(t *testing.T) {
 		}
 		for _, difference := range apitest.AnswerDifferences(unseen, missing, strings.NewReplacer(apitest.MissingDocument, hidden)) {
 			t.Errorf("%s: the broadcast to VAULT's session alone %s", version, difference)
+		}
+	}
+}
+
+// TestTheBroadcastListAsksWhoMayReadACopyOnce: a page asks it of the first copy of each broadcast that it lists, and then once for
+// each set of parties, here one for each agent. The total asks it of the first copy of each broadcast.
+func TestTheBroadcastListAsksWhoMayReadACopyOnce(t *testing.T) {
+	t.Parallel()
+	rig := newBroadcastAccessRig(t)
+	const broadcasts, agents, limit = 4, 2, 1
+	for range broadcasts {
+		if sent := rig.send(t, "/api/v2", apitest.BrokerTestPerson, uuid.NewString(), "Report your state.", "planner", "vaulted"); sent.Code != http.StatusCreated {
+			t.Fatalf("send: status=%d body=%s", sent.Code, sent.Body.String())
+		}
+	}
+	testserver.MakeMessageProjectPrivate(t, rig.deps)
+	reader := access.VisibilityArgument(model.Viewer{Person: apitest.ListedPerson, Open: true, AnyPrivate: true, Sees: []string{"VAULT", "YARD"}})
+	plans := explaintest.ExplainEach(t, t.Context(), rig.database.Pool, []explaintest.Statement{
+		{SQL: conversations.SeenBroadcastSummariesQueryForTest, Args: []any{limit, 0, reader}},
+		{SQL: conversations.SeenBroadcastCountQueryForTest, Args: []any{reader}},
+	}, "force_custom_plan")
+	for at, want := range []float64{limit + agents, broadcasts} {
+		asked := 0.0
+		for _, node := range explaintest.Nodes(t, plans[at]) {
+			if node.Type == "Function Scan" && strings.HasPrefix(node.Alias, "party") {
+				asked += node.Loops
+			}
+		}
+		if asked != want {
+			t.Errorf("%s asks who may read a copy %v times for %d broadcasts to %d agents, want %v", []string{"a page of one", "the total"}[at], asked, broadcasts, agents, want)
 		}
 	}
 }

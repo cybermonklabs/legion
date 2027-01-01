@@ -1035,7 +1035,7 @@ func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 //
 // Each case reads schema_migrations before and after, whole and in order. A database with no
 // Dispatch schema carries no such table, so "it did not change" is "it is still not there": a
-// migrate-first run creates schema_migrations before it applies anything (store.prepareVersionTable),
+// migrate-first run creates schema_migrations before it applies anything (store.prepareVersionTableWith),
 // so it shows there whichever migration it then fails on.
 func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 	t.Parallel()

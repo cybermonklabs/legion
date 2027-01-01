@@ -43,10 +43,7 @@ func (s *Server) commitRetryIntent(
 	if inserted {
 		committed.write.IntentIDs = []string{id}
 	}
-	if s.BeforeDeliveryCommit == nil {
-		return committed, nil
-	}
-	return committed, s.BeforeDeliveryCommit(ctx, tx, committed.write)
+	return committed, s.Hooks.RunBeforeDeliveryCommit(ctx, tx, committed.write)
 }
 
 type retryOrigin struct {

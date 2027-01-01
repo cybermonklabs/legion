@@ -130,8 +130,8 @@ test("Conversation owns the route, lists one card per message newest first, and 
     await expect(tabs.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
     await tabs.getByRole("tab", { name: "Conversation" }).focus();
     await page.keyboard.press("ArrowLeft");
-    await expect(tabs.getByRole("tab", { name: "Plan", selected: true })).toBeFocused();
-    await expect(page.getByRole("tabpanel", { name: "Plan" })).toBeVisible();
+    await expect(tabs.getByRole("tab", { name: "Dashboard", selected: true })).toBeFocused();
+    await expect(page.getByRole("tabpanel", { name: "Dashboard" })).toBeVisible();
 
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
@@ -352,7 +352,7 @@ test("a decided suggestion whose thread could not be read again says so once, an
     await rejectSuggestion(suggestion.id, { login: "bob" });
     reads = "refused";
     await accept.press("Enter");
-    const failed = page.getByText("Could not load the comments.");
+    const failed = page.getByText("Could not refresh the comments. Showing what was last loaded.");
     await expect(failed).toBeVisible({ timeout: 30_000 });
     await expect(failed, "one failed read is said once").toHaveCount(1);
     await expect(accept, "a decided suggestion offers no Accept, read or not").toHaveCount(0);
@@ -366,7 +366,7 @@ test("a decided suggestion whose thread could not be read again says so once, an
     ).toBe("bob");
 
     reads = "held";
-    const retry = conversation.getByRole("button", { exact: true, name: "Retry" });
+    const retry = conversation.getByRole("button", { name: "Retry loading the comments" });
     await retry.press("Enter");
     await expect(retry).toHaveAttribute("aria-disabled", "true");
     await expect(retry).toBeFocused();
@@ -381,6 +381,59 @@ test("a decided suggestion whose thread could not be read again says so once, an
       .getByRole("button", { name: "Expand thread" })
       .click();
     await expect(card.getByText(/^Rejected by bob/)).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the refresh fails through every attempt the page makes at it.
+test("a refresh of the comments that failed says so beside the old rows, and its keyboard Retry brings the new one", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Comments that could not be read" });
+  await createComment(issue.key, { body: "Read before the fault" }, agent);
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    let reads: "answered" | "refused" | "held" = "answered";
+    const gate = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/comments`,
+      async (route) => {
+        if (route.request().method() !== "GET" || reads === "answered") return route.fallback();
+        if (reads === "refused") {
+          return route.fulfill({ json: { code: "UNAVAILABLE", error: "down" }, status: 503 });
+        }
+        await gate.promise;
+        return route.fallback();
+      }
+    );
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expect(turn(page, "Read before the fault")).toBeVisible();
+    reads = "refused";
+    await createComment(issue.key, { body: "Sent during the fault" }, agent);
+    const conversation = page.getByRole("region", { name: "Conversation" });
+    const failed = conversation.getByText(
+      "Could not refresh the comments. Showing what was last loaded."
+    );
+    await expect(failed).toBeVisible({ timeout: 30_000 });
+    await expect(turn(page, "Read before the fault")).toBeVisible();
+    await expect(turn(page, "Sent during the fault")).toHaveCount(0);
+
+    reads = "held";
+    const retry = conversation.getByRole("button", { name: "Retry loading the comments" });
+    await retry.press("Enter");
+    await expect(retry).toHaveAttribute("aria-disabled", "true");
+    await expect(retry).toBeFocused();
+    gate.resolve();
+    await expect(turn(page, "Sent during the fault")).toBeVisible();
+    await expect(failed).toHaveCount(0);
+    await expect(
+      conversation.locator(":focus"),
+      "the focus stays in the Conversation once Retry goes"
+    ).toHaveCount(1);
   } finally {
     await alice.close();
   }
@@ -825,7 +878,9 @@ test("a retracted ask takes a reply in its thread, drawn under the ask", async (
     const writeReply = askTurn.getByRole("button", { exact: true, name: "Write a reply" });
     await expect(writeReply).toBeVisible();
     await writeReply.click();
-    await askTurn.getByRole("textbox", { name: "Reply" }).fill("Noted. What replaced it?");
+    await askTurn
+      .getByRole("textbox", { name: "Reply" })
+      .pressSequentially("Noted. What replaced it?");
     await askTurn.getByRole("button", { exact: true, name: "Reply" }).click();
 
     const replies = askTurn.getByRole("region", { name: "Replies" }).locator("li");

@@ -426,6 +426,7 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 		w.plantOnComment(t, w.Seen.Comment)
 		w.plantOnRoleMessage(t, w.Seen.Message)
 		w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", document+"/comments", map[string]any{"body": "On the document."}))
+		w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", issue+"/comments", map[string]any{"body": "Under the issue.", "under": "dispatch://" + w.Seen.Issue}))
 		documentAsk := testserver.SeededID(t, w.Rig, "ask", document+"/asks", map[string]any{"question": "Which way for the document?"})
 		w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", document+"/comments", map[string]any{"body": "The left.", "ask_id": documentAsk}))
 		asks := []string{w.Seen.Ask}
@@ -595,15 +596,16 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 	t.Parallel()
 	reasonAnswers(t, "v2", func(t *testing.T, r *reasonRows, people, everyone []reasonReader) {
 		issue := "/api/v2/issues/" + r.Seen.Issue
+		r.plantOnComment(t, testserver.SeededID(t, r.Rig, "comment", "/api/v1/issues/"+r.Seen.Issue+"/comments", map[string]any{
+			"body": "In the issue's conversation.", "under": "dispatch://" + r.Seen.Issue,
+		}))
 		r.read("/api/v2/artifacts/{id}/asks", everyone, "/api/v2/artifacts/"+r.Seen.Document+"/asks?include=thread", reasonsOnComment)
 		r.read("/api/v2/asks", everyone, "/api/v2/asks?include=thread", reasonsOnComment)
 		r.read("/api/v2/asks/{id}", everyone, "/api/v2/asks/"+r.Seen.Ask+"?include=thread", reasonsOnComment)
 		r.read("/api/v2/issues/{key}", everyone, issue, func(bool) []string { return nil })
 		r.read("/api/v2/issues/{key}/ask-threads", everyone, issue+"/ask-threads?include=thread", reasonsOnComment)
 		r.read("/api/v2/issues/{key}/comment-threads", everyone, issue+"/comment-threads", reasonsOnIssueComments)
-		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree", func(told bool) []string {
-			return append(reasonsOnComment(told), reasonLine(reasonRole, nil, "failed", reasonShown(told), nil))
-		})
+		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnComment)
 		r.read("/api/v2/agents/{session_id}/comments", people, "/api/v2/agents/"+reasonOpenAgent+"/comments", func(told bool) []string {
 			return append(reasonsOnIssueComments(told), reasonsOnDirectPost(told)...)
 		})
@@ -611,6 +613,7 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 			map[string]any{"body": "And then?", "delivery": "btw"}, r.plantOnMessage, reasonsOnDirectPost)
 		r.read("/api/v2/issues/{key}/message-threads", everyone, issue+"/message-threads", reasonsOnRoleMessage)
 		r.read("/api/v2/issues/{key}/asks", everyone, issue+"/asks?include=thread", reasonsOnComment)
+		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnComment)
 		r.read("/api/v2/me/inbox", people, "/api/v2/me/inbox", reasonsOnComment)
 		r.read("/api/v2/reference-reads", everyone,
 			"/api/v2/reference-reads?"+url.Values{"read": {"/api/v1/comments/" + r.Seen.Comment}}.Encode(), reasonsOnComment)

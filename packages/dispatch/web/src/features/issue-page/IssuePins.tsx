@@ -132,7 +132,7 @@ export function IssuePins({
         </p>
       ) : (
         <>
-          <ul className="mt-1 flex min-w-0 flex-col gap-0.5" ref={pages.list}>
+          <ul className="mt-1 flex min-w-0 flex-col gap-1" ref={pages.list}>
             {drawnPins.map((pin) => {
               const id = conversationItemId(pin.kind, pin.id);
               const record = pinRecord(pin.kind, pin.id);

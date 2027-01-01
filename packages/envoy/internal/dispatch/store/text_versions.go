@@ -218,7 +218,7 @@ func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time, bound time.Du
 	if stored != nil && !at.After(*stored) {
 		return TextVersions{Cut: cut}, nil
 	}
-	reach, reached, err := s.textVersionsReach(ctx, StatementTimeoutSetting(bound-time.Since(started)))
+	reach, reached, err := s.TextVersionsReach(ctx, StatementTimeoutSetting(bound-time.Since(started)))
 	if err != nil {
 		return TextVersions{}, err
 	}
@@ -236,12 +236,8 @@ func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time, bound time.Du
 // It reads the cursor row and computes the reach again (ComputeTextVersionsReach), with the
 // store's TextVersionsReachMargin, in one read-only READ COMMITTED transaction, and answers the
 // greater of the stored reach and the computed one, so the reach it answers is never earlier than
-// the one the fill stored.
-func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached bool, err error) {
-	return s.textVersionsReach(ctx)
-}
-
-func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reach time.Time, reached bool, err error) {
+// the one the fill stored. The transaction runs each statement of settings first.
+func (s *Store) TextVersionsReach(ctx context.Context, settings ...string) (reach time.Time, reached bool, err error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("begin the keyword table's reach read: %w", err)
@@ -294,14 +290,20 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 // and holds MeaningGraphBuildsKey, and a step has
 // SearchIndexStepApplicationName and holds the lease of the steps. The name alone proves nothing: each
 // background index build has it, and the graph pass's coordinator writes rows (markRepeatRange).
+//
+// The case looks in pg_locks only for a session that has one of these names: PostgreSQL reads that whole
+// list again for each session it looks up.
 var WritingClientBackend = ClientBackend + `
-   and not exists (select from pg_catalog.pg_locks k
-        where k.pid = a.pid and k.locktype = 'advisory' and k.granted
-          and (a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `') and k.objsubid = 1
-               and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
-               and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
-            or a.application_name = '` + SearchIndexStepApplicationName + `'
-               and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `))`
+   and case when a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `', '` + SearchIndexStepApplicationName + `')
+            then not exists (select from pg_catalog.pg_locks k
+                 where k.pid = a.pid and k.locktype = 'advisory' and k.granted
+                   and (a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `') and k.objsubid = 1
+                        and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
+                        and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
+                     or a.application_name = '` + SearchIndexStepApplicationName + `'
+                        and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `))
+            else true
+       end`
 
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
 // event, the oldest start of a transaction whose start it can read, and whether one is in a

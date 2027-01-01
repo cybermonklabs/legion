@@ -631,20 +631,32 @@ func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 
 func TestSearchFiltersNarrowEachLegRatherThanThePage(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	searchFiltersNarrowEachLegRatherThanThePage(t, kindLists, contracts.SearchKindDepth)
+}
+
+// TestSearchFiltersNarrowEachLegRatherThanThePageOnTheOneKeywordList puts the filtered comment past the
+// depth of the one list of DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestSearchFiltersNarrowEachLegRatherThanThePageOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	searchFiltersNarrowEachLegRatherThanThePage(t, oneList, core.SearchKeywordListRows)
+}
+
+func searchFiltersNarrowEachLegRatherThanThePage(t *testing.T, lists core.SearchKeywordListsForTest, depth int) {
+	t.Helper()
+	handler, _, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Astrolabe survey", "")
 	weakest := apitest.SearchComment(t, handler, issue.Key, "bob", "A quiet astrolabe.")
-	for range contracts.SearchKindDepth {
+	for range depth {
 		apitest.SearchComment(t, handler, issue.Key, "alice", "The astrolabe astrolabe astrolabe.")
 	}
 
-	for offset := 0; offset <= contracts.SearchKindDepth; offset += search.SearchMaxLimitForTest {
+	for offset := 0; offset <= depth; offset += search.SearchMaxLimitForTest {
 		page := apitest.SearchResponse(t, handler, url.Values{
 			"q": {"astrolabe"}, "limit": {"50"}, "offset": {strconv.Itoa(offset)},
 		}.Encode())
-		if page.Reachable != contracts.SearchKindDepth+1 {
-			t.Fatalf("reachable = %d, want %d: one comment must be past the depth its kind is read to",
-				page.Reachable, contracts.SearchKindDepth+1)
+		if page.Reachable != depth+1 {
+			t.Fatalf("reachable = %d, want %d: one comment must be past the depth its list is read to",
+				page.Reachable, depth+1)
 		}
 		if apitest.SearchResultOf(page, "comment", weakest) != nil {
 			t.Fatalf("unfiltered page at offset %d holds bob's comment %s, so the filter below proves nothing",

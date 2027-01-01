@@ -758,9 +758,14 @@ func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 	if event.IssueKey == nil && event.ArtifactID == nil && event.Actor.Kind == "session" && posted {
 		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(inboxsql.MyAgentRootFilter("root"))
 		rows, err := s.Deps.Store.Pool.Query(ctx, `
-			select lower(root.author->>'id') from comments post
-			join comments root on root.id = coalesce(post.reply_to, post.id)
-			where post.id = $1::uuid and `+rootFilter+`
+			with asked as materialized (
+				select root.*, `+access.RecordedPersonSQL("lower(root.author->>'id')")+` as asker
+				from comments post
+				join comments root on root.id = coalesce(post.reply_to, post.id)
+				where post.id = $1::uuid and `+rootFilter+`
+			)
+			select lower(asked.author->>'id') from asked join comments reply on reply.id = $1::uuid
+			where `+inboxsql.ReplyFound("asked", "reply", "asked.asker")+`
 		`, post.ID)
 		if err != nil {
 			return err

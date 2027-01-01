@@ -12,7 +12,7 @@ import {
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, a press held down while the clock moves, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ComponentProps, createRef, type ReactNode, useState } from "react";
+import { type ComponentProps, createRef, Fragment, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { movedMessage } from "../../__tests__/comment-fixture";
@@ -64,10 +64,13 @@ import type {
   IssueReferenceSummary,
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import * as panelParts from "../../components/panel-parts-loader";
+import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
 import { LATEST_TAP_CLICK_MS } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { COMPOSER_ANSWER_WORDS } from "../issue-page/page-words-l";
 import type { AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -84,6 +87,7 @@ import {
 } from "../writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
+import { ComposerAllowMultiple } from "./ComposerAllowMultiple";
 import { prefillMentions, replyPrefill } from "./composer-draft";
 import type {
   ComposerOwner,
@@ -94,7 +98,7 @@ import type {
   ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { COMPOSER_WORDS, EDIT_READ_FAILED } from "./composer-words";
+import { COMPOSER_WORDS, EDIT_READ_FAILED, OFFER_REFUSAL } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
 import { withInsertText } from "./textarea-history-fixture";
@@ -2062,6 +2066,161 @@ test("the Enter that confirms an input method's word in an option's label adds n
     ).toEqual([draft, ""]);
   } finally {
     view.unmount();
+  }
+});
+
+test("Allow multiple is ticked by its words and by Space, and a send of the ask holds it as it stands", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<never>();
+  const createAsk = spyOn(api, "createAsk").mockReturnValue(answer.promise);
+  const { view } = renderComposer({ kind: "ask" });
+  try {
+    const box = screen.getByRole<HTMLButtonElement>("checkbox", { name: "Allow multiple" });
+    await user.click(screen.getByText("Allow multiple"));
+    expect(box).toBeChecked();
+    act(() => box.focus());
+    await user.keyboard(" ");
+    expect(box).not.toBeChecked();
+    await user.keyboard(" ");
+    expect(box).toBeChecked();
+
+    await user.type(screen.getByRole("textbox", { name: "Question" }), "Which path?");
+    await user.click(screen.getByRole("button", { name: "Ask" }));
+    await waitFor(() => expect(createAsk).toHaveBeenCalledTimes(1));
+    expect(createAsk.mock.calls[0]?.[1]).toMatchObject({ multiple: true });
+    expect(heldNotDisabled(box, "Allow multiple")).toBe(true);
+    await user.click(screen.getByText("Allow multiple"));
+    act(() => box.focus());
+    await user.keyboard(" ");
+    expect(box).toBeChecked();
+    expect(box).toHaveFocus();
+  } finally {
+    view.unmount();
+    createAsk.mockRestore();
+  }
+});
+
+test("an ask is written before the code of Allow multiple has come, and the box comes without taking the focus", async () => {
+  const user = userEvent.setup();
+  const parts = await panelParts.importPanelParts();
+  const come = Promise.withResolvers<panelParts.PanelParts>();
+  const load = spyOn(panelParts, "importPanelParts").mockReturnValue(come.promise);
+  resetPanelParts();
+  const { view } = renderComposer({ kind: "ask" });
+  try {
+    const question = screen.getByRole("textbox", { name: "Question" });
+    await user.type(question, "Which path?");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await act(async () => come.resolve(parts));
+    expect(screen.getByRole("checkbox", { name: "Allow multiple" })).not.toBeChecked();
+    expect(question).toHaveFocus();
+    expect(question).toHaveValue("Which path?");
+  } finally {
+    view.unmount();
+    load.mockRestore();
+    resetPanelParts();
+    await loadPanelParts();
+  }
+});
+
+test("an ask is sent, as one that takes one answer, while the code of Allow multiple has not come", async () => {
+  const user = userEvent.setup();
+  const load = spyOn(panelParts, "importPanelParts").mockReturnValue(
+    Promise.withResolvers<panelParts.PanelParts>().promise
+  );
+  const createAsk = spyOn(api, "createAsk").mockReturnValue(Promise.withResolvers<never>().promise);
+  resetPanelParts();
+  const { view } = renderComposer({ kind: "ask" });
+  try {
+    await user.type(screen.getByRole("textbox", { name: "Question" }), "Which path?");
+    await user.click(screen.getByRole("button", { name: "Ask" }));
+    await waitFor(() => expect(createAsk).toHaveBeenCalledTimes(1));
+    expect(createAsk.mock.calls[0]?.[1]).toMatchObject({ multiple: false });
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  } finally {
+    view.unmount();
+    createAsk.mockRestore();
+    load.mockRestore();
+    resetPanelParts();
+    await loadPanelParts();
+  }
+});
+
+test("Allow multiple says in its place that it could not load, and Retry brings it and hands it the focus", async () => {
+  const user = userEvent.setup();
+  const parts = await panelParts.importPanelParts();
+  let asked = Promise.withResolvers<panelParts.PanelParts>();
+  const load = spyOn(panelParts, "importPanelParts").mockImplementation(() => asked.promise);
+  resetPanelParts();
+  const { view } = renderComposer({ inMain: true, kind: "ask" });
+  try {
+    await act(async () => asked.reject(new Error("404")));
+    const refusal = screen.getByRole("alert");
+    expect(refusal).toHaveTextContent("Could not load Allow multiple.");
+    const retry = within(refusal).getByRole<HTMLButtonElement>("button", { name: "Retry" });
+
+    asked = Promise.withResolvers<panelParts.PanelParts>();
+    await user.click(retry);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(heldNotDisabled(retry, "Retry")).toBe(true);
+    await act(async () => asked.reject(new Error("404")));
+    expect(retry).not.toHaveAttribute("aria-disabled");
+
+    asked = Promise.withResolvers<panelParts.PanelParts>();
+    await user.click(retry);
+    await act(async () => asked.resolve(parts));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "Allow multiple" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    load.mockRestore();
+    resetPanelParts();
+    await loadPanelParts();
+  }
+});
+
+test.each([
+  ["a page with tooltips shows it under the pointer", Fragment, OFFER_REFUSAL],
+  ["a page without tooltips tells it to a screen reader alone", NoTooltips, null],
+])("the reason Allow multiple is refused: %s", async (_name, Surface, title) => {
+  await loadPanelParts();
+  const view = render(
+    <Surface>
+      <ComposerAllowMultiple
+        multiple={false}
+        onMultipleChange={() => {}}
+        refusal={OFFER_REFUSAL}
+        sending={false}
+      />
+    </Surface>
+  );
+  try {
+    const box = screen.getByRole("checkbox", { name: "Allow multiple" });
+    expect(box).toHaveAccessibleDescription(OFFER_REFUSAL);
+    expect(view.container.querySelector("[title]")?.getAttribute("title") ?? null).toBe(title);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Ctrl+Enter on Allow multiple sends the ask once and does not tick the box", async () => {
+  const user = userEvent.setup();
+  const createAsk = spyOn(api, "createAsk").mockReturnValue(Promise.withResolvers<never>().promise);
+  const { view } = renderComposer({ kind: "ask" });
+  try {
+    await user.type(screen.getByRole("textbox", { name: "Question" }), "Which path?");
+    const box = screen.getByRole("checkbox", { name: "Allow multiple" });
+    act(() => box.focus());
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(createAsk).toHaveBeenCalledTimes(1));
+    expect(createAsk.mock.calls[0]?.[1]).toMatchObject({ multiple: false });
+    expect(box).not.toBeChecked();
+    expect(box).toHaveFocus();
+  } finally {
+    view.unmount();
+    createAsk.mockRestore();
   }
 });
 

@@ -1029,6 +1029,7 @@ sh_binary(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/apirefusal:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/docs/roombus:__pkg__",
         "//packages/envoy/internal/dispatch/embedqueue:__pkg__",

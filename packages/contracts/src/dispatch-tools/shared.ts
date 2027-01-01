@@ -228,6 +228,7 @@ function deleteCountArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
     .number({ int: true, min: 0 })
     .describe(
       "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. " +
+        "It counts deletes of the whole document, not the deletes this change makes: a document never deleted has count 0. " +
         "Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
     )
     .optional();
@@ -1083,6 +1084,8 @@ const RESULT_RECORD_FIELDS = [
   "skipped",
   "excluded",
   "screenshots",
+  "request_id",
+  "ran",
 ] as const;
 const RESULT_NOT_RETRACT_FIELDS = [...RESULT_RECORD_FIELDS, "carried_from"] as const;
 
@@ -1096,6 +1099,8 @@ const RESULT_CARRY_REFUSED = [
   ["failed", "--failed"],
   ["skipped", "--skipped"],
   ["excluded", "--excluded"],
+  ["request_id", "--request-id"],
+  ["ran", "--ran"],
 ] as const;
 const RESULT_CARRY_REASON = `One nonblank line of at most ${RESULT_CARRY_REASON_MAX} characters.`;
 const RESULT_CARRY_RULE =
@@ -1220,6 +1225,9 @@ function resultProblem(value: unknown): string | undefined {
   }
   if (verdict === "could_not_run") {
     return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
+  }
+  if (input["ran"] === false && verdict === "pass") {
+    return "ran false records an attempt that did not run, which proves nothing: its verdict is fail.";
   }
   if (reason !== undefined) {
     return "Use --reason with --retract or --carried-from. Otherwise omit --reason.";

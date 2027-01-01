@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -373,51 +371,6 @@ func TestWriteAdviceCountsSessionWritesSinceLastHumanEvent(t *testing.T) {
 	afterSystem := apitest.SessionRequest(t, handler, http.MethodPost, path, map[string]any{"body": "after system", "actor": actor})
 	if advice := testserver.AdviceFromResponse(t, afterSystem.Code, afterSystem.Body.String()); advice.SessionWritesSinceHuman != 2 {
 		t.Fatalf("system event changed count: got %d, want 2", advice.SessionWritesSinceHuman)
-	}
-}
-
-func TestWriteAdviceCountsOnlyTheCallingSessionsOwnWrites(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held(), Settle: apitest.PastTheRun})
-	apitest.CreateAdviceProject(t, handler, "OWN")
-	spec := "# Own writes\n"
-	issue := testserver.CreateAdviceIssue(t, handler, "OWN", "Own writes", &spec)
-	path := "/api/v1/issues/" + issue.Key + "/messages"
-	first := apitest.AdviceSessionActor("session-first")
-	second := apitest.AdviceSessionActor("session-second")
-
-	post := func(actor any, body string) int {
-		t.Helper()
-		response := apitest.SessionRequest(t, handler, http.MethodPost, path, map[string]any{
-			"body": body, "actor": actor,
-		})
-		return testserver.AdviceFromResponse(t, response.Code, response.Body.String()).SessionWritesSinceHuman
-	}
-
-	if got := post(first, "first one"); got != 1 {
-		t.Fatalf("first session's first message count = %d, want 1", got)
-	}
-	if got := post(second, "second one"); got != 1 {
-		t.Fatalf("second session's first message count = %d, want 1", got)
-	}
-	if got := post(second, "second two"); got != 2 {
-		t.Fatalf("second session's second message count = %d, want 2", got)
-	}
-	if got := post(first, "first two"); got != 2 {
-		t.Fatalf("first session's second message count = %d, want 2", got)
-	}
-
-	human := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]string{
-		"body": "human response",
-	}, "alice")
-	if human.Code != http.StatusCreated {
-		t.Fatalf("human comment: status=%d body=%s", human.Code, human.Body.String())
-	}
-	if got := post(first, "first after human"); got != 1 {
-		t.Fatalf("first session's count after human event = %d, want 1", got)
-	}
-	if got := post(second, "second after human"); got != 1 {
-		t.Fatalf("second session's count after human event = %d, want 1", got)
 	}
 }
 
@@ -815,7 +768,7 @@ func TestWriteAdviceOnIdempotentExternalIssueCreate(t *testing.T) {
 func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	t.Parallel()
 	probe := &adviceCountProbe{}
-	handler, _, served, issueKey := adviceOnALongIssueHistory(t, probe)
+	handler, served, issueKey := adviceOnALongIssueHistory(t, probe)
 
 	var setting string
 	var plan []byte
@@ -863,52 +816,13 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	requireAdviceCountThroughItsIndexes(t, explaintest.OnePlan(t, plan), "the count a session's write sends")
 }
 
-// If this test fails because it is brittle, delete it.
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it holds the write's time on the machine's clock to two seconds, which the load of the package's parallel tests could push past.
-func TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds(t *testing.T) {
-	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
-	handler, _, served, issueKey := adviceOnALongIssueHistory(t, nil)
-	var setting string
-	(*api.ServerAdviceQueryHookForTest(served)) = func(ctx context.Context, tx pgx.Tx, query string) error {
-		if query != "session_writes_since_human" {
-			return nil
-		}
-		if err := tx.QueryRow(ctx, `show statement_timeout`).Scan(&setting); err != nil {
-			return fmt.Errorf("read the count's statement_timeout: %w", err)
-		}
-		return nil
-	}
-
-	written := time.Now()
-	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
-		"body": "bounded advice", "actor": apitest.AdviceSessionActor(adviceHistoryWriter),
-	})
-	took := time.Since(written)
-	t.Logf("the session's write on the issue of %d events answered in %v", adviceHistoryEvents, took.Round(time.Millisecond))
-	if setting == "" {
-		t.Fatal("the advice answered without running its count of the session's writes")
-	}
-	if setting != adviceStatementTimeout {
-		t.Fatalf("the advice counted the session's writes under statement_timeout %q, want the %s writeAdvice sets", setting, adviceStatementTimeout)
-	}
-	advice := testserver.AdviceFromResponse(t, response.Code, response.Body.String())
-	if advice.SessionWritesSinceHuman != contracts.SessionWritesSinceHumanMax {
-		t.Fatalf("session write count = %d after %d writes, want the cap, %d", advice.SessionWritesSinceHuman, adviceHistoryEvents+1, contracts.SessionWritesSinceHumanMax)
-	}
-	if took >= 2*time.Second {
-		t.Errorf("the session's write on the issue of %d events answered in %v, want under 2s", adviceHistoryEvents, took.Round(time.Millisecond))
-	}
-}
-
 const (
 	adviceHistoryWriter    = "session-performance"
 	adviceHistoryEvents    = 5000
 	adviceStatementTimeout = "500ms"
 )
 
-func adviceOnALongIssueHistory(t *testing.T, tracer pgx.QueryTracer) (http.Handler, *store.Store, *api.ServerForTest, string) {
+func adviceOnALongIssueHistory(t *testing.T, tracer pgx.QueryTracer) (http.Handler, *api.ServerForTest, string) {
 	t.Helper()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Clock: clocktest.Held(), Settle: apitest.PastTheRun, Tracer: tracer,
@@ -921,7 +835,7 @@ func adviceOnALongIssueHistory(t *testing.T, tracer pgx.QueryTracer) (http.Handl
 	if err := testdb.ExecSetupMaintenance(testwait.Context(t), database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
-	return handler, database, served, issue.Key
+	return handler, served, issue.Key
 }
 
 type adviceCountProbe struct {

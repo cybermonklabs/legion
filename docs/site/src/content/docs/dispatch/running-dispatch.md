@@ -518,6 +518,7 @@ The creator reads a run with `GET /api/v2/going-runs/{id}` and stops it with `PU
 The stop releases the worker's lease before returning.
 While every project is public, each credential of the creator that holds the person scope can do so.
 Once a project is private, only the creator at their own sign-in and the personal token that asked the run can, and only while they see each project that the run, or a run that it continues, names.
+The token also loses its runs while its own list names a private project that the creator does not see, whatever each run names, because a reply can hold that project's words.
 Everybody else gets the answer for a missing run, because a run answers with all that the credential which started it may read, whichever project it was asked in.
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
@@ -751,15 +752,25 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
 - `at` is when the newest attempt was recorded, as its pass ended, by the database's clock, in
   RFC 3339 UTC. It is `null` unless the state is `succeeded` or `failed`. Judge by it how old the
   attempt is, rather than treating a stored success as a check made now.
-- `cause` is the text of the first failure of that attempt, at most 1,024 bytes. A longer text is
-  cut, and ends with `… (cut from <n> bytes)`. It is `null` unless the state is `failed`.
+- `cause` is one fixed sentence for the kind of the attempt's first failure. It is `null` unless the
+  state is `failed`. The kinds are:
+  - `not_found`: GitHub did not find what the read asked for.
+  - `refused`: GitHub refused a request, or the App lacks the access that the read needs.
+  - `rate_limited`: a GitHub rate limit stopped the read.
+  - `no_answer`: GitHub gave no usable answer: none, one of a server error, or one cut short or too
+    large.
+  - `database`: Dispatch's database refused a statement of the read, or was out of reach.
+  - Any other failure says only that the read failed, as does one that a server of an earlier release
+    recorded.
 
 `github` never decides `ok` or the status: a server serves everything but these reads while GitHub fails.
 Each `worker` process with a GitHub App configured keeps a copy of the record of attempts in memory (`githubreads.Copy`), reads it again each time any server records an attempt, and answers from that copy, so `github` sends the database nothing and waits on nothing.
 
-A cause can name a repository, because a GitHub error carries the address it asked. `/healthz`
-needs no credential, so whoever reaches the server's HTTP port can read the cause. Serve Dispatch
-on a private network.
+`/healthz` never gives the words of the failure, because they can name an issue, a branch or a file
+of a private project, and it needs no credential. The server that made the read logs them, in the
+line `dispatch: a GitHub read failed`. Its `read` is the entry's name, its `kind` is one of the words
+above, or empty for any other failure, and its `cause` is the text, at most 1,024 bytes. A longer
+text is cut, and ends with `… (cut from <n> bytes)`.
 
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 
@@ -828,7 +839,7 @@ The second kind is a part of its read that a loop gives up:
 A database error that ends a step can count too. The architecture import's refusal of a
 source's files for their size does not: a note too large, or more notes or bytes than a source may hold
 (`notes.CheckSize`, `notes.CheckSet`), which the source's own error records instead. The cause is
-the first error that the attempt recorded.
+of the first error that the attempt recorded.
 
 These answers are not failures. The loop takes each one as data and goes on, so the attempt stays
 `succeeded`:
@@ -929,7 +940,9 @@ more, so each such start logs the ERROR again until this statement gives those c
 update comment_fallback_copies set settled_at = now() where settled_at is null;
 ```
 
-`envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 50 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, live pages, the outbox and the private-projects list can lag. The first failure logs at WARN and the read that ends them at INFO.
+`envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the Legion facts, the search worker, the file text extractor, the keyword fill, the suggestion outcomes and the private-projects list. The first failure logs at WARN and the read that ends them at INFO.
+
+`envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 500 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. Only the search worker and the file text extractor can lag then, until the next event wakes them. It logs as the counter above does.
 
 `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest change of the Legion facts has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#legion-facts), 0 when none waits. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages and the Legion facts do not wait for that move.
 
@@ -984,10 +997,11 @@ The `github_api_rate_limit_*` series show the budgets of GitHub's installations 
 each request and each socket upgrade spends resolving its credential and deciding what its caller
 sees and what its credential covers. Reads that run side by side count once, for the time they took
 together. It leaves out the handler's other work, rules on who may make one change to a record (its
-assignee, a role that approves), waits on GitHub (the refresh of a linked account's token, and the
-recheck of what GitHub lets a snippet's reader see, with the recheck's own statements), reads and
-writes inside an agent's run, an open socket's later checks, a stream's polls, and access conditions
-inside a statement that reads content, with the grants that such a statement resolves itself.
+assignee, a role that approves), waits on GitHub (the refresh of a linked account's token and the
+authority recheck of what GitHub lets a snippet's reader see, including both calls' database
+statements), reads and writes inside an agent's run, an open socket's later checks, a stream's
+polls, and access conditions inside a statement that reads content, with the grants that such a
+statement resolves itself.
 For example, `GET /api/v1/inbox` and `GET /api/v1/asks/open` have such a statement, and so do `GET /api/v2/asks`
 when it names no `source` and `POST /api/v2/me/push-subscriptions` when it enrolls a first device.
 It counts a socket upgrade once its admission ends, and an event stream once it is admitted and
@@ -1028,6 +1042,12 @@ Four series show how writes wait for their turn on an issue, a document or a pro
 No request has a limit, in time or in number, but the write of an approved Going row, so `full` stays at 0 and `expired` counts such rows alone.
 `envoy_dispatch_owner_turn_held_seconds` is a histogram of the time that a write kept its turn, and `envoy_dispatch_owner_turn_longest_wait_seconds` is the longest wait since the server started.
 `envoy_dispatch_owner_turn_places_in_use`, which has no label, is how many writes of this server stand at a lock that another process holds, each with a connection: at most eight, or, in a pool of two to eight connections, one less than the pool has.
+
+Four series count the steps that the server starts by itself, such as the fan-out of a deploy, labelled `step`.
+`envoy_dispatch_background_holds_passed_total` counts each step that kept its locks for longer than 5 s, and `envoy_dispatch_background_holds_ended_total` each that was stopped because it kept them for as long as it may; a stopped step stores nothing, and its loop tries again.
+`envoy_dispatch_background_holds_ended_again_total` counts the third such stop in a row for one item, such as an issue, a pull request or an event, and each one after it: that step gets nothing done, so read the server's log for its name.
+The steps `deploy-fan-out` and `stored-attribution` work on a batch, so all their stops count as those of one item.
+`envoy_dispatch_background_long_waits_total` counts the third time in a row that a step began again because it did not get its locks, and each time after it.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, so that a caller, who needs no credential, adds no label of its own, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
@@ -1555,6 +1575,7 @@ Both search fills, the keyword fill and the BM25 counts fill, run only in proces
 [Moving the search fills to `worker`](#moving-the-search-fills-to-worker) says what to do for a deploy or a rollback that crosses the release which moved them there.
 The `search counts` job runs the search word counts' walk and the BM25 counts fill, on one lease caller, each under a lease of its own: `search-word-counts-fill` and `search-items-fill`.
 The keyword fill and the BM25 counts fill pause while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the whole database are in a transaction, or while that number cannot be read.
+Where their logs show a pause most of the time and no failed read of that number, the setting is too low for the ordinary load of your database: its description says how to choose the number.
 A running build of the meaning graphs and a running step of the search index compaction do not count.
 The walk does not pause, and it goes first: while the fill works or pauses, the job looks about once a minute for a project whose counts are owed, and where it finds one the fill stops until the walk is done.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
@@ -1603,7 +1624,7 @@ Three kinds of maintenance work show a name of their own without the ID while th
 
 - a step of the search index compaction: `dispatch-search-index-compaction`
 
-- a session that builds indexes: `dispatch-maintenance:index-build`, or `dispatch-index-build` for the owed index build
+- a session that builds indexes: `dispatch-index-build`, or `dispatch-search-bm25-build` for a `bm25` build
 
 - a reading transaction of the meaning vector prewarm pass: `dispatch-maintenance:meaning-vector-pass`
 
@@ -2264,9 +2285,9 @@ With the step off, it comes once the server's migrations have run.
 The search task also records each missing index at its first try, before checking advisory keys or other builds, and the meaning-vector task records each missing graph at its first turn to be built.
 The overdue check counts six hours from that first try, across later tries and process restarts.
 An overdue line for `public.meaning_vectors_*_hnsw` names no single index: graphs of the meaning vectors have waited that long and none has had a turn, for example because no `worker` process runs.
-A release that does not know the row behind that line never deletes it.
-So where the line goes on after a rollback, delete the row with the statement in `packages/envoy/internal/dispatch/store/background-index-builds.md`.
-Those rows go once their index is valid, while migration declarations stay until retirement.
+A first-try row goes once its index is valid, while a migration's declaration stays until retirement.
+A release that writes no first tries deletes none of them.
+After a rollback to one, delete them all with the statement in `packages/envoy/internal/dispatch/store/background-index-builds.md`: a graph's row holds its project's key, which `dispatch_reader` could otherwise still read after the project turns private there, and the overdue line can go on for others.
 A search build other than `bm25`, a meaning-vector build and an index retirement give way to a migration that needs their table and retry at a later pass.
 A `bm25` scan cannot be cancelled before its table scan ends, so a migration that uses up its tries fails naming that build and the other `bm25` builds still owed; the running version keeps serving.
 Start the release again after the named builds finish, or immediately if the running build can finish within the next run's approximately three minutes of tries.
@@ -2566,5 +2587,6 @@ browser's, so the access log names the web app at most by its build, in `web_bui
 
 The routes of `/api/v1` go one by one. A request under `/api/v1` that no route serves answers
 `410 API_V1_ENDED`. Its `error` names the request, points to `GET /api/v2` and says how to update
-the `dispatch` command. The access log writes a line for it under the route `unmatched`, whose
+the `dispatch` command. For a request of the web app these words are in `hint`, and `error` tells
+the person to reload the page. The access log writes a line for it under the route `unmatched`, whose
 `address` and `user_agent` show what still sends it.

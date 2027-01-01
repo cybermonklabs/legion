@@ -73,6 +73,11 @@ func (s *server) judgeCommentEditOf(
 	if _, err := s.CommentArtifactName(ctx, q, comment); err != nil {
 		return core.MissingRowAtCall(err, core.AnchorDocumentAtCall())
 	}
+	if input.WordsRevision != nil {
+		if err := refs.RefuseChangedWords(ctx, q, refs.ItemComment, comment.ID, *input.WordsRevision); err != nil {
+			return nil, err
+		}
+	}
 	if prose {
 		index, err := refs.ReadItemIndex(ctx, q, refs.ItemComment, comment.ID)
 		if err != nil {

@@ -30,7 +30,9 @@ import {
 } from "./api";
 import { controlRow, listTrigger } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
+import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import { holdRequests } from "./held-press";
+import { drawer } from "./inbox-drawer";
 import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes";
@@ -1416,7 +1418,206 @@ test("while New message is open a screen reader reaches only it, and Escape or a
   }
 });
 
+// SLOW(>=2s): the Inbox is drawn, and a message is written, asked about six times and kept.
+test("after Escape in a message to one agent and Cancel, Keep answers Discard draft?, and the next Escape or Cancel asks once and keeps the message @webkit @firefox", async ({
+  browser,
+}) => {
+  await setLiveSessions([builder]);
+  const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await alice.newPage();
+    await page.goto("/");
+    await newMessage(page).click();
+    await pickRecipients(page, [builder.title]);
+    const dialog = composeDialog(page);
+    const box = dialog.getByRole("textbox", { name: "Comment" });
+    const cancel = dialog.getByRole("button", { name: "Cancel" });
+    const keep = dialog.getByRole("button", { exact: true, name: "Keep" });
+    const ask = dialog.getByText("Discard draft?");
+    await box.click();
+    await page.keyboard.type("Status, please.");
+
+    for (const next of ["Escape", "Cancel"] as const) {
+      await box.click();
+      await page.keyboard.press("Escape");
+      await expect(ask).toHaveCount(1);
+      await cancel.click();
+      await keep.first().click();
+      await box.click();
+      if (next === "Escape") await page.keyboard.press("Escape");
+      else await cancel.click();
+      await expect(box, `the message after Keep and ${next}`).toHaveValue("Status, please.");
+      await expect(ask).toHaveCount(1);
+      await keep.click();
+      await expect(ask).toHaveCount(0);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 const PANELS = /\/assets\/panel-parts-[\w-]+\.js$/;
+
+for (const script of ["has come", "is still to come"] as const) {
+  // SLOW(>=2s): a project's page is drawn, and the drawer and New message are opened over it.
+  test(`n pressed before the drawer's first frame opens New message with the focus, and Escape gives it to the drawer's Close while the panels' script ${script} @webkit @firefox`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "A row behind the drawer" });
+    const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+    try {
+      const page = await context.newPage();
+      const asked = page.waitForRequest(PANELS);
+      const came = page.waitForResponse(PANELS);
+      came.catch(() => undefined);
+      if (script === "is still to come") {
+        await page.route(PANELS, () => new Promise(() => undefined));
+      }
+      await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
+      await expect(page.getByText("A row behind the drawer").first()).toBeVisible();
+      await asked;
+      if (script === "has come") {
+        await (await came).finished();
+        await frameAndTask(page);
+      }
+      await blurFocus(page);
+
+      await holdFrames(page);
+      await page.keyboard.press("i");
+      await expect(drawer(page)).toBeFocused();
+      await expect(newMessage(drawer(page))).toBeAttached();
+      await page.keyboard.press("n");
+      await expect(composeDialog(page)).toBeVisible();
+      await releaseFrames(page);
+      await frameAndTask(page);
+      await expect(composeDialog(page).getByRole("button", { name: "Recipients" })).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(composeDialog(page)).toHaveCount(0);
+      await expect(drawer(page).getByRole("button", { exact: true, name: "Close" })).toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// SLOW(>=2s): the Inbox is drawn with a held script, and a message is written, asked about twice and dropped.
+test("a press beside New message before the panels' script has come asks once and leaves the focus in the message, and one Escape then drops it @webkit @firefox", async ({
+  browser,
+}) => {
+  const named = session("planner", "nibs jokes");
+  await setLiveSessions([named]);
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    const asked = page.waitForRequest(PANELS);
+    await page.route(PANELS, () => new Promise(() => undefined));
+    await page.goto("/", { waitUntil: "commit" });
+    await expect(newMessage(page)).toBeVisible();
+    await asked;
+    await blurFocus(page);
+    await page.keyboard.press("n");
+    const dialog = composeDialog(page);
+    await expect(dialog).toBeVisible();
+    await pickRecipients(page, [named.title]);
+    const box = dialog.getByRole("textbox", { name: "Comment" });
+    await box.click();
+    await page.keyboard.type("Status");
+
+    const ask = dialog.getByText("Discard draft?");
+    await page.mouse.click(8, 8);
+    await expect(ask).toHaveCount(1);
+    await expect(box).toBeFocused();
+    await dialog.getByRole("button", { exact: true, name: "Keep" }).click();
+    await expect(ask).toHaveCount(0);
+    await expect(box).toBeFocused();
+    await page.keyboard.type(", please.");
+    await expect(box).toHaveValue("Status, please.");
+
+    await page.mouse.click(8, 8);
+    await expect(ask).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+for (const script of [
+  "has come",
+  "has been refused",
+  "is still to come",
+  "is refused between two letters",
+] as const) {
+  // SLOW(>=2s): the Inbox is drawn, and a name typed while no frame is drawn picks a recipient.
+  test(`a name typed straight after n, before any frame is drawn, stands whole in the search of Recipients while the panels' script ${script}, and no letter reaches the Inbox @webkit @firefox`, async ({
+    browser,
+  }) => {
+    const named = session("planner", "nibs jokes");
+    await setLiveSessions([named]);
+    const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+    try {
+      const page = await context.newPage();
+      const panels = Promise.withResolvers<void>();
+      const ended = script === "has come" || script === "has been refused";
+      const refused = script === "has been refused" || script === "is refused between two letters";
+      const asked = page.waitForRequest(PANELS);
+      if (ended) panels.resolve();
+      await page.route(PANELS, async (route) => {
+        await panels.promise;
+        await (refused ? route.fulfill({ status: 404 }) : route.continue());
+      });
+      await page.goto("/", { waitUntil: "commit" });
+      await expect(newMessage(page)).toBeVisible();
+      const url = (await asked).url();
+      const untilEnded = async () => {
+        const came = await page.evaluate(
+          (from) =>
+            import(from).then(
+              () => true,
+              () => false
+            ),
+          url
+        );
+        expect(came, "whether the panels' script came").toBe(!refused);
+      };
+      if (ended) {
+        await untilEnded();
+        await frameAndTask(page);
+      }
+      await blurFocus(page);
+      const address = page.url();
+      const search = page.getByRole("combobox", { name: "Search agents" });
+
+      await holdFrames(page);
+      await page.keyboard.type(`n${named.title.slice(0, 5)}`);
+      if (script === "is refused between two letters") {
+        panels.resolve();
+        await untilEnded();
+      }
+      await page.keyboard.type(named.title.slice(5));
+      await expect(search).toHaveValue(named.title);
+      await expect(search).toBeFocused();
+      expect(await heldFrameCount(page), "no frame was held").toBeGreaterThan(0);
+      await releaseFrames(page);
+      await frameAndTask(page);
+      await expect(search, "the first frame took the focus").toBeFocused();
+      await expect(search).toHaveValue(named.title);
+      expect(page.url(), "a letter moved the Inbox").toBe(address);
+      await expect(page.getByRole("dialog")).toHaveCount(1);
+
+      await expect(
+        recipientsList(page).getByRole("option", { exact: true, name: named.title })
+      ).toBeVisible({ timeout: REGISTRY_MS });
+      await page.keyboard.press("Enter");
+      await closeRecipients(page);
+      await expect(stateOf(page, named.session_id)).toBeVisible();
+      await expect(composeDialog(page).getByRole("button", { name: "Recipients" })).toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 for (const end of ["comes", "is refused"] as const) {
   // SLOW(>=2s): the Inbox is drawn with a held script, and a message is written and dropped.

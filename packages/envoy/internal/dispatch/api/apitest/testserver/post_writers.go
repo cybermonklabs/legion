@@ -277,7 +277,7 @@ var PostWriters = []postWriter{
 	}},
 	{"", "the Ask Rewrite side question", func(t *testing.T, rig *ReleaseOneRig) {
 		ask := rig.writerAsk(t, apitest.RewriteQuestion)
-		rig.Answered(t, "alice's Rewrite", rig.Alice(t, http.MethodPost, "/api/v1/asks/"+ask+"/rewrites", nil))
+		rig.Answered(t, "alice's Rewrite", rig.Alice(t, http.MethodPost, "/api/v2/asks/"+ask+"/rewrites", nil))
 		question := rig.waitFrameTo(t, apitest.AskWriter, "/ask/"+ask)
 		rig.Answered(t, "the writer's answer", apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/comments/"+question.Post()+"/direct-replies", apitest.SessionAnswer(apitest.AskWriter, apitest.AgentAnswer)))
 		apitest.WaitAskRewrite(t, rig.Database, ask, model.RewriteRewritten)

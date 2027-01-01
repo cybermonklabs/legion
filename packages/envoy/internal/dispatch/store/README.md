@@ -29,8 +29,8 @@ After a change of an entry, write them with `go test ./internal/dispatch/store -
 A file that `main` holds stays as it is: the changed function goes into a new migration.
 When a pull request that changes this package is ready for review, the required `ci` runs these three tests and the other checks on two lists in [`BUILD.bazel`](BUILD.bazel), each list in its own small target.
 A check of the entries on neither list runs only in the medium `store_test`, which the required `ci` does not run.
-`store_generated_sql_test` (`_GENERATED_SQL`) runs the checks of generated SQL: the two tests above that render the triggers, and the two that check the function list: `sqlfunctions_generated.go` against the migrations, and the classes the migrations give their functions against a migrated database.
-It runs the plain build, because the race detector makes the SQL parser slow ([`ARCHITECTURE.md`](../../../ARCHITECTURE.md)), and the server runs neither the parser nor the renderer.
+`store_generated_sql_test` (`_GENERATED_SQL`) runs the checks that parse or render SQL: the two tests above that compare the triggers with the generator, the checks of the propagation and stamp SQL that the entries render, and the two that check the function list: `sqlfunctions_generated.go` against the migrations, and the classes the migrations give their functions against a migrated database.
+It runs the plain build, because the server runs neither the parser nor the renderer, and the race detector slows these checks down: it makes the SQL parser slow ([`ARCHITECTURE.md`](../../../ARCHITECTURE.md)), and `TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey`, which installs the propagation and the stamps that the entries render, took 22.2 s under it against 8.9 s in the plain build.
 `store_table_classes_test` (`_TABLE_CLASSES`) runs `TestEveryTableStatesItsClass` and the other tests in its list under the race detector.
 A new check of the entries that the required `ci` must run goes on one of these lists: on `_GENERATED_SQL` when it parses or renders SQL, and else on `_TABLE_CLASSES`.
 
@@ -171,7 +171,7 @@ Read its header first, since a down file can delete data for good, and run it on
 
 **A SQL function runs wherever a trigger calls it, not only for the table in its name.**
 Before you say what a migration that replaces a function costs, search the migrations for the function's callers, up to the triggers and their tables.
-Then count its calls with `set track_functions = 'pl'`, as `internal/dispatch/api/tests/issues/issue_components_test.go` does.
+Then count its calls with `set track_functions = 'pl'`, as `internal/dispatch/api/tests/projects/issue_components_test.go` does.
 `comment_list_mark_scope`, for one, runs for the writes of asks, messages and documents and for some writes of graph nodes (`graph_nodes_scope_marks_*`) too, and twice for each document inserted (the trigger `artifacts_scope_marks`).
 
 **A rollback run by hand is one transaction.**
@@ -514,7 +514,7 @@ Release 1's copy of the moved posts is one ("Every stored message is a comment w
 
 A read-only token can carry a cut, the past time that its reads answer as of (`internal/dispatch/asof`).
 Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes: the pool asks its decorators first (`Conn.CheckContext`), and the cut decorator answers `asof.RefusedAtCutError`.
-`Acquire`, `AcquireFunc`, `ReadSnapshot` on the system pool, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
+`Acquire`, `AcquireFunc`, `ReadSnapshot` on the system pool, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, and a transaction's `Conn` and `LargeObjects` panic with it.
 The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
 No shadow of a table at a cut reads a message table: a moved post at a cut is its comment, whose shadow reads that post's `message.*` events beside its `comment.*` events (`commentStates` and `commentReceipts`, `asof/shadows_posts.go`), since a build before release 1 appends them under the same id.
 At a cut, `asof.BeginImport` opens the one transaction that reads another transaction's snapshot, for a helper connection of a search ([How a search reads the vectors](#how-a-search-reads-the-vectors)).
@@ -690,11 +690,11 @@ A failed migration that still meets a `bm25` build names that build and the othe
 Before checking keys or other builds, each pass records its missing indexes' first tries in `index_build_declarations`; the overdue check counts from that time across retries and restarts, and the row goes once its index is valid or neither the process's ranking nor the database's installed `pg_textsearch` needs it.
 The first try of a changed definition stands under `<name>_next`, since the index under `<name>` serves meanwhile, and goes in the transaction that swaps the names.
 
-Where the builds would wait behind another session's index build (`store.ErrIndexBuildDeferred`), or another session holds `store.SearchIndexLockKey` (`store.ErrSearchIndexBuildHeld`), a step-off boot logs `dispatch: the search index builds would wait behind another session's index build; building them in the background while this process serves` at INFO, with why, serves at once, and leaves them to the background task (`api.RunSearchIndexBuild`).
+Where the builds would wait (`store.ErrIndexBuildDeferred`), or another session holds `store.SearchIndexLockKey` (`store.ErrSearchIndexBuildHeld`), a step-off boot logs `dispatch: the search index builds would wait; building them in the background while this process serves` at INFO, with why, serves at once, and leaves them to the background task (`api.RunSearchIndexBuild`).
 A process whose roles do not include `worker` runs no such task: the line reads `a worker process builds` in place of `building`, and a worker process's task builds the indexes (`buildSearchIndexesAtBoot` in `cmd/dispatch/startup_search_indexes.go`).
-In the same case `envoy-dispatch migrate` logs `dispatch: the search index builds would wait behind another session's index build; the worker processes build them in the background once they are ready` and leaves the indexes it has not built to the worker processes.
+In the same case `envoy-dispatch migrate` logs `dispatch: the search index builds would wait; the worker processes build them in the background once they are ready` and leaves the indexes it has not built to the worker processes.
 A boot or `envoy-dispatch migrate` on a small table that finds the lock held does not wait for it: it logs the deferral line above, whose `why` names `store.SearchIndexLockKey`, serves at once or exits 0, and leaves the builds to the background task.
-For a try that defers (`store.ErrIndexBuildDeferred`), the background task logs `dispatch: the background build of the search indexes waits for another session's index build; trying again later` at INFO, and tries again a minute later.
+For a try that defers (`store.ErrIndexBuildDeferred`), the background task logs `dispatch: the background build of the search indexes waits; trying again later` at INFO, and tries again a minute later.
 
 **An index whose definition changes keeps its name.**
 A search of this release or the one before reads an index by its name and reads around a name it finds missing, so the builder makes the new index as `<name>_next` while the old one serves, and swaps the names in one transaction.
@@ -767,6 +767,36 @@ So in a rare case a step lasts longer than 5 minutes, and a build that has that 
 Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
 Without it the `REINDEX` can wait for a step for minutes, and every search and every write of `search_items` waits behind it.
 
+**The notes of rows that an index still holds in its memory.**
+pg_textsearch 1.5.1 scores a row in an index's memory by its exact length, and a written row by its rounded length.
+So a scan of the index can pass over a row that was saved last, although its text scores high enough.
+Statement triggers on `search_items` note each saved row in `search_items_unwritten`, in the transaction of the save, and the one keyword list scores every noted row by its text.
+The triggers note the saves of a server of an earlier release too.
+Only the job below clears the notes, so while no server of this release or a later one runs, the table keeps a note for each item saved since, of deleted items too.
+An update that changes no indexed column and leaves each row on its page gives no index an entry, so it is not noted; where one row of the statement moves, all its rows are.
+The trigger learns this from PostgreSQL's own counts of the session, so with `track_counts` off it notes every update.
+A key fill leaves no note, because its check before each commit refuses a write to any other table, in an earlier release too.
+Where a key fill moves rows, the trigger moves the sequence `search_items_moved` on, which that check does not count, and the job below writes the indexes out at its next pass.
+Until then, about five seconds, the one keyword list can score such a row up to one ninth too low.
+A write-out writes the rows of an open transaction too, so the pass need not wait for the fill's commit (`TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass`).
+
+The job `search index compaction` writes every bm25 index of `search_items` out and then clears the notes (`store.WriteOutSearchIndexes`).
+It does so once 200 notes can be cleared, or ten minutes after it first saw one, or at once where `search_items_moved` has moved on, also between two steps of its joins.
+A note can be cleared once every transaction as old as its save has ended, so one transaction that stays open keeps the notes of all later saves, and searches score more rows by their text.
+A write-out that fails on one index goes on with the others.
+Where an index of the texts fails, every note stays, and the job logs `dispatch: writing the search indexes out failed; a later poll tries again`.
+Where only an index of the names fails, the notes are cleared all the same, since none stands for a name, and each write-out logs `dispatch: writing a search index of the names out failed; the next write-out tries again` with the index.
+The index builder writes a new bm25 index out before it goes on, because a concurrent build puts rows into its memory whose notes can be gone.
+Where that write-out fails, or where a build outlives the process that began it, nobody writes the new index out, and until the next write-out the one keyword list can score rows of that index too low: the write-out comes within ten minutes of the next save.
+On a database without the table, as the down file leaves it, the job writes nothing out and goes on with its joins.
+
+While no worker runs, nobody clears a note, and each search of the one keyword list scores every noted row by its text.
+It misses no row for that and gives no wrong score, but it gets slower with each save.
+After an hour without a worker, a search for one word takes about 0.5 s at the middle rate of saves (about 2,300 notes) and about 1 s at the busiest (about 6,100 notes), and one for two words about 0.7 s and 1.4 s.
+These times are of made-up rows on a build machine, read off a straight line between measured counts of notes.
+The lists of each kind read no note, so a server without `DISPATCH_SEARCH_KEYWORD_LIST=one` keeps its speed.
+Do not let the count of notes choose between the two ways: it counts rows that the reader may not see, so hidden rows would then change what a search answers.
+
 **BM25 word counts.**
 The counts in `search_items_bm25_terms` live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read.
 The fill (`Store.FillBM25CountsWhen`) holds a batch's items `FOR SHARE` in a statement of its own before it counts their texts in a new snapshot, since counting in the statement that takes the lock would keep the old text's counts: PostgreSQL re-checks a row it waited on at its newest version but keeps what a function in `FROM` already computed from the row (`TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited`).
@@ -829,6 +859,7 @@ An item edited again after a batch read its text pairs with a later batch, thoug
 A write from outside the store's pools, such as the release before's during a roll, logs no committed line.
 
 The queue's trigger signals `dispatch_events` with the empty payload, as each event insert does: Postgres folds equal notifications of one transaction into one, so a channel of its own would add a second one to each write that both appends an event and queues a row.
+The loops that read the queue listen for neither: the process's own read finds the row and wakes them (`events.LogWaker`).
 Keep an issue's status and `updated_at`, and graph visibility and `made_by`, out of `search_items` and read them live, so changing them does not rewrite the item's row.
 For each partial event index serving a shadow, keep a predicate the shadow's condition implies; PostgreSQL otherwise cannot use that partial index.
 
@@ -1267,8 +1298,12 @@ Each start takes the count again, also where every step has ended, and passes ov
 An answer of the command bar about an issue that an agent held waits for good where no source names that agent, and the expected keys of its row do not know that rule.
 So the fill, which walks a table until no row differs from its expected keys, gives the row its project, then passes over it and counts it (`unnamedHolderWaits`).
 If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
-The pause, the watch and the pace also hold the worker of the session tuple marks, below, while nobody is a limited member; a direct call of `Store.FillKeys` reads none of them.
+The pause, the watch and the pace also hold the worker of the session tuple marks, below, while nobody is a limited member; a direct call of `Store.FillKeys`, which only tests make, reads none of them.
 A batch may take half of the server's `deadlock_timeout`, 500 ms by default, and one row of `search_items` that needs longer may take 5 seconds (`FillRowLimit` in `row_security_classes.go`, which says when a table may have one).
+
+Set `fastupdate = off` on each GIN index of a table that the fill writes, itself or by passing keys on (`TestNoGINIndexOfATableThatTheKeyFillWritesQueuesItsEntries`).
+With the default, new entries go into a queue, and the write that takes the queue past `gin_pending_list_limit` (4 MB) moves all of it into the index before it returns.
+On a copy of production that took from half a second to several seconds, which no transaction of the fill has, and a save that meets the full queue waits as long.
 
 The fill changes nothing but keys, and it checks that in each of its transactions before it commits (`key_fill_guard.go`).
 It locks its table and the tables that take keys from it in `ROW EXCLUSIVE`, so no trigger can be added to them until the transaction ends.
@@ -1291,6 +1326,13 @@ Whoever wrote the batch pauses at least as long too, so a `duty` above 0.5 has n
 During the fill the runner's log can therefore say that another runner holds the migration lock, and its migration begins a few seconds later.
 While a person is a limited member, a session tuple worker takes neither turn nor key, because a mark that waits for a migration would show or hide its rows wrongly for that long.
 A private project alone changes nothing here, because the server's own checks hold what it answers and no answer reads these keys yet.
+
+`waits_for` has one line for each thing that the fill waits for.
+A program that watches the fill takes the column for a wait that ends by itself only while it is exactly `a migration`, so keep that text.
+Where the fill passes over a row that it cannot finish, a line names the row's table, its place, its primary key, the reason and the table that the fill leaves out.
+`dispatch_reader` reads the column, so the line leaves out each column of the key that this role may not read.
+The line stays there through batches of other tables, migrations and restarts, and goes once the fill has got through the row's whole block.
+A table that the fill leaves out for another reason, such as a deadlock, has no line there: the job's log names it.
 
 A transaction that fails the check of its rows is rolled back, and the whole fill stops: the server sets `paused` and writes the reason, with the table, into `stopped_because` and the log, and `store.KeyFillsDone` answers false.
 A step whose statement fails at three tries stops the fill in the same way, with the step and its SQLSTATE as the reason, unless the error can pass: a lock, a deadlock, a limit of time, memory or disk, a server that stops, or a broken connection.
@@ -1373,6 +1415,8 @@ What that request writes can keep the session alone as its owner, so each case i
 Once a person is a limited member, such a request is refused instead.
 It is refused too while the token lists a project that is not public and the session's record lacks that project, because the record alone places an agent in a project, and without it the agent shows to a reader who may not see that project.
 Where the token is held to that one project, the record also has to place the session in a project (`agent_sessions.project_key`), because a list of projects alone hides no agent in `envoy-dispatch issue-records`.
+It is refused too where an agent of which Dispatch has no record reads its own answers with a personal token while a project is private: the record decides whether the agent finds its direct messages, and the cursor of a list that left one out would pass over it.
+The error says that a retry helps, and a later read with the same cursor gives the messages.
 Every other request goes on beside a private project, so a record that cannot be written holds up no agent of another project.
 
 A change that adds a step to the fill is released before the fill starts, or its migration sets `paused = true` in `key_fill_control`.
@@ -1441,7 +1485,7 @@ A later pass goes on. Without that rule the walks would follow each other for as
 During a move out, a read of `meaning_vectors` finds only the vectors that have moved; during a move back, it finds only those that have not, until the partition is attached with all of them.
 `ReadMeaningReach` answers `MeaningReachMoving` for such a project, and each search that reads it in `meaning_vectors` is marked `meaning_partial` with the cause `graph_missing`.
 The search reads the reach of its reader's projects alone, so the mark tells a reader without access nothing of the move.
-Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once `MeaningVectorNamesHoldKey` answers no for a private project, no later step may make one.
+Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once no name holds the key of a private project, no later step may make one.
 A move back takes the lock on the default partition only for its last few vectors and the attach, which reads the default partition once.
 A step that needs an exclusive lock on the partition or the default partition first locks both `in share update exclusive mode`, before any advisory lock and with a `lock_timeout` above `deadlock_timeout`, so that PostgreSQL cancels a routine autovacuum there.
 Only then does it take its advisory locks and ask for the exclusive lock within 500 ms.
@@ -1590,9 +1634,9 @@ The document and comment graphs take hours at ten times production's size, so ke
 Each graph build's session holds `store.MeaningGraphBuildsKey` until its backend ends, also where its process has stopped, and while a session holds it the search index build, the owed index build and the index retirement start nothing ([Background index builds](background-index-builds.md)).
 Before each graph build, and again right before its statement, the build's session reads whether a session holds the owed index build's key, the search index build's or the index retirement's, and whether another session of the database builds a partial or expression index, whose table scan its last wait would wait for.
 It passes over the sessions that hold `store.MeaningGraphBuildsKey`, so two graphs build at one time.
-Where either read finds such a session, the pass starts no more builds and logs `dispatch: the meaning graph pass starts no more builds; it ends once its builds in flight return` with the reason, and once those builds have ended the task (`search.RunMeaningVectorIndexBuild`) logs `dispatch: the meaning vector index build waits for another session's index build; trying again at the next pass`, both at INFO.
+Where either read finds such a session, the pass starts no more builds and logs `dispatch: the meaning graph pass starts no more builds; it ends once its builds in flight return` with the reason, and once those builds have ended the task (`search.RunMeaningVectorIndexBuild`) logs `dispatch: the meaning vector index build waits; trying again at the next pass` with that reason (`why`), both at INFO.
 The pass's own session, which counts, marks and analyzes a partition before its graphs, and each graph build's session carry `dispatch-index-build`, so a migration that needs a partition cancels the work that holds it and no other build of the pass.
-The pass then starts no more graphs, as above, and logs `dispatch: the meaning vector index build gave way to a migration; trying again at the next pass` at INFO.
+The pass then starts no more graphs, as above, not even one whose session it is still setting up, and logs `dispatch: the meaning vector index build gave way to a migration; trying again at the next pass` at INFO.
 Where a graph of the pass also failed, the task logs that failure at ERROR in place of the last line.
 Each minute's pass takes its own session under the meaning-vector build's key (`MVECIDXB`): a pass that finds that key held, or `store.MeaningGraphBuildsKey`, builds nothing and logs `dispatch: another session holds the meaning vector index build's advisory lock …` at INFO, since another process's pass or a search index build holds the first key, and a graph build whose process has stopped holds the second.
 Before it takes `MVECIDXB`, and again before each graph, a pass reads whether the `owed index build` job owes an index and whether an index of `store.SearchIndexes` is missing; one with an older definition is not missing.
@@ -1699,6 +1743,8 @@ It exports its snapshot as the transaction's first statement: a failed export ab
 A helper waits `meaningArmsAcquireWait` for a connection and not zero, because `pgxpool` refuses a context that has already ended even while a connection is idle; the wait is ten times the p95 of its ping of an idle connection.
 Bound that wait alone and not the round trip that opens the transaction, because a context that ends in that round trip makes pgx close the connection.
 The first helper locks every relation that the search's statements read, so name each table that an arm reads in its `relations`.
+Where its transaction ends before the queue's last read, as when its session is lost, a move of a project's vectors can commit under a later read, which then finds none of the project and does not fail.
+So once the page is read, such a search compares the partitions of its snapshot's catalog with those of now, and is marked `graph_missing` where one moved.
 A statement whose wait for a lock ends on another connection runs on that helper: an exclusive request queued behind one connection of the search, such as a plain `REINDEX`, would otherwise hold another connection of the same search behind it, a cycle that PostgreSQL cannot see.
 Send a statement's `statement_timeout` and savepoint in a round trip before its batch, because pgx parses every new statement of a batch before it runs the first, and PostgreSQL takes a statement's locks as it parses it.
 Roll back to a savepoint and release it in two statements, because in one batch PostgreSQL refuses the release before the rollback runs.

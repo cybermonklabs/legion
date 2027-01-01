@@ -41,8 +41,6 @@ func RouteProbeBodyAs(route core.ApiRouteForTest, session string) string {
 		return `{"actor":` + actor + `,"attempt":1,"body":"probe"}`
 	case "POST /api/v2/me/capability-checks":
 		return `{"command":"dispatch_issue_update","targets":{"issue":"NONE-1"},"policy":{"title":"probe"}}`
-	case "POST /api/v1/asks/{id}/rewrites":
-		return ""
 	case "POST /api/v1/asks/{id}/instructed-rewrites":
 		return `{"instructions":"probe"}`
 	}

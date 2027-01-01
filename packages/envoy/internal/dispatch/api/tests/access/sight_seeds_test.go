@@ -71,7 +71,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	tour.WritePlan(t, finished, uuid.NewString(), apitest.TourDefaultPlan())
 	apitest.CloseIssue(t, tour.Handler, finished.Key)
 	repo := tour.ArchitectureRepo(t)
-	if saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+apitest.SightHidden+"/architecture-sources/"+repo,
+	if saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/projects/"+apitest.SightHidden+"/architecture-sources/"+repo,
 		map[string]any{"branch": "main"}, "alice"); saved.Code != http.StatusOK {
 		t.Fatalf("save HIDDEN's architecture source %s: %d %s", repo, saved.Code, saved.Body.String())
 	}
@@ -79,7 +79,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	const hiddenLabel = "private-label-for-sight"
 	f.WalkMarkers = append(f.WalkMarkers, hiddenLabel)
 	for path, body := range map[string]map[string]any{
-		"/api/v1/projects/" + apitest.SightHidden + "/spec-sources/" + repo: {"branch": "main"},
+		"/api/v2/projects/" + apitest.SightHidden + "/spec-sources/" + repo: {"branch": "main"},
 		"/api/v1/projects/" + apitest.SightHidden + "/legion/daemon":        {"state_url": sightHiddenDaemon(t)},
 		"/api/v1/issues/" + issue.Key:                                       {"assignee": apitest.SightControl, "labels": []string{hiddenLabel}},
 	} {

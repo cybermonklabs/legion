@@ -42,7 +42,6 @@ export type {
   AskRead,
   AskResolution,
   AskResolutionWithTrees,
-  AskRewriteAnswer,
   AskThread,
   AskTurn,
   AskUrgency,
@@ -285,12 +284,12 @@ export type {
   ArchitectureTreeRetired,
   ArchitectureTreeSource,
   ArtifactV2,
+  AskRewriteAnswer,
   CreatedAgentToken,
   CreatePriorityInput,
   DeliverySettings,
   DeliverySettingsInput,
   DirectPostInput,
-  DispatchUser,
   Member,
   PageOfArtifactV2,
   PageOfPersonNode,
@@ -316,6 +315,9 @@ import type {
   IssueCollaboratorAgent,
   IssueCollaboratorLegion,
 } from "@legion/contracts";
+import type { SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+
+export type DispatchUser = Pick<SignedInUserV2, "login">;
 
 /** A post of an agent's conversation, which the routes of either API version answer. */
 export type AgentComment = CommentWithTrees & { send_request_key?: string };

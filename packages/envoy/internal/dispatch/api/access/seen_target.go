@@ -133,9 +133,6 @@ func MarkedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 }
 
 func missingAskAnswer(ids core.IdRoute) http.HandlerFunc {
-	if ids.NoNotFound {
-		return noContentAnswer
-	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, ids.NotFound, askroutes.NoAsk(r.PathValue("id")).Message)
 	}

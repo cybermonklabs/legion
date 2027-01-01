@@ -216,7 +216,7 @@ func (s *server) ambiguousDirectPostRefusal(ctx context.Context, caller model.Ac
 }
 
 func itemNotFound(entry core.IdRoute, prefix string) prefixNotFound {
-	if entry.NoNotFound || !refs.CanStartUUID(prefix) {
+	if !refs.CanStartUUID(prefix) {
 		return prefixNotFound{none: true}
 	}
 	return prefixNotFound{code: entry.NotFound, message: entry.NotFoundMessage}

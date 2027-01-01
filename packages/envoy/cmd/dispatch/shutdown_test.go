@@ -61,6 +61,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -1965,7 +1966,7 @@ func (p *dispatchProcess) exitCause(ctx context.Context) string {
 	}
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
-		if store.TextNamesSQLState(line, pgerrcode.TooManyConnections) {
+		if sqlstatetest.InText(line, pgerrcode.TooManyConnections) {
 			return connectionRefusalCause(ctx, line, p.databaseURL, p.budget)
 		}
 	}

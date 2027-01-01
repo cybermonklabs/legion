@@ -1553,22 +1553,22 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 		t.Fatalf("read the first open issue of %s: %v", project, err)
 	}
 	ask := apitest.CreateSearchAsk(t, handler, issue, "Which wibbleflorp passage do the soundings chart?")
-	blocks := []string{"b1", "b2"}
+	const block = "b1"
 	crowdOneItemsWindows(t, database, embedder, "ask", refs.ItemAsk.WindowOwnerKey(ask), project,
-		core.SearchWindowCandidatesForTest+3, apitest.AngledVector(0.979, 2), blocks...)
+		core.SearchWindowCandidatesForTest+3, apitest.AngledVector(0.979, 2), block)
 	var rows, exact int
 	if err := database.Pool.QueryRow(ctx, `select count(*),
-		count(*) filter (where covers = array[case when substring(id from '#c([0-9]+)$')::int % 2 = 0 then $2::text else $3::text end])
+		count(*) filter (where covers = array[$2::text])
 		from public.embeddings where kind = 'ask_part' and id like $1`,
-		"ask/"+ask+"#c%", blocks[0], blocks[1]).Scan(&rows, &exact); err != nil {
+		"ask/"+ask+"#c%", block).Scan(&rows, &exact); err != nil {
 		t.Fatalf("check the windows of ask %s: %v", ask, err)
 	}
 	if rows != core.SearchWindowCandidatesForTest+3 || exact != rows {
-		t.Fatalf("ask %s has %d windows, %d with the original alternating block covers; want %d", ask, rows, exact, core.SearchWindowCandidatesForTest+3)
+		t.Fatalf("ask %s has %d windows, %d that cover block %s alone; want %d", ask, rows, exact, block, core.SearchWindowCandidatesForTest+3)
 	}
 	cut := cutNow()
 	t.Logf("one_ask_crosses_cap: ask %s holds %d windows at a cosine of 0.979, against the window limit of %d, covering %q; the cut is %s",
-		ask, core.SearchWindowCandidatesForTest+3, core.SearchWindowCandidatesForTest, blocks, cut)
+		ask, core.SearchWindowCandidatesForTest+3, core.SearchWindowCandidatesForTest, block, cut)
 	return cut, ask
 }
 

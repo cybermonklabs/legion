@@ -30,6 +30,15 @@ func ProjectKeyHiddenClause(keyExpr, viewerParam string) string {
 		where named.key = `+keyExpr+` and not `+ProjectClause("named.key", viewerParam)+`)`)
 }
 
+// MissesListedProjectClause is true of a viewer whose credential lists a project that the viewer doesn't see, such as one
+// that the person of the credential has left. The list alone can't tell that from one they never were in. What such a
+// credential wrote outside any project can hold that project's words. It names public.projects, so a statement bound at a
+// cut judges the list by the projects of the present.
+func MissesListedProjectClause(viewerParam string) string {
+	return clause("MissesListedProjectClause", `exists (select 1 from public.projects listed
+		where (`+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
+}
+
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
 	project := `coalesce(` + issueProjectSQL(issueExpr) + `,
 		(select item_document.project_key from artifacts item_document where item_document.id = ` + artifactExpr + `))`
@@ -109,8 +118,13 @@ func partiesClause(parties, viewerParam string) string {
 // (CommentPartiesSQL).
 func CommentClause(alias, ownedClause, viewerParam string) string {
 	return clause("CommentClause", `(case when `+alias+`.issue_key is null and `+alias+`.artifact_id is null
-		then `+partiesClause(CommentPartiesSQL(alias+`.id`), viewerParam)+`
+		then `+DirectPostClause(alias+`.id`, viewerParam)+`
 		else `+ownedClause+` end)`)
+}
+
+// DirectPostClause passes the post idExpr of a direct conversation by its parties (CommentPartiesSQL).
+func DirectPostClause(idExpr, viewerParam string) string {
+	return partiesClause(CommentPartiesSQL(idExpr), viewerParam)
 }
 
 // PostClause is CommentClause of a comment of any kind, with ItemClause as its owner's rule.
@@ -134,7 +148,7 @@ func ConversationClause(alias, viewerParam string) string {
 // and postExpr the id of its post, which a message of an older build shares with the comment that it is kept as.
 func DirectEventClause(typeExpr, postExpr, viewerParam string) string {
 	post := store.CastableUUID(postExpr)
-	return `(` + partiesClause(CommentPartiesSQL(post), viewerParam) + `
+	return `(` + DirectPostClause(post, viewerParam) + `
 		and case when ` + typeExpr + ` in ('` + strings.Join([]string{
 		model.MessageDeliveryEvent.Type(), model.MessageAccepted.Type(), model.MessageWithdrawn.Type(),
 		model.CommentDeliveryEvent.Type(), model.CommentAccepted.Type(), model.CommentWithdrawn.Type(),
@@ -181,8 +195,9 @@ func ResultClause(resultExpr, viewerParam string) string {
 // names one, else by its conversation's party rule where it names parties. Null and empty parties alike name none (a
 // scope write can store either). A node of neither passes for every reader, except a question that was asked of the command
 // bar: it can hold a private project's words, and nobody can tell from its row. So once a project is private, it passes
-// a person at their own sign-in and the session that asked it, and no other agent or token of the person. The caller of
-// the clause holds such a question to its author.
+// a person at their own sign-in and the session that asked it, unless that session's list names a project that it doesn't
+// see (MissesListedProjectClause), and no other agent or token of the person. The caller of the clause holds such a
+// question to its author.
 func StoreNodeClause(alias, viewerParam string) string {
 	return clause("StoreNodeClause", `(case when `+alias+`.project_key is not null then `+ProjectClause(alias+`.project_key`, viewerParam)+`
 		when coalesce(cardinality(`+alias+`.parties), 0) > 0 then `+PartyClause(alias+`.parties`, viewerParam)+`
@@ -195,7 +210,8 @@ func StoreNodeClause(alias, viewerParam string) string {
 // maker's kind counts too.
 func unplacedQuestionClause(alias, viewerParam string) string {
 	return `(` + viewerParam + `::jsonb->>'private' = 'false' or ` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "own_sign_in") + `
-			or ` + alias + `.made_by->>'kind' = 'session' and ` + alias + `.made_by->>'id' = ` + viewerParam + `::jsonb->>'session')`
+			or ` + alias + `.made_by->>'kind' = 'session' and ` + alias + `.made_by->>'id' = ` + viewerParam + `::jsonb->>'session'
+				and not ` + MissesListedProjectClause(viewerParam) + `)`
 }
 
 func issueProjectSQL(keyExpr string) string {

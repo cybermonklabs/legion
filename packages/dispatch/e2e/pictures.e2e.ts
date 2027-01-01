@@ -17,6 +17,7 @@ import {
   getIssueArtifactText,
 } from "./api";
 import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
+import { viewPanel } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { pastePicture } from "./sends";
 import { sessionIds } from "./session-ids";
@@ -87,8 +88,7 @@ test("a picture pasted into an issue message shows inline in the conversation", 
       body: `The broken layout: ${syntax}`,
     });
 
-    const link = page
-      .locator("#issue-conversation-panel")
+    const link = viewPanel(page, "All")
       .getByRole("link", { name: "shot.png" })
       .filter({ has: page.locator("img") });
     await expect(link).toHaveAttribute("href", `/issues/${issue.key}/artifacts/shot-png?v=1`);
@@ -136,9 +136,7 @@ test("a picture pasted into an ask's answer shows inline in the answer", async (
     });
 
     await page.goto(`/issues/${issue.key}/conversation`);
-    const picture = page
-      .locator("#issue-conversation-panel")
-      .getByRole("img", { name: "screen.png" });
+    const picture = viewPanel(page, "All").getByRole("img", { name: "screen.png" });
     await expectDrawn(picture, `/api/v1/issues/${issue.key}/artifacts/screen-png/versions/1`);
   } finally {
     await alice.close();

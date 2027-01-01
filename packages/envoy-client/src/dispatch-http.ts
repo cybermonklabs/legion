@@ -671,6 +671,10 @@ export interface ArtifactListOptions {
 
 export type DocumentArtifact = Artifact | ArtifactV2;
 
+function newestVersionsOf(read: AsOfRead): { readonly versions?: "latest" } {
+  return read.asOf === undefined ? { versions: "latest" } : {};
+}
+
 export interface ProjectDocumentListOptions extends ArtifactListOptions {
   readonly reference?: string | undefined;
 }
@@ -1141,6 +1145,16 @@ function missingIssueRefusal(issue: string, error: string): RefusalWording {
     answered: { code: "ISSUE_NOT_FOUND", error: `no issue ${issue}` },
     printed: { code: "NOT_FOUND", error },
   };
+}
+
+function missingMessageRefusals(id: string): readonly RefusalWording[] {
+  return [
+    {
+      answered: { code: "MESSAGE_NOT_FOUND", error: `no message has the id ${id}` },
+      printed: { code: "NOT_FOUND", error: "not found" },
+    },
+    { answered: { code: "MESSAGE_NOT_FOUND" }, printed: { code: "NOT_FOUND" } },
+  ];
 }
 
 function inWords(refusal: DispatchRefusal, words: readonly RefusalWording[]): DispatchRefusal {
@@ -1764,7 +1778,7 @@ export class DispatchClient {
   ): Promise<Artifact[]> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read), "artifacts"],
-      includeDeleted ? { include_deleted: "true" } : undefined,
+      { ...(includeDeleted ? { include_deleted: "true" } : {}), ...newestVersionsOf(read) },
       read
     );
   }
@@ -1954,7 +1968,7 @@ export class DispatchClient {
   async getIssue(issue: string, read: AsOfRead = {}): Promise<IssueDetails> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read)],
-      { referenced_by_count: "none" },
+      { referenced_by_count: "none", ...newestVersionsOf(read) },
       read
     );
   }
@@ -2500,11 +2514,13 @@ export class DispatchClient {
     issue: string,
     input: CreateMessageInput
   ): Promise<WithWriteRecipients<Advised<Message>>> {
+    const key = await this.#resolveIssue(issue);
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "messages"],
+      ["api", "v2", "issues", key, "messages"],
       WRITE_ROWS.message,
-      input
+      input,
+      { refusals: [missingIssueRefusal(key, "not found")] }
     );
   }
 
@@ -2514,7 +2530,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<Message>> {
     return this.#write(
       "POST",
-      ["api", "v1", "agents", sessionId, "messages"],
+      ["api", "v2", "agents", sessionId, "messages"],
       WRITE_ROWS.agentMessage,
       input
     );
@@ -2598,11 +2614,19 @@ export class DispatchClient {
     id: string,
     input: { readonly body: string; readonly actor: Actor }
   ): Promise<WithWriteRecipients<Message>> {
-    return this.#write("PATCH", ["api", "v1", "messages", id], WRITE_ROWS.editMessage, input);
+    return this.#write("PATCH", ["api", "v2", "messages", id], WRITE_ROWS.editMessage, input, {
+      refusals: missingMessageRefusals(id),
+    });
   }
 
   async deleteMessage(id: string, actor: Actor): Promise<WithWriteRecipients<Message>> {
-    return this.#json("DELETE", ["api", "v1", "messages", id], { actor });
+    return this.#write(
+      "DELETE",
+      ["api", "v2", "messages", id],
+      WRITE_ROWS.deleteMessage,
+      { actor },
+      { refusals: missingMessageRefusals(id) }
+    );
   }
 
   async messageHistory(
@@ -2841,15 +2865,6 @@ export class DispatchClient {
 
   async commentBlocks(id: string): Promise<ItemBlocks> {
     return this.#json("GET", ["api", "v1", "comments", id, "blocks"]);
-  }
-
-  async messageBlocks(id: string, session?: string): Promise<ItemBlocks> {
-    return this.#json(
-      "GET",
-      ["api", "v1", "messages", id, "blocks"],
-      undefined,
-      session === undefined ? undefined : { session }
-    );
   }
 
   async docEdit(

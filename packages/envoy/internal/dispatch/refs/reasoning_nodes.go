@@ -335,7 +335,7 @@ func loadReasoningNodes(read *nodeRead, kind string, _ bool, ids []string, nodes
 	}
 	readable, issue := heldAccessFor(viewer, kind, "held.id", false), standingIssueSQL(`placed.to_kind`, `placed.to_id`, documentIssueSQL, viewer)
 	current := currentParentSQL(`placed.to_kind`, `placed.to_id`, "$4", directPostParty("parent_item", "$5", "$6", "$7"), read.results, viewer)
-	read.queue(kind, `
+	load := read.queue(kind, `
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_kind end,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_id end,
@@ -393,6 +393,7 @@ func loadReasoningNodes(read *nodeRead, kind string, _ bool, ids []string, nodes
 		nodes[[2]string{kind, node.ID}] = resolvedNode{GraphNode: node, text: body}
 		return nil
 	})
+	load.identity = rowIs(kind, `node_id, _, _, _, _, node_project`)
 	return nil
 }
 

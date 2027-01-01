@@ -10,7 +10,7 @@ import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-hi
 import type { TaskCommentScope } from "./task-comments";
 import { isSessionPost, type TextSource } from "./text-references";
 import { sameDisplayTree } from "./tree-fragment";
-import { type DecorateMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
+import { type DecorateMarkdown, MarkdownPortals, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
 const CLAMP_CLASS: Record<1 | 2 | 3, string> = {
@@ -144,7 +144,9 @@ export function MarkdownPreview({
       {reads}
       {}
       <SearchHighlightClassName.Provider value={highlightClassName}>
-        <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>
+        <RecordIssue.Provider value={source?.issue}>
+          <MarkdownPortals {...portals} />
+        </RecordIssue.Provider>
       </SearchHighlightClassName.Provider>
     </span>
   );

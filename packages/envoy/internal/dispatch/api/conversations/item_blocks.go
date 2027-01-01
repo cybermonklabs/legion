@@ -21,10 +21,14 @@ import (
 )
 
 func (s *Server) getCommentBlocks(w http.ResponseWriter, r *http.Request) {
+	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+		return
+	}
 	if !s.AdmitsDirectPostRead(w, r) {
 		return
 	}
-	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if err := s.refuseUnreadOpening(r, core.Errorf(apicode.NotFound, "message not found")); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	who, ok := s.ActingReader(w, r)

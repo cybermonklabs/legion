@@ -202,6 +202,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"messages_search_term_queue":                           {},
 	"name_question_comment_of_message":                     {},
 	"name_recipient_of_older_reply":                        {},
+	"note_search_items_unwritten":                          {},
 	"owe_workflow_task_readiness":                          {},
 	"owe_workflow_task_readiness_trunk":                    {},
 	"owe_workflow_task_readiness_write":                    {},

@@ -598,7 +598,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
         const key = request.headers.get("Idempotency-Key")
         const writeInit =
           key === null ? { status: 201 } : { headers: { "Idempotency-Key": key }, status: 201 }
-        if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/messages") {
+        if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
           return Response.json(
             {
               advice: {
@@ -626,7 +626,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
             writeInit,
           )
         }
-        if (request.method === "POST" && /^\/api\/v1\/agents\/[^/]+\/messages$/.test(pathname)) {
+        if (request.method === "POST" && /^\/api\/v2\/agents\/[^/]+\/messages$/.test(pathname)) {
           return Response.json(
             {
               body: "note",
@@ -808,7 +808,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
 
     expect([...new Set(brokerTrades.map((trade) => trade.session))]).toEqual([CALLING_THREAD])
     const messagePost = dispatchRequests.find(
-      (req) => req.method === "POST" && req.path === "/api/v1/issues/DSP-1/messages",
+      (req) => req.method === "POST" && req.path === "/api/v2/issues/DSP-1/messages",
     )
     expect(messagePost?.sessionFromToken).toBe(CALLING_THREAD)
     expect(messagePost?.body).toMatchObject({
@@ -1063,7 +1063,7 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
       CALLING_THREAD,
     ])
     const msgPost = dispatchRequests.find(
-      (req) => req.method === "POST" && req.path === "/api/v1/issues/DSP-1/messages",
+      (req) => req.method === "POST" && req.path === "/api/v2/issues/DSP-1/messages",
     )
     expect(msgPost?.body).toMatchObject({ actor: { id: CALLING_THREAD, kind: "session" } })
   })
@@ -1360,7 +1360,7 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
       fetch(request) {
         const pathname = new URL(request.url).pathname
         requests.push({ method: request.method, path: pathname })
-        if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/messages") {
+        if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
           const key = request.headers.get("Idempotency-Key")
           return Response.json(
             {
@@ -1424,7 +1424,7 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
     expect(existsSync(systemRan) ? await readFile(systemRan, "utf8") : "").toBe(
       `${systemTmux} display-message -p -t %1 #S:#I.#P #{pane_id}\n`,
     )
-    expect(requests).toContainEqual({ method: "POST", path: "/api/v1/issues/DSP-1/messages" })
+    expect(requests).toContainEqual({ method: "POST", path: "/api/v2/issues/DSP-1/messages" })
     expect({ isError: result.isError, stderr: server?.stderr() }).toMatchObject({ isError: false })
     expect(result.text).toContain("[exit 0]")
   })

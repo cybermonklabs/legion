@@ -13,26 +13,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func seenReferences(ctx context.Context, q store.Queryer, read refs.References) (refs.References, error) {
+func projectSeen(ctx context.Context) func(project string) bool {
 	viewer, held := core.ViewerFrom(ctx)
-	if !held || access.SeesEveryRow(viewer) {
-		return read, nil
-	}
-	direct, err := directPostLinks(ctx, q, read.Links, read.LinkedFrom)
+	every := !held || access.SeesEveryRow(viewer)
+	return func(project string) bool { return every || project != "" }
+}
+
+func seenReferences(ctx context.Context, q store.Queryer, read refs.References) (refs.References, error) {
+	seen := projectSeen(ctx)
+	direct, err := directPostLinks(ctx, q, seen, read.Links, read.LinkedFrom)
 	if err != nil {
 		return refs.References{}, err
 	}
-	noProject := func(link model.ReferenceLink) bool { return link.Node.Project == "" && !direct[link.Node.ID] }
-	read.Links = slices.DeleteFunc(slices.Clone(read.Links), noProject)
-	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), noProject)
+	unseen := func(link model.ReferenceLink) bool { return !seen(link.Node.Project) && !direct[link.Node.ID] }
+	read.Links = slices.DeleteFunc(slices.Clone(read.Links), unseen)
+	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), unseen)
 	return read, nil
 }
 
-func directPostLinks(ctx context.Context, q store.Queryer, lists ...[]model.ReferenceLink) (map[string]bool, error) {
+func directPostLinks(ctx context.Context, q store.Queryer, seen func(project string) bool, lists ...[]model.ReferenceLink) (map[string]bool, error) {
 	var ids []string
 	for _, links := range lists {
 		for _, link := range links {
-			if link.Node.Kind == string(refs.ItemComment) && link.Node.Project == "" {
+			if link.Node.Kind == string(refs.ItemComment) && !seen(link.Node.Project) {
 				ids = append(ids, link.Node.ID)
 			}
 		}

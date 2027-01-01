@@ -1,6 +1,7 @@
 import { HocuspocusProvider, HocuspocusProviderWebsocket, MessageType } from "@hocuspocus/provider";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import {
+  DOCUMENT_BUSY_CLOSE_CODE,
   DOCUMENT_DELETED_CLOSE_CODE,
   DOCUMENT_REBUILT_CLOSE_REASON,
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
@@ -81,6 +82,7 @@ export interface ConnectionCallbacks {
   schemaCreatable: number;
   deleteCount: number | undefined;
   onAdmission(readOnly: boolean): void;
+  onBusy(busy: boolean): void;
   onOutsideSchema(): void;
   onUpdateRefused(outcome: Promise<RefusalOutcome>): void;
   readUnreadInput?(): void;
@@ -287,10 +289,12 @@ export function createDocumentConnection({
         admitted = { readOnly, socket };
       }
       sync?.authenticated(readOnly);
+      callbacks.onBusy(false);
       callbacks.onAdmission(readOnly);
       notifyAdmitted();
     },
     onClose: ({ event }) => {
+      callbacks.onBusy(event.code === DOCUMENT_BUSY_CLOSE_CODE);
       if (isUpdateRefusedClose(event)) {
         provider.disconnect();
         callbacks.readUnreadInput?.();

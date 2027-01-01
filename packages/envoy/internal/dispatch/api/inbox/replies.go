@@ -126,15 +126,15 @@ func myRepliesDismissedForward(below bool) string {
 }
 
 func myAgentDismissedForwardQuery(before *myRepliesCursor) string {
-	return myAgentDismissedForward(myAgentDismissedRootsHead, before)
+	return myAgentDismissedForward(myAgentDismissedRootsHead, before, "")
 }
 
-func myAgentDismissedForward(head string, before *myRepliesCursor) string {
+func myAgentDismissedForward(head string, before *myRepliesCursor, viewer string) string {
 	query, next := head, 5
 	if before != nil {
 		query, next = query+myAgentDismissedCursor, 7
 	}
-	return query + dismissedAbove("d.dismissed_at", "d.comment_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect
+	return query + dismissedAbove("d.dismissed_at", "d.comment_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect(viewer)
 }
 
 var myDismissedReachesQuery = `
@@ -146,6 +146,7 @@ var myDismissedReachesQuery = `
 	) or exists (
 		select 1 from user_agent_comment_thread_dismissed d
 		where d.login = $1 and (d.dismissed_at, d.comment_id) >= ($2::text::timestamptz, $3::uuid)
+		  and case when ` + access.EveryRowSeen("$4") + ` then true else ` + myAgentRootListed("d.comment_id", "$4") + ` end
 	)`
 
 func parseThreadOwner(rawIssue, rawArtifact string) (issue string, artifact *string, err error) {

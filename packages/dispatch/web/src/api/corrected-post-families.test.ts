@@ -215,7 +215,10 @@ const postEvent = (kind: "comment" | "message") => ({
           suggestion: { accepted: null, replace_with: OLD_WORDS },
         }
       : { ...messageOf(), body_truncated: false },
-  trees: { "payload.body": WORDS_TREE },
+  trees: {
+    "payload.body": WORDS_TREE,
+    ...(kind === "comment" ? { "payload.suggestion.replace_with": WORDS_TREE } : {}),
+  },
   type: `${kind}.created`,
 });
 
@@ -236,6 +239,7 @@ const ACCEPTED_DELETE = correction("comment", POST, false, {
 const referenceRow = (issue: string, node: ReferenceLink["node"], name = OLD_WORDS) => ({
   kinds: ["mentions"],
   name,
+  ...(name === OLD_WORDS ? { name_tree: WORDS_TREE } : {}),
   node,
   via: { id: issue, kind: "issue" },
 });
@@ -563,7 +567,13 @@ const ROWS: readonly WriteRow[] = [
   {
     answer: {
       targets: [
-        { gone: false, kind: "comment", name: OLD_WORDS, ref: `dispatch://CORE-1/comment/${POST}` },
+        {
+          gone: false,
+          kind: "comment",
+          name: OLD_WORDS,
+          name_tree: WORDS_TREE,
+          ref: `dispatch://CORE-1/comment/${POST}`,
+        },
         {
           gone: false,
           kind: "block",

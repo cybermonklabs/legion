@@ -258,6 +258,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"RoleProjectClause":          RoleProjectClause("p.key", "$1"),
 		"HiddenPrivateProjectClause": HiddenPrivateProjectClause("p.key", "$1"),
 		"HiddenSessionClause":        HiddenSessionClause("s.id", "$1"),
+		"UnfoundSessionClause":       UnfoundSessionClause("s.id", "$1"),
 		"PartyClause":                PartyClause("n.parties", "$1"),
 	} {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {

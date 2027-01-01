@@ -45,6 +45,7 @@ claude-envoy is the same design for Claude Code.
   The session's follows have one queue; its unfollows, a person's unsubscribe and each change of a task subagent share the other.
   A person's unsubscribe and the registrations wait for each other at the listener, since a registration that was sent first can still name the topic.
   A task subagent whose follow it ends gets a notice in its own conversation, since only the process knows that follow.
+  What it ends there is decided by the names that the subagent asked for, not by those of the session.
   A task subagent's topics and private address and the topics that a resume or Dispatch takes away wait under the same limit, since each wait keeps the next change of its topic waiting.
   What a tool takes back after a failed registration has only what is left of that tool's limit.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
@@ -148,7 +149,7 @@ claude-envoy is the same design for Claude Code.
   That covers a comment too, since a repeat of a person's words is found by id, recipient and attempt, not by their kind.
   Each imported record gets a new id, since a later takeover can compute the same content again and the records refuse a used id on another record.
   The follow times are saved with a relay position only when they changed, so a position without them leaves the times saved before it as they are.
-  A fork inherits the newest follows and unfollows in the copied journal, whether a replay-state entry or host records hold them.
+  A fork inherits the newest follows, the names that the agent asked for and the unfollows in the copied journal, whether a replay-state entry or host records hold them.
   It inherits no relay position, handled-message records or native consumer identity from the original session.
   A later release's entries that name the fork still belong to it; the copied prefix does not erase them.
   An older plugin's note of an attempt names no session, so it counts as the parent's where it is older than the fork or a later entry of the older plugin names another session, and otherwise as the fork's own.

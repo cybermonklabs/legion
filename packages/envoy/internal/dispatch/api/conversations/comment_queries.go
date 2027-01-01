@@ -359,12 +359,36 @@ func (s *Server) rereadComment(w http.ResponseWriter, r *http.Request, id string
 	if !ok {
 		return
 	}
-	comment, err := s.FreshComment(r.Context(), who, id)
+	comment, err := s.FreshComment(r.Context(), s.Deps.Store.Pool, who, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.WriteRefreshed(w, r, status, stored, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+}
+
+func (s *Server) rereadEditedComment(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
+	who, ok := s.ActingReader(w, r)
+	if !ok {
+		return
+	}
+	var revision string
+	var comment model.Comment
+	err := s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+		var err error
+		if revision, err = refs.WordsRevision(r.Context(), tx, refs.ItemComment, id); err != nil {
+			return err
+		}
+		comment, err = s.FreshComment(r.Context(), tx, who, id)
+		return err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.WriteRefreshed(w, r, status, stored, displaymodel.EditedComment{
+		ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r)), WordsRevision: revision,
+	})
 }
 
 func (s *Server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
@@ -387,7 +411,7 @@ func (s *Server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 	if !ok {
 		return
 	}
-	comment, err := s.FreshComment(r.Context(), who, id)
+	comment, err := s.FreshComment(r.Context(), s.Deps.Store.Pool, who, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

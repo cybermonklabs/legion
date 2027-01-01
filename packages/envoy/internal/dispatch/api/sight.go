@@ -16,17 +16,26 @@ import (
 
 func (s *server) readsWithItsListedProject(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, _ := core.AdmittedCallerOf(r)
-		if viewer, carried := core.ViewerFrom(r.Context()); carried && core.WritesByItsListAlone(caller.Credential) {
-			listed, err := s.CallerProject(r)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			apiaccess.HoldListedProject(r.Context(), caller.Credential, viewer, listed.Key())
+		if err := s.holdOwnListedProject(r); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 		next(w, r)
 	}
+}
+
+// holdOwnListedProject counts the project of a token that writes by its list alone as seen for the rest of the request.
+func (s *server) holdOwnListedProject(r *http.Request) error {
+	caller, _, _ := core.AdmittedCallerOf(r)
+	viewer, carried := core.ViewerFrom(r.Context())
+	if !carried || !core.WritesByItsListAlone(caller.Credential) {
+		return nil
+	}
+	listed, err := s.CallerProject(r)
+	if err == nil {
+		apiaccess.HoldListedProject(r.Context(), caller.Credential, viewer, listed.Key())
+	}
+	return err
 }
 
 func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {

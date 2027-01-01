@@ -58,7 +58,7 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		core.WriteError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 		return
 	}
-	seen, err := s.seesAgent(r.Context(), session)
+	seen, err := s.SeesAgent(r.Context(), session)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -109,10 +109,10 @@ func (s *Server) repeatedDirectPost(w http.ResponseWriter, r *http.Request, poin
 }
 
 func (s *Server) directPostAsItsWriterSees(ctx context.Context, who model.Actor, id, session string) (comment model.Comment, unseen bool, err error) {
-	if comment, err = s.FreshComment(ctx, who, id); err != nil {
+	if comment, err = s.FreshComment(ctx, s.Deps.Store.Pool, who, id); err != nil {
 		return model.Comment{}, false, err
 	}
-	seen, err := s.seesAgent(ctx, session)
+	seen, err := s.SeesAgent(ctx, session)
 	if err != nil {
 		return model.Comment{}, false, err
 	}
@@ -141,11 +141,6 @@ func (s *Server) directPostAsItsWriterSees(ctx context.Context, who model.Actor,
 	return comment, unseen, nil
 }
 
-func (s *Server) seesAgent(ctx context.Context, session string) (bool, error) {
-	visibility, err := s.AgentRosterVisibility(ctx, []string{session}, false)
-	return visibility.Seen[session], err
-}
-
 func (input directPostInput) Comment() core.CommentInput {
 	return core.CommentInput{CommentCreate: posts.CommentCreate{
 		Body: input.Body, ReplyTo: input.ReplyTo, ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
@@ -170,7 +165,7 @@ func (s *Server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 	}
 	if person, _ := refs.DirectPostReader(caller); person || !direct {
 		if session := core.RequestSession(r); session != "" {
-			if err := s.ReadThroughSession(r, session); err != nil {
+			if err := s.ReadThroughSession(r, session, nil); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return "", false
 			}
@@ -189,7 +184,7 @@ func (s *Server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
-	in, successor, err := s.InDirectConversation(r, owner, head, session)
+	in, successor, err := s.SeenInDirectConversation(r, owner, head, session)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return "", false
@@ -437,7 +432,7 @@ type agentCommentRow struct {
 	Unread  bool           `json:"unread"`
 }
 
-const agentCommentRootsCTE = `
+var agentCommentRootsCTE = `
 	with direct_roots as (
 		select c.id as root_id, c.direct_session_id as session_id
 		from comments c
@@ -462,7 +457,7 @@ const agentCommentRootsCTE = `
 		  and not exists (
 			select 1 from user_agent_reply_read read
 			where read.login = $1 and read.reply_id = reply.id
-		  )
+		  )` + inboxsql.AndReplyRead("reply", "direct_roots.session_id", "$4") + `
 	),
 	candidates as (
 		select c.id from comments c where c.reply_to is null and c.direct_session_id = $3::text
@@ -475,7 +470,11 @@ const agentCommentRootsCTE = `
 	),
 	roots as (
 		select c.id,
-		       greatest(c.created_at, (select max(reply.created_at) from comments reply where reply.reply_to = c.id)) as last_moved,
+		       greatest(c.created_at, (
+			select max(reply.created_at) from comments reply
+			where reply.reply_to = c.id
+			  and (reply.direct_session_id is null or ` + inboxsql.ReplyRead("reply", "$3::text", "$4") + `)
+		       )) as last_moved,
 		       c.id in (select root_id from unread_roots) as unread
 		from candidates
 		join comments c on c.id = candidates.id

@@ -806,7 +806,7 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		attempt, awaited = core.AttemptsAsCommitted([]model.CommentDelivery{attempt})[0], nil
 	}
 	s.AwaitRelayOutcome(r.Context(), committed.write, awaited, func(ctx context.Context) (bool, error) {
-		settled, err := core.LoadCommentDelivery(ctx, s.Deps.Store.Pool, comment.ID, target, attempt.Attempt)
+		settled, err := core.LoadReadersAttempt(ctx, s.Deps.Store.Pool, comment.ID, target, attempt.Attempt)
 		if err != nil {
 			return false, err
 		}

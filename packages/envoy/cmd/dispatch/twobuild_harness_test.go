@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -108,6 +109,7 @@ type twoBuilds struct {
 	*dispatchPair
 	build      previousBuild
 	executable twoBuildExecutable
+	heartbeat  time.Duration
 }
 
 func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecutable) *store.Store { //nolint:unused,nolintlint // used by the twobuild rows
@@ -376,6 +378,11 @@ func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit strin
 }
 
 func (b *twoBuilds) options(env map[string]string) dispatchOptions {
+	if b.heartbeat > 0 {
+		quick := map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": b.heartbeat.String()}
+		maps.Copy(quick, env)
+		env = quick
+	}
 	return dispatchOptions{NATSURL: b.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env}
 }
 

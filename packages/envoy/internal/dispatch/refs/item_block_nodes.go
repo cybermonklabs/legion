@@ -20,9 +20,10 @@ func loadCommentBlockNodes(read *nodeRead, kind string, _ bool, ids []string, no
 }
 
 func loadItemBlockNodes(read *nodeRead, item ItemKind, kind string, ids []string, nodes map[[2]string]resolvedNode) error {
-	return itemBlockNodes(read, item, ids, false, func(block itemBlockNode) {
+	_, err := itemBlockNodes(read, item, ids, false, func(block itemBlockNode) {
 		nodes[[2]string{kind, block.node.ID}] = block.resolved()
 	})
+	return err
 }
 
 type itemBlockNode struct {
@@ -42,10 +43,10 @@ func (block itemBlockNode) resolved() resolvedNode {
 	return node
 }
 
-func itemBlockNodes(read *nodeRead, kind ItemKind, ids []string, includeRemoved bool, hold func(itemBlockNode)) error {
+func itemBlockNodes(read *nodeRead, kind ItemKind, ids []string, includeRemoved bool, hold func(itemBlockNode)) (*nodeLoad, error) {
 	tables, err := kind.tables()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	kind = tables.kind
 	maker := "t.author"
@@ -56,7 +57,7 @@ func itemBlockNodes(read *nodeRead, kind ItemKind, ids []string, includeRemoved 
 	args := []any{ids, includeRemoved, VisibilityArg(read.who)}
 	viewer, err := readerArgument(binder(&args), read.who)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	readable := itemAccess(kind, "t", viewer)
 	part := "''"
@@ -122,7 +123,8 @@ func itemBlockNodes(read *nodeRead, kind ItemKind, ids []string, includeRemoved 
 		return nil
 	})
 	load.ownPlan = true
-	return nil
+	load.identity = rowIs("block", `node_id, _, _, _, _, _, _, _, _, node_project`)
+	return load, nil
 }
 
 var _ = declareNodeKind("message_block", resolvedKind(loadMovedPostBlockNodes).withAccess(movedPostBlockSourceReadable))
@@ -135,9 +137,14 @@ func loadMovedPostBlockNodes(read *nodeRead, kind string, _ bool, ids []string, 
 		asked[comment] = id
 		comments = append(comments, comment)
 	}
-	return itemBlockNodes(read, ItemComment, comments, false, func(block itemBlockNode) {
+	load, err := itemBlockNodes(read, ItemComment, comments, false, func(block itemBlockNode) {
 		nodes[[2]string{kind, asked[block.node.ID]}] = block.resolved()
 	})
+	if err != nil {
+		return err
+	}
+	load.identity.node = messageBlockSpelling(`node_id`) + `, 'block', node_id, coalesce(node_project, '')`
+	return nil
 }
 
 func movedPostBlockNode(nodeID string) string {
@@ -194,7 +201,7 @@ func ItemBlockAt(ctx context.Context, q store.Queryer, kind ItemKind, itemID, bl
 	var read ItemBlockRevision
 	var removed *int
 	if err := q.QueryRow(ctx, `
-		select coalesce((select s.revision from `+tables.state+` s where s.`+tables.item+` = $1::uuid), 0),
+		select `+itemRevisionSQL(tables, "$1::uuid")+`,
 		       `+itemBlockTextAtSQL(tables, "$1::uuid", "$2", "$3::bigint")+`,
 		       `+itemRemovedAtSQL(tables, "$1::uuid", "$2")+`
 	`, itemID, blockID, revision).Scan(&read.Current, &read.Text, &removed); err != nil {
@@ -232,7 +239,7 @@ func RemovedItemBlockNode(ctx context.Context, q store.Queryer, who model.Actor,
 	}
 	read := &nodeRead{who: who, scopes: allScopes}
 	var removed *itemBlockNode
-	if err := itemBlockNodes(read, kind, []string{nodeID}, true, func(block itemBlockNode) { removed = &block }); err != nil {
+	if _, err := itemBlockNodes(read, kind, []string{nodeID}, true, func(block itemBlockNode) { removed = &block }); err != nil {
 		return model.GraphNode{}, false, err
 	}
 	if err := read.send(ctx, q); err != nil || removed == nil {

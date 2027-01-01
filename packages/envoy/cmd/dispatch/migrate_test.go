@@ -1215,7 +1215,7 @@ func TestMigrateEndsOnARemovedOrInvalidSettingBeforeItOpensTheDatabase(t *testin
 	database := "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"
 	for _, row := range []struct{ name, value, class string }{
 		{removedSettings[0].Name, "a-removed-value", "removed"},
-		{"DISPATCH_MAX_LIVE_ROOMS", "not-a-count", "invalid"},
+		{"DISPATCH_MAX_DOC_CONNECTIONS", "not-a-count", "invalid"},
 	} {
 		t.Run(row.class, func(t *testing.T) {
 			env := migrateEnv(t, database)

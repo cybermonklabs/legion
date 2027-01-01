@@ -1,9 +1,9 @@
 kind: Changed
 body: |-
   While `envoy-dispatch migrate` makes the comments of the stored messages, which took 4 to 7 minutes
-  in runs over a copy of a large database, search finds a new post later than usual: by some seconds,
-  and at times by more than a minute. The post itself is on its issue at once. Search is as quick as
-  before once that step ends.
+  in runs over a copy of a large database, search finds a new text later than usual, by up to about 4
+  seconds in the last of those runs. No save and no search of a person waits for that, and the post
+  itself is on its issue at once. Search is as quick as before once that step ends.
 time: 2026-12-30T08:45:00Z
 custom:
   Issue: INFRA-9373

@@ -31,7 +31,7 @@ func init() {
 		"/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
 		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
 		"/projects/{key}/plans", "/reference-targets",
-		"/repositories/{owner}/{repo}/snippet", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
+		"/repositories/{owner}/{repo}/snippet", "/search-records", "/settings/delivery", "/settings/new-issue",
 	} {
 		copyRead(path, path, "")
 	}
@@ -77,6 +77,7 @@ func init() {
 	copyRead("/search-coverage", "/search/coverage", "/search-coverage")
 	copyRead("/projects/{key}/near-copy-checks", "/near-copy-checks", "/projects/$project/near-copy-checks")
 	copyRead("/references", "/references", "/references?to=$issueRef&after=0")
+	copyRead("/issues/{key}/reference-summary", "/issues/{key}/references", "/issues/$issue/reference-summary")
 	copyRead("/related-check-stats", "/related-checks", "/related-check-stats")
 	copyRead("/search-results", "/search/results", "/search-results?q=drive")
 	copyRead("/settings/credential-broker", "/credentials/capabilities", "/settings/credential-broker")
@@ -131,6 +132,8 @@ func init() {
 	read("/near-copy-checks/{id}", "/near-copy-checks/$nearCopy", `\bfrom\s+near_copy_checks\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
+	read("/projects/{key}/spec-sources", "/projects/$project/spec-sources", `\bfrom\s+spec_sources\s+where\s+project_key\s*=\s*\$1\s+order\s+by\s+repo\b`)
+	read("/users", "/users", `\bselect\s+email,\s*name\s+from\s+people\s+order\s+by\s+email\b`)
 	read("/projects/{key}/legion/observations", "/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
 		`\bfrom\s+legion_observations\s+where\s+project\b`)
 	read("/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`)

@@ -219,7 +219,7 @@ type directCaller struct {
 	take int
 	// ownReply is what a reply to a post that the caller wrote answers: an agent reads its own posts to an agent hidden from its person.
 	ownReply int
-	do       func(t *testing.T, method, path, key string, body any) *httptest.ResponseRecorder
+	do   func(t *testing.T, method, path, key string, body any) *httptest.ResponseRecorder
 }
 
 func (f *directPostSight) callersOutside(t *testing.T) []directCaller {

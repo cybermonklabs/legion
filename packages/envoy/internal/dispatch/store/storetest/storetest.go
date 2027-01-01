@@ -130,14 +130,6 @@ import (
 // the admin connection uses the postgres database, and every test gets a database of its own.
 const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
-// DatabaseURLFromEnv, where it is set, names another variable that names the server in place of
-// DatabaseURLEnv, for a test binary whose tests need a server of their own: the Bazel target
-// //packages/envoy/internal/dispatch/api/tests/issues:pg_stat_test sets it to DISPATCH_PG_STAT_DATABASE_URL,
-// the URL its service gives of a Postgres of its own that preloads pg_stat_statements. Where the
-// variable it names is unset or empty, the server is DatabaseURLEnv's, so a run that sets only
-// DatabaseURLEnv still chooses the server.
-const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
-
 // TemplatesOnDemandEnv, where it is set to any value but the empty one, makes Run, RunProcesses,
 // RunEager, RunEagerFrom and RunEagerBuilt make no template before the tests: each one, Open's
 // among them, is made by the first test that asks for it. A test target whose tests need another
@@ -317,14 +309,14 @@ func templateLocking(end time.Time, bounded bool) pgmigrate.Locking {
 }
 
 // migrateWith migrates the database databaseURL names with this tree's runner over set, a
-// directory laid out as the embedded one (store.Store.MigrateSet), on production's lock
+// directory laid out as the embedded one (MigrateSet), on production's lock
 // discipline, and then runs each of templateSteps on it, in order (runTemplateSteps): a build of
 // OpenAtSendRequestKeyColumn's template and of the question revision templates, over the sets of
 // their database histories. It closes its pool before it returns, so the database is left with no
 // connection.
 func migrateWith(databaseURL string, set fs.FS) error {
 	return migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
-		return database.MigrateSet(ctx, set)
+		return MigrateSet(ctx, database, set)
 	})
 }
 
@@ -428,7 +420,11 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 	var closed closedConnections
 	var held heldConnections
 	err := throughStore(databaseURL, func(ctx context.Context, opened *store.Store) (err error) {
-		for _, connection := range opened.Pool.AcquireAllIdle(ctx) {
+		idle, err := idleConnections(ctx, opened.Pool)
+		if err != nil {
+			return err
+		}
+		for _, connection := range idle {
 			closed.record(connection.Conn())
 			connection.Release()
 		}
@@ -636,7 +632,7 @@ func ready(t testing.TB) {
 	}
 }
 
-// SkipWithoutDatabase skips t when no test database is set (serverVariable names no URL), with the
+// SkipWithoutDatabase skips t when no test database is set (DatabaseURLEnv names no URL), with the
 // reason every Postgres-backed test here skips with, for a test that opens no database itself, such
 // as one whose cases each open their own. On GitHub Actions, where the target starts the server, no
 // database is a misconfiguration and a skip would test nothing, so it fails there instead
@@ -644,32 +640,22 @@ func ready(t testing.TB) {
 func SkipWithoutDatabase(t testing.TB) {
 	t.Helper()
 	if _, set, _ := serverFromEnv(); !set {
-		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", serverVariable())
+		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", DatabaseURLEnv)
 	}
 }
 
-// serverVariable is the variable that names the server: the one DISPATCH_TEST_DATABASE_URL_FROM
-// names where that one is set and not empty, and DISPATCH_TEST_DATABASE_URL otherwise.
-func serverVariable() string {
-	if from := os.Getenv(DatabaseURLFromEnv); from != "" && os.Getenv(from) != "" {
-		return from
-	}
-	return DatabaseURLEnv
-}
-
-// serverFromEnv reads the server's variable (serverVariable) for ready, eagerServer and
+// serverFromEnv reads the server's variable (DatabaseURLEnv) for ready, eagerServer and
 // findOrMakeOpen: raw is its value, set is whether it names one, and err, where it does not parse,
 // is a fixed text that carries nothing of the URL. url.Parse's error quotes the URL, and even the
 // error it wraps can (an invalid port's quotes what follows the authority's last colon, which for a
 // password holding an unescaped '#', '/' or '?' is the password's first part).
 func serverFromEnv() (raw string, set bool, err error) {
-	variable := serverVariable()
-	raw = os.Getenv(variable)
+	raw = os.Getenv(DatabaseURLEnv)
 	if raw == "" {
 		return "", false, nil
 	}
 	if _, err = url.Parse(raw); err != nil {
-		return "", true, errors.New(variable + " does not parse")
+		return "", true, errors.New(DatabaseURLEnv + " does not parse")
 	}
 	return raw, true, nil
 }
@@ -1764,7 +1750,7 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 }
 
 // eagerServer is the server Run resolves Open's template on, and RunEager, RunEagerFrom and
-// RunEagerBuilt make their templates on: the one serverVariable's variable names. It answers
+// RunEagerBuilt make their templates on: the one DatabaseURLEnv names. It answers
 // false where they make none: the variable is unset or cannot be parsed, for which ready skips or
 // fails each test that asks, or the command line names -test.list, under which m.Run lists the
 // tests and runs none. It parses the command line when nothing has yet, as m.Run would.

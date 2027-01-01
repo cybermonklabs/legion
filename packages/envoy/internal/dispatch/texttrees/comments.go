@@ -12,11 +12,25 @@ func NewReplyBlockRead(block *model.ReplyBlock, reader *Reader) *displaymodel.Re
 		return nil
 	}
 	read := &displaymodel.ReplyBlockRead{ReplyBlock: *block, QuoteWithheld: block.QuoteWithheld, NamedDocument: model.NamedDocumentOf(block.Scope)}
+	excerpt, mode := ReplyBlockMarkdown(*block)
+	reader.TextIn(mode, &read.TextTree, excerpt)
+	return read
+}
+
+func ReplyBlockMarkdown(block model.ReplyBlock) (string, pmdoc.DisplayMode) {
 	owner, excerpt := refs.ReplyBlockOwner(block.Node), block.Text
 	if refs.ItemBodyBlock(owner) {
 		excerpt = pmdoc.PieceMarkdown(excerpt)
 	}
-	reader.TextIn(ModeOfKind(string(owner)), &read.TextTree, excerpt)
+	return excerpt, ModeOfKind(string(owner))
+}
+
+func newSuggestionRead(suggestion *model.Suggestion, reader *Reader) *displaymodel.SuggestionRead {
+	if suggestion == nil {
+		return nil
+	}
+	read := &displaymodel.SuggestionRead{Suggestion: *suggestion}
+	reader.Body(&read.ReplaceWithTree, suggestion.ReplaceWith)
 	return read
 }
 
@@ -27,6 +41,7 @@ func ShapeComment(c *displaymodel.ShapedComment, reader *Reader) {
 	for index, mention := range c.Comment.Mentions {
 		c.Mentions[index] = displaymodel.MentionRead{Mention: mention, AddedAt: mention.AddedAt}
 	}
+	c.Suggestion = newSuggestionRead(c.Comment.Suggestion, reader)
 	c.ReplyBlock = NewReplyBlockRead(c.Comment.ReplyBlock, reader)
 	c.NamedDocument = model.NamedDocumentOf(c.Scope)
 	reader.Body(&c.BodyTree, c.Comment.Body)

@@ -316,7 +316,9 @@ type TestHookFanoutFieldsForTest struct {
 	Waiting  map[string]*core.TestHookWait
 }
 
-var TestHookRoutesForTest = testHookRoutes
+func TestHookRoutesForTest(s *server, hook core.RouteDecl) []core.ApiRoute {
+	return testHookRoutes(hook, core.V1Route(s.Server, hook))
+}
 
 type TypedWriterForTest = typedWriter
 

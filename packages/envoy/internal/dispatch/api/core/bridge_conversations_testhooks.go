@@ -186,4 +186,4 @@ var SubscriptionOwnerColumnForTest = SubscriptionOwnerColumn
 
 var UnsubscribeRequestsForTest = UnsubscribeRequests
 
-const UserAgentStatesQueryForTest = userAgentStatesQuery
+var UserAgentStatesQueryForTest = everyUserAgentStates

@@ -868,7 +868,7 @@ func TestAHiddenProjectMovesNoCheckOfAListedProject(t *testing.T) {
 	texts := strings.Join([]string{hiddenRowsCheckTitle, hiddenRowsCheckText, hiddenRowsLetInTitle, hiddenRowsLetInSpec, hiddenRowsRefusedTitle, hiddenRowsRefusedSpec}, " ")
 	world := func(side string, hidden int) *hiddenTwinWorld {
 		t.Helper()
-		w := newHiddenTwinWorldOn(t, side, hiddenRowsArmsOff, apitest.ReopenForCutCounts(t, storetest.OpenFilled(t, hiddenRowsBaseFilled(t))))
+		w := newHiddenTwinWorldOn(t, side, hiddenRowsArmsOff, apitest.ReopenForCutCounts(t, storetest.OpenFilled(t, hiddenRowsBaseFilled(t))), kindLists)
 		apitest.SeedExec(t, w.database, "write the items of HOME", seedRelatedItemsSQL, "HOME", "harbour rota", items)
 		apitest.SeedExec(t, w.database, "write the items of PRIV", seedRelatedItemsSQL, "PRIV", texts, hidden)
 		apitest.SeedExec(t, w.database, "list one project in the statistics", `alter table search_items alter column project_key set statistics 1`)

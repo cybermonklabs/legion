@@ -2588,7 +2588,6 @@
       "edited_at": null,
       "deleted_at": null,
       "deleted_by": null,
-      "suggestion": null,
       "created_at": "2026-01-01T00:00:01Z",
       "deliveries": [
         {
@@ -2613,6 +2612,7 @@
           "session_id": null
         }
       ],
+      "suggestion": null,
       "reply_block": null,
       "advice": {
         "issue_status": "triage",
@@ -2739,7 +2739,6 @@
       "edited_at": null,
       "deleted_at": null,
       "deleted_by": null,
-      "suggestion": null,
       "created_at": "2026-01-01T00:00:01Z",
       "deliveries": [
         {
@@ -2764,6 +2763,7 @@
           "session_id": "s-connected"
         }
       ],
+      "suggestion": null,
       "reply_block": null,
       "advice": {
         "issue_status": "triage",

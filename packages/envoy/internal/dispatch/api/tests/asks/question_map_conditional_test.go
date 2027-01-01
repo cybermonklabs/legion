@@ -254,7 +254,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "question text via new version", http.StatusOK, wantQ1, &before, true)
 
 		tag, _ = requireFreshTag(t, srv, "alice", "artifact", specID, "before PATCH ask question")
-		patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askQ1, map[string]any{"question": "Reworded via PATCH?"}, "alice")
+		patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askQ1, map[string]any{"question": "Reworded via PATCH?"}, "alice")
 		if patched.Code != http.StatusOK {
 			t.Fatalf("PATCH ask question: status=%d body=%s", patched.Code, patched.Body.String())
 		}
@@ -263,8 +263,8 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 
 		tag, _ = requireFreshTag(t, srv, "alice", "artifact", specID, "before answer block ask")
 		readAsk := testserver.ReadBlockAsk(t, handler, askQ1)
-		ans := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askQ1+"/answer", map[string]any{
-			"text": "Option A.", "expected_edited_at": readAsk.EditedAt,
+		ans := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askQ1+"/state", map[string]any{
+			"state": "answered", "text": "Option A.", "expected_edited_at": readAsk.EditedAt,
 		}, "alice")
 		if ans.Code != http.StatusOK {
 			t.Fatalf("answer block ask: status=%d body=%s", ans.Code, ans.Body.String())
@@ -280,8 +280,8 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		`, askQRes, issue.Key, specID)
 		apitest.SeedAskOpenedEvent(t, db, issue.Key, askQRes)
 		tag, _ = requireFreshTag(t, srv, "alice", "artifact", specID, "before resolve block ask")
-		resAsk := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askQRes+"/resolve", map[string]any{
-			"kind": "resolved", "reason": "No longer needed.",
+		resAsk := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askQRes+"/state", map[string]any{
+			"state": "resolved", "reason": "No longer needed.",
 		}, "alice")
 		if resAsk.Code != http.StatusOK {
 			t.Fatalf("resolve block ask: status=%d body=%s", resAsk.Code, resAsk.Body.String())
@@ -359,8 +359,8 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		testserver.AwaitSettledDocuments(t, db)
 		tag, _ = requireFreshTag(t, srv, "alice", "artifact", dstDoc, "before source ask answered")
 		srcAskRead := testserver.ReadBlockAsk(t, handler, srcAsk)
-		if r := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+srcAsk+"/answer", map[string]any{
-			"text": "Yes.", "expected_edited_at": srcAskRead.EditedAt,
+		if r := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+srcAsk+"/state", map[string]any{
+			"state": "answered", "text": "Yes.", "expected_edited_at": srcAskRead.EditedAt,
 		}, "alice"); r.Code != http.StatusOK {
 			t.Fatalf("answer source ask: status=%d body=%s", r.Code, r.Body.String())
 		}
@@ -500,8 +500,8 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			testserver.AwaitSettledDocuments(t, db)
 			tagBefore, _ := requireFreshTag(t, srv, "alice", "artifact", anchorDoc, "before answer "+tc.name)
 			readWA := testserver.ReadBlockAsk(t, handler, waAsk)
-			answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+waAsk+"/answer", map[string]any{
-				"text": "Answered.", "expected_edited_at": readWA.EditedAt,
+			answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+waAsk+"/state", map[string]any{
+				"state": "answered", "text": "Answered.", "expected_edited_at": readWA.EditedAt,
 			}, "alice")
 			if answered.Code != http.StatusOK {
 				t.Fatalf("answer block ask (%s): status=%d body=%s, want 200", tc.name, answered.Code, answered.Body.String())
@@ -573,8 +573,8 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		`, otherAskA, issueStayA.Key, otherDocA)
 		apitest.SeedAskOpenedEvent(t, db, issueStayA.Key, otherAskA)
 		tagSpecA, _ = requireFreshTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "stay before other doc ask answered")
-		if r := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+otherAskA+"/answer", map[string]any{
-			"text": "Fine.", "expected_edited_at": testserver.ReadBlockAsk(t, handler, otherAskA).EditedAt,
+		if r := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+otherAskA+"/state", map[string]any{
+			"state": "answered", "text": "Fine.", "expected_edited_at": testserver.ReadBlockAsk(t, handler, otherAskA).EditedAt,
 		}, "alice"); r.Code != http.StatusOK {
 			t.Fatalf("answer otherAskA: status=%d body=%s", r.Code, r.Body.String())
 		}
@@ -588,8 +588,8 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		`, askOnB, issueStayB.Key, issueStayB.PrimaryArtifactID)
 		apitest.SeedAskOpenedEvent(t, db, issueStayB.Key, askOnB)
 		tagSpecA, _ = requireFreshTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "stay before other issue ask answered")
-		if r := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askOnB+"/answer", map[string]any{
-			"text": "B.", "expected_edited_at": testserver.ReadBlockAsk(t, handler, askOnB).EditedAt,
+		if r := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askOnB+"/state", map[string]any{
+			"state": "answered", "text": "B.", "expected_edited_at": testserver.ReadBlockAsk(t, handler, askOnB).EditedAt,
 		}, "alice"); r.Code != http.StatusOK {
 			t.Fatalf("answer askOnB: status=%d body=%s", r.Code, r.Body.String())
 		}
@@ -892,8 +892,8 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 		apitest.SeedExec(t, db, "msg on issue", `insert into comments (id, issue_key, author, body, anchor) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'c', jsonb_build_object('artifact_id', $3::text))`, msg, issue.Key, copyDoc)
 
 		res := pauseDuringRead(t, &harness.hooks.BeforeCopy, "alice", "comment", msg, func() {
-			if r := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+srcAsk+"/answer", map[string]any{
-				"text": "Done.", "expected_edited_at": testserver.ReadBlockAsk(t, handler, srcAsk).EditedAt,
+			if r := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+srcAsk+"/state", map[string]any{
+				"state": "answered", "text": "Done.", "expected_edited_at": testserver.ReadBlockAsk(t, handler, srcAsk).EditedAt,
 			}, "alice"); r.Code != http.StatusOK {
 				t.Fatalf("answer srcAsk: status=%d body=%s", r.Code, r.Body.String())
 			}
@@ -1446,8 +1446,8 @@ func TestAMapOfManyCopiesTakesATag(t *testing.T) {
 	require304(t, srv, "alice", "artifact", copyDoc, tag, "17 copies 304")
 
 	readTarget := testserver.ReadBlockAsk(t, handler, srcAsks[9])
-	if r := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+srcAsks[9]+"/answer", map[string]any{
-		"text": "Answered #9.", "expected_edited_at": readTarget.EditedAt,
+	if r := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+srcAsks[9]+"/state", map[string]any{
+		"state": "answered", "text": "Answered #9.", "expected_edited_at": readTarget.EditedAt,
 	}, "alice"); r.Code != http.StatusOK {
 		t.Fatalf("answer source ask #9: status=%d body=%s", r.Code, r.Body.String())
 	}

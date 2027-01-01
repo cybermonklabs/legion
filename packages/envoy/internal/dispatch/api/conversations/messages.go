@@ -128,7 +128,7 @@ func (s *Server) replayIssueMessage(w http.ResponseWriter, r *http.Request, poin
 	if !ok {
 		return
 	}
-	comment, err := s.FreshComment(r.Context(), who, point.Post())
+	comment, err := s.FreshComment(r.Context(), s.Deps.Store.Pool, who, point.Post())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -142,7 +142,7 @@ func (s *Server) rereadMessage(w http.ResponseWriter, r *http.Request, id string
 	if !ok {
 		return
 	}
-	comment, err := s.FreshComment(r.Context(), who, id)
+	comment, err := s.FreshComment(r.Context(), s.Deps.Store.Pool, who, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -156,7 +156,7 @@ func (s *Server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 	if !ok {
 		return
 	}
-	reply, err := s.FreshComment(r.Context(), who, id)
+	reply, err := s.FreshComment(r.Context(), s.Deps.Store.Pool, who, id)
 	if errors.Is(err, pgx.ErrNoRows) && s.replayDefinitionAnswer(w, r, id, status, stored) {
 		return
 	}

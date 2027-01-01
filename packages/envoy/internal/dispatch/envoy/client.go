@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1015,6 +1016,23 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 		return listenerwire.StoppedMoveOwner{}, fmt.Errorf("%w: ambiguous stopped move owner", ErrUnavailable)
 	}
 	return owner, nil
+}
+
+func (c *Client) StoppedMoveRegistration(ctx context.Context, sessionID string) (listenerwire.StoppedMoveRegistration, error) {
+	var registration listenerwire.StoppedMoveRegistration
+	refusal, err := c.readMove(ctx, sessionID, listenerwire.StoppedMoveRegistrationView, "stopped move registration", &registration)
+	switch {
+	case err != nil:
+		return listenerwire.StoppedMoveRegistration{}, err
+	case refusal != nil && refusal.Status == http.StatusNotFound:
+		return listenerwire.StoppedMoveRegistration{}, ErrNotFound
+	case refusal != nil:
+		return listenerwire.StoppedMoveRegistration{}, unavailableGetStatus(refusal)
+	}
+	if registration.SessionID != sessionID || strings.IndexFunc(registration.KeyThumbprint, unicode.IsSpace) >= 0 {
+		return listenerwire.StoppedMoveRegistration{}, fmt.Errorf("%w: invalid stopped move registration", ErrUnavailable)
+	}
+	return registration, nil
 }
 
 func (c *Client) readMove(ctx context.Context, sessionID, view, named string, answer any) (*listenerclient.Refusal, error) {

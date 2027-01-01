@@ -7,10 +7,12 @@ import {
   STORE_UNCONFIRMED_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
@@ -50,22 +52,26 @@ function card(props: {
   capabilities?: readonly string[];
   deleted?: PostDeletion;
   onRetry?: (delivery: "aside" | "btw" | "steer") => void;
+  retrying?: boolean;
   targetName?: string;
 }) {
   return (
-    <ul>
-      <TargetedMessageCard turnID="turn-1">
-        <TargetedMessage
-          capabilities={{ judged: props.capabilities ?? ["aside", "btw", "steer"] }}
-          deleted={props.deleted ?? null}
-          deliveries={props.attempts}
-          onRetry={props.onRetry ?? (() => {})}
-          targetName={props.targetName ?? "planner"}
-        >
-          <p>Ship it.</p>
-        </TargetedMessage>
-      </TargetedMessageCard>
-    </ul>
+    <QueryClientProvider client={new QueryClient()}>
+      <ul>
+        <TargetedMessageCard turnID="turn-1">
+          <TargetedMessage
+            capabilities={{ judged: props.capabilities ?? ["aside", "btw", "steer"] }}
+            deleted={props.deleted ?? null}
+            deliveries={props.attempts}
+            onRetry={props.onRetry ?? (() => {})}
+            retrying={props.retrying}
+            targetName={props.targetName ?? "planner"}
+          >
+            <p>Ship it.</p>
+          </TargetedMessage>
+        </TargetedMessageCard>
+      </ul>
+    </QueryClientProvider>
   );
 }
 
@@ -171,13 +177,25 @@ test("a sent attempt whose own mode the recipient dropped holds that mode with i
   }
 });
 
-test("Retry is disabled with a visible reason when the recipient dropped the attempt's mode", () => {
+test("Retry is refused with a visible reason when the recipient dropped the attempt's mode", async () => {
+  const user = userEvent.setup();
+  const reason = "planner does not support Aside.";
+  const sent: string[] = [];
   const view = render(
-    card({ attempts: [attempt({ delivery: "aside" })], capabilities: ["btw", "steer"] })
+    card({
+      attempts: [attempt({ delivery: "aside" })],
+      capabilities: ["btw", "steer"],
+      onRetry: (mode) => void sent.push(mode),
+    })
   );
   try {
-    expect(screen.getByRole("button", { name: "Retry" })).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByText("planner does not support Aside.")).toBeTruthy();
+    const retry = screen.getByRole<HTMLButtonElement>("button", { name: "Retry" });
+    expect(heldNotDisabled(retry, "Retry")).toBe(true);
+    expect(retry).toHaveAccessibleDescription(reason);
+    expect(retry).toHaveAttribute("title", reason);
+    expect(screen.getByText(reason)).toBeTruthy();
+    await user.click(retry);
+    expect(sent).toEqual([]);
   } finally {
     view.unmount();
   }
@@ -203,6 +221,94 @@ test("another mode the recipient does not take is held with its reason, and the 
   }
 });
 
+async function tabStops(user: ReturnType<typeof userEvent.setup>): Promise<(string | null)[]> {
+  const stops: (string | null)[] = [];
+  for (const _ of screen.getAllByRole("button")) {
+    await user.tab();
+    if (document.activeElement === document.body) break;
+    stops.push(document.activeElement?.textContent ?? null);
+  }
+  return stops;
+}
+
+test.each([
+  ["Retry", ["btw", "steer"], false, ["Use BTW instead", "Use Send instead"]],
+  ["Use BTW instead", ["aside", "steer"], false, ["Retry", "Use Send instead"]],
+  ["Use Send instead", ["aside", "btw"], false, ["Retry", "Use BTW instead"]],
+  ["Use Send instead", ["aside", "btw"], true, ["Retry", "Use BTW instead"]],
+  ["none", ["aside", "btw", "steer"], true, ["Retry", "Use BTW instead", "Use Send instead"]],
+] as const)(
+  "Tab passes the button of a mode the recipient does not take, which is refused and not disabled: %s refused, of %p, retrying %p",
+  async (refused, capabilities, retrying, stops) => {
+    const user = userEvent.setup();
+    const view = render(
+      card({ attempts: [attempt({ delivery: "aside" })], capabilities, retrying })
+    );
+    try {
+      expect(await tabStops(user)).toEqual([...stops]);
+      const shown = screen.getAllByRole<HTMLButtonElement>("button").map((button) => ({
+        busy: button.getAttribute("aria-busy") === "true",
+        disabled: button.matches(":disabled"),
+        name: button.textContent,
+        refused: button.getAttribute("aria-disabled") === "true" && button.tabIndex === -1,
+      }));
+      expect(shown).toEqual(
+        ["Retry", "Use BTW instead", "Use Send instead"].map((name) => ({
+          busy: retrying,
+          disabled: false,
+          name,
+          refused: name === refused,
+        }))
+      );
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("a button that becomes refused keeps the focus it has, and Tab goes on from it", async () => {
+  const user = userEvent.setup();
+  const attempts = [attempt({ delivery: "aside" })];
+  const view = render(card({ attempts }));
+  try {
+    const retry = screen.getByRole("button", { name: "Retry" });
+    await user.tab();
+    expect(retry).toHaveFocus();
+    view.rerender(card({ attempts, capabilities: ["btw", "steer"] }));
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expect(retry).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Use BTW instead" })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(retry).not.toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a retry that waits for its answer keeps each button, says it is busy and sends nothing more", async () => {
+  const user = userEvent.setup();
+  const sent: string[] = [];
+  const view = render(
+    card({
+      attempts: [attempt({ delivery: "aside" })],
+      onRetry: (mode) => void sent.push(mode),
+      retrying: true,
+    })
+  );
+  try {
+    for (const name of ["Retry", "Use BTW instead", "Use Send instead"]) {
+      const button = screen.getByRole<HTMLButtonElement>("button", { name });
+      expect(heldNotDisabled(button, name)).toBe(true);
+      expect(button).toHaveAttribute("aria-busy", "true");
+      await user.click(button);
+    }
+    expect(sent).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
 for (const [capabilities, reason] of [
   [["aside"], "planner does not support Send."],
   [["aside", "btw"], "planner does not support Send — use BTW."],
@@ -211,6 +317,9 @@ for (const [capabilities, reason] of [
     const view = render(card({ attempts: [attempt({ delivery: "aside" })], capabilities }));
     try {
       expect(screen.getByText(reason)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Use Send instead" })).toHaveAccessibleDescription(
+        reason
+      );
     } finally {
       view.unmount();
     }

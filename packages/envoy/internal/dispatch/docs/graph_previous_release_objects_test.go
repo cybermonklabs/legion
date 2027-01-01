@@ -286,7 +286,7 @@ func refKeyOf(t *testing.T, database *store.Store, id string) string {
 
 func requireProjectComplete(t *testing.T, database *store.Store, want []string, when string) {
 	t.Helper()
-	incomplete, err := graphcensus.ProjectComplete(context.Background(), database.Pool)
+	incomplete, err := graphcensus.ProjectIncomplete(context.Background(), database.Pool, nil)
 	if err != nil {
 		t.Fatalf("take the project census %s: %v", when, err)
 	}

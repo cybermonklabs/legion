@@ -588,12 +588,12 @@ func QueueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, 
 	}, nil
 }
 
-func (s *Server) FreshComment(ctx context.Context, who model.Actor, id string) (model.Comment, error) {
-	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, id)
+func (s *Server) FreshComment(ctx context.Context, q Queryer, who model.Actor, id string) (model.Comment, error) {
+	comment, err := s.LoadComment(ctx, q, id)
 	if err != nil {
 		return model.Comment{}, err
 	}
-	comments, err := s.HydrateCommentSideTables(ctx, s.Deps.Store.Pool, who, []model.Comment{comment})
+	comments, err := s.HydrateCommentSideTables(ctx, q, who, []model.Comment{comment})
 	if err != nil {
 		return model.Comment{}, err
 	}

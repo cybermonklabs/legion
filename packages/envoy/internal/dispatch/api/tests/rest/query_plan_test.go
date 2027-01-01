@@ -13,12 +13,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -126,6 +128,36 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 				t.Fatalf("no index read is keyed by the walked row (%s):\n%s", walk.keyed, plan)
 			}
 		})
+	}
+}
+
+// TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone: a rule beside the test of a person's marks has Postgres expect one
+// reply there, and compare each reply with every mark.
+func TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone(t *testing.T) {
+	t.Parallel()
+	_, database := testserver.NewTestHandlerWithStore(t)
+	args := append(core.UnreadDirectRepliesArgsForTest("alice", nil), access.VisibilityArgument(model.Viewer{Sees: []string{"SEEN"}}))
+	nodes := explaintest.Nodes(t, apitest.PlanWithoutSeqScans(t, database,
+		"with recursive"+core.UnreadDirectRepliesCTEOfForTest("$4")+" select count(*) from unread_direct_replies", args...))
+	readsParties := func(node explaintest.Node) bool {
+		return node.Relation == "comments" && strings.HasPrefix(node.Alias, "direct_post")
+	}
+	marks, rules := -1, 0
+	for at, node := range nodes {
+		if node.SubplanName == "CTE every_unread_direct_reply" {
+			marks = at
+		}
+		if readsParties(node) {
+			rules++
+		}
+	}
+	if marks < 0 || rules == 0 {
+		t.Fatalf("the plan holds no node of the unread replies or reads no party of one: %v", nodes)
+	}
+	for _, at := range explaintest.Subtree(nodes, marks) {
+		if readsParties(nodes[at]) {
+			t.Errorf("the plan asks who may read a reply beside its mark: %v", nodes)
+		}
 	}
 }
 

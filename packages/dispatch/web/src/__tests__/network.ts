@@ -61,7 +61,6 @@ const shellHandlers: RequestHandler[] = [
     Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
   ),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
-  http.get("/api/v2/me/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
@@ -204,23 +203,23 @@ function sendReads(reads: readonly string[]) {
 
 api.getReferenceReads = sendReads;
 
-async function answerMyInbox(
-  query: Parameters<typeof api.getMyInbox>[0] = {}
+export async function answerMyInbox(
+  query: Parameters<typeof api.getMyInbox>[0] = {},
+  asksWaiting = 0
 ): Promise<MyInboxRead> {
-  const [list, waiting, unread] = await Promise.all([
+  const [list, unread] = await Promise.all([
     query.shape === "counts"
       ? undefined
       : Promise.all([
           api.getInbox(),
           api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
         ]),
-    api.getAsksWaitingCount(),
     api.listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 }),
   ]);
   const counts = {
-    asks_waiting: waiting.count,
+    asks_waiting: asksWaiting,
     by_type: {},
-    needs_you: waiting.count + unread.total,
+    needs_you: asksWaiting + unread.total,
     threads_unread: unread.total,
   };
   if (list === undefined) return { answer: { counts, items: [], total: 0 }, asOf: unread.as_of };
@@ -246,7 +245,7 @@ async function answerMyInbox(
   return { answer: { counts, items, total: items.length }, asOf: threads.as_of };
 }
 
-api.getMyInbox = answerMyInbox;
+api.getMyInbox = (query) => answerMyInbox(query);
 
 const network = defineNetwork({
   sources: [

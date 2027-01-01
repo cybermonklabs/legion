@@ -175,29 +175,50 @@ func queueDeletedPostSettlement(b *store.WriteBatch, itemID string, read pending
 }
 
 func (s *Server) getCommentHistory(w http.ResponseWriter, r *http.Request) {
-	if !s.AdmitsDirectPostRead(w, r) {
-		return
-	}
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	s.writePostHistory(w, r, refs.ItemComment)
+	window, ok := historyWindow(w, r)
+	if !ok || !s.AdmitsDirectPostRead(w, r) {
+		return
+	}
+	if err := s.refuseUnreadOpening(r, core.Errorf(apicode.NotFound, "message not found")); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.writePostHistory(w, r, refs.ItemComment, window)
 }
 
 func (s *Server) getMessageHistory(w http.ResponseWriter, r *http.Request) {
 	s.getCommentHistory(w, core.AsMessageRoute(r, true))
 }
 
-func (s *Server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
+func (s *Server) refuseUnreadOpening(r *http.Request, missing error) error {
+	ctx := r.Context()
+	if !core.OnMessageRoute(ctx) || !core.ViewerHidesRows(ctx) {
+		return nil
+	}
+	direct, _, opening, _, err := core.DirectPostOwner(ctx, s.Database(), r.PathValue("id"))
+	if err != nil || !direct {
+		return err
+	}
+	return s.RefuseUnreadDirectPost(ctx, s.Deps.Store.Pool, opening, missing)
+}
+
+func historyWindow(w http.ResponseWriter, r *http.Request) (postHistoryWindow, bool) {
 	before, err := core.ParseOptionalRFC3339(r.URL.Query(), "before", time.Time{})
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidQuery, err.Error())
-		return
+		return postHistoryWindow{}, false
 	}
 	window := postHistoryWindow{limit: contracts.PostHistoryPageLimit}
 	if !before.IsZero() {
 		window.before = &postHistoryPosition{at: before}
 	}
+	return window, true
+}
+
+func (s *Server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind, window postHistoryWindow) {
 	read, _, err := s.postHistory(r.Context(), kind, r.PathValue("id"), window)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

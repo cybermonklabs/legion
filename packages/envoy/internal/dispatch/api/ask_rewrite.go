@@ -282,12 +282,8 @@ func (s *server) postRewriteSideQuestion(ctx context.Context, run askRewriteRun,
 	}); err != nil {
 		return "", err
 	}
-	if s.BeforeDeliveryCommit != nil {
-		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
-			return s.BeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{PostKind: model.IntentPostComment, PostID: post.ID, IntentIDs: intents})
-		}); err != nil {
-			return "", err
-		}
+	if err := s.Hooks.RunBeforeCommentCommit(ctx, ledger, tx, post.ID, &intents); err != nil {
+		return "", err
 	}
 	if err := ledger.Commit(ctx); err != nil {
 		return "", err

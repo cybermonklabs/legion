@@ -84,7 +84,10 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, missing)
 		return
 	}
-	direct, _, _, _, err := core.DirectPostOwner(ctx, pool, id)
+	direct, _, opening, _, err := core.DirectPostOwner(ctx, pool, id)
+	if err == nil && direct {
+		err = s.RefuseUnreadDirectPost(ctx, pool, opening, missing)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

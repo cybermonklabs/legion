@@ -217,6 +217,19 @@ describe("the session's heartbeat", () => {
     expect(rig.wait(16 * SECOND).since()).toEqual(["20 beat"]);
   });
 
+  test("rule 11: a shorter wait that a new connection hears ends no longer one", () => {
+    const rig = new Rig()
+      .answering({ result: "unavailable", retry_after_ms: 30 * SECOND })
+      .on({ kind: "up" })
+      .wait(3 * SECOND)
+      .on({ kind: "down" })
+      .answering({ result: "unavailable", retry_after_ms: SECOND })
+      .on({ kind: "up" })
+      .answering(undefined);
+    expect(rig.since()).toEqual(["0 beat regular", "3 beat"]);
+    expect(rig.wait(27 * SECOND).since()).toEqual(["30 beat"]);
+  });
+
   test("a confirmation that comes after the 10 seconds still counts", () => {
     const rig = new Rig(() => 0.999).on({ kind: "up" }).wait(70 * SECOND);
     const { beats, open } = rig.state;

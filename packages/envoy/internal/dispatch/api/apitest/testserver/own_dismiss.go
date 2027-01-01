@@ -257,7 +257,7 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 		{Name: "system note", Site: apitest.SystemCommentSite, Route: "no HTTP route",
 			Reason: "the internal system-message publisher starts a thread as a system actor"},
 		{Name: "rewrite's side question", Site: apitest.OwnDirectPostSite,
-			Route:  "POST /api/v1/asks/{id}/rewrites and POST /api/v2/asks/{id}/rewrites, in the background run the route starts",
+			Route:  "POST /api/v2/asks/{id}/rewrites, in the background run the route starts",
 			Reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
 		{Name: "ask catch-up", Site: "docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded", Route: "no HTTP route",
 			Reason: "the boot step replays another build's settled ask rather than accepting an answer"},
@@ -284,13 +284,10 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 		rows = append(rows, apitest.OwnDismissRow{Name: shape.name, Site: shape.site, Route: "no HTTP route (storetest)",
 			Reason: "a test writes the posts a release before this one stored as messages, to carry them; it is no person's write"})
 	}
-	for _, copied := range []struct{ name, site string }{
-		{"moved posts' copy of a thread's message", "store/moved_posts_copy.go#movedPostsCopySteps insert comments"},
-		{"moved posts' copy of a message no root reaches", "store/moved_posts_copy_rootless.go#movedRootlessComments insert comments"},
-	} {
-		rows = append(rows, apitest.OwnDismissRow{Name: copied.name, Site: copied.site, Route: "no HTTP route (the release pass moved-posts-copy)",
-			Reason: "the copy carries each post a release before this one stored as a message to its comment; it is no person's write"})
-	}
+	rows = append(rows, apitest.OwnDismissRow{Name: "moved posts' copy of a message",
+		Site:   "store/migrations/20261230200104_message_bridge.up.sql#message_comments_make insert comments",
+		Route:  "no HTTP route (the release pass moved-posts-copy)",
+		Reason: "the copy carries each post a release before this one stored as a message to its comment; it is no person's write"})
 	for _, seed := range []struct{ name, site string }{
 		{"list seed's asks", "store/storetest/listseed/listseed.go#asksStatement insert asks"},
 		{"list seed's thread asks", "store/storetest/listseed/listseed.go#threadAsksStatement insert asks"},

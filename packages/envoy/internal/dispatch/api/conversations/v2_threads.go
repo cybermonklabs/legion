@@ -294,28 +294,34 @@ func (s *Server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listCommentCorrectionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.AdmitsDirectPostRead(w, r) {
-		return
-	}
 	if !s.RequireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
-	s.answerPostCorrectionsV2(w, r, refs.ItemComment)
+	query := core.V2Query[postCorrectionsV2Query](r)
+	window, err := correctionsWindow(&query)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !s.AdmitsDirectPostRead(w, r) {
+		return
+	}
+	s.answerPostCorrectionsV2(w, r, refs.ItemComment, query, window)
 }
 
-func (s *Server) answerPostCorrectionsV2(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
-	query := core.V2Query[postCorrectionsV2Query](r)
-	window := postHistoryWindow{limit: query.Limit, offset: query.Offset, counted: true}
+func correctionsWindow(query *postCorrectionsV2Query) (postHistoryWindow, error) {
+	window := postHistoryWindow{limit: query.Limit, offset: query.Offset, counted: true, oldestFirst: query.After != nil}
 	var err error
 	if window.after, err = readCorrectionPosition("after", query.After); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return postHistoryWindow{}, err
 	}
 	if window.before, err = readCorrectionPosition("before", query.Before); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return postHistoryWindow{}, err
 	}
-	window.oldestFirst = window.after != nil
+	return window, nil
+}
+
+func (s *Server) answerPostCorrectionsV2(w http.ResponseWriter, r *http.Request, kind refs.ItemKind, query postCorrectionsV2Query, window postHistoryWindow) {
 	read, tally, err := s.postHistory(r.Context(), kind, r.PathValue("id"), window)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -573,7 +579,7 @@ func (s *Server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireMessageV2(w, r, id) {
 		return
 	}
-	read, err := s.readMessageConversation(r.Context(), s.RequestReader(r), id, core.MissingMessageV2(id), texttrees.Wanted(r))
+	read, err := s.readMessageConversation(r.Context(), s.RequestReader(r), id, core.ErrMessageMissing, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -623,10 +629,23 @@ func (s *Server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listMessageCorrectionsV2(w http.ResponseWriter, r *http.Request) {
 	r = core.AsMessageRoute(r, true)
-	if !s.AdmitsDirectPostRead(w, r) || !s.RequireMessageV2(w, r, r.PathValue("id")) {
+	if !s.RequireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
-	s.answerPostCorrectionsV2(w, r, refs.ItemComment)
+	query := core.V2Query[postCorrectionsV2Query](r)
+	window, err := correctionsWindow(&query)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !s.AdmitsDirectPostRead(w, r) {
+		return
+	}
+	if err := s.refuseUnreadOpening(r, core.ErrMessageMissing); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.answerPostCorrectionsV2(w, r, refs.ItemComment, query, window)
 }
 
 func (s *Server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request) {

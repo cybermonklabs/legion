@@ -207,7 +207,7 @@ type CarriedEdit struct {
 // reindex with a new grammar re-reads them even when the body is unchanged. A new row takes `at`,
 // or at the item's first indexing its own refs row's created_at and source_seq for that target;
 // Stamp gives the others their event. A direct post holds its mentions as any comment does, and
-// no backlink count reads them (BacklinkCounts). The call stores the revision, the next block
+// no backlink count reads them (QueueBacklinkCounts). The call stores the revision, the next block
 // number and itemblocks.BodySHA256(body) and clears owed_at.
 //
 // It returns the targets of the block mentions it inserted or deleted, which the caller's event

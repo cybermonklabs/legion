@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -105,18 +108,18 @@ func (s *Server) issueReferenceMembers(
 	return members, closure, nil
 }
 
-func (s *Server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
-	who, err := s.GraphReader(ctx, who)
+func (s *Server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (closure refs.References, err error) {
+	who, err = s.GraphReader(ctx, who)
 	if err != nil {
 		return refs.References{}, err
 	}
-	closure, err := s.inClosureRead(ctx, who, issueKey)
-	if err != nil && closureBoundHit(ctx, err) {
-		return refs.References{}, core.Errorf(apicode.ReferencesTimeout,
-			"the issue's reference closure ran past its %s bound, so no reference was read; try again later", s.referencesClosureAllowance())
-	}
+	err = s.inClosureRead(ctx, pgx.TxOptions{}, func(ctx context.Context, q store.Queryer) error {
+		var err error
+		closure, err = refs.Closure(ctx, q, who, issueKey, s.Deps.Origins)
+		return err
+	})
 	if err != nil {
-		return closure, err
+		return refs.References{}, err
 	}
 	return seenReferences(ctx, s.Deps.Store.Pool, closure)
 }

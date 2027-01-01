@@ -47,7 +47,7 @@ func TestTheRequestKeyOfABroadcastHoldsTheProjectsOfTheBroadcast(t *testing.T) {
 				}
 			}
 			var broadcast, key []string
-			served.BeforeDeliveryCommit = func(ctx context.Context, tx pgx.Tx, _ core.DeliveryWrite) error {
+			served.Hooks.BeforeDeliveryCommit = func(ctx context.Context, tx pgx.Tx, _ core.DeliveryWrite) error {
 				return tx.QueryRow(ctx, `select b.target_project_keys, k.target_project_keys
 					from request_keys k join broadcasts b on b.id::text = k.recovery ->> 'broadcast_id'
 					where k.idempotency_key = 'projects'`).Scan(&broadcast, &key)

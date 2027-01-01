@@ -28,12 +28,15 @@ func queueOwnAgentReplyRootLock(b *store.WriteBatch, root string) {
 	b.QueueLockWait("lock the Agent thread root", ownAgentReplyLockRoot, root)
 }
 
-var ownAgentReplyMarksRead = inboxsql.MyAgentMarks + `
+var ownAgentReplyMarksRead, seenOwnAgentReplyMarksRead = ownAgentReplyMarks(""), ownAgentReplyMarks("$5")
+
+func ownAgentReplyMarks(viewer string) string {
+	return inboxsql.MyAgentMarks + `
 	roots as (
 		select c.id as root_id from comments c
 		where c.id = $4 and ` + inboxsql.MyAgentRootFilter("c") + `
 	), eligible as materialized (
-		select r.root_id, agent.session_id, agent.unread_reply_ids` + inboxsql.MyAgentRootsWithFacts + `
+		select r.root_id, agent.session_id, agent.unread_reply_ids` + inboxsql.MyAgentRootsWithFacts(viewer) + `
 	)
 	insert into user_agent_reply_read (login, session_id, reply_id)
 	select $1, e.session_id, unread.reply_id
@@ -41,3 +44,4 @@ var ownAgentReplyMarksRead = inboxsql.MyAgentMarks + `
 	cross join lateral unnest(e.unread_reply_ids::uuid[]) as unread(reply_id)
 	order by unread.reply_id
 	on conflict do nothing`
+}
