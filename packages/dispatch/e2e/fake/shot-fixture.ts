@@ -18,7 +18,7 @@ const ANSWERED = 'await (await fetch("/api/v1/projects")).json();';
 const CACHED_ARTIFACT = "/api/v1/artifacts/019a2c01-0000-7000-8000-000000000201/versions/1";
 const EMPTY_ARTIFACT = "/api/v1/artifacts/019a2c01-0000-7000-8000-000000000202/versions/1";
 export const COVERED_FAILURE = "/api/v1/artifacts/019a2c01-0000-7000-8000-000000000203/versions/1";
-export const AUTH_FAILURE = "/auth/shot-test/unavailable";
+export const STATIC_FAILURE = "/shot-test/unavailable";
 
 function html(first: string, script: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"><title>shot</title></head><body><p id="shown">${first}</p><script type="module">${script}</script></body></html>`;
@@ -98,15 +98,6 @@ export function useShotFixture(): ShotFixture {
           path: COVERED_FAILURE,
         },
         {
-          answer: () => ({
-            body: "Sign-in is unavailable",
-            headers: { "content-type": "text/plain" },
-            status: 503,
-          }),
-          method: "GET",
-          path: AUTH_FAILURE,
-        },
-        {
           answer: () => ({ body: { key: 1 }, status: 200 }),
           method: "GET",
           path: "/api/v1/projects/{key}",
@@ -142,8 +133,8 @@ export function useShotFixture(): ShotFixture {
     const pagesByName: Record<string, string> = {
       "non-api-failure.html": html(
         "Loading projects…",
-        `${LIVE} ${ANSWERED} const response = await fetch("${AUTH_FAILURE}");
-        if (response.status === 503 && (await response.text()) === "Sign-in is unavailable") {
+        `${LIVE} ${ANSWERED} const response = await fetch("${STATIC_FAILURE}");
+        if (response.status === 503 && (await response.text()) === "Page asset is unavailable") {
           ${ready}
         }`
       ),
@@ -230,10 +221,15 @@ export function useShotFixture(): ShotFixture {
       root,
       plugins: [
         {
-          name: "shot-test-stream",
+          name: "shot-test-responses",
           configureServer(server) {
             server.middlewares.use((request, response, next) => {
               const url = new URL(request.url ?? "/", "http://127.0.0.1");
+              if (url.pathname === STATIC_FAILURE) {
+                response.writeHead(503, { "content-type": "text/plain" });
+                response.end("Page asset is unavailable");
+                return;
+              }
               const stream = url.searchParams.get("shot-stream");
               if (url.pathname !== "/api/v1/projects" || stream === null) {
                 next();

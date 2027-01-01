@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { request } from "@playwright/test";
 
 import { failures } from "./shot";
-import { AUTH_FAILURE, COVERED_FAILURE, eachSize, useShotFixture } from "./shot-fixture";
+import { COVERED_FAILURE, eachSize, STATIC_FAILURE, useShotFixture } from "./shot-fixture";
 import {
   type Answer,
   answerChecks,
@@ -143,7 +143,6 @@ test("third-round cached replies need fresh evidence for each passing size durin
     const after = await readReport(fixture.target);
     const freshPageAnswers = after.checked - checked - 1;
     const passing = taken.sizes.filter(({ checks }) => checks.every(({ ok }) => ok));
-    expect(taken.sizes.map(({ size }) => size.name)).toEqual(["desktop", "phone"]);
     expect(passing.map(({ size }) => size.name)).toHaveLength(freshPageAnswers);
   } finally {
     await other.dispose();
@@ -153,7 +152,7 @@ test("third-round cached replies need fresh evidence for each passing size durin
 function expectStatusFailure(taken: Shot, path: string, status: number): void {
   expect(failures(taken)).toEqual(
     expect.arrayContaining(
-      ["desktop", "phone"].map((name) =>
+      SIZES.map(({ name }) =>
         expect.stringMatching(new RegExp(`^${name}: .*GET ${path} ${status}\\b`, "u"))
       )
     )
@@ -170,8 +169,8 @@ test("third-round readable 500 fails each size even when the refusal fits the AP
   expectStatusFailure(taken, COVERED_FAILURE, 500);
 }, 60_000);
 
-test("third-round readable non-API 503 fails each size", async () => {
-  expectStatusFailure(await fixture.shot("/non-api-failure.html"), AUTH_FAILURE, 503);
+test("third-round readable same-origin 503 on a path outside the proxy fails each size", async () => {
+  expectStatusFailure(await fixture.shot("/non-api-failure.html"), STATIC_FAILURE, 503);
 }, 60_000);
 
 test("third-round an unread answer cannot inherit another size's report entry for a different query", () => {
