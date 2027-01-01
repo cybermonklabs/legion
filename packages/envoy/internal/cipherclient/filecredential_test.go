@@ -19,7 +19,7 @@ import (
 )
 
 func TestDispatchTokenFilesSettings(t *testing.T) {
-	const pair, key = DispatchTokenFileVar, DispatchDPoPKeyFileVar
+	const pair, key = dispatchTokenFileVar, dispatchDPoPKeyFileVar
 	const public = "DISPATCH_PUBLIC_URL"
 	files := map[string]string{pair: "token.txt", key: "key.pem", "DISPATCH_URL": "https://dispatch.example"}
 	with := func(extra map[string]string) map[string]string {
@@ -116,7 +116,7 @@ func TestDispatchTokenFilesSettings(t *testing.T) {
 func dispatchFileProblems(t *testing.T, err error) (string, []string) {
 	t.Helper()
 	prefix, list, ok := strings.Cut(err.Error(), ": ")
-	if !ok || !strings.Contains(prefix, DispatchTokenFileVar) || !strings.Contains(prefix, DispatchDPoPKeyFileVar) || !strings.Contains(prefix, "DISPATCH_URL") {
+	if !ok || !strings.Contains(prefix, dispatchTokenFileVar) || !strings.Contains(prefix, dispatchDPoPKeyFileVar) || !strings.Contains(prefix, "DISPATCH_URL") {
 		t.Fatalf("DispatchTokenFiles: %q; want the two file settings and DISPATCH_URL named before the problems", err)
 	}
 	var names []string
@@ -201,13 +201,13 @@ func TestDispatchFileCredentialRefusesMalformedFilesAndForeignOrigin(t *testing.
 		setting     string
 		group       string
 	}{
-		{"blank", " \r\n", validKey, DispatchTokenFileVar, "no token"},
-		{"space", "example\u2003value", validKey, DispatchTokenFileVar, "space in the token"},
-		{"control", "example\u0085value", validKey, DispatchTokenFileVar, "space in the token"},
-		{"embedded junk", "example", append([]byte("junk\n"), validKey...), DispatchDPoPKeyFileVar, "not one PEM key"},
-		{"two PEM blocks", "example", append(append([]byte{}, validKey...), validKey...), DispatchDPoPKeyFileVar, "not one PEM key"},
-		{"invalid DER", "example", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("abc")}), DispatchDPoPKeyFileVar, "not PKCS#8"},
-		{"other curve", "example", credentialPEM(t, p384), DispatchDPoPKeyFileVar, "P-384"},
+		{"blank", " \r\n", validKey, dispatchTokenFileVar, "no token"},
+		{"space", "example\u2003value", validKey, dispatchTokenFileVar, "space in the token"},
+		{"control", "example\u0085value", validKey, dispatchTokenFileVar, "space in the token"},
+		{"embedded junk", "example", append([]byte("junk\n"), validKey...), dispatchDPoPKeyFileVar, "not one PEM key"},
+		{"two PEM blocks", "example", append(append([]byte{}, validKey...), validKey...), dispatchDPoPKeyFileVar, "not one PEM key"},
+		{"invalid DER", "example", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("abc")}), dispatchDPoPKeyFileVar, "not PKCS#8"},
+		{"other curve", "example", credentialPEM(t, p384), dispatchDPoPKeyFileVar, "P-384"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			credentialFileWrite(t, files.TokenFile, []byte(tc.token))
@@ -216,9 +216,9 @@ func TestDispatchFileCredentialRefusesMalformedFilesAndForeignOrigin(t *testing.
 			if err == nil || !strings.Contains(err.Error(), tc.setting) || strings.ContainsAny(err.Error(), "\r\n") {
 				t.Fatalf("request: %v; want a one-line refusal naming %s", err, tc.setting)
 			}
-			other := DispatchTokenFileVar
+			other := dispatchTokenFileVar
 			if tc.setting == other {
-				other = DispatchDPoPKeyFileVar
+				other = dispatchDPoPKeyFileVar
 			}
 			for _, leak := range []string{other, dir, "example\u2003value", "example\u0085value", "YWJj"} {
 				if strings.Contains(err.Error(), leak) {
@@ -247,7 +247,7 @@ func TestDispatchFileCredentialRefusesMalformedFilesAndForeignOrigin(t *testing.
 		t.Errorf("request for another origin: %v; want it refused before the files were read, naming DISPATCH_URL's origin and the request's", err)
 	}
 	_, err = credentialCall(t.Context(), rt, files.URL)
-	if !errors.Is(err, syscall.ENOENT) || !strings.Contains(err.Error(), "(ENOENT)") || !strings.Contains(err.Error(), DispatchTokenFileVar) || strings.Contains(err.Error(), dir) {
-		t.Errorf("request with no token file: %v; want ENOENT for %s, and not the path", err, DispatchTokenFileVar)
+	if !errors.Is(err, syscall.ENOENT) || !strings.Contains(err.Error(), "(ENOENT)") || !strings.Contains(err.Error(), dispatchTokenFileVar) || strings.Contains(err.Error(), dir) {
+		t.Errorf("request with no token file: %v; want ENOENT for %s, and not the path", err, dispatchTokenFileVar)
 	}
 }
