@@ -2311,6 +2311,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The server answers a receipt that it holds already with the place of the first one.
   A reference that names no place is of an older webhook, which can have stored the receipt after it, and the place right before the reference then stands for the receipt's (`ciReceiptOf`).
   The reference is also stored under a repository's former name, but the receipt only under its current one, so a follow of the former name's whole CI lane takes no receipt.
+  What was stored before a repository got its present name is the other way round: the copy, its receipt and its reference all give the former name, so the receipt stands there too (`cicopy.ReferenceIn`).
+  The relay finds such a copy under that name where `ENVOY_GITHUB_REPOSITORY_RENAMES` names both, and an edge listener withholds it, since it judges the event by the repository that the event itself names.
   The relay asks the same once the copy's body is gone (`sessionRelays.resolveCICopy`): where the receipt stands, it withholds the reference, and any other session gets the message without its body (`contracts.GitHubCICopyWithoutBody`).
   Only the session's record says since when it follows the receipt, so while the listener holds no record of the session, as where its known-session store is not open, the receipt does not stand: the session can then get both, and never neither.
   That message has the copy's own source, event id and dedupe key, so a host that has handled the whole copy knows it as the same message.

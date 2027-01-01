@@ -1656,7 +1656,7 @@ while IFS= read -r line; do
     'select 1;')
       echo 1
       [ -z "${FAKE_PSQL_LOST:-}" ] || { : >"$FAKE_DIR/count-ended"; exit 2; }
-      [ -n "$told" ] || printf 'Asynchronous notification "%s" with payload "{}" received from server process with PID 9.\n' \
+      [ -n "$told${FAKE_PSQL_QUIET:-}" ] || printf 'Asynchronous notification "%s" with payload "{}" received from server process with PID 9.\n' \
         dispatch_doc_awareness dispatch_doc_awareness dispatch_doc_awareness
       told=1
       ;;
@@ -1710,7 +1710,7 @@ unset FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_HOLD FAKE_MINT_TOKEN FAKE_DAEMON_START_NAPS \
-  FAKE_DRIVE_SAMPLED FAKE_DRIVE_HOLD FAKE_DRIVE_RC FAKE_PSQL_LOST FAKE_LATE_POD FAKE_ROLL_CRASH FAKE_WATCH_LOST \
+  FAKE_DRIVE_SAMPLED FAKE_DRIVE_HOLD FAKE_DRIVE_RC FAKE_PSQL_LOST FAKE_PSQL_QUIET FAKE_LATE_POD FAKE_ROLL_CRASH FAKE_WATCH_LOST \
   FAKE_DRIVE_COPY_FAIL FAKE_DISPATCH_PATCH_FAIL FAKE_DISPATCH_PATCH_LOSE_LOCK FAKE_RECOUNT_FAIL \
   FAKE_AWARENESS_READ_FAIL \
   FAKE_DEPLOYMENT_RUN FAKE_DISPATCH_RESOURCE_CONFLICT FAKE_DISPATCH_PATCH_GATE FAKE_DISPATCH_GET_LOSE_LOCK FAKE_ROLLOUT_LOSE_LOCK \
@@ -4385,12 +4385,14 @@ pass "a count outside the drive's measured window fails the run, and REPORT.md s
 
 rm -f -- "$fake/count-ended" "$fake/listens"
 odir=$run_dir/steps/od-count-handover
-FAKE_DRIVE_HOLD=$fake/count-ended run_cluster open-docs --namespace "$ns" od-count-handover --multiple 1 --warmup 0 --duration 4s \
+FAKE_PSQL_QUIET=1 FAKE_DRIVE_HOLD=$fake/count-ended run_cluster open-docs --namespace "$ns" od-count-handover --multiple 1 --warmup 0 --duration 4s \
   --count-notifications --markers --qualify-handover
 ((RC == 0)) || fail "a count beside a handover exited $RC: $(cat "$tmp/out")"
 [ -e "$fake/owners-read-in-count" ] || fail "nothing read the documents' owners while the notifications were counted"
 jq -e '(.owners | length) > 0 and .owners_unread == 0' "$odir/handover.json" >/dev/null || fail "handover.json holds no owner of the count's time"
-pass "the documents' owners are read while the notifications are counted"
+jq -e '.channels == {dispatch_doc_awareness: 0} and .total == 0' "$odir/notifications.json" >/dev/null ||
+  fail "a channel that stayed quiet is not counted as 0: $(cat "$odir/notifications.json" 2>/dev/null)"
+pass "the documents' owners are read while the notifications are counted, and a quiet channel counts 0"
 
 rm -f -- "$fake/count-ended"
 FAKE_PSQL_LOST=1 FAKE_DRIVE_HOLD=$fake/count-ended run_cluster open-docs --namespace "$ns" od-lost --multiple 1 --warmup 0 --duration 4s --count-notifications

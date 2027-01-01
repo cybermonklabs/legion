@@ -315,6 +315,12 @@ func TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement(t *testing.T
 	exec(`drop table public.text_trees_legacy, public.text_trees_v11`)
 	checkCensus(2)
 
+	listed := censusTables(t, conn)
+	exec(`drop table public.text_trees_v11_cache`)
+	if got, want := countRows(t, conn, listed), map[string]int64{"text_trees": 2}; !maps.Equal(got, want) {
+		t.Fatalf("census of a table dropped after the list = %v, want %v", got, want)
+	}
+
 	for _, seeded := range seededTables {
 		exec("create table " + pgx.Identifier{"public", seeded.table}.Sanitize() + " (id int)")
 	}

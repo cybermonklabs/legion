@@ -400,7 +400,7 @@ func TestAFeedToAnotherProjectAndACreateInItCommitAtOnce(t *testing.T) {
 		}
 		written <- err
 	}()
-	if answer, early := storetest.WaitForQueuedBehind(t, made, store.BackendPID(write), written); early {
+	if answer, early := storetest.WaitForQueuedBehind(t, made, store.ConnForTest(write).PgConn().PID(), written); early {
 		t.Fatalf("the write ended before the create committed, without waiting for TEAM's row: %v", answer)
 	}
 	if err := made.Commit(ctx); err != nil {
