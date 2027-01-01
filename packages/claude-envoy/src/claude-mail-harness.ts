@@ -15,7 +15,7 @@ import type {
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
 import { attemptShown, CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
 import type { ChannelNotifier } from "./envoy-channel-server"
-import { ModRequestGoneError } from "./mod-link"
+import { ModRequestUnansweredError } from "./mod-link"
 import type { ModSession } from "./mod-session"
 import { createOpenCards, type OpenCards, type SaveCard } from "./open-cards"
 import {
@@ -148,7 +148,7 @@ function createClaudeMailHarness(
           () => write(given.text, mayWrite),
           owe,
         ).catch((error: unknown) => {
-          if (error instanceof ModRequestGoneError) {
+          if (error instanceof ModRequestUnansweredError) {
             runtime.mayHaveShown(given.identity)
             forgetCard(given.identity)
           }
