@@ -487,7 +487,6 @@ func TestReadinessRecordsWhyACheckRollupIsUnread(t *testing.T) {
 	}
 	body := readinessTestPull("MERGEABLE", "base")
 	body["readinessHead"] = readinessCheckRollup("wrong-head", "ci", "COMPLETED", "SUCCESS", 23)
-	body["potentialMergeCommit"].(map[string]any)["readinessMerge"] = nil
 	raw, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
@@ -523,16 +522,12 @@ func TestReadinessUnreadLogsNoCredential(t *testing.T) {
 	upstream := fmt.Errorf("readiness request %s: %w", canary, &githubapp.StatusError{
 		Status: http.StatusForbidden, Body: `{"message":"` + canary + `"}`,
 	})
-	for _, fact := range []string{"github_readiness_rules", "github_readiness_head_checks", "github_readiness_merge_checks", "github_readiness_review"} {
+	for _, fact := range []string{"github_readiness_rules", "github_readiness_head_checks", "github_readiness_review"} {
 		t.Run(fact, func(t *testing.T) {
 			body := readinessTestPull("MERGEABLE", "base")
 			body["readinessHead"] = nil
-			body["potentialMergeCommit"].(map[string]any)["readinessMerge"] = nil
 			if fact == "github_readiness_head_checks" {
 				body["readinessHead"] = readinessCheckRollup(canary, "ci", "COMPLETED", "SUCCESS", 23)
-			}
-			if fact == "github_readiness_merge_checks" {
-				body["potentialMergeCommit"].(map[string]any)["readinessMerge"] = readinessCheckRollup(canary, "ci", "COMPLETED", "SUCCESS", 24)
 			}
 			raw, err := json.Marshal(body)
 			if err != nil {
@@ -567,8 +562,7 @@ func TestReadinessUnreadLogsNoCredential(t *testing.T) {
 					t.Fatalf("a failed readiness read changed the independent evidence: %+v", got)
 				}
 				if (got.Rules == nil) != (fact == "github_readiness_rules") ||
-					(got.HeadChecks == nil) != (fact == "github_readiness_rules" || fact == "github_readiness_head_checks") ||
-					(got.MergeChecks == nil) != (fact == "github_readiness_rules" || fact == "github_readiness_merge_checks") {
+					(got.HeadChecks == nil) != (fact == "github_readiness_rules" || fact == "github_readiness_head_checks") {
 					t.Fatalf("a failed %s read changed the other readiness evidence: %+v", fact, got)
 				}
 			}
@@ -720,7 +714,8 @@ func readGitHubReadinessTest(t *testing.T, r *WindowReconcile) map[string]any {
 }
 
 // TestGitHubReadinessRepair records both the observed head and the current
-// target base and does not accept a test merge built on a stale base. A committed
+// target base, and keeps GitHub's MERGEABLE only where its test merge is built on
+// that base; a test merge supplies no evidence, the checks count at the head. A committed
 // delivery wakes the repair of the fact it changed while the census is blocked.
 // A label-only delivery is journaled and keeps GitHub's review decision. A read
 // that began before a delivery, or a sweep that reads the old decision after it,
@@ -754,8 +749,8 @@ func TestGitHubReadinessRepair(t *testing.T) {
 			if got["rules"] == nil {
 				t.Fatalf("the already-read rules for main were not attached: %v", got)
 			}
-			if tc.name == "stale_base" && (got["merge_commit"] != nil || got["merge_checks"] != nil || got["head_checks"] == nil) {
-				t.Fatalf("a stale test merge supplied evidence, or the current head's checks were lost: %v", got)
+			if _, held := got["merge_checks"]; held || got["merge_commit"] != nil || got["mergeability_pending"] != nil || got["head_checks"] == nil {
+				t.Fatalf("the observation kept evidence of GitHub's test merge, or lost the current head's checks: %v", got)
 			}
 		})
 	}
@@ -939,7 +934,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "UNKNOWN", MergeabilityPending: true, ReadAt: started,
+	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "UNKNOWN", ReadAt: started,
 		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok"},
 			Checks: mergewindow.BranchRules{CheckApps: map[string][]int64{"ci-ok": {15368}}}},
 		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "h2", Contexts: []mergewindow.GitHubCheckEvidence{
@@ -1071,7 +1066,7 @@ func raceChecksEventWithSweepCommit(t *testing.T, ctx context.Context, pool *sto
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "UNKNOWN", MergeabilityPending: true, ReadAt: started,
+	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "UNKNOWN", ReadAt: started,
 		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok"},
 			Checks: mergewindow.BranchRules{CheckApps: map[string][]int64{"ci-ok": {15368}}}},
 		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "h2", Contexts: []mergewindow.GitHubCheckEvidence{
@@ -1218,7 +1213,7 @@ func storeUnderANewerObservation(t *testing.T, ctx context.Context, pool *store.
 	if err != nil {
 		t.Fatal(err)
 	}
-	held = &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Base: "b1", Review: "APPROVED", Conflict: "UNKNOWN", MergeabilityPending: true, ReadAt: started.Add(time.Minute),
+	held = &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Base: "b1", Review: "APPROVED", Conflict: "UNKNOWN", ReadAt: started.Add(time.Minute),
 		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok"},
 			Checks: mergewindow.BranchRules{CheckApps: map[string][]int64{"ci-ok": {15368}}}},
 		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "h2", Contexts: []mergewindow.GitHubCheckEvidence{
@@ -1578,13 +1573,13 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	if _, err := in.route(ctx, nil, push); err != nil {
 		t.Fatal(err)
 	}
-	if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["merge_checks"] == nil {
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["head_checks"] == nil {
 		t.Fatalf("a default-base push rewrote the observation: %v", got)
 	}
 	facts := windowFactsOf(t, r, 7).Facts
 	observation := facts.GitHubReadiness
 	if observation == nil || observation.Review != "APPROVED" || observation.HeadChecks == nil ||
-		observation.Rules == nil || observation.Conflict != "MERGEABLE" || observation.MergeChecks == nil ||
+		observation.Rules == nil || observation.Conflict != "MERGEABLE" ||
 		observation.Base != "base" || !facts.ReadinessBeforePush {
 		t.Fatalf("base push hid the last observation, or did not say that it was read before the push (%t): %+v",
 			facts.ReadinessBeforePush, observation)
@@ -1599,17 +1594,19 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	}
 }
 
-func TestGitHubReadinessTargetPushClearsPendingMerge(t *testing.T) {
+// TestGitHubReadinessTargetPushForgetsGitHubsConflictResult: a push to the branch a pull request
+// targets, other than the default branch, leaves GitHub's conflict result given at the old target
+// unknown, and keeps the observed head.
+func TestGitHubReadinessTargetPushForgetsGitHubsConflictResult(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
-	pull := readinessTestPull("UNKNOWN", "base")
+	pull := readinessTestPull("MERGEABLE", "base")
 	pull["baseRefName"] = "release"
-	pull["potentialMergeCommit"] = nil
 	fake.pulls = []map[string]any{pull}
 	primeReadiness(t, r)
-	if got := readGitHubReadinessTest(t, r); got["mergeability_pending"] != true || got["base_ref"] != "release" {
-		t.Fatalf("expected a pending observation targeting release before the push: %v", got)
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["base_ref"] != "release" {
+		t.Fatalf("expected GitHub's MERGEABLE at release before the push: %v", got)
 	}
 
 	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
@@ -1619,8 +1616,8 @@ func TestGitHubReadinessTargetPushClearsPendingMerge(t *testing.T) {
 	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "release-push", "push.branch.release", "push", body)); err != nil {
 		t.Fatal(err)
 	}
-	if got := readGitHubReadinessTest(t, r); got["mergeability_pending"] == true || got["conflict"] != "UNKNOWN" || got["head"] != "head-7" {
-		t.Fatalf("target push did not clear the pending merge while preserving the observed head: %v", got)
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "UNKNOWN" || got["head"] != "head-7" {
+		t.Fatalf("target push did not forget GitHub's conflict result while preserving the observed head: %v", got)
 	}
 }
 

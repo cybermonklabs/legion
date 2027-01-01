@@ -224,8 +224,8 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 				where repo = $1 and github_readiness_complete_at is null
 				returning repo)
 			update pull_request_window_facts f
-			set github_readiness = (f.github_readiness - 'mergeability_pending' - 'non_candidate')
-					|| jsonb_build_object('review', '', 'conflict', 'UNKNOWN', 'head_checks', null, 'merge_checks', null),
+			set github_readiness = (f.github_readiness - 'mergeability_pending' - 'merge_commit' - 'merge_checks' - 'non_candidate')
+					|| jsonb_build_object('review', '', 'conflict', 'UNKNOWN', 'head_checks', null),
 				github_readiness_invalidated_at = clock_timestamp()
 			from covered
 			where f.repo = covered.repo and f.number = any($3::int[]) and f.github_readiness is not null
@@ -576,8 +576,8 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 				}
 				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, cause)
 			} else {
-				incomplete[p.Number] = fmt.Errorf("evidence of #%d (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
-					p.Number, observation.Review, observation.Conflict, observation.Rules != nil, observation.HeadChecks != nil, observation.MergeChecks != nil)
+				incomplete[p.Number] = fmt.Errorf("evidence of #%d (review %q, rules %t, head checks %t)",
+					p.Number, observation.Review, observation.Rules != nil, observation.HeadChecks != nil)
 			}
 		}
 	}
@@ -608,17 +608,12 @@ func readinessApprovals(p windowGitHubPull, rules *mergewindow.GitHubReadinessRu
 // no other. GitHub's conflict result and its test merge commit are none of them: Dispatch's git
 // worker answers the conflict at the current main (mergewindow.GitConflict), and the required
 // checks count at the head, so a test merge commit GitHub keeps on an older base, with its checks,
-// leaves p covered, and a pull request GitHub answers CONFLICTING owes the same facts as any other.
-// A Legion task subject GitHub answers CONFLICTING is covered only where the facts also name the
+// leaves p covered, and a pull request GitHub answers CONFLICTING, UNKNOWN or nothing owes the same
+// facts as any other. A Legion task subject GitHub answers CONFLICTING is covered only where the facts also name the
 // task's own head, base and pull request, which its evidence reads.
 func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHubReadiness) bool {
 	if p.State != "OPEN" {
 		return p.State == "CLOSED" || p.State == "MERGED"
-	}
-	switch p.Mergeable {
-	case "MERGEABLE", "CONFLICTING", "UNKNOWN":
-	default:
-		return false
 	}
 	if o == nil || o.Review == "" {
 		return false
@@ -765,23 +760,16 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	// it kept no rules, as where the rules read failed, or kept them and not all else, as where the
 	// check rollup answered another commit: the repair reads it again (Retry) with no event to come,
 	// each time in a row later than the time before (windowReadinessRetry), until a read covers it.
+	// GitHub's own conflict result owes no read: the git worker answers the conflict with main.
 	owed := invalidated != nil || settled != nil
-	pending := covered && o != nil && o.MergeabilityPending && !o.NonCandidate
-	if o != nil && (!covered && owed || pending) && fence == nil {
+	if o != nil && !covered && owed && fence == nil {
 		fence = &windowReadinessFence{Head: o.Head}
 	}
 	if fence != nil {
-		wait := windowReadinessRetry
-		if pending {
-			wait = windowConflictRetry
-			if held == nil || held.Base != o.Base || !held.MergeabilityPending {
-				fence.Retries = 0
-			}
-		}
-		fence.Retry = pending || !covered && (owed || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
+		fence.Retry = !covered && (owed || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 		if fence.Retry {
 			fence.Retries++
-			fence.RetryAt = r.clock.Now().Add(wait.Ceiling(fence.Retries)).Truncate(time.Microsecond)
+			fence.RetryAt = r.clock.Now().Add(windowReadinessRetry.Ceiling(fence.Retries)).Truncate(time.Microsecond)
 		} else {
 			fence.Retries, fence.RetryAt = 0, time.Time{}
 		}

@@ -100,10 +100,10 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 			})
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: checknames.MergeBotCheck}},
 		{"GitHub's UNKNOWN mergeable answer where git merges it clean", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.GitHubReadiness.Conflict, p.GitHubReadiness.MergeChecks = mergewindow.MergeableUnknown, nil
+			p.GitHubReadiness.Conflict = mergewindow.MergeableUnknown
 		}, mergebot.LeftOut{}},
 		{"GitHub's CONFLICTING mergeable answer where git merges it clean", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.GitHubReadiness.Conflict, p.GitHubReadiness.MergeChecks = mergewindow.MergeableConflicting, nil
+			p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting
 		}, mergebot.LeftOut{}},
 		{"no answer of the git worker", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.GitConflict = nil

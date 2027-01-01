@@ -9,7 +9,12 @@ import (
 // GitHubReadiness is GitHub's observation for one pull request, not an admission decision.
 // BaseRef and Base name the immediate GitHub merge target; Rules.Ref names the trunk for a
 // native stack. An empty Review is unread; NONE means GitHub explicitly returned null.
-// UNKNOWN is not affirmative conflict evidence. Nil rules or check sets were not read whole.
+// Nil rules or check sets were not read whole. Required checks count at the head alone: the
+// observation keeps no checks of GitHub's test merge. Conflict is GitHub's own conflict result,
+// kept for the decision journal and the task workflow; it decides no admission, since the git
+// worker answers the conflict with main (GitConflict), so it moves neither the window's input
+// fingerprint nor a landing's evidence (SameGitHubEvidence). UNKNOWN is not affirmative conflict
+// evidence.
 type GitHubReadiness struct {
 	Head                string                 `json:"head"`
 	BaseRef             string                 `json:"base_ref"`
@@ -18,20 +23,20 @@ type GitHubReadiness struct {
 	Conflict            string                 `json:"conflict"`
 	RepositoryID        int64                  `json:"repository_id,omitempty"`
 	PullID              int64                  `json:"pull_id,omitempty"`
-	MergeabilityPending bool                   `json:"mergeability_pending,omitempty"`
 	NonCandidate        bool                   `json:"non_candidate,omitempty"`
 	Rules               *GitHubReadinessRules  `json:"rules"`
 	HeadApprovals       int                    `json:"head_approvals,omitempty"`
 	AllApprovalsCurrent bool                   `json:"all_approvals_current,omitempty"`
 	OpenReviewRequests  *int                   `json:"open_review_requests,omitempty"`
 	HeadChecks          *GitHubReadinessChecks `json:"head_checks"`
-	MergeCommit         string                 `json:"merge_commit,omitempty"`
-	MergeChecks         *GitHubReadinessChecks `json:"merge_checks"`
 	ReadAt              time.Time              `json:"read_at"`
 }
 
-func (o GitHubReadiness) withoutReadTimes() GitHubReadiness {
+// evidence is o as admission evidence: without the times of its reads and without GitHub's own
+// conflict result, which decides nothing.
+func (o GitHubReadiness) evidence() GitHubReadiness {
 	o.ReadAt = time.Time{}
+	o.Conflict = ""
 	if o.Rules != nil {
 		rules := *o.Rules
 		rules.ReadAt = time.Time{}
@@ -41,16 +46,17 @@ func (o GitHubReadiness) withoutReadTimes() GitHubReadiness {
 }
 
 // SameGitHubEvidence is whether a and b are the same GitHub evidence, apart from the times of
-// their reads: a difference here moves the window's input fingerprint.
+// their reads and GitHub's own conflict result: a difference here moves the window's input
+// fingerprint.
 func SameGitHubEvidence(a, b *GitHubReadiness) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	x, err := json.Marshal(a.withoutReadTimes())
+	x, err := json.Marshal(a.evidence())
 	if err != nil {
 		return false
 	}
-	y, err := json.Marshal(b.withoutReadTimes())
+	y, err := json.Marshal(b.evidence())
 	return err == nil && bytes.Equal(x, y)
 }
 

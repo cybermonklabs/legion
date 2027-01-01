@@ -715,16 +715,15 @@ func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind,
 			"startedAt":"2026-01-01T00:00:00Z","completedAt":"2026-01-01T00:00:00Z","checkSuite":{"app":{"databaseId":15368}}}]}}`, sha, run, run)
 	}
 	pull := func(rollups bool) string {
-		withHead, withMerge := "", ""
+		withHead := ""
 		if rollups {
 			withHead = `,"fullDatabaseId":"9007199254740993","repository":{"fullDatabaseId":"1"},"baseRefOid":"` + windowOffBase + `","readinessHead":` + rollup(windowOffHead, 7001)
-			withMerge = `,"readinessMerge":` + rollup(merge, 7002)
 		}
 		return `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main",` +
 			`"baseRef":{"target":{"oid":"` + windowOffBase + `"}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,` +
 			`"mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewRequests":{"totalCount":0},"stack":null,` +
 			`"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]},` +
-			`"potentialMergeCommit":{"oid":"` + merge + `","parents":{"nodes":[{"oid":"` + windowOffBase + `"},{"oid":"` + windowOffHead + `"}]}` + withMerge + `}` + withHead + `}`
+			`"potentialMergeCommit":{"oid":"` + merge + `","parents":{"nodes":[{"oid":"` + windowOffBase + `"},{"oid":"` + windowOffHead + `"}]}}` + withHead + `}`
 	}
 	const repo = `"repository":{"nameWithOwner":"` + windowOffRepo + `"`
 	if variables["owner"] == windowOffOwner && variables["name"] == windowOffName {
@@ -796,19 +795,18 @@ func (f *windowOffBrokerFixture) pull(number int, rollups bool) string {
 	if number == 8 {
 		head, ref, merge = f.peer, "queued", f.group
 	}
-	withHead, withMerge := "", ""
+	withHead := ""
 	if rollups {
 		withHead = fmt.Sprintf(`,"fullDatabaseId":"%d","repository":{"fullDatabaseId":"1"},"baseRefOid":%q,"readinessHead":%s`,
 			9007199254740993+int64(number-7), f.base, f.rollup(head, 7001+(number-7)*2))
-		withMerge = `,"readinessMerge":` + f.rollup(merge, 7002+(number-7)*2)
 	}
 	return fmt.Sprintf(`{"number":%d,"state":"OPEN","updatedAt":%q,"headRefOid":%q,"headRefName":%q,
 		"baseRefName":"main","baseRef":{"target":{"oid":%q}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":%t,
 		"mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewRequests":{"totalCount":0},"stack":null,"lastEditedAt":null,
 		"labels":{%s,"nodes":[]},"latestOpinionatedReviews":{%s,"nodes":[{"databaseId":%d,"state":"APPROVED",
 		"submittedAt":%q,"author":{"id":"alice-node","login":"alice"},"commit":{"oid":%q}}]},
-		"potentialMergeCommit":{"oid":%q,"parents":{"nodes":[{"oid":%q},{"oid":%q}]}%s}%s}`,
-		number, f.at, head, ref, f.base, number == 8, page, page, 700+number, f.at, head, merge, f.base, head, withMerge, withHead)
+		"potentialMergeCommit":{"oid":%q,"parents":{"nodes":[{"oid":%q},{"oid":%q}]}}%s}`,
+		number, f.at, head, ref, f.base, number == 8, page, page, 700+number, f.at, head, merge, f.base, head, withHead)
 }
 
 func (f *windowOffBrokerFixture) rollup(sha string, run int) string {

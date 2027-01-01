@@ -52,11 +52,9 @@ func restoreChecks(p *mergewindow.PullRequest) {
 	}
 }
 
+// headCIOKPending has ci-ok still running at p's head, where required checks count.
 func headCIOKPending(p *mergewindow.PullRequest) {
 	o := p.GitHubReadiness
-	o.MergeChecks.Contexts = append(o.MergeChecks.Contexts, mergewindow.GitHubCheckEvidence{
-		Name: "ci-ok", App: mergewindowtest.RequiredCheckApp, Run: 2, State: "COMPLETED", Conclusion: "SUCCESS",
-	})
 	o.HeadChecks.Contexts[0].State, o.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
 }
 

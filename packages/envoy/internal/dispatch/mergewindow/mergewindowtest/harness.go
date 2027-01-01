@@ -161,7 +161,6 @@ type GitHub struct {
 	requiredChecks    []string
 	requiredCheckApps map[string][]int64
 	headRollups       map[string][]mergewindow.GitHubCheckEvidence
-	mergeRollups      map[[2]string][]mergewindow.GitHubCheckEvidence
 	reviewDue         map[int]bool
 	codeOwnerReview   bool
 	counter           *githubtest.Counter
@@ -812,7 +811,7 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"},
 		requiredCheckApps: map[string][]int64{"ci-ok": {RequiredCheckApp}, checknames.MergeWindowCheck: {1}},
 		headRollups:       map[string][]mergewindow.GitHubCheckEvidence{},
-		mergeRollups:      map[[2]string][]mergewindow.GitHubCheckEvidence{}, reviewDue: map[int]bool{}}
+		reviewDue:         map[int]bool{}}
 	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{heads: map[string]cievents.Head{}, absent: map[string]bool{}, refused: map[string]bool{}, observed: gh},
 		Clock: clocktest.Held(), heads: map[int]*headRow{}, gitAnswers: answers}
 	h.reader = h.CI

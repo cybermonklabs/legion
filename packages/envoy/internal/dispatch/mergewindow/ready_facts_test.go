@@ -38,8 +38,8 @@ func TestMergeWindowReadyFromFacts(t *testing.T) {
 				requireOwnChecks(r.h)
 				r.read(t, answer)
 				pr, readiness := r.pass(t)
-				if o := pr.GitHubReadiness; o == nil || o.Conflict != answer || o.MergeChecks != nil {
-					t.Fatalf("setup: GitHub's facts of #1 are %+v; want its conflict result %s with no test merge commit", o, answer)
+				if o := pr.GitHubReadiness; o == nil || o.Conflict != answer {
+					t.Fatalf("setup: GitHub's facts of #1 are %+v; want its conflict result %s", o, answer)
 				}
 				requireOwnChecksUnrun(t, pr)
 				if g := pr.GitConflict; g == nil || g.Head != r.head || g.Base != r.main || g.Verdict != conflicts.VerdictClean {
@@ -55,15 +55,15 @@ func TestMergeWindowReadyFromFacts(t *testing.T) {
 			})
 		}
 	})
-	// The head conflicts with the new main in git, where GitHub still answers MERGEABLE with a test
-	// merge commit at this head and main.
+	// The head conflicts with the new main in git, where GitHub still answers MERGEABLE at this head and
+	// main.
 	t.Run("git_conflict", func(t *testing.T) {
 		t.Parallel()
 		r := newReadyFacts(t, map[string]string{"p.txt": "main\n"})
 		r.read(t, mergewindow.MergeableYes)
 		pr, readiness := r.pass(t)
-		if o := pr.GitHubReadiness; o == nil || o.Conflict != mergewindow.MergeableYes || o.MergeChecks == nil {
-			t.Fatalf("setup: GitHub's facts of #1 are %+v; want MERGEABLE with a test merge commit", o)
+		if o := pr.GitHubReadiness; o == nil || o.Conflict != mergewindow.MergeableYes {
+			t.Fatalf("setup: GitHub's facts of #1 are %+v; want MERGEABLE", o)
 		}
 		if readiness.Ready || readiness.Reason != "git answers that #1 conflicts with main" {
 			t.Fatalf("the window's readiness of #1, which conflicts with main %.12s in p.txt, is %+v; want refused on git's answer",

@@ -545,9 +545,6 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 				if o := p.GitHubReadiness; o != nil && p.BaseRef == s.DefaultBranch {
 					o.ReadAt = stamp
 					o.Base = g.main
-					if o.MergeChecks != nil {
-						o.MergeChecks.Commit = "test-merge-" + g.main + "-" + p.Head
-					}
 				}
 			}
 			s.GitHubReadinessCompleteAt = &stamp

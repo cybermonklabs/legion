@@ -1856,7 +1856,7 @@ func TestABaseConflictIsTheGitWorkersAnswer(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
 		p := pull(1, issueAt("ACME", 30), atHead(head))
-		p.GitHubReadiness.Conflict, p.GitHubReadiness.MergeChecks = mergewindow.MergeableConflicting, nil
+		p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting
 		p.GitConflict = nil
 		return window(p), nil
 	}

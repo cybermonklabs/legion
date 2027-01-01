@@ -311,18 +311,20 @@ func TestGitHubReadinessCensusReadsNonTrunkRulesOnlyForExactTaskHead(t *testing.
 	if err := r.sweepGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var ref, head, merge, movedHead, movedRules *string
+	var ref, head, movedHead, movedRules *string
+	var merge bool
 	if err := r.pool.QueryRow(ctx, `
 		select exact.github_readiness#>>'{rules,ref}', exact.github_readiness#>>'{head_checks,commit}',
-			exact.github_readiness#>>'{merge_checks,commit}', moved.github_readiness->>'head',
+			exact.github_readiness ? 'merge_checks', moved.github_readiness->>'head',
 			moved.github_readiness#>>'{rules,ref}'
 		from pull_request_window_facts exact join pull_request_window_facts moved using (repo)
 		where exact.repo = $1 and exact.number = 7 and moved.number = 8`, repo).
 		Scan(&ref, &head, &merge, &movedHead, &movedRules); err != nil {
 		t.Fatal(err)
 	}
-	if ref == nil || *ref != branch || head == nil || *head != "head-7" || merge == nil || *merge != "test-merge" {
-		t.Fatalf("exact task pull: rules ref %v, head checks %v, merge checks %v; want release, head-7, test-merge", ref, head, merge)
+	// Required checks count at the head alone: the read keeps no checks of GitHub's test merge.
+	if ref == nil || *ref != branch || head == nil || *head != "head-7" || merge {
+		t.Fatalf("exact task pull: rules ref %v, head checks %v, test merge checks kept %t; want release, head-7, none", ref, head, merge)
 	}
 	if movedHead == nil || *movedHead != "new-head-8" || movedRules != nil {
 		t.Fatalf("moved task pull: head %v, rules ref %v; want its new head recorded without expanding checks", movedHead, movedRules)

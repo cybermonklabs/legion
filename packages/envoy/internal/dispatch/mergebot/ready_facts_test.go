@@ -37,8 +37,8 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 				t.Parallel()
 				w := newGitFactsWindow(t, map[string]string{"m.txt": "main\n"}, requireOwnChecks)
 				g, pr, s := w.judge(t, answer)
-				if o := pr.GitHubReadiness; o == nil || o.Conflict != answer || o.MergeChecks != nil {
-					t.Fatalf("setup: GitHub's facts of #1 are %+v; want its conflict result %s with no test merge commit", o, answer)
+				if o := pr.GitHubReadiness; o == nil || o.Conflict != answer {
+					t.Fatalf("setup: GitHub's facts of #1 are %+v; want its conflict result %s", o, answer)
 				}
 				for _, name := range []string{checknames.MergeBotCheck, checknames.MergeOrderCheck} {
 					o := pr.GitHubReadiness
@@ -57,14 +57,14 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			})
 		}
 	})
-	// The head conflicts with the new main in git, where GitHub still answers MERGEABLE with a test
-	// merge commit at this head and main.
+	// The head conflicts with the new main in git, where GitHub still answers MERGEABLE at this head and
+	// main.
 	t.Run("git_conflict", func(t *testing.T) {
 		t.Parallel()
 		w := newGitFactsWindow(t, map[string]string{"p.txt": "main\n"})
 		g, pr, s := w.judge(t, mergewindow.MergeableYes)
-		if o := pr.GitHubReadiness; o == nil || o.Conflict != mergewindow.MergeableYes || o.MergeChecks == nil {
-			t.Fatalf("setup: GitHub's facts of #1 are %+v; want MERGEABLE with a test merge commit", o)
+		if o := pr.GitHubReadiness; o == nil || o.Conflict != mergewindow.MergeableYes {
+			t.Fatalf("setup: GitHub's facts of #1 are %+v; want MERGEABLE", o)
 		}
 		if len(g.Members) != 0 {
 			t.Fatalf("the group on main %.12s holds %v; want no member, since #1 conflicts with main in p.txt", w.main, botMembers(g))

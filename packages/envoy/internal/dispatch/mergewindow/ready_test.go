@@ -16,7 +16,7 @@ func observedPull(n int, head string) PullRequest {
 		GitHubReadiness: &GitHubReadiness{Head: head, BaseRef: "main", Base: "base", Review: "APPROVED", Conflict: MergeableYes,
 			Rules: &GitHubReadinessRules{Ref: "main", Reviews: ReviewRules{Approvals: 1},
 				Checks: BranchRules{Read: true, CheckApps: map[string][]int64{}}},
-			HeadChecks: &GitHubReadinessChecks{Commit: head}, MergeChecks: &GitHubReadinessChecks{Commit: "test-merge"}},
+			HeadChecks: &GitHubReadinessChecks{Commit: head}},
 		GitConflict: &GitConflict{Head: head, Base: "base", Branch: "main", Verdict: conflicts.VerdictClean}}
 }
 
@@ -62,9 +62,8 @@ func TestReadyPullRequest(t *testing.T) {
 	queued := func(p *PullRequest) { p.Queued, p.QueueHead = true, p.Head }
 	queueUnread := func(p *PullRequest) { p.Unread = append(p.Unread, UnreadQueue) }
 	conflicting := func(p *PullRequest) { p.GitConflict.Verdict = conflicts.VerdictChangeConflictsBase }
-	gitHubConflicting := func(p *PullRequest) {
-		p.GitHubReadiness.Conflict, p.GitHubReadiness.MergeChecks = MergeableConflicting, nil
-	}
+	gitHubConflicting := func(p *PullRequest) { p.GitHubReadiness.Conflict = MergeableConflicting }
+	gitHubUnknown := func(p *PullRequest) { p.GitHubReadiness.Conflict = "UNKNOWN" }
 	oldHead := func(p *PullRequest) { p.GitHubReadiness.Head = older }
 	oldChecks := func(p *PullRequest) { p.GitHubReadiness.HeadChecks.Commit = older }
 	noChecks := func(p *PullRequest) { p.GitHubReadiness.HeadChecks = nil }
@@ -100,14 +99,11 @@ func TestReadyPullRequest(t *testing.T) {
 		}}},
 		{"reviews unread", unread(UnreadReviews, "GitHub's review decision for #7"), []func(*PullRequest){setReview("")}},
 		{"no checks fact", unknownChecks, []func(*PullRequest){noChecks}},
-		{"no test merge commit", pass, []func(*PullRequest){func(p *PullRequest) { p.GitHubReadiness.MergeChecks = nil }}},
 		{"GitHub answers CONFLICTING where git merges it clean", pass, []func(*PullRequest){gitHubConflicting}},
+		{"GitHub has no conflict result where git merges it clean", pass, []func(*PullRequest){gitHubUnknown}},
 		{"no answer of the git worker", unknownConflict, []func(*PullRequest){func(p *PullRequest) { p.GitConflict = nil }}},
 		{"git's answer at an older head", unknownConflict, []func(*PullRequest){func(p *PullRequest) { p.GitConflict.Head = older }}},
 		{"git's answer at an older main", unknownConflict, []func(*PullRequest){func(p *PullRequest) { p.GitConflict.Base = "old-base" }}},
-		{"a failed check at GitHub's test merge commit", pass, []func(*PullRequest){func(p *PullRequest) {
-			p.GitHubReadiness.MergeChecks.Contexts = []GitHubCheckEvidence{observedRun("ci-ok", 99, 20, "FAILURE")}
-		}}},
 		{"facts at old head", unknownState, []func(*PullRequest){oldHead}},
 		{"state unread", unknownState, []func(*PullRequest){func(p *PullRequest) { p.Unread = []string{UnreadState} }}},
 		{"draft", Readiness{Reason: "a draft pull request"}, []func(*PullRequest){draft}},

@@ -387,11 +387,6 @@ func (s *verdictSeed) shape(t *testing.T, table string, number int, shift *time.
 			}
 			run, _ := contexts[0].(map[string]any)
 			match(run, "run", json.Number(strconv.FormatInt(s.runIDs[number], 10)))
-			mergeChecks, _ := readiness["merge_checks"].(map[string]any)
-			if commit, _ := mergeChecks["commit"].(string); commit == "" {
-				t.Fatalf("verdict seed: %s pull request #%d has no merge checks commit: %v", table, number, readiness["merge_checks"])
-			}
-			delete(mergeChecks, "commit")
 		case "public.merge_window_events":
 			match(row, "head", head)
 			match(row, "source_id", strconv.FormatInt(s.runIDs[number], 10))

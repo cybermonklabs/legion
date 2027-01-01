@@ -31,8 +31,11 @@ var windowReadinessCheckArgs = "first:" + strconv.Itoa(windowReadinessCheckPageS
 
 var windowReadinessRollup = `{commit{oid} contexts(` + windowReadinessCheckArgs + `){` + windowReadinessRollupNodes + `}}`
 
+// windowReadinessSelection reads the checks at the head alone: required checks count at the head,
+// never at GitHub's test merge. The test merge's parents only say at which base GitHub's own
+// MERGEABLE was given, for the observation the decision journal and the task workflow read.
 var windowReadinessSelection = ` baseRef{target{oid}} readinessHead:statusCheckRollup` + windowReadinessRollup +
-	` potentialMergeCommit{oid parents(first:3){nodes{oid}} readinessMerge:statusCheckRollup` + windowReadinessRollup + `}`
+	` potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
 
 type windowReadinessOID struct {
 	OID string `json:"oid"`
@@ -43,22 +46,20 @@ type windowReadinessMerge struct {
 	Parents struct {
 		Nodes []windowReadinessOID `json:"nodes"`
 	} `json:"parents"`
-	Checks json.RawMessage `json:"readinessMerge"`
 }
 
+// windowReadinessMergeProjection is GitHub's test merge of a pull request, nil where GitHub gave
+// none or an answer that does not decode: it only says at which base GitHub's MERGEABLE was given.
 type windowReadinessMergeProjection struct {
-	present bool
-	commit  *windowReadinessMerge
-	err     error
+	commit *windowReadinessMerge
 }
 
 func (p *windowReadinessMergeProjection) UnmarshalJSON(raw []byte) error {
 	var commit *windowReadinessMerge
 	if err := json.Unmarshal(raw, &commit); err != nil {
-		*p = windowReadinessMergeProjection{present: true, err: err}
-		return nil
+		commit = nil
 	}
-	*p = windowReadinessMergeProjection{present: true, commit: commit}
+	*p = windowReadinessMergeProjection{commit: commit}
 	return nil
 }
 
@@ -283,23 +284,13 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	if p.ReviewRequests != nil {
 		out.OpenReviewRequests = p.ReviewRequests.TotalCount
 	}
-	projection := p.ReadinessMerge
-	merge := projection.commit
-	mergeRead := merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
-		merge.Parents.Nodes[0].OID != "" && merge.Parents.Nodes[1].OID != ""
-	mergeMatches := mergeRead && merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
-	if mergeMatches {
-		out.MergeCommit = merge.OID
-	}
-	switch {
-	case p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches:
+	// GitHub's own conflict result, an observation that decides no admission: MERGEABLE counts as
+	// given at this base only where its test merge's parents are this base and head.
+	merge := p.ReadinessMerge.commit
+	mergeMatches := merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
+		merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
+	if p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches {
 		out.Conflict = p.Mergeable
-	case p.Mergeable == "UNKNOWN":
-		out.MergeabilityPending = true
-	case p.Mergeable == "MERGEABLE":
-		staleBase := mergeRead && merge.Parents.Nodes[0].OID == p.ReadinessBaseOID && merge.Parents.Nodes[1].OID == p.Head
-		nullMerge := projection.present && merge == nil && projection.err == nil
-		out.MergeabilityPending = staleBase || nullMerge
 	}
 	if out.NonCandidate && !repo.readsReviewCheckPolicy(p) {
 		return out
@@ -327,12 +318,6 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		cost.leftUnreadError(repo.full, p.Number, "could not read the readiness head checks", err, "github_readiness_head_checks")
 	} else if err := r.resolveReadinessRunApps(ctx, repo.windowRepo, p.Number, out, cost); err != nil {
 		cost.leftUnreadError(repo.full, p.Number, "could not read the Apps of the readiness head check runs", err, "github_readiness_head_checks")
-	}
-	if mergeMatches && !out.NonCandidate {
-		out.MergeChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.Required)
-		if err != nil {
-			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness merge checks", err, "github_readiness_merge_checks")
-		}
 	}
 	return out
 }

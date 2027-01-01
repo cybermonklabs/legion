@@ -151,20 +151,11 @@ func recentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, o *merge
 	if o == nil || o.Rules == nil {
 		return nil, nil
 	}
-	a, b := o.Head, o.MergeCommit
-	if b != "" && b < a {
-		a, b = b, a
-	}
-	if err := lockReadinessChecks(ctx, tx, repo, a); err != nil {
+	if err := lockReadinessChecks(ctx, tx, repo, o.Head); err != nil {
 		return nil, err
 	}
-	if b != "" && b != a {
-		if err := lockReadinessChecks(ctx, tx, repo, b); err != nil {
-			return nil, err
-		}
-	}
 	rows, err := tx.Query(ctx, `select witness from merge_window_readiness_check_runs
-		where repo = $1 and sha in ($2, $3) order by sha, name, app`, repo, a, b)
+		where repo = $1 and sha = $2 order by sha, name, app`, repo, o.Head)
 	if err != nil {
 		return nil, err
 	}
@@ -177,10 +168,7 @@ func recentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, o *merge
 		index[s.key()] = i
 	}
 	var changed map[windowReadinessCheckKey]windowReadinessStatus
-	for _, set := range []*mergewindow.GitHubReadinessChecks{o.HeadChecks, o.MergeChecks} {
-		if set == nil {
-			continue
-		}
+	if set := o.HeadChecks; set != nil {
 		for _, g := range set.Contexts {
 			if g.Run == 0 {
 				continue
@@ -232,7 +220,7 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 // GitHub read proves it. Retry marks facts that a read left uncovered after an invalidation, or with
 // no conflict result, which the readiness repair reads again with no event to come: Retries counts
 // such reads in a row, and RetryAt, on the repair's clock, is the earliest time the repair reads them
-// again (windowReadinessRetry, windowConflictRetry).
+// again (windowReadinessRetry).
 type windowReadinessFence struct {
 	Head       string                         `json:"head,omitempty"`
 	Review     bool                           `json:"review,omitempty"`
@@ -324,29 +312,24 @@ func (f *windowReadinessFence) recordReview(p map[string]string) {
 
 func (f *windowReadinessFence) applyChecks(o *mergewindow.GitHubReadiness, recent []windowReadinessStatus) {
 	for _, s := range recent {
-		if (s.SHA == o.Head || s.SHA == o.MergeCommit) && s.requiredBy(o.Rules, nil, nil) {
+		if s.SHA == o.Head && s.requiredBy(o.Rules, nil, nil) {
 			f.rememberStatus(s)
 		}
 	}
+	// Required checks count at the head alone: a status the fence kept at another commit, as GitHub's
+	// test merge before they did, asks nothing of this read.
 	remaining := f.Statuses[:0]
-	head, merge := o.HeadChecks, o.MergeChecks
+	head := o.HeadChecks
 	for _, want := range f.Statuses {
-		if want.SHA != o.Head && o.MergeCommit != "" && want.SHA != o.MergeCommit {
+		if want.SHA != o.Head {
 			continue
 		}
 		if o.Rules != nil && !want.requiredBy(o.Rules, nil, nil) {
 			continue
 		}
 		remaining = append(remaining, want)
-		if o.Rules == nil {
-			continue
-		}
-		if want.SHA == o.Head {
-			if !want.answeredBy(head) {
-				o.HeadChecks = nil
-			}
-		} else if !want.answeredBy(merge) {
-			o.MergeChecks = nil
+		if o.Rules != nil && !want.answeredBy(head) {
+			o.HeadChecks = nil
 		}
 	}
 	f.Statuses = remaining
@@ -469,11 +452,8 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			case when proof.bootstrap and w.reviews_read then w.required_checks end,
 			case when proof.bootstrap and w.reviews_read then w.required_check_apps end
 		from pull_request_window_facts f
-		cross join lateral (
-			select f.github_readiness->>'head' as head,
-				coalesce(f.github_readiness->>'merge_commit', f.github_readiness->'merge_checks'->>'commit') as merge_commit
-		) as seen
-		cross join lateral (select case when $5 = '' or $4 in (seen.head, seen.merge_commit)
+		cross join lateral (select f.github_readiness->>'head' as head) as seen
+		cross join lateral (select case when $5 = '' or $4 = seen.head
 			then f.github_readiness end as observation) v
 		left join merge_window_repositories w on $5 <> '' and w.repo = f.repo
 		cross join lateral (
@@ -486,7 +466,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		) proof
 		where f.repo = $1 and ($2 = 0 or f.number = $2)
 		and ($3 = '' or f.github_readiness->>'base_ref' = $3)
-		and ($4 = '' or $4 in (f.head_sha, seen.head, seen.merge_commit))
+		and ($4 = '' or $4 in (f.head_sha, seen.head))
 		and ($5 = '' or (v.observation->>'non_candidate' is distinct from 'true' and
 			case when proof.verified then v.observation->'rules'->'required' ? $5
 				when proof.bootstrap then not w.reviews_read or $5 = any(w.required_checks)
@@ -567,13 +547,12 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			h.o.HeadChecks = nil
 		case "status":
 			s := *source.readinessStatus
+			// The observation is held only where the status names its head (seen.head), so a
+			// verified status is one at the head, where required checks count.
 			var rules *mergewindow.GitHubReadinessRules
 			var checks *mergewindow.GitHubReadinessChecks
 			if h.verified {
 				rules, checks = h.o.Rules, h.o.HeadChecks
-				if s.SHA != h.head {
-					checks = h.o.MergeChecks
-				}
 			}
 			known := h.verified || h.required != nil
 			if known && !s.requiredBy(rules, h.required, h.apps) {
@@ -585,21 +564,17 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if !h.f.rememberStatus(s) {
 				continue
 			}
-			if h.o != nil && invalidate {
-				if s.SHA == h.head {
-					h.o.HeadChecks = nil
-				} else {
-					h.o.MergeChecks = nil
-				}
+			if h.o != nil && invalidate && s.SHA == h.head {
+				h.o.HeadChecks = nil
 			}
 		case "push":
 			if h.o != nil {
-				h.o.Conflict, h.o.MergeabilityPending, h.o.MergeChecks = "UNKNOWN", false, nil
+				h.o.Conflict = "UNKNOWN"
 				h.o.NonCandidate = false
 			}
 		default:
 			if h.o != nil {
-				h.o.Conflict, h.o.MergeabilityPending, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", false, "", nil, nil
+				h.o.Conflict, h.o.Review, h.o.HeadChecks = "UNKNOWN", "", nil
 				h.o.NonCandidate = false
 			}
 		}

@@ -625,8 +625,9 @@ class Live:
                       'status event did not change a required context')
             expected = payload['state'].upper()
             def matching(observation):
-                return [c for key in ('head_checks', 'merge_checks') if (checks := observation.get(key))
-                        and checks['commit'] == sha for c in checks['contexts']
+                # Required checks count at the head alone; Dispatch keeps no checks of GitHub's test merge.
+                checks = observation.get('head_checks')
+                return [c for c in (checks['contexts'] if checks and checks['commit'] == sha else [])
                         if c['name'] == context and not c.get('run') and not c.get('app')]
             self.need(any(c['state'] == expected and instant(c['at']) == instant(when) for c in matching(after))
                       and all(c['state'] != expected for c in matching(before)),

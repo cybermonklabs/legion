@@ -34,8 +34,8 @@ type windowReadinessRepair struct {
 
 // windowReadinessDue selects the facts rows of repository $1 the readiness repair owes a read at $2:
 // the open pull requests whose facts an invalidation or a ruleset wake made unread, those whose read
-// stayed uncovered or got no conflict result and whose asked time (retry_at) has come, and the landing
-// members whose read is behind the base or left their conflict unknown.
+// stayed uncovered and whose asked time (retry_at) has come, and the landing members whose read is
+// behind the base. GitHub's own conflict result owes no read: the git worker answers the conflict.
 const windowReadinessDue = `with landing as (` + windowReadinessLandingMembers + `)
 	select f.number, l.number is not null as landing, coalesce(w.default_branch, '') from pull_request_window_facts f
 	join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
@@ -47,9 +47,8 @@ const windowReadinessDue = `with landing as (` + windowReadinessLandingMembers +
 			>= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
 		or f.github_readiness_fence->>'retry' = 'true'
 			and coalesce((f.github_readiness_fence->>'retry_at')::timestamptz, '-infinity') <= $2
-		or l.number is not null and h.base_ref = w.default_branch and (
-			f.github_readiness->>'base' is distinct from w.base_sha
-			or f.github_readiness->>'conflict' = 'UNKNOWN'))`
+		or l.number is not null and h.base_ref = w.default_branch
+			and f.github_readiness->>'base' is distinct from w.base_sha)`
 
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
 	ordinary, readiness := make(chan struct{}, 1), make(chan struct{}, 1)
@@ -101,9 +100,8 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 // again: soon where more stays owed than one run reads, or a landing member's read did not cover
 // it; at the end of the settle margin of a ruleset wake (mergewindow.RulesSettle) where one waits
 // for it, since no read stores facts until then (storeReadinessSubject); at the earliest time a pull
-// request asked for (Retry) whose read stayed uncovered after an invalidation or got no conflict
-// result, whose facts stay owed with no wake to come, later after each such read in a row
-// (windowReadinessRetry, windowConflictRetry);
+// request asked for (Retry) whose read stayed uncovered after an invalidation, whose facts stay
+// owed with no wake to come, later after each such read in a row (windowReadinessRetry);
 // windowReadinessRetryAfter after a run that failed, or whose read of facts it owes stored nothing;
 // and never (zero) where nothing is owed.
 func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time, error) {
@@ -219,7 +217,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 
 // readinessRetryAt moves settleAt to the earliest time after since, the time the run selected the
 // facts it owes by, that an open pull request of full whose read stayed uncovered after an
-// invalidation, or got no conflict result, asked to be read again (windowReadinessFence.RetryAt). A
+// invalidation asked to be read again (windowReadinessFence.RetryAt). A
 // time not after since was due at the selection: the run read that pull request, or it stays due
 // (windowReadinessRetryAfter, windowWakeGap).
 func (r *WindowReconcile) readinessRetryAt(ctx context.Context, full string, since time.Time, settleAt *time.Time) error {
@@ -242,8 +240,6 @@ func (r *WindowReconcile) readinessRetryAt(ctx context.Context, full string, sin
 // covers, as one whose head has more check contexts than a read takes, is read less often each
 // time, at least once an hour.
 var windowReadinessRetry = retry.Backoff{Base: time.Minute, Cap: time.Hour}
-
-var windowConflictRetry = retry.Backoff{Base: 5 * time.Second, Cap: windowReadinessSweepInterval}
 
 // windowReadinessRetryAfter is how long the readiness repair waits to run again after a run that
 // failed, as where a query failed, or whose read of facts it owes stored nothing, as where GitHub's

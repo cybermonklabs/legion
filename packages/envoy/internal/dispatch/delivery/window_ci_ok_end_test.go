@@ -87,8 +87,7 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 						Head: pr.Head, Base: snapshot.BaseSHA, BaseRef: pr.BaseRef, Review: "APPROVED", Conflict: mergewindow.MergeableYes,
 						Rules: &mergewindow.GitHubReadinessRules{Ref: pr.BaseRef, Required: snapshot.RequiredChecks,
 							Checks: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}}}},
-						HeadChecks:  &mergewindow.GitHubReadinessChecks{Commit: pr.Head},
-						MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "test-merge"},
+						HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: pr.Head},
 					}
 					pr = pr.WithGitClean()
 					for _, name := range pr.SuccessfulChecks {

@@ -84,9 +84,8 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 			s.Rules = mergewindow.BranchRules{Read: true, MergeQueue: true, CheckApps: map[string][]int64{tc.check: tc.pins}}
 			p.GitHubReadiness = &mergewindow.GitHubReadiness{
 				Head: p.Head, Base: s.BaseSHA, BaseRef: p.BaseRef, Review: "APPROVED", Conflict: "MERGEABLE",
-				Rules:       &mergewindow.GitHubReadinessRules{Ref: p.BaseRef, Required: s.RequiredChecks, Checks: s.Rules},
-				HeadChecks:  &mergewindow.GitHubReadinessChecks{Commit: p.Head, Contexts: tc.observed},
-				MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "merge-commit"},
+				Rules:      &mergewindow.GitHubReadinessRules{Ref: p.BaseRef, Required: s.RequiredChecks, Checks: s.Rules},
+				HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: p.Head, Contexts: tc.observed},
 			}
 			mergewindowtest.SetGitClean(&p, s.BaseSHA)
 			check := tc.producer
@@ -149,7 +148,7 @@ func TestObservedReviewDenialDoesNotNeedCheckRollups(t *testing.T) {
 		t.Run(review, func(t *testing.T) {
 			p := pull(1, issueAt("ACME", 1))
 			o := p.GitHubReadiness
-			o.Review, o.Rules, o.HeadChecks, o.MergeChecks = review, nil, nil, nil
+			o.Review, o.Rules, o.HeadChecks = review, nil, nil
 			got := mergewindow.WindowReadiness(p, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
 			if got.Ready || got.Reason == "" || got.Unread != "" {
 				t.Fatalf("an explicit GitHub denial with no rollups read as %+v", got)
@@ -171,13 +170,11 @@ func TestLegionAdmissionRequiresCIOKAtThePullRequestHead(t *testing.T) {
 	}{
 		{"missing_on_head", "", false},
 		{"failed_on_head", "FAILURE", false},
-		{"passed_on_both", "SUCCESS", true},
+		{"passed_on_head", "SUCCESS", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pr := pull(1, issueAt("ACME", 1))
 			o := pr.GitHubReadiness
-			passed := o.HeadChecks.Contexts[0]
-			o.MergeChecks.Contexts = []mergewindow.GitHubCheckEvidence{passed}
 			if tc.headConclusion == "" {
 				o.HeadChecks.Contexts = nil
 			} else {
@@ -185,10 +182,11 @@ func TestLegionAdmissionRequiresCIOKAtThePullRequestHead(t *testing.T) {
 			}
 			got := mergewindow.WindowReadiness(pr, o.Base, mergewindow.AdmissionProducer{}, mergewindow.RequireHeadCIOK)
 			if got.Ready != tc.ready || !tc.ready && got.Failed != "ci-ok" {
-				t.Fatalf("green test merge and ci-ok %q on the PR head: readiness=%+v, want ready=%t", tc.headConclusion, got, tc.ready)
+				t.Fatalf("ci-ok %q on the PR head: readiness=%+v, want ready=%t", tc.headConclusion, got, tc.ready)
 			}
-			if !mergewindow.WindowReadiness(pr, o.Base, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission).Ready {
-				t.Fatal("the Legion-only rule changed the native route's matching test-merge result")
+			// The native route reads the required checks at the head too.
+			if native := mergewindow.WindowReadiness(pr, o.Base, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission); native.Ready != tc.ready {
+				t.Fatalf("ci-ok %q on the PR head: the native route's readiness=%+v, want ready=%t", tc.headConclusion, native, tc.ready)
 			}
 		})
 	}

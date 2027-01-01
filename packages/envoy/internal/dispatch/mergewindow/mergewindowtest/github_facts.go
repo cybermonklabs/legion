@@ -59,7 +59,6 @@ func SetGitHubInputs(p *mergewindow.PullRequest, base string) {
 			Commit:   p.Head,
 			Contexts: []mergewindow.GitHubCheckEvidence{{Name: "ci-ok", Run: 1, App: RequiredCheckApp, State: "COMPLETED", Conclusion: "SUCCESS"}},
 		},
-		MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "test-merge"},
 	}
 }
 
@@ -158,13 +157,6 @@ func (g *GitHub) HideHeadRollup(head string) {
 	delete(g.headRollups, head)
 }
 
-// SetMergeRollup gives GitHub's check results at the test merge of this exact head and base.
-func (g *GitHub) SetMergeRollup(base, head string, checks ...mergewindow.GitHubCheckEvidence) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.mergeRollups[[2]string{base, head}] = slices.Clone(checks)
-}
-
 // PinCheck names the Apps GitHub requires for a check. RequireChecks sets the names.
 func (g *GitHub) PinCheck(name string, apps ...int64) {
 	g.mu.Lock()
@@ -244,10 +236,6 @@ func (h *Harness) observeGitHub(sweep bool, numbers []int) {
 		if runs, ok := g.headRollups[p.Head]; ok {
 			o.HeadChecks = &mergewindow.GitHubReadinessChecks{Commit: p.Head, Contexts: runs}
 		}
-		if o.Conflict == mergewindow.MergeableYes && o.Base != "" {
-			o.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: queueGroupHead(o.Base + ":" + p.Head),
-				Contexts: g.mergeRollups[[2]string{o.Base, p.Head}]}
-		}
 		read[p.Number] = o
 	}
 	g.mu.Unlock()
@@ -323,10 +311,10 @@ func GitHubInputCases() []GitHubInputCase {
 		// The conflict is the git worker's answer at the current main; GitHub's is none of it.
 		{Name: "conflict", Change: func(p *mergewindow.PullRequest) { p.GitConflict.Verdict = conflicts.VerdictChangeConflictsBase }},
 		{Name: "github_conflicting_git_clean", Ready: true, Change: func(p *mergewindow.PullRequest) {
-			p.GitHubReadiness.Conflict, p.GitHubReadiness.MergeChecks = mergewindow.MergeableConflicting, nil
+			p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting
 		}},
 		{Name: "github_unknown_git_clean", Ready: true, Change: func(p *mergewindow.PullRequest) {
-			p.GitHubReadiness.Conflict, p.GitHubReadiness.MergeChecks = "UNKNOWN", nil
+			p.GitHubReadiness.Conflict = "UNKNOWN"
 		}},
 		{Name: "git_answer_at_another_head", Change: func(p *mergewindow.PullRequest) { p.GitConflict.Head = "old-head" }},
 		{Name: "git_answer_at_another_base", Change: func(p *mergewindow.PullRequest) { p.GitConflict.Base = "old-base" }},
@@ -360,11 +348,6 @@ func GitHubInputCases() []GitHubInputCase {
 			p.BaseRef, p.StackKnown, p.Stack = "below", true, &mergewindow.StackPlace{Number: 91, Trunk: "main"}
 			p.GitHubReadiness.BaseRef = "below"
 			p.GitHubReadiness.Rules.Ref = "below"
-		}},
-		// Required checks count at the head; GitHub's test merge commit, which it may keep on an
-		// older base, counts for nothing.
-		{Name: "test_merge_commit", Ready: true, Change: func(p *mergewindow.PullRequest) {
-			p.GitHubReadiness.MergeChecks.Contexts = []mergewindow.GitHubCheckEvidence{{Name: "ci-ok", Run: 2, App: RequiredCheckApp, State: "COMPLETED", Conclusion: "FAILURE"}}
 		}},
 		{Name: "dispatch_verification_from_dispatch", Ready: true, Change: func(p *mergewindow.PullRequest) {
 			requireDispatchVerification(p, nil, dispatchVerificationRun(DispatchApp))
