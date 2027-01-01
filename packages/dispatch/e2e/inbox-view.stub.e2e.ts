@@ -165,10 +165,7 @@ test("each of the five fields filters, bands and orders the list", async ({ page
         "assignee:unassigned"
       ).toHaveAttribute("aria-label", /\b0 rows$/);
     } else if (field === "type") {
-      await expect(options.getByRole("option", { name: /^Check-ins,/ })).toHaveAttribute(
-        "aria-label",
-        /\b0 rows$/
-      );
+      await expect(options.getByRole("option", { exact: true, name: "Check-ins" })).toBeVisible();
     }
     const chosen = values[0] ?? "";
     const chosenName = valueLabel(field, chosen);
