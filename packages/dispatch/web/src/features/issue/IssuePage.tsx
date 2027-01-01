@@ -1,3 +1,4 @@
+import { EmptyState } from "@legion/design/compositions";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import * as React from "react";
 import {
@@ -22,7 +23,6 @@ import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
 import { KeptPanel } from "../../components/KeptPanel";
 import { LoadingLine } from "../../components/LoadingLine";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
