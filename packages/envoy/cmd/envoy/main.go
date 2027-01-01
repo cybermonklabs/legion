@@ -1,17 +1,13 @@
 package main
 
 import (
-	"context"
 	"errors"
-	"os"
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
-
-func main() { os.Exit(newProgram(migration).Run(context.Background(), os.Args[1:])) }
 
 func newProgram(table []clikit.MigrationRow) *clikit.Program {
 	plantRead("constructor")
