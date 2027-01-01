@@ -19,6 +19,7 @@ import (
 
 // A throwaway trial: the files of the rights step as its pod runs them, with this server's own binary for the last migrate.
 func TestTryTheRightsStep(t *testing.T) {
+	t.Cleanup(func() { t.Error("TRY a passed test prints nothing, so this one ends red") })
 	ctx := context.Background()
 	home := storetest.Empty(t)
 	u, err := url.Parse(home)

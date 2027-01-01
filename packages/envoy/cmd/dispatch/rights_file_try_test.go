@@ -1912,6 +1912,7 @@ $$;
 
 // A throwaway trial: January's migrations, a dump, a restore without rights, the rights file, and the migrations of this tree.
 func TestTryTheRightsFile(t *testing.T) {
+	t.Cleanup(func() { t.Error("TRY a passed test prints nothing, so this one ends red") })
 	ctx := context.Background()
 	home := storetest.Empty(t)
 	admin, err := pgx.Connect(ctx, home)
