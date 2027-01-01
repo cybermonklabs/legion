@@ -881,11 +881,16 @@ func TestAKeyedWritesTransactionKeepsItsKeyAsTheOwnerOnARequestPool(t *testing.T
 	if err := recovery.Bind(ctx, tx, core.CommentRecovery{CommentID: uuid.NewString()}); err != nil {
 		t.Fatalf("bind the recovery point: %v", err)
 	}
+	// The request's Write-class statement: without one the store runs no before-commit step, so the commit mark never runs.
+	if _, err := tx.Exec(ctx, `update issues set title = title where false`); err != nil {
+		t.Fatalf("send a statement of the class Write: %v", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit under the key's mark: %v", err)
 	}
-	if marked := apitest.CountRows(t, database, `select count(*) from request_keys
-		where idempotency_key = $1 and recovery is not null and committed_at is not null`, claim.Key); marked != 1 {
-		t.Errorf("the transaction bound and marked %d keys, want its own", marked)
+	var bound, marked bool
+	if err := database.Pool.QueryRow(t.Context(), `select recovery is not null, committed_at is not null from request_keys where idempotency_key = $1`,
+		claim.Key).Scan(&bound, &marked); err != nil || !bound || !marked {
+		t.Errorf("the transaction left its key bound %t and marked %t (%v), want both", bound, marked, err)
 	}
 }
