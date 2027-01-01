@@ -33,7 +33,7 @@ FROM (
         arraySort((i, x) -> (x.1, x.6, x.3, i), arrayEnumerate(starts), starts) AS places,
         arraySort((x, i) -> (x.1, x.6, x.3, i), starts, arrayEnumerate(starts)) AS grouped,
         arraySort((e, i) -> i,
-            arrayMap((x, n) -> if(n.1 = x.1 AND n.6 = x.6 AND n.3 = x.3, toNullable(n.5), NULL), grouped, arrayShiftLeft(grouped, 1)),
+            arrayMap((x, n) -> if(n.1 = x.1 AND n.6 = x.6 AND n.3 = x.3, toNullable(n.5), NULL), grouped, arrayShiftLeft(grouped, 2)),
             places) AS own_ends,
         -- A design gate's other end: the at of the next start, after each start, that is a
         -- designGate change naming no step or a move of the phase to done (filled backwards).
