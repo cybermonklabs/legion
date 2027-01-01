@@ -641,22 +641,30 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A stop of a role that the launcher runs gives the build no grace: the launcher sends SIGKILL to the warm-up and its build with everything else of that agent.
   Once no process of that agent is left, and before it answers the stop, the launcher removes what the build of the workspace left: the record that says `running`, the lease and the build's own locks.
   A lock is the build's own when it names the process that the record names and was written after the build began.
-  The lease of such a warm-up names the run of the agent, so the launcher removes it also after a stop that came before the record.
-  So the next warm-up begins at once and builds the index again, and the stop is no failed build.
+  The lease of such a warm-up names the run of the agent, so the launcher removes it also after a stop that came before the record, during `codegraph status`.
+  So the next warm-up begins at once and builds the index again: with `codegraph init` where the stop came before CodeGraph had made the index, and with `codegraph index` otherwise.
+  Where `status` on the index that the stop left answers complete, nothing runs.
+  The stop is no failed build, also when the pod itself is stopped in order.
   The launcher leaves the record and the locks where the record names no build of that run of the agent, and it leaves a lease that names another run or none.
   A build that dies with its container or its pod leaves the lease, the record and the locks behind, and so does the build of a task's working copy at a stop.
   CodeGraph has three locks in `.codegraph/`, each with the process ID of its holder: `codegraph.lock` and, for `codegraph index`, `rebuild.pid` and `writer.pid`.
   Another process soon has the ID of a dead build, since each role of a gVisor pod and each warm-up beside an agent has process IDs of its own that start at 1; CodeGraph then takes that build for a live one and refuses the next one with exit 1.
   So each warm-up in a pod that has the lease first removes every lock that nobody holds.
+  A lock that a running CodeGraph holds stays where the warm-up sees that process, whatever the age of the lease, and the warm-up builds nothing while the process that `codegraph.lock` names holds it.
   A lock holds while the process that it names runs and started before the lock was written; a process that started later only has the number again.
   The start comes from `/proc`, so a process that seems to have started up to 1 s after the write still counts as the holder, and a step of the wall clock forward of more than that can make a warm-up remove the lock of a CodeGraph that runs.
   A lock that names no process holds while it is younger than 5 s.
   When its own build ends in any way, the warm-up removes that build's locks, since `codegraph index` leaves `rebuild.pid` and `writer.pid` at a non-zero exit (CodeGraph 1.6.4).
   The record of the last build (`.codegraph/legion-warm.build`) also names the process ID of the build and, for a role that the launcher runs, the name of the agent's run; it is written once more with the process ID when the build runs.
-  A build whose record still says `running` counts as none where the record names another run under the launcher that runs now: that launcher ended the build of a task's working copy at a stop of the agent.
-  CodeGraph's own lock is no help between roles of a gVisor pod, and the warm-up has the same limit: it can remove the lock of a CodeGraph that runs in another role.
-  The lease keeps the warm-ups of all roles apart while its holder touches it.
-  The memory guard protects the warm-up command of a role that the launcher runs and may end the `codegraph` build below it: the command then records the build as `killed`, and the agent runs on.
+  A build whose record still says `running` died with its container or its pod, and counts as a non-zero exit: one more build runs, and a second death in a row holds every later warm-up of that workspace, each of which runs `status` alone.
+  It counts as none where the record names another run under the launcher that runs now: that launcher ended the build of a task's working copy at a stop of the agent.
+  The record cannot tell such a stop from the death of a build of another role that still runs, so that build is made once more and does not count.
+  One of the very run that asks counts: its agent lives, so no stop ended the build, as when the memory guard ends the build of a task's working copy.
+  CodeGraph's own lock is no help between roles of a gVisor pod: it knows its holder by a process ID, and there each role, and each warm-up that the launcher runs beside an agent, has process IDs of its own.
+  The warm-up has the same limit: it can remove the lock of a CodeGraph that runs in another role, and it can take a process of its own role for the holder of such a lock and build nothing at that start.
+  The lease keeps the warm-ups of all roles apart while its holder touches it, so this concerns only a CodeGraph that a role runs by itself against its role prompt, and the build of a warm-up that itself stood still for more than 60 s.
+  A role that the launcher runs has the warm-up under a `role-init` of its own, as a command of the launcher (`legion worker-shim host warm-codegraph-pod-run`).
+  The memory guard protects that `role-init` and that command, and may end the `codegraph` build below them: the command then records the build as `killed`, and the agent runs on.
   A role that the pod's launcher runs has no worker shim and records no session evidence (`public.legion_session_evidence`).
 
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
