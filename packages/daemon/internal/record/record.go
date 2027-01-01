@@ -74,6 +74,7 @@ type Issue struct {
 	StoppedBy             string
 	StopSeq               int64
 	LinksSeq              int64
+	LinksOwedSeq          int64
 }
 
 type IssueState string

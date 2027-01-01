@@ -73,6 +73,7 @@ type Engine struct {
 	deliveredEndsRead     atomic.Bool
 	unprovedStarts        atomic.Int64
 	coreEvents            CoreEvents
+	nativeLinks           NativeLinks
 }
 
 var _ intake.Handler = (*Engine)(nil)
@@ -122,6 +123,13 @@ func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 }
 
 func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if issue, ok := fact.(intake.DispatchIssue); ok && e.usesNativeLinks(issue.Key) {
+		if err := e.noteFactLinkDebt(ctx, tx, issue); err != nil {
+			return intake.Result{}, err
+		}
+		issue.Links, issue.LinksKnown = nil, false
+		fact = issue
+	}
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
