@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/state/state.go b/packages/envoy/internal/fanout/state/state.go
 --- a/packages/envoy/internal/fanout/state/state.go
 +++ b/packages/envoy/internal/fanout/state/state.go
-@@ -116,7 +116,7 @@
+@@ -120,7 +120,7 @@
  	case err != nil:
  		return Answer{Outcome: Unknown}, err
  	case previous.Began == nil:
