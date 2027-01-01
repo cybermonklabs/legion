@@ -2361,7 +2361,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
   A leader can also name an older record of a group than the newest, or none.
-  So each process remembers the newest good record of each group that it has read, over all its connections (`rolestore.Seen`, `roles.GroupMemory`, `roles.JoinedMemory`), and follows an older one only if that notes a later loss or a later restore: a group with two sides would have two holders of a role.
+  So each process remembers what each store said last of each group, the highest number and the latest loss and restore, over all its connections (`rolestore.Seen`, `roles.GroupMemory`), and follows an older record only if that notes a later loss or a later restore: a group with two sides would have two holders of a role.
+  For the same reason it refuses two records that it reads one after the other, if nobody can know which of them is later.
   A new process has nothing to compare, and follows what the leader names.
   Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
 
@@ -2378,7 +2379,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A record's text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
 
 - The record that says which side serves a group lies in two buckets, since without it no role of the group is served.
-  Each record has a number, one higher at each write, and every reader asks one function, `roles.JoinGroup`, which of the two counts: with two answers to that question the listener and the service could both serve a role.
+  Each record has a number, higher at each write, and every reader asks one function, `roles.JoinGroup`, which of the two counts: with two answers to that question the listener and the service could both serve a role.
   `rolestore.GroupReader` reads them for a program that writes no record, such as a listener, and no program uses it yet.
   The loss of one bucket stops nothing, and the next minute pass writes the record there again.
   Where nobody can know which of the two is later, nobody serves the group, and only a person writes the record again after a loss of both.

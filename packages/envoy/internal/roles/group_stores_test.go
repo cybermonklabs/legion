@@ -117,41 +117,42 @@ func TestALowerNumberThanBeforeIsFollowedOnlyWithALaterNote(t *testing.T) {
 		{"none with a later restore", GroupAnswer{}, on(GroupListener, 0, restored(later)), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var memory JoinedMemory
-			asked := memory.Ask(bus.RoleGroupRest)
-			if got := memory.Ask(bus.RoleGroupRest)(seen, seen); !got.Whole {
+			var memory GroupMemory
+			asked := memory.Join(bus.RoleGroupRest)
+			if got := memory.Join(bus.RoleGroupRest)(seen, seen); !got.Whole {
 				t.Fatalf("the first answers are joined to %+v", got)
 			}
 			want := JoinGroup(tc.first, tc.second)
-			if got := memory.Ask(bus.RoleGroupSmall)(tc.first, tc.second); !got.Group.Equal(want.Group) {
+			if got := memory.Join(bus.RoleGroupSmall)(tc.first, tc.second); !got.Group.Equal(want.Group) {
 				t.Errorf("the other group is judged by this one: %+v", got)
 			}
 			if got := asked(tc.first, tc.second); !got.Group.Equal(want.Group) {
 				t.Errorf("answers that were asked for before the first ones came are joined to %+v, want %+v", got, want)
 			}
+			want.Group = want.Group.noting(seen.Group)
 			if !tc.follows {
 				want = JoinedGroup{}
 			}
-			if got := memory.Ask(bus.RoleGroupRest)(tc.first, tc.second); !got.Group.Equal(want.Group) || got.Whole != want.Whole || got.Unread {
+			if got := memory.Join(bus.RoleGroupRest)(tc.first, tc.second); !got.Group.Equal(want.Group) || got.Whole != want.Whole || got.Unread {
 				t.Errorf("the answers are joined to %+v, want %+v", got, want)
 			}
 		})
 	}
 	t.Run("a number that nobody was served by", func(t *testing.T) {
-		var memory JoinedMemory
-		if got := memory.Ask(bus.RoleGroupRest)(on(GroupListener, 9), on(GroupService, 9)); got.Group.Side != "" {
+		var memory GroupMemory
+		if got := memory.Join(bus.RoleGroupRest)(on(GroupListener, 9), on(GroupService, 9)); got.Group.Side != "" {
 			t.Fatalf("two sides under one number are joined to %+v", got)
 		}
-		if got := memory.Ask(bus.RoleGroupRest)(on(GroupService, 8), on(GroupService, 8)); got.Group.Side != "" {
+		if got := memory.Join(bus.RoleGroupRest)(on(GroupService, 8), on(GroupService, 8)); got.Group.Side != "" {
 			t.Errorf("then a lower number is followed: %+v", got)
 		}
 	})
 	t.Run("a lower number that was followed", func(t *testing.T) {
-		var memory JoinedMemory
-		memory.Ask(bus.RoleGroupRest)(seen, seen)
+		var memory GroupMemory
+		memory.Join(bus.RoleGroupRest)(seen, seen)
 		back := on(GroupListener, 2, lost(later))
 		for range 2 {
-			if got := memory.Ask(bus.RoleGroupRest)(back, back); !got.Group.Equal(back.Group) {
+			if got := memory.Join(bus.RoleGroupRest)(back, back); !got.Group.Equal(back.Group.noting(seen.Group)) {
 				t.Errorf("a lower number with a later loss is joined to %+v", got)
 			}
 		}
@@ -179,7 +180,7 @@ func TestOneStoresMemoryGoesByTheNumberWhereARecordHasOne(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return memory.Ask(bus.RoleGroupSmall)(revision, text)
+				return hears(&memory, bus.RoleGroupSmall, revision, text)
 			}
 			if err := say(9, on(GroupService, 7)); err != nil {
 				t.Fatalf("the first record is judged as %v", err)

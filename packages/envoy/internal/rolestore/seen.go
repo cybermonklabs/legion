@@ -10,16 +10,19 @@ import (
 )
 
 // Seen is what one process has read at the leader, over all its connections: the good values of the leases
-// (SeenLeases), and the newest good record of each group, in each of its stores (roles.GroupMemory) and of both
-// (roles.JoinedMemory). A server that searches wrongly can name an older record of a key, or none, and says nothing
-// of it.
+// (SeenLeases), and the records of the groups (roles.GroupMemory). A server that searches wrongly can name an older
+// record of a key, or none, and says nothing of it.
 type Seen struct {
 	now    func() time.Time
 	leases SeenLeases
-	groups [len(groupBuckets)]roles.GroupMemory
-	joined roles.JoinedMemory
+	groups roles.GroupMemory
 
 	groupsWritten atomic.Bool
+}
+
+// judges is what Bucket.ask is for one of the stores of the groups' records.
+func (s *Seen) judges(store int) func(key string) func(revision uint64, value []byte) error {
+	return func(key string) func(uint64, []byte) error { return s.groups.Ask(store, key) }
 }
 
 // NewSeen is the memory of a process that has seen nothing yet.

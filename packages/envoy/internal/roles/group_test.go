@@ -161,6 +161,15 @@ func TestTheKeysOfTheGroupsAreNoClaims(t *testing.T) {
 	}
 }
 
+// hears gives m what the first store alone says, as a read of both stores does.
+func hears(m *GroupMemory, key string, revision uint64, text []byte) error {
+	join, err := m.Join(key), m.Ask(0, key)(revision, text)
+	if group, unreadable := DecodeGroup(key, text); err == nil && unreadable == nil {
+		join(GroupAnswer{Said: GroupGood, Revision: revision, Group: group}, GroupAnswer{Said: GroupUnread})
+	}
+	return err
+}
+
 func TestAnOlderRecordOfAGroupIsFollowedOnlyWithALaterNote(t *testing.T) {
 	early, late := time.UnixMilli(1798387100000).UTC(), time.UnixMilli(1798387200000).UTC()
 	seen := Group{Side: GroupService, LeasesLostAt: early, RestoredAt: early}
@@ -198,20 +207,20 @@ func TestAnOlderRecordOfAGroupIsFollowedOnlyWithALaterNote(t *testing.T) {
 				}
 				return text
 			}
-			asked := memory.Ask(bus.RoleGroupRest)
-			if err := memory.Ask(bus.RoleGroupRest)(9, text(&seen)); err != nil {
+			asked := memory.Ask(0, bus.RoleGroupRest)
+			if err := hears(&memory, bus.RoleGroupRest, 9, text(&seen)); err != nil {
 				t.Fatalf("the first record is judged as %v", err)
 			}
-			if err := memory.Ask(bus.RoleGroupSmall)(tc.revision, text(tc.group)); err != nil {
+			if err := hears(&memory, bus.RoleGroupSmall, tc.revision, text(tc.group)); err != nil {
 				t.Errorf("the other group's record is judged by this one: %v", err)
 			}
 			if err := asked(tc.revision, text(tc.group)); err != nil {
 				t.Errorf("a record that was asked for before the first one came is judged as %v", err)
 			}
-			if err := memory.Ask(bus.RoleGroupRest)(8, text(&seen)); !errors.Is(err, ErrOlderGroup) && tc.revision >= 9 {
-				t.Errorf("the memory lost the newest record: %v", err)
+			if err := memory.Ask(1, bus.RoleGroupRest)(tc.revision, text(tc.group)); err != nil {
+				t.Errorf("the other store's record is judged by this one's: %v", err)
 			}
-			if err := memory.Ask(bus.RoleGroupRest)(tc.revision, text(tc.group)); !errors.Is(err, tc.want) {
+			if err := hears(&memory, bus.RoleGroupRest, tc.revision, text(tc.group)); !errors.Is(err, tc.want) {
 				t.Errorf("the record is judged as %v, want %v", err, tc.want)
 			}
 		})
