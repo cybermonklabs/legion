@@ -566,26 +566,19 @@ func TestShapesReportOfADryRunNamesEachPlannedStepWithNoRecord(t *testing.T) {
 	}
 }
 
-func TestShapesReportTakesTheVerdictOfARunWhoseJobEndedBeforeItsCopysCheckOnceTheCheckIsIn(t *testing.T) {
+func TestShapesReportTakesTheVerdictOfARunWhoseJobEndedWithAndWithoutARecallCheck(t *testing.T) {
 	runs := []testRun{withRecall(specRun(t, "prod-32", 7176.50, passingLines()), recallNone), specRun(t, "large-48", 9204.14, passingLines())}
-	report := func(recall bool) shapeResult {
+	for _, recall := range []bool{false, true} {
 		root := t.TempDir()
 		flags := []string{"-table", writeTable(t, root, specLadders, specTableShapes()), "-job-ended", filepath.Join(root, "prod-32-0") + "=failed after its step 2"}
 		if recall {
 			flags = append(flags, "-recall", testCopy+"="+writeRecall(t, root, "scratch-large-48-1", testCommit, true))
 		}
 		sum, _ := runShapesReportIn(t, root, flags, runs...)
-		if p := shapeNamed(t, sum, "prod-32"); !recall && !slices.Contains(sum.Pending, "prod-32") {
-			t.Fatalf("pending = %v, prod-32's run pending %q, want prod-32 pending on its copy's check", sum.Pending, p.Runs[0].Pending)
+		if p := shapeNamed(t, sum, "prod-32"); p.CountedPasses != 1 || p.Stopped != "" || p.Out || p.Runs[0].Pending != "" || len(p.Runs[0].Lost) == 0 {
+			t.Errorf("with its copy's check given %v: prod-32 counted passes %d stopped %q out %v pending %q lost %v, want its step-2 readings' verdict taken, a pass, no stop and its lost readings posted",
+				recall, p.CountedPasses, p.Stopped, p.Out, p.Runs[0].Pending, p.Runs[0].Lost)
 		}
-		return shapeNamed(t, sum, "prod-32")
-	}
-	if p := report(false); p.CountedPasses != 0 || p.Stopped != "" || p.Out || len(p.Runs[0].Lost) == 0 {
-		t.Fatalf("before the check: prod-32 counted passes %d stopped %q out %v lost %v, want its verdict waiting on the check, no stop and its lost readings posted",
-			p.CountedPasses, p.Stopped, p.Out, p.Runs[0].Lost)
-	}
-	if p := report(true); p.CountedPasses != 1 || p.Stopped != "" || p.Runs[0].Pending != "" {
-		t.Fatalf("after the check: prod-32 counted passes %d stopped %q pending %q, want its step-2 readings' verdict taken: a pass", p.CountedPasses, p.Stopped, p.Runs[0].Pending)
 	}
 }
 
@@ -806,7 +799,7 @@ func TestShapesReportNamesTheCheapestPassingShapeWithNoRecallCheck(t *testing.T)
 }
 
 func TestShapesReportSaysThatNoRecallCheckRan(t *testing.T) {
-	const said = "recall check: not run in this rehearsal"
+	const said = "no recall check ran, the plan asks for none, and recall was not measured at this size"
 	run := withRecall(on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1), recallNone)
 	root := t.TempDir()
 	if sum, err := runShapesReportIn(t, root, []string{"-recall-not-gating", "-rehearsal", "a first try", "-no-recall-check"}, run); sum.RecallCheck != said {
@@ -819,27 +812,8 @@ func TestShapesReportSaysThatNoRecallCheckRan(t *testing.T) {
 	md := string(b)
 	_, checks, _ := strings.Cut(md, "## Recall checks")
 	checks, _, _ = strings.Cut(checks, "\n## ")
-	if d := reportDecision(t, filepath.Join(root, "out")); !strings.Contains(d, said) || !strings.Contains(checks, said) || strings.Contains(md, "has given no record") {
+	if d := reportDecision(t, filepath.Join(root, "out")); !strings.Contains(d, said) || !strings.Contains(strings.ToLower(checks), said) || strings.Contains(md, "has given no record") {
 		t.Errorf("the decision %q and the section of the recall checks %q do not both say %q, or a check is said to have given no record", d, checks, said)
-	}
-	record := filepath.Join(root, "record.json")
-	if err := os.WriteFile(record, []byte(`{"instance": "scratch-a-0", "server_commit": "`+testCommit+`", "ended_at": "2026-12-01T20:30:00Z", "exit_status": 0, "outcome": "pass"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for name, test := range map[string]struct {
-		flags []string
-		want  string
-	}{
-		"a report of counted runs":   {[]string{"-no-recall-check"}, "-rehearsal"},
-		"a dry run, no rehearsal":    {[]string{"-recall-not-gating", "-no-recall-check"}, "-rehearsal"},
-		"a rehearsal with a record":  {[]string{"-recall-not-gating", "-rehearsal", "a first try", "-no-recall-check", "-recall", testCopy + "=" + record}, "-recall"},
-		"a gating rehearsal's check": {[]string{"-rehearsal", "a first try", "-no-recall-check"}, "-recall-not-gating"},
-	} {
-		root := t.TempDir()
-		args := append(append([]string{"-out", filepath.Join(root, "out")}, test.flags...), runArgs(t, root, []testRun{run})...)
-		if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), "-no-recall-check") || !strings.Contains(err.Error(), test.want) {
-			t.Errorf("%s: -no-recall-check answered %v, want a refusal that names it and %s", name, err, test.want)
-		}
 	}
 }
 
@@ -1090,10 +1064,13 @@ func TestShapesReportCountsTheRunsOfACheckStoppedAtItsLimitUnlessOneAtItsServerC
 }
 
 func TestShapesReportGivesTheSecondRunToTheCheapestPassWithAVerdictAndALaterPassItsOwn(t *testing.T) {
-	pendingA := withRecall(on(shared("a", 3000, passingLines()), testDump1, "copy-aprime", "first", 1), recallNone)
+	pendingA := on(shared("a", 3000, withLine(passingLines(), lineAt(measureRunReadyToStart, 12, tenfoldBoundHours))), testDump1, "copy-aprime", "first", 1)
+	ready := at(t, testDump1).Add(2 * time.Hour)
+	pendingA.files = map[string]any{shapeRecordFile: map[string]any{"copy_build_started_at": testDump1, "copy_ready_at": ready.Format(time.RFC3339),
+		"run_started_at": ready.Add(10 * time.Hour).Format(time.RFC3339)}}
 	b := on(shared("b", 3500, passingLines()), testDump1, testCopy, "first", 1)
 	if sum, _ := runShapesReportOn(t, pendingA, b); !slices.Equal(sum.SecondRuns, []string{"b"}) || !slices.Contains(sum.Pending, "a") {
-		t.Fatalf("second_runs=%v pending=%v, want b's second run: a, waiting on its check, holds none back", sum.SecondRuns, sum.Pending)
+		t.Fatalf("second_runs=%v pending=%v, want b's second run: a, waiting on its harness fault, holds none back", sum.SecondRuns, sum.Pending)
 	}
 	alone := func(name string, regional float64, lines []measure, dump, copyID, kind string, wave int) testRun {
 		r := on(testRun{shape: name, c: shapeAlone, regional: regional, measures: lines}, dump, copyID, kind, wave)
@@ -1797,8 +1774,8 @@ func TestShapesReportDecidesAClonesRunsByTheCheckOfTheCopyItClones(t *testing.T)
 	if s := of(recallMissed, cloned...); s.CountedPasses+s.CountedFails != 0 || !s.Runs[0].Void || s.Runs[0].VoidClass != voidRecall {
 		t.Errorf("the checked copy missed: the clone's run is void=%v class=%q and counts %d, want it void for the miss", s.Runs[0].Void, s.Runs[0].VoidClass, s.CountedPasses+s.CountedFails)
 	}
-	if s := of(""); s.CountedPasses != 0 || s.Runs[0].Pending == "" {
-		t.Errorf("a copy that no flag calls a clone counts %d passes with no check of its own (pending %q), want it pending", s.CountedPasses, s.Runs[0].Pending)
+	if s := of(recallMissed); s.CountedPasses != 1 || s.Runs[0].Void {
+		t.Errorf("a copy that no flag calls a clone counts %d passes, void %q, want its run to stand whatever the other copy's check gave", s.CountedPasses, s.Runs[0].VoidReasons)
 	}
 }
 
@@ -2420,42 +2397,6 @@ func TestShapesReportCountsNoRunWithoutItsVersionPass(t *testing.T) {
 	}
 }
 
-func TestShapesReportHoldsARunsVerdictUntilItsCopysCheckOnItsDumpPassed(t *testing.T) {
-	runs := []testRun{shared("a", 3000, passingLines()), shared("a", 3000, passingLines())}
-	b := on(shared("b", 3500, passingLines()), testDump1, "copy-aprime", "first", 1)
-	for name, c := range map[string]struct {
-		more   func(root string) []string
-		passes int
-	}{
-		"no check": {func(string) []string { return nil }, 0},
-		"the copy's check on the next dump alone": {func(root string) []string {
-			return []string{"-run", writeTestRun(t, root, 3, on(shared("a", 3000, passingLines()), testDump2, testCopy, "second", 1)),
-				"-recall", testCopy + "=" + writeRecall(t, root, "scratch-a-3", testCommit, true)}
-		}, 1},
-	} {
-		root := t.TempDir()
-		args := append(testReportFlags(t, root), "-out", filepath.Join(root, "out"), "-run", writeTestRun(t, root, 0, runs[0]), "-run", writeTestRun(t, root, 1, runs[1]),
-			"-run", writeTestRun(t, root, 2, b), "-recall", "copy-aprime="+writeRecall(t, root, "scratch-b-2", testCommit, true))
-		args = append(args, c.more(root)...)
-		if err := runShapesReport(args); err == nil {
-			t.Fatalf("%s: a shape was named though a's copy's recall check on dump 1 is not in", name)
-		}
-		sum := readShapesSummary(t, filepath.Join(root, "out"))
-		a := shapeNamed(t, sum, "a")
-		if a.CountedPasses != c.passes || a.Runs[0].Pending == "" || a.Runs[1].Pending == "" || a.Runs[0].Void || !slices.Equal(sum.Pending, []string{"a"}) || slices.Contains(sum.Rerun, "a") {
-			t.Fatalf("%s: a counted passes %d, pending %q, void %v, pending shapes %v, rerun %v, want a's dump-1 runs pending, neither counted nor void, a waiting on the check, and %d counted",
-				name, a.CountedPasses, a.Runs[0].Pending, a.Runs[0].Void, sum.Pending, sum.Rerun, c.passes)
-		}
-		if s := shapeNamed(t, sum, "b"); s.CountedPasses != 1 {
-			t.Fatalf("%s: b counted passes %d, want 1: its copy's check on its dump passed", name, s.CountedPasses)
-		}
-	}
-	sum, err := runShapesReportOn(t, append(runs, b)...)
-	if err != nil || sum.Named == nil || *sum.Named != "a" {
-		t.Fatalf("named = %v, err %v, want a once its copy's check on its dump passed", sum.Named, err)
-	}
-}
-
 func TestShapesReportVoidsEveryRunOfACopyOnTheCommitItsRecallMissed(t *testing.T) {
 	embedder := withLine(passingLines(), voidLine("void.embed.query.p95", measureFail))
 	sum, _ := runShapesReportOn(t,
@@ -2847,9 +2788,9 @@ func TestShapesReportTakesTheRecallHostAtTheHeadsBuildNeverTheBaseControl(t *tes
 	}
 }
 
-func TestShapesReportJudgesTheBasesControlWithoutWaitingForTheRecallCheck(t *testing.T) {
+func TestShapesReportJudgesTheBasesControlWhateverItsCopysRecallCheckGave(t *testing.T) {
 	sum, _ := runShapesReportOn(t,
-		withRecall(on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1), recallNone),
+		withRecall(on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1), recallMissed),
 		on(shared("delay", 4060, passingLines()), testDump1, testCopy, "control-delay", 1),
 		on(shared("base", 4060, passingLines()), testDump1, testCopy, "control", 1),
 	)
@@ -2858,10 +2799,10 @@ func TestShapesReportJudgesTheBasesControlWithoutWaitingForTheRecallCheck(t *tes
 		controls[c.Name] = c
 	}
 	if base := controls["base"]; base.Pending != "" || base.Void || !base.Passes {
-		t.Fatalf("the base's control: pending %q, void %v, passes %v, want its verdict, a pass, though its copy's recall check is not in: it runs main's build", base.Pending, base.Void, base.Passes)
+		t.Fatalf("the base's control: pending %q, void %v, passes %v, want its verdict, a pass, though its copy's recall check missed: it runs main's build", base.Pending, base.Void, base.Passes)
 	}
-	if controls["delay"].Pending == "" || shapeNamed(t, sum, "a").Runs[0].Pending == "" {
-		t.Fatalf("the head's control pending %q, a's run pending %q, want both waiting on the recall check", controls["delay"].Pending, shapeNamed(t, sum, "a").Runs[0].Pending)
+	if !controls["delay"].Void || !shapeNamed(t, sum, "a").Runs[0].Void {
+		t.Fatalf("the head's control void %v, a's run void %v, want both void for the miss", controls["delay"].Void, shapeNamed(t, sum, "a").Runs[0].Void)
 	}
 }
 

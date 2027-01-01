@@ -75,7 +75,7 @@ func TestCampaignStartsNoRunUntilTheOwnerRulesOnACauseOutsideTheShape(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newTestCampaign(t, nil)
-			testDegradedCauses(t, filepath.Dir(argAfter(c.start, "-dry-run-alone")), tc.counts)
+			testDegradedCauses(t, filepath.Dir(argAfter(c.start, "-dry-run-shared")), tc.counts)
 			err := c.run(c.start...)
 			if !tc.waits {
 				if err != nil || len(c.cluster.creates) == 0 {
@@ -112,7 +112,7 @@ func TestCampaignStartsNoRunUntilTheOwnerRulesOnACauseOutsideTheShape(t *testing
 func TestBusySearchesSpendTheOutsideShapeBudget(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, nil)
-	testDegradedCauses(t, filepath.Dir(argAfter(tc.start, "-dry-run-alone")), map[string]int64{searchClassBusy: 22})
+	testDegradedCauses(t, filepath.Dir(argAfter(tc.start, "-dry-run-shared")), map[string]int64{searchClassBusy: 22})
 	err := tc.run(tc.start...)
 	var exit exitStatusError
 	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "busy") || len(tc.cluster.creates) != 0 {
@@ -120,83 +120,68 @@ func TestBusySearchesSpendTheOutsideShapeBudget(t *testing.T) {
 	}
 }
 
-func TestPaidCampaignNeedsBothCountedDryRunHalvesAndEveryReading(t *testing.T) {
+func TestPaidCampaignNeedsSeedSharedsCountedRunAndEveryReading(t *testing.T) {
 	t.Parallel()
-	for _, broken := range []string{"complete", "missing alone", "missing shared", "not counted", "deciding reading", "void reading", "outside share", "no search route", "restarts without a record", "no planned step"} {
+	for _, broken := range []string{"complete", "missing", "not counted", "deciding reading", "void reading", "outside share", "no search route", "restarts without a record", "no planned step"} {
 		t.Run(broken, func(t *testing.T) {
 			t.Parallel()
 			tc := newTestCampaign(t, nil)
-			tc.start = dropFlags(tc.start, "-dry-run-alone", "-dry-run-shared")
+			tc.start = dropFlags(tc.start, "-dry-run-shared")
 			var flags []string
-			for _, half := range []string{"alone", "shared"} {
-				if broken == "missing "+half {
-					continue
-				}
-				dir := filepath.Join(t.TempDir(), half)
-				if err := os.MkdirAll(dir, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				lines := []measure{
-					{ID: measureDBCPUP95, State: measureFail, Gated: true},
-					{ID: measureDBCPUMax, State: measurePass, Gated: true},
-					{ID: "family.search.read.p95", State: measurePass, Gated: true},
-					{ID: "family.search.read.p99", State: measurePass, Gated: true},
-					{ID: "family.search.read.5xx_rate", State: measurePass, Gated: true},
-					{ID: "route.GET /api/v1/search.p95", State: measurePass, Gated: true},
-					{ID: "route.GET /api/v1/search.p99", State: measurePass, Gated: true, Basis: &measureBasis{Total: 1000}},
-					{ID: "route.GET /api/v1/search.5xx_rate", State: measurePass, Gated: true},
-					{ID: "route.GET /api/v1/search.degraded.busy", State: measurePass, Value: new(0.0)},
-					{ID: "void.disk.write_limit", State: measurePass},
-					{ID: "void.search.graph_not_walkable", State: measurePass},
-					{ID: "void.dispatch.server.cpu_p95", State: measurePass},
-					{ID: "void.embed.query.p50", State: measurePass},
-					{ID: "void.embed.query.p95", State: measurePass},
-					{ID: "void.embed.query.p99", State: measurePass},
-					{ID: "void.embed.vectors_dropped", State: measurePass},
-					{ID: "void.search.cold_graph", State: measurePass},
-					{ID: "void.server_metrics", State: measurePass},
-					{ID: "void.search.GET /api/v1/search.request_lines", State: measurePass},
-					{ID: "route.GET /api/v1/search.degraded.embedder_unavailable", State: measurePass, Value: new(0.0)},
-					{ID: "route.GET /api/v1/search.degraded.meaning_timeout", State: measurePass, Value: new(0.0)},
-					{ID: "route.GET /api/v1/search.degraded.other", State: measurePass, Value: new(0.0)},
-				}
-				if half == "alone" {
-					switch broken {
-					case "deciding reading":
-						lines[2].State = measureUnmeasured
-					case "void reading":
-						lines[9].State = measureUnmeasured
-					case "outside share":
-						lines[8].Value = new(22.0)
-					}
-					if broken == "no search route" {
-						lines = slices.DeleteFunc(lines, func(m measure) bool { return strings.HasPrefix(m.ID, "route.") })
-					}
-				}
-				if err := writeIndentedJSON(filepath.Join(dir, reportFile), report{Measures: lines}); err != nil {
-					t.Fatal(err)
-				}
-				name, c := "ep-32-cache", shapeAlone
-				if half == "shared" {
-					name, c = "seed-shared", shapeShared
-				}
-				run := shapeRun{Dir: dir, Counted: broken != "not counted", Record: shapeRunRecord{Kind: shapeKindFirst},
-					Planned: []string{shapeRecordFile, afterHourFile, "prewarm-restart.json", "prewarm-restart-2.json"}}
-				if half == "alone" {
-					switch broken {
-					case "restarts without a record":
-						run.Lacks = run.Planned[2:]
-					case "no planned step":
-						run.Planned = nil
-					}
-				}
-				sum := shapesSummary{Shapes: []shapeResult{{Name: name, Case: c, Runs: []shapeRun{run}}}}
-				file := filepath.Join(dir, shapesReportFile)
-				if err := writeIndentedJSON(file, sum); err != nil {
-					t.Fatal(err)
-				}
-				testDryRunFinalListing(t, file)
-				flags = append(flags, "-dry-run-"+half, file)
+			dir := t.TempDir()
+			lines := []measure{
+				{ID: measureDBCPUP95, State: measureFail, Gated: true},
+				{ID: measureDBCPUMax, State: measurePass, Gated: true},
+				{ID: "family.search.read.p95", State: measurePass, Gated: true},
+				{ID: "family.search.read.p99", State: measurePass, Gated: true},
+				{ID: "family.search.read.5xx_rate", State: measurePass, Gated: true},
+				{ID: "route.GET /api/v1/search.p95", State: measurePass, Gated: true},
+				{ID: "route.GET /api/v1/search.p99", State: measurePass, Gated: true, Basis: &measureBasis{Total: 1000}},
+				{ID: "route.GET /api/v1/search.5xx_rate", State: measurePass, Gated: true},
+				{ID: "route.GET /api/v1/search.degraded.busy", State: measurePass, Value: new(0.0)},
+				{ID: "void.disk.write_limit", State: measurePass},
+				{ID: "void.search.graph_not_walkable", State: measurePass},
+				{ID: "void.dispatch.server.cpu_p95", State: measurePass},
+				{ID: "void.embed.query.p50", State: measurePass},
+				{ID: "void.embed.query.p95", State: measurePass},
+				{ID: "void.embed.query.p99", State: measurePass},
+				{ID: "void.embed.vectors_dropped", State: measurePass},
+				{ID: "void.search.cold_graph", State: measurePass},
+				{ID: "void.server_metrics", State: measurePass},
+				{ID: "void.search.GET /api/v1/search.request_lines", State: measurePass},
+				{ID: "route.GET /api/v1/search.degraded.embedder_unavailable", State: measurePass, Value: new(0.0)},
+				{ID: "route.GET /api/v1/search.degraded.meaning_timeout", State: measurePass, Value: new(0.0)},
+				{ID: "route.GET /api/v1/search.degraded.other", State: measurePass, Value: new(0.0)},
+			}
+			switch broken {
+			case "deciding reading":
+				lines[2].State = measureUnmeasured
+			case "void reading":
+				lines[9].State = measureUnmeasured
+			case "outside share":
+				lines[8].Value = new(22.0)
+			case "no search route":
+				lines = slices.DeleteFunc(lines, func(m measure) bool { return strings.HasPrefix(m.ID, "route.") })
+			}
+			if err := writeIndentedJSON(filepath.Join(dir, reportFile), report{Measures: lines}); err != nil {
+				t.Fatal(err)
+			}
+			run := shapeRun{Dir: dir, Counted: broken != "not counted", Record: shapeRunRecord{Kind: shapeKindFirst},
+				Planned: []string{shapeRecordFile, afterHourFile, "prewarm-restart.json", "prewarm-restart-2.json"}}
+			switch broken {
+			case "restarts without a record":
+				run.Lacks = run.Planned[2:]
+			case "no planned step":
+				run.Planned = nil
+			}
+			sum := shapesSummary{Shapes: []shapeResult{{Name: "seed-shared", Case: shapeShared, Runs: []shapeRun{run}}}}
+			file := filepath.Join(dir, shapesReportFile)
+			if err := writeIndentedJSON(file, sum); err != nil {
+				t.Fatal(err)
+			}
+			testDryRunFinalListing(t, file)
+			if broken != "missing" {
+				flags = append(flags, "-dry-run-shared", file)
 			}
 			err := tc.run(append(tc.start, flags...)...)
 			if broken == "complete" {
@@ -207,15 +192,14 @@ func TestPaidCampaignNeedsBothCountedDryRunHalvesAndEveryReading(t *testing.T) {
 				t.Fatalf("%s: %v, creates %v; want refusal before any create", broken, err, tc.cluster.creates)
 			}
 			for _, want := range map[string][]string{
-				"missing alone":             {"alone half", "ep-32-cache", "shapes-report"},
-				"missing shared":            {"shared half", "seed-shared", "shapes-report"},
-				"not counted":               {"alone half", "ep-32-cache", "counted"},
-				"deciding reading":          {"alone half", "ep-32-cache", "family.search.read.p95"},
-				"void reading":              {"alone half", "ep-32-cache", "void.disk.write_limit"},
-				"no search route":           {"alone half", "ep-32-cache", "route.*.p99"},
-				"outside share":             {"alone", "ep-32-cache", "busy"},
-				"restarts without a record": {"alone half", "ep-32-cache", "prewarm-restart.json, prewarm-restart-2.json"},
-				"no planned step":           {"alone half", "ep-32-cache", "nothing names its planned steps"},
+				"missing":                   {"-dry-run-shared", "seed-shared", "shapes-report"},
+				"not counted":               {"shared half", "seed-shared", "counted"},
+				"deciding reading":          {"shared half", "seed-shared", "family.search.read.p95"},
+				"void reading":              {"shared half", "seed-shared", "void.disk.write_limit"},
+				"no search route":           {"shared half", "seed-shared", "route.*.p99"},
+				"outside share":             {"shared", "seed-shared", "busy"},
+				"restarts without a record": {"shared half", "seed-shared", "prewarm-restart.json, prewarm-restart-2.json"},
+				"no planned step":           {"shared half", "seed-shared", "nothing names its planned steps"},
 			}[broken] {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("%s: the refusal %q does not name %q", broken, err, want)
@@ -225,75 +209,67 @@ func TestPaidCampaignNeedsBothCountedDryRunHalvesAndEveryReading(t *testing.T) {
 	}
 }
 
-func TestCampaignKeepsBothDryRunHalvesOutsideTheirSourceDirectories(t *testing.T) {
+func TestCampaignKeepsItsDryRunReportsOutsideTheirSourceDirectories(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, nil)
-	root := filepath.Dir(argAfter(tc.start, "-dry-run-alone"))
+	root := filepath.Dir(argAfter(tc.start, "-dry-run-shared"))
 	testDegradedCauses(t, root, map[string]int64{searchClassBusy: 22})
 	var exit exitStatusError
 	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitWaits {
 		t.Fatalf("the outside-shape wait: %v", err)
 	}
 	st := tc.stateNow()
-	if st.Config.DryRunAlone == argAfter(tc.start, "-dry-run-alone") || st.Config.DryRunShared == argAfter(tc.start, "-dry-run-shared") {
-		t.Fatal("the campaign still depends on the dry-run halves' source files")
+	if st.Config.RehearsalReport == argAfter(tc.start, "-rehearsal-report") || st.Config.DryRunShared == argAfter(tc.start, "-dry-run-shared") {
+		t.Fatal("the campaign still depends on the dry-run reports' source files")
 	}
-	for _, half := range []string{"alone", "shared"} {
-		if err := os.RemoveAll(filepath.Join(root, "dry-run-"+half)); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Remove(filepath.Join(root, "dry-run-"+half+".json")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Remove(filepath.Join(root, "instances-after.json")); err != nil {
+	if err := os.RemoveAll(filepath.Join(root, "dry-run-shared")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Config.dryRunHalves(); err != nil {
+	for _, name := range []string{"dry-run-shared.json", "instances-after.json"} {
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := readCampaignDryRunShared(st.Config.DryRunShared); err != nil {
 		t.Fatalf("the campaign lost its stored dry-run readings: %v", err)
 	}
 }
 
 func TestDryRunCompletenessRefusesAnOverScheduledMinuteWithoutVoidingIt(t *testing.T) {
 	t.Parallel()
-	for _, half := range []string{"alone", "shared"} {
-		for _, source := range []string{"replay", "neighbour"} {
-			if source == "neighbour" && half == "alone" {
-				continue
-			}
-			for _, share := range []float64{1.04, 1.06} {
-				t.Run(fmt.Sprintf("%s/%s/%.2f", half, source, share), func(t *testing.T) {
-					t.Parallel()
-					tc := newTestCampaign(t, nil)
-					file := argAfter(tc.start, "-dry-run-"+half)
-					var sum shapesSummary
-					if err := readJSONFile(file, &sum); err != nil {
+	for _, source := range []string{"replay", "neighbour"} {
+		for _, share := range []float64{1.04, 1.06} {
+			t.Run(fmt.Sprintf("%s/%.2f", source, share), func(t *testing.T) {
+				t.Parallel()
+				tc := newTestCampaign(t, nil)
+				file := argAfter(tc.start, "-dry-run-shared")
+				var sum shapesSummary
+				if err := readJSONFile(file, &sum); err != nil {
+					t.Fatal(err)
+				}
+				run := &sum.Shapes[0].Runs[0]
+				var f map[string]any
+				b, _ := json.Marshal(run)
+				if err := json.Unmarshal(b, &f); err != nil {
+					t.Fatal(err)
+				}
+				f["schedule_over"] = []map[string]any{{"source": source, "minute": 7, "share": share}}
+				b, _ = json.Marshal(f)
+				if err := json.Unmarshal(b, run); err != nil {
+					t.Fatal(err)
+				}
+				if err := writeIndentedJSON(file, sum); err != nil {
+					t.Fatal(err)
+				}
+				_, err := readCampaignDryRunShared(argAfter(tc.start, "-dry-run-shared"))
+				if share == 1.04 {
+					if err != nil {
 						t.Fatal(err)
 					}
-					run := &sum.Shapes[0].Runs[0]
-					var f map[string]any
-					b, _ := json.Marshal(run)
-					if err := json.Unmarshal(b, &f); err != nil {
-						t.Fatal(err)
-					}
-					f["schedule_over"] = []map[string]any{{"source": source, "minute": 7, "share": share}}
-					b, _ = json.Marshal(f)
-					if err := json.Unmarshal(b, run); err != nil {
-						t.Fatal(err)
-					}
-					if err := writeIndentedJSON(file, sum); err != nil {
-						t.Fatal(err)
-					}
-					_, err := (campaignConfig{DryRunAlone: argAfter(tc.start, "-dry-run-alone"), DryRunShared: argAfter(tc.start, "-dry-run-shared")}).dryRunHalves()
-					if share == 1.04 {
-						if err != nil {
-							t.Fatal(err)
-						}
-					} else if err == nil || !strings.Contains(err.Error(), half) || !strings.Contains(err.Error(), "7") || !strings.Contains(err.Error(), "1.060") {
-						t.Fatalf("over-scheduled half: %v", err)
-					}
-				})
-			}
+				} else if err == nil || !strings.Contains(err.Error(), "shared") || !strings.Contains(err.Error(), "7") || !strings.Contains(err.Error(), "1.060") {
+					t.Fatalf("over-scheduled minute: %v", err)
+				}
+			})
 		}
 	}
 }
@@ -339,7 +315,7 @@ func TestDryRunCompletenessNeedsAFinalListingWithNoOwnInstance(t *testing.T) {
 			if err := writeIndentedJSON(filepath.Join(filepath.Dir(file), "instances-after.json"), after); err != nil {
 				t.Fatal(err)
 			}
-			_, err := (campaignConfig{DryRunAlone: argAfter(tc.start, "-dry-run-alone"), DryRunShared: argAfter(tc.start, "-dry-run-shared")}).dryRunHalves()
+			_, err := readCampaignDryRunShared(argAfter(tc.start, "-dry-run-shared"))
 			if broken == "none" || broken == "other campaign" {
 				if err != nil {
 					t.Fatal(err)
@@ -353,27 +329,6 @@ func TestDryRunCompletenessNeedsAFinalListingWithNoOwnInstance(t *testing.T) {
 				t.Fatalf("leftover and delete time not named: %v", err)
 			}
 		})
-	}
-}
-
-func TestBothDryRunHalvesCanUseOneCompletedCampaignReport(t *testing.T) {
-	t.Parallel()
-	tc := newTestCampaign(t, nil)
-	alone, shared := argAfter(tc.start, "-dry-run-alone"), argAfter(tc.start, "-dry-run-shared")
-	var sum, other shapesSummary
-	if err := readJSONFile(alone, &sum); err != nil {
-		t.Fatal(err)
-	}
-	if err := readJSONFile(shared, &other); err != nil {
-		t.Fatal(err)
-	}
-	sum.Shapes = append(sum.Shapes, other.Shapes...)
-	if err := writeIndentedJSON(alone, sum); err != nil {
-		t.Fatal(err)
-	}
-	cfg := campaignConfig{DryRunAlone: alone, DryRunShared: alone}
-	if _, err := cfg.dryRunHalves(); err != nil {
-		t.Fatal(err)
 	}
 }
 

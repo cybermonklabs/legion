@@ -358,7 +358,7 @@ func ruleRecalls(runs []judgedRun, recalls []shapeRecall) (voided []int) {
 		})
 		switch {
 		case m < 0:
-			r.Pending = cmp.Or(r.Pending, fmt.Sprintf("pending: its copy %s's recall check on dump %s is not in", rec.checkedCopy(), stamp(rec.DumpSnapshot)))
+			continue
 		case recalls[m].Fault == shapeRecallFaultAwaitingDryRun:
 			r.Pending = cmp.Or(r.Pending, fmt.Sprintf("pending: its copy %s's recall check on dump %s waits for a fix's dry run", rec.checkedCopy(), stamp(rec.DumpSnapshot)))
 		case recalls[m].held():
@@ -985,18 +985,8 @@ const shapesRule = "a run is void when it started more than 24 hours after its c
 	"line fails, a short run that already misses a limit failing; a counted run passes when both database CPU lines pass " +
 	"(db.cpu.p95_1m at most 0.65, db.cpu.max_1m at most 0.85), every gated search line passes (the search family's lines and the " +
 	"route lines of search routes) and its case holds (a shared shape's run recorded its neighbour load, a shape alone's recorded " +
-	"none); a shape's runs count together only on the campaign's server commit; a run of the head's build stands only once its " +
-	"copy's recall check on its dump passed, and is pending until then, and a check that missed voids every run of its copy on " +
-	"that dump, each going to the next dump and counting toward no shape's stop, while the runs of a copy whose own check passed count; no " +
-	"shape is named while a check that missed stands at the campaign's server commit, until the architect and the check's owner decide by " +
-	"hand which of the two stands; a check stopped at its limit with no form below its " +
-	"floor is no pass, but its copy's runs count, and the named shape is provisional, the recall at ten times not shown, unless a check " +
-	"at the same server commit missed, which voids those runs as it does its own copy's; a check with no result and no run left to host " +
-	"it moves its copy's runs on that dump to the next dump, late for want of a place, counting toward no stop and no hold; no " +
-	"pass on two dumps in a row, whatever its end (a miss, no result, an invalid check or a control that never fell) in any mix, stops that copy's runs for the architect, no shape stop and no " +
-	"hold, and of the prepared copy stops the campaign; a check whose control never fell below the floor, or that was invalid, holds " +
-	"its copy's runs on that dump at once, with no rerun, until a later check of that copy " +
-	"and dump replaces it; a control counts in no shape; a late run (one that could not start within 24 hours of its copy's ready time), of any kind and for any " +
+	"none); a shape's runs count together only on the campaign's server commit; a control counts in no shape; " +
+	"a late run (one that could not start within 24 hours of its copy's ready time), of any kind and for any " +
 	"cause, counts for nothing and runs on the next dump, longest waiting first, and no rule blames a shape for it; a second run " +
 	"and its two controls, which start in one wave of their case on clones of one copy, go to the next dump together where any " +
 	"of the three is late; a run whose copy's build started more than 24 hours after its dump's snapshot (the judge's copy.snapshot_to_build_hours, " +
@@ -1005,8 +995,8 @@ const shapesRule = "a run is void when it started more than 24 hours after its c
 	"death makes its runs late from their own steps; a planned run " +
 	"whose clone could not be made and patched in time, with no run, goes to the next dump, late for want of a place only where every place it could take " +
 	"was held by runs ahead of it in the order until too late for its clone and patch while its own steps would have fitted, else late from its own " +
-	"steps; a shape late on two dumps in a row, each time not for want of a place, is held (a second run late only because its case's verdicts " +
-	"waited on a recall check that counts toward no hold counting toward no hold either): it runs no more, counts as stopped and its " +
+	"steps; a shape late on two dumps in a row, each time not for want of a place, is held: " +
+	"it runs no more, counts as stopped and its " +
 	"measured prewarm times are posted, while every other shape goes on, until the database owner's ruling stops it, runs it " +
 	"first on the next dump, which makes it pending again (no dearer shape of its case named before its own counted runs " +
 	"judge it) and holds it again where it is late on two more dumps in a row, or sends its window to the window's ruling, " +
@@ -1014,7 +1004,7 @@ const shapesRule = "a run is void when it started more than 24 hours after its c
 	"derive's moved copy serves gets a restore straight onto the move's disk type on the next dump where its run there was late, " +
 	"as does every shape of a move that ended too late for its runs, with their clone, patch and prewarm after it, to start within 24 hours of " +
 	"the prepared copy's ready time; a run whose Job ended after its step 2 keeps its verdict, " +
-	"taken once its copy's check is done, and counts toward no stop; the readings it lost are posted, and the taken shape's " +
+	"and counts toward no stop; the readings it lost are posted, and the taken shape's " +
 	"run that lost some is owed once more, of its kind and on steps 1, 2 and the lost steps alone, counting as any run of the " +
 	"shape, its readings read from that run, a second loss of them holding the shape as a late hold does; a shape is out with " +
 	"a failing counted run or a stop (an " +
@@ -1036,7 +1026,20 @@ const shapesRule = "a run is void when it started more than 24 hours after its c
 	"takes, the named shape or the one -taken names, and where that shape has a counted second run, or a run owed for its " +
 	"lost readings, that fails, or is stopped, the result says so and that the owner takes a shape again"
 
-const shapesDryRunRule = "a counted campaign's, which this dry run follows but for two things: no recall check gates a verdict here, and no shape is chosen. In a counted campaign " + shapesRule
+// shapesRecallRule is said only where -recall or -host-lost is given by hand, since no campaign runs a recall check.
+const shapesRecallRule = "; a recall check's record that is given decides for its copy's runs on its dump: a check that missed voids every run of its copy on " +
+	"that dump, each going to the next dump and counting toward no shape's stop, while the runs of a copy whose own check passed count; no " +
+	"shape is named while a check that missed stands at the campaign's server commit, until the architect and the check's owner decide by " +
+	"hand which of the two stands; a check stopped at its limit with no form below its " +
+	"floor is no pass, but its copy's runs count, and the named shape is provisional, the recall at ten times not shown, unless a check " +
+	"at the same server commit missed, which voids those runs as it does its own copy's; a check with no result and no run left to host " +
+	"it moves its copy's runs on that dump to the next dump, late for want of a place, counting toward no stop and no hold; no " +
+	"pass on two dumps in a row, whatever its end (a miss, no result, an invalid check or a control that never fell) in any mix, stops that copy's runs for the architect, no shape stop and no " +
+	"hold, and of the prepared copy stops the campaign; a check whose control never fell below the floor, or that was invalid, holds " +
+	"its copy's runs on that dump at once, with no rerun, until a later check of that copy " +
+	"and dump replaces it; a second run late only because its case's verdicts waited on a recall check that counts toward no hold counts toward no hold either"
+
+const shapesDryRunRule = "a counted campaign's, which this dry run follows, but no shape is chosen. In a counted campaign " + shapesRule
 
 var shapeReadingPrefixes = []string{"db.", "search."}
 
@@ -1899,6 +1902,11 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 		return sum, err
 	}
 	sum.Recalls = recalls
+	if len(recalls)+len(in.hostLost) == 0 {
+		sum.RecallCheck = noRecallCheckRan
+	} else {
+		sum.Rule += shapesRecallRule
+	}
 	gating := recalls
 	if in.recallNotGating {
 		if len(in.hostLost) > 0 {
@@ -2916,7 +2924,7 @@ func compareShapePrice(a, b shapeResult) int {
 		cmp.Compare(a.PriceZonalUSD, b.PriceZonalUSD), cmp.Compare(a.Name, b.Name))
 }
 
-const noRecallCheckRan = "recall check: not run in this rehearsal"
+const noRecallCheckRan = "no recall check ran, the plan asks for none, and recall was not measured at this size"
 
 func dryRunWords(sum shapesSummary) string {
 	what := "a dry run"
@@ -3050,7 +3058,7 @@ func nextShapeRuns(sum shapesSummary) string {
 		next = append(next, strings.Join(sum.Rerun, ", ")+" has no counted run yet, so each runs again")
 	}
 	if len(sum.Pending) > 0 {
-		next = append(next, strings.Join(sum.Pending, ", ")+" waits on its copy's recall check, on the rest of a run's record, or on the architect for a harness fault, before it runs again")
+		next = append(next, strings.Join(sum.Pending, ", ")+" waits on the rest of a run's record, on the architect for a harness fault, or on a later record of a recall check that was given, before it runs again")
 	}
 	var owed []string
 	for _, n := range sum.NextDump {
@@ -3076,7 +3084,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	}
 	b.WriteString("# Candidate shapes at ten times\n\n")
 	takes, named := ", the shape the database owner takes", "Named"
-	checksRule := "A run of the head's build stands once its copy's recall check on its dump passed, and no shape is named while any copy's check that missed stands at the campaign's server commit; a check stopped at its limit with no form below its floor is no pass, and its copy's runs count, provisionally, where no check at its server commit missed; a check with no result and no run left to host it moves its copy's runs on that dump to the next dump."
+	checksRule := "A recall check's record that is given decides for its copy's runs on its dump: a check that missed voids them, and no shape is named while any copy's check that missed stands at the campaign's server commit; a check stopped at its limit with no form below its floor is no pass, and its copy's runs count, provisionally, where no check at its server commit missed; a check with no result and no run left to host it moves its copy's runs on that dump to the next dump."
 	if sum.RecallNotGating {
 		words := dryRunWords(sum)
 		fmt.Fprintf(&b, "**%s.**\n\n", strings.ToUpper(words[:1])+words[1:])
@@ -3084,7 +3092,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		checksRule = "No check gates a verdict in a dry run: a run's verdict stands whatever its copy's check gave."
 	}
 	if sum.RecallCheck != "" {
-		checksRule = sum.RecallCheck + "."
+		checksRule = strings.ToUpper(sum.RecallCheck[:1]) + sum.RecallCheck[1:] + "."
 	}
 	fmt.Fprintf(&b, "Rule: %s.\n\n", sum.Rule)
 	fmt.Fprintf(&b, "**Decision: %s.**\n\n", shapesDecision(sum))
@@ -3434,7 +3442,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 }
 
 func runShapesReport(args []string) error {
-	fs := newCommandFlagSet("shapes-report", "-out <dir> -run NAME:shared|alone:DIR [-run ...] [-recall COPY=FILE ...] [-host-lost COPY@SNAPSHOT ...] [-clone-of CLONE=COPY ...] [-recall-not-gating | -sql-proxy-version <version>] [-schedule <schedule.json> [-schedule-start-minute N] | -rehearsal WHY [-no-recall-check]] [-table <shape table>] [-alone-extra <price.json> ...] [-stopped NAME=REASON ...] [-stop-resolution NAME=REFERENCE ...] [-case-none CASE=REFERENCE ...] [-job-ended DIR=REASON ...] [-second-run NAME ...] [-prepared <prepare.json> ...] [-copy-died COPY@SNAPSHOT ...] [-derived <derive.json> ...] [-plan <plan.json> ...] [-held-ruling SHAPE=RULING:REFERENCE ...] [-window-ruling SHAPE=RULING:REFERENCE ...] [-taken NAME] [-cpu-p95-limit F] [-cpu-max-limit F] [-search-p95-limit S] [-search-p99-limit S] [-search-5xx-limit F]",
+	fs := newCommandFlagSet("shapes-report", "-out <dir> -run NAME:shared|alone:DIR [-run ...] [-recall COPY=FILE ...] [-host-lost COPY@SNAPSHOT ...] [-clone-of CLONE=COPY ...] [-recall-not-gating | -sql-proxy-version <version>] [-schedule <schedule.json> [-schedule-start-minute N] | -rehearsal WHY] [-table <shape table>] [-alone-extra <price.json> ...] [-stopped NAME=REASON ...] [-stop-resolution NAME=REFERENCE ...] [-case-none CASE=REFERENCE ...] [-job-ended DIR=REASON ...] [-second-run NAME ...] [-prepared <prepare.json> ...] [-copy-died COPY@SNAPSHOT ...] [-derived <derive.json> ...] [-plan <plan.json> ...] [-held-ruling SHAPE=RULING:REFERENCE ...] [-window-ruling SHAPE=RULING:REFERENCE ...] [-taken NAME] [-cpu-p95-limit F] [-cpu-max-limit F] [-search-p95-limit S] [-search-p99-limit S] [-search-5xx-limit F]",
 		`Names the candidate Cloud SQL shape production should take, from each judged run of each shape.
 A run's directory holds cluster.sh shape's run.json (dump_snapshot, copy, wave, kind: first, second,
 control, control-delay, rerun or ladder, layout: A or A', replay_start, server_commit,
@@ -3505,14 +3513,15 @@ head's build (any but kind control): a run of another commit counts for nothing 
 So does a run whose run.json holds no value of DISPATCH_VERSION_PASS in production_settings, or one
 that shape.json says its build did not take: its versions were written otherwise than production's. A
 control (kind control or control-delay) is judged as any run is and counts in no shape.
-The recall check: each -recall is cluster.sh recall's recall.json for one copy (as run.json's copy
+The recall check: no campaign runs one, no run waits for one, and none gates a verdict. Without -recall
+and -host-lost, shapes.json (recall_check) and SHAPES.md say that none ran. A record given by hand
+decides for its copy's runs as follows: each -recall is cluster.sh recall's recall.json for one copy (as run.json's copy
 names it) on one dump, with the server_commit it ran on and that commit's depths; the run at the
 head's build (any kind but control: a first, second, rerun or ladder run, or the control-delay)
 whose instance.json name is its instance, of that copy, hosted it and gives its dump, so give that
 run's directory as a -run. A copy restored on a later dump builds its own graphs, so it has a check of
-its own; a clone of a copy (-clone-of) has none, and that copy's check decides its runs. A run of the head's build (any kind but control) that replayed on its dump, neither late
-nor moved to the next dump, stands only once its copy's check on its dump passed; until then it
-is pending, counted neither way, and its shape (pending) runs nothing more. A check's outcome is
+its own; a clone of a copy (-clone-of) has none, and that copy's check decides its runs. A run of the head's build (any kind but control) whose copy has no record
+on its dump stands as it is. A check's outcome is
 recall.json's own (outcome): pass, miss, incomplete_at_limit, no_result (a non-zero exit with no readings among them),
 control_never_falls or invalid, and on a recall-part dry run setup_stop (a check that stopped at
 its setup, not_ready naming what was not ready), refused on a counted copy's record, where that
@@ -3539,7 +3548,7 @@ case waits (blocked); where that copy is the dump's prepared copy (-prepared), t
 its copy's runs on its dump at once (copies_held_check: the copy, its shapes, the dump, and a
 reason naming which), with no rerun, either counting toward the two-dumps stop, posted for
 the architect or, where invalid, with its output for the check's owner, and their case waits
-(blocked). With -recall-not-gating (the dry run's checks on the seed) every check is posted and
+(blocked). With -recall-not-gating (a dry run's report) every check given is posted and
 none gates a verdict (recall_not_gating): no shape is chosen, SHAPES.md and its decision open with
 that and with how each check ended, and named is only the shape at which the rule ended. A record
 whose fault is campaign_input (the campaign's mark of an exit naming one of its own inputs) holds
@@ -3727,13 +3736,13 @@ none is.`)
 	var plans repeatedValues
 	fs.Var(&plans, "plan", "campaign-plan's output for one dump, whose runs with clone_fits false and no run directory were late, from their copy where copy_fits is false and else for want of a place, repeated for each")
 	var recalls shapeRecallArgs
-	fs.Var(&recalls, "recall", "one copy's recall check on one dump as COPY=FILE: recall.json with its outcome (pass, miss, incomplete_at_limit, no_result, control_never_falls, invalid, or setup_stop, taken only with -recall-not-gating), readings, controls, output_tail and ended_at, and the server_commit it ran on, its host a -run of that copy at the head's build (any kind but control) whose instance it names, given once no run is left to host the check again; a copy's latest record on a dump is its check there; repeated for each (default: none, so every run of the head's build is pending)")
+	fs.Var(&recalls, "recall", "one copy's recall check on one dump as COPY=FILE: recall.json with its outcome (pass, miss, incomplete_at_limit, no_result, control_never_falls, invalid, or setup_stop, taken only with -recall-not-gating), readings, controls, output_tail and ended_at, and the server_commit it ran on, its host a -run of that copy at the head's build (any kind but control) whose instance it names, given once no run is left to host the check again; a copy's latest record on a dump is its check there; repeated for each (default: none, and no run waits for one: no campaign runs a recall check)")
 	var hostLost shapeHostLosts
 	fs.Var(&hostLost, "host-lost", "a copy's recall check on one dump that left no record and no run of the copy at the head's build to host it, as COPY@SNAPSHOT, the copy as run.json names it and the dump's RFC 3339 snapshot: a check with no result, whose copy's runs on that dump go to the next dump; repeated for each")
 	cloneOf := shapeTexts{flag: "clone-of", key: "CLONE", text: "COPY", by: map[string]string{}}
 	fs.Var(&cloneOf, "clone-of", "a copy that is a clone of another with the same rows and graphs, as CLONE=COPY, each as run.json names it: it has no -recall of its own, and COPY's check on a dump decides CLONE's runs there (repeated)")
-	recallNotGating := fs.Bool("recall-not-gating", false, "post each -recall check and let none gate a verdict, as the dry run's checks on the seed (recall_not_gating): no run waits on its copy's check, none is void, held or moved for one, and no copy stops for one; refused with -host-lost")
-	noRecallCheck := fs.Bool("no-recall-check", false, "with -rehearsal and -recall-not-gating, the rehearsal ran no recall check: shapes.json (recall_check), the decision and the section of the checks say so, and no copy is said to lack a record; refused with -recall")
+	recallNotGating := fs.Bool("recall-not-gating", false, "this is a dry run's report (recall_not_gating): it chooses no shape, takes -planned-records, needs no -sql-proxy-version, and posts each -recall given without letting it gate a verdict. No check gates a verdict without this flag either, unless a -recall is given by hand: no campaign runs a recall check. Refused with -host-lost")
+	fs.Bool("no-recall-check", false, "accepted, and changes nothing: no campaign runs a recall check, no check gates a verdict, and the report says that none ran where no -recall is given")
 	sqlProxyVersion := fs.String("sql-proxy-version", "", "the version of Google's Cloud SQL Auth Proxy that production runs, as 2.26.2: a run whose run.json records no proxy for its servers, or for its driver beside a neighbour load, or an image of another version, is void (required without -recall-not-gating: a dry run may connect directly)")
 	schedule := fs.String("schedule", "", "the schedule that the campaign gives every run's replay, loadgen mix-fetch -schedule-hours's: a run whose replay was not spread over the minutes as it is counts for nothing (required, but with -rehearsal)")
 	scheduleStart := fs.Int("schedule-start-minute", 0, "the source minute of -schedule, 0 to 59, at which each run's measured window starts")
@@ -3761,16 +3770,6 @@ none is.`)
 		return errors.New("-schedule is required: the schedule that the campaign gives every run's replay, over whose minutes each run's requests must be spread to count; only a rehearsal's report (-rehearsal WHY) goes without it")
 	case *scheduleStart < 0 || *scheduleStart > 59:
 		return fmt.Errorf("-schedule-start-minute %d is no minute of -schedule's hour: give 0 to 59", *scheduleStart)
-	}
-	if *noRecallCheck {
-		switch {
-		case rehearsal == "":
-			return errors.New("-no-recall-check goes with -rehearsal: only a rehearsal runs without the recall check")
-		case !*recallNotGating:
-			return errors.New("-no-recall-check goes with -recall-not-gating: no verdict waits on a check that did not run")
-		case len(recalls) > 0:
-			return errors.New("-no-recall-check is refused with -recall, which gives the record of a check that ran")
-		}
 	}
 	if *recallNotGating {
 		*sqlProxyVersion = ""
@@ -3803,9 +3802,6 @@ none is.`)
 		return err
 	}
 	sum.Rehearsal = rehearsal
-	if *noRecallCheck {
-		sum.RecallCheck = noRecallCheckRan
-	}
 	sum.checkConnectionMemory()
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err

@@ -492,8 +492,8 @@ only the restore Job reads the dump bucket.
 `cluster.sh run-job` submits each manifest as the account that runs it;
 the Cloud SQL shape campaign (`cloudsql-shapes.md`) runs it from INFRA's issue pod as `legion-infra-worker`, which RoleBinding `dispatch-scratch` admits.
 Production data goes to no shared build namespace or bucket; single-machine checks without it (`stack.sh`) run in the build namespace.
-Campaign recall checks require `-recall-launcher` with `-recall-command` and the launcher's three original `-recall-input` files.
-The [campaign guide](cloudsql-shapes.md#prepared-recall-binding-and-retained-claims) describes the prepared build, session bounds and retained private evidence.
+No campaign runs a recall check.
+The [campaign guide](cloudsql-shapes.md#prepared-recall-binding-and-retained-claims) describes the code that is kept for one: the prepared build, session bounds and retained private evidence.
 Before each shared run, and again as of its replay's start, a campaign checks with `loadgen neighbour-hours` that the calibrated hour still stands for the other databases' load; `-neighbour-releases` names the releases that changed that load, and a shared run whose second reading is missing or does not hold is void.
 Before each copy, move and run on a dump, a campaign checks with `-public-projects` that every project of the copy is still public in production.
 Where the hour no longer stands, the shared run stays queued and the other runs go on; where the public projects' reading ends before a Job's planned last check, that Job is not made and the campaign exits 5 for `-resume -public-projects FILE`.

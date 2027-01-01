@@ -295,7 +295,7 @@ A run that ended well waits for its steps' own files alone: a file that it hande
 The campaign gives every copy and head run its server's commit and the base's control the base's (`--dispatch-commit`), and refuses at its start a run whose files, such as the mix, the schedule and the neighbour profile, do not fit the Job's one ConfigMap.
 It keeps the neighbour profile gzipped, since today's one and the mix do not fit it together as plain JSON; a profile's SHA-256 is that of its JSON, gzipped or not.
 The gzip schema from `neighbour-schema` is mounted byte-for-byte through the Job ConfigMap's `binaryData`; text inputs use `data`, and their combined decoded size stays within one ConfigMap's limit.
-It takes each run's verdict as it comes, once the run's measured step and its copy's recall check are done, and decides then, without waiting for other runs; the first run of a copy at the head's build to pause after its measured step hosts the copy's recall check.
+It takes each run's verdict as it comes, once the run's measured step is done, and decides then, without waiting for other runs or for a recall check.
 The base control reads `ghcr.io/cybermonklabs/legion/envoy:<base-commit>` first and reads `envoy:test-<base-commit>` only if the bare tag is not found.
 Other registry failures refuse the campaign.
 `checks.json`, the campaign state and the result record the selected tag and digest; the control serves that digest.
@@ -319,27 +319,27 @@ Each project-size group shows its wanted share, its selected copy project's actu
 Numeric sizes use the nearest positive project without a new tolerance, and absent small or empty groups alone require explicit replacement.
 Without this file, plans and reports identify search text as a diagnostic model rather than production's workload.
 A dry run with no schedule starts only as a rehearsal (`-rehearsal WHY`, with `-dry-run`). It writes no counted run, and its result and shapes reports say why it is a rehearsal, so none of its records is the dry run's.
-`-no-recall-check` starts a rehearsal with no recall check, and its result and shapes reports say that the check did not run. It is refused for a counted run, beside `-recall-command`, and for a table that holds `seed-shared`.
-A campaign at ten times reads both dry-run halves through `-dry-run-alone SHAPES_JSON` and `-dry-run-shared SHAPES_JSON`.
-The alone report names its counted `ep-32-cache` run, including a stored run judged again; the shared report names its counted `seed-shared` run.
-Each run entry's directory supplies its own report.json.
-The campaign keeps the two shapes reports and their counted runs' judge reports under its inputs, so a resume needs neither source directory.
-Each supplied shapes.json must have the campaign's completed instances-after.json beside it.
+No campaign runs a recall check: `loadgen campaign` refuses each flag of one and names it, and the result and the shapes reports say that none ran. `-no-recall-check` is still accepted, and changes nothing.
+A campaign at ten times starts with two reports: the rehearsal's (`-rehearsal-report SHAPES_JSON`) and `seed-shared`'s (`-dry-run-shared SHAPES_JSON`). A table that holds `seed-shared` starts with the rehearsal's alone.
+The rehearsal's report must say that it is a rehearsal's and hold a judged run, in the form of whichever commit ran it.
+Whether that run was good enough is a person's reading, so the start prints the run's name, its commits and the file's SHA-256, and the campaign keeps the file under its inputs.
+`seed-shared`'s report names its counted run, whose directory supplies its own report.json.
+The campaign keeps that report and its run's judge report under its inputs, so a resume needs no source directory.
+`seed-shared`'s shapes.json must have the campaign's completed instances-after.json beside it.
 The listing must follow every run's window and the campaign's last instance step, including a copy's delete.
 A missing or failed listing, or a listed instance made by that campaign, refuses dry-run completeness and names the instance's delete time.
 While an instance remains, resume the finished campaign after its delete time to list again without starting a Job.
 A completed listing with none of the campaign's instances left is kept unchanged.
-The two half flags can name the same shapes.json when one campaign ran both shapes.
 Reports show every replay or neighbour minute above 105% of its schedule, with its sent count, scheduled count and share.
 Such a minute refuses dry-run completeness alone and never voids a run.
-The campaign's result compares the shared half's image, commits, servers, rate multiple and proxies beside an empty first-paid-run column for a person.
-A missing half, an uncounted run or a missing deciding or void-list reading refuses the start, naming the half, the run and the line.
-The campaign posts each half's search-route degraded counts and shares by cause.
-Where a cause outside the shape alone fills a route's 1% in either half, the campaign makes nothing until `-resume -degraded-ruling REFERENCE` records the architect's ruling.
+The campaign's result compares `seed-shared`'s image, commits, servers, rate multiple and proxies beside an empty first-paid-run column for a person.
+A missing report, an uncounted run or a missing deciding or void-list reading refuses the start, naming the run and the line.
+The campaign posts that run's search-route degraded counts and shares by cause.
+Where a cause outside the shape alone fills a route's 1% there, the campaign makes nothing until `-resume -degraded-ruling REFERENCE` records the architect's ruling.
 The want of a search slot (`busy`), the stub embedder's timing and a missing or cold meaning graph count outside the shape.
 The ruling can accept evidence that the shape alone caused the want of a slot; a smaller share on a different shape does not settle the original share.
 A dry run makes one run of each shape, makes a void or failed one again, and ends with exit 0 once each is judged, unless no case has a shape that met its limits (exit 3).
-It chooses no shape: the outcome that opens `shapes-result.md`, `post-database.md` and `post-storage.md` says so, with how each copy's recall check ended.
+It chooses no shape: the outcome that opens `shapes-result.md`, `post-database.md` and `post-storage.md` says so, and that no recall check ran.
 `loadgen campaign` reads the catalog snapshot pair at its start, from `-catalog-store gs://BUCKET[/PREFIX]` with the issue pod's own Google identity (Cloud Storage's JSON API: the objects `snapshots/<start>.json` under it, read from the newest backwards until the pair is read) or from `-catalog-snapshots DIR`, one of the two, and keeps only the pair's two files, in its state's `inputs/catalog-snapshots`, with the source and each snapshot's time, completeness and hash in state.json; no Job takes a file of the pair, and `neighbour-schema -catalog-snapshots` builds the neighbour schema from it in the issue pod, which only the prepared copy's prepare Job takes.
 A counted campaign with no usable pair, or with a pair either of whose snapshots is more than 7 days old when it starts, makes nothing and keeps no state, posting what the store or directory holds for the campaign's architect; a dry run with no usable pair runs on the profile's seed sizes, and its result says so.
 `-neighbour-profile` must record the pair the campaign holds (`sizes`), or seed sizes in a dry run with none: a profile of another pair, or of seed sizes beside a usable pair, is refused naming both; `-resume` keeps the pair, however old it is by then.
@@ -348,7 +348,8 @@ It lists each database of the pair's newer snapshot and each other one the serie
 A neighbour database that is not idle there and had no series in the replayed hour (the profile records no `replayed_series` for it, or does not hold it), and each database the profile holds (`held`), holds every counted run until `-resume -load-ruling REFERENCE`, one ruling for every such database, which the state records with each database it covers and the result posts with why each was held; a run that wait made late goes to the next dump late for that ruling (`for_load_ruling`), counting toward no stop and no hold as one late for want of a place does, and the dry run and a rehearsal wait for neither.
 The result posts the pair's source and each snapshot's time, completeness and hash, each database the newer snapshot names with its state and reason, each database's sizes and each operation's per-table write shares as the profile took them, each idle database with its series, each database the profile holds with why, and each database of the first dump's hour with its load and whether it is idle, and no column, index or constraint definition; it and `post-database.md` name the stored pages and `fetch.json` to attach to the issue.
 A held shape the database owner sends to the window's ruling (`-held-ruling SHAPE=window:REFERENCE`) posts a question with each step's start and end at multiple 1 (`-dry-run-steps`) and at ten times (`-ten-times-steps`, else the dump's prepared copy's); `-resume -window-ruling SHAPE=first|stop:REFERENCE` answers it.
-Campaign recall checks require `-recall-launcher` with `-recall-command`, its three original `-recall-input` files and `-recall-commit`.
+What this guide says below of a recall check in a campaign describes code that no campaign's start or resume reaches.
+Its checks take `-recall-launcher` with `-recall-command`, its three original `-recall-input` files and `-recall-commit`.
 The prepared writer passes the copy's DSN, its address, production's address, the head and main commits, the copy's multiple, the depths and constants, the neighbour and instance prefixes, the copy's `frozen_at` and each `-recall-value` through `CB_RECALL_*` environment variables.
 `-depth-constant` maps each value from the server build: a `PKG.NAME` constant or a field such as `store.MeaningGraphKinds[issue].L`, read by `loadgen meaning-bounds -constant` at the dump's server commit.
 A campaign starts only with a check version whose every input a dry run passed.
@@ -386,30 +387,14 @@ The end is `settled`, `limit`, which SHAPES.md marks in bold as not settled, or 
 Where the campaign kept no end, the replay's own record gives it (summary.json's `warmup`), without invented disk-read or CPU readings.
 Each shared run's `disk_reads` adds to what its disk read in each minute what the other databases read below their target, since a load whose tables lie in memory reads less than production's databases do at the multiple, and sets the sum beside the disk's limits on operations and bytes.
 It changes no verdict: a minute past a limit in a run that passes is the database owner's to read.
-It names the cheaper case's shape and its layout, marks the shape whose runs are the layout and search-load runs (`-taken`), holds each run's verdict until its copy's recall check on its dump passes (`-recall`), moves a copy's runs to the next dump where its check has no result and no host is left (`-host-lost`), and stops a copy's runs, the campaign's for the prepared copy, after no recall pass on two dumps in a row (`copies_stopped`).
+It names the cheaper case's shape and its layout, marks the shape whose runs are the layout and search-load runs (`-taken`), and holds no verdict for a recall check: where it is given no record of one, shapes.json's `recall_check` and SHAPES.md say that none ran.
+A record given by hand (`-recall`, `-host-lost`) still decides for its copy's runs: no result moves them to the next dump, and no pass on two dumps in a row stops them, and the campaign for the prepared copy (`copies_stopped`).
 It names no shape while a check that missed stands at the campaign's server commit, and counts the runs of each copy whose own check passed (`recall_missed`).
 It counts the runs of a copy whose check was stopped at its limit with no form below its floor, where no check at that server commit missed, and calls the named shape provisional ([the check's limit](#prepared-recall-binding-and-retained-claims)).
-With `-recall-not-gating`, which a dry run gives it, no recall check gates a verdict and no shape is chosen: SHAPES.md's first lines and its decision say so, with how each check ended, and shapes.json's `named` is only the shape at which the rule ended.
-`campaign-plan` clones each run once a place is free and its copy is ready (`-copy`), recording `copy_fits` and `clone_fits`, takes n4-48's move as `-move COPY=NAME[,NAME...]@END` (the move holds no place, and its runs' window runs from the prepared copy's ready time), puts the first runs ahead of other runs among runs that can start (`-wave NAME:KIND`), plans an owed run on its steps alone, and holds each copy's recall check after its host run (`-recall-time`, `-recall-copy`).
-With `-one-recall-check`, the prepared copy's check decides the runs of its clones; a clone runs its own check on a dump where no run of the prepared copy is left to host one.
-With `-dry-run -one-recall-check -recall-host seed-shared`, only `seed-shared`'s first run pauses for the copy's check and reserves two recall attempts in its instance life.
-A run on a derived copy may host the prepared copy's shared check.
-Other copies, including A', keep their own checks and pauses.
-The named shape must be in the table and share the prepared copy's check.
-An impossible host is refused before creating a Job.
-In a dry run, if the pinned run ends before its pause, the check stays owed by name and no other run hosts it.
-A pinned run that reaches its pause hosts the check regardless of its own window's verdict, and a later failure of that run does not invalidate the completed check.
-Without `-recall-host`, the existing first-pausing-run rule and each shape's recall reservation remain unchanged.
+With `-recall-not-gating`, which a dry run gives it, no shape is chosen and a record given by hand gates no verdict either: SHAPES.md's first lines and its decision say so, and shapes.json's `named` is only the shape at which the rule ended.
+`campaign-plan` clones each run once a place is free and its copy is ready (`-copy`), recording `copy_fits` and `clone_fits`, takes n4-48's move as `-move COPY=NAME[,NAME...]@END` (the move holds no place, and its runs' window runs from the prepared copy's ready time), puts the first runs ahead of other runs among runs that can start (`-wave NAME:KIND`), and plans an owed run on its steps alone. Run by hand, it holds a copy's recall check after its host run where `-recall-time` and `-recall-copy` are given, which a campaign does not.
 
-For a seed pair with a 45m recall limit, use `-copy-life 6h -m1-life 1h -one-recall-check -recall-host seed-shared`.
-Give `seed-shared` the table setting `"run_life": "11h"` and `ep-32-cache` `"run_life": "10h"`.
-Those examples keep `-clone 30m -warmup 30m -window 15m -headroom 1.2 -headroom-duration 15m -prewarm-duration 1h -prewarm-at 50m -recall-time 45m`.
 The campaign reserves up to 2h for the initial warm-up of every shape.
-At those settings, `seed-shared`'s structural minimum is 10h28m: 5h30m for its planned steps and final free hour, plus 4h58m for two recall attempts and their start.
-Without a recall reservation, `ep-32-cache` needs more than 7h30m, so the shortest accepted whole-minute life is 7h31m.
-That consists of a 30m clone, a 2h initial warm-up, a 15m window, a 45m headroom step, three hours of restart steps and the final free hour.
-This structural minimum is not an elapsed-time forecast: the observed steps with a 2h warm-up needed 9h13m12s, so the supported example uses 10h.
-Without pinning, `ep-32-cache` also reserves 4h58m and its structural minimum is 12h28m.
 
 With `-after-hour D` it puts item 2's time between the measured hour and step 3 of each run but the base's control, so the waves and the headroom steps' fit to each later replay's start-by count it. The campaign gives it item 2's bound (`-after-hour-bound`, default 20m, recorded in the state; a higher one needs INFRA-7170's architect) plus the dry run's times of the collection and the restart (`-after-hour-collection`, `-after-hour-restart`, each required but with `-dry-run`), and each run at the head's build `--after-hour-bound`.
 With `-connection-memory-split NAME=DURATION` it adds the split's step after the headroom steps of that run's first run, and of no other; the campaign's flag of that name takes the shape alone and works out the time.
@@ -417,7 +402,7 @@ Once a run's files are in, the campaign posts item 2's times and how long the re
 While the index swap is owed (once, and once more for each `-resume -swap-again REFERENCE`, a request of INFRA-7302's architect), a first or second run of n4-48-inrow at the head's build takes the swap's bytes, the hub growth's 2 hours beside its full store, only where the room holds both after the running runs' stores and the waiting runs' least stores, and only then is given `--swap-index swap`; a run that cannot take them is no host, and the dry run's such run is given `--swap-index first-commands`. The campaign answers a host's ask go only where no run waits for a place, the host's own recall attempt is done, no recall result of its copy waits for a fix or a decision, and the host's instance's life less an hour holds the servers' start's 15 minutes and the swap's 2 hours; otherwise skip with why, and the next such run takes it. A started swap's yield and fix-room files end it as they end step 4. shapes-result.md posts each host's swap-index.json, or why it ran none; none of it changes a verdict or the named shape.
 A dry run that ends with no host having run the swap's first commands fails, naming each host and its refusal or end, as it fails on a mark at item 2's bound; since a dry run's checks gate nothing, no recall result of its copy waits for a fix or a decision there, and none refuses its host.
 A dry run fails too where a shape has no run that holds its run.json, its shape.json and the report of every restart step (`prewarm-<id>.json`), whatever the measured hour's verdict; the failure names each run with what it lacks.
-shapes.json carries the same: each run's `planned_records` and `planned_records_lacking`, with a decision that calls the dry run not complete while no counted run of a shape holds them all, and a campaign that starts with such a half (`-dry-run-alone`, `-dry-run-shared`) is refused.
+shapes.json carries the same: each run's `planned_records` and `planned_records_lacking`, with a decision that calls the dry run not complete while no counted run of a shape holds them all, and a campaign that starts with such a report of `seed-shared` (`-dry-run-shared`) is refused.
 shapes-result.md lists, for each run that ended, the files of its last steps that it did not keep, each as missing or as not applicable with the reason: run.json, verbs.json, shape.json, related-checks.json, round-trip-after.json, server-speed.json, network-limit.json, kept-lines.json, kept-lines.jsonl.gz and each restart step's report.
 shapes-report reads `neighbour.json` and `neighbour-cpu.json` strictly as their writers write them: a shared run with no `neighbour.json` lacks a deciding reading, it is short where its lowest minute sent less than its floor of the schedule, and SHAPES.md's neighbour rows give the hour's CPU ratio and the ratios in the target's p95 and highest minutes, with their times, and the ratio of the total of blocks, which no line judges.
 It copies each run's summary.json `mix.schedule` (each source minute's factor, offered, dropped and sent, as the replay counted them) and `mix_sha256` into shapes.json, and a run is short where its replay sent under 0.95 of what any minute of its schedule offered, which the judge's whole-window `load.sent_over_offered` lets pass. With `-schedule` and `-schedule-start-minute`, the campaign's, it voids a run (class `replay_not_spread`), whatever its lines say, whose record is missing, is of another schedule or start, or planned over 5% more or fewer requests in a minute than that minute's factor gives. With `-rehearsal WHY`, shapes.json carries `rehearsal` and SHAPES.md opens with a line saying the report is a rehearsal's; a rehearsal may give no `-schedule`, and then a run on a copy of the replay seed is not held to one.
@@ -457,15 +442,7 @@ Its review time never releases runs automatically.
 `-resume -first-passed REFERENCE` ends that hold once the defect is fixed or the runs are shown to count.
 A common defect remains held across dumps until that word.
 An expired copy's queued runs become late under the existing rules and can move to the next dump.
-Neither a cutoff nor that reference bypasses a known invalid copy or a failed recall check.
-A recall check still running, or a no-proof result awaiting its ruling, does not extend the first-run hold.
-
-With `-one-recall-check`, a counted campaign accepts `-recall-host SHAPE[,SHAPE]` in host order.
-For example, `-recall-host n4-48,alone-32` gives the prepared copy's check to `n4-48`'s first run.
-Only if it is lost before its pause can `alone-32`'s first run host that check, and the state names the fallback.
-No unnamed shape reserves life or pauses for that shared check.
-An A' copy keeps its own check.
-The dry run still accepts exactly one host and never transfers its check.
+Neither a cutoff nor that reference bypasses a known invalid copy.
 
 The first-run hold limits the cost of faults in a new image or dump to the first runs' instances.
 `-leave-instance SHAPE[,SHAPE]` leaves the instance of those shapes' first runs up when they end well, for a test of the operator's; each is deleted at its delete-after unless the operator deletes it sooner, and a failed run's goes as any other's does.
@@ -706,9 +683,9 @@ Those are each copy's instance that is still listed, a failed copy's among them,
 
 A Job in the cluster can carry a campaign with Kubernetes alone, from the campaign's records, between two processes that read at Google:
 
-1. `loadgen campaign ... -hand-over`, at the start or with `-resume`, does what needs Google and ends with exit 7 as soon as the campaign waits for the cluster alone: the seed's parts are in their copy's pod, no recall check runs, each ended Job is read, and a counted campaign has production's load. It writes production's database flags into the state with their time.
+1. `loadgen campaign ... -hand-over`, at the start or with `-resume`, does what needs Google and ends with exit 7 as soon as the campaign waits for the cluster alone: the seed's parts are in their copy's pod, each ended Job is read, and a counted campaign has production's load. It writes production's database flags into the state with their time.
 2. `loadgen campaign -resume -google-later` takes it up within 24 hours of those flags. It makes the Jobs, holds each new instance to the handed-over flags, and reads a copy's files from the pod's own log. It judges and counts no run.
-3. It ends with exit 6 where the campaign goes on only with a reading at Google: a verdict, a paused run's recall check, an index swap's answer, the campaign's end, flags over 24 hours old, a failed copy, or a copy's log that is not whole. `loadgen campaign -resume` then makes the readings and judges, and with `-hand-over` it hands over again.
+3. It ends with exit 6 where the campaign goes on only with a reading at Google: a verdict, an index swap's answer, the campaign's end, flags over 24 hours old, a failed copy, or a copy's log that is not whole. `loadgen campaign -resume` then makes the readings and judges, and with `-hand-over` it hands over again.
 
 The state's `left_readings` names each reading left out with its Job, its instance and its exact times: a run's files and verdict, its warm-up's disk reads and CPU, and a copy's memory in each step. `shapes-result.md` and the last line of output name those not read yet, and no campaign ends with one of them.
 The warm-up of a measured step runs to its 2-hour limit in such a process, since its end is decided from the instance's disk reads and CPU.
@@ -716,6 +693,7 @@ A kubelet serves only the newest file of a container's log. `job-files` therefor
 
 ## Prepared recall binding and retained claims
 
+No campaign runs a recall check, so `loadgen campaign` refuses the flags that this section names; its code and its tests are kept.
 `campaign -recall-command` requires `-recall-launcher`, which runs the unchanged four-file launcher's `stage`, `build` and `run` operations through the command/input and version-fix routes.
 It requires `-recall-root-issue`, the key of the root issue whose architect records each retained attempt's last use, and `-issue`, the campaign's own issue, which must differ; the campaign state keeps both, and `recall-dispose` refuses an attestation that names another root.
 Hand-run `cluster.sh recall` commands keep their existing forms; campaigns refuse the direct command route.

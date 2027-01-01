@@ -325,7 +325,7 @@ func (c *campaign) readFirstVerdict(ctx context.Context, d *campaignDump) error 
 	case run.Passes:
 		g.Verdict = firstVerdictPass
 	}
-	c.say("%s's first run %s is judged %s before its recall check decides whether it counts; its report is %s: %s", j.Shape, j.Name, g.Verdict,
+	c.say("%s's first run %s is judged %s; its report is %s: %s", j.Shape, j.Name, g.Verdict,
 		filepath.Join(j.Dir, reportFile), cmp.Or(strings.Join(append(run.VoidReasons, run.Reasons...), "; "), "no line misses its limit"))
 	return c.save()
 }

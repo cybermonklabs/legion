@@ -1947,7 +1947,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-sql-proxy-image", "registry.example.com/cloud-sql-proxy:" + testSQLProxyVersion + "-alpine" + testDigest, "-sql-proxy-service-account", "example-proxy",
 		"-sql-proxy-admin-address", "192.0.2.8", "-sql-proxy-version", testSQLProxyVersion,
 		"-poll", "10m", "-hub-growth", file("hub-growth.json", testHubStreams(testHubGrowth)), "-after-hour-collection", "5m", "-after-hour-restart", "3m",
-		"-dry-run-alone", filepath.Join(root, "dry-run-alone.json"), "-dry-run-shared", filepath.Join(root, "dry-run-shared.json"),
+		"-rehearsal-report", testRehearsalReport(t, root), "-dry-run-shared", filepath.Join(root, "dry-run-shared.json"),
 		"-dry-run-steps", file("dry-run-prepare.json", map[string]any{"steps": testDryRunSteps}),
 		"-schedule", file(testScheduleName, testSchedule(46)), "-schedule-full-count", testScheduleFullCount,
 		"-catalog-snapshots", pairDir}
@@ -2029,7 +2029,7 @@ func testRehearsalReport(t *testing.T, dir string) string {
 }
 
 func testDryRunStart(start []string) []string {
-	return append(dropFlags(start, "-hub-growth", "-recall-dry-run", "-dry-run-steps", "-dry-run-alone", "-dry-run-shared",
+	return append(dropFlags(start, "-hub-growth", "-recall-dry-run", "-dry-run-steps", "-dry-run-shared",
 		"-sql-proxy-image", "-sql-proxy-service-account", "-sql-proxy-admin-address", "-sql-proxy-version"), "-dry-run")
 }
 
@@ -2057,43 +2057,37 @@ func testDegradedCauses(t *testing.T, dir string, counts map[string]int64) strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, half := range []string{"alone", "shared"} {
-		runDir := filepath.Join(dir, "dry-run-"+half)
-		if err := os.MkdirAll(runDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		lines := []measure{}
-		for _, id := range []string{measureDBCPUP95, measureDBCPUMax, "family.search.read.p95", "family.search.read.p99", "family.search.read.5xx_rate",
-			"route." + testDegradedRoute + ".p95", "route." + testDegradedRoute + ".p99", "route." + testDegradedRoute + ".5xx_rate",
-			measureVoidDiskWriteLimit, measureVoidSearchColdGraph, measureVoidGraphNotWalkable, measureVoidVectors,
-			"void.embed.query.p50", "void.embed.query.p95", "void.embed.query.p99", "void.dispatch.server.cpu_p95", measureVoidServerMetrics, fmt.Sprintf(measureVoidRequestLinesFormat, testDegradedRoute)} {
-			m := measure{ID: id, State: measurePass, Gated: !strings.HasPrefix(id, "void."), Value: new(0.0)}
-			if strings.HasSuffix(id, ".p99") && strings.HasPrefix(id, "route.") {
-				m.Basis = &measureBasis{Total: testDegradedAnswers, AtOrBelow: testDegradedAnswers}
-			}
-			lines = append(lines, m)
-		}
-		for _, class := range searchClasses {
-			lines = append(lines, measure{ID: "route." + testDegradedRoute + ".degraded." + class, State: measurePass, Value: new(float64(counts[class]))})
-		}
-		for _, cause := range sortedKeys(counts) {
-			if !slices.Contains(searchClasses, cause) {
-				lines = append(lines, measure{ID: "route." + testDegradedRoute + ".degraded." + cause, State: measurePass, Value: new(float64(counts[cause]))})
-			}
-		}
-		if err := writeIndentedJSON(filepath.Join(runDir, reportFile), report{Measures: lines}); err != nil {
-			t.Fatal(err)
-		}
-		name, c := "ep-32-cache", shapeAlone
-		if half == "shared" {
-			name, c = "seed-shared", shapeShared
-		}
-		sum := shapesSummary{Shapes: []shapeResult{{Name: name, Case: c, Runs: []shapeRun{{Dir: runDir, Counted: true, Record: shapeRunRecord{Kind: shapeKindFirst}, Planned: []string{shapeRecordFile}}}}}}
-		if err := writeIndentedJSON(filepath.Join(dir, "dry-run-"+half+".json"), sum); err != nil {
-			t.Fatal(err)
-		}
-		testDryRunFinalListing(t, filepath.Join(dir, "dry-run-"+half+".json"))
+	runDir, half := filepath.Join(dir, "dry-run-shared"), filepath.Join(dir, "dry-run-shared.json")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
+	lines := []measure{}
+	for _, id := range []string{measureDBCPUP95, measureDBCPUMax, "family.search.read.p95", "family.search.read.p99", "family.search.read.5xx_rate",
+		"route." + testDegradedRoute + ".p95", "route." + testDegradedRoute + ".p99", "route." + testDegradedRoute + ".5xx_rate",
+		measureVoidDiskWriteLimit, measureVoidSearchColdGraph, measureVoidGraphNotWalkable, measureVoidVectors,
+		"void.embed.query.p50", "void.embed.query.p95", "void.embed.query.p99", "void.dispatch.server.cpu_p95", measureVoidServerMetrics, fmt.Sprintf(measureVoidRequestLinesFormat, testDegradedRoute)} {
+		m := measure{ID: id, State: measurePass, Gated: !strings.HasPrefix(id, "void."), Value: new(0.0)}
+		if strings.HasSuffix(id, ".p99") && strings.HasPrefix(id, "route.") {
+			m.Basis = &measureBasis{Total: testDegradedAnswers, AtOrBelow: testDegradedAnswers}
+		}
+		lines = append(lines, m)
+	}
+	for _, class := range searchClasses {
+		lines = append(lines, measure{ID: "route." + testDegradedRoute + ".degraded." + class, State: measurePass, Value: new(float64(counts[class]))})
+	}
+	for _, cause := range sortedKeys(counts) {
+		if !slices.Contains(searchClasses, cause) {
+			lines = append(lines, measure{ID: "route." + testDegradedRoute + ".degraded." + cause, State: measurePass, Value: new(float64(counts[cause]))})
+		}
+	}
+	if err := writeIndentedJSON(filepath.Join(runDir, reportFile), report{Measures: lines}); err != nil {
+		t.Fatal(err)
+	}
+	sum := shapesSummary{Shapes: []shapeResult{{Name: "seed-shared", Case: shapeShared, Runs: []shapeRun{{Dir: runDir, Counted: true, Record: shapeRunRecord{Kind: shapeKindFirst}, Planned: []string{shapeRecordFile}}}}}}
+	if err := writeIndentedJSON(half, sum); err != nil {
+		t.Fatal(err)
+	}
+	testDryRunFinalListing(t, half)
 	return path
 }
 
