@@ -112,7 +112,8 @@ A migration that goes on although something is wrong raises a `WARNING`: the run
 Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends on the lock timeout.
 One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
 Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
-Read the header of the file before you run it, and where it gives a command of its own, run that one.
+Read the header of the file before you run it: it can name the only case in which you may run the file or its command.
+Where the header gives a command for your case, such as one without `--single-transaction`, run that one, and keep the timeouts that the lines above give unless the header or the file sets its own: a wait for a lock with no limit can hold back every later read and write of the table.
 The header also decides whether the migration's own row in `schema_migrations` stays.
 Where the header says that the row stays, leave it, and delete it only in the case that the header names: without the rows of `20261221081300`, `20261221081301` and `20261221081302`, a build that reverts the partitions of `text_trees` makes them again, and it cannot make a partition for a new version.
 Where the header says nothing about the row and the file does not delete it, delete it too: while the row stays, the next deploy skips the migration.
