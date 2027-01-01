@@ -3,7 +3,7 @@
 # must fail: TestALookFromBeforeTheNameWasPutInIsNotNoted
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -235,9 +235,6 @@
+@@ -270,9 +270,6 @@
  	if gap := c.owedGap(at, came, decision); gap != nil {
  		return c.settings.Keeper.NoteGap(ctx, c.store, at, *gap, edit)
  	}

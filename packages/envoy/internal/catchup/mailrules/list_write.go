@@ -29,20 +29,22 @@ type ListWrite struct {
 }
 
 // NewListWriteFacts contains finished counts and the entry on which the write rests.
+// TopicsGone makes the renewal of a handover leave out the topics that it repeats.
 type NewListWriteFacts struct {
-	Finished  ListEntry
-	Before    *ListEntry
-	Landing   *ListEntry
-	LastCount uint64
-	LogID     string
-	WriteID   string
-	Kind      string
-	Renewal   bool
-	Fanout    LogPosition
-	Row       LogPosition
-	Base      *LogPosition
-	Above     *LogPosition
-	LogLast   uint64
+	Finished   ListEntry
+	Before     *ListEntry
+	Landing    *ListEntry
+	LastCount  uint64
+	LogID      string
+	WriteID    string
+	Kind       string
+	Renewal    bool
+	TopicsGone bool
+	Fanout     LogPosition
+	Row        LogPosition
+	Base       *LogPosition
+	Above      *LogPosition
+	LogLast    uint64
 }
 
 // BeginListWrite preserves every judged base and never reuses an aged-out entry's count.
@@ -69,6 +71,7 @@ func BeginListWrite(f NewListWriteFacts) ListWrite {
 		entry.OfWrite = f.Finished.OfWrite
 		entry.FirstNumber = firstNumber(f.Finished)
 		entry.OfList, entry.TopicsMissing, entry.OwnEnd, entry.BeforeMove = f.Finished.OfList, f.Finished.TopicsMissing, f.Finished.OwnEnd, f.Finished.BeforeMove
+		entry.TopicsMissing = entry.TopicsMissing || f.TopicsGone
 	}
 	write := ListWrite{Entry: entry, After: entry.Before, LogID: f.LogID}
 	return BeforeListSend(ListSendFacts{Write: write, LogID: f.LogID, LogLast: f.LogLast, Finished: &f.Finished, Before: f.Before, Fanout: f.Fanout, Row: f.Row, Base: f.Base, Above: f.Above}).Write
