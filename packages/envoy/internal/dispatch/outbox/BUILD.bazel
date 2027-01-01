@@ -282,7 +282,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
     data = [
-        "//packages/envoy/cmd/listener:testdata/dispatch-kept-copies.json",  # keep
+        "//packages/envoy/cmd/listener:dispatch_kept_copies",  # keep
         "//packages/envoy/cmd/listener:testdata/dispatch-outbox-frames.json",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         # step_recorded_test.go captures these under -update and holds them otherwise.
@@ -350,9 +350,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/internal/roles",
         "//packages/envoy/internal/rolestore/rolestoretest",
-        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg",

@@ -132,9 +132,7 @@ func WithLongWaits() Option {
 // Server is one listener process the test started, with the NATS server and the issuer it runs
 // on.
 type Server struct {
-	URL string
-	// StartedAt is when the listener's process was started, and ReadyAt when /healthz first
-	// answered 200.
+	URL       string
 	StartedAt time.Time
 	ReadyAt   time.Time
 

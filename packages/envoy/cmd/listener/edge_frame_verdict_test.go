@@ -315,8 +315,11 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 	rules := newRulesBothWays(t, session)
 	own := contracts.LegacyAgentSubject(session)
 	const form, noProject = "notifications.dispatch.agent.PRIV." + session, "notifications.dispatch.agent._." + session
-	const small = "a person's message in the session's own conversation" + textLeftOut
-	withoutText := replacedIn(t, small, payloadOf(t, dispatchFrame(t, small)), `"target":"session:`+payloadSession+`"`, `"target":"session:`+session+`"`, 1)
+	toSession := func(name string) string {
+		return replacedIn(t, name, payloadOf(t, dispatchFrame(t, name)), `"target":"session:`+payloadSession+`"`, `"target":"session:`+session+`"`, 1)
+	}
+	withoutText := toSession("a person's message in the session's own conversation" + textLeftOut)
+	withShortText := toSession("the small copy of a person's short message, which keeps its text")
 	event := func(topic, fields string) []byte {
 		payload := `{"type":"comment.created","issue_key":"PRIV-1","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1","body":"one","Body":"two"}}`
 		return []byte(`{"topic":"` + topic + `","source":"dispatch",` + fields + `"payload":` + mustJSONString(t, payload) + `}`)
@@ -335,6 +338,10 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 			withPayload(t, marshalListenerEnvelope(t, personsMessage(t, session, "", own)), withoutText), "PUB", framePasses(), framePasses()},
 		{"a person's direct message on its session's own form under no project, its text left out", noProject,
 			withPayload(t, marshalListenerEnvelope(t, personsMessage(t, session, "", contracts.AgentSubject(contracts.NoProject, session))), withoutText), "PUB", framePasses(), framePasses()},
+		{"the small copy of a person's short direct message to its own session", own,
+			withPayload(t, marshalListenerEnvelope(t, personsMessage(t, session, "", own)), withShortText), "PUB", framePasses(), framePasses()},
+		{"the small copy of a person's short direct message on its session's own form under no project", noProject,
+			withPayload(t, marshalListenerEnvelope(t, personsMessage(t, session, "", contracts.AgentSubject(contracts.NoProject, session))), withShortText), "PUB", framePasses(), framePasses()},
 		{"Dispatch's announcement of its start", contracts.DispatchServerStartedSubject, announcement, "PUB", frameDrops(withheldDispatchProjectUnread), framePasses()},
 		{"an event with an unreadable role, for a reader of every private project", own, event(own, `"role":"PRIV.a","Role":"PRIV.b",`), "PRIV",
 			frameDrops(withheldAmbiguousKey), framePasses()},

@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const owedCopiesTimeout = 5 * time.Second
@@ -65,11 +65,11 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	deps.SendTimes = outboxSendTimes
 	if replyPath != nil {
 		deps.UnsentReads = database.Pool
-		holders := roles.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
+		holders := roleresolution.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
 		deps.Publisher, deps.KeptLanes, deps.LaneWindow = replyPath, replyPath, startup.outboxLaneWindow
 		deps.RoleClaims, deps.Sessions = holders, holders
 		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
-			return roles.WatchControllerClaims(ctx, startup.natsClient, wake)
+			return roleresolution.WatchControllerClaims(ctx, startup.natsClient, wake)
 		}
 		deps.Undelivered = startup.background.Undelivered
 		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeys
@@ -113,7 +113,7 @@ func logCopiesOwedBeforeIntents(ctx context.Context, database *store.Store) {
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	deps := outbox.Deps{Store: database}
 	if startup.natsClient != nil {
-		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
+		holders := roleresolution.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
 		deps.RoleClaims, deps.Sessions = holders, holders
 	}
 	return deps

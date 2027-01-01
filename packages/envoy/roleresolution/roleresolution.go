@@ -25,8 +25,11 @@ import (
 type Windows = roles.Windows
 
 // Buckets is internal/roles.Buckets: the role claims and the session records, read from their
-// buckets on a bus client.
+// buckets on a KeyReads.
 type Buckets = roles.Buckets
+
+// KeyReads is internal/roles.KeyReads: the connection a Buckets reads its buckets on.
+type KeyReads = roles.KeyReads
 
 // ClaimStore is internal/roles.ClaimStore: where a resolution reads a role's claim.
 type ClaimStore = roles.ClaimStore
@@ -69,8 +72,14 @@ const ForwardFenceAge = roles.ForwardFenceAge
 
 var ErrForwardStoredTooLate = roles.ErrForwardStoredTooLate
 
-func NewBuckets(client *bus.Client, windows Windows) *Buckets {
-	return roles.NewBuckets(client, windows)
+func NewBuckets(reads KeyReads, windows Windows) *Buckets {
+	return roles.NewBuckets(reads, windows)
+}
+
+// WatchControllerClaims is internal/roles.WatchControllerClaims: wake gets each project whose
+// controller role names a holder.
+func WatchControllerClaims(ctx context.Context, client *bus.Client, wake func(project string)) error {
+	return roles.WatchControllerClaims(ctx, client, wake)
 }
 
 func ResolveHolder(ctx context.Context, claims ClaimStore, sessions SessionLookup, role string) (Resolution, error) {

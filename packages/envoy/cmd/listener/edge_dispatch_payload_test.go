@@ -323,7 +323,8 @@ func directPostReply(_, payload, _ map[string]any) {
 
 const (
 	firstDirectPost   = "the post that starts the session's conversation"
-	othersDirectPost  = "the post that starts another session's conversation"
+	longDirectPost    = "a long post to the session"
+	othersDirectPost  = "a long post to another session"
 	carriedDirectPost = "the attempt of a carried direct message"
 )
 
@@ -473,12 +474,6 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 			}
 		})
 	}
-	toOther := func(_, payload, delivery map[string]any) {
-		theirs := map[string]any{"target": "session:" + other, "session_id": other}
-		payload["direct_session_id"], delivery["target"] = other, "session:"+other
-		payload["mentions"] = []any{with(mention, theirs)}
-		payload["deliveries"] = []any{with(attempt, theirs)}
-	}
 	for _, rule := range []struct {
 		name    string
 		verdict func(copyScope) frameVerdict
@@ -491,22 +486,18 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	} {
 		for _, row := range []struct {
 			name, origin string
-			change       directPostChange
+			frame        string
 			want         frameVerdict
 			recipient    string
 		}{
-			{"a post to the session", own, nil, framePasses(), payloadSession},
-			{"a post to another session", own, toOther, unread, ""},
-			{"a post handed over from the session it names", contracts.LegacyAgentSubject(other), toOther, framePasses(), ""},
-			{"a post handed over from a third session", contracts.LegacyAgentSubject("ses_third"), toOther, unread, ""},
+			{"a post to the session", own, longDirectPost, framePasses(), payloadSession},
+			{"a post to another session", own, othersDirectPost, unread, ""},
+			{"a post handed over from the session it names", contracts.LegacyAgentSubject(other), othersDirectPost, framePasses(), ""},
+			{"a post handed over from a third session", contracts.LegacyAgentSubject("ses_third"), othersDirectPost, unread, ""},
 		} {
 			t.Run(rule.name+": "+row.name, func(t *testing.T) {
-				small := firstDirectPost
-				if row.change != nil {
-					small = othersDirectPost
-				}
 				for name, data := range map[string][]byte{
-					"whole": post(firstDirectPost, row.change), "with its text left out": post(small + textLeftOut),
+					"whole": post(row.frame), "with its text left out": post(row.frame + textLeftOut),
 				} {
 					verdict := rule.verdict(copyScopeOf(payloadSession, own, row.origin, data))
 					if verdict.action != row.want.action || verdict.reason != row.want.reason {
@@ -563,16 +554,35 @@ func (event eventIdentity) equal(other eventIdentity) bool {
 		reflect.DeepEqual(event.IssueKey, other.IssueKey) && event.CreatedAt.Equal(other.CreatedAt)
 }
 
+func documentVersion(t *testing.T, event string) map[string]any {
+	t.Helper()
+	var read struct {
+		Payload struct {
+			Version  map[string]any `json:"version"`
+			Artifact struct {
+				Versions []map[string]any `json:"versions"`
+			} `json:"artifact"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(event), &read); err != nil {
+		t.Fatal(err)
+	}
+	versions := read.Payload.Artifact.Versions
+	if read.Payload.Version != nil {
+		versions = append(versions, read.Payload.Version)
+	}
+	if len(versions) != 1 {
+		t.Fatalf("the event holds %d versions of its document, want 1: %s", len(versions), event)
+	}
+	return versions[0]
+}
+
 func TestEdgeProjectsHiddenAttributionWithoutDroppingReadableEvents(t *testing.T) {
 	t.Parallel()
 	const privateSession = "session-private-writer"
 	private := actorNamed(t, "session-private-writer of PRIV, through PRIV's daemon").decoded(t)
 	local := actorNamed(t, "session-source-writer of PUB").decoded(t)
 	person := decodedJSON(t, personJSON)
-	type shownVersion struct {
-		Number  int   `json:"number"`
-		Authors []any `json:"authors"`
-	}
 	for _, kind := range []string{
 		"artifact.created", "artifact.version", "artifact.renamed", "artifact.removed", "artifact.approved", "artifact.changes_requested", "document.retired",
 		"workflow.task.changed", "workflow.report.accepted", "handoff.recorded", "step.recorded", "plan.recorded",
@@ -604,8 +614,7 @@ func TestEdgeProjectsHiddenAttributionWithoutDroppingReadableEvents(t *testing.T
 					Actor   any `json:"actor"`
 					Payload struct {
 						Artifact struct {
-							CreatedBy any            `json:"created_by"`
-							Versions  []shownVersion `json:"versions"`
+							CreatedBy any `json:"created_by"`
 						} `json:"artifact"`
 						Version    json.RawMessage `json:"version"`
 						Detail     string          `json:"detail"`
@@ -654,24 +663,19 @@ func TestEdgeProjectsHiddenAttributionWithoutDroppingReadableEvents(t *testing.T
 						t.Fatalf("retirement reviewer or content projection=%s", got.Payload)
 					}
 				} else if strings.HasPrefix(kind, "artifact.") {
-					versions := published.Payload.Artifact.Versions
 					if kind == "artifact.version" {
-						var projected shownVersion
-						if err := json.Unmarshal(published.Payload.Version, &projected); err != nil {
-							t.Fatal(err)
-						}
-						versions = []shownVersion{projected}
 						if published.Payload.Diff != "Readable change" {
 							t.Fatal("version lost its diff")
 						}
 					} else if !reflect.DeepEqual(published.Payload.Artifact.CreatedBy, wantActor) {
 						t.Errorf("snapshot creator=%+v want=%+v", published.Payload.Artifact.CreatedBy, wantActor)
 					}
-					wantAuthors := []any{private, local, person}
+					want := documentVersion(t, envelope.Payload)
+					want["authors"] = []any{private, local, person}
 					if reader.hidden {
-						wantAuthors = []any{local, person}
+						want["authors"] = []any{local, person}
 					}
-					if len(versions) != 1 || versions[0].Number != 7 || !reflect.DeepEqual(versions[0].Authors, wantAuthors) {
+					if version := documentVersion(t, got.Payload); version["number"] != float64(7) || !reflect.DeepEqual(version, want) {
 						t.Fatalf("readable version or attribution changed: %s", got.Payload)
 					}
 				} else if published.Payload.Detail != "Readable detail" {
@@ -978,22 +982,16 @@ func TestListenerProjectsPrivateDocumentEventAttribution(t *testing.T) {
 	t.Parallel()
 	writer := map[string]any{"kind": "session", "id": "session-private-document-writer", "project": "PRIV", "proven": true}
 	sourceAuthor := map[string]any{"kind": "session", "id": "session-source-document-writer", "project": "PUB", "proven": true}
-	type version struct {
-		Number  int              `json:"number"`
-		Summary *string          `json:"summary"`
-		Authors []map[string]any `json:"authors"`
-	}
-	initial := version{Number: 1, Authors: []map[string]any{writer}}
-	revision := version{Number: 2, Summary: new("Revised the plan."), Authors: []map[string]any{writer, sourceAuthor}}
 	for _, fixture := range []struct {
-		kind           string
-		version        version
-		limitedAuthors []map[string]any
+		kind                    string
+		number                  float64
+		summary                 any
+		authors, limitedAuthors []any
 	}{
-		{"artifact.created", initial, nil},
-		{"artifact.renamed", initial, nil},
-		{"artifact.removed", initial, nil},
-		{"artifact.version", revision, []map[string]any{sourceAuthor}},
+		{"artifact.created", 1, nil, []any{writer}, []any{}},
+		{"artifact.renamed", 1, nil, []any{writer}, []any{}},
+		{"artifact.removed", 1, nil, []any{writer}, []any{}},
+		{"artifact.version", 2, "Revised the plan.", []any{writer, sourceAuthor}, []any{sourceAuthor}},
 	} {
 		t.Run(fixture.kind, func(t *testing.T) {
 			subject := contracts.DispatchIssueSubject("PUB", "PUB-1", fixture.kind)
@@ -1002,9 +1000,9 @@ func TestListenerProjectsPrivateDocumentEventAttribution(t *testing.T) {
 				name     string
 				projects []string
 				actor    map[string]any
-				authors  []map[string]any
+				authors  []any
 			}{
-				{"has private project", []string{"PUB", "PRIV"}, writer, fixture.version.Authors},
+				{"has private project", []string{"PUB", "PRIV"}, writer, fixture.authors},
 				{"has source project only", []string{"PUB"}, map[string]any{"kind": "system", "id": contracts.DispatchHiddenWorkflowActorID}, fixture.limitedAuthors},
 			} {
 				t.Run(reader.name, func(t *testing.T) {
@@ -1021,37 +1019,34 @@ func TestListenerProjectsPrivateDocumentEventAttribution(t *testing.T) {
 						Type    string         `json:"type"`
 						Actor   map[string]any `json:"actor"`
 						Payload struct {
-							ArtifactID string  `json:"artifact_id"`
-							Version    version `json:"version"`
+							ArtifactID string `json:"artifact_id"`
 							Artifact   struct {
 								ID        string         `json:"id"`
 								CreatedBy map[string]any `json:"created_by"`
-								Versions  []version      `json:"versions"`
 							} `json:"artifact"`
 						} `json:"payload"`
 					}
 					if err := json.Unmarshal([]byte(envelope.Payload), &read); err != nil {
 						t.Fatal(err)
 					}
-					id, version := read.Payload.ArtifactID, read.Payload.Version
+					id := read.Payload.ArtifactID
 					if fixture.kind != "artifact.version" {
-						if len(read.Payload.Artifact.Versions) != 1 {
-							t.Fatalf("%s lost its artifact version: %s", fixture.kind, envelope.Payload)
-						}
-						id, version = read.Payload.Artifact.ID, read.Payload.Artifact.Versions[0]
+						id = read.Payload.Artifact.ID
 						if !reflect.DeepEqual(read.Payload.Artifact.CreatedBy, reader.actor) {
 							t.Errorf("artifact creator = %+v, want %+v", read.Payload.Artifact.CreatedBy, reader.actor)
 						}
 					}
-					if read.ID != 41 || read.Type != fixture.kind || id != documentID ||
-						version.Number != fixture.version.Number || !reflect.DeepEqual(version.Summary, fixture.version.Summary) {
+					if read.ID != 41 || read.Type != fixture.kind || id != documentID {
 						t.Fatalf("the public document event changed: %s", envelope.Payload)
 					}
 					if !reflect.DeepEqual(read.Actor, reader.actor) {
 						t.Errorf("event actor = %+v, want %+v", read.Actor, reader.actor)
 					}
-					if !slices.EqualFunc(version.Authors, reader.authors, func(got, want map[string]any) bool { return reflect.DeepEqual(got, want) }) {
-						t.Errorf("version authors = %+v, want %+v", version.Authors, reader.authors)
+					want := documentVersion(t, payloadOf(t, data))
+					want["authors"] = reader.authors
+					version := documentVersion(t, envelope.Payload)
+					if version["number"] != fixture.number || version["summary"] != fixture.summary || !reflect.DeepEqual(version, want) {
+						t.Errorf("version = %v, want number %v and summary %v in %v", version, fixture.number, fixture.summary, want)
 					}
 				})
 			}
