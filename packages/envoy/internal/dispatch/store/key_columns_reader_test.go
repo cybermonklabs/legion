@@ -34,13 +34,20 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	openStart := time.Now()
 	st := openMigratedTestStore(t, migrationBefore(t, migrations[0].Version))
 	t.Logf("TIMING open template copy at %d: %v", migrationBefore(t, migrations[0].Version), time.Since(openStart))
+	// The census reads every column of every table, so the walk takes it only where a judgment reads it: after each
+	// named migration, whose new unread columns it finds, and after the migration just before one, which gives that
+	// one its before. No census past the last named migration is judged, so the walk ends there.
+	judged := func(i int) bool { return i < len(migrations) && slices.Contains(named, migrations[i].Name) }
+	for len(migrations) > 0 && !judged(len(migrations)-1) {
+		migrations = migrations[:len(migrations)-1]
+	}
 	before := unreadColumns(readColumnCensus(t, st.Pool))
 	withheld := func(q readerQuerier) (unread, fresh []string) {
 		unread = unreadColumns(readColumnCensus(t, q))
 		return unread, slices.DeleteFunc(slices.Clone(unread), func(column string) bool { return slices.Contains(before, column) })
 	}
 	controlled := false
-	for _, migration := range migrations {
+	for i, migration := range migrations {
 		if migration.Name == control {
 			controlStart := time.Now()
 			controlled = true
@@ -71,12 +78,15 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 		applyTook := time.Since(applyStart)
 		applyTotal += applyTook
 		applies = append(applies, timedStep{migration.Name, applyTook})
+		if !judged(i) && !judged(i+1) {
+			continue
+		}
 		censusStart := time.Now()
 		unread, fresh := withheld(st.Pool)
 		censusTook := time.Since(censusStart)
 		censusTotal += censusTook
 		censuses = append(censuses, timedStep{migration.Name, censusTook})
-		if len(fresh) != 0 && slices.Contains(named, migration.Name) {
+		if len(fresh) != 0 && judged(i) {
 			t.Errorf("%s adds %v and gives dispatch_reader no right to read them", migration.Name, fresh)
 		}
 		before = unread
