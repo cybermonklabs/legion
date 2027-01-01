@@ -1,6 +1,8 @@
 package mergebot_test
 
 import (
+	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -123,6 +125,8 @@ func TestMergeBotLandsAGroupWhoseGitHubRunFailedForNoMember(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, g := testerGitHubStaging(t, "failure")
+			records := &testerMainFailureStore{Store: r.s, targetReports: map[string]json.RawMessage{}}
+			r.b.Stagings = records
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
 			file := testerBuildFailure(testerUnrelatedTarget, "z/z.go")
 			file.OOMKills = &mergebot.OOMKills{Machine: new(0)}
@@ -140,6 +144,11 @@ func TestMergeBotLandsAGroupWhoseGitHubRunFailedForNoMember(t *testing.T) {
 			if s.Tester != mergebot.TesterGitHub || s.StartedMode != mergebot.ModeLand || s.EndedMode != mergebot.ModeLand {
 				t.Fatalf("staging = %+v; want a GitHub staging that started and ended in land mode", s)
 			}
+			for range 2 {
+				if err := finishFailureRecords(t, r); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if row.failed == "" {
 				want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 				if got := g.merges(); !slices.Equal(got, want) || landingFailure(t, r) != "" || g.commits[g.main].Tree != s.Tree {
@@ -150,6 +159,13 @@ func TestMergeBotLandsAGroupWhoseGitHubRunFailedForNoMember(t *testing.T) {
 						t.Fatalf("merge-bot check on %s = %q; want success", head, got)
 					}
 				}
+				// Main's record holds the failure that no member caused, with the run as its evidence,
+				// once: the second pass finds it written.
+				failures := map[string]string{testerUnrelatedTarget: "https://github.com/" + stagingRepo + "/actions/runs/100"}
+				if len(records.writes) != 1 || records.writes[0].staging != s.ID || records.writes[0].push != 1 ||
+					records.writes[0].commit != g.main || !maps.Equal(records.writes[0].failures, failures) {
+					t.Fatalf("main failure writes = %+v; want one for staging %s push 1 at merged commit %s with %v", records.writes, s.ID, g.main, failures)
+				}
 				return
 			}
 			if merges := g.merges(); len(merges) != 0 || g.main != "base" {
@@ -157,6 +173,9 @@ func TestMergeBotLandsAGroupWhoseGitHubRunFailedForNoMember(t *testing.T) {
 			}
 			if failure := landingFailure(t, r); !strings.Contains(failure, row.failed) || !strings.Contains(failure, "staging commit sha") {
 				t.Fatalf("landing failure = %q; want it to name the required check %s and the staging commit", failure, row.failed)
+			}
+			if len(records.writes) != 0 {
+				t.Fatalf("main failure writes = %+v; want none for a group that merged nothing", records.writes)
 			}
 		})
 	}

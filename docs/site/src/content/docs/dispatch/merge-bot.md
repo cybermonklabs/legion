@@ -597,6 +597,9 @@ Build failures, timeouts and flaky results also stay in the verdict.
 After leaving out a target, the bot needs an empty list of leg defects and no defects in the remaining failed targets to treat the evidence as complete.
 
 The GitHub tester judges a staging from that staging's own run.
+In land mode, a group whose GitHub run failed only for tests that no member can have caused merges.
+At its staging commit, the CI gate checks `ci-ok` and `ci` need only have ended, and every other required check must pass.
+After the landing, `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` records each such test with a link to the run and its fix owner.
 The historical checker can compare a recorded split-workflow run with the same leg and Bazel options of a completed base run.
 
 The `ci` job publishes `bazel-bep` for its run, and each `main-cache` job publishes
