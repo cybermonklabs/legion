@@ -264,7 +264,9 @@ func TestABatchThatWaitsForTheItemVectorMigrationMovesNoFill(t *testing.T) {
 	if err := testwait.Receive(t, "the migration", migrated); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	t.Logf("the batch ended with: %v", testwait.Receive(t, "the batch", batched))
+	if err := testwait.Receive(t, "the batch", batched); !errors.Is(err, ErrMeaningVectorsFillPaused) {
+		t.Errorf("the batch that waited ended with %v, want %v", err, ErrMeaningVectorsFillPaused)
+	}
 	if filled := kindsFilled(t, ctx, db); filled != "none" && filled != "ask_part" {
 		t.Errorf("after the batch %s count as copied, want the asks at most", filled)
 	}
