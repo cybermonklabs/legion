@@ -1,0 +1,11 @@
+diff --git a/packages/claude-envoy/src/claude-session-way.ts b/packages/claude-envoy/src/claude-session-way.ts
+--- a/packages/claude-envoy/src/claude-session-way.ts
++++ b/packages/claude-envoy/src/claude-session-way.ts
+@@ -40,7 +40,6 @@
+       binding,
+       records,
+       hold,
+-      held: held && { reporter: held, rowsInRecords: false },
+       startsFirst: setup.replaces !== undefined || (await runtime.isEmpty()),
+       record: "kept",
+       recordOf,
