@@ -48,6 +48,7 @@ import {
   patchIssue,
   putAgentState,
   replyToMessageDelivery,
+  seedQueued,
 } from "./api";
 import { openCardRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
@@ -69,7 +70,6 @@ import {
   pickFromList,
   shutDisplayMenu,
 } from "./filters";
-import { seedQueued } from "./foot-floats";
 import { nextFrames, settledScrollTop } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
