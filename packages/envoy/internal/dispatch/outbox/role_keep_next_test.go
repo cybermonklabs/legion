@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -541,21 +542,29 @@ func TestANamedCopyIsReadFromAnyLaneOfItsRole(t *testing.T) {
 	t.Parallel()
 	const role = "kept-named-lane"
 	lanes := startKeptLanes(t)
-	item := keptItem(role, "1")
-	item.SourceEventID = "1"
-	data, err := json.Marshal(item)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, row := range []struct {
 		name, subject string
+		event, key    string
 		want          laneCopyState
 	}{
 		{name: "the default lane", subject: envoybustest.KeptRoleSubject(role), want: laneCopyOfEvent},
 		{name: "a lane of a keep time", subject: envoybustest.KeptRoleForSubject(2*time.Hour, role), want: laneCopyOfEvent},
 		{name: "another role's lane", subject: envoybustest.KeptRoleSubject("another"), want: laneCopyElsewhere},
+		{name: "another event's copy", subject: envoybustest.KeptRoleSubject(role), event: "2", want: laneCopyOther},
+		{name: "a copy of the event that was kept under another key", subject: envoybustest.KeptRoleSubject(role), key: "dispatch-2", want: laneCopyOther},
 	} {
-		ack, err := lanes.client.JS().Publish(row.subject, data, natsgo.Context(testwait.Context(t)))
+		item := keptItem(role, "1")
+		item.SourceEventID = cmp.Or(row.event, "1")
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored := &natsgo.Msg{Subject: row.subject, Data: data, Header: natsgo.Header{}}
+		if row.key != "" {
+			stored.Header.Set(envoybustest.KeptKeepForHeader, time.Hour.String())
+			stored.Header.Set(envoybustest.KeptKeepKeyHeader, row.key)
+		}
+		ack, err := lanes.client.JS().PublishMsg(stored, natsgo.Context(testwait.Context(t)))
 		if err != nil {
 			t.Fatalf("%s: store the copy: %v", row.name, err)
 		}
