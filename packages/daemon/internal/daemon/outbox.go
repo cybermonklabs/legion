@@ -507,7 +507,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	}
 	step := ownerStepOfRow(row)
 	if err := r.finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
-		if finished != nil && finished.stopped != "" {
+		if false && finished != nil && finished.stopped != "" {
 			if err := keepStop(ctx, tx, finished.stopped, row.ID); err != nil {
 				return err
 			}
