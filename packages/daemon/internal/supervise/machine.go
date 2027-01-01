@@ -2491,21 +2491,27 @@ func (c Claim) unboundToTree() bool {
 // the task roster for instead (askTaskStart), kept until the roster's pass answers it (AnswerTaskStart).
 //
 // handedBack says that the pass handed the start back to the machine, which makes it: the machine keeps the start
-// until a process starts (the sites that record a process clear it) or the start no longer stands
-// (handedBackStartStands), also while its launch waits, so that each retry after a wait makes the start
-// (launchGated) and the start row stays open (TaskStartWait).
+// until a process starts (the sites that record a process clear it), also while its launch waits, so that each retry
+// after a wait makes the start (launchGated) and the start row stays open (TaskStartWait). It keeps it only while
+// that launch is under way (handedBackLaunchUnderWay): the pass has already answered the start, so nothing else makes
+// it once the launch is no longer under way (an end of the claim's session cleared it, say).
 type askedTaskStart struct {
 	charged, exempt, requested, retryingEnded, handedBack bool
 	cause                                                 string
 }
 
-// stands reports whether the start is still the machine's to make for claim c. A handed-back start also stands while
-// its own launch waits with no process (handedBackStartStands).
-func (a *askedTaskStart) stands(c Claim) bool {
-	if a.handedBack {
-		return handedBackStartStands(c)
+// taskStartAskStands reports whether the start the machine asked the task roster for (askTaskStart) is still the
+// machine's to make: a start the pass has not answered yet while it stands for the claim (taskStartStands), and a start
+// the pass handed back while its launch is under way (handedBackLaunchUnderWay).
+func (m *Machine) taskStartAskStands() bool {
+	asked := m.taskStartAsked
+	if asked == nil {
+		return false
 	}
-	return taskStartStands(c)
+	if asked.handedBack {
+		return m.handedBackLaunchUnderWay()
+	}
+	return taskStartStands(m.claim)
 }
 
 // askTaskStart asks the task roster for the start the machine owes an exact task claim (Deps.TaskStartDue). The
@@ -2550,16 +2556,17 @@ func (m *Machine) RetriedBy(row int64) bool {
 }
 
 // TaskStartWait tells a durable start caller (the outbox's start row) whether this exact task claim still asks the
-// task roster for a start (askTaskStart) that is still the machine's to make (askedTaskStart.stands). The caller keeps
+// task roster for a start (askTaskStart) that is still the machine's to make (taskStartAskStands). The caller keeps
 // its row open, as a routine wait, until the start is made or no longer stands. A start the roster's pass handed back
 // to the machine stands until a process starts, also while its launch waits (a pod's update round, a full launch
-// failure hold). The ask lives in the machine's memory, so a daemon restart or a rebuild of the machine drops it, but
+// failure hold), but only while that launch is under way: an end of the claim's session that clears the launch ends
+// the start. The ask lives in the machine's memory, so a daemon restart or a rebuild of the machine drops it, but
 // not the row: boot recovery queues a claim whose launch made no process again (recoverUnfinishedTaskProcess), the row
 // runs again, and its retry starts the claim, which then holds the row's task (launchGated).
 func (m *Machine) TaskStartWait() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if asked := m.taskStartAsked; asked != nil && asked.stands(m.claim) {
+	if m.taskStartAskStands() {
 		return wait.Routine(errTaskStartAsked)
 	}
 	return nil
@@ -2575,12 +2582,13 @@ func (m *Machine) TaskStartWait() error {
 // It returns whether the machine still asks for the start, so that the pass keeps the ask for its next pass over the
 // claim's issue (answerTaskStarts). A start the pass asked for that has not launched (the wake pacing holds it, say)
 // waits for the pass that makes it, and a launch of the machine's own that fails first (its launch check, say) and
-// that nothing retries is tried again at the next pass, as the outbox once retried such a start row. A start the
-// machine makes whose launch waits (a pod's update round, a full launch failure hold) is the machine's own retry to
-// make: the pass asks for nothing more, and the machine keeps the handed-back start until a process starts
-// (askedTaskStart.handedBack), so that the retry after the wait makes it once. The ask lives in the machine's memory,
-// so a daemon restart or a rebuild of the machine drops it; the start row that asked stays open while the ask stands
-// (TaskStartWait), and its next run makes the start.
+// that nothing retries is given back to the next pass, which answers it again, as the outbox once retried such a
+// start row. A start the machine makes whose launch waits (a pod's update round, a full launch failure hold, a launch
+// check of the launching claim) is the machine's own retry to make: the pass asks for nothing more, and the machine
+// keeps the handed-back start while its launch is under way, until a process starts (askedTaskStart.handedBack), so
+// that the retry after the wait makes it once. The ask lives in the machine's memory, so a daemon restart or a
+// rebuild of the machine drops it; the start row that asked stays open while the ask stands (TaskStartWait), and its
+// next run makes the start.
 func (m *Machine) AnswerTaskStart(ctx context.Context, started bool) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -2596,7 +2604,7 @@ func (m *Machine) AnswerTaskStart(ctx context.Context, started bool) (bool, erro
 	}
 	m.section = "AnswerTaskStart"
 	c := m.claim
-	if asked.handedBack && c.UnfinishedLaunch() && handedBackStartStands(c) {
+	if asked.handedBack && m.handedBackLaunchUnderWay() {
 		// The launch of the start handed back earlier waits, and the machine's retry makes it (launchGated).
 		return false, nil
 	}
@@ -2620,8 +2628,11 @@ func (m *Machine) AnswerTaskStart(ctx context.Context, started bool) (bool, erro
 	case err != nil && !m.launchMet() && taskStartStands(m.claim):
 		m.logFarSideError(ctx, slog.LevelWarn, "supervise: the start this task claim was asked for failed before its launch, and nothing retries it; "+
 			"the next pass of the task roster over its issue makes it", err, "cause", asked.cause)
+		// Nothing of the machine's makes this start now, so the ask goes back to the roster's next pass, which answers
+		// it again (a plain ask, not a handed-back one, whose launch is no longer under way).
+		asked.handedBack = false
 		return true, err
-	case m.claim.UnfinishedLaunch() && handedBackStartStands(m.claim):
+	case m.handedBackLaunchUnderWay():
 		m.log.Info("supervise: the launch of the start this task claim was asked for waits; the machine tries it again and keeps the start until a process starts",
 			"cause", asked.cause, "state", m.claim.State, "error", err)
 		return false, err
@@ -2645,12 +2656,21 @@ func handedBackStartStands(c Claim) bool {
 		(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && (c.Pending == nil || holdsMachineTask(c.Pending))
 }
 
-// endHandedBackStart drops, at the end of each section, a start the roster's pass handed back to the machine that no
-// longer stands (handedBackStartStands): the claim failed, ended or stopped, or took a task launch's delivery or a
-// relaunch notice. A later start of a claim that is brought back is a new start, which asks the roster again
-// (askTaskStart).
+// handedBackLaunchUnderWay reports whether the launch of a start the roster's pass handed back to the machine is
+// still under way: the start still stands for the claim (handedBackStartStands), and the claim is launching with no
+// process or a retry or wake of the machine's own is armed (launchMet). The pass has already answered such a start, so
+// only that launch makes it: once an end of the claim's session clears the launch (ended, letGo), with nothing armed,
+// the start no longer stands.
+func (m *Machine) handedBackLaunchUnderWay() bool {
+	return handedBackStartStands(m.claim) && (m.claim.UnfinishedLaunch() || m.launchMet())
+}
+
+// endHandedBackStart drops, at the end of each section, a start the roster's pass handed back to the machine whose
+// launch is no longer under way (handedBackLaunchUnderWay): the claim failed, ended or stopped, or took a task launch's
+// delivery or a relaunch notice, or an end of its session cleared the launch. A later start of a claim that is brought
+// back is a new start, which asks the roster again (askTaskStart).
 func (m *Machine) endHandedBackStart() {
-	if asked := m.taskStartAsked; asked != nil && asked.handedBack && !handedBackStartStands(m.claim) {
+	if asked := m.taskStartAsked; asked != nil && asked.handedBack && !m.handedBackLaunchUnderWay() {
 		m.taskStartAsked = nil
 	}
 }
