@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"maps"
 	"runtime/debug"
+	"runtime/pprof"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -203,8 +205,22 @@ type liveWriteOptions struct {
 	marksAlone     *bool
 }
 
+func (s *Service) timeGrowthPhase(ctx context.Context, phase string) func() {
+	fixture, _ := pprof.Label(ctx, "fixture")
+	request, _ := pprof.Label(ctx, "request")
+	if fixture == "" || (request != "POST edits 1" && request != "POST edits 2" && request != "POST artifacts") {
+		return func() {}
+	}
+	started := time.Now()
+	return func() {
+		s.log().Info("growth-edit-phase", "fixture", fixture, "request", request, "phase", phase, "elapsed_us", time.Since(started).Microseconds())
+	}
+}
+
 func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, opts liveWriteOptions, mutate liveMutation) error {
+	finishOpen := s.timeGrowthPhase(ctx, "open_operation")
 	op, err := s.openLiveOperation(ctx, artifactID)
+	finishOpen()
 	if err != nil {
 		return err
 	}
@@ -234,7 +250,10 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	op.settled = made.places
 	contentChanged, added := made.contentChanged, made.added
 	op.marksAlone = opts.marksAlone != nil && *opts.marksAlone
-	if err := s.recordLiveOperation(ctx, &op, actor, made.rendered, contentChanged, made.rendering); err != nil {
+	finishRecord := s.timeGrowthPhase(ctx, "record_operation")
+	err = s.recordLiveOperation(ctx, &op, actor, made.rendered, contentChanged, made.rendering)
+	finishRecord()
+	if err != nil {
 		return err
 	}
 	s.logDroppedImageLinks(artifactID, made.droppedLinks)
@@ -306,9 +325,11 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		_, err := started()
 		return err
 	}
+	finishChange := s.timeGrowthPhase(ctx, "mutate_fork")
 	margin, mutateErr := op.change(func() error {
 		return mutate(fork, before, started, func(inner func(*crdt.Transaction)) { fork.Transact(inner) })
 	})
+	finishChange()
 	if mutateErr != nil {
 		return writtenOperation{}, joinedSchemaError(s.qualifyPlacementRetries(ctx, op.tx, write.artifactID, before.Node(), opts.refuse, actor, func() (string, error) {
 			was, err := started()
@@ -327,6 +348,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		return writtenOperation{unchanged: true}, nil
 	}
 	s.serviceSeams.runAfterLiveChange()
+	finishRendering := s.timeGrowthPhase(ctx, "render_written")
 	schema := pmdoc.ServedSchema()
 	tree, err := s.treeAfterWrite(op, opts.refuse, len(op.updates) == placed+1)
 	var markdown string
@@ -335,6 +357,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if err == nil {
 		markdown, offsets, layout, err = writtenRendering(opts.rendered, tree)
 	}
+	finishRendering()
 	if err != nil {
 		return writtenOperation{}, joinedSchemaError(err, start)
 	}
@@ -386,7 +409,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.rendered != nil {
 		written.droppedLinks = opts.rendered.droppedLinks
 	}
+	finishJudge := s.timeGrowthPhase(ctx, "check_written")
 	excused, err := judge(previous, written)
+	finishJudge()
 	if err != nil {
 		working := s.stillWorkingIn(ctx)
 		if opts.refuse != nil {

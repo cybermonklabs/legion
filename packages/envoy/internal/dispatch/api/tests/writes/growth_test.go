@@ -4,12 +4,19 @@ package writes_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path"
+	"path/filepath"
 	"runtime"
+	"runtime/pprof"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +35,25 @@ func roomForOneAnswer() string {
 
 func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
+	t.Logf("growth-slot case=%s phase=parent_running at=%s", t.Name(), time.Now().UTC().Format(time.RFC3339Nano))
+	directory := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if directory == "" {
+		t.Fatal("the repeated-insert profile needs the Bazel test outputs directory")
+	}
+	file, err := os.Create(filepath.Join(directory, "repeated-inserts-packed.cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(file); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	tableSpec := "| a | b |\n| - | - |\n| A10 | b |\n"
 	before := func(chunk string, inserts int) string {
 		return "Before.\n" + strings.Repeat("\n"+chunk, inserts)
@@ -44,8 +70,27 @@ func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 		{"a thousand table rows", tableSpec + strings.Repeat("| x | y |\n", 4_000), "A10", strings.Repeat("| x | y |\n", 1_000)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			mark := func(phase string) {
+				t.Logf("growth-slot case=%s phase=%s at=%s", t.Name(), phase, time.Now().UTC().Format(time.RFC3339Nano))
+			}
+			mark("before_parallel")
 			t.Parallel()
-			handler := testserver.NewTestHandler(t)
+			mark("after_parallel")
+			t.Cleanup(func() { mark("cleanup_done") })
+			defer mark("requests_done")
+			server := testserver.NewTestHandler(t)
+			mark("handler_ready")
+			var edit atomic.Uint32
+			fixture := strings.TrimPrefix(t.Name(), "TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold/")
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				operation := r.Method + " " + path.Base(r.URL.Path)
+				if operation == "POST edits" {
+					operation += " " + strconv.FormatUint(uint64(edit.Add(1)), 10)
+				}
+				pprof.Do(r.Context(), pprof.Labels("fixture", fixture, "request", operation), func(ctx context.Context) {
+					server.ServeHTTP(w, r.WithContext(ctx))
+				})
+			})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Repeated growth", test.spec)
 			const inserts = 2
 			refused := 0
