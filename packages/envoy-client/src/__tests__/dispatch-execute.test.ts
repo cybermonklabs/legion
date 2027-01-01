@@ -21692,7 +21692,9 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain("Claimed by: nobody");
     expect(result.text).toContain("Components: unassigned");
     expect(result.text).toContain("References:\n- unavailable");
-    expect(result.text).toContain("Referenced by:\n- unavailable\nLinks:\n- unavailable");
+    expect(result.text).toContain(
+      "Referenced by:\n- unavailable\n- links that end at a part of this issue: unavailable\nLinks:\n- unavailable"
+    );
     expect(result.details).toEqual({ issue: "DSP-42" });
   });
 
