@@ -693,7 +693,7 @@ test("a later read of the activity that gets no answer keeps its entries and say
   const words = ANSWER_LINES.history_not_refreshed;
   const readIssue = (read: () => Promise<IssueDetails>) =>
     act(async () => {
-      const { queryKey } = issueQuery(KEY);
+      const { queryKey } = issueQuery(KEY, true);
       await queryClient
         .fetchQuery({ queryFn: read, queryKey, staleTime: 0 })
         .catch(() => undefined);

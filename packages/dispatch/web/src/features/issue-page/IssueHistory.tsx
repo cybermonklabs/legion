@@ -144,7 +144,7 @@ export function IssueHistory({
   });
   const logRead = useReadState(historyLogKey(issueKey));
   const logRefused = logRead.kind === "refused";
-  const issueFailure = useReadState(issueQuery(issueKey).queryKey).error;
+  const issueFailure = useReadState(issueQuery(issueKey, true).queryKey).error;
   const unreadBoundary = useQuery({
     ...issueUnreadBoundaryQuery(issueKey, visitMark),
     enabled: visitMark > 0 && issue.last_seq > visitMark,
