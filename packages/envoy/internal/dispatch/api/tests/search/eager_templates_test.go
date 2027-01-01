@@ -48,6 +48,7 @@ var (
 		"TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss",
 		"TestAFilteredSearchsMarksTellNothingOfAStatusCommentsHiddenLines",
 		"TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead",
+		"TestAPrivateProjectsRowsChangeTheFilteredSearchMarksOfItsOwner",
 		"TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter",
 		"TestFilteredFallbackCannotRefreshItsAllowance",
 		"TestFilteredPassAndExactReadTimeoutsRecover",

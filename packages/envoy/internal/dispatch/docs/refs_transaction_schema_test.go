@@ -32,7 +32,7 @@ func TestBackgroundItemIndexesCheckTheSchemaAtTheirActualCommit(t *testing.T) {
 				case "blocks":
 					return service.indexOwedItemBlocks(ctx, refs.OwedItemBlock{Kind: refs.ItemComment, ID: comment})
 				default:
-					return service.reindexScopeSource(ctx, "comment", comment)
+					return service.reindexScopeSource(ctx, "comment", comment, refs.ScopeChange{WholeBecause: "a test"})
 				}
 			}
 			checks := 0
