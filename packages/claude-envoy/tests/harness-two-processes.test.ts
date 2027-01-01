@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { FOLLOW_NOT_SAVED } from "@legion/envoy-client/delivery-ledger"
+import { LEFT_ELSEWHERE } from "@legion/envoy-client/host/follow-answers"
 import {
   mockScheduledFileSystem,
   mockScheduledFileWatch,
@@ -1083,6 +1084,54 @@ describe("a topic that one process leaves and the other one is asked for", () =>
       expect(await end()).toEqual({ row: false, followed: [false, false] })
     },
   )
+
+  test("stays where it came after an unsubscribe that waited for an older save of its own list", async () => {
+    const { scheduler, first, one, second, two, begin, holdWrites, end, saved } = await bothFollow()
+    const landed = Promise.withResolvers<void>()
+    holdWrites((process) => (process === "p1" ? landed.promise : undefined))
+    const followed = await begin(first, "follow-other", () => one.follow([OTHER_TEAM]))
+    await scheduler.advance(5_000)
+    const left = await begin(first, "unfollow", () => one.unfollow([TEAM]))
+    await scheduler.advance(5_000)
+    const answer = await acted(scheduler, second, "follow", () => two.follow([TEAM]))
+    await scheduler.advance(5_000)
+    const before = saved(SESSION).state?.topics
+    landed.resolve()
+    await followed()
+    await left()
+    await scheduler.settle()
+    expect({ before, answer, landed: saved(SESSION).state?.topics, end: await end() }).toEqual({
+      before: [TEAM],
+      answer: { added: [], already: [TEAM], refused: [], warnings: [] },
+      landed: [OTHER_TEAM],
+      end: { row: true, followed: [true, true] },
+    })
+    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM, TEAM])
+  })
+
+  test("is refused where the other process left the topic after it and before its answer", async () => {
+    const { scheduler, first, one, second, two, begin, fail, end } = await bothFollow()
+    const beforeItsRegistration = Promise.withResolvers<undefined>()
+    let reads = 0
+    fail(async (_session, process) => {
+      if (process !== "p2") return undefined
+      reads += 1
+      return reads === 1 ? undefined : await beforeItsRegistration.promise
+    })
+    const followed = await begin(second, "follow", () => two.follow([TEAM]))
+    await scheduler.advance(2_000)
+    await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+    beforeItsRegistration.resolve(undefined)
+    expect({ answer: await followed(), end: await end() }).toEqual({
+      answer: {
+        added: [],
+        already: [],
+        refused: [{ topic: TEAM, reason: LEFT_ELSEWHERE }],
+        warnings: [],
+      },
+      end: { row: false, followed: [false, false] },
+    })
+  })
 
   test("ends in both where the line of the unsubscribe has the time of its writing, as an earlier plugin gives it", async () => {
     const { scheduler, first, one, second, two, begin, holdWrites, end } = await bothFollow()

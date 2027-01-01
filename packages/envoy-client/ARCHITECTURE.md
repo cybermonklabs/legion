@@ -289,6 +289,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Another process of the same session can end a topic that this process still follows, so both hosts save a repeated follow.
   Claude Code saves it with the time of that ask, and only where the saved list no longer holds its topic (`takeChanges`).
   On the relay path of Claude Code and Codex the saved line of a leave carries the time at which that leave was asked for, and not the time of its writing (`save` in `createFollowWriter`).
+  A save can hold leaves that waited for an older save of the same list, so the topics of each such time have a line of their own.
   The line of a person's removal carries the time of the request in Dispatch, or that of its writing where this is earlier or the request has none (`removalClaim`).
   A topic that the other process left stays where this process was itself asked for it at that time or later (`ownAskAt`).
   It then counts as followed from the first such ask, as a topic does that is followed twice.
@@ -457,7 +458,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - On the native path the first list that Envoy gives replaces the follows that Envoy was asked for and has answered, as each later one does.
   `native.list` keeps that list as Envoy gave it, and the follow fields of the same record hold it with the changes that have no answer yet: an older build, or a return to the relay, reads only those fields, and would otherwise follow a topic again that the agent has ended.
-  A topic that those fields have, and neither that list nor an open change, was followed on the relay, perhaps by another live process of the session (`notAtEnvoy` in `session-mail-news.ts`).
+  A topic that those fields have, and neither that list nor an open follow, was followed on the relay, perhaps by another live process of the session (`notAtEnvoy` in `session-mail-news.ts`).
+  That holds also where its newest open change is an unfollow: the saved list lost the topic with that change, so it was followed again since, and neither Envoy's answer to the unfollow nor a list from before that answer ends it.
+  The listener's answer to a registration leaves such an unfollow open (`answeredByListener`), or Envoy's next list would count as one that took the topic off.
   A new list does not take it off, and the next registration asks Envoy for it, or the session would lose a topic that its agent was told it follows.
   The first list has none before it, so a saved topic that it lacks stays too, unless an open change or the same news ends it.
   A topic that Envoy takes off ends in both of its spellings, since the relay can have saved the other one.

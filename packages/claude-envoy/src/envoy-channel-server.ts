@@ -67,6 +67,7 @@ import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-clie
 import {
   type FollowTool,
   followRefusal,
+  LEFT_ELSEWHERE,
   NO_LONGER_LISTED,
   RefusedFollows,
   type SubscribeAnswer,
@@ -3771,7 +3772,9 @@ function installRelay(
       const left = again.filter((topic) => leftAt.get(topic) !== undefined)
       relay?.unfollow(left)
       for (const topic of left) relay?.adoptFollows([topic], askOf(topic) ?? askedAt)
-      endFollows(gone.filter((topic) => !again.includes(topic)))
+      const ended = gone.filter((topic) => !again.includes(topic))
+      refusedFollows.refuse(ended, LEFT_ELSEWHERE)
+      endFollows(ended)
       takeOverFollows(added.topics ?? [], since)
       const unopened = vars.unopened?.sessionID === identity.id ? vars.unopened : undefined
       for (const topic of [...(added.topics ?? []), ...dated].filter((each) =>

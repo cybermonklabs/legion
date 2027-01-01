@@ -36,6 +36,7 @@ import {
 import { BINDING, EFFECT, found, HOUR, RECEIPT, ROW, T0 } from "./records-test-fixtures";
 import { followChange, savedFollows } from "./saved-follows";
 import type { SessionItem, SessionNews } from "./session-mail";
+import { notAtEnvoy } from "./session-mail-news";
 import type {
   HandledBefore,
   SessionMailHarness,
@@ -4630,6 +4631,49 @@ describe("what a start gives back", () => {
       asked: ["follow deploys"],
       saved: ["alerts", "deploys"],
     });
+  });
+
+  test.each([
+    ["answers the unsubscribe", []],
+    ["gives its list once more before it answers the unsubscribe", ["alerts", "builds"]],
+    ["gives a list without the topic before it answers the unsubscribe", ["alerts"]],
+  ])(
+    "a topic that is left here, and that another process follows on the relay since, stays where Envoy %s",
+    async (_what, between) => {
+      const world = new World(
+        follows("alerts", "builds"),
+        native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+      );
+      const { mail } = await world.start();
+      const [left] = await handedOn(mail, [{ topic: "builds", kind: "unfollow" }]);
+      if (left === undefined) throw new Error("the unsubscribe was not saved");
+      const atFirst = await topicsOf(world);
+      await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
+      if (between.length > 0) await mail.host.save(news({ list: list(...between) }));
+      const waiting = notAtEnvoy(await world.view());
+      await mail.host.save(news({ list: newer("alerts"), answered: [left.id] }));
+      expect({
+        atFirst,
+        waiting,
+        saved: await topicsOf(world),
+        toAsk: notAtEnvoy(await world.view()),
+      }).toEqual({
+        atFirst: ["alerts"],
+        waiting: ["builds"],
+        saved: ["alerts", "builds"],
+        toAsk: ["builds"],
+      });
+    }
+  );
+
+  test("a topic that is left here and followed on the relay since ends where a person takes it off before Envoy answers", async () => {
+    const world = new World(follows("alerts", "builds"));
+    const { mail } = await world.start();
+    await handedOn(mail, [{ topic: "builds", kind: "unfollow" }]);
+    await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
+    const takenOff = [{ topic: "builds", reason: "person" }] as const;
+    await mail.host.save(news({ list: list("alerts"), takenOff }));
+    expect(await topicsOf(world)).toEqual(["alerts"]);
   });
 
   test.each([

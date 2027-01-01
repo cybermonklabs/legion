@@ -682,6 +682,19 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
     }
     if (written !== undefined) await records.append(written, askedAt);
   };
+  const appendLeaves = async (next: LedgerState, leaves: Leaves, before: number): Promise<void> => {
+    const kept = new Set(next.topics);
+    const gone = (follows?.topics ?? []).filter((topic) => !kept.has(topic));
+    const times = new Set(gone.map((topic) => leaves.at(topic) ?? before));
+    for (const at of [...times].filter((time) => time < before).sort((a, b) => a - b)) {
+      const change = unfollowChange(
+        gone.filter((topic) => leaves.at(topic) === at),
+        leaves.goesAlong
+      );
+      await append(change, leaves, at);
+      follows = followsAfter(follows, change);
+    }
+  };
   return {
     save(list) {
       const leaves = records.leaves();
@@ -691,6 +704,7 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
       return records.inOrder(async () => {
         const next = withClaims(own);
         follows = await records.saved(follows);
+        await appendLeaves(next, leaves, askedAt);
         await append(followChange(follows, next, leaves.goesAlong), leaves, askedAt);
         follows = next;
         if (asked === own) asked = undefined;
