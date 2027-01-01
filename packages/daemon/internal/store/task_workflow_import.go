@@ -1511,7 +1511,8 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 			if row.generation != p.Generation {
 				held.Generation, locator = 0, nil
 			}
-			err = bindImportedTaskProcess(ctx, tx, held, locator, nil)
+			_ = locator
+			err = bindImportedTaskProcess(ctx, tx, held, nil, nil)
 		default:
 			err = endCapturedProcess(ctx, tx, *p, custody)
 		}
