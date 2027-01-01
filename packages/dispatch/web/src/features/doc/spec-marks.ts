@@ -1,5 +1,4 @@
 import type {
-  Artifact,
   ArtifactBlock,
   DecisionEntry,
   GraphReferences,
@@ -10,6 +9,7 @@ import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useMemo, useState } from "react";
 import { api, documentReadRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
+import type { ShownArtifact } from "../../api/read-shapes";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import { isDecisionEntry, withEntries } from "../issue/decision-entries";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
@@ -134,7 +134,7 @@ export function useSpecMarks({
   issueKey,
   shownVersion,
 }: {
-  artifact: Artifact;
+  artifact: ShownArtifact;
   enabled: boolean;
   issueKey: string;
   shownVersion: number | undefined;

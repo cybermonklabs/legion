@@ -202,7 +202,7 @@ for (const [state, answer] of [
 ] as const) {
   test(`a framed card's ${state} approval of two documents links each at the version it names`, async () => {
     const screenIs = installIntersectionObserver(() => ({}));
-    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+    const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
       id: "artifact-2",
       issue_key: "CORE-1",
       primary: false,
@@ -248,7 +248,7 @@ for (const [state, answer] of [
     } finally {
       view.unmount();
       screenIs.restore();
-      getArtifact.mockRestore();
+      getArtifactWithVersions.mockRestore();
     }
   });
 }

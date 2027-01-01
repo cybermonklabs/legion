@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { documentRow } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
@@ -44,7 +45,7 @@ let getIssue: Mock<typeof api.getIssue>;
 let getComment: Mock<typeof api.getComment>;
 
 beforeEach(() => {
-  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => spec(id));
+  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => documentRow(spec(id)));
   getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
@@ -344,7 +345,7 @@ test("a comment anchored in a document has one level-two heading with its subjec
   const opened = Promise.withResolvers<void>();
   getArtifact.mockImplementation(async (id) => {
     await opened.promise;
-    return spec(id);
+    return documentRow(spec(id));
   });
   const reads: ReturnType<typeof Promise.withResolvers<CommentRead>>[] = [];
   getComment.mockImplementation(() => {
