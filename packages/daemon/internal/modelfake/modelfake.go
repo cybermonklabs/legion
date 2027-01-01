@@ -216,9 +216,10 @@ type route struct {
 }
 
 const (
-	routeCall   = "call"
-	routeCount  = "count_tokens"
-	routeModels = "models"
+	routeCall      = "call"
+	routeCount     = "count_tokens"
+	routeModels    = "models"
+	routeOtherRead = "other read"
 )
 
 func routeOf(r *http.Request) route {
@@ -234,6 +235,8 @@ func routeOf(r *http.Request) route {
 	switch {
 	case r.Method == http.MethodGet && slices.Contains([]API{Anthropic, Responses, Chat}, ro.api) && path == "/"+segment+"/v1/models":
 		ro.kind = routeModels
+	case r.Method == http.MethodGet:
+		ro.kind = routeOtherRead
 	case r.Method != http.MethodPost:
 	case path == "/anthropic/v1/messages", path == "/openai/v1/responses", path == "/gateway/v1/chat/completions":
 		ro.kind = routeCall
@@ -277,6 +280,9 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	switch ro.kind {
 	case routeModels:
 		writeJSON(w, http.StatusOK, map[string]any{"data": []any{}})
+		return
+	case routeOtherRead:
+		http.NotFound(w, r)
 		return
 	case routeCount:
 		p, _ := parse(Anthropic, body)

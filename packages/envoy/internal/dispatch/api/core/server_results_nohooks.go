@@ -2,21 +2,23 @@
 
 package core
 
-import "context"
+import (
+	"context"
+)
 
 type resultsTestHooks struct{}
 
-func (*resultsTestHooks) afterResultsPrefetch() {}
+func (*resultsTestHooks) AfterResultsPrefetch() {}
 
-func (*resultsTestHooks) beforeResultsReadThrough(context.Context, string, string) {}
+func (*resultsTestHooks) BeforeResultsReadThrough(context.Context, string, string) {}
 
-func (*resultsTestHooks) beforeResultsClaim(context.Context, string, string) {}
+func (*resultsTestHooks) BeforeResultsClaim(context.Context, string, string) {}
 
-func (*resultsTestHooks) afterResultsClaim(context.Context, string, string) {}
+func (*resultsTestHooks) AfterResultsClaim(context.Context, string, string) {}
 
-func (*resultsTestHooks) afterResultsStore(context.Context, string, string, error) {}
+func (*resultsTestHooks) AfterResultsStore(context.Context, string, string, error) {}
 
-func (*resultsTestHooks) beforeStoredHeadsRead(ctx context.Context, _, _ string) context.Context {
+func (*resultsTestHooks) BeforeStoredHeadsRead(ctx context.Context, _, _ string) context.Context {
 	return ctx
 }
 

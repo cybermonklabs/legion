@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -350,7 +349,7 @@ func TestKeptCountsDoesNotLetOneTimedOutAskHoldBackTheOthers(t *testing.T) {
 					for each row execute function delay_kept_ask();
 			`, slow)
 		}},
-		{"a client stall past its transaction_timeout", sqlstate.TransactionTimeout, func(w *keptWorld, worker *KeptCounts, slow string) {
+		{"a client stall past its transaction_timeout", store.TransactionTimeout, func(w *keptWorld, worker *KeptCounts, slow string) {
 			worker.BeforeCommit = func(asks []string) {
 				if !slices.Contains(asks, slow) {
 					return
@@ -444,8 +443,8 @@ func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) 
 		if waited != nil {
 			t.Fatalf("the unit's transaction held the ask's advisory lock through %s of its client's stall: the test's wait for it ended with %v", stall, waited)
 		}
-		if !store.ReadSQLState(err).Is(sqlstate.TransactionTimeout) {
-			t.Fatalf("the unit whose transaction ended %s into its client's stall answered %v, want its transaction_timeout (%s)", stall, err, sqlstate.TransactionTimeout)
+		if !store.ReadSQLState(err).Is(store.TransactionTimeout) {
+			t.Fatalf("the unit whose transaction ended %s into its client's stall answered %v, want its transaction_timeout (%s)", stall, err, store.TransactionTimeout)
 		}
 		t.Logf("the unit's transaction ended %s into its client's stall, and the unit answered after %s: %v", stall, took, err)
 		w.requireMarked("after the unit its transaction_timeout ended")
