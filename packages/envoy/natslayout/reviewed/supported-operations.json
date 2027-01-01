@@ -799,6 +799,12 @@
   },
   {
     "kind": "webhook-listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_presence._listeners",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.KV_envoy_waiting_items",
     "crosses": true
@@ -1980,6 +1986,12 @@
     "operation": "core-publish",
     "subject": "envoy.waiting.edge.example-machine.v1",
     "crosses": false
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_presence._listeners",
+    "crosses": true
   },
   {
     "kind": "edge-listener",

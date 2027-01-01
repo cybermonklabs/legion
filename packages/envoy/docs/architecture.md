@@ -1212,8 +1212,9 @@ The `outcome` for a handler response is one of `accepted`, `invalid_request`, `t
 role publish or role-marked send that no live session takes, `capability_refused` for send and a role send,
 `publish_denied` for send and publish alike, since a publish on either transport can be denied,
 and `role_unclaimed`, `role_lapsed`, `role_claim_unreadable`, `forward_unsettled`,
-`forward_key_conflict`, `delivery_failed`, `role_pass_busy` and `role_pass_unavailable` for publish.
-The last two are for a role send that the role service hands over, and mean what the answer's code of the same name means.
+`forward_key_conflict`, `delivery_failed`, `role_message_ended`, `role_pass_busy` and `role_pass_unavailable` for publish.
+`role_message_ended` is the `410` for the repeat of a message that the role service kept and that ended unread.
+`role_pass_busy` and `role_pass_unavailable` are for a role send that the role service hands over, and mean what the answer's code of the same name means.
 An unconfirmed forward whose window ends while it is still in process is `earlier_attempt_in_process`.
 A kept role message records `accepted` because the listener answers 202.
 `role_unclaimed` and `role_lapsed` name sends that the listener could not keep or deliver.

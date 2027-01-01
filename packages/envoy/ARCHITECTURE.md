@@ -2742,7 +2742,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Its list of all sessions stays the listener's own on every side, because Dispatch joins it with the service's holders, and an error there would empty its page of the agents.
 
 - The list of a session's roles is joined from both sides, and never from two different states: the listener reads the records again at their leader after both halves, and begins anew if one has changed.
-  One joined answer serves for ten seconds and for every request, because each page costs the service a look at every presence; no act rests on it.
+  One joined answer serves for ten seconds and for every request, because each page costs the service a look at every presence.
+  It decides no act.
+  A hard claim that takes a role from a live holder whom its caller may not see looks up in it who that was (`holderOf`), only so that this session stops following the role.
 
 - A role's epoch starts at the clock: a new holder gets the epoch above the last one or the time in microseconds, whichever is higher.
   So the first holder after a loss of the leases is above every one before it, and a recovery restores and raises nothing.
