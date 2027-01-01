@@ -60,6 +60,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -657,7 +658,7 @@ func (c *rolloutClient) form(cookie, recordID string) (url.Values, error) {
 		return nil, err
 	}
 	if page.status != http.StatusOK {
-		return nil, pageRefusal(page)
+		return nil, approvalPageError{route: "GET /approve/{record}", status: page.status, body: page.body}
 	}
 	form := ciphertest.DecisionForm(c.t, string(page.body), recordID)
 	if form == nil {
@@ -675,18 +676,38 @@ func (c *rolloutClient) decide(cookie string, form url.Values, decision string) 
 		return "", err
 	}
 	if answer.status != http.StatusSeeOther {
-		return "", pageRefusal(answer)
+		return "", approvalPageError{route: "POST /approve", status: answer.status, body: answer.body}
 	}
 	return answer.header.Get("Location"), nil
 }
 
-// pageRefusal is refusal for an approval page, which says why in words and not in a code.
-func pageRefusal(answer rolloutAnswer) error {
-	code := ""
-	if strings.Contains(string(answer.body), "behind the committed policy revision") {
-		code = "POLICY_STALE"
+type approvalPageError struct {
+	route  string
+	status int
+	body   []byte
+}
+
+func (e approvalPageError) Error() string {
+	return fmt.Sprintf("approval page answered %d: %s", e.status, strings.TrimSpace(string(e.body)))
+}
+
+func checkDecisionLocation(location, recordID, code string) error {
+	to, err := url.Parse(location)
+	if err != nil {
+		return err
 	}
-	return refusal(answer.status, code, string(answer.body))
+	query, err := url.ParseQuery(to.RawQuery)
+	if err != nil {
+		return err
+	}
+	want := url.Values{"decided": {recordID}}
+	if code != "" {
+		want.Set("refused", recordID+":"+code)
+	}
+	if to.IsAbs() || to.Host != "" || to.Fragment != "" || to.Path != "/approve/"+recordID || !maps.EqualFunc(query, want, slices.Equal) {
+		return fmt.Errorf("redirected to %q, want the approval page for %s with query values %v", location, recordID, want)
+	}
+	return nil
 }
 
 // The operations the traffic makes on each route.
@@ -889,8 +910,8 @@ func (w *trafficWorker) decide(name, decision string) error {
 		return err
 	}
 	sentTo, err := client.decide(cookie, form, decision)
-	if err == nil && sentTo != decided(recordID) {
-		err = fmt.Errorf("was sent on to %s; want %s", sentTo, decided(recordID))
+	if err == nil {
+		err = checkDecisionLocation(sentTo, recordID, "")
 	}
 	state, event := "granted", "approved"
 	if decision == "deny" {
@@ -1137,6 +1158,32 @@ func (tr *rolloutTraffic) refusals() []breach {
 		found = append(found, breached(rule, "%s %s %v", made.cluster, made.op, made.err))
 	}
 	return found
+}
+
+func (tr *rolloutTraffic) requireStaleApprovalPages(t *testing.T, processes ...*rolloutProcess) {
+	t.Helper()
+	refusals := map[string]int{}
+	for _, call := range tr.calls {
+		var page approvalPageError
+		if errors.As(call.err, &page) && page.status == http.StatusServiceUnavailable {
+			refusals[page.route]++
+		}
+	}
+	for route, want := range refusals {
+		fields := map[string]any{"route": route, "outcome": "refused"}
+		codes := testwait.Until(t, fmt.Sprintf("%s to log all %d approval page refusals", route, want), func() ([]any, bool) {
+			var found []any
+			for _, p := range processes {
+				for _, line := range recordsWith(p.Log(), answer.PolicyCompletedMessage, fields) {
+					found = append(found, line["code"])
+				}
+			}
+			return found, len(found) >= want
+		})
+		if len(codes) != want || slices.ContainsFunc(codes, func(code any) bool { return code != "POLICY_STALE" }) {
+			t.Errorf("%s logged refusal codes %v, want %d POLICY_STALE codes", route, codes, want)
+		}
+	}
 }
 
 // verdict is what the traffic saw go wrong. A phase that saw an operation succeed on a route no

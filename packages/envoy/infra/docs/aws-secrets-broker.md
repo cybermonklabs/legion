@@ -240,8 +240,8 @@ Set `replicas: 2` in load-balanced mode to keep two ready tasks and add at most 
 A larger service keeps its configured minimum ready count and may use up to 150 percent of that count during deployment.
 The Application Load Balancer evaluates `/healthz` for readiness.
 The ECS container check uses `/livez` on `127.0.0.1:13382`.
-After the five-second drain, the broker can take up to 60 seconds to finish requests.
-The task gives it 90 seconds.
+The task allows 100 seconds from the stop signal, or 120 seconds with the NATS callout.
+The load balancer's separate target deregistration delay is 90 seconds.
 Use a load generator at the HTTPS broker origin during a two-replica image roll and count every attempted, successful and failed call, including calls sent while each old target drains.
 
 The collector scrapes `/metrics` every minute within the task.
@@ -255,12 +255,13 @@ The `metricNamespace` and `environment` identify the new time series.
 | Alarm suffix | Condition and trial input |
 | --- | --- |
 | `unservable-secrets` and existing `policy-refused` | Make a trial secret with a valid value but an invalid required owner or tier tag. Check the old transition log alarm and the new gauge alarm while the secret remains unservable. Fix the tag and observe recovery. |
-| `refusal-rate` | Send at least five refused calls per minute for three consecutive minutes to the API or Airlock. Use signed trial calls for a missing secret or account. An occasional single refusal should leave the alarm quiet. Pending approvals (`REQUEST_PENDING`) and invalid proxy credentials (`PROXY_CREDENTIAL_INVALID`) are excluded. |
+| `refusal-rate` | Produce at least 21 refused answers within 15 minutes across the private API and Airlock. Use signed trial calls for a missing secret or account. Pending approvals (`REQUEST_PENDING`) and invalid proxy credentials (`PROXY_CREDENTIAL_INVALID`) are excluded. |
 | `pending-requests` | Produce at least 21 `REQUEST_PENDING` answers within 15 minutes on the private API or Airlock. Confirm that the pending alarm opens and that these answers do not affect `refusal-rate`. |
 | `stale-policy` | In a disposable trial, deny one replica's secret namespace refresh while it can still reach PostgreSQL. The alarm opens after three breaching periods. A period breaches when any reporting replica has a policy age of at least 600 seconds, has not validated its policy, or when no replica reports a policy sample. It clears when at least one replica reports and every reporting replica is fresh. |
 | `broker-unavailable` | Scale the trial service to zero for 15 minutes and observe the alarm and its recovery after restoring the desired count. In Tailnet mode the existing `no-running-task` alarm should also fire when enabled. |
 | Existing `broker-unhealthy-targets` and `broker-no-healthy-targets` | Take readiness away from a registered trial target and observe the first alarm. Take away every healthy target, or remove all registrations, and observe the second. Returning a ready task should clear both. |
-| `broker-5xx` | During a controlled dependency failure, make a request return 5xx while `/healthz` still answers. In load-balanced mode observe the target group's 5xx alarm. In Tailnet mode observe the broker's `FailedRequests` alarm. Restore the dependency and confirm the alarm clears. |
+| `broker-failed-answers` in load-balanced mode or `broker-5xx` in Tailnet mode | During a controlled dependency failure, produce at least six failed private API or Airlock answers within five minutes while `/healthz` still answers. Restore the dependency and confirm the alarm clears. |
+| Existing `broker-5xx` in load-balanced mode | During a controlled dependency failure, make a request through the load balancer return a target-generated 5xx. Restore the dependency and confirm the load balancer alarm clears. |
 | `outbound-role-token-stale` | In a disposable deployment with outbound role tokens, deny `sts:GetWebIdentityToken` long enough that a file expires and three periods breach. Check that the task remains available for its usual routes while the outbound call fails. Restore the grant and retry through the same running task. |
 | Existing `backup-dump-absent` | Verify one backup object can be restored to an isolated PostgreSQL database. To drive the alarm, suppress dump uploads for a full alarm window and then restore the schedule. The Aurora capacity alarm measures database use independently of the backup. |
 | Existing Aurora `acu-saturated` | On the disposable Aurora cluster, run a sustained test workload until the AWS/RDS `ACUUtilization` metric is at or above 90 percent for three of four 15-minute periods. Stop the workload and confirm the capacity alarm clears. |
@@ -282,6 +283,9 @@ Keep the active version available throughout the rollout.
 
 Set `policyActivation.candidateProfiles` to the next profiles file's `secretArn` and immutable `versionId`.
 Set `policyActivation.candidateSettings` in the same form if the candidate has its own settings file.
+To enable browser sign-in in the candidate, leave active sign-in unset and supply the issuer, client ID, domain and pinned `secretVersion` under `policyActivation.candidateSignIn`. Set `BROKER_SIGNIN` to `""` in the candidate settings.
+To disable it, keep the active sign-in inputs and set `BROKER_SIGNIN` to `"off"` in the candidate settings.
+To stage a separate Airlock intermediate, pin `policyActivation.candidateAirlockCa.certificateSecretVersion` and `.keySecretVersion`. Issue both for the candidate under the current trust root.
 Leave `policyActivation.request` unset for this apply.
 Replacement tasks serve the committed policy while preparing the candidate.
 The file initializer reads the named versions into separate files under a read-only broker mount and refuses startup if a version cannot be read.

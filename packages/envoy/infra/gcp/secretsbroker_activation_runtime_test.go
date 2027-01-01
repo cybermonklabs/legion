@@ -100,8 +100,15 @@ func TestGoogleSecretsBrokerStagesIndependentAirlockAuthority(t *testing.T) {
 	active, candidate, err := config.LoadGenerations(func(name string) string { return env[name] }, nil)
 	require.NoError(t, err)
 	require.NotNil(t, candidate)
-	require.Equal(t, "/etc/broker/airlock-ca/tls.crt", active.AirlockCACertFile)
-	require.Equal(t, "/etc/broker/airlock-ca/tls.key", active.AirlockCAKeyFile)
+	require.Equal(t, env["BROKER_AIRLOCK_CA_CERT_FILE"], active.AirlockCACertFile)
+	require.Equal(t, env["BROKER_AIRLOCK_CA_KEY_FILE"], active.AirlockCAKeyFile)
+	pod := googleBrokerPodTemplate(t, m)["spec"].(map[string]any)
+	for _, activeFile := range []string{active.AirlockCACertFile, active.AirlockCAKeyFile} {
+		mount := activationTestMount(t, pod, path.Dir(activeFile))
+		require.Equal(t, true, mount["readOnly"])
+		volume := activationTestVolume(t, pod, mount["name"])
+		require.Equal(t, inputs["airlock"].AsMap().AsMap()["existingCaSecret"].AsString(), volume["secret"].(map[string]any)["secretName"])
+	}
 	require.Equal(t, env[certSetting], candidate.AirlockCACertFile)
 	require.Equal(t, env[keySetting], candidate.AirlockCAKeyFile)
 	require.NotEqual(t, active.AirlockCACertFile, candidate.AirlockCACertFile)

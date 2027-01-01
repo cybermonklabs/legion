@@ -390,6 +390,7 @@ esac
 	files := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker-files")
 	env := files.env()
 	env["BROKER_FILES_DIR"], env["BROKER_FILES_GID"] = mount, strconv.Itoa(os.Getgid())
+	env["BROKER_PROCESS_LOCK_DIR"] = t.TempDir()
 	env["ROOTS_PEM"], env["ROOTS_ARN"] = filepath.Join(dir, "root.pem"), rootsArn
 	env["PATH"] = dir + ":" + os.Getenv("PATH")
 	cmd := exec.CommandContext(t.Context(), files.EntryPoint[0], append(slices.Clone(files.EntryPoint[1:]), files.Command...)...)

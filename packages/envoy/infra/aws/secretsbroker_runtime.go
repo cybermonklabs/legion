@@ -22,16 +22,12 @@ import (
 )
 
 const (
-	brokerFilesVolume        = "broker-files"
-	brokerFilesDir           = "/run/broker-files"
-	brokerFilesGroup         = "10000"
-	brokerProcessVolume      = "broker-process"
-	brokerProcessDir         = "/run/broker-process"
-	brokerProcessLockSetting = "BROKER_PROCESS_LOCK_DIR"
-	brokerMetricsPort        = 13382
-	brokerProxyPort          = 13381
-	brokerDrainSeconds       = 5
-	brokerStopSeconds        = 90
+	brokerFilesVolume   = "broker-files"
+	brokerFilesDir      = "/run/broker-files"
+	brokerFilesGroup    = "10000"
+	brokerProcessVolume = "broker-process"
+	brokerMetricsPort   = 13382
+	brokerProxyPort     = 13381
 )
 
 //go:embed secretsbroker_files.sh
@@ -47,13 +43,57 @@ func (*SecretsBrokerSecretVersionArgs) Annotate(a infer.Annotator) {
 }
 
 type SecretsBrokerPolicyActivationArgs struct {
-	CandidateProfiles SecretsBrokerSecretVersionArgs  `pulumi:"candidateProfiles"`
-	CandidateSettings *SecretsBrokerSecretVersionArgs `pulumi:"candidateSettings,optional"`
-	Request           *SecretsBrokerSecretVersionArgs `pulumi:"request,optional"`
+	CandidateProfiles  SecretsBrokerSecretVersionArgs       `pulumi:"candidateProfiles"`
+	CandidateSettings  *SecretsBrokerSecretVersionArgs      `pulumi:"candidateSettings,optional"`
+	Request            *SecretsBrokerSecretVersionArgs      `pulumi:"request,optional"`
+	CandidateSignIn    *SecretsBrokerCandidateSignInArgs    `pulumi:"candidateSignIn,optional"`
+	CandidateAirlockCA *SecretsBrokerCandidateAirlockCAArgs `pulumi:"candidateAirlockCa,optional"`
 }
 
 func (*SecretsBrokerPolicyActivationArgs) Annotate(a infer.Annotator) {
 	a.SetToken("aws", "SecretsBrokerPolicyActivation")
+}
+
+// SecretsBrokerCandidateSignInArgs stages browser sign-in for a candidate generation with a pinned secret.
+type SecretsBrokerCandidateSignInArgs struct {
+	Issuer        string                         `pulumi:"issuer"`
+	ClientID      string                         `pulumi:"clientId"`
+	Domain        string                         `pulumi:"domain"`
+	SecretVersion SecretsBrokerSecretVersionArgs `pulumi:"secretVersion"`
+}
+
+func (*SecretsBrokerCandidateSignInArgs) Annotate(a infer.Annotator) {
+	a.SetToken("aws", "SecretsBrokerCandidateSignIn")
+}
+
+// SecretsBrokerCandidateAirlockCAArgs pins the candidate generation's mounted Airlock authority.
+type SecretsBrokerCandidateAirlockCAArgs struct {
+	CertificateSecretVersion SecretsBrokerSecretVersionArgs `pulumi:"certificateSecretVersion"`
+	KeySecretVersion         SecretsBrokerSecretVersionArgs `pulumi:"keySecretVersion"`
+}
+
+func (*SecretsBrokerCandidateAirlockCAArgs) Annotate(a infer.Annotator) {
+	a.SetToken("aws", "SecretsBrokerCandidateAirlockCA")
+}
+
+func (a *SecretsBrokerPolicyActivationArgs) files() brokersettings.PolicyActivationInputs[SecretsBrokerSecretVersionArgs] {
+	files := brokersettings.PolicyActivationInputs[SecretsBrokerSecretVersionArgs]{
+		Profiles: &a.CandidateProfiles, Settings: a.CandidateSettings, Request: a.Request,
+	}
+	if a.CandidateSignIn != nil {
+		files.SignIn = &a.CandidateSignIn.SecretVersion
+	}
+	if ca := a.CandidateAirlockCA; ca != nil {
+		files.AirlockCertificate, files.AirlockKey = &ca.CertificateSecretVersion, &ca.KeySecretVersion
+	}
+	return files
+}
+
+func (a *SecretsBrokerCandidateSignInArgs) settings() *brokersettings.BrokerSignIn {
+	return &brokersettings.BrokerSignIn{
+		Issuer: a.Issuer, ClientID: a.ClientID, Domain: a.Domain,
+		SecretFile: path.Join(brokerFilesDir, brokersettings.SignInClientSecretFilename),
+	}
 }
 
 // SecretsBrokerMachineRoleArgs gives one AWS IAM role the broker's named machine service.
@@ -328,8 +368,18 @@ func checkBrokerRuntimeArgs(a *SecretsBrokerArgs) error {
 	if a.ProjectAccessAudience != "" && a.ProjectAccessAudience == a.EnvoyAudience {
 		return core.InputErrorf("envoyAudience", "envoyAudience must differ from projectAccessAudience")
 	}
-	if a.PolicyActivation != nil && a.ProfilesSecretVersionId == nil {
-		return core.InputErrorf("profilesSecretVersionId", "policyActivation requires profilesSecretVersionId")
+	if activation := a.PolicyActivation; activation != nil {
+		if a.ProfilesSecretVersionId == nil {
+			return core.InputErrorf("profilesSecretVersionId", "policyActivation requires profilesSecretVersionId")
+		}
+		if err := activation.files().Check(a.SignInClientSecretArn != nil, a.Airlock != nil, "candidateSettings"); err != nil {
+			return err
+		}
+		if signIn := activation.CandidateSignIn; signIn != nil {
+			if err := signIn.settings().Check(); err != nil {
+				return core.InputErrorf("policyActivation.candidateSignIn", "%v", err)
+			}
+		}
 	}
 	if a.ProfilesSecretVersionId != nil && a.ProfilesSecretArn == nil {
 		return core.InputErrorf("profilesSecretArn", "profilesSecretVersionId requires profilesSecretArn")
@@ -401,21 +451,12 @@ func (a *SecretsBrokerArgs) runtimeFiles() []brokerTaskFile {
 		files = append(files, file)
 	}
 	if activation := a.PolicyActivation; activation != nil {
-		for _, file := range []struct {
-			input, setting, name string
-			ref                  *SecretsBrokerSecretVersionArgs
-		}{
-			{"candidateProfiles", "BROKER_CANDIDATE_PROFILES_FILE", "candidate-profiles.json", &activation.CandidateProfiles},
-			{"candidateSettings", "BROKER_CANDIDATE_POLICY_SETTINGS_FILE", "candidate-policy-settings.json", activation.CandidateSettings},
-			{"request", "BROKER_POLICY_ACTIVATION_FILE", "policy-activation.json", activation.Request},
-		} {
-			if file.ref != nil {
-				field := "policyActivation." + file.input
-				files = append(files, brokerTaskFile{
-					input: field + ".secretArn", setting: file.setting, name: file.name, secret: file.ref.SecretArn,
-					versionInput: field + ".versionId", version: file.ref.VersionId,
-				})
-			}
+		for _, file := range activation.files().Files() {
+			field := "policyActivation." + file.Input
+			files = append(files, brokerTaskFile{
+				input: field + ".secretArn", setting: file.Setting, name: file.Filename, secret: file.Ref.SecretArn,
+				versionInput: field + ".versionId", version: file.Ref.VersionId,
+			})
 		}
 	}
 	if p := a.Airlock; p != nil {
@@ -516,7 +557,12 @@ func (b *brokerBuild) runtimeEnvironment(v map[string]string, files []brokerTask
 		AWSIssuer: v["aws-issuer"], AWSAudience: a.AwsOidcAudience,
 		ProjectAccessURL: v["project-access"], EnvoyURL: v["envoy-url"], MachineLoginURL: a.MachineLoginUrl,
 		ListenAddr: "0.0.0.0:" + strconv.Itoa(brokerPort), MetricsListenAddr: "127.0.0.1:" + strconv.Itoa(brokerMetricsPort),
-		PublicURL: b.s.publicURL, DrainSeconds: brokerDrainSeconds, SignIn: a.browserSignIn(),
+		PublicURL: b.s.publicURL, DrainSeconds: brokersettings.DeploymentDrainSeconds, SignIn: a.browserSignIn(),
+		ProviderEnvironment: map[string]string{brokersettings.ProcessLockSetting: brokersettings.ProcessLockDir},
+	}
+	if activation := a.PolicyActivation; activation != nil && activation.CandidateSignIn != nil {
+		r.SignIn = activation.CandidateSignIn.settings()
+		r.ProviderEnvironment[brokersettings.SignInSwitchSetting] = "off"
 	}
 	if a.EksOidcIssuerUrl != nil {
 		r.KubernetesAudience = cmp.Or(a.PodTokenAudience, "agent-secrets")
@@ -550,7 +596,6 @@ func (b *brokerBuild) runtimeEnvironment(v map[string]string, files []brokerTask
 			env[file.setting] = path.Join(brokerFilesDir, file.name)
 		}
 	}
-	env[brokerProcessLockSetting] = brokerProcessDir
 	if len(a.AwsMachineRoles) != 0 {
 		roles, err := a.machineRoleBindings()
 		if err != nil {
@@ -570,8 +615,8 @@ func (b *brokerBuild) runtimeContainers(group, region string, v map[string]strin
 		initMounts = append(initMounts, mountAt(brokerFilesVolume, brokerFilesDir, false))
 		mounts = append(mounts, mountAt(brokerFilesVolume, brokerFilesDir, true))
 	}
-	env = append(env, environment("BROKER_FILES_GID", brokerFilesGroup), environment(brokerProcessLockSetting, brokerProcessDir))
-	processMount := mountAt(brokerProcessVolume, brokerProcessDir, false)
+	env = append(env, environment("BROKER_FILES_GID", brokerFilesGroup), environment(brokersettings.ProcessLockSetting, brokersettings.ProcessLockDir))
+	processMount := mountAt(brokerProcessVolume, brokersettings.ProcessLockDir, false)
 	initMounts = append(initMounts, processMount)
 	mounts = append(mounts, processMount)
 	script := brokerFilesScript

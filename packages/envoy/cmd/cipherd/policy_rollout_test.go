@@ -42,8 +42,9 @@ func TestBrokerPolicyRolloutAcrossBothClustersControls(t *testing.T) {
 		t.Parallel()
 		requireBroken(t, rehearse(t, rolloutPlan{change: profileChange(), lead: "A", starts: starts}),
 			controlReason{rule: ruleNoRefusal, because: "503 POLICY_STALE", seen: "B create answered 503 POLICY_STALE"},
-			controlReason{rule: ruleNoRefusal, because: `App operation answered 500 INTERNAL: {"code":"INTERNAL","error":"GitHub App operation failed"}`, seen: "B App operation"},
-			controlReason{rule: ruleNoRefusal, because: `was not made, since the enrollment before it answered 500 INTERNAL: {"code":"INTERNAL","error":"create enrollment failed"}`, seen: "B "},
+			controlReason{rule: ruleNoRefusal, because: "App operation answered 500 INTERNAL:", seen: "B App operation"},
+			controlReason{rule: ruleNoRefusal, because: "the enrollment before it answered 500 INTERNAL:", seen: "B "},
+			controlReason{rule: ruleNoRefusal, because: "approval page answered 503:", may: true},
 			controlReason{rule: ruleHeadStays, because: "the head rose from revision", seen: "of profile generation 2, beside a process that starts with the next policy"},
 			// A TLS handshake the airlock cannot sign for ends in an alert, which carries no code.
 			controlReason{rule: ruleNoFailure, because: "got no answer: the airlock", may: true})
@@ -367,6 +368,7 @@ func rehearse(t *testing.T, plan rolloutPlan) []breach {
 	stays("beside a process that starts with the next policy")
 	if plan.starts != "" {
 		traffic.halt()
+		traffic.requireStaleApprovalPages(t, append(slices.Clone(leadOld), lagOld, lagDraining)...)
 	}
 	found = append(found, traffic.refusals()...)
 	asked, err := lag.client.ask(witness, rolloutAuto)
@@ -576,6 +578,13 @@ func earlierStaging(t *testing.T, activates string) []breach {
 	r.awaitPrepared(t, older, next.request)
 	r.awaitPrepared(t, newer, next.request)
 	booted, process := r.head(t).revision, r.processOf(t, older.pod)
+	peer := r.processOf(t, newer.pod)
+	disagreed := r.count(t, `select count(*) from policy_replicas older join policy_replicas newer
+		on older.serves = newer.serves and older.prepared_snapshot_digest = newer.prepared_snapshot_digest
+		where older.process = $1 and newer.process = $2 and older.access_digest <> newer.access_digest`, process, peer)
+	if disagreed != 1 {
+		t.Fatalf("B's processes %s and %s do not show the same candidate with different access settings", process, peer)
+	}
 
 	r.a.publish(t, next.request)
 	a := r.a.launch(t, "a-1", activates, r.a.prepares(now, next)...)
@@ -592,14 +601,14 @@ func earlierStaging(t *testing.T, activates string) []breach {
 	if found := r.moved(t, booted, "with a process of B's earlier staging able to answer"); len(found) > 0 {
 		return found
 	}
-	a.awaitRefusal(t, next.request, process, "different access settings")
+	a.awaitRefusal(t, next.request, process, peer)
 
 	r.b.route.remove(older)
 	older.Terminate(t)
 	r.awaitDraining(t, older)
 	again := askedAgain(next.request)
 	r.a.publish(t, again)
-	a.awaitRefusal(t, again, process, "different access settings")
+	a.awaitRefusal(t, again, process, peer)
 	if found := r.moved(t, booted, "with a process of B's earlier staging draining"); len(found) > 0 {
 		return found
 	}
@@ -924,8 +933,11 @@ func changedReviewScope(t *testing.T) {
 	for _, v := range reviews {
 		recordID := *v.asked.RecordID
 		sentTo, err := v.cluster.client.decide(v.cluster.cookie, v.form, v.decision)
-		if want := decided(recordID) + "&refused=" + recordID + ":SCOPE_CHANGED"; err != nil || sentTo != want {
-			t.Errorf("the decision to %s what was read before the activation answered %q, %v; want %s", v.decision, sentTo, err, want)
+		if err == nil {
+			err = checkDecisionLocation(sentTo, recordID, "SCOPE_CHANGED")
+		}
+		if err != nil {
+			t.Errorf("the decision to %s what was read before the activation: %v", v.decision, err)
 		}
 		state, _ := r.decision(t, v.asked.RequestID)
 		decisions := r.count(t, `select count(*) from credential_request_events where record_id=$1 and event in ('approved', 'denied')`, recordID)
@@ -933,11 +945,15 @@ func changedReviewScope(t *testing.T) {
 			t.Errorf("the refused decision to %s left the request %s with %d decisions and grant %q; want it pending with none", v.decision, state, decisions, grant)
 		}
 		form, err := v.cluster.client.form(v.cluster.cookie, recordID)
-		if err == nil {
-			sentTo, err = v.cluster.client.decide(v.cluster.cookie, form, v.decision)
+		if err != nil {
+			t.Fatalf("read the new scope for %s: %v", v.decision, err)
 		}
-		if err != nil || sentTo != decided(recordID) {
-			t.Fatalf("the decision to %s the scope read again answered %q, %v; want %s", v.decision, sentTo, err, decided(recordID))
+		sentTo, err = v.cluster.client.decide(v.cluster.cookie, form, v.decision)
+		if err == nil {
+			err = checkDecisionLocation(sentTo, recordID, "")
+		}
+		if err != nil {
+			t.Fatalf("the decision to %s the scope read again: %v", v.decision, err)
 		}
 		if _, under := r.decision(t, v.asked.RequestID); under != activated {
 			t.Errorf("the decision to %s is recorded under revision %d; want %d", v.decision, under, activated)
@@ -1037,7 +1053,10 @@ func rowBeingWritten(t *testing.T) {
 	// An attempt that waited for the row would hold every operation back until activationTimeout, which
 	// is twice replicaBeat.
 	requireNoBreach(t, append(r.moved(t, r.booted, "while a process writes its row"), traffic.heldBack(replicaBeat)...))
-	r.atA.awaitRefusal(t, r.next.request, "a process is writing its row")
+	r.atA.awaitRefusal(t, r.next.request)
+	if ready, _, waiting, err := r.openStore(t).PolicyPreparedFor(testwait.Context(t), r.next.request); err != nil || !ready {
+		t.Fatalf("while the replica write holds the lock, readiness = %t, %v, %v; want the same candidate ready on both routes", ready, waiting, err)
+	}
 	letGo(t, write)
 
 	r.activates(t, r.next.request)
@@ -1113,14 +1132,19 @@ func supersededCandidate(t *testing.T) {
 
 	// This ask is behind the head, so A's process loads the change to answer it.
 	decides(r.a, "before the activation")
-	testwait.Until(t, "A's process alone to have prepared the next policy from the owner's change", func() (int, bool) {
-		apart := r.count(t, `select count(*) from policy_replicas a join policy_replicas b on a.prepared_snapshot_digest <> b.prepared_snapshot_digest
-			where a.pod = $1 and b.pod = $2 and a.prepared_snapshot_digest <> '' and b.prepared_snapshot_digest <> ''`, r.atA.pod, r.atB.pod)
-		return apart, apart == 1
+	processA, processB := r.processOf(t, r.atA.pod), r.processOf(t, r.atB.pod)
+	snapshots := testwait.Until(t, "A's process alone to have prepared the next policy from the owner's change", func() ([2]string, bool) {
+		var digests [2]string
+		if err := r.conn.QueryRow(testwait.Context(t), `select a.prepared_snapshot_digest, b.prepared_snapshot_digest
+			from policy_replicas a cross join policy_replicas b where a.process = $1 and b.process = $2`, processA, processB).
+			Scan(&digests[0], &digests[1]); err != nil {
+			t.Fatalf("read the prepared snapshots of %s and %s: %v", processA, processB, err)
+		}
+		return digests, digests[0] != "" && digests[1] != "" && digests[0] != digests[1]
 	})
 	again := askedAgain(r.next.request)
 	r.publish(t, again)
-	r.atA.awaitRefusal(t, again, r.processOf(t, r.atB.pod), "do not agree on one listing yet")
+	r.atA.awaitRefusal(t, again, processA, processB, snapshots[0], snapshots[1])
 	requireNoBreach(t, r.moved(t, owners, "with B's candidate prepared from the revision before the owner's change"))
 
 	decides(r.b, "before the activation")
@@ -1169,8 +1193,19 @@ func lostPodRecords(t *testing.T) {
 
 	r.publish(t, r.next.request)
 	r.atA.awaitRefusal(t, r.next.request, lostProcess)
-	if code, _, stderr := r.policyCommand(t, policyAddressesCommand, "--"+policyAddressesRetireFlag, r.b.url); code != 1 || !strings.Contains(stderr, "2 registered processes") {
-		t.Fatalf("retiring the address of a process that still answers = exit %d, %s; want 1, refused for its 2 processes", code, stderr)
+	if code, _, stderr := r.policyCommand(t, policyAddressesCommand, "--"+policyAddressesRetireFlag, r.b.url); code != 1 {
+		t.Fatalf("retiring address %s while both processes can answer = exit %d, %s; want 1", r.b.url, code, stderr)
+	}
+	if address := r.count(t, `select count(*) from policy_addresses where serves=$1`, r.b.url); address != 1 {
+		t.Fatalf("the refused retirement left %d registrations of address %s; want one", address, r.b.url)
+	}
+	var total, expected int
+	if err := r.conn.QueryRow(testwait.Context(t), `select count(*), count(*) filter (where process in ($2, $3))
+		from policy_replicas where serves=$1`, r.b.url, lostProcess, r.processOf(t, r.atB.pod)).Scan(&total, &expected); err != nil {
+		t.Fatalf("read the registered processes of %s: %v", r.b.url, err)
+	}
+	if total != 2 || expected != 2 {
+		t.Fatalf("the refused retirement left %d processes at %s, including %d of B's two processes; want both and no others", total, r.b.url, expected)
 	}
 	if got := connection.outcome(t, "an ask on the open connection while its process is being retired", r.change.probe); got != r.change.before {
 		t.Errorf("a process whose pod record is gone answered %s for %s; want %s", got, r.change.probe, r.change.before)
@@ -1195,6 +1230,13 @@ func lostPodRecords(t *testing.T) {
 	lost.Terminate(t)
 	lost.exited(t)
 	r.activates(t, again)
+	r.b.retire(t, r.atB)
+	if code, _, stderr := r.policyCommand(t, policyAddressesCommand, "--"+policyAddressesRetireFlag, r.b.url); code != 0 {
+		t.Fatalf("retiring address %s after its last process exits = exit %d, %s; want 0", r.b.url, code, stderr)
+	}
+	if address := r.count(t, `select count(*) from policy_addresses where serves=$1`, r.b.url); address != 0 {
+		t.Fatalf("the successful retirement left %d registrations of address %s; want none", address, r.b.url)
+	}
 }
 
 // crash ends B's process as a crash does, once its row holds the next policy, and answers the process.
@@ -1214,6 +1256,13 @@ func (r *preparedRollout) rowsOf(t *testing.T, process string) int {
 	return r.count(t, `select count(*) from policy_replicas where process = $1`, process)
 }
 
+func (r *preparedRollout) requireSilent(t *testing.T, process string) {
+	t.Helper()
+	if silent := r.count(t, `select count(*) from policy_replicas where process=$1 and seen_at + live_for < clock_timestamp()`, process); silent != 1 {
+		t.Fatalf("process %s has %d rows past their live window; want one", process, silent)
+	}
+}
+
 // exitedProcess: B's process crashes, and the activation waits for the row it left, by name. The next
 // process of that pod finds the crashed one's lock free and takes the row off, and the activation
 // commits.
@@ -1221,7 +1270,8 @@ func exitedProcess(t *testing.T) {
 	r := preparedFleet(t)
 	crashed := r.crash(t)
 	r.publish(t, r.next.request)
-	r.atA.awaitRefusal(t, r.next.request, "process "+crashed+" has not beaten")
+	r.atA.awaitRefusal(t, r.next.request, crashed)
+	r.requireSilent(t, crashed)
 	requireNoBreach(t, r.moved(t, r.booted, "with the row of a crashed process left"))
 
 	next := r.b.launch(t, r.atB.pod, r.binary, r.b.prepares(r.now, r.next)...)
@@ -1243,11 +1293,9 @@ func unlockedProcess(t *testing.T) {
 	r.b.serve(t, next)
 	next.AwaitRecord(t, replicaUnprovedMessage, map[string]any{"process": crashed, "pod": next.pod, "lock_held": false})
 	r.publish(t, r.next.request)
-	r.atA.awaitRefusal(t, r.next.request, "process "+crashed+" has not beaten")
+	r.atA.awaitRefusal(t, r.next.request, crashed)
 	r.unmoved(t, "with the row of a crashed process that recorded no lock")
-	if rows := r.rowsOf(t, crashed); rows != 1 {
-		t.Errorf("the crashed process that recorded no lock has %d rows; want its one, since nothing proves its exit", rows)
-	}
+	r.requireSilent(t, crashed)
 }
 
 // stoppedProcess: B's process stands still, a connection open, for so long that its row is silent, and
@@ -1282,10 +1330,8 @@ func stoppedProcess(t *testing.T, successor string) []breach {
 		return r.moved(t, r.booted, when)
 	}
 	next.AwaitRecord(t, replicaUnprovedMessage, map[string]any{"process": process, "lock_held": true})
-	r.atA.awaitRefusal(t, r.next.request, "process "+process+" has not beaten")
-	if rows := r.rowsOf(t, process); rows != 1 {
-		t.Errorf("the stopped process has %d rows; want its one, since it holds its lock", rows)
-	}
+	r.atA.awaitRefusal(t, r.next.request, process)
+	r.requireSilent(t, process)
 	if found := r.moved(t, r.booted, when); len(found) > 0 {
 		return found
 	}
@@ -1369,9 +1415,14 @@ func laterRequests(t *testing.T) {
 	r.b.serve(t, b)
 	r.a.retire(t, r.atA)
 	r.b.retire(t, r.atB)
-	refused := a.AwaitRecord(t, policyActivationRefusedMessage, map[string]any{"request_id": conflicting.ID})
-	if why, _ := refused["error"].(string); !strings.Contains(why, policyrev.ErrActivationRequest.Error()) || !strings.Contains(why, "committed revision "+strconv.FormatInt(activated, 10)) {
-		t.Errorf("the conflicting request is refused with %q; want it refused against the receipt at revision %d", why, activated)
+	a.AwaitRecord(t, policyActivationRefusedMessage, map[string]any{"request_id": conflicting.ID})
+	st := r.openStore(t)
+	ctx := testwait.Context(t)
+	if _, committed, err := st.ActivatePolicy(ctx, conflicting, r.candidateOf(t, conflicting)); committed || !errors.Is(err, policyrev.ErrActivationRequest) {
+		t.Errorf("the conflicting request put to the store = committed %t, %v; want %v", committed, err, policyrev.ErrActivationRequest)
+	}
+	if receipt, found, err := st.ReadPolicyActivation(ctx, conflicting.ID); err != nil || !found || receipt.Revision != activated {
+		t.Errorf("the receipt of %s after the conflicting request = %+v, %t, %v; want the original receipt at revision %d", conflicting.ID, receipt, found, err, activated)
 	}
 	requireNoBreach(t, r.moved(t, activated, "with a conflicting request"))
 
@@ -1383,7 +1434,7 @@ func laterRequests(t *testing.T) {
 	// No process prepares a generation the head has passed, so no broker puts an older request to the
 	// store. The test puts one there itself, on the same database, under an id that has no receipt.
 	older := askedAgain(r.next.request)
-	if _, committed, err := r.openStore(t).ActivatePolicy(testwait.Context(t), older, r.candidateOf(t, older)); committed || !errors.Is(err, policyrev.ErrActivationSuperseded) {
+	if _, committed, err := st.ActivatePolicy(ctx, older, r.candidateOf(t, older)); committed || !errors.Is(err, policyrev.ErrActivationSuperseded) {
 		t.Errorf("an older request put to the store = committed %t, %v; want it refused: %v", committed, err, policyrev.ErrActivationSuperseded)
 	}
 	requireNoBreach(t, r.moved(t, raised, "with an older request put to the store"))
@@ -1409,10 +1460,20 @@ func (r *preparedRollout) refusesStart(t *testing.T, c *rolloutCluster, pod, bin
 func databaseRefusesTheStart(t *testing.T, starts string) {
 	r := preparedFleet(t)
 	early := r.refusesStart(t, r.a, "a-early", starts, "a process that raises the generation by starting", r.own)
-	if !strings.Contains(early.Log(), "no activation request committed it") {
-		t.Errorf("the start failed for another reason than the database's guard (policy_head_raise_has_receipt):\n%s", early.Log())
+	if !strings.Contains(early.Log(), "SQLSTATE 23514") {
+		t.Errorf("the start did not report a PostgreSQL check violation:\n%s", early.Log())
 	}
 	r.unmoved(t, "beside a process whose start the database refused")
+
+	if _, err := r.conn.Exec(testwait.Context(t), `drop trigger policy_head_raise_has_receipt on policy_head`); err != nil {
+		t.Fatalf("take the database's guard off: %v", err)
+	}
+	r.a.launch(t, early.pod, starts, r.own...)
+	raised := r.awaitMove(t, r.booted)
+	if rows := r.count(t, `select count(*) from policy_revisions r where revision=$1 and profile_generation::text=$2
+		and not exists (select from policy_activations a where a.revision=r.revision)`, raised, r.next.request.ProfileGeneration); rows != 1 {
+		t.Fatalf("without the guard, revision %d does not hold generation %s without a receipt", raised, r.next.request.ProfileGeneration)
+	}
 }
 
 // restoredBeforeTheCommit: a process with the mounts of before the preparation serves the active

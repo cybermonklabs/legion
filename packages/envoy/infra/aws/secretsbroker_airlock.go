@@ -42,7 +42,7 @@ func (b *brokerBuild) newAirlock() (ecs.ServiceLoadBalancerArgs, pulumi.Resource
 	targets, err := lb.NewTargetGroup(b.ctx, s.logical("airlock-target-group"), &lb.TargetGroupArgs{
 		Name: pulumi.String(s.physical("atg")), TargetType: pulumi.String("ip"), Port: pulumi.Int(brokerProxyPort),
 		Protocol: pulumi.String("TCP"), VpcId: b.vpcId,
-		DeregistrationDelay: pulumi.Int(brokerStopSeconds), ConnectionTermination: pulumi.Bool(true),
+		DeregistrationDelay: pulumi.Int(brokerDeregistrationDelaySeconds), ConnectionTermination: pulumi.Bool(true),
 		HealthCheck: lb.TargetGroupHealthCheckArgs{
 			Enabled: pulumi.Bool(true), Protocol: pulumi.String("TCP"), Port: pulumi.String("traffic-port"),
 		},

@@ -707,6 +707,49 @@ func TestTheRowSaysServingUntilTheDrain(t *testing.T) {
 	}
 }
 
+func TestDrainingStopsWaitingForAStalledReplicaWrite(t *testing.T) {
+	t.Parallel()
+	st := &fakeReplicaStore{head: headAt(1, 1)}
+	r, stop := announced(t, st, servingPolicy(headAt(1, 1), nil), time.Millisecond)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var released sync.Once
+	let := func() { released.Do(func() { close(release) }) }
+	t.Cleanup(let)
+	st.do(func() {
+		st.inBeat = func(context.Context) {
+			close(entered)
+			<-release
+		}
+	})
+	testwait.Receive(t, "the replica write to stall", entered)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		r.Draining(ctx)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("drain still waited for the stalled replica write after its deadline")
+	}
+	if _, registered, _ := st.now(); !registered {
+		t.Fatal("drain removed the row while an earlier write could still finish")
+	}
+
+	let()
+	r.Draining(t.Context())
+	if row, registered, _ := st.now(); !registered || !row.Draining || row.Serving {
+		t.Fatalf("the row did not finish marking itself draining: %+v, present %t", row, registered)
+	}
+	stop()
+	if _, registered, _ := st.now(); registered {
+		t.Fatal("the row remained after the stalled write and the process ended")
+	}
+}
+
 // fakeActivationStore answers whether the request is ready by waiting and snapshot, "" for the
 // candidate's own; each activation with the next of answers, nil a receipt, which found says
 // another call had written; and each read of a receipt with the next of reads, and then with one.

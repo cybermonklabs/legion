@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/brokerstop"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/natscred"
@@ -51,7 +52,7 @@ func budgetRefusal(step string) *Refusal {
 	return refuse(labelBudget, "decision exceeded its budget at "+step)
 }
 
-const drainBound = 5 * time.Second
+const drainBound = brokerstop.CalloutDrainStep
 
 const minimumDecision = 100 * time.Millisecond
 
@@ -82,6 +83,7 @@ type Service struct {
 	beaten, counted      chan struct{}
 	stopReport, reported chan struct{}
 	closeOnce            sync.Once
+	closed               chan struct{}
 	settings             replicaSettings
 }
 
@@ -240,6 +242,7 @@ func prepare(settings Settings, deps Deps, decide DecideFunc) (*Prepared, error)
 		counted:      make(chan struct{}),
 		stopReport:   make(chan struct{}),
 		reported:     make(chan struct{}),
+		closed:       make(chan struct{}),
 		settings:     rs,
 	}
 	hub.start(func() (*nats.Conn, error) {
@@ -334,7 +337,24 @@ func (s *Service) deliver(msg *nats.Msg) {
 }
 
 func (s *Service) Close() {
-	s.closeOnce.Do(s.close)
+	_ = s.CloseContext(context.Background())
+}
+
+// CloseContext starts graceful shutdown once and waits for it to finish.
+// If the context expires, shutdown continues and another caller can wait for it.
+func (s *Service) CloseContext(ctx context.Context) error {
+	s.closeOnce.Do(func() { go s.close() })
+	select {
+	case <-s.closed:
+		return nil
+	case <-ctx.Done():
+		select {
+		case <-s.closed:
+			return nil
+		default:
+			return ctx.Err()
+		}
+	}
 }
 
 func (s *Service) close() {
@@ -357,6 +377,7 @@ func (s *Service) close() {
 	case <-time.After(drainBound):
 	}
 	s.hub.close()
+	close(s.closed)
 }
 
 type answerer struct {

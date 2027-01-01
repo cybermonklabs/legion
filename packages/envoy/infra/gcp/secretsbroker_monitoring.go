@@ -25,14 +25,28 @@ else
 fi
 `
 
+const googleBrokerMetricsInterval = 30 * time.Second
+
+func googleBrokerAnswerAlarm(scope, selector string, window time.Duration, minimum int) string {
+	metric := fmt.Sprintf(`broker_answers_total{%s,port!="edge",%s}`, scope, selector)
+	step := googleBrokerMetricsInterval / time.Second
+	current := fmt.Sprintf("last_over_time(%s[%ds])", metric, step)
+	previous := fmt.Sprintf("last_over_time(%s[%ds] offset %ds)", metric, window/time.Second, step)
+	previousScrape := fmt.Sprintf("present_over_time(broker_policy_age_seconds{%s}[%ds] offset %ds)", scope, window/time.Second, step)
+	baseline := fmt.Sprintf("(%s <= %s) or %s * 0", previous, current, current)
+	delta := fmt.Sprintf("(%s - (%s)) and on (instance) %s", current, baseline, previousScrape)
+	return fmt.Sprintf("sum_over_time((sum(%s))[%dms:%ds]) >= %d", delta, (window-time.Millisecond)/time.Millisecond, step, minimum)
+}
+
 func registerGoogleBrokerMonitoring(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSettings, labels map[string]string, ns []pulumi.Resource, entrance pulumi.Resource) error {
 	job := s.physical("podMonitoring")
+	interval := fmt.Sprintf("%ds", googleBrokerMetricsInterval/time.Second)
 	collector, err := apiextensions.NewCustomResource(ctx, s.logical("podMonitoring"), &apiextensions.CustomResourceArgs{
 		ApiVersion: pulumi.String("monitoring.googleapis.com/v1"), Kind: pulumi.String("PodMonitoring"),
 		Metadata: objectMeta(job, s.Namespace),
 		OtherFields: kubernetes.UntypedArgs{"spec": pulumi.Map{
 			"selector":  pulumi.Map{"matchLabels": pulumi.ToStringMap(labels)},
-			"endpoints": pulumi.Array{pulumi.Map{"port": pulumi.String("metrics"), "path": pulumi.String("/metrics"), "interval": pulumi.String("30s")}},
+			"endpoints": pulumi.Array{pulumi.Map{"port": pulumi.String("metrics"), "path": pulumi.String("/metrics"), "interval": pulumi.String(interval)}},
 		}},
 	}, s.options(comp, "podMonitoring", pulumi.DependsOn(ns))...)
 	if err != nil {
@@ -52,19 +66,17 @@ func registerGoogleBrokerMonitoring(ctx *pulumi.Context, comp *SecretsBroker, s 
 	scope := fmt.Sprintf(`project_id=%q,location=%q,cluster=%q,namespace=%q,job=%q`, s.Project, s.ClusterLocation, s.ClusterName, s.Namespace, job)
 	age := `broker_policy_age_seconds{` + scope + `}`
 	queries := []struct{ key, display, query, duration, severity string }{
-		{"unservable", "secrets unservable", `max by (secret, reason) (broker_unservable_secrets{` + scope + `}) > 0`, "300s", "ERROR"},
-		{"refusals", "broker refusals rising", fmt.Sprintf(`sum by (code) (increase(broker_answers_total{%s,outcome="refused",port!="edge",code!~%q}[15m])) > 20`,
-			scope, core.BrokerRefusalExcludedCodes), "60s", "WARNING"},
-		{"pending", "pending requests rising", fmt.Sprintf(`sum(increase(broker_answers_total{%s,outcome="refused",port!="edge",code=%q}[%dm])) > %d`,
-			scope, core.BrokerPendingRefusalCode, core.BrokerPendingRefusalWindow/time.Minute, core.BrokerPendingRefusalThreshold), "60s", "WARNING"},
-		{"serverErrors", "failed broker answers", `sum(increase(broker_answers_total{` + scope + `,outcome="failed",port!="edge"}[5m])) > 5`, "60s", "ERROR"},
+		{"unservable", "secrets unservable", fmt.Sprintf(`max(max_over_time(broker_unservable_secrets{%s}[%ds])) >= %d`, scope, core.BrokerUnservableWindow/time.Second, core.BrokerUnservableMinimum), "0s", "ERROR"},
+		{"refusals", "broker refusals rising", googleBrokerAnswerAlarm(scope, fmt.Sprintf(`outcome="refused",code!~%q`, core.BrokerRefusalExcludedCodes), core.BrokerRefusalWindow, core.BrokerRefusalMinimum), "0s", "WARNING"},
+		{"pending", "pending requests rising", googleBrokerAnswerAlarm(scope, fmt.Sprintf(`outcome="refused",code=%q`, core.BrokerPendingRefusalCode), core.BrokerPendingRefusalWindow, core.BrokerPendingRefusalMinimum), "0s", "WARNING"},
+		{"serverErrors", "failed broker answers", googleBrokerAnswerAlarm(scope, `outcome="failed"`, core.BrokerFailedAnswerWindow, core.BrokerFailedAnswerMinimum), "0s", "ERROR"},
 		{"policyAge", "stale broker policy", fmt.Sprintf(`max(%[1]s) >= %[2]d or count(%[1]s != %[1]s) > 0`, age, core.BrokerPolicyAgeLimitSeconds), "60s", "ERROR"},
 	}
 	for _, query := range queries {
 		condition := &monitoring.AlertPolicyConditionArgs{
 			DisplayName: pulumi.String(query.display),
 			ConditionPrometheusQueryLanguage: &monitoring.AlertPolicyConditionConditionPrometheusQueryLanguageArgs{
-				Query: pulumi.String(query.query), Duration: pulumi.String(query.duration), EvaluationInterval: pulumi.String("30s"),
+				Query: pulumi.String(query.query), Duration: pulumi.String(query.duration), EvaluationInterval: pulumi.String(interval),
 				DisableMetricValidation: pulumi.Bool(true),
 			},
 		}

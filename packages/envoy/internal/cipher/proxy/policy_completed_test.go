@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bufio"
-	"cmp"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,8 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -32,23 +30,76 @@ var completionStarted = time.Date(2026, time.November, 8, 2, 4, 5, 60, time.UTC)
 
 const policyReceiptMessage = "broker: policy request completed"
 
-// completionLine is one whole completion line of the rig's process, which publishes revision 7 of
-// generation 3 as each answer starts; revision and generation are "" for a refusal decided under
-// none, and request is "" for a request whose grant the proxy did not read.
-func completionLine(route, outcome, code, revision, generation, request string) map[string]any {
-	line := map[string]any{"route": route, "outcome": outcome, "code": code, "policy_revision": revision,
-		"generation": generation, "process": "process-1", "pod": "broker-1",
-		"started_at": "2026-11-08T02:04:05.00000006Z", "started_policy_revision": "7"}
-	if request != "" {
-		line["request_id"] = request
+type completionResult struct {
+	route, code, requestID, cut string
+	underInitial                bool
+}
+
+func (want completionResult) check(t *testing.T, line map[string]any, completions answer.PolicyCompletions, started time.Time, initial policyrev.Head) {
+	t.Helper()
+	outcome := "answered"
+	if want.code != "" {
+		outcome = "refused"
 	}
-	return line
+	if line["severity"] != "INFO" || line["route"] != want.route || line["outcome"] != outcome || line["code"] != want.code {
+		t.Errorf("completion has severity %v, route %v, outcome %v and code %v, want INFO, %q, %q and %q", line["severity"], line["route"], line["outcome"], line["code"], want.route, outcome, want.code)
+	}
+	if line["process"] != completions.Process || line["pod"] != completions.Pod {
+		t.Errorf("completion identifies process %v and pod %v, want %q and %q", line["process"], line["pod"], completions.Process, completions.Pod)
+	}
+	if line["started_at"] != started.UTC().Format(time.RFC3339Nano) || line["started_policy_revision"] != strconv.FormatInt(initial.Revision, 10) {
+		t.Errorf("completion started at %v under revision %v, want %v under revision %d", line["started_at"], line["started_policy_revision"], started.UTC(), initial.Revision)
+	}
+	var revision, generation string
+	if want.underInitial {
+		revision = strconv.FormatInt(initial.Revision, 10)
+		generation = strconv.FormatInt(initial.ProfileGeneration, 10)
+	}
+	if line["policy_revision"] != revision || line["generation"] != generation {
+		t.Errorf("completion deciding revision and generation = %v and %v, want %q and %q", line["policy_revision"], line["generation"], revision, generation)
+	}
+	if id, present := line["request_id"]; present != (want.requestID != "") || present && id != want.requestID {
+		t.Errorf("completion request id = %v (present %t), want %q when nonempty", id, present, want.requestID)
+	}
+	if cut, present := line["cut"]; present != (want.cut != "") || present && cut != want.cut {
+		t.Errorf("completion cut = %v (present %t), want %q when nonempty", cut, present, want.cut)
+	}
+}
+
+func completionReceipts(t *testing.T, logs *logCapture) []map[string]any {
+	t.Helper()
+	var receipts []map[string]any
+	for _, line := range logs.writtenLines(t) {
+		if line["message"] == policyReceiptMessage {
+			receipts = append(receipts, line)
+		}
+	}
+	return receipts
+}
+
+func oneCompletionOn(t *testing.T, receipts []map[string]any, route string) map[string]any {
+	t.Helper()
+	var found map[string]any
+	for _, line := range receipts {
+		if line["route"] == route {
+			if found != nil {
+				t.Fatalf("multiple completion lines for %q: %v", route, receipts)
+			}
+			found = line
+		}
+	}
+	if found == nil {
+		t.Fatalf("no completion line for %q in %v", route, receipts)
+	}
+	return found
 }
 
 // TestEachAnswerThatReadAGrantWritesOneCompletionLine compares the proxy's HTTP answers and
 // the completion receipts decoded from the broker's JSON log.
 func TestEachAnswerThatReadAGrantWritesOneCompletionLine(t *testing.T) {
 	stale := fmt.Errorf("%w: head revision 8", policy.ErrPolicyStale)
+	const staleCode = "POLICY_STALE"
+	const plainHTTPCode = "PLAIN_HTTP_TO_BOUND_HOST"
 	requireAnswer := func(t *testing.T, got proxyAnswer, status int, code string) {
 		t.Helper()
 		if gotCode := got.header.Get("Cipher-Proxy-Code"); got.status != status || gotCode != code {
@@ -60,35 +111,36 @@ func TestEachAnswerThatReadAGrantWritesOneCompletionLine(t *testing.T) {
 		response, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder)
 		requireAnswer(t, answeredBy(response, body), status, code)
 	}
-	connected := completionLine("airlock/connect", "answered", "", "7", "3", testRequest)
+	requestID := testConnection().RequestID
+	connected := completionResult{route: "airlock/connect", requestID: requestID, underInitial: true}
 	for _, row := range []struct {
 		name  string
 		drive func(t *testing.T, r *rig)
-		want  []map[string]any
+		want  []completionResult
 	}{
 		{"a call the released value goes into", func(t *testing.T, r *rig) {
 			call(t, r, http.StatusOK, "")
-		}, []map[string]any{completionLine("airlock/call", "answered", "", "7", "3", testRequest), connected}},
+		}, []completionResult{{route: "airlock/call", requestID: requestID, underInitial: true}, connected}},
 		{"a call its service refuses", func(t *testing.T, r *rig) {
 			r.answerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return true
 			})
 			call(t, r, http.StatusServiceUnavailable, "")
-		}, []map[string]any{completionLine("airlock/call", "answered", "", "7", "3", testRequest), connected}},
+		}, []completionResult{{route: "airlock/call", requestID: requestID, underInitial: true}, connected}},
 		{"a call whose release finds the policy stale", func(t *testing.T, r *rig) {
 			r.grants.refuseValues(stale)
-			call(t, r, http.StatusServiceUnavailable, "POLICY_STALE")
-		}, []map[string]any{completionLine("airlock/call", "refused", "POLICY_STALE", "", "", testRequest), connected}},
+			call(t, r, http.StatusServiceUnavailable, staleCode)
+		}, []completionResult{{route: "airlock/call", code: staleCode, requestID: requestID}, connected}},
 		{"a CONNECT whose grant read finds the policy stale", func(t *testing.T, r *rig) {
 			r.grants.refuseConnection(workerPlaceholder, stale)
 			got := connectAnswer(t, r, net.JoinHostPort(boundHost, "443"), basic(workerPlaceholder))
-			requireAnswer(t, got, http.StatusServiceUnavailable, "POLICY_STALE")
-		}, []map[string]any{completionLine("airlock/connect", "refused", "POLICY_STALE", "", "", "")}},
+			requireAnswer(t, got, http.StatusServiceUnavailable, staleCode)
+		}, []completionResult{{route: "airlock/connect", code: staleCode}}},
 		{"plain http to a bound host", func(t *testing.T, r *rig) {
 			response, body := r.get(r.client(workerPlaceholder), "http://"+boundHost+"/v1/things")
-			requireAnswer(t, answeredBy(response, body), http.StatusForbidden, "PLAIN_HTTP_TO_BOUND_HOST")
-		}, []map[string]any{completionLine("airlock/forward", "refused", "PLAIN_HTTP_TO_BOUND_HOST", "7", "3", testRequest)}},
+			requireAnswer(t, answeredBy(response, body), http.StatusForbidden, plainHTTPCode)
+		}, []completionResult{{route: "airlock/forward", code: plainHTTPCode, requestID: requestID, underInitial: true}}},
 		{"a tunnel, after a probe and a CONNECT with no credential, which read no grant", func(t *testing.T, r *rig) {
 			probe, err := http.DefaultClient.Do(r.healthzRequest(t))
 			if err != nil {
@@ -102,31 +154,25 @@ func TestEachAnswerThatReadAGrantWritesOneCompletionLine(t *testing.T) {
 			if opened, _, _ := r.connectRaw(target, basic(workerPlaceholder)); opened.StatusCode != http.StatusOK {
 				t.Fatalf("the tunnel answered %d, want 200", opened.StatusCode)
 			}
-		}, []map[string]any{connected}},
+		}, []completionResult{connected}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := newRig(t, Options{PolicyCompletions: answer.PolicyCompletions{Process: "process-1", Pod: "broker-1",
-				Clock: clocktest.New(completionStarted),
-				Head:  func() policyrev.Head { return policyrev.Head{Revision: 7, ProfileGeneration: 3} }}})
+			initial := policyrev.Head{Revision: 7, ProfileGeneration: 3}
+			clk := clocktest.New(completionStarted)
+			started := clk.Now()
+			completions := answer.PolicyCompletions{Process: "process-1", Pod: "broker-1",
+				Clock: clk, Head: func() policyrev.Head { return initial }}
+			r := newRig(t, Options{PolicyCompletions: completions})
 			row.drive(t, r)
-			r.logs.linesAtLeast(t, policyReceiptMessage, len(row.want))
-			var got []map[string]any
-			for _, line := range r.logs.writtenLines(t) {
-				if line["message"] != policyReceiptMessage {
-					continue
-				}
-				if line["severity"] != "INFO" {
-					t.Errorf("a completion receipt has severity %v, want INFO", line["severity"])
-				}
-				delete(line, "severity")
-				delete(line, "message")
-				delete(line, "time")
-				got = append(got, line)
+			if err := r.proxy.Shutdown(testwait.Context(t)); err != nil {
+				t.Fatalf("drain the proxy before reading its log: %v", err)
 			}
-			// A CONNECT's line can come after the line of the first call on its connection.
-			slices.SortFunc(got, func(a, b map[string]any) int { return cmp.Compare(fmt.Sprint(a["route"]), fmt.Sprint(b["route"])) })
-			if !reflect.DeepEqual(got, row.want) {
-				t.Errorf("the completion lines are %v, want %v", got, row.want)
+			receipts := completionReceipts(t, r.logs)
+			if len(receipts) != len(row.want) {
+				t.Fatalf("the proxy wrote %d completion lines, want %d: %v", len(receipts), len(row.want), receipts)
+			}
+			for _, want := range row.want {
+				want.check(t, oneCompletionOn(t, receipts, want.route), completions, started, initial)
 			}
 		})
 	}
@@ -137,54 +183,56 @@ func TestEachAnswerThatReadAGrantWritesOneCompletionLine(t *testing.T) {
 // refuses after the policy moved names none, since nothing says which revision refused it. Each
 // names the revision it started under. A call the watch ended as its request was held back, which is
 // then decided again and answered, names no cut: what was ended is the decision before.
-// If this test fails because it is brittle, delete it.
 func TestACompletionLineNamesTheRevisionTheProxyDecidedUnder(t *testing.T) {
 	for _, row := range []struct {
-		name  string
-		serve func(w http.ResponseWriter, move func())
-		want  map[string]any
+		name         string
+		serve        func(w http.ResponseWriter, move func())
+		code         string
+		underInitial bool
 	}{
 		{"a call that outlasts the revision it was carried under", func(w http.ResponseWriter, move func()) {
 			answerOf(w).carry()
 			move()
 			w.WriteHeader(http.StatusNotFound)
-		}, completionLine(routeCall, "answered", "", "7", "3", testRequest)},
+		}, "", true},
 		{"a carried call cut after the policy moved", func(w http.ResponseWriter, move func()) {
 			answerOf(w).carry()
 			move()
 			fail(w, http.StatusBadGateway, codeUpstream, "cut")
-		}, completionLine(routeCall, "refused", codeUpstream, "", "", testRequest)},
+		}, codeUpstream, false},
 		{"an answer the proxy writes itself", func(w http.ResponseWriter, move func()) {
 			w.WriteHeader(http.StatusOK)
 			move()
-		}, completionLine(routeCall, "answered", "", "7", "3", testRequest)},
+		}, "", true},
 		{"a call ended before it was sent, and then decided again", func(w http.ResponseWriter, _ func()) {
 			answerOf(w).carry()
 			answerOf(w).endedBy(codePolicyStale)
 			answerOf(w).decidesAgain()
 			answerOf(w).carry()
 			w.WriteHeader(http.StatusOK)
-		}, completionLine(routeCall, "answered", "", "7", "3", testRequest)},
+		}, "", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			var records logtest.Recorder
-			head := policyrev.Head{Revision: 7, ProfileGeneration: 3}
-			s := &Server{log: slog.New(&records), completions: answer.PolicyCompletions{Process: "process-1", Pod: "broker-1",
-				Clock: clocktest.New(completionStarted), Head: func() policyrev.Head { return head }}}
+			logs := newLogCapture()
+			initial := policyrev.Head{Revision: 7, ProfileGeneration: 3}
+			head := initial
+			clk := clocktest.New(completionStarted)
+			started := clk.Now()
+			completions := answer.PolicyCompletions{Process: "process-1", Pod: "broker-1",
+				Clock: clk, Head: func() policyrev.Head { return head }}
+			s := &Server{log: slog.New(logs), completions: completions}
 			s.record(http.StatusOK, func(w http.ResponseWriter, _ *http.Request) {
 				answerOf(w).readsGrant(s.completions, routeCall)
 				answerOf(w).ofRequest(testRequest)
+				clk.Advance(time.Second)
 				row.serve(w, func() { head = policyrev.Head{Revision: 8, ProfileGeneration: 4} })
 			}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
-			got := records.Records()
-			if len(got) != 1 || got[0].Message != answer.PolicyCompletedMessage {
-				t.Fatalf("the proxy wrote %v, want one completion line", got)
+			lines := logs.writtenLines(t)
+			if len(lines) != 1 || lines[0]["message"] != policyReceiptMessage {
+				t.Fatalf("the proxy wrote %v, want one completion line", lines)
 			}
-			fields := map[string]any{}
-			got[0].Attrs(func(a slog.Attr) bool { fields[a.Key] = a.Value.Any(); return true })
-			if !reflect.DeepEqual(fields, row.want) {
-				t.Errorf("the completion line is %v, want %v", fields, row.want)
-			}
+			want := completionResult{route: routeCall, code: row.code, requestID: testRequest, underInitial: row.underInitial}
+			want.check(t, lines[0], completions, started, initial)
 		})
 	}
 }
@@ -270,31 +318,35 @@ func TestACompletionLineNamesTheRefusalThatEndedItsCall(t *testing.T) {
 	} {
 		for _, ends := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, ended by the next policy: %t", row.name, ends), func(t *testing.T) {
-				r := newRig(t, Options{Clock: fakeClock(), PolicyCompletions: answer.PolicyCompletions{Process: "process-1", Pod: "broker-1",
-					Clock: clocktest.New(completionStarted),
-					Head:  func() policyrev.Head { return policyrev.Head{Revision: 7, ProfileGeneration: 3} }}})
+				initial := policyrev.Head{Revision: 7, ProfileGeneration: 3}
+				clk := clocktest.New(completionStarted)
+				started := clk.Now()
+				completions := answer.PolicyCompletions{Process: "process-1", Pod: "broker-1",
+					Clock: clk, Head: func() policyrev.Head { return initial }}
+				r := newRig(t, Options{Clock: fakeClock(), PolicyCompletions: completions})
 				finish := row.open(t, r)
 				awaitHeldUnder(t, r.proxy, 1, 1)
-				want := completionLine(row.route, "answered", "", "7", "3", testRequest)
+				want := completionResult{route: row.route, requestID: testConnection().RequestID, underInitial: true}
 				if ends {
-					want["cut"] = row.code
+					want.cut = row.code
 					r.grants.activate(row.ends)
 				} else {
 					r.grants.activate(rulesOn(boundHost, keptHost))
 					awaitHeldUnder(t, r.proxy, 2, 1)
 					finish()
 				}
-				got := testwait.Until(t, "the call's completion line", func() (map[string]any, bool) {
+				testwait.Eventually(t, "the call's completion line", func() bool {
 					for _, line := range r.logs.lines(answer.PolicyCompletedMessage) {
 						if line.fields["route"] == row.route {
-							return line.fields, true
+							return true
 						}
 					}
-					return nil, false
+					return false
 				})
-				if !reflect.DeepEqual(got, want) {
-					t.Errorf("the completion line is %v, want %v", got, want)
+				if err := r.proxy.Shutdown(testwait.Context(t)); err != nil {
+					t.Fatalf("drain the proxy before reading its log: %v", err)
 				}
+				want.check(t, oneCompletionOn(t, completionReceipts(t, r.logs), row.route), completions, started, initial)
 			})
 		}
 	}

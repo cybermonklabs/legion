@@ -64,6 +64,7 @@ go_library(
     srcs = [
         "accounts.go",
         "aws_role_token.go",
+        "broker_backup_probe.go",
         "broker_monitoring.go",
         "chart_domain.go",
         "closed_clients.go",

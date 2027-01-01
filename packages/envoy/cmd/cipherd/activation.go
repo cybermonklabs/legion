@@ -16,18 +16,16 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/brokerstop"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 const (
-	replicaBeat    = 5 * time.Second
+	replicaBeat    = brokerstop.ReplicaWriteTimeout
 	replicaLiveFor = 3 * replicaBeat
-	// replicaEndFor bounds the tries to delete this process's row, and replicaStopTimeout the whole
-	// of what the row costs a stop: a write in progress, and then those tries.
-	replicaEndFor      = 10 * time.Second
-	replicaStopTimeout = replicaBeat + replicaEndFor
+	replicaEndFor  = brokerstop.ReplicaDeleteTimeout
 )
 
 const activationWaitMessage = "broker: waiting for an activation of this process's profile generation to commit; it serves nobody until then"
@@ -109,7 +107,10 @@ type policyReplica struct {
 	live        bool
 	ended       bool
 	beating     sync.Once
-	beats       sync.WaitGroup
+	beatStarted atomic.Bool
+	beatDone    chan struct{}
+	markDrain   chan chan error
+	draining    atomic.Bool
 	beyond      atomic.Bool
 	// switchFailed is whether the last switch to the candidate failed: this process then refuses
 	// every decision under the new head, though it still holds the candidate.
@@ -130,6 +131,7 @@ type policyReplica struct {
 
 func newPolicyReplica(st replicaStore, serves string) *policyReplica {
 	return &policyReplica{store: st, beat: replicaBeat, retry: time.Second, woken: make(chan struct{}, 1), refuse: fatal,
+		beatDone: make(chan struct{}), markDrain: make(chan chan error),
 		row: store.PolicyReplica{Process: uuid.NewString(), Pod: os.Getenv("HOSTNAME"), Serves: serves, LiveFor: replicaLiveFor}}
 }
 
@@ -229,6 +231,9 @@ func (r *policyReplica) write(ctx context.Context, announce bool, change func(*s
 		r.row.ExitLock = ""
 	}
 	change(&r.row)
+	if r.draining.Load() {
+		r.row.Serving, r.row.Draining = false, true
+	}
 	if !r.live && (!announce || r.ended) {
 		return r.row, nil
 	}
@@ -390,7 +395,13 @@ func (r *policyReplica) Announce(ctx context.Context, candidacy policy.Candidacy
 	}); err != nil {
 		return fmt.Errorf("broker: record this process in policy_replicas: %w", err)
 	}
-	r.beating.Do(func() { r.beats.Go(func() { r.run(r.serving) }) })
+	r.beating.Do(func() {
+		r.beatStarted.Store(true)
+		go func() {
+			defer close(r.beatDone)
+			r.run(r.serving)
+		}()
+	})
 	return nil
 }
 
@@ -409,9 +420,20 @@ func (r *policyReplica) Withdraw(ctx context.Context) error {
 	return nil
 }
 
-// Ended returns once the beats and the switch have ended and the row is deleted, or kept where a
-// handler still runs, within replicaStopTimeout of the end of the serving context.
-func (r *policyReplica) Ended() { r.beats.Wait() }
+// Ended waits for the replica loop to finish its final write.
+func (r *policyReplica) Ended() { _ = r.waitEnded(context.Background()) }
+
+func (r *policyReplica) waitEnded(ctx context.Context) error {
+	if !r.beatStarted.Load() {
+		return nil
+	}
+	select {
+	case <-r.beatDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 // Wait answers nil once the head is no longer the revision the candidacy's load read over. It
 // reads no inventory: whether every process holds the candidate is decided inside the activation's
@@ -465,11 +487,29 @@ func (r *policyReplica) HandOver(ctx context.Context, addr string) {
 	}
 }
 
-// Draining marks the row draining and leaves it registered until the process stops: a draining
-// process still answers, so it still blocks an activation it cannot serve.
+// Draining marks the row through the running replica loop. The intent survives a
+// timeout so an outstanding write cannot prevent later beats from marking the row.
 func (r *policyReplica) Draining(ctx context.Context) {
-	if _, err := r.write(ctx, false, func(row *store.PolicyReplica) { row.Serving, row.Draining = false, true }); err != nil {
-		slog.Warn("broker: this process's policy_replicas row was not marked draining at its drain; its next beat marks it", "error", err)
+	r.draining.Store(true)
+	if err := r.waitForDrain(ctx); err != nil {
+		slog.Warn("broker: could not confirm the draining replica row", "error", err)
+	}
+}
+
+func (r *policyReplica) waitForDrain(ctx context.Context) error {
+	done := make(chan error, 1)
+	select {
+	case r.markDrain <- done:
+	case <-r.beatDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -508,6 +548,9 @@ func (r *policyReplica) run(ctx context.Context) {
 			follower.Wait()
 			r.end()
 			return
+		case marked := <-r.markDrain:
+			_, err := r.write(ctx, false, func(*store.PolicyReplica) {})
+			marked <- err
 		case <-ticks.C:
 			r.wake()
 			row, err := r.write(ctx, false, func(*store.PolicyReplica) {})

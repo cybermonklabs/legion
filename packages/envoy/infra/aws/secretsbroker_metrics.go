@@ -34,29 +34,31 @@ func (b *brokerBuild) metricsContainer(logGroup, region string) core.Object {
 
 func (b *brokerBuild) newMetricsAlarms() error {
 	s := b.s
+	failedAnswerAlarm := "broker-failed-answers"
+	if b.args.Tailnet != nil {
+		failedAnswerAlarm = "broker-5xx"
+	}
 	type metricAlarm struct {
 		part, metric, statistic, operator, missing, description string
-		threshold                                               float64
+		threshold                                               int
 		period, periods                                         int
 	}
 	const minute = int(time.Minute / time.Second)
 	alarms := []metricAlarm{
 		{"unservable-secrets", "UnservableSecrets", "Maximum", "GreaterThanOrEqualToThreshold", "notBreaching",
-			"A broker replica reports an unservable secret or profile. See the policy-refused records for the name and reason.", 1, minute, 1},
+			"A broker replica reports an unservable secret or profile. See the policy-refused records for the name and reason.", core.BrokerUnservableMinimum, int(core.BrokerUnservableWindow / time.Second), 1},
 		{"refusal-rate", "RefusedRequests", "Sum", "GreaterThanOrEqualToThreshold", "notBreaching",
-			"The broker refused at least five private requests per minute for three minutes, excluding pending requests and invalid proxy credentials. Review broker answer-refused records for the caller and reason.", 5, minute, 3},
-		{"pending-requests", "PendingRequests", "Sum", "GreaterThanThreshold", "notBreaching",
-			"Private broker calls are repeatedly hitting requests that still await a decision. Review broker answer-refused records for REQUEST_PENDING.", core.BrokerPendingRefusalThreshold, int(core.BrokerPendingRefusalWindow / time.Second), 1},
+			fmt.Sprintf("The broker refused at least %d private requests in %s, excluding pending requests and invalid proxy credentials. Review broker answer-refused records for the caller and reason.", core.BrokerRefusalMinimum, core.BrokerRefusalWindow),
+			core.BrokerRefusalMinimum, int(core.BrokerRefusalWindow / time.Second), 1},
+		{"pending-requests", "PendingRequests", "Sum", "GreaterThanOrEqualToThreshold", "notBreaching",
+			"Private broker calls are repeatedly hitting requests that still await a decision. Review broker answer-refused records for REQUEST_PENDING.", core.BrokerPendingRefusalMinimum, int(core.BrokerPendingRefusalWindow / time.Second), 1},
+		{failedAnswerAlarm, "FailedRequests", "Sum", "GreaterThanOrEqualToThreshold", "notBreaching",
+			fmt.Sprintf("The broker recorded at least %d failed private answers in %s. Check the broker logs for the error and the dependency that caused it.", core.BrokerFailedAnswerMinimum, core.BrokerFailedAnswerWindow),
+			core.BrokerFailedAnswerMinimum, int(core.BrokerFailedAnswerWindow / time.Second), 1},
 		{"stale-policy", "PolicyFresh", "Minimum", "LessThanThreshold", "breaching",
 			fmt.Sprintf("For three periods, a reporting broker replica had an unvalidated policy or a policy at least %d seconds old, or no policy sample was received. Check the policy refresh and the metrics collector.", core.BrokerPolicyAgeLimitSeconds), 1, minute, 3},
 		{"broker-unavailable", "BrokerReady", "Maximum", "LessThanThreshold", "breaching",
 			"No broker replica reports a successful readiness check for three minutes. Check the ECS service and database reachability.", 1, minute, 3},
-	}
-	if b.args.Tailnet != nil {
-		alarms = append(alarms, metricAlarm{
-			"broker-5xx", "FailedRequests", "Sum", "GreaterThanOrEqualToThreshold", "notBreaching",
-			"A private broker request failed. Check the broker logs for the error and the dependency that caused it.", 1, minute, 1,
-		})
 	}
 	if len(b.args.roleTokens()) != 0 {
 		alarms = append(alarms, metricAlarm{

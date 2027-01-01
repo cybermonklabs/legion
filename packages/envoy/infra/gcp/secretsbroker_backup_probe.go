@@ -14,6 +14,8 @@ import (
 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
 	networkingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/networking/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
 )
 
 func registerGoogleBrokerBackupProbe(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSettings, ns []pulumi.Resource) error {
@@ -38,8 +40,8 @@ func registerGoogleBrokerBackupProbe(ctx *pulumi.Context, comp *SecretsBroker, s
 	}
 
 	metricName := s.physical(resultsKey)
-	filter := fmt.Sprintf(`resource.type="k8s_container" AND resource.labels.project_id=%q AND resource.labels.location=%q AND resource.labels.cluster_name=%q AND resource.labels.namespace_name=%q AND resource.labels.container_name=%q AND labels."k8s-pod/app"=%q AND jsonPayload.message="broker Cloud SQL backup probe" AND jsonPayload.result=("ok" OR "missing" OR "not_due" OR "unknown")`,
-		s.Project, s.ClusterLocation, s.ClusterName, s.Namespace, containerName, probeName)
+	filter := fmt.Sprintf(`resource.type="k8s_container" AND resource.labels.project_id=%q AND resource.labels.location=%q AND resource.labels.cluster_name=%q AND resource.labels.namespace_name=%q AND resource.labels.container_name=%q AND labels."k8s-pod/app"=%q AND jsonPayload.message=%q AND jsonPayload.result=("ok" OR "missing" OR "not_due" OR "unknown")`,
+		s.Project, s.ClusterLocation, s.ClusterName, s.Namespace, containerName, probeName, core.BrokerBackupProbeMessage)
 	results, err := logging.NewMetric(ctx, s.logical(resultsKey), &logging.MetricArgs{
 		Project: pulumi.String(s.Project), Name: pulumi.String(metricName), Filter: pulumi.String(filter),
 		Description:     pulumi.String("Outcomes of the Cloud SQL automated backup inventory probe"),
@@ -76,10 +78,8 @@ func registerGoogleBrokerBackupProbe(ctx *pulumi.Context, comp *SecretsBroker, s
 						SecurityContext: &corev1.PodSecurityContextArgs{SeccompProfile: &corev1.SeccompProfileArgs{Type: pulumi.String("RuntimeDefault")}},
 						Containers: corev1.ContainerArray{&corev1.ContainerArgs{
 							Name: pulumi.String(containerName), Image: pulumi.String(s.Image),
-							Command: pulumi.ToStringArray([]string{
-								"/usr/local/bin/envoy-infra", "cloudsql-backup-probe", "--project", s.database.Project,
-								"--instance", s.database.InstanceName, "--backup-start-time", s.database.BackupStartTime,
-							}),
+							Command: pulumi.ToStringArray(append([]string{"/usr/local/bin/envoy-infra"},
+								core.CloudSQLBackupProbeArgs(s.database.Project, s.database.InstanceName, s.database.BackupStartTime)...)),
 							SecurityContext: googleBrokerContainerSecurity(65532), Resources: googleBrokerResources("250m", "256Mi"),
 						}},
 					},

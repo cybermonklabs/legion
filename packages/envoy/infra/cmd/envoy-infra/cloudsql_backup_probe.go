@@ -11,20 +11,17 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/infra/core"
 )
 
 const (
-	backupProbeMessage   = "broker Cloud SQL backup probe"
 	backupProbeTimeout   = 30 * time.Second
 	backupProbePageLimit = 100
 	backupProbeBodyLimit = 1 << 20
 )
 
-var (
-	backupProbeProject  = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
-	backupProbeInstance = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	backupProbeToken    = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
-)
+var backupProbeToken = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
 
 type cloudSQLBackupProbe struct {
 	client                *http.Client
@@ -58,36 +55,29 @@ func newCloudSQLBackupProbe() cloudSQLBackupProbe {
 }
 
 func cloudSQLBackupProbeUsage(w io.Writer) {
-	stderrf(w, "usage: envoy-infra cloudsql-backup-probe --project PROJECT --instance INSTANCE --backup-start-time HH:MM\n")
+	stderrf(w, "%s", core.CloudSQLBackupProbeUsage)
 }
 
 func (p cloudSQLBackupProbe) run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	flags := flag.NewFlagSet("cloudsql-backup-probe", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	project := flags.String("project", "", "Cloud SQL project ID")
-	instance := flags.String("instance", "", "Cloud SQL instance name")
-	start := flags.String("backup-start-time", "", "UTC backup window start")
-	flagErr := flags.Parse(args)
-	if flagErr == flag.ErrHelp {
+	options, err := core.ParseCloudSQLBackupProbeArgs(args)
+	if err == flag.ErrHelp {
 		cloudSQLBackupProbeUsage(stderr)
 		return 0
 	}
 
 	var result cloudSQLBackupResult
 	var code int
-	window, timeErr := time.Parse("15:04", *start)
-	if flagErr != nil || flags.NArg() != 0 || !backupProbeProject.MatchString(*project) ||
-		!backupProbeInstance.MatchString(*instance) || timeErr != nil || window.Format("15:04") != *start {
+	if err != nil {
 		result, code = cloudSQLBackupResult{Result: "unknown", Stage: "configuration"}, 2
 	} else {
 		ctx, cancel := context.WithTimeout(ctx, backupProbeTimeout)
 		defer cancel()
-		result = p.check(ctx, *project, *instance, window)
+		result = p.check(ctx, options.Project, options.Instance, options.StartTime)
 		if result.Result == "unknown" {
 			code = 1
 		}
 	}
-	result.Message = backupProbeMessage
+	result.Message = core.BrokerBackupProbeMessage
 	if err := json.NewEncoder(stdout).Encode(result); err != nil {
 		stderrf(stderr, "envoy-infra cloudsql-backup-probe: could not write result\n")
 		return 1

@@ -13,4 +13,4 @@
 +	if !slotReleased(secret, chosen.slot) {
  		return &cutCall{http.StatusForbidden, codeNoValue, noSlotValue(chosen)}
  	}
- 	if secret.Limited {
+ 	if secret.Limited && info.decided.operation != nil {

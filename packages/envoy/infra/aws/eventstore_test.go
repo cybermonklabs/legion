@@ -3,6 +3,7 @@ package aws_test
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
 	p "github.com/pulumi/pulumi-go-provider"
@@ -314,8 +316,9 @@ func TestEventStoreCreatesItsDataVolumeFromPreparedMedia(t *testing.T) {
 	children, _, err := runStoreOn(t, zonedStoreMocks(), args)
 	require.NoError(t, err)
 	source := children["example-store-data-seed"]
+	uploader := children["example-store-data-seed-function"]
 	require.Equal(t, "aws:lambda/invocation:Invocation", source.Type)
-	require.Equal(t, "example-store-data-seed-function", source.Inputs["functionName"].StringValue())
+	require.Equal(t, uploader.Name, source.Inputs["functionName"].StringValue())
 	require.Equal(t, "CREATE_ONLY", source.Inputs["lifecycleScope"].StringValue())
 	require.True(t, source.RPC.GetDeleteBeforeReplace(), "replace the invocation registration before creating another")
 	start := children["example-store-data-seed-start"]
@@ -345,33 +348,31 @@ func TestEventStoreCreatesItsDataVolumeFromPreparedMedia(t *testing.T) {
 	var uploadPolicy struct{ Statement taskIAMStatements }
 	require.NoError(t, json.Unmarshal([]byte(grant.Inputs["policy"].StringValue()), &uploadPolicy))
 	snapshot := "arn:aws:ec2:example-region-1::snapshot/" + storeSnapshotID
-	requests := []struct{ step, operation string }{
-		{"write a filesystem block", "PutSnapshotBlock"},
-		{"commit the uploaded filesystem", "CompleteSnapshot"},
-		{"enumerate stored blocks for verification", "ListSnapshotBlocks"},
-		{"read a stored block for verification", "GetSnapshotBlock"},
-	}
-	region := map[string][]string{"aws:RequestedRegion": {"example-region-1"}}
-	for _, request := range requests {
-		t.Run(request.step, func(t *testing.T) {
-			action := "ebs:" + request.operation
+	var exercised []string
+	for _, request := range runEventStoreSnapshotUpload(t, uploader, input) {
+		exercised = append(exercised, request.Action)
+		t.Run(request.Action, func(t *testing.T) {
+			require.Equal(t, storeSnapshotID, request.SnapshotID)
+			require.Equal(t, "example-region-1", request.Region)
+			region := map[string][]string{"aws:RequestedRegion": {request.Region}}
 			rules := uploadPolicy.Statement
-			require.True(t, rules.allows(t, action, snapshot, region))
-			require.False(t, rules.allows(t, action, "arn:aws:ec2:example-region-1::snapshot/snap-11111111111111111", region))
-			require.False(t, rules.allows(t, action, snapshot, map[string][]string{"aws:RequestedRegion": {"example-region-2"}}))
-			require.False(t, rules.allows(t, action, snapshot, nil))
+			require.True(t, rules.allows(t, request.Action, snapshot, region))
+			require.False(t, rules.allows(t, request.Action, "arn:aws:ec2:example-region-1::snapshot/snap-11111111111111111", region))
+			require.False(t, rules.allows(t, request.Action, snapshot, map[string][]string{"aws:RequestedRegion": {"example-region-2"}}))
+			require.False(t, rules.allows(t, request.Action, snapshot, nil))
 		})
 	}
-	granted := 0
+	require.NotEmpty(t, exercised, "the snapshot upload made no EBS requests")
+	var granted []string
 	for _, rule := range uploadPolicy.Statement {
 		require.Equal(t, snapshot, rule.Resource, "the uploader grant must name the allocated snapshot")
-		actions := iamValues(rule.Action)
-		for _, action := range actions {
+		for _, action := range iamValues(rule.Action) {
 			require.False(t, strings.ContainsAny(action, "*?"), "the grant must name individual operations")
+			granted = append(granted, action)
 		}
-		granted += len(actions)
 	}
-	require.Equal(t, len(requests), granted, "the uploader needs only the exercised operations")
+	require.ElementsMatch(t, exercised, granted, "the uploader grant must match the observed EBS operations")
+	region := map[string][]string{"aws:RequestedRegion": {"example-region-1"}}
 	require.False(t, uploadPolicy.Statement.allows(t, "ebs:StartSnapshot", snapshot, region), "allocation has its own grant")
 	require.False(t, uploadPolicy.Statement.allows(t, "ec2:DeleteSnapshot", snapshot, region))
 	for _, name := range []string{
@@ -388,6 +389,166 @@ func TestEventStoreCreatesItsDataVolumeFromPreparedMedia(t *testing.T) {
 		require.Equal(t, source.Name, resource.URN(dependencies[0]).Name())
 	}
 }
+
+type eventStoreSnapshotRequest struct {
+	Action     string
+	SnapshotID string
+	Region     string
+}
+
+func runEventStoreSnapshotUpload(t *testing.T, function pulumitest.Registration, event string) []eventStoreSnapshotRequest {
+	t.Helper()
+	dir := t.TempDir()
+	code := function.Inputs["code"]
+	require.True(t, code.IsArchive())
+	archive, err := code.ArchiveValue().Open()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, archive.Close()) })
+	for {
+		name, blob, err := archive.Next()
+		if err == io.EOF {
+			break
+		}
+		require.NoError(t, err)
+		require.Equal(t, filepath.Base(name), name)
+		data, err := io.ReadAll(blob)
+		require.NoError(t, err)
+		require.NoError(t, blob.Close())
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), data, 0o600))
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "python3", "-I", "-S", "-B", "-c", eventStoreSnapshotAWS, function.Inputs["handler"].StringValue(), event)
+	cmd.Dir = dir
+	cmd.Env = []string{}
+	for name, value := range function.Inputs["environment"].ObjectValue()["variables"].ObjectValue() {
+		cmd.Env = append(cmd.Env, string(name)+"="+value.StringValue())
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	require.NoError(t, err, "%s", stderr.String())
+	var observed struct {
+		SnapshotID string
+		Requests   []eventStoreSnapshotRequest
+	}
+	require.NoError(t, json.Unmarshal(output, &observed), "%s", output)
+	require.Equal(t, storeSnapshotID, observed.SnapshotID)
+	return observed.Requests
+}
+
+const eventStoreSnapshotAWS = `
+import base64
+from contextlib import redirect_stdout
+import gzip
+import hashlib
+import io
+import json
+import os
+import runpy
+import sys
+from threading import Lock
+from types import ModuleType, SimpleNamespace
+
+snapshot = "snap-0123456789abcdef0"
+account = "000000000000"
+region = "example-region-1"
+block_size = 512 * 1024
+blocks = {}
+requests = set()
+completed = False
+lock = Lock()
+
+def checksum(data):
+    return base64.b64encode(hashlib.sha256(data).digest()).decode("ascii")
+
+class EC2:
+    def describe_snapshots(self, *, OwnerIds, SnapshotIds):
+        assert OwnerIds == ["self"] and SnapshotIds == [snapshot]
+        return {"Snapshots": [{
+            "SnapshotId": snapshot, "OwnerId": account, "Encrypted": True, "VolumeSize": 1,
+            "Description": os.environ["EVENTSTORE_SEED_DESCRIPTION"],
+            "KmsKeyId": os.environ["EVENTSTORE_SEED_KEY_ARN"],
+            "State": "completed" if completed else "pending",
+        }]}
+
+class EBS:
+    def put_snapshot_block(self, *, SnapshotId, BlockIndex, DataLength, BlockData, Checksum, ChecksumAlgorithm):
+        assert not completed and DataLength == len(BlockData) == block_size
+        assert ChecksumAlgorithm == "SHA256" and Checksum == checksum(BlockData)
+        data = gzip.compress(BlockData, compresslevel=1, mtime=0)
+        with lock:
+            assert BlockIndex not in blocks
+            blocks[BlockIndex] = data
+        return {"Checksum": Checksum, "ChecksumAlgorithm": ChecksumAlgorithm}
+
+    def complete_snapshot(self, *, SnapshotId, ChangedBlocksCount):
+        global completed
+        assert not completed and ChangedBlocksCount == len(blocks)
+        completed = True
+        return {"Status": "completed"}
+
+    def list_snapshot_blocks(self, *, SnapshotId, MaxResults, NextToken=None):
+        assert completed
+        start = int(NextToken or 0)
+        end = start + MaxResults
+        page = {"BlockSize": block_size, "VolumeSize": 1, "Blocks": [
+            {"BlockIndex": index, "BlockToken": str(index)} for index in sorted(blocks)[start:end]
+        ]}
+        if end < len(blocks):
+            page["NextToken"] = str(end)
+        return page
+
+    def get_snapshot_block(self, *, SnapshotId, BlockIndex, BlockToken):
+        assert completed and BlockToken == str(BlockIndex)
+        data = gzip.decompress(blocks[BlockIndex])
+        return {"BlockData": io.BytesIO(data), "DataLength": len(data),
+                "ChecksumAlgorithm": "SHA256", "Checksum": checksum(data)}
+
+class ObservedEBS:
+    def __init__(self, region):
+        self.region = region
+        self.ebs = EBS()
+
+    def __getattr__(self, name):
+        operation = getattr(self.ebs, name)
+        action = "ebs:" + "".join(word.capitalize() for word in name.split("_"))
+
+        def call(**request):
+            with lock:
+                requests.add((action, request["SnapshotId"], self.region))
+            assert request["SnapshotId"] == snapshot
+            return operation(**request)
+
+        return call
+
+def client(service, *, region_name, config):
+    assert region_name == region
+    return {"ec2": EC2, "ebs": lambda: ObservedEBS(region_name)}[service]()
+
+class ClientError(Exception):
+    pass
+
+for name in ("boto3", "botocore", "botocore.config", "botocore.exceptions"):
+    sys.modules[name] = ModuleType(name)
+sys.modules["boto3"].client = client
+sys.modules["botocore.config"].Config = SimpleNamespace
+sys.modules["botocore.exceptions"].ClientError = ClientError
+
+module, handler = sys.argv[1].rsplit(".", 1)
+context = SimpleNamespace(
+    invoked_function_arn=f"arn:aws:lambda:{region}:{account}:function:fixture-writer",
+    get_remaining_time_in_millis=lambda: 600_000,
+)
+with redirect_stdout(sys.stderr):
+    result = runpy.run_path(module + ".py")[handler](json.loads(sys.argv[2]), context)
+result["requests"] = [
+    {"action": action, "snapshotId": snapshot_id, "region": requested_region}
+    for action, snapshot_id, requested_region in sorted(requests)
+]
+print(json.dumps(result))
+`
 
 func TestEventStoreFitsSeedLambdaNamesForLongComponentNames(t *testing.T) {
 	name := "deployment-with-a-long-existing-event-store"

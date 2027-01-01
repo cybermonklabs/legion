@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,16 +52,56 @@ func (r *rig) policyLines(t *testing.T) []map[string]any {
 	return lines
 }
 
-func TestARateLimitedPolicyAnswerKeepsTheCollectorPrefix(t *testing.T) {
+func TestTheActionsCollectorDistinguishesBrokerAndUpstreamRateLimits(t *testing.T) {
 	logtest.Keep(t)
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	log.SetFlags(0)
-	answer.PolicyCompletions{}.Answer(policyRoute).LogRefused(slog.Default(), http.StatusTooManyRequests, "RATE_LIMITED")
+	completions := answer.PolicyCompletions{Clock: clocktest.New(policyStarted)}
+	refuse := completions.Record(policyRoute, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusTooManyRequests, `{"code":"RATE_LIMITED","error":"broker quota exhausted"}`)
+	})
+	response := httptest.NewRecorder()
+	refuse.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/requests", nil))
+	if response.Code != http.StatusTooManyRequests {
+		t.Fatalf("the broker answered %d, want 429", response.Code)
+	}
 
-	const prefix = `INFO broker: policy request completed route="POST /v1/requests" outcome=refused code=RATE_LIMITED`
-	if line := logged.String(); line != prefix+"\n" && !strings.HasPrefix(line, prefix+" ") {
-		t.Errorf("policy rate-limit line = %q, want the Actions refusal collector prefix %q", line, prefix)
+	const checkCollector = `
+import re
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from actions_refusal_collector import classify_rate_limit_lines, matching_lines
+
+lines = sys.stdin.read().splitlines()
+assert len(lines) == 1, f"expected one broker completion line, got {lines!r}"
+line, = lines
+assert list(matching_lines(line)) == lines, f"collector did not select the broker line: {line!r}"
+
+def classify(text):
+    return list(classify_rate_limit_lines([text], set()))
+
+rows = classify(line)
+assert not rows, f"collector counted the broker-only refusal: {rows!r}"
+
+upstream = f"{line} gh: API rate limit exceeded (HTTP 403)"
+rows = classify(upstream)
+assert rows == [("refusals", upstream)], f"collector lost the upstream refusal: {rows!r}"
+
+reordered, swaps = re.subn(r" (outcome=\S+) (code=\S+)", r" \2 \1", line, count=1)
+assert swaps == 1, f"could not swap the outcome and code in {line!r}"
+rows = classify(reordered)
+assert rows == [("refusals", reordered)], f"collector excluded the reordered broker line: {rows!r}"
+`
+	collectorDir := filepath.Join("..", "..", "..", "..", "..", "scripts", "actions-refusal-reader")
+	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		collectorDir = filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), "scripts", "actions-refusal-reader")
+	}
+	collector := exec.CommandContext(t.Context(), "python3", "-I", "-S", "-B", "-c", checkCollector, collectorDir)
+	collector.Stdin = &logged
+	if output, err := collector.CombinedOutput(); err != nil {
+		t.Fatalf("the Actions refusal collector failed: %v\n%s", err, output)
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/cipher/brokerstop"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 )
 
@@ -193,7 +194,6 @@ func TestSecretsBrokerRendersAProcessLockForEveryTask(t *testing.T) {
 		taskName   = "agent-secrets-broker-task"
 		brokerName = "agent-secrets-broker"
 		initName   = "agent-secrets-broker-files"
-		processDir = "/run/broker-process"
 		profiles   = "arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf"
 	)
 	for _, tc := range []struct {
@@ -212,21 +212,41 @@ func TestSecretsBrokerRendersAProcessLockForEveryTask(t *testing.T) {
 			require.NoError(t, err)
 			children := brokerConstructChildren(t, m)
 			broker := renderedContainerOf(t, children, taskName, brokerName)
-			assert.Equal(t, "envoy:10000", broker.User)
-			assert.Equal(t, processDir, broker.env()["BROKER_PROCESS_LOCK_DIR"])
-			assert.Contains(t, inputsOf(t, children, taskName)["volumes"], map[string]any{"name": "broker-process"})
+			init := renderedContainerOf(t, children, taskName, initName)
+			processDir := broker.env()["BROKER_PROCESS_LOCK_DIR"]
+			require.True(t, filepath.IsAbs(processDir), "the broker must have a task-local lock directory")
+			require.Equal(t, processDir, init.env()["BROKER_PROCESS_LOCK_DIR"])
+			user, group, ok := strings.Cut(broker.User, ":")
+			require.True(t, ok, "the broker must run in the group that the initializer assigns")
+			require.NotEmpty(t, user)
+			require.NotContains(t, []string{"0", "root"}, user)
+			require.NotEmpty(t, group)
+			require.Equal(t, init.env()["BROKER_FILES_GID"], group)
+
 			definitions := make(map[string]map[string]any)
 			for _, c := range containerDefinitions(t, children, taskName) {
 				definitions[c["name"].(string)] = c
 			}
-			mount := map[string]any{"containerPath": processDir, "sourceVolume": "broker-process", "readOnly": false}
-			assert.Contains(t, definitions[brokerName]["mountPoints"], mount)
-			assert.Equal(t, map[string]any{"enabled": true, "restartAttemptPeriod": float64(60)}, definitions[brokerName]["restartPolicy"])
-			assert.Contains(t, definitions[brokerName]["dependsOn"], map[string]any{"containerName": initName, "condition": "SUCCESS"})
-			require.Contains(t, definitions, initName)
-			assert.Contains(t, definitions[initName]["mountPoints"], mount)
-			init := renderedContainerOf(t, children, taskName, initName)
-			assert.Equal(t, processDir, init.env()["BROKER_PROCESS_LOCK_DIR"])
+			lockVolume := func(name string) string {
+				mounts, ok := definitions[name]["mountPoints"].([]any)
+				require.True(t, ok, "container %s must mount the lock directory", name)
+				for _, raw := range mounts {
+					mount := raw.(map[string]any)
+					if mount["containerPath"] == processDir {
+						require.NotEqual(t, true, mount["readOnly"])
+						return mount["sourceVolume"].(string)
+					}
+				}
+				t.Fatalf("container %s does not mount %s", name, processDir)
+				return ""
+			}
+			volume := lockVolume(brokerName)
+			require.NotEmpty(t, volume)
+			require.Equal(t, volume, lockVolume(initName), "the two containers must share the task's lock files")
+			require.Contains(t, inputsOf(t, children, taskName)["volumes"], map[string]any{"name": volume})
+			restart, ok := definitions[brokerName]["restartPolicy"].(map[string]any)
+			require.True(t, ok && restart["enabled"] == true, "the broker must be able to restart in the same task")
+			require.Contains(t, definitions[brokerName]["dependsOn"], map[string]any{"containerName": initName, "condition": "SUCCESS"})
 		})
 	}
 }
@@ -323,7 +343,9 @@ func TestSecretsBrokerRunsVersionedPolicyFileInit(t *testing.T) {
 		if container["name"] == brokerName {
 			require.Contains(t, container["dependsOn"], map[string]any{"containerName": initName, "condition": "SUCCESS"})
 			require.Equal(t, map[string]any{"enabled": true, "restartAttemptPeriod": float64(60)}, container["restartPolicy"])
-			require.Equal(t, float64(90), container["stopTimeout"])
+			drain, err := strconv.Atoi(appEnv["BROKER_DRAIN_SECONDS"])
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, time.Duration(container["stopTimeout"].(float64))*time.Second, brokerstop.For(time.Duration(drain)*time.Second, false).Total())
 		} else {
 			require.NotContains(t, container, "restartPolicy")
 		}

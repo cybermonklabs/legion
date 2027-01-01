@@ -31,6 +31,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -45,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
+	"github.com/sjawhar/envoy/internal/cipher/brokerstop"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
@@ -235,9 +237,10 @@ func main() {
 			proxy.DropName(name)
 		}
 	}
-	drain := time.Duration(cfg.DrainSeconds) * time.Second
-	slog.Info("broker stop budget", "drain", wholeSeconds(drain), "shutdown", wholeSeconds(shutdownTimeout),
-		"unregister", wholeSeconds(replicaStopTimeout), "total", wholeSeconds(drain+shutdownTimeout+replicaStopTimeout))
+	budget := brokerstop.For(time.Duration(cfg.DrainSeconds)*time.Second, cfg.NATS.Enabled())
+	slog.Info("broker stop budget", "mark_draining", wholeSeconds(budget.MarkDraining), "callout", wholeSeconds(budget.Callout),
+		"drain", wholeSeconds(budget.Drain), "shutdown", wholeSeconds(budget.Shutdown),
+		"unregister", wholeSeconds(budget.Unregister), "cleanup", wholeSeconds(budget.Cleanup), "total", wholeSeconds(budget.Total()))
 	signIn := "password"
 	if cfg.DatabaseIAM {
 		signIn = "rds-iam"
@@ -250,22 +253,37 @@ func main() {
 	natsMetrics := natscallout.NewMetrics(registry)
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
-	defer login.Close()
+	release := []func(){login.Close}
+	closeResources := sync.OnceFunc(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), budget.Cleanup)
+		defer cancel()
+		done := drainBeside(ctx, func(context.Context) error {
+			st.Close()
+			for _, closeResource := range slices.Backward(release) {
+				closeResource()
+			}
+			return nil
+		})
+		if err, _ := waitDrained(ctx, done); err != nil {
+			slog.Warn("broker: resource cleanup outlasted the stop budget", "error", err)
+		}
+	})
+	defer closeResources()
 	pathPool, holdPool, endsPool := login.Pool, login.Pool, login.Pool
 	if cfg.NATS.Enabled() {
 		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
 		fatal(err)
-		defer pathPool.Close()
+		release = append(release, pathPool.Close)
 	}
 	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
 		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
 		fatal(err)
-		defer holdPool.Close()
+		release = append(release, holdPool.Close)
 	}
 	if cfg.NATS.Enabled() && cfg.NATS.ServerNames != nil {
 		endsPool, err = login.OpenPool("the ended pods and accounts", endsPoolSize, ends.Store{Schema: login.Schema}.PrepareIsEnded)
 		fatal(err)
-		defer endsPool.Close()
+		release = append(release, endsPool.Close)
 	}
 	fatal(login.start(ctx))
 	holdFloor := &signedrecord.Floor{}
@@ -279,7 +297,7 @@ func main() {
 	// the agent-secrets key, and rereads them every five minutes.
 	gens, err := openGenerations(ctx, st, active, candidate, unusable)
 	fatal(err)
-	defer gens.close()
+	release = append(release, gens.close)
 	renewAuthorities(ctx, gens.served.identity.generation)
 	// cfg holds what belongs to the process. What only one generation uses is built from that
 	// generation's own configuration (signing, checking), and what an operation decides by is read
@@ -756,15 +774,31 @@ func main() {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
 	}
-	closeCallout := func() {
-		if service := callout.Load(); service != nil {
-			service.Close()
+	closeCallout := func() bool {
+		service := callout.Load()
+		if service == nil {
+			return true
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), budget.Callout)
+		defer cancel()
+		if err := service.CloseContext(ctx); err != nil {
+			slog.Warn("broker: NATS callout cleanup outlasted the stop budget", "error", err)
+			return false
+		}
+		return true
+	}
+	endServing := func() {
+		started.EndServing()
+		ctx, cancel := context.WithTimeout(context.Background(), budget.Unregister)
+		defer cancel()
+		if err := replica.waitEnded(ctx); err != nil {
+			slog.Warn("broker: replica retirement outlasted the stop budget", "error", err)
 		}
 	}
 	if wakes.Lane != nil {
 		fatal(wakes.Lane.Dial())
 	}
-	defer wakes.Close()
+	release = append(release, wakes.Close)
 	reqMachine.Wakes = wakes
 	replica.serving, replica.policy = serving, current
 	hubBlocked := hubHolds(&callout)
@@ -792,13 +826,13 @@ func main() {
 	// (secondSignalFindsServing).
 	close(serveStarted)
 	if err := current.Activate(serving, ctx); err != nil {
-		closeCallout()
-		started.EndServing()
-		replica.Ended()
+		replica.answering.Store(!closeCallout())
+		endServing()
 		if errors.Is(err, policy.ErrActivationStopped) {
 			slog.Info("broker: signalled while waiting to activate its profile generation, before it served", "error", err)
 			return
 		}
+		closeResources()
 		fatal(err)
 	}
 	// The hub asks every process that is subscribed. One that has not registered may still be refused, or
@@ -807,8 +841,8 @@ func main() {
 		service, err := natsAuth.Answer()
 		if err != nil {
 			// The row is written by now, and one that is left behind blocks every later activation.
-			started.EndServing()
-			replica.Ended()
+			endServing()
+			closeResources()
 			fatal(err)
 		}
 		callout.Store(service)
@@ -876,8 +910,10 @@ func main() {
 
 	<-ctx.Done()
 	draining.Store(true)
-	replica.Draining(serving)
-	closeCallout()
+	mark, cancelMark := context.WithTimeout(context.Background(), budget.MarkDraining)
+	replica.Draining(mark)
+	cancelMark()
+	calloutClosed := closeCallout()
 	var airlockShutdown, edgeShutdown func(ctx context.Context) error
 	if proxyServer != nil {
 		airlockShutdown = proxyServer.Shutdown
@@ -893,14 +929,15 @@ func main() {
 		return err
 	}
 	stop(context.Background(), brokerStop{
-		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
+		Drain: budget.Drain, DrainNow: drainNow, Draining: draining.Store,
 		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
 		WaitKept: waitKept,
 		Answered: func(all bool) {
+			all = all && calloutClosed
 			replica.answering.Store(!all)
 			completions.LogEnded(slog.Default(), all)
 		},
-		EndServing: func() { started.EndServing(); replica.Ended() }, CloseStore: st.Close,
+		EndServing: endServing, CloseStore: closeResources,
 		Log: slog.Default(),
 	})
 	select {
@@ -979,7 +1016,7 @@ const writeTimeout = requestDeadline + wire.RequestWriteMargin
 // the kubelet SIGKILLs the process whatever it believes it is still allowed, and the in-flight
 // requests this budget exists to finish are dropped anyway. The stop-budget line main logs at
 // boot is how a deployment reads the number it has to cover.
-const shutdownTimeout = writeTimeout
+const shutdownTimeout = brokerstop.HTTPShutdownTimeout
 
 // wholeSeconds renders a duration as a whole number of seconds ("65s") rather than as
 // time.Duration's own "1m5s", because the stop budget's reader is a deployment setting

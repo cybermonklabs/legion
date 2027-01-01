@@ -3,8 +3,10 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "brokersettings",
     srcs = [
+        "broker_activation.go",
         "broker_settings.go",
         "broker_settings_runtime.go",
+        "broker_stop.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/core/brokersettings",
     visibility = ["//visibility:public"],
@@ -13,6 +15,7 @@ go_library(
         "//packages/envoy/internal/awsoidc",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/brokerstop",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/aws",

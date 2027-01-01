@@ -212,45 +212,6 @@ func TestSchemaServesGoogleSecretsBrokerAdoptionAndCredentials(t *testing.T) {
 	require.Empty(t, settings.Required)
 	aws, exists := s.Resources["envoy-infra:aws:SecretsBroker"]
 	require.True(t, exists)
-	for _, binding := range []struct{ name, subject, grant string }{
-		{"apiAccountBindings", "account", "caller"},
-		{"serviceBindings", "account", "service"},
-		{"podRegistrars", "registrar", "pod"},
-		{"serviceEnrollers", "enroller", "service"},
-	} {
-		entry := inputProperty(settings.Properties, binding.name)
-		require.Equal(t, "array", entry.Type, binding.name)
-		awsEntry := inputProperty(aws.InputProperties, binding.name)
-		require.Equal(t, entry.Items.Ref, awsEntry.Items.Ref, binding.name)
-		require.Equal(t, "array", awsEntry.Type, binding.name)
-		fields := resolveObject(entry.Items.Ref, "settings."+binding.name+"[]")
-		for _, name := range []string{binding.subject, binding.grant} {
-			require.Equal(t, "string", inputProperty(fields.Properties, name).Type, binding.name)
-			require.Contains(t, fields.Required, name, binding.name)
-		}
-	}
-	exchange := inputProperty(settings.Properties, "exchange")
-	require.Equal(t, exchange.Ref, inputProperty(aws.InputProperties, "exchange").Ref)
-	exchangeFields := resolveObject(exchange.Ref, "settings.exchange")
-	require.Equal(t, "string", inputProperty(exchangeFields.Properties, "audience").Type)
-	for _, account := range []struct{ collection, target, targetType string }{
-		{"accounts", "person", "string"},
-		{"readAccounts", "session", "string"},
-		{"jobAccounts", "projects", "array"},
-	} {
-		entry := inputProperty(exchangeFields.Properties, account.collection)
-		require.Equal(t, "array", entry.Type, account.collection)
-		fields := resolveObject(entry.Items.Ref, "settings.exchange."+account.collection+"[]")
-		require.Equal(t, "string", inputProperty(fields.Properties, "account").Type, account.collection)
-		require.Equal(t, account.targetType, inputProperty(fields.Properties, account.target).Type, account.collection)
-		require.Contains(t, fields.Required, account.target, account.collection)
-	}
-	messaging := resolveObject(inputProperty(settings.Properties, "nats").Ref, "settings.nats")
-	for _, name := range []string{"legionProjects", "listenerMachineIds"} {
-		field := inputProperty(messaging.Properties, name)
-		require.Equal(t, "array", field.Type, name)
-		require.Equal(t, "string", field.Items.Type, name)
-	}
 	require.False(t, inputField("database", "network").Plain, "an installer may pass a network output")
 	require.False(t, inputField("signIn", "secretVersion").Plain, "an installer may pass a secret version output")
 	require.True(t, inputField("airlock", "caPrivateKey").Secret)
@@ -270,10 +231,68 @@ func TestSchemaServesGoogleSecretsBrokerAdoptionAndCredentials(t *testing.T) {
 		service     = "fixture-reader"
 		account     = "system:serviceaccount:fixture-client:reader"
 	)
+	const (
+		caller       = "dispatch"
+		apiAccount   = "system:serviceaccount:fixture-client:dispatch"
+		launcher     = "fixture-launcher"
+		registrar    = "system:serviceaccount:fixture-client:launcher"
+		audience     = "fixture-exchange"
+		personPod    = "system:serviceaccount:fixture-client:person"
+		person       = "fixture@example.org"
+		readSession  = "fixture-read-session"
+		jobPod       = "system:serviceaccount:fixture-client:job"
+		jobProject   = "FIXTURE"
+		otherProject = "EXAMPLE"
+		listenerID   = "fixture listener"
+		otherID      = "fixture-listener-backup"
+	)
 	certificate, privateKey := brokerFixtureCA(t)
 	object := func(fields map[string]pproperty.Value) pproperty.Value {
 		return pproperty.New(pproperty.NewMap(fields))
 	}
+	entry := func(fields map[string]string) pproperty.Value {
+		input := make(map[string]pproperty.Value, len(fields))
+		for key, value := range fields {
+			input[key] = pproperty.New(value)
+		}
+		return pproperty.New(pproperty.NewArray([]pproperty.Value{object(input)}))
+	}
+	stringArray := func(values ...string) pproperty.Value {
+		items := make([]pproperty.Value, 0, len(values))
+		for _, value := range values {
+			items = append(items, pproperty.New(value))
+		}
+		return pproperty.New(pproperty.NewArray(items))
+	}
+	bindings := map[string]pproperty.Value{
+		"apiAccountBindings": entry(map[string]string{"caller": caller, "account": apiAccount}),
+		"serviceBindings":    entry(map[string]string{"service": service, "account": account}),
+		"podRegistrars":      entry(map[string]string{"registrar": registrar, "pod": account}),
+		"serviceEnrollers":   entry(map[string]string{"enroller": launcher, "service": service}),
+	}
+	for name := range bindings {
+		item := inputProperty(settings.Properties, name).Items.Ref
+		require.Equal(t, item, inputProperty(aws.InputProperties, name).Items.Ref, name)
+		resolveObject(item, "settings."+name+"[]")
+	}
+	exchange := inputProperty(settings.Properties, "exchange")
+	require.Equal(t, exchange.Ref, inputProperty(aws.InputProperties, "exchange").Ref)
+	resolveObject(exchange.Ref, "settings.exchange")
+
+	brokerSettings := maps.Clone(bindings)
+	brokerSettings["serviceLogins"] = object(map[string]pproperty.Value{registrar: pproperty.New(launcher)})
+	brokerSettings["exchange"] = object(map[string]pproperty.Value{
+		"audience":     pproperty.New(audience),
+		"accounts":     entry(map[string]string{"account": personPod, "project": jobProject, "person": person}),
+		"readAccounts": entry(map[string]string{"account": account, "service": service, "session": readSession}),
+		"jobAccounts": pproperty.New(pproperty.NewArray([]pproperty.Value{object(map[string]pproperty.Value{
+			"account": pproperty.New(jobPod), "projects": stringArray("public", jobProject, otherProject),
+		})})),
+	})
+	brokerSettings["nats"] = object(map[string]pproperty.Value{
+		"legionProjects":     stringArray(jobProject, otherProject),
+		"listenerMachineIds": stringArray(listenerID, otherID),
+	})
 	inputs := map[string]pproperty.Value{
 		"project":            pproperty.New(project),
 		"projectNumber":      pproperty.New("700000000081"),
@@ -290,11 +309,13 @@ func TestSchemaServesGoogleSecretsBrokerAdoptionAndCredentials(t *testing.T) {
 		"existingKmsKey":     pproperty.New("projects/example-broker/locations/global/keyRings/broker/cryptoKeys/secrets"),
 		"kubernetesIssuer":   pproperty.New("https://issuer.example.org"),
 		"kubernetesAudience": pproperty.New("fixture-broker"),
-		"settings": object(map[string]pproperty.Value{
-			"serviceBindings": pproperty.New(pproperty.NewArray([]pproperty.Value{
-				object(map[string]pproperty.Value{"service": pproperty.New(service), "account": pproperty.New(account)}),
-			})),
+		"nats": object(map[string]pproperty.Value{
+			"urls":              stringArray("nats://fixture-hub.example.org:4222"),
+			"seedVersion":       pproperty.New("projects/example-broker/secrets/nats-user/versions/1"),
+			"issuerSeedVersion": pproperty.New("projects/example-broker/secrets/nats-issuer/versions/2"),
+			"xkeySeedVersion":   pproperty.New("projects/example-broker/secrets/nats-curve/versions/3"),
 		}),
+		"settings": object(brokerSettings),
 		"adopt": object(map[string]pproperty.Value{
 			"databaseInstance": pproperty.New(oldSQL),
 			"deployment":       pproperty.New("former-root-broker"),
@@ -354,20 +375,43 @@ func TestSchemaServesGoogleSecretsBrokerAdoptionAndCredentials(t *testing.T) {
 
 	deployment := m.One(t, "kubernetes:apps/v1:Deployment")
 	pod := deployment.Inputs["spec"].ObjectValue()["template"].ObjectValue()["spec"].ObjectValue()
-	var bindings []string
+	env := make(map[string]string)
+	var renderedServices []string
 	for _, container := range pod["containers"].ArrayValue() {
 		fields := container.ObjectValue()
 		if fields["name"].StringValue() != "envoy-broker" {
 			continue
 		}
 		for _, entry := range fields["env"].ArrayValue() {
-			env := entry.ObjectValue()
-			if env["name"].StringValue() == "BROKER_SERVICES" {
-				bindings = append(bindings, strings.Fields(env["value"].StringValue())...)
+			fields := entry.ObjectValue()
+			if value := fields["value"]; value.IsString() {
+				name := fields["name"].StringValue()
+				if name == "BROKER_SERVICES" {
+					renderedServices = append(renderedServices, strings.Fields(value.StringValue())...)
+				}
+				env[name] = value.StringValue()
 			}
 		}
 	}
-	require.Equal(t, []string{service + "=" + account}, bindings, "the broker receives the caller's declared service binding")
+	require.Equal(t, []string{service + "=" + account}, renderedServices, "the broker receives the caller's declared service binding")
+	for name, expected := range map[string]string{
+		"BROKER_API_ACCOUNTS":           caller + "=" + apiAccount,
+		"BROKER_SERVICE_LOGINS":         launcher + "=" + registrar,
+		"BROKER_POD_REGISTRARS":         registrar + "=" + account,
+		"BROKER_SERVICE_ENROLLERS":      launcher + "=" + service,
+		"BROKER_EXCHANGE_K8S_AUDIENCE":  audience,
+		"BROKER_EXCHANGE_ACCOUNTS":      personPod + "=" + jobProject + "=" + person,
+		"BROKER_EXCHANGE_READ_ACCOUNTS": account + "=" + service + "=" + readSession,
+		"BROKER_EXCHANGE_JOB_ACCOUNTS":  jobPod + "=public," + jobProject + "," + otherProject,
+	} {
+		require.Equal(t, expected, env[name], name)
+	}
+	require.ElementsMatch(t, []string{jobProject, otherProject}, strings.Fields(env["BROKER_NATS_LEGION_PROJECTS"]))
+	machines, ok := strings.CutPrefix(env["BROKER_NATS_LISTENER_MACHINE_IDS"], "json=")
+	require.True(t, ok, "the callout needs JSON to preserve a listener ID that contains a space")
+	var machineIDs []string
+	require.NoError(t, json.Unmarshal([]byte(machines), &machineIDs))
+	require.ElementsMatch(t, []string{listenerID, otherID}, machineIDs)
 	legacyRootAliases := 0
 	for _, alias := range deployment.RPC.GetAliases() {
 		spec := alias.GetSpec()
@@ -376,11 +420,11 @@ func TestSchemaServesGoogleSecretsBrokerAdoptionAndCredentials(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, legacyRootAliases, "the deployment must adopt the former root resource")
-	grant := m.One(t, "gcp:secretmanager/secretIamMember:SecretIamMember")
+	grant := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", appName+"-sign-in-grant")
 	require.Equal(t, oauthSecret, grant.Inputs["secretId"].StringValue())
 	require.Contains(t, grant.RPC.GetPropertyDependencies()["secretId"].GetUrns(), string(versionURN))
 	require.NotContains(t, grant.RPC.GetPropertyDependencies()["secretId"].GetUrns(), string(networkURN))
-	mount := m.One(t, "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass")
+	mount := m.Named(t, "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass", appName+"-sign-in-class")
 	selection := mount.Inputs["spec"].ObjectValue()["parameters"].ObjectValue()["secrets"].StringValue()
 	require.Contains(t, selection, version)
 	require.Contains(t, mount.RPC.GetPropertyDependencies()["spec"].GetUrns(), string(versionURN))

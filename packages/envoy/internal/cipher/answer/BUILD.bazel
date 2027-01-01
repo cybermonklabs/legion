@@ -23,6 +23,7 @@ go_test(
         "export_test.go",
         "policy_completed_test.go",
     ],
+    data = ["//scripts:actions_refusal_collector_sources"],
     embed = [":answer"],
     deps = [
         "//packages/envoy/clock",

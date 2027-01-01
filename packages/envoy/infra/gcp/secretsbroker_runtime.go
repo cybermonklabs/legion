@@ -50,14 +50,31 @@ func (s *googleBrokerSettings) resolveCertificate() error {
 	}
 }
 
-func (s googleBrokerSettings) mountedSignIn() (*SecretsBrokerSignInArgs, string) {
+func (s googleBrokerSettings) mountedSignIn() *SecretsBrokerSignInArgs {
 	if s.SignIn != nil {
-		return s.SignIn, "signIn"
+		return s.SignIn
 	}
 	if s.PolicyActivation != nil {
-		return s.PolicyActivation.CandidateSignIn, "policyActivation.candidateSignIn"
+		return s.PolicyActivation.CandidateSignIn
 	}
-	return nil, ""
+	return nil
+}
+
+func (a *SecretsBrokerPolicyActivationArgs) files() brokersettings.PolicyActivationInputs[pulumi.StringInput] {
+	files := brokersettings.PolicyActivationInputs[pulumi.StringInput]{Profiles: &a.CandidateProfilesSecretVersion}
+	if a.CandidateSettingsSecretVersion != nil {
+		files.Settings = &a.CandidateSettingsSecretVersion
+	}
+	if a.RequestSecretVersion != nil {
+		files.Request = &a.RequestSecretVersion
+	}
+	if signIn := a.CandidateSignIn; signIn != nil {
+		files.SignIn = &signIn.SecretVersion
+	}
+	if ca := a.CandidateAirlockCA; ca != nil {
+		files.AirlockCertificate, files.AirlockKey = &ca.CertificateSecretVersion, &ca.KeySecretVersion
+	}
+	return files
 }
 
 func (s googleBrokerSettings) resolveRuntimeFiles(runtime *brokersettings.BrokerRuntime) error {
@@ -75,22 +92,17 @@ func (s googleBrokerSettings) resolveRuntimeFiles(runtime *brokersettings.Broker
 		}
 	}
 	if a := s.PolicyActivation; a != nil {
-		if a.CandidateSignIn != nil {
-			const field = "policyActivation.candidateSignIn"
-			if s.SignIn != nil || a.CandidateSettingsSecretVersion == nil {
-				return core.InputErrorf(field, "%s requires candidateSettingsSecretVersion and an active policy with sign-in off", field)
-			}
-			runtime.ProviderEnvironment["BROKER_SIGNIN"] = "off"
+		if err := a.files().Check(s.SignIn != nil, s.Airlock != nil, "candidateSettingsSecretVersion"); err != nil {
+			return err
 		}
-		if a.CandidateAirlockCA != nil && s.Airlock == nil {
-			const field = "policyActivation.candidateAirlockCa"
-			return core.InputErrorf(field, "%s requires airlock", field)
+		if a.CandidateSignIn != nil {
+			runtime.ProviderEnvironment[brokersettings.SignInSwitchSetting] = "off"
 		}
 	}
-	if signIn, _ := s.mountedSignIn(); signIn != nil {
+	if signIn := s.mountedSignIn(); signIn != nil {
 		runtime.SignIn = &brokersettings.BrokerSignIn{
 			Issuer: signIn.Issuer, ClientID: signIn.ClientID, Domain: signIn.Domain,
-			SecretFile:       googleBrokerSignInPath + "/client-secret",
+			SecretFile:       googleBrokerSignInPath + "/" + brokersettings.SignInClientSecretFilename,
 			DeviceAudience:   s.RuntimeEnvironment["BROKER_SIGNIN_DEVICE_AUDIENCE"],
 			WorkspaceDomains: s.RuntimeEnvironment["BROKER_SIGNIN_WORKSPACE_DOMAINS"],
 			SessionSeconds:   s.RuntimeEnvironment["BROKER_SIGNIN_SESSION_SECONDS"],
@@ -216,7 +228,7 @@ func (s googleBrokerSettings) addLegacyRuntimeSettings(env map[string]string) er
 		}
 		switch key {
 		case "BROKER_SIGNIN_DEVICE_AUDIENCE", "BROKER_SIGNIN_SESSION_SECONDS", "BROKER_SIGNIN_WORKSPACE_DOMAINS":
-			if signIn, _ := s.mountedSignIn(); signIn != nil {
+			if s.mountedSignIn() != nil {
 				continue
 			}
 		case googleBrokerProxyHeader:

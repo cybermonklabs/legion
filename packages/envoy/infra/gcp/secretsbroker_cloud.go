@@ -18,6 +18,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/core/brokersettings"
 )
 
 var brokerVersionResourcePattern = regexp.MustCompile(`^projects/([a-z0-9-]+)/secrets/([A-Za-z0-9_-]{1,255})/versions/([1-9][0-9]*|latest)$`)
@@ -36,11 +37,8 @@ type googleBrokerSecretManagerFile struct {
 
 func (s googleBrokerSettings) secretManagerMounts() []googleBrokerSecretManagerMount {
 	var mounts []googleBrokerSecretManagerMount
-	if signIn, input := s.mountedSignIn(); signIn != nil {
-		mounts = append(mounts, googleBrokerSecretManagerMount{
-			class: "signInClass", volume: "signin", dir: googleBrokerSignInPath,
-			files: []googleBrokerSecretManagerFile{{field: input + ".secretVersion", grant: "signInGrant", filename: "client-secret", version: signIn.SecretVersion}},
-		})
+	if s.SignIn != nil {
+		mounts = append(mounts, googleBrokerSignInMount("signIn.secretVersion", brokersettings.SignInClientSecretFilename, s.SignIn.SecretVersion))
 	}
 	if s.ExchangeAccountsSecretVersion != nil {
 		mounts = append(mounts, googleBrokerSecretManagerMount{
@@ -58,38 +56,41 @@ func (s googleBrokerSettings) secretManagerMounts() []googleBrokerSecretManagerM
 		})
 	}
 	if a := s.PolicyActivation; a != nil {
-		files := []googleBrokerSecretManagerFile{{
-			field: "policyActivation.candidateProfilesSecretVersion", grant: "candidateProfilesGrant",
-			setting: "BROKER_CANDIDATE_PROFILES_FILE", filename: "candidate-profiles.json", version: a.CandidateProfilesSecretVersion,
-		}}
-		if a.CandidateSettingsSecretVersion != nil {
-			files = append(files, googleBrokerSecretManagerFile{
-				field: "policyActivation.candidateSettingsSecretVersion", grant: "candidateSettingsGrant",
-				setting: "BROKER_CANDIDATE_POLICY_SETTINGS_FILE", filename: "candidate-policy-settings.json", version: a.CandidateSettingsSecretVersion,
-			})
-		}
-		if a.RequestSecretVersion != nil {
-			files = append(files, googleBrokerSecretManagerFile{
-				field: "policyActivation.requestSecretVersion", grant: "policyActivationRequestGrant",
-				setting: "BROKER_POLICY_ACTIVATION_FILE", filename: "request.json", version: a.RequestSecretVersion,
-			})
-		}
-		if ca := a.CandidateAirlockCA; ca != nil {
-			files = append(files,
-				googleBrokerSecretManagerFile{
-					field: "policyActivation.candidateAirlockCa.certificateSecretVersion", grant: "candidateAirlockCertificateGrant",
-					setting: "BROKER_CANDIDATE_AIRLOCK_CA_CERT_FILE", filename: "candidate-airlock.crt", version: ca.CertificateSecretVersion,
-				},
-				googleBrokerSecretManagerFile{
-					field: "policyActivation.candidateAirlockCa.keySecretVersion", grant: "candidateAirlockKeyGrant",
-					setting: "BROKER_CANDIDATE_AIRLOCK_CA_KEY_FILE", filename: "candidate-airlock.key", version: ca.KeySecretVersion,
-				})
+		var files []googleBrokerSecretManagerFile
+		for _, mounted := range a.files().Files() {
+			if mounted.Input == "candidateSignIn.secretVersion" {
+				mounts = append(mounts, googleBrokerSignInMount("policyActivation."+mounted.Input, mounted.Filename, *mounted.Ref))
+				continue
+			}
+			file := googleBrokerSecretManagerFile{
+				field: "policyActivation." + mounted.Input, setting: mounted.Setting, filename: mounted.Filename, version: *mounted.Ref,
+			}
+			switch mounted.Input {
+			case "candidateProfiles":
+				file.field, file.grant = "policyActivation.candidateProfilesSecretVersion", "candidateProfilesGrant"
+			case "candidateSettings":
+				file.field, file.grant = "policyActivation.candidateSettingsSecretVersion", "candidateSettingsGrant"
+			case "request":
+				file.field, file.grant, file.filename = "policyActivation.requestSecretVersion", "policyActivationRequestGrant", "request.json"
+			case "candidateAirlockCa.certificateSecretVersion":
+				file.grant = "candidateAirlockCertificateGrant"
+			case "candidateAirlockCa.keySecretVersion":
+				file.grant = "candidateAirlockKeyGrant"
+			}
+			files = append(files, file)
 		}
 		mounts = append(mounts, googleBrokerSecretManagerMount{
 			class: "policyActivationClass", volume: "policy-activation", dir: "/var/run/secrets/broker-policy-activation", files: files,
 		})
 	}
 	return mounts
+}
+
+func googleBrokerSignInMount(field, filename string, version pulumi.StringInput) googleBrokerSecretManagerMount {
+	return googleBrokerSecretManagerMount{
+		class: "signInClass", volume: "signin", dir: googleBrokerSignInPath,
+		files: []googleBrokerSecretManagerFile{{field: field, grant: "signInGrant", filename: filename, version: version}},
+	}
 }
 
 func (f googleBrokerSecretManagerFile) secretResourceName(version string) (string, error) {

@@ -257,7 +257,7 @@ Roll out an image that supports policy activation with the current profiles and 
 Wait until every serving pod runs that image before preparing a higher generation.
 Each pod mounts its process lock directory in the broker container.
 The directory survives container restarts within that pod, so a restarted broker can prove that its predecessor exited.
-The termination grace period is 105 seconds, or 125 seconds with the NATS callout, including the five-second pre-stop sleep.
+The termination grace period is 105 seconds, or 125 seconds with the NATS callout. It includes the five-second pre-stop sleep and the broker's separate five-second drain.
 Leave retiring pods their full grace period so they can remove their registrations.
 
 1. Keep the active profiles and policy settings in place.
@@ -400,7 +400,7 @@ kubectl -n "$broker_ns" rollout status "deployment/$broker_deployment" --timeout
 curl --fail --silent --show-error "https://$broker_host/healthz"
 ```
 
-The Cloud Logging and Monitoring policies track the independent HTTPS probe, the unservable-secret gauge, failed and refused answers and policy age. A separate incident indicates when the probe stops reporting.
+Cloud Monitoring reports an unservable secret or profile when any replica reports one within a minute. Across the private API and Airlock, it alerts at 21 general refusals or 21 pending approvals within 15 minutes, and at six failed answers within five minutes. The general count excludes pending approvals and invalid proxy credentials. Separate policies track the independent HTTPS probe, its absence and policy age.
 
 ## Read a backup back
 

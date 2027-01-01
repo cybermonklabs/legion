@@ -474,13 +474,11 @@ func TestAnActivationRefusesAndLeavesThePolicyUnmoved(t *testing.T) {
 			beatReplicas(t, a.st, r)
 		}
 	}
-	// says is what the refusal must name, and lags every process it must name: it names no other
-	// registered process.
 	for _, row := range []struct {
-		name       string
-		want       error
-		says, lags []string
-		with       func(*testing.T, *activation)
+		name        string
+		want        error
+		names, lags []string
+		with        func(*testing.T, *activation)
 	}{
 		{name: "request_of_another_version", want: policyrev.ErrActivationRequest, with: func(_ *testing.T, a *activation) {
 			a.request.Version++
@@ -561,7 +559,7 @@ func TestAnActivationRefusesAndLeavesThePolicyUnmoved(t *testing.T) {
 		}},
 		// Only a head put back below an activation it once held, as a restored row is, reaches the
 		// receipts: any other head is itself at the generation they record.
-		{name: "generation_a_receipt_has_passed", want: policyrev.ErrActivationSuperseded, says: []string{"request-two"}, with: func(t *testing.T, a *activation) {
+		{name: "generation_a_receipt_has_passed", want: policyrev.ErrActivationSuperseded, names: []string{"request-two"}, with: func(t *testing.T, a *activation) {
 			a.activate(t)
 			if _, err := a.st.Pool.Exec(t.Context(), `update policy_head set revision = $1, validated_revision = $1 where singleton`, a.first.Revision); err != nil {
 				t.Fatal(err)
@@ -575,82 +573,83 @@ func TestAnActivationRefusesAndLeavesThePolicyUnmoved(t *testing.T) {
 		{name: "request_names_an_empty_address", want: policyrev.ErrActivationAddresses, with: func(_ *testing.T, a *activation) {
 			a.request.Addresses = append(a.request.Addresses, "")
 		}},
-		{name: "request_names_one_address_twice", want: policyrev.ErrActivationAddresses, says: []string{"https://b", "distinct origins"}, with: func(_ *testing.T, a *activation) {
+		{name: "request_names_one_address_twice", want: policyrev.ErrActivationAddresses, names: []string{"https://b"}, with: func(t *testing.T, a *activation) {
 			a.request.Addresses = append(a.request.Addresses, "https://b")
+			holding(t, a.st, `lock table policy_head in exclusive mode`)
 		}},
-		{name: "request_leaves_out_a_recorded_address", want: policyrev.ErrActivationAddresses, says: []string{"https://b"}, with: func(_ *testing.T, a *activation) {
+		{name: "request_leaves_out_a_recorded_address", want: policyrev.ErrActivationAddresses, names: []string{"https://b"}, with: func(_ *testing.T, a *activation) {
 			a.request.Addresses = []string{"https://a"}
 		}},
-		{name: "request_names_an_unrecorded_address", want: policyrev.ErrActivationAddresses, says: []string{"https://c"}, with: func(_ *testing.T, a *activation) {
+		{name: "request_names_an_unrecorded_address", want: policyrev.ErrActivationAddresses, names: []string{"https://c"}, with: func(_ *testing.T, a *activation) {
 			a.request.Addresses = append(a.request.Addresses, "https://c")
 		}},
 		{name: "no_address_recorded", want: policyrev.ErrActivationAddresses, with: func(t *testing.T, a *activation) {
 			a.open(t, 1, "one")
 		}},
 
-		{name: "old_process_beside_a_prepared_one", want: policyrev.ErrActivationIncomplete, says: []string{"https://b"}, lags: []string{"b-2"}, with: func(t *testing.T, a *activation) {
+		{name: "old_process_beside_a_prepared_one", want: policyrev.ErrActivationIncomplete, names: []string{"https://b"}, lags: []string{"b-2"}, with: func(t *testing.T, a *activation) {
 			beatReplicas(t, a.st, a.old("b-2", "https://b"))
 		}},
-		{name: "old_process_draining", want: policyrev.ErrActivationIncomplete, says: []string{"https://b"}, lags: []string{"b-2"}, with: func(t *testing.T, a *activation) {
+		{name: "old_process_draining", want: policyrev.ErrActivationIncomplete, names: []string{"https://b"}, lags: []string{"b-2"}, with: func(t *testing.T, a *activation) {
 			r := a.old("b-2", "https://b")
 			r.Serving, r.Draining = false, true
 			beatReplicas(t, a.st, r)
 		}},
-		{name: "old_process_silent", want: policyrev.ErrActivationIncomplete, says: []string{"https://b"}, lags: []string{"b-2"}, with: func(t *testing.T, a *activation) {
+		{name: "old_process_silent", want: policyrev.ErrActivationIncomplete, names: []string{"https://b"}, lags: []string{"b-2"}, with: func(t *testing.T, a *activation) {
 			beatReplicas(t, a.st, a.old("b-2", "https://b"))
 			silenceReplica(t, a.st, "b-2")
 		}},
-		{name: "prepared_process_silent", want: policyrev.ErrActivationIncomplete, says: []string{"https://b"}, lags: []string{"b-2"}, with: func(t *testing.T, a *activation) {
+		{name: "prepared_process_silent", want: policyrev.ErrActivationIncomplete, names: []string{"https://b"}, lags: []string{"b-2"}, with: func(t *testing.T, a *activation) {
 			beatReplicas(t, a.st, a.prepared("b-2", "https://b"))
 			silenceReplica(t, a.st, "b-2")
 		}},
-		{name: "candidate_withdrawn", want: policyrev.ErrActivationIncomplete, says: []string{"https://b"}, lags: []string{"b-1"}, with: func(t *testing.T, a *activation) {
+		{name: "candidate_withdrawn", want: policyrev.ErrActivationIncomplete, names: []string{"https://b"}, lags: []string{"b-1"}, with: func(t *testing.T, a *activation) {
 			if err := a.st.WithdrawPolicyCandidacy(t.Context(), "b-1"); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		{
-			name: "another_generation_prepared", want: policyrev.ErrActivationIncomplete, says: []string{"https://b"}, lags: []string{"b-1"},
+			name: "another_generation_prepared", want: policyrev.ErrActivationIncomplete, names: []string{"https://b"}, lags: []string{"b-1"},
 			with: preparedAtB(func(r *store.PolicyReplica) { r.PreparedGeneration++ }),
 		},
 		{
-			name: "another_file_prepared", want: policyrev.ErrActivationIncomplete, says: []string{"https://b"}, lags: []string{"b-1"},
+			name: "another_file_prepared", want: policyrev.ErrActivationIncomplete, names: []string{"https://b"}, lags: []string{"b-1"},
 			with: preparedAtB(func(r *store.PolicyReplica) { r.PreparedProfileFileDigest = "other" }),
 		},
 		{
-			name: "another_configuration_prepared", want: policyrev.ErrActivationIncomplete, says: []string{"https://b"}, lags: []string{"b-1"},
+			name: "another_configuration_prepared", want: policyrev.ErrActivationIncomplete, names: []string{"https://b"}, lags: []string{"b-1"},
 			with: preparedAtB(func(r *store.PolicyReplica) { r.PreparedConfigurationDigest = "other" }),
 		},
 		{
-			name: "another_snapshot_prepared", want: policyrev.ErrActivationIncomplete, says: []string{"https://b"}, lags: []string{"b-1"},
+			name: "another_snapshot_prepared", want: policyrev.ErrActivationIncomplete, names: []string{"https://b"}, lags: []string{"b-1"},
 			with: preparedAtB(func(r *store.PolicyReplica) { r.PreparedSnapshotDigest = "other" }),
 		},
 		// The control of the next two: take the comparison of AccessDigest out of activationInventory,
 		// and both activate.
-		{name: "prepared_process_with_other_access_settings", want: policyrev.ErrActivationIncomplete, says: []string{"https://b", "different access settings"}, lags: []string{"b-1", "b-2"}, with: func(t *testing.T, a *activation) {
+		{name: "prepared_process_with_other_access_settings", want: policyrev.ErrActivationIncomplete, names: []string{"https://b"}, lags: []string{"b-1", "b-2"}, with: func(t *testing.T, a *activation) {
 			r := a.prepared("b-2", "https://b")
 			r.AccessDigest = "of an earlier roll"
 			beatReplicas(t, a.st, r)
 		}},
-		{name: "draining_process_with_other_access_settings", want: policyrev.ErrActivationIncomplete, says: []string{"https://b", "different access settings"}, lags: []string{"b-1", "b-2"}, with: func(t *testing.T, a *activation) {
+		{name: "draining_process_with_other_access_settings", want: policyrev.ErrActivationIncomplete, names: []string{"https://b"}, lags: []string{"b-1", "b-2"}, with: func(t *testing.T, a *activation) {
 			r := a.prepared("b-2", "https://b")
 			r.AccessDigest, r.Serving, r.Draining = "of an earlier roll", false, true
 			beatReplicas(t, a.st, r)
 		}},
 		{
-			name: "only_a_draining_process_at_an_address", want: policyrev.ErrActivationIncomplete, says: []string{"https://b"},
+			name: "only_a_draining_process_at_an_address", want: policyrev.ErrActivationIncomplete, names: []string{"https://b"},
 			with: preparedAtB(func(r *store.PolicyReplica) { r.Serving, r.Draining = false, true }),
 		},
 		{
-			name: "only_a_process_not_yet_ready_at_an_address", want: policyrev.ErrActivationIncomplete, says: []string{"https://b"},
+			name: "only_a_process_not_yet_ready_at_an_address", want: policyrev.ErrActivationIncomplete, names: []string{"https://b"},
 			with: preparedAtB(func(r *store.PolicyReplica) { r.Serving = false }),
 		},
-		{name: "address_with_no_process", want: policyrev.ErrActivationIncomplete, says: []string{"https://b"}, with: func(t *testing.T, a *activation) {
+		{name: "address_with_no_process", want: policyrev.ErrActivationIncomplete, names: []string{"https://b"}, with: func(t *testing.T, a *activation) {
 			if err := a.st.EndPolicyReplica(t.Context(), "b-1"); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{name: "no_process_at_any_address", want: policyrev.ErrActivationIncomplete, says: []string{"https://a", "https://b"}, with: func(t *testing.T, a *activation) {
+		{name: "no_process_at_any_address", want: policyrev.ErrActivationIncomplete, names: []string{"https://a", "https://b"}, with: func(t *testing.T, a *activation) {
 			for _, process := range []string{"a-1", "b-1"} {
 				if err := a.st.EndPolicyReplica(t.Context(), process); err != nil {
 					t.Fatal(err)
@@ -663,23 +662,23 @@ func TestAnActivationRefusesAndLeavesThePolicyUnmoved(t *testing.T) {
 			a := newActivation(t)
 			row.with(t, a)
 			before := readPolicyRows(t, a.st)
-			receipt, committed, err := a.st.ActivatePolicy(t.Context(), a.request, a.candidate)
-			if !errors.Is(err, row.want) || committed {
-				t.Fatalf("ActivatePolicy = %+v, committed %t, %v; want %v", receipt, committed, err, row.want)
+			got := testwait.Receive(t, "ActivatePolicy to refuse the request", a.start(t, a.st))
+			if !errors.Is(got.err, row.want) || got.committed {
+				t.Fatalf("ActivatePolicy = %+v, committed %t, %v; want %v", got.receipt, got.committed, got.err, row.want)
 			}
-			for _, part := range row.says {
-				if !strings.Contains(err.Error(), part) {
-					t.Errorf("the refusal %q does not say %q", err, part)
+			for _, name := range row.names {
+				if !strings.Contains(got.err.Error(), name) {
+					t.Errorf("the refusal %q does not name %q", got.err, name)
 				}
 			}
 			var named []string
 			for _, p := range registered(t, a.st, "") {
-				if strings.Contains(err.Error(), p.Process) {
+				if strings.Contains(got.err.Error(), p.Process) {
 					named = append(named, p.Process)
 				}
 			}
 			if !slices.Equal(named, row.lags) {
-				t.Errorf("the refusal %q names the processes %q; want %q", err, named, row.lags)
+				t.Errorf("the refusal %q names the processes %q; want %q", got.err, named, row.lags)
 			}
 			requireUnmoved(t, a.st, before)
 		})

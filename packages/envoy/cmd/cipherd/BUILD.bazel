@@ -52,6 +52,7 @@ go_library(
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/approvalload",
         "//packages/envoy/internal/cipher/awssdk",
+        "//packages/envoy/internal/cipher/brokerstop",
         "//packages/envoy/internal/cipher/closer",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/ends",

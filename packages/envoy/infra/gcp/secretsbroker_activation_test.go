@@ -5,11 +5,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/envoy/internal/cipher/brokerstop"
 )
 
 func TestGoogleSecretsBrokerStagesPolicyActivation(t *testing.T) {
@@ -44,9 +47,14 @@ func TestGoogleSecretsBrokerStagesPolicyActivation(t *testing.T) {
 
 			env := googleBrokerPlainEnvironment(t, m)
 			require.NotEmpty(t, env["BROKER_CANDIDATE_PROFILES_FILE"], "the broker must mount a candidate beside its active file")
-			require.Equal(t, "/etc/broker/profiles/profiles.json", env["BROKER_PROFILES_FILE"])
+			template := googleBrokerPodTemplate(t, m)
+			pod := template["spec"].(map[string]any)
+			activeMount := activationTestMount(t, pod, path.Dir(env["BROKER_PROFILES_FILE"]))
+			activeVolume := activationTestVolume(t, pod, activeMount["name"])
 			profiles := m.Named(t, "kubernetes:core/v1:ConfigMap", "sample-broker-airlock-profiles")
-			require.Equal(t, oldProfiles, profiles.Inputs["data"].ObjectValue()["profiles.json"].StringValue())
+			require.Equal(t, profiles.Inputs["metadata"].ObjectValue()["name"].StringValue(), activeVolume["configMap"].(map[string]any)["name"])
+			profileKey := resource.PropertyKey(path.Base(env["BROKER_PROFILES_FILE"]))
+			require.Equal(t, oldProfiles, profiles.Inputs["data"].ObjectValue()[profileKey].StringValue())
 			if stage == "prepare" {
 				require.NotContains(t, env, requestSetting)
 			}
@@ -62,8 +70,6 @@ func TestGoogleSecretsBrokerStagesPolicyActivation(t *testing.T) {
 			require.Len(t, selections, len(files))
 			require.Contains(t, class.RPC.GetPropertyDependencies()["spec"].GetUrns(), string(upstream))
 
-			template := googleBrokerPodTemplate(t, m)
-			pod := template["spec"].(map[string]any)
 			annotations := template["metadata"].(map[string]any)["annotations"].(map[string]any)
 			var mountedVersions []string
 			for _, value := range annotations {
@@ -84,6 +90,20 @@ func TestGoogleSecretsBrokerStagesPolicyActivation(t *testing.T) {
 				}{file.version, path.Base(env[file.setting])})
 				require.Contains(t, mountedVersions, file.version)
 			}
+			var grantedSecrets, wantGrants []string
+			for _, registration := range m.Registrations() {
+				if registration.Type == "gcp:secretmanager/secretIamMember:SecretIamMember" {
+					require.Equal(t, "roles/secretmanager.secretAccessor", registration.Inputs["role"].StringValue())
+					require.Contains(t, registration.RPC.GetPropertyDependencies()["secretId"].GetUrns(), string(upstream))
+					grantedSecrets = append(grantedSecrets, registration.Inputs["secretId"].StringValue())
+				}
+			}
+			for _, file := range files {
+				secret, _, found := strings.Cut(file.version, "/versions/")
+				require.True(t, found)
+				wantGrants = append(wantGrants, secret)
+			}
+			require.ElementsMatch(t, wantGrants, grantedSecrets)
 		})
 	}
 }
@@ -141,16 +161,17 @@ func TestGoogleSecretsBrokerKeepsProcessLocksAcrossContainerRestarts(t *testing.
 }
 
 func TestGoogleSecretsBrokerAllowsItsProcessesToRetire(t *testing.T) {
-	for _, scenario := range []struct {
-		name         string
-		calloutGrace int
+	var spare [2]float64
+	for i, scenario := range []struct {
+		name     string
+		withNATS bool
 	}{
-		{"ordinary", 0},
-		{"nats", 20},
+		{"ordinary", false},
+		{"nats", true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			inputs := googleBrokerInputs()
-			if scenario.calloutGrace != 0 {
+			if scenario.withNATS {
 				inputs["nats"] = property.New(property.NewMap(map[string]property.Value{
 					"urls":              stringArray("nats://fixture-hub.example.org:4222"),
 					"seedVersion":       property.New("projects/fixture-policy/secrets/nats-user/versions/1"),
@@ -166,19 +187,23 @@ func TestGoogleSecretsBrokerAllowsItsProcessesToRetire(t *testing.T) {
 			m, _, err := constructGoogleBroker(t, inputs)
 			require.NoError(t, err)
 			env := googleBrokerPlainEnvironment(t, m)
-			require.Equal(t, scenario.calloutGrace != 0, env["BROKER_NATS_URLS"] != "")
+			require.Equal(t, scenario.withNATS, env["BROKER_NATS_URLS"] != "")
 			drain, err := strconv.Atoi(env["BROKER_DRAIN_SECONDS"])
 			require.NoError(t, err)
 			pod := googleBrokerPodTemplate(t, m)["spec"].(map[string]any)
 			broker := pod["containers"].([]any)[0].(map[string]any)
 			lifecycle := broker["lifecycle"].(map[string]any)
 			preStop := lifecycle["preStop"].(map[string]any)["sleep"].(map[string]any)["seconds"].(float64)
-			require.EqualValues(t, 5, preStop)
-			const markDraining, shutdown, unregister = 10, 60, 15
-			required := int(preStop) + markDraining + scenario.calloutGrace + drain + shutdown + unregister
-			require.GreaterOrEqual(t, pod["terminationGracePeriodSeconds"].(float64), float64(required))
+			require.Positive(t, preStop)
+			runtime := brokerstop.For(time.Duration(drain)*time.Second, scenario.withNATS).Total().Seconds()
+			grace := pod["terminationGracePeriodSeconds"].(float64)
+			t.Logf("Pod grace %gs, preStop %gs, broker budget %gs", grace, preStop, runtime)
+			require.Greater(t, grace-preStop, runtime, "the preStop pause must leave room for the runtime and platform margin")
+			require.Equal(t, brokerstop.DefaultDrainSeconds, drain)
+			spare[i] = grace - preStop - runtime
 		})
 	}
+	require.Equal(t, spare[0], spare[1], "only callout shutdown may change the pod grace")
 }
 
 func activationTestMount(t *testing.T, pod map[string]any, directory string) map[string]any {

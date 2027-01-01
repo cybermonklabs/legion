@@ -741,30 +741,30 @@ func stop(ctx context.Context, s brokerStop) {
 	airlockDrained := drainBeside(shutdownCtx, s.ShutdownAirlock)
 	edgeDrained := drainBeside(shutdownCtx, s.ShutdownEdge)
 	metricsDrained := drainBeside(shutdownCtx, s.ShutdownMetrics)
+	apiDrained := drainBeside(shutdownCtx, s.Shutdown)
 	all := true
-	if err := s.Shutdown(shutdownCtx); err != nil {
+	if err, _ := waitDrained(shutdownCtx, apiDrained); err != nil {
 		s.Log.Warn("broker: shutdown", "error", err)
 		all = false
 	}
 	if s.WaitDetached != nil {
-		if err := s.WaitDetached(shutdownCtx); err != nil {
+		if err, _ := waitDrained(shutdownCtx, drainBeside(shutdownCtx, s.WaitDetached)); err != nil {
 			s.Log.Warn("broker: a reread run after its answer was still running when the shutdown's budget ran out", "error", err)
 		}
 	}
-	if err := <-airlockDrained; err != nil {
+	if err, confirmed := waitDrained(shutdownCtx, airlockDrained); err != nil {
 		s.Log.Warn("broker: airlock proxy shutdown", "error", err)
-		// The proxy ends a call that outlasts its time, so its error alone does not say that one runs.
-		all = all && !errors.Is(err, proxy.ErrStillAnswering)
+		all = all && confirmed && !errors.Is(err, proxy.ErrStillAnswering)
 	}
-	if err := <-edgeDrained; err != nil {
+	if err, _ := waitDrained(shutdownCtx, edgeDrained); err != nil {
 		s.Log.Warn("broker: edge shutdown", "error", err)
 		all = false
 	}
-	if err := <-metricsDrained; err != nil {
+	if err, _ := waitDrained(shutdownCtx, metricsDrained); err != nil {
 		s.Log.Warn("broker: metrics shutdown", "error", err)
 	}
 	if s.WaitKept != nil {
-		if err := s.WaitKept(shutdownCtx); err != nil {
+		if err, _ := waitDrained(shutdownCtx, drainBeside(shutdownCtx, s.WaitKept)); err != nil {
 			s.Log.Warn("broker: an answer of Dispatch's about a person was still being stored when the shutdown's budget ran out", "error", err)
 		}
 	}
@@ -783,4 +783,19 @@ func drainBeside(ctx context.Context, shutdown func(context.Context) error) <-ch
 	}
 	go func() { drained <- shutdown(ctx) }()
 	return drained
+}
+
+// waitDrained distinguishes a callback's result from the caller running out of time.
+func waitDrained(ctx context.Context, done <-chan error) (error, bool) {
+	select {
+	case err := <-done:
+		return err, true
+	default:
+	}
+	select {
+	case err := <-done:
+		return err, true
+	case <-ctx.Done():
+		return ctx.Err(), false
+	}
 }

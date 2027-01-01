@@ -4133,7 +4133,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 
 | Log line | Meaning |
 | --- | --- |
-| `broker stop budget drain=<drain> shutdown=60s unregister=15s total=<their sum>` | The first line of the run, before the database or the secret store is reached for: the whole budget a stop spends, `BROKER_DRAIN_SECONDS`, the 60 seconds in-flight requests get after it, and the 15 seconds in which the pod takes its row off `policy_replicas`. `total` is what a deployment's `terminationGracePeriodSeconds` has to cover, and with the defaults the line reads `drain=5s shutdown=60s unregister=15s total=80s` ([Running more than one pod](#running-more-than-one-pod)). |
+| `broker stop budget mark_draining=10s callout=0s drain=5s shutdown=60s unregister=15s cleanup=5s total=95s` | At startup, before the database or secret store is reached. `total` is the budget after the stop signal. The NATS callout adds 20 seconds. Add platform margin and any pre-stop hook time to the deployment's grace period. |
 | `database sign-in method=<method>` | At startup, before the broker reaches for AWS or its database: `rds-iam` when each connection signs in with an RDS IAM token the broker mints, `password` when it signs in as `BROKER_DATABASE_URL` and libpq's defaults say (a password in the URL, `PGPASSWORD`, a passfile, or none for a server that trusts it). |
 | `secret store store=<store> credentials=<source>` | At startup, once the store is built: the store's registry name with the credentials its package signs in with — `aws-secrets-manager` under the AWS SDK's credential chain (`aws-sdk`), `gcp-secret-manager` under Application Default Credentials (`application-default`), `onepassword` under the token `BROKER_ONEPASSWORD_TOKEN_FILE` holds (`service account token file`), or `memory` over its file (`memory secrets file`). |
 | `onepassword requests held call=<call> spent=<n> budget=<n> reserve=<n> describes=<n> describe_cap=<n>` | At WARN, once for each kind of hold on each pod. `spent` counts the conservative window of up to 25 hourly rows. `call=list` holds when non-Describe spending would exceed the budget minus the normal `reserve`. `call=describe` holds when its own `describe_cap`, or the budget minus the reserve plus that cap, would be exceeded. `describes` reports that subset's spending; saturating the cap can use half the normal reserve. A cold load can log `call=first` against the List allowance. A Describe-cap hold never suppresses a List hold line ([What to run](#what-to-run)). |
@@ -5194,28 +5194,17 @@ proxy's intermediate, so [Health and logs](#health-and-logs) names its line,
 a condition must hold and what happens when no series matches are settings of the alert, not of
 the broker.
 
-- **A secret the broker cannot serve:** `broker_unservable_secrets`, labelled `secret`, `reason`
-  and `owner`: one incident for each `secret`. Take the largest value across pods for each
-  secret, not the sum, since each pod reports the secrets its own policy refuses: two pods report
-  the same secret twice, and for a short time they can disagree. A change of reason or owner
-  replaces the labelled series with another for the same `secret`, so the largest value for that
-  secret stays 1. A pod drops the secret's series at its next scrape once its policy no longer
-  refuses the secret: the secret became servable (its value or a tag fixed), it waits for its
-  first value (`agent secret policy waiting for a value`, which is no refusal), or it left the
-  store. Whether an incident closes when its series ends is a setting of the alert.
+- **A secret or profile the broker cannot serve:** the managed components open one incident when any replica reports `broker_unservable_secrets` within a minute. The labels `secret`, `reason` and `owner` identify the affected entries. A pod drops its series when the entry becomes servable, waits for its first value, or leaves the store.
 - **A rise in refusals:** `broker_answers_total{outcome="refused",port!="edge"}`, excluding
   `REQUEST_PENDING` and `PROXY_CREDENTIAL_INVALID`. An ordinary proxy authentication challenge
   counts as `PROXY_CREDENTIAL_INVALID`. Alert separately on private `REQUEST_PENDING` answers
   to see callers retrying requests that still await a decision. The edge's refusals come from
   anyone on the internet at any rate, so watch them, if at all, in an alert of their own.
-  For a per-code alert, take the rate of each series, then sum across pods and `caller_class`,
-  grouped by `code`. A counter's series stays once written, unchanged while no refusal of that
-  code comes, and a pod that restarts counts from zero again, so alert on its rate over a
-  window. One refused request, such as a `400 UNKNOWN_SECRET` for a name the broker does not
-  hold, is one refusal, and a caller that repeats it makes many, so this alert is a ticket.
+  The managed components count across all replicas and alert at 21 general refusals or 21 pending approvals in 15 minutes. Use `code` and `caller_class` to investigate the count. A pod that restarts counts from zero again. A caller that repeats one refusal can open a ticket.
   The `broker: answer refused` lines of the incident's code say whom to fix
   ([Refusals and the answer id](#refusals-and-the-answer-id)). On the Airlock proxy port,
   `client_address` names the client even when the refusal, such as `GRANT_NOT_LIVE`, has no caller.
+- **Failed broker answers:** the managed components alert at six failures on the private API and Airlock in five minutes. The public edge and caller cancellations are excluded. An Amazon load balancer also reports target 5xx responses on its own alarm.
 - **A NATS writer hold the broker does not know:** `broker_nats_callout_hold_unknown`, 1 while a
   pod's auth service last read the NATS writer hold's row as unknown ([Metrics](#metrics) lists
   the cases), and so refuses every client but the operator and the `connection-cut` login `hold_unknown`. Each pod reads the row
@@ -5264,26 +5253,11 @@ approval page is held in the browser's cookie until its callback and its session
 any pod finishes any sign-in and honours any session. What it has to set,
 and what it gets:
 
-**The stop budget its grace period must cover.** On SIGTERM the broker drains for
-`BROKER_DRAIN_SECONDS` (5 by default, 0 to 120; a second signal ends the wait at once): it answers
-`GET /healthz` with `503 SHUTTING_DOWN` while serving every other route exactly as before, and
-keeps its listener open, because a pod is removed from its Service's EndpointSlice concurrently
-with the kubelet beginning termination rather than before it, so for a while after the signal new
-connections are still routed to it. Only then does it stop accepting and give the requests still
-in flight 60 seconds. Those 60 are the server's own `WriteTimeout`, the 45-second request deadline
-plus the 15 seconds a handler needs to write its answer, because that is the longest exchange the
-broker itself allows a request past its headers: one admitted in the drain's last instant still
-gets its whole deadline. A connection that has sent no headers for five seconds is closed as
-idle rather than waited for; its header read has its own ten-second `ReadHeaderTimeout`. The pod then
-takes its row off `policy_replicas`, within 15 seconds: a pod killed before that leaves a row that
-nothing can take off, and that refuses every later activation
-([The revision fence](#the-revision-fence)). So `terminationGracePeriodSeconds` must be at least any preStop pause, plus
-`BROKER_DRAIN_SECONDS`, plus 75 seconds — 80 seconds with the defaults and no pause. A preStop
-pause and the drain do the same job and are both paid out of the one grace period, so size the
-period for their sum, or set the pause to 0 and let the drain do it alone. Past the grace period
-the kubelet kills the container whatever the broker still believes it is allowed, and the
-in-flight requests the budget exists for are dropped anyway. The broker logs the whole figure at
-boot, so nobody adds it up by hand: `broker stop budget drain=5s shutdown=60s unregister=15s total=80s`.
+**The stop budget its grace period must cover.** On SIGTERM `/healthz` answers `503 SHUTTING_DOWN`. The broker spends up to 10 seconds confirming the replica’s draining status. If it answers NATS logins, it allows up to 20 seconds for that callout to close.
+The broker continues to serve during `BROKER_DRAIN_SECONDS`, five seconds by default, while routing removes the instance. A second signal ends this wait early.
+It stops accepting and gives requests in flight up to 60 seconds. This covers the 45-second request deadline and the 15 seconds that a handler has to write its answer.
+The broker allows up to 15 seconds for the replica loop to end and remove its `policy_replicas` row. If a request or callout may still be running, the row stays until a later process in the same task or pod proves its predecessor exited. [The revision fence](#the-revision-fence)
+The broker allows five seconds for resource cleanup. The startup log reports `total=95s` with defaults, or `total=115s` with the NATS callout. Add platform margin and any pre-stop hook to that total.
 
 **`/healthz` as the readiness probe, and as nothing else.** A liveness probe on it has the kubelet
 kill the container in the middle of the drain, which is what the drain exists to prevent

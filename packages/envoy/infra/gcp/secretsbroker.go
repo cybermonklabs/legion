@@ -47,11 +47,7 @@ const (
 	googleBrokerExchangeFile = "exchange-accounts"
 )
 
-const (
-	googleBrokerProcessLockDir    = "/run/broker-process"
-	googleBrokerProcessLockVolume = "broker-process-lock"
-	googleBrokerDrainSeconds      = 15
-)
+const googleBrokerProcessLockVolume = "broker-process-lock"
 
 // SecretsBrokerArgs configures Cipher on an existing GKE cluster.
 type SecretsBrokerArgs struct {
@@ -485,8 +481,8 @@ func (s *googleBrokerSettings) resolveRuntime() error {
 		ExchangeAccountsFromFile: s.ExchangeAccountsSecretVersion != nil,
 		ListenAddr:               fmt.Sprintf("0.0.0.0:%d", googleBrokerAPI),
 		MetricsListenAddr:        fmt.Sprintf("0.0.0.0:%d", googleBrokerMetrics),
-		PublicURL:                s.origin, DrainSeconds: googleBrokerDrainSeconds,
-		ProviderEnvironment: map[string]string{"BROKER_PROCESS_LOCK_DIR": googleBrokerProcessLockDir},
+		PublicURL:                s.origin, DrainSeconds: brokersettings.DeploymentDrainSeconds,
+		ProviderEnvironment: map[string]string{brokersettings.ProcessLockSetting: brokersettings.ProcessLockDir},
 	}
 	if s.ProjectAccessAudience != "" {
 		runtime.ProjectAccessTokenFile = googleBrokerTokenPath + "/project-access"

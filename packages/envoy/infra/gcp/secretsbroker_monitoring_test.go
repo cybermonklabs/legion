@@ -93,56 +93,122 @@ func TestGoogleSecretsBrokerAnswerAlertsEvaluateActualPromQL(t *testing.T) {
 	m, _, err := constructGoogleBroker(t, googleBrokerInputs())
 	require.NoError(t, err)
 	for _, rule := range []struct {
-		suffix string
-		alert  string
+		suffix, alert, outcome, firstCode, secondCode string
+		window, low, equal, high                      int
 	}{
-		{"refusals", "GeneralRefusal"},
-		{"pending", "PendingRequests"},
-		{"server-errors", "FailedRequests"},
+		{"refusals", "GeneralRefusal", "refused", "UNKNOWN_SECRET", "NOT_ALLOWED", 15, 20, 21, 22},
+		{"pending", "PendingRequests", "refused", "REQUEST_PENDING", "REQUEST_PENDING", 15, 20, 21, 22},
+		{"server-errors", "FailedRequests", "failed", "HTTP_503", "HTTP_500", 5, 5, 6, 7},
 	} {
 		t.Run(rule.suffix, func(t *testing.T) {
 			policy := m.Named(t, "gcp:monitoring/alertPolicy:AlertPolicy", "sample-broker-alert-"+rule.suffix)
 			condition := normalizedProperty(policy.Inputs["conditions"]).([]any)[0].(map[string]any)["conditionPrometheusQueryLanguage"].(map[string]any)
-			var cases strings.Builder
-			cases.WriteString("rule_files: [rules.yml]\nevaluation_interval: 30s\ntests:\n")
 			for _, scenario := range []struct {
-				edge    bool
-				outcome string
-				code    string
-				foreign bool
-				alert   string
+				name   string
+				count  int
+				start  string
+				before int
+				age    string
+				alerts bool
 			}{
-				{false, "refused", "REQUEST_PENDING", false, "PendingRequests"},
-				{false, "refused", "PROXY_CREDENTIAL_INVALID", false, ""},
-				{false, "refused", "UNKNOWN_SECRET", false, "GeneralRefusal"},
-				{false, "failed", "DATABASE", false, "FailedRequests"},
-				{true, "refused", "REQUEST_PENDING", false, ""},
-				{true, "refused", "UNKNOWN_SECRET", false, ""},
-				{false, "refused", "REQUEST_PENDING", true, ""},
+				{"low", rule.low, "100+0x3", 100, "30+0x39", false},
+				{"equal", rule.equal, "100+0x3", 100, "30+0x39", true},
+				{"high", rule.high, "100+0x3", 100, "30+0x39", true},
+				{"new-label", rule.equal, "_ _ _ _", 0, "30+0x39", true},
+				{"new-replica", rule.high, "_ _ _ _", 100, "_ _ _ _ 30+0x35", false},
+				{"reset", rule.equal, "100+0x3", 0, "30+0x39", true},
+				{"missing-scrapes-low", rule.low, "100 _ _ _", 100, "30 _ _ _ 30+0x35", false},
+				{"missing-scrapes-equal", rule.equal, "100 _ _ _", 100, "30 _ _ _ 30+0x35", true},
 			} {
-				job := "sample-broker-pod-monitoring"
-				if scenario.foreign {
-					job += "-foreign"
-				}
-				port := ""
-				if scenario.edge {
-					port = `,port="edge"`
-				}
-				cases.WriteString("- interval: 30s\n  input_series:\n")
-				fmt.Fprintf(&cases, "  - series: 'broker_answers_total{project_id=\"sample-secrets\",location=\"us-central1\",cluster=\"sample-cluster\",namespace=\"sample-tenant\",job=\"%s\",outcome=\"%s\",code=\"%s\"%s}'\n    values: '0+4x15 60+0x40'\n",
-					job, scenario.outcome, scenario.code, port)
-				fmt.Fprintf(&cases, "  alert_rule_test:\n  - eval_time: 7m\n    alertname: %s\n    exp_alerts:", rule.alert)
-				switch {
-				case scenario.alert != rule.alert:
-					cases.WriteString(" []\n")
-				case rule.alert == "GeneralRefusal":
-					fmt.Fprintf(&cases, "\n    - exp_labels: {code: %s}\n      exp_annotations: {}\n", scenario.code)
-				default:
-					cases.WriteString("\n    - exp_labels: {}\n      exp_annotations: {}\n")
-				}
-				fmt.Fprintf(&cases, "  - eval_time: 25m\n    alertname: %s\n    exp_alerts: []\n", rule.alert)
+				t.Run(scenario.name, func(t *testing.T) {
+					var cases strings.Builder
+					cases.WriteString("rule_files: [rules.yml]\nevaluation_interval: 30s\ntests:\n- interval: 30s\n  input_series:\n")
+					answer := func(instance, job, outcome, code, port, values string) {
+						fmt.Fprintf(&cases, "  - series: 'broker_answers_total{%s,job=%q,instance=%q,outcome=%q,code=%q,caller_class=\"pod\"%s}'\n    values: '%s'\n",
+							brokerPromtoolScope, job, instance, outcome, code, port, values)
+					}
+					const job = "sample-broker-pod-monitoring"
+					fmt.Fprintf(&cases, "  - series: 'broker_policy_age_seconds{%s,job=%q,instance=\"other-replica:metrics\"}'\n    values: '30+0x39'\n",
+						brokerPromtoolScope, job)
+					for i, code := range []string{rule.firstCode, rule.secondCode} {
+						instance := fmt.Sprintf("replica-%d:metrics", i)
+						fmt.Fprintf(&cases, "  - series: 'broker_policy_age_seconds{%s,job=%q,instance=%q}'\n    values: '%s'\n",
+							brokerPromtoolScope, job, instance, scenario.age)
+						count := (scenario.count + i) / 2
+						answer(instance, job, rule.outcome, code, "", fmt.Sprintf("%s %d+0x35", scenario.start, scenario.before+count))
+					}
+					answer("replica-0:metrics", job, rule.outcome, rule.firstCode, `,port="edge"`, "100+0x3 200+0x35")
+					answer("replica-0:metrics", job, "refused", "PROXY_CREDENTIAL_INVALID", "", "100+0x3 200+0x35")
+					answer("replica-0:metrics", job, "cancelled", "HTTP_503", "", "100+0x3 200+0x35")
+					answer("replica-0:metrics", job+"-foreign", rule.outcome, rule.firstCode, "", "100+0x3 200+0x35")
+					if rule.suffix == "pending" {
+						answer("replica-0:metrics", job, "refused", "UNKNOWN_SECRET", "", "100+0x3 200+0x35")
+					} else {
+						answer("replica-0:metrics", job, "refused", "REQUEST_PENDING", "", "100+0x3 200+0x35")
+					}
+					if rule.suffix != "server-errors" {
+						answer("replica-0:metrics", job, "failed", "HTTP_503", "", "100+0x3 200+0x35")
+					}
+					cases.WriteString("  alert_rule_test:\n")
+					googleBrokerAlertExpectation(&cases, rule.alert, "90s", false)
+					googleBrokerAlertExpectation(&cases, rule.alert, "2m", scenario.alerts)
+					googleBrokerAlertExpectation(&cases, rule.alert, fmt.Sprintf("%dm30s", rule.window+1), scenario.alerts)
+					googleBrokerAlertExpectation(&cases, rule.alert, fmt.Sprintf("%dm", rule.window+2), false)
+					runGoogleBrokerPromtool(t, promtool, rule.alert, condition["query"].(string), condition["duration"].(string), cases.String())
+				})
 			}
-			runGoogleBrokerPromtool(t, promtool, rule.alert, condition["query"].(string), condition["duration"].(string), cases.String())
+			t.Run("no-observations", func(t *testing.T) {
+				var cases strings.Builder
+				cases.WriteString("rule_files: [rules.yml]\nevaluation_interval: 30s\ntests:\n- interval: 30s\n  input_series: []\n  alert_rule_test:\n")
+				googleBrokerAlertExpectation(&cases, rule.alert, "20m", false)
+				runGoogleBrokerPromtool(t, promtool, rule.alert, condition["query"].(string), condition["duration"].(string), cases.String())
+			})
+		})
+	}
+}
+
+const brokerPromtoolScope = `project_id="sample-secrets",location="us-central1",cluster="sample-cluster",namespace="sample-tenant"`
+
+func googleBrokerAlertExpectation(cases *strings.Builder, alert, at string, fires bool) {
+	fmt.Fprintf(cases, "  - eval_time: %s\n    alertname: %s\n    exp_alerts:", at, alert)
+	if fires {
+		cases.WriteString("\n    - exp_labels: {}\n      exp_annotations: {}\n")
+	} else {
+		cases.WriteString(" []\n")
+	}
+}
+
+func TestGoogleSecretsBrokerUnservableAlertEvaluatesActualPromQL(t *testing.T) {
+	promtool := googleBrokerPromtool(t)
+	m, _, err := constructGoogleBroker(t, googleBrokerInputs())
+	require.NoError(t, err)
+	policy := m.Named(t, "gcp:monitoring/alertPolicy:AlertPolicy", "sample-broker-alert-unservable")
+	condition := normalizedProperty(policy.Inputs["conditions"]).([]any)[0].(map[string]any)["conditionPrometheusQueryLanguage"].(map[string]any)
+	for _, row := range []struct {
+		name   string
+		count  int
+		alerts bool
+	}{
+		{"low", 0, false},
+		{"equal", 1, true},
+		{"high", 2, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var cases strings.Builder
+			cases.WriteString("rule_files: [rules.yml]\nevaluation_interval: 30s\ntests:\n- interval: 30s\n  input_series:\n")
+			for i := range row.count {
+				fmt.Fprintf(&cases, "  - series: 'broker_unservable_secrets{%s,job=\"sample-broker-pod-monitoring\",instance=\"replica-0:metrics\",secret=\"example-%d\",reason=\"owner-tag-missing\",owner=\"\"}'\n    values: '_ _ 1 stale'\n",
+					brokerPromtoolScope, i)
+			}
+			fmt.Fprintf(&cases, "  - series: 'broker_unservable_secrets{%s,job=\"sample-broker-pod-monitoring-foreign\",instance=\"replica-0:metrics\",secret=\"example-foreign\",reason=\"owner-tag-missing\"}'\n    values: '1+0x7'\n",
+				brokerPromtoolScope)
+			cases.WriteString("  alert_rule_test:\n")
+			const alert = "Unservable"
+			googleBrokerAlertExpectation(&cases, alert, "30s", false)
+			googleBrokerAlertExpectation(&cases, alert, "1m", row.alerts)
+			googleBrokerAlertExpectation(&cases, alert, "90s", row.alerts)
+			googleBrokerAlertExpectation(&cases, alert, "2m", false)
+			runGoogleBrokerPromtool(t, promtool, alert, condition["query"].(string), condition["duration"].(string), cases.String())
 		})
 	}
 }

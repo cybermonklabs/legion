@@ -553,7 +553,6 @@ broker_unservable_secrets{secret="private-fixture-name",owner="private-fixture-o
 		recovered  int
 		absent     bool
 	}{
-		{"refusal-rate", 4, 5, 6, false},
 		{"broker-unavailable", 7, 8, 9, true},
 		{"unservable-secrets", 0, 1, 2, false},
 	} {
@@ -569,24 +568,123 @@ broker_unservable_secrets{secret="private-fixture-name",owner="private-fixture-o
 	readiness := requireBrokerAlarm(t, children, "agent-secrets-broker-unavailable")
 	require.False(t, brokerAlarmBreaches(t, readiness, minutes[:6]), "one ready target still serves requests")
 	require.False(t, brokerAlarmBreaches(t, readiness, minutes[:3]), "a private 5xx can occur while both replicas remain ready")
+}
 
-	t.Run("Tailnet request failure while ready", func(t *testing.T) {
-		args := minimalBrokerArgs()
-		args.AlarmTopicArn = pulumi.String(topic)
-		children, err := runDefaultBroker(t, args)
-		require.NoError(t, err)
-		watch := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker-metrics")
-		samples := scrapeBrokerMetrics(t, watch, []brokerScrape{
-			{metrics(0, 7, 0, 0), true},
-			{metrics(0, 8, 0, 0), true},
-			{metrics(0, 8, 0, 0), true},
+func TestSecretsBrokerRequestAlarmBoundaries(t *testing.T) {
+	const topic = "arn:aws:sns:us-west-2:123456789012:trial-notices"
+	for _, mode := range []struct {
+		name, failureAlarm string
+	}{
+		{"load-balanced", "broker-failed-answers"},
+		{"tailnet", "broker-5xx"},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			args := certificateBrokerArgs()
+			if mode.name == "tailnet" {
+				args = minimalBrokerArgs()
+			}
+			args.AlarmTopicArn = pulumi.String(topic)
+			children, err := runDefaultBroker(t, args)
+			require.NoError(t, err)
+			watch := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker-metrics")
+			for _, rule := range []struct {
+				name, part, outcome, firstCode, secondCode string
+				window, low, equal, high                   int
+			}{
+				{"refusals", "refusal-rate", "refused", "UNKNOWN_SECRET", "NOT_ALLOWED", 15, 20, 21, 22},
+				{"pending", "pending-requests", "refused", "REQUEST_PENDING", "REQUEST_PENDING", 15, 20, 21, 22},
+				{"failures", mode.failureAlarm, "failed", "HTTP_503", "HTTP_500", 5, 5, 6, 7},
+			} {
+				t.Run(rule.name, func(t *testing.T) {
+					alarm := requireBrokerAlarm(t, children, "agent-secrets-"+rule.part)
+					for _, boundary := range []struct {
+						name   string
+						count  int
+						alerts bool
+					}{
+						{"low", rule.low, false},
+						{"equal", rule.equal, true},
+						{"high", rule.high, true},
+					} {
+						t.Run(boundary.name, func(t *testing.T) {
+							scrape := func(code string, count, ignored int) brokerScrape {
+								return brokerScrape{fmt.Sprintf(`broker_policy_age_seconds 30
+broker_answers_total{outcome=%q,code=%q,caller_class="pod"} %d
+broker_answers_total{outcome=%q,code=%q,caller_class="public",port="edge"} %d
+broker_answers_total{outcome="refused",code="PROXY_CREDENTIAL_INVALID",caller_class="airlock"} %d
+broker_answers_total{outcome="cancelled",code="HTTP_503",caller_class="pod"} %d
+`, rule.outcome, code, count, rule.outcome, code, ignored, ignored, ignored), true}
+							}
+							replica := func(code string, count int) []brokerMetricReport {
+								after := scrape(code, 100+count, 100)
+								return scrapeBrokerMetrics(t, watch, []brokerScrape{scrape(code, 100, 0), after, after})
+							}
+							a := replica(rule.firstCode, boundary.count/2)
+							b := replica(rule.secondCode, boundary.count-boundary.count/2)
+							quiet := []brokerMetricReport{a[2], b[2]}
+							minutes := slices.Repeat([][]brokerMetricReport{quiet}, rule.window+2)
+							minutes[0] = []brokerMetricReport{a[0], b[0]}
+							minutes[1] = []brokerMetricReport{a[1], b[1]}
+							before := brokerAlarmBreaches(t, alarm, minutes[:1])
+							opened := brokerAlarmBreaches(t, alarm, minutes[:2])
+							recovered := brokerAlarmBreaches(t, alarm, minutes)
+							require.False(t, before, "first scrapes establish a baseline")
+							require.Equal(t, boundary.alerts, opened, "sum the new answers from both replicas")
+							require.Equal(t, boundary.alerts, brokerAlarmBreaches(t, alarm, minutes[:rule.window+1]), "the observation remains in its window")
+							require.False(t, recovered, "the observation aged out")
+							if boundary.alerts {
+								requireBrokerAlarmIncident(t, alarm, topic, before, opened, recovered)
+							}
+						})
+					}
+					require.False(t, brokerAlarmBreaches(t, alarm, make([][]brokerMetricReport, rule.window+1)), "silence cannot report new answers")
+				})
+			}
+			if mode.name == "load-balanced" {
+				alb := requireBrokerAlarm(t, children, "agent-secrets-broker-5xx")
+				targetResponses := [][]brokerMetricReport{{{
+					namespace: "AWS/ApplicationELB",
+					dimensions: map[string]string{
+						"TargetGroup":  "targetgroup/agent-secrets-broker-target-group/test",
+						"LoadBalancer": "app/agent-secrets-broker-alb/test",
+					},
+					samples: map[string]float64{"HTTPCode_Target_5XX_Count": 1},
+				}}}
+				require.True(t, brokerAlarmBreaches(t, alb, targetResponses), "the load balancer reports a target response")
+				require.False(t, brokerAlarmBreaches(t, requireBrokerAlarm(t, children, "agent-secrets-broker-failed-answers"), targetResponses),
+					"a target response alone cannot establish a failed private broker answer")
+			}
 		})
-		history := [][]brokerMetricReport{{samples[0]}, {samples[1]}, {samples[2]}}
-		alarm := requireBrokerAlarm(t, children, "agent-secrets-broker-5xx")
-		requireBrokerAlarmIncident(t, alarm, topic, brokerAlarmBreaches(t, alarm, history[:1]),
-			brokerAlarmBreaches(t, alarm, history[:2]), brokerAlarmBreaches(t, alarm, history))
-		require.False(t, brokerAlarmBreaches(t, alarm, make([][]brokerMetricReport, 10)), "no failed requests were observed")
-	})
+	}
+}
+
+func TestSecretsBrokerUnservableAlarmBoundaries(t *testing.T) {
+	children, err := runDefaultBroker(t, certificateBrokerArgs())
+	require.NoError(t, err)
+	watch := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker-metrics")
+	alarm := requireBrokerAlarm(t, children, "agent-secrets-unservable-secrets")
+	for _, row := range []struct {
+		name   string
+		count  int
+		alerts bool
+	}{
+		{"low", 0, false},
+		{"equal", 1, true},
+		{"high", 2, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const healthy = "broker_policy_age_seconds 30\n"
+			body := healthy
+			for i := range row.count {
+				body += fmt.Sprintf("broker_unservable_secrets{secret=\"private-fixture-%d\",reason=\"owner-tag-missing\",owner=\"\"} 1\n", i)
+			}
+			reports := scrapeBrokerMetrics(t, watch, []brokerScrape{{healthy, true}, {body, true}, {healthy, true}})
+			require.False(t, brokerAlarmBreaches(t, alarm, [][]brokerMetricReport{{reports[0]}}))
+			require.Equal(t, row.alerts, brokerAlarmBreaches(t, alarm, [][]brokerMetricReport{{reports[0], reports[1]}}))
+			require.False(t, brokerAlarmBreaches(t, alarm, [][]brokerMetricReport{{reports[1]}, {reports[2]}}))
+			require.False(t, brokerAlarmBreaches(t, alarm, make([][]brokerMetricReport, 10)), "silence does not report an unservable secret")
+		})
+	}
 }
 
 func TestSecretsBrokerOutboundRoleTokenAlarm(t *testing.T) {

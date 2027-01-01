@@ -19,6 +19,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/core/brokersettings"
 )
 
 const (
@@ -34,6 +35,8 @@ const (
 	brokerPolicyRefusedPattern = `{ ($.severity = "ERROR") && (($.message = "agent secret policy refused") || ($.message = "agent secret policy load failed; previous policy kept")) }`
 	brokerBackupKeyPrefix      = "agent-secrets"
 )
+
+const brokerDeregistrationDelaySeconds = 90
 
 const brokerUnpinnedProcessHostname = `if envoy-infra ecs-task-arn --help >/dev/null 2>&1; then
 ` + brokerProcessHostname + `else
@@ -355,7 +358,7 @@ func (b *brokerBuild) newService() error {
 	if l := b.lb; l != nil {
 		if l.targetGroup, err = lb.NewTargetGroup(b.ctx, s.logical("broker-target-group"), &lb.TargetGroupArgs{
 			Name: pulumi.String(s.physical("tg")), TargetType: pulumi.String("ip"), Port: pulumi.Int(brokerPort),
-			Protocol: pulumi.String("HTTP"), VpcId: b.vpcId, DeregistrationDelay: pulumi.Int(brokerStopSeconds),
+			Protocol: pulumi.String("HTTP"), VpcId: b.vpcId, DeregistrationDelay: pulumi.Int(brokerDeregistrationDelaySeconds),
 			HealthCheck: lb.TargetGroupHealthCheckArgs{
 				Enabled: pulumi.Bool(true), HealthyThreshold: pulumi.Int(2), UnhealthyThreshold: pulumi.Int(3),
 				Interval: pulumi.Int(30), Matcher: pulumi.String("200"), Path: pulumi.String("/healthz"),
@@ -523,7 +526,7 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
 			{Key: "command", Value: []string{command}},
 			{Key: "portMappings", Value: ports},
-			{Key: "stopTimeout", Value: brokerStopSeconds},
+			{Key: "stopTimeout", Value: brokersettings.DeploymentStopSeconds(args.Nats != nil)},
 			{Key: "environment", Value: env},
 			{Key: "secrets", Value: secrets},
 			{Key: "healthCheck", Value: core.Object{

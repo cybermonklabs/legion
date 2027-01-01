@@ -1,13 +1,23 @@
 # nats-people-stop-not-given-the-late-writes: the program does not give its stop the wait for late writes.
 # package: ./cmd/cipherd/
-# must fail: TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer
+# must fail: TestTheCompiledBrokerKeepsProjectAnswersDuringStop
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -854,7 +854,6 @@
+@@ -921,17 +921,9 @@
+ 	if edgeServer != nil {
+ 		edgeShutdown = edgeServer.Shutdown
+ 	}
+-	waitKept := func(ctx context.Context) error {
+-		var err error
+-		for _, client := range projectReaders {
+-			err = errors.Join(err, client.AwaitKept(ctx))
+-		}
+-		return err
+-	}
  	stop(context.Background(), brokerStop{
- 		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
+ 		Drain: budget.Drain, DrainNow: drainNow, Draining: draining.Store,
  		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
 -		WaitKept: waitKept,
  		Answered: func(all bool) {
+ 			all = all && calloutClosed
  			replica.answering.Store(!all)
- 			completions.LogEnded(slog.Default(), all)

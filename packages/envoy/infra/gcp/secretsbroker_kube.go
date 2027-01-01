@@ -17,6 +17,7 @@ import (
 	policyv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/policy/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/infra/core/brokersettings"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
@@ -204,7 +205,7 @@ func googleBrokerFiles(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerS
 	}
 	lockVolume := pulumi.String(googleBrokerProcessLockVolume)
 	f.volumes = append(f.volumes, &corev1.VolumeArgs{Name: lockVolume, EmptyDir: &corev1.EmptyDirVolumeSourceArgs{}})
-	f.mounts = append(f.mounts, &corev1.VolumeMountArgs{Name: lockVolume, MountPath: pulumi.String(googleBrokerProcessLockDir)})
+	f.mounts = append(f.mounts, &corev1.VolumeMountArgs{Name: lockVolume, MountPath: pulumi.String(brokersettings.ProcessLockDir)})
 	return f, nil
 }
 
@@ -314,17 +315,8 @@ func googleBrokerPod(s googleBrokerSettings, key pulumi.StringOutput, db googleB
 		command = pulumi.ToStringArray([]string{"/bin/sh", "-c", googleBrokerLoadExchangeAccounts, "broker-exchange-accounts",
 			googleBrokerExchangeDir + "/" + googleBrokerExchangeFile})
 	}
-	const (
-		preStopSeconds      = 5
-		markDrainingSeconds = 10
-		shutdownSeconds     = 60
-		unregisterSeconds   = 15
-		natsStopSeconds     = 20
-	)
-	grace := preStopSeconds + markDrainingSeconds + googleBrokerDrainSeconds + shutdownSeconds + unregisterSeconds
-	if s.NATS != nil {
-		grace += natsStopSeconds
-	}
+	const preStopSeconds = 5
+	grace := preStopSeconds + brokersettings.DeploymentStopSeconds(s.NATS != nil)
 	broker := &corev1.ContainerArgs{
 		Name: pulumi.String("envoy-broker"), Image: pulumi.String(s.Image), Command: command,
 		Env: env, Ports: ports, VolumeMounts: f.mounts,
