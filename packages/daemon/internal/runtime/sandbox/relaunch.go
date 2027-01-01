@@ -863,19 +863,20 @@ func sameJudgedSandbox(judged, current *sandbox) bool {
 	if judged.ResourceVersion == current.ResourceVersion {
 		return true
 	}
-	if judged.Annotations[keptRefusalToldAnnotation] != "" || current.Annotations[keptRefusalToldAnnotation] == "" {
-		return false
-	}
-	return equality.Semantic.DeepEqual(withoutToldMark(judged), withoutToldMark(current))
+	ignoreNewToldMark := judged.Annotations[keptRefusalToldAnnotation] == "" && current.Annotations[keptRefusalToldAnnotation] != ""
+	return equality.Semantic.DeepEqual(judgedSandboxState(judged, ignoreNewToldMark), judgedSandboxState(current, ignoreNewToldMark))
 }
 
-func withoutToldMark(s *sandbox) sandbox {
-	unmarked := *s
-	unmarked.ResourceVersion = ""
-	unmarked.ManagedFields = nil
-	unmarked.Annotations = maps.Clone(s.Annotations)
-	delete(unmarked.Annotations, keptRefusalToldAnnotation)
-	return unmarked
+func judgedSandboxState(s *sandbox, ignoreToldMark bool) sandbox {
+	state := *s
+	state.ResourceVersion = ""
+	state.ManagedFields = nil
+	state.Status = sandboxStatus{}
+	if ignoreToldMark {
+		state.Annotations = maps.Clone(s.Annotations)
+		delete(state.Annotations, keptRefusalToldAnnotation)
+	}
+	return state
 }
 
 func prepareTaskPodStart(ctx context.Context, spec runtime.SpawnSpec, loc runtime.Locator) error {

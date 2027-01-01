@@ -110,6 +110,9 @@ func TestNativeTaskRechecksReplacementAfterRecordingTheTake(t *testing.T) {
 						return err
 					}
 					s := object.(*unstructured.Unstructured).DeepCopy()
+					if err := unstructured.SetNestedField(s.Object, true, "spec", "service"); err != nil {
+						return err
+					}
 					s.SetResourceVersion(nextRigVersion())
 					return g.dyn.Tracker().Update(sandboxGVR, s, testNamespace)
 				}
@@ -173,6 +176,77 @@ func TestNativeTaskRechecksReplacementAfterRecordingTheTake(t *testing.T) {
 			}
 			if !errors.Is(err, want) {
 				t.Fatalf("replace after %s: %v, want %v", change, err, want)
+			}
+		})
+	}
+}
+
+func TestFirstNativeTaskStartRechecksItsSandboxAndPod(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"controller reports suspension", "controller creates a pod"} {
+		t.Run(change, func(t *testing.T) {
+			spec := workerSpec(t)
+			name := SandboxName(spec.Claim)
+			createsPod := change == "controller creates a pod"
+			var objects []k8sruntime.Object
+			if createsPod {
+				objects = append(objects, sandboxObject(t, name, "uid-running", modeRunning, claimLabels(spec.Role)))
+			}
+			var g *rig
+			var reads int
+			var podUID types.UID
+			var reported string
+			g = newRig(t, objects, withoutController(), withPodReads(func(ctx context.Context, read string) error {
+				if read != name {
+					return nil
+				}
+				reads++
+				switch {
+				case reads <= 2 && g.pod(name) != nil:
+					t.Fatal("the launch did not judge an empty Sandbox")
+				case reads == 2 && !createsPod:
+					s := g.sandbox(name)
+					if s == nil || s.mode() != modeSuspended || len(s.Status.Conditions) != 0 {
+						t.Fatalf("first start did not create a suspended Sandbox without status: %+v", s)
+					}
+					s.Status.Conditions = []metav1.Condition{{Type: conditionSuspended, Status: metav1.ConditionTrue,
+						ObservedGeneration: s.Generation, LastTransitionTime: metav1.NewTime(rigNow), Reason: "PodTerminated"}}
+					object, err := encodeSandbox(*s)
+					if err != nil {
+						return err
+					}
+					object.SetResourceVersion(nextRigVersion())
+					updated, err := g.dyn.Resource(sandboxGVR).Namespace(testNamespace).UpdateStatus(ctx, object, metav1.UpdateOptions{})
+					if err != nil {
+						return err
+					}
+					reported = updated.GetResourceVersion()
+					if reported == s.ResourceVersion || updated.GetGeneration() != s.Generation {
+						t.Fatalf("status update: resource version %s to %s, generation %d to %d", s.ResourceVersion, reported, s.Generation, updated.GetGeneration())
+					}
+					go g.control(g.trackerChanges())
+				case reads == 3 && createsPod:
+					g.createPod(g.sandbox(name))
+					podUID = g.pod(name).UID
+				}
+				return nil
+			}))
+			g.launcher(spec.Claim)
+			refused := errors.New("the task confirmation refused")
+			spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error { return refused }
+			_, err := g.r.Spawn(g.ctx, spec)
+			if createsPod {
+				if podUID == "" || !errors.Is(err, runtime.ErrTaskPodHeld) || g.sandbox(name).mode() != modeRunning {
+					t.Fatalf("start after pod %q appeared: %v, want the launch held and the Sandbox still running", podUID, err)
+				}
+				if pod := g.pod(name); pod == nil || pod.UID != podUID || pod.DeletionTimestamp != nil {
+					t.Fatalf("the launch did not leave the new pod %s intact: %+v", podUID, pod)
+				}
+			} else if reported == "" || !errors.Is(err, refused) {
+				t.Fatalf("start after status update to %q: %v, want it to reach task confirmation", reported, err)
+			}
+			if commands := commandsOf(g.sent(spec.Claim)); commands != "" {
+				t.Fatalf("a refused start sent commands %q", commands)
 			}
 		})
 	}
