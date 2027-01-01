@@ -110,8 +110,11 @@ func twoReplicaStore(t *testing.T, fixture storeFixture, wait ddlWait) *telemetr
 	options.KeepSchema = fixture == keptLiveMigration
 	options.Migrations = len(migrations)
 	options.OwnDDLWait = wait == storeDDLWait
+	begin := time.Now()
 	store := telemetrytest.Start(t, options)
+	started := time.Now()
 	applied := store.MigrateSchema(t)
+	migrated := time.Now()
 	switch {
 	case len(applied) == len(migrations):
 		t.Logf("this case applied all %d migrations to the two live replicas", len(applied))
@@ -131,6 +134,7 @@ func twoReplicaStore(t *testing.T, fixture storeFixture, wait ddlWait) *telemetr
 	if servers := store.Servers(); len(servers) != 2 {
 		t.Fatalf("the store runs the servers %v, want two replicas", servers)
 	}
+	t.Logf("two-replica setup: store %s, schema %s, checks and reader %s", started.Sub(begin), migrated.Sub(started), time.Since(migrated))
 	return store
 }
 
