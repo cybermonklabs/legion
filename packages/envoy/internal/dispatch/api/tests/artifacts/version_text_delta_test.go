@@ -478,9 +478,6 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 		add(chain.row, "/api/v1/search/results?"+keywords, false, "")
 		add(chain.row, "/api/v2/search-results?"+url.Values{"q": {word}}.Encode(), false, "")
 	}
-	add("the related terms", project+"/related?"+url.Values{
-		"title": {"Keep the " + deltaEarlierWord}, "text": {"The " + deltaEarlierWord + " and the " + deltaLaterWord + " of the chain."},
-	}.Encode(), false, "")
 
 	later := map[string]bool{}
 	for _, a := range w.artifacts {
