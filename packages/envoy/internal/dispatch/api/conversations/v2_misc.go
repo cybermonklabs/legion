@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -47,11 +46,7 @@ func (s *Server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[sessionAnswersV2Query](r)
-	now := s.Clock().Now().UTC()
-	cut, atCut := asof.CutFrom(r.Context())
-	if atCut {
-		now = cut.Time()
-	}
+	now, atCut := s.answersTime(r.Context())
 	from := now.Add(-sessionAnswersWindow)
 	if query.From != nil {
 		if from, err = sessionAnswersStart("from", *query.From, now, atCut); err != nil {

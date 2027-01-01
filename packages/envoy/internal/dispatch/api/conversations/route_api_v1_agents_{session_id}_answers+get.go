@@ -41,9 +41,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).ListSessionAnswers(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/agents/{session_id}/answers"),
-	Read: core.Read{Writes: core.ReadWritesNothing, AsOf: core.AsOfAnswers, AtACut: "At a cut the window counts from the cut: since defaults to 72 hours before the cut, a since more than 7 days before the cut is 400 INVALID_QUERY, and a since after the cut answers no items. Each item has its words at the cut. " +
-		sessionAnswersAtACut +
-		"The answer carries no cursor, and an after read answers no change and the cursor it was given."},
+	Read: core.Read{Writes: core.ReadWritesNothing, AsOf: core.AsOfAnswers, AtACut: sessionAnswersAtACut("since") +
+		" The answer carries no cursor, and an after read answers no change and the cursor it was given."},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.SessionAnswersResponse{}, Params: apiaccess.SessionAnswersQuery{},
 		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: displaymodel.SessionAnswersChanges{}}},

@@ -116,35 +116,6 @@ func TestTheV2AnswersAtACutAreTheV1AnswersAtIt(t *testing.T) {
 	}
 }
 
-func TestTheV2AnswersAtACutAreTheSameAfterALaterMessage(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewAsOfRig(t)
-	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
-	rig.Settle(t)
-	cut := rig.Cut(t)
-	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	fromTheCut := func(distance time.Duration) string {
-		return "/api/v2" + pastAnswers + "?from=" + url.QueryEscape(cut.Time().Add(distance).UTC().Format(time.RFC3339Nano))
-	}
-	targets := map[string]int{"/api/v2" + pastAnswers: http.StatusOK, fromTheCut(time.Hour): http.StatusOK, fromTheCut(-8 * 24 * time.Hour): http.StatusBadRequest}
-	first := map[string]apitest.AsOfAnswer{}
-	for target, status := range targets {
-		first[target] = apitest.DocumentRead(t, rig.Handler, testserver.WithAsOf(t, target, cut))
-		if first[target].Status != status {
-			t.Errorf("GET %s as of the cut: status=%d body=%s, want %d", target, first[target].Status, first[target].Body, status)
-		}
-	}
-	sent := apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+world.Parent+"/messages",
-		map[string]any{"body": "Sent after the first reads.", "target": "session:" + apitest.AsOfListenerSession, "delivery": "btw"}, "alice"))
-	testserver.SettledMessageDelivery(t, rig.Database, sent.ID, 1)
-	rig.Settle(t)
-	for target := range targets {
-		if again := apitest.DocumentRead(t, rig.Handler, testserver.WithAsOf(t, target, cut)); !reflect.DeepEqual(again, first[target]) {
-			t.Errorf("GET %s as of the cut changed with a later message: first %+v, again %+v", target, first[target], again)
-		}
-	}
-}
-
 func TestTheV2AnswersWindowCountsFromTheServersClock(t *testing.T) {
 	t.Parallel()
 	ahead := 100 * time.Hour

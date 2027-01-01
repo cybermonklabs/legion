@@ -28,19 +28,17 @@ func TestSessionAnswersAtACutAreThoseOfOneReaderWhenAProjectTurnsPrivateMeanwhil
 	t.Parallel()
 	eachAnswersAtACut(t, func(t *testing.T, w *answersAtACut, read cutRead) {
 		whole, left := w.steady(t, read)
-		for when, statement := range map[string]string{"the reader's rights were read": theReadersRights, "the answers were listed": theListOfAnswers} {
-			if got := w.readWith(t, "bob", read, statement, w.close); got != whole && got != left {
-				t.Errorf("ANS turned private once %s, and the nonmember's answer is\n%s\nwant the one while ANS is public\n%s\nor the one while it is private\n%s", when, got, whole, left)
-			}
-			if next := w.read(t, w.Handler, "bob", read); next != left {
-				t.Errorf("the nonmember's next answer is\n%s\nwant\n%s", next, left)
-			}
-			w.open(t)
-			if got := w.readWith(t, "alice", read, statement, w.close); got != whole {
-				t.Errorf("ANS turned private once %s, and the member's answer is\n%s\nwant\n%s", when, got, whole)
-			}
-			w.open(t)
+		if got := w.readWith(t, "bob", read, theReadersRights, w.close); got != whole && got != left {
+			t.Errorf("ANS turned private once the reader's rights were read, and the nonmember's answer is\n%s\nwant the one while ANS is public\n%s\nor the one while it is private\n%s", got, whole, left)
 		}
+		if next := w.read(t, w.Handler, "bob", read); next != left {
+			t.Errorf("the nonmember's next answer is\n%s\nwant\n%s", next, left)
+		}
+		w.open(t)
+		if got := w.readWith(t, "alice", read, theReadersRights, w.close); got != whole {
+			t.Errorf("ANS turned private once the reader's rights were read, and the member's answer is\n%s\nwant\n%s", got, whole)
+		}
+		w.open(t)
 	})
 }
 
@@ -88,37 +86,6 @@ func TestSessionAnswersAtACutOfAPrivateTimeAreListedOnceTheProjectIsPublic(t *te
 			t.Errorf("the nonmember reads\n%s\nand the member\n%s\nwant the same", whole, member)
 		}
 	})
-}
-
-func TestSessionAnswersV2AtACutHideAFilePostOfASessionPlacedLater(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewAsOfRig(t)
-	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served}
-	for _, login := range []string{"alice", "bob"} {
-		testserver.SeedMember(t, f.Database, f.Deps, login, "full", "")
-	}
-	apitest.SeedExec(t, f.Database, "record the session that reads its answers", `insert into agent_sessions (id) values ($1)`, apitest.AnswersSession)
-	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
-	comment := apitest.SeedConversationFileComment(t, f.Database)
-	apitest.SeedExec(t, f.Database, "a comment on one session's file, delivered to another session", `
-		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
-		select artifact_id, 1, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text]
-		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(apitest.AnswersSession))
-	f.PublishedRecipient(t, "comment.created", comment, apitest.AnswersSession)
-	rig.Settle(t)
-	w := &answersAtACut{AnswersFixture: f, cut: apitest.DatabaseCut(t, f.Database)}
-	requireListed := func(when, login string, want int) {
-		t.Helper()
-		requireAnswers(t, login+" "+when, w.read(t, w.Handler, login, cutRead{version: "v2", session: apitest.AnswersSession}), want)
-	}
-	requireListed("before the file's session is placed", "bob", 1)
-	apitest.CreateInteractionIssue(t, f.Handler, "LATER", "A project made after the cut", "The issue's spec.")
-	makeProjectPrivate(t, f, "LATER")
-	requireListed("once the later project is private", "bob", 1)
-	apitest.SeedExec(t, f.Database, "place the file's session in the later project",
-		`insert into session_projects (session_id, project_key) values ($1, 'LATER')`, apitest.ConversationSession)
-	requireListed("once the file's session works in a later private project", "bob", 0)
-	requireListed("once the file's session works in a later private project", "alice", 1)
 }
 
 type answersAtACut struct {

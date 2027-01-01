@@ -246,12 +246,15 @@ func TestSessionAnswersAtACutHideAFilePostOfASessionPlacedLater(t *testing.T) {
 		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(apitest.AnswersSession))
 	f.PublishedRecipient(t, "comment.created", comment, apitest.AnswersSession)
 	rig.Settle(t)
-	target := testserver.WithAsOf(t, "/api/v1/agents/"+apitest.AnswersSession+"/answers", apitest.DatabaseCut(t, f.Database))
+	cut := apitest.DatabaseCut(t, f.Database)
 	requireListed := func(when, login string, want int) {
 		t.Helper()
-		answer := apitest.WantStatus(t, login+" "+when, apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, login), http.StatusOK)
-		if list := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, answer); len(list.Items) != want || list.Total != want {
-			t.Errorf("%s reads %s %s, want %d items", login, answer.Body, when, want)
+		for _, version := range []string{"v1", "v2"} {
+			target := testserver.WithAsOf(t, "/api/"+version+"/agents/"+apitest.AnswersSession+"/answers", cut)
+			answer := apitest.WantStatus(t, login+" "+when, apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, login), http.StatusOK)
+			if list := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, answer); len(list.Items) != want || list.Total != want {
+				t.Errorf("%s reads %s of %s %s, want %d items", login, answer.Body, version, when, want)
+			}
 		}
 	}
 	requireListed("before the file's session is placed", "bob", 1)
