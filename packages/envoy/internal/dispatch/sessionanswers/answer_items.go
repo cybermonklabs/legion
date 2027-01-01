@@ -168,8 +168,10 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	       (select count(distinct ae.answer->>'at') from answer_events ae
 	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user'
 	           and ae.event_id > coalesce((
-	             select max(e.id) filter (where e.payload ? 'withdrawn_answer'
-	               and (e.payload->'withdrawn_answer'->>'at')::timestamptz < (shown.answer->>'at')::timestamptz)
+	             select max(e.id) filter (where e.payload ? 'withdrawn_answer' and (
+	               not (shown.answer ? 'withdrawn_at') or
+	               (e.payload->'withdrawn_answer'->>'at', e.payload->'withdrawn_answer'->>'user')
+	               is distinct from (shown.answer->>'at', shown.answer->>'user')))
 	             from events e where e.type = 'ask.opened' and e.payload->>'id' = x.id` + eventsCut + `
 	           ), 0)) > 1 as replaced,
 	       a.id::text as ask_id, a.question as ask_question,
