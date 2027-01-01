@@ -17,6 +17,7 @@ import {
   type FakeLiveSockets,
   installFakeLiveSockets,
 } from "./live-socket-harness";
+import { restorePageVisibility, setPageHidden } from "./page-visibility";
 
 const REPO = "acme/bounds";
 const PULL = 7;
@@ -32,12 +33,7 @@ const PROXY_FRESH_WINDOW = 15 * SECOND;
 const PROXY_STALE_IF_ERROR = 10 * MINUTE;
 
 type Run = { id: number; name: string; status: string; conclusion: string | null };
-type Hit = {
-  path: string;
-  at: number;
-  proxy: "stored" | "cache" | "kept" | "upstream";
-  upstream?: 200 | 304 | 502;
-};
+type Hit = { path: string; at: number; upstream?: 200 | 304 | 502 };
 
 const pending: Run = { id: 1, name: "build", status: "in_progress", conclusion: null };
 const passed: Run = { id: 1, name: "build", status: "completed", conclusion: "success" };
@@ -59,7 +55,9 @@ class GitHubProxy {
   >();
   readonly issues = new Map<number, { title: string; body: string; state: string }>();
   readonly heads = new Map<string, { runs: Run[]; githubOnly: Run[]; whole: boolean }>();
+  readonly unexpected: string[] = [];
   partialRecordOnce = false;
+  storedReadFailsOnce = false;
   failing: { path: string; from: number; until: number } | undefined;
 
   dropCache(): void {
@@ -134,22 +132,28 @@ class GitHubProxy {
   ): Promise<Response> {
     const path = pathWithSlash.replace(/^\/+/, "");
     const now = Date.now();
-    const cacheControl = init?.headers?.["Cache-Control"];
-    const source = init?.headers?.["X-Dispatch-Source"];
-    const forced =
-      cacheControl
-        ?.toLowerCase()
-        .split(",")
-        .some((directive) => directive.trim() === "no-cache") ?? false;
-    const seen = (proxy: Hit["proxy"], upstream?: Hit["upstream"]) =>
-      this.hits.push({ path, at: now, proxy, upstream });
+    const asked = new Headers(init?.headers);
+    const source = asked.get("X-Dispatch-Source");
+    const forced = (asked.get("Cache-Control") ?? "")
+      .toLowerCase()
+      .split(",")
+      .some((directive) => directive.trim() === "no-cache");
+    const seen = (upstream?: Hit["upstream"]) => this.hits.push({ path, at: now, upstream });
     const reply = (body: string, headers: Record<string, string>) =>
       Promise.resolve(new Response(body, { headers }));
-    const github = this.answer(path, false);
-    if (source !== "github" && github.storable) {
-      seen("stored");
+    let github: ReturnType<GitHubProxy["answer"]>;
+    try {
+      github = this.answer(path, false);
+    } catch (error) {
+      seen(200);
+      this.unexpected.push(path);
+      return Promise.reject(error);
+    }
+    if (source !== "github" && github.storable && !this.storedReadFailsOnce) {
+      seen();
       return reply(JSON.stringify(this.answer(path, true).body), { "X-Dispatch-Source": "stored" });
     }
+    if (source !== "github" && github.storable) this.storedReadFailsOnce = false;
     const headers: Record<string, string> = { "X-Dispatch-Source": "github" };
     if (source === "github" && github.list) {
       headers["X-Dispatch-Record"] =
@@ -159,24 +163,30 @@ class GitHubProxy {
     const body = JSON.stringify(github.body);
     const held = this.cache.get(path);
     if (!forced && held !== undefined && !held.stale && now - held.validated < PROXY_FRESH_WINDOW) {
-      seen("cache");
+      seen();
       return reply(held.body, headers);
     }
     const failing = this.failing;
     if (failing?.path === path && now >= failing.from && now < failing.until) {
       if (held !== undefined && !held.stale && now - held.validated <= PROXY_STALE_IF_ERROR) {
-        seen("kept", 502);
+        seen(502);
         return reply(held.body, {
           ...headers,
           Age: String(Math.max(1, Math.floor((now - held.validated) / SECOND))),
         });
       }
-      seen("upstream", 502);
+      seen(502);
       return Promise.reject(
         new ApiError(502, { code: "GITHUB_UPSTREAM", error: "GitHub answered 503" })
       );
     }
-    seen("upstream", held?.body === body ? 304 : 200);
+    const changed = held?.body !== body;
+    seen(changed ? 200 : 304);
+    const checks = /^repos\/acme\/bounds\/commits\/([0-9a-f]{40})\/check-runs\?/.exec(path);
+    if (changed && checks !== null)
+      for (const [cached, entry] of this.cache)
+        if (cached.startsWith(`repos/acme/bounds/actions/runs?head_sha=${checks[1]}&`))
+          entry.stale = true;
     this.cache.set(path, { body, validated: now, stale: false });
     return reply(body, headers);
   }
@@ -192,7 +202,7 @@ interface Tab {
   sub: string;
   text(testId: string): string;
   deliver(frame: object): void;
-  announceRecord(head: string): void;
+  announceRecord(head: string, whole?: boolean): void;
   behind(): void;
   maxAgeReconnect(): void;
   close(): void;
@@ -212,23 +222,27 @@ function openTab(sockets: FakeLiveSockets, cards: ReactNode): Tab {
     sub: socket.subscribed("events").sub,
     text: (testId) => view.container.querySelector(`[data-testid="${testId}"]`)?.textContent ?? "",
     deliver: (frame) => act(() => tab.socket.receive(frame as LiveServerFrame)),
-    announceRecord: (head) =>
+    announceRecord: (head, whole = true) =>
       tab.deliver({
         type: "github_head_changed",
         sub: tab.sub,
         repo: REPO,
         number: PULL,
         head,
-        whole: true,
+        whole,
       }),
     behind: () => {
+      const subscribes = tab.socket.subscribes().length;
       tab.deliver({ type: "ended", sub: tab.sub, reason: "behind" });
+      expect(tab.socket.subscribes().length).toBeGreaterThan(subscribes);
       tab.sub = tab.socket.subscribed("events").sub;
       tab.deliver({ type: "events_start", sub: tab.sub, since: "0", replay_complete: true });
     },
     maxAgeReconnect: () => {
+      const dropped = tab.socket;
       act(() => tab.socket.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
       tab.socket = sockets.latest();
+      expect(tab.socket).not.toBe(dropped);
       act(() => tab.socket.open());
       tab.sub = tab.socket.subscribed("events").sub;
       tab.deliver({ type: "events_start", sub: tab.sub, since: "0", replay_complete: true });
@@ -248,8 +262,8 @@ function openTab(sockets: FakeLiveSockets, cards: ReactNode): Tab {
   return tab;
 }
 
-const pullCard = (testId = "link") => (
-  <div data-testid={testId}>
+const pullCard = (
+  <div data-testid="link">
     <GitHubLink link={{ kind: "github_pr", url: PULL_URL }} />
   </div>
 );
@@ -296,12 +310,9 @@ function noMoreThanMain(counts: Counts, main: { github: number; charged200: numb
   );
 }
 
-function showTab(state: "hidden" | "visible"): void {
-  Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
-  act(() => {
-    focusManager.setFocused(state === "visible");
-    window.dispatchEvent(new Event("visibilitychange"));
-  });
+function showTab(visible: boolean): void {
+  act(() => focusManager.setFocused(visible));
+  setPageHidden(!visible);
 }
 
 const rows = [
@@ -331,12 +342,11 @@ test.each([...rows])("GitHub card bound %s", (row) =>
     proxy.pulls.set(PULL, unseenPull);
     proxy.issues.set(ISSUE, { title: "Issue v0", body: "", state: "open" });
     proxy.heads.set(A, { runs: [pending], githubOnly: [], whole: false });
-    proxy.heads.set(B, { runs: [pending], githubOnly: [], whole: false });
+    proxy.heads.set(B, { runs: [passed], githubOnly: [], whole: false });
     const github = spyOn(api, "githubRest").mockImplementation((path, init) =>
       proxy.read(path, init)
     );
-    const visibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
-    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    restorePageVisibility();
     focusManager.setFocused(true);
     const tabs: Tab[] = [];
     const started = Date.now();
@@ -354,7 +364,7 @@ test.each([...rows])("GitHub card bound %s", (row) =>
       switch (row) {
         case "stored-idle": {
           storeSettledRecord();
-          tabs.push(openTab(sockets, pullCard()));
+          tabs.push(openTab(sockets, pullCard));
           await at(5 * MINUTE);
           act(() => window.dispatchEvent(new Event("focus")));
           await at(10 * MINUTE);
@@ -364,7 +374,7 @@ test.each([...rows])("GitHub card bound %s", (row) =>
         }
         case "stored-whole-notice": {
           storeSettledRecord();
-          tabs.push(openTab(sockets, pullCard()));
+          tabs.push(openTab(sockets, pullCard));
           await at(2 * MINUTE);
           const from = Date.now();
           tabs[0].announceRecord(A);
@@ -374,11 +384,15 @@ test.each([...rows])("GitHub card bound %s", (row) =>
           break;
         }
         case "two-tabs-mount": {
-          tabs.push(openTab(sockets, [pullCard(), unfurl(PULL_URL, "unfurl")]));
+          tabs.push(openTab(sockets, [pullCard, unfurl(PULL_URL, "unfurl")]));
           await at(5 * SECOND);
-          tabs.push(openTab(sockets, [pullCard(), unfurl(PULL_URL, "unfurl")]));
+          tabs.push(openTab(sockets, [pullCard, unfurl(PULL_URL, "unfurl")]));
           await at(12 * SECOND);
-          expect(tabs[1].text("link")).toContain("Pull v0");
+          for (const tab of tabs) {
+            expect(tab.text("link")).toContain("Pull v0");
+            expect(tab.text("link")).toContain("checks: pending");
+            expect(tab.text("unfurl")).toContain("Unfurl Pull v0");
+          }
           expect(
             mostUpstreamOfOnePath(proxy.hits, started, started + 12 * SECOND)
           ).toBeLessThanOrEqual(1);
@@ -388,10 +402,12 @@ test.each([...rows])("GitHub card bound %s", (row) =>
         case "transient-record-error": {
           storeSettledRecord();
           proxy.partialRecordOnce = true;
-          tabs.push(openTab(sockets, pullCard()));
+          proxy.storedReadFailsOnce = true;
+          tabs.push(openTab(sockets, pullCard));
           await at(30 * MINUTE, 1_000);
           expect(tabs[0].text("link")).toContain("checks: success");
-          noMoreThanMain(tally(proxy.hits, started), { github: 0, charged200: 0 });
+          noMoreThanMain(tally(proxy.hits, started), { github: 1, charged200: 1 });
+          noMoreThanMain(tally(proxy.hits, started + MINUTE), { github: 0, charged200: 0 });
           break;
         }
         case "issue-focus": {
@@ -399,8 +415,11 @@ test.each([...rows])("GitHub card bound %s", (row) =>
           for (let focus = 1; focus <= 10; focus += 1) {
             await at(focus * 2 * SECOND);
             act(() => window.dispatchEvent(new Event("focus")));
+            showTab(false);
+            showTab(true);
           }
           await at(25 * SECOND);
+          expect(tabs[0].text("issue")).toContain("Issue v0");
           expect(tabs[0].text("issue-unfurl")).toContain("Issue v0");
           expect(
             mostUpstreamOfOnePath(proxy.hits, started, started + 25 * SECOND)
@@ -409,11 +428,12 @@ test.each([...rows])("GitHub card bound %s", (row) =>
           break;
         }
         case "pull-change-without-events": {
-          tabs.push(openTab(sockets, pullCard()));
+          tabs.push(openTab(sockets, pullCard));
           await at(45 * SECOND);
           proxy.pulls.set(PULL, { ...unseenPull, head: B, title: "Pull v1" });
           await at(80 * SECOND);
           expect(tabs[0].text("link")).toContain("Pull v1");
+          expect(tabs[0].text("link")).toContain("checks: success");
           noMoreThanMain(tally(proxy.hits, started), { github: 11, charged200: 6 });
           break;
         }
@@ -423,13 +443,14 @@ test.each([...rows])("GitHub card bound %s", (row) =>
           proxy.issues.set(ISSUE, { title: "Issue v1", body: "", state: "closed" });
           await at(80 * SECOND);
           expect(tabs[0].text("issue")).toContain("Issue v1");
+          expect(tabs[0].text("issue")).toContain("closed");
           expect(tabs[0].text("issue-unfurl")).toContain("Issue v1");
           noMoreThanMain(tally(proxy.hits, started), { github: 3, charged200: 2 });
           break;
         }
         case "stored-title-edit": {
           storeSettledRecord();
-          tabs.push(openTab(sockets, pullCard()));
+          tabs.push(openTab(sockets, pullCard));
           await at(45 * SECOND);
           proxy.pulls.set(PULL, { ...storedPull, title: "Pull v1" });
           await at(80 * SECOND);
@@ -439,7 +460,7 @@ test.each([...rows])("GitHub card bound %s", (row) =>
         }
         case "pending-github-only-failure": {
           proxy.pulls.set(PULL, storedPull);
-          tabs.push(openTab(sockets, pullCard()));
+          tabs.push(openTab(sockets, pullCard));
           await at(45 * SECOND);
           proxy.heads.set(A, { runs: [pending], githubOnly: [githubOnlyFailure], whole: false });
           await at(80 * SECOND);
@@ -453,10 +474,10 @@ test.each([...rows])("GitHub card bound %s", (row) =>
             from: started + 20 * SECOND,
             until: started + 20 * MINUTE,
           };
-          tabs.push(openTab(sockets, pullCard()));
+          tabs.push(openTab(sockets, pullCard));
           await at(MINUTE);
-          for (const state of ["hidden", "visible"] as const) {
-            showTab(state);
+          for (const visible of [false, true]) {
+            showTab(visible);
             await tick(100, 100);
           }
           await at(19 * MINUTE, 1_000);
@@ -468,8 +489,8 @@ test.each([...rows])("GitHub card bound %s", (row) =>
         }
         case "reconnect-fan-out": {
           storeSettledRecord();
-          tabs.push(openTab(sockets, pullCard()));
-          tabs.push(openTab(sockets, pullCard()));
+          tabs.push(openTab(sockets, pullCard));
+          tabs.push(openTab(sockets, pullCard));
           await at(5 * MINUTE);
           const from = Date.now();
           proxy.dropCache();
@@ -481,7 +502,7 @@ test.each([...rows])("GitHub card bound %s", (row) =>
         }
         case "max-age-reconnect": {
           storeSettledRecord();
-          tabs.push(openTab(sockets, pullCard()));
+          tabs.push(openTab(sockets, pullCard));
           await at(5 * MINUTE);
           const from = Date.now();
           tabs[0].maxAgeReconnect();
@@ -491,29 +512,31 @@ test.each([...rows])("GitHub card bound %s", (row) =>
           break;
         }
         case "refocus-after-hidden": {
-          tabs.push(openTab(sockets, pullCard()));
+          tabs.push(openTab(sockets, pullCard));
           await at(MINUTE);
-          showTab("hidden");
+          showTab(false);
+          const hiddenFrom = Date.now();
           await at(6 * MINUTE, 1_000);
           proxy.pulls.set(PULL, { ...unseenPull, title: "Pull v1" });
           await at(11 * MINUTE, 1_000);
-          expect(tabs[0].text("link")).toContain("Pull v0");
           const shownFrom = Date.now();
-          showTab("visible");
+          showTab(true);
           await tick(SECOND, 100);
           expect(tabs[0].text("link")).toContain("Pull v1");
-          noMoreThanMain(tally(proxy.hits, started, shownFrom), { github: 6, charged200: 3 });
+          await tick(24 * SECOND);
+          noMoreThanMain(tally(proxy.hits, started, hiddenFrom), { github: 6, charged200: 3 });
+          noMoreThanMain(tally(proxy.hits, hiddenFrom, shownFrom), { github: 0, charged200: 0 });
           noMoreThanMain(tally(proxy.hits, shownFrom), { github: 3, charged200: 1 });
           break;
         }
         case "rerun-after-completion": {
           storeSettledRecord();
-          tabs.push(openTab(sockets, pullCard()));
+          tabs.push(openTab(sockets, pullCard));
           await at(MINUTE);
           expect(tabs[0].text("link")).toContain("checks: success");
           await at(2 * MINUTE + 5 * SECOND);
-          proxy.heads.set(A, { runs: [passed, rerunQueued], githubOnly: [], whole: true });
-          tabs[0].announceRecord(A);
+          proxy.heads.set(A, { runs: [passed, rerunQueued], githubOnly: [], whole: false });
+          tabs[0].announceRecord(A, false);
           await at(2 * MINUTE + 40 * SECOND);
           expect(tabs[0].text("link")).toContain("checks: pending");
           await at(4 * MINUTE + 5 * SECOND);
@@ -521,17 +544,17 @@ test.each([...rows])("GitHub card bound %s", (row) =>
           tabs[0].announceRecord(A);
           await at(4 * MINUTE + 40 * SECOND);
           expect(tabs[0].text("link")).toContain("checks: failure");
-          noMoreThanMain(tally(proxy.hits, started), { github: 0, charged200: 0 });
+          noMoreThanMain(tally(proxy.hits, started), { github: 8, charged200: 2 });
           break;
         }
       }
+      expect(proxy.unexpected).toEqual([]);
     } finally {
       for (const tab of tabs) tab.close();
       errors.mockRestore();
       github.mockRestore();
       sockets.restore();
-      if (visibility === undefined) Reflect.deleteProperty(document, "visibilityState");
-      else Object.defineProperty(document, "visibilityState", visibility);
+      restorePageVisibility();
       focusManager.setFocused(undefined);
       realClock();
     }
