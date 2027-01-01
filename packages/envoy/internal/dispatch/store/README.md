@@ -941,7 +941,7 @@ Where that test and `ClassOf` disagree, change the reader and not the record.
 
 ## What a transaction wrote
 
-Each transaction that `Begin`, `BeginTx` or `BeginTxWithAcquireBound` of a `Pool` gives, and each savepoint of one, is one type (`classedTx`), which keeps whether it wrote: a statement of the class `Write` or `Copy`, alone or in a batch, sets the record.
+Each transaction that `Begin` or `BeginTx` of a `Pool` gives, and each savepoint of one, is one type (`classedTx`), which keeps whether it wrote: a statement of the class `Write` or `Copy`, alone or in a batch, sets the record.
 A read, a lock and a write of a bookkeeping table leave it as it is.
 The release of a savepoint hands its record to the level outside, and a rollback to it drops the record.
 An end of a savepoint that failed keeps the record, because the server may have rolled nothing back.

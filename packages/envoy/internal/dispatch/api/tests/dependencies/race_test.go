@@ -292,17 +292,22 @@ func permutations(n int) [][]int {
 	return all
 }
 
-func (w *writing) settles(t *testing.T, database *store.Store) {
+func settle(t *testing.T, database *store.Store, writes ...*writing) {
 	t.Helper()
-	testwait.Eventually(t, "the write to wait for another write, or to answer", func() bool {
-		if len(w.answer) != 0 {
-			return true
+	testwait.Until(t, "each write to wait for another write, or to answer", func() (string, bool) {
+		var backends []int64
+		for _, write := range writes {
+			if len(write.answer) == 0 {
+				backends = append(backends, int64(write.backend.Load()))
+			}
 		}
-		var waits bool
-		if err := database.Pool.QueryRow(context.Background(), `select cardinality(pg_blocking_pids($1::int)) > 0`, w.backend.Load()).Scan(&waits); err != nil {
+		var blocked int
+		if err := database.Pool.QueryRow(context.Background(), `select count(distinct pid) from unnest($1::int8[]) pid where cardinality(pg_blocking_pids(pid::int)) > 0`,
+			backends).Scan(&blocked); err != nil {
 			t.Fatal(err)
 		}
-		return waits
+		inMemory := database.Pool.WritersInMemoryForTest()
+		return fmt.Sprintf("of %d writes with no answer %d wait at a lock and %d in memory", len(backends), blocked, inMemory), blocked+inMemory >= len(backends)
 	})
 }
 
@@ -317,9 +322,8 @@ func raceBeside(t *testing.T, rig *dependencyRig, first *writing, others []*http
 	t.Helper()
 	writes := []*writing{first}
 	for _, request := range others {
-		write := start(t, rig.Handler, request, nil)
-		write.settles(t, rig.Database)
-		writes = append(writes, write)
+		writes = append(writes, start(t, rig.Handler, request, nil))
+		settle(t, rig.Database, writes[1:]...)
 	}
 	answers := make([]*httptest.ResponseRecorder, len(writes))
 	for i, write := range writes {

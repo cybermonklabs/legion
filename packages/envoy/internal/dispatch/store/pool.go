@@ -142,18 +142,16 @@ type Conn interface {
 }
 
 // BeginOptions is what a Pool asks its Conn for in a transaction. Settings, where it is not empty, goes in
-// one message behind the begin, and may end in a comment. AcquireBound, where it is not nil, asks for a
-// connection that nobody has to wait for or dial, before that context ends. AcquireWait, where it is not 0,
-// is the longest wait for the connection, which the begin does not share. Snapshot asks for a transaction
-// with the refusals of a Snapshot. Import, where it is not empty, is the id of an exported snapshot, which
-// the transaction takes as its own in the message of its begin.
+// one message behind the begin, and may end in a comment. AcquireWait, where it is not 0, is the longest
+// wait for the connection, which the begin does not share. Snapshot asks for a transaction with the
+// refusals of a Snapshot. Import, where it is not empty, is the id of an exported snapshot, which the
+// transaction takes as its own in the message of its begin.
 type BeginOptions struct {
 	pgx.TxOptions
-	Settings     string
-	AcquireBound context.Context
-	AcquireWait  time.Duration
-	Snapshot     bool
-	Import       string
+	Settings    string
+	AcquireWait time.Duration
+	Snapshot    bool
+	Import      string
 }
 
 func (o BeginOptions) begins(viewer *viewerSettings) pgx.TxOptions {
@@ -376,8 +374,8 @@ func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSe
 
 func (p *Pool) acquireToBegin(ctx context.Context, options BeginOptions) (*pgxpool.Conn, error) {
 	pool := p.pgxFor(ctx)
-	if options.AcquireBound != nil {
-		return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return acquireAtOnce(options.AcquireBound, pool) })
+	if acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context); acquireCtx != nil {
+		return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return acquireAtOnce(ctx, acquireCtx, pool) })
 	}
 	if options.AcquireWait == 0 {
 		return checkedConn(ctx, pool)
@@ -2306,8 +2304,7 @@ func QueueExec(b *pgx.Batch, what, sql string, args ...any) {
 // whose client has ended it, the transaction's Rollback rolls back on a context of its own
 // (Rollback), and its Commit answers CommitNotSentError after the same rollback, so the
 // connection is kept; a write detached from the request (context.WithoutCancel), whose own
-// context does not end, commits. The transactions of BeginTx, BeginTxWithAcquireBound, BeginSet and
-// Snapshot end by the same rule.
+// context does not end, commits. The transactions of BeginTx, BeginSet and Snapshot end by the same rule.
 func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
@@ -2326,19 +2323,25 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 // ErrAcquireWait reports that the pool waited for capacity or made a connection.
 var ErrAcquireWait = errors.New("pool acquisition waited or created a connection")
 
-// BeginTxWithAcquireBound waits for a connection with acquireCtx and opens the
-// transaction with ctx. A pool wait releases the connection without beginning.
-func (p *Pool) BeginTxWithAcquireBound(ctx, acquireCtx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	if err := p.guard(ctx); err != nil {
-		return nil, err
-	}
-	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: options, AcquireBound: acquireCtx})
+type acquireBoundKey struct{}
+
+// WithAcquireBound answers a context whose transactions wait for a connection with acquireCtx.
+// A pool wait releases the connection without beginning, and answers ErrAcquireWait, also where
+// acquireCtx ends during the wait. An acquireCtx that has ended before answers its own error.
+func WithAcquireBound(ctx, acquireCtx context.Context) context.Context {
+	return context.WithValue(ctx, acquireBoundKey{}, acquireCtx)
 }
 
-func acquireAtOnce(acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
+func acquireAtOnce(ctx, acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
+	if err := acquireCtx.Err(); err != nil {
+		return nil, err
+	}
 	waited := pool.Stat().EmptyAcquireCount()
 	conn, err := pool.Acquire(acquireCtx)
 	if err != nil {
+		if ctx.Err() == nil && acquireCtx.Err() != nil {
+			err = errors.Join(ErrAcquireWait, err)
+		}
 		return nil, err
 	}
 	if err := acquireCtx.Err(); err != nil {
