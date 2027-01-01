@@ -190,7 +190,7 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
     };
     if (request.query === DRY_RUN) return await answer(server.compare);
     if (request.path.endsWith("/asks")) return await answer(server.create ?? created());
-    if (request.path.endsWith("/related")) return await answer(server.related);
+    if (request.path.endsWith("/related-searches")) return await answer(server.related);
     if (request.path.endsWith("/artifacts") && request.method === "POST") {
       return await answer(server.upload ?? uploaded);
     }
@@ -237,7 +237,7 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
     sent,
     tries: to("/asks").filter(({ query }) => query === DRY_RUN),
     creates: to("/asks").filter(({ method, query }) => method === "POST" && query === ""),
-    searches: to("/related"),
+    searches: to("/related-searches"),
   };
 }
 
