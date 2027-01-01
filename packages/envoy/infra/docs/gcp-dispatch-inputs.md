@@ -218,6 +218,16 @@ under `_INBOX.`, and sends one event at a time. An image that does not read the 
 Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
 runs no Dispatch.
 
+`nativeNatsUrls`, a list of plain strings and empty by default, names a second set of NATS servers, for
+agents that do not connect to `natsUrl`'s. The component joins the list with commas in
+`DISPATCH_NATIVE_NATS_URLS` on `envoy-dispatch`, and Dispatch's live view of an agent then reads both
+sets. It uses `natsUrl`'s login and proxy, so the second set must admit the same identity. The component
+refuses a URL that holds a seed, names a local server, is empty, holds a comma or a control character, or
+that Dispatch could not read. The migrate Job of `migrateStep` gets the variable too. An image that does
+not know it ignores it, so the live view then reads `natsUrl`'s servers alone, and its migrate Job does
+what `roleDelivery` (below) says of a name that it does not know. Each change of the input replaces the
+app's pods once. `clusterOnly` refuses it, since that mode runs no Dispatch.
+
 `roleDelivery` says who delivers what Dispatch sends to a role: `listener`, the default, or `service`,
 Envoy's role service. At `service` the component sets `DISPATCH_ROLE_DELIVERY=service` on
 `envoy-dispatch` in the Deployment of every `roles` entry, and on the migrate Job with `migrateStep`.
