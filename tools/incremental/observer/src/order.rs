@@ -22,7 +22,8 @@ use libc::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::*};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 /// The last call of each thread, where it is not known to be over.
@@ -85,6 +86,8 @@ pub struct Heard {
     way: OnceLock<Way>,
     /// Its thread has made another call since, or somebody saw that this one is over.
     is_over: AtomicBool,
+    /// The threads of the recorder that sleep until more of it is read.
+    asleep: Mutex<Vec<Thread>>,
 }
 
 /// What a call does at a name.
@@ -160,10 +163,12 @@ impl Order {
             done: OnceLock::new(),
             way: OnceLock::new(),
             is_over: AtomicBool::new(false),
+            asleep: Mutex::default(),
         });
         let mut all = self.all();
         if let Some(last) = all.of.insert(call.tid, heard.clone()) {
             last.is_over.store(true, SeqCst);
+            last.wakes();
         }
         all.changing.retain(|one| !one.is_over() && one.changes());
         let is_earlier = |one: &&Arc<Heard>| one.call.tid != call.tid && !one.is_over();
@@ -192,6 +197,7 @@ impl Order {
 pub fn is_read() {
     if let Some(Reads { heard, places, .. }) = READS.take() {
         let _ = heard.places.set(places);
+        heard.wakes();
     }
 }
 
@@ -200,6 +206,7 @@ pub fn is_of(tid: i32, span: usize) {
     READS.with_borrow(|reads| {
         if let Some(reads) = reads.as_ref().filter(|reads| reads.heard.call.tid == tid) {
             let _ = reads.heard.span.set(span);
+            reads.heard.wakes();
         }
     });
 }
@@ -210,6 +217,7 @@ pub fn goes_by(path: &[u8]) {
     READS.with_borrow(|reads| {
         if let Some(reads) = reads.as_ref().filter(|reads| goes_by_one_path(&reads.heard.call)) {
             let _ = reads.heard.path.set(path.to_vec());
+            reads.heard.wakes();
         }
     });
 }
@@ -258,13 +266,6 @@ pub fn earlier() -> Option<(Vec<Arc<Heard>>, bool)> {
     })
 }
 
-/// In this time most calls are where another one waits for them, and a sleep takes longer.
-const SOON: Duration = Duration::from_micros(200);
-
-/// What the recorder itself still reads of a call needs no other thread to serve, unless the one that reads it waits too. To wake one for
-/// each such wait would spread the work over ever more threads.
-const READ: Duration = Duration::from_millis(5);
-
 impl Heard {
     fn is_over(&self) -> bool {
         self.is_over.load(SeqCst)
@@ -283,20 +284,20 @@ impl Heard {
     /// Whose it is, or nobody's where it asked for nothing. While nobody knows that, this waits. `None` where that takes too long.
     pub fn span(&self) -> Option<Option<usize>> {
         let is_known = || self.span.get().is_some() || self.places.get().is_some();
-        self.until(READ, is_known).then(|| self.span.get().copied())
+        self.until(is_known).then(|| self.span.get().copied())
     }
 
     /// The one path that it goes by, where it is not read yet. Nothing in it where it is read, so that its places say more. `None` where that
     /// takes too long.
     pub fn path(&self) -> Option<Option<&[u8]>> {
         let is_read = || self.places.get().is_some();
-        self.until(READ, || is_read() || self.path.get().is_some())
+        self.until(|| is_read() || self.path.get().is_some())
             .then(|| self.path.get().filter(|_| !is_read()).map(|path| &path[..]))
     }
 
     /// The places to which it comes, once it is read. `None` where that takes too long.
     pub fn places(&self) -> Option<&[Arc<Place>]> {
-        self.until(READ, || self.places.get().is_some()).then(|| self.places.get().map_or(&[][..], |places| places))
+        self.until(|| self.places.get().is_some()).then(|| self.places.get().map_or(&[][..], |places| places))
     }
 
     /// Whether the kernel can still be at it.
@@ -308,16 +309,12 @@ impl Heard {
         !self.is_over()
     }
 
-    /// Waits until the kernel is through with it, and says whether it is.
+    /// Waits until the kernel is through with it, and says whether it is. Nobody says when that is, so it asks again and again. Where that
+    /// takes longer, another thread serves meanwhile.
     pub fn ends(&self) -> bool {
-        self.until(SOON, || !self.is_on_its_way())
-    }
-
-    /// Waits until something is so of it, or it is over. Says whether that came in time. Most often it comes at once, and a sleep takes
-    /// longer than that. Where it takes longer than `alone`, another thread serves meanwhile.
-    fn until(&self, alone: Duration, is_so: impl Fn() -> bool) -> bool {
+        const SOON: Duration = Duration::from_micros(200);
         let (began, mut aside) = (Instant::now(), None);
-        while !self.is_over() && !is_so() {
+        while self.is_on_its_way() {
             let waited = began.elapsed();
             if waited >= mem::MADE_WITHIN {
                 return false;
@@ -325,13 +322,44 @@ impl Heard {
             if waited < SOON {
                 std::thread::yield_now();
             } else {
-                if waited >= alone {
-                    aside.get_or_insert_with(notify::stands_aside);
-                }
+                aside.get_or_insert_with(notify::stands_aside);
                 std::thread::sleep((waited / 8).min(Duration::from_millis(1)));
             }
         }
         true
+    }
+
+    /// More of it is known, or it is over.
+    fn wakes(&self) {
+        let asleep = std::mem::take(&mut *self.asleep.lock().unwrap_or_else(PoisonError::into_inner));
+        asleep.iter().for_each(Thread::unpark);
+    }
+
+    /// Waits until the recorder has read so much of it, or it is over. Says whether that came in time. It needs no other thread to serve
+    /// meanwhile, unless the one that reads it waits too. To wake one for each such wait would spread the work over ever more threads.
+    fn until(&self, is_so: impl Fn() -> bool) -> bool {
+        const ALONE: Duration = Duration::from_millis(5);
+        let (began, mut aside) = (Instant::now(), None);
+        loop {
+            {
+                // Under this lock, so that whoever says more of it afterwards finds this thread here.
+                let mut asleep = self.asleep.lock().unwrap_or_else(PoisonError::into_inner);
+                if self.is_over() || is_so() {
+                    return true;
+                }
+                asleep.push(std::thread::current());
+            }
+            let waited = began.elapsed();
+            if waited >= mem::MADE_WITHIN {
+                return false;
+            }
+            if waited < ALONE {
+                std::thread::park_timeout(ALONE - waited);
+            } else {
+                aside.get_or_insert_with(notify::stands_aside);
+                std::thread::park_timeout(mem::MADE_WITHIN - waited);
+            }
+        }
     }
 }
 
