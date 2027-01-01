@@ -241,7 +241,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 				if strings.Contains(line, offline+"; applying again until") {
 					refusals = append(refusals, time.Now())
 					if len(refusals) == 1 {
-						continueAfter(hold)
+						continueAfter(12 * time.Second)
 					}
 				}
 			}, "apply", user("topology"), "--webhook-intake")
