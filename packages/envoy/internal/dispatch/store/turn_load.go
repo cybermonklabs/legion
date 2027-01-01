@@ -29,7 +29,12 @@ type TurnLoad struct {
 // later write of the owner that needs none of their documents. A load is no wait: no limit ends it, and
 // it counts toward none. Its error ends the write.
 func (p *Pool) BeginInTurnLoading(ctx context.Context, load TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
-	return p.beginInTurn(ctx, turnWriter{load: &load, opening: opening})
+	return p.beginInTurn(ctx, turnWriter{load: &load, opening: func(ctx context.Context, tx pgx.Tx) error {
+		if err := ClaimDocument(tx, load.Owner, load.Key); err != nil {
+			return err
+		}
+		return opening(ctx, tx)
+	}})
 }
 
 func (w *turnWriter) loadFirst(ctx context.Context) error {

@@ -411,8 +411,8 @@ func TestEveryRunIsStoredWhetherItNamesAPullRequestOrNot(t *testing.T) {
 	}{
 		{"the documented completed run", recordedRun(t, "completed"), true},
 		{"a merge queue's run", mergeGroupRun(t), true},
-		{"a pull request's run", pullRequestRun(t), false},
-		{"a retired CI-results run of a pull request", ciResultsRun(t), false},
+		{"a pull request's run", pullRequestRun(t), true},
+		{"a retired CI-results run of a pull request", ciResultsRun(t), true},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()

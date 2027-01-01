@@ -295,7 +295,7 @@ func (b *inbox) opens(sign uint64, first listNumber) {
 	if sign != b.sign {
 		b.shuts()
 		b.sign, b.signRead, b.restUntil = sign, true, time.Time{}
-		b.wantsRoom, b.isSignedIn = false, true
+		b.wantsRoom = false
 		b.read.tries, b.read.at = 0, b.read.until
 	}
 	b.reads, b.first, b.log = true, first, cmp.Or(first.logID, b.log)
@@ -568,11 +568,16 @@ func (b *inbox) nextRead(now time.Time) *native.SessionMailRequest {
 	return &request
 }
 
-func (b *inbox) receiptGoesTo(store string, now time.Time) {
+func (b *inbox) receiptGoesTo(store, log string, gaps []native.SessionGapID, now time.Time) {
 	for m := range b.boxes() {
 		m.shown = 0
 	}
 	b.goesTo(callTo{aReceipt, store}, now)
+	b.sent = native.SessionReceiptRequest{
+		RequestID: callID(b.call(&b.receipt, now)), MailboxID: store, LogID: log, Places: map[string]native.SessionPlace{}, Gaps: gaps,
+	}
+	b.placeFell, b.receiptWords = false, b.words
+	b.sentFinished, b.finished = b.sentFinished || b.finished, false
 }
 
 func (b *inbox) nextReceipt(now time.Time) (request *native.SessionReceiptRequest, unsafe bool) {
@@ -595,12 +600,8 @@ func (b *inbox) nextReceipt(now time.Time) (request *native.SessionReceiptReques
 		}
 		return nil, true
 	}
-	b.receiptGoesTo(b.store, now)
-	b.sent = native.SessionReceiptRequest{
-		RequestID: callID(b.call(&b.receipt, now)), MailboxID: b.store, LogID: b.log,
-		Places: map[string]native.SessionPlace{}, Gaps: b.owedGaps(), GivenAgain: b.regiven.finished(),
-	}
-	b.placeFell, b.receiptWords = false, b.words
+	b.receiptGoesTo(b.store, b.log, b.owedGaps(), now)
+	b.sent.GivenAgain = b.regiven.finished()
 	for m := range b.boxes() {
 		if at, _ := m.place(); m.reading != noReading && at.Seq != 0 {
 			b.sent.Places[m.session] = at
@@ -610,7 +611,6 @@ func (b *inbox) nextReceipt(now time.Time) (request *native.SessionReceiptReques
 	if !sameHandled(b.handled, b.toldHandled) {
 		b.sent.Handled = b.handled
 	}
-	b.sentFinished, b.finished = b.sentFinished || b.finished, false
 	sent := b.sent
 	return &sent, false
 }
@@ -893,7 +893,7 @@ func (b *inbox) keeps(i *boxItem) {
 }
 
 func (b *inbox) keepsPage(p native.SessionMailPage) {
-	if p.MailboxID != b.store || !b.reads {
+	if p.MailboxID != b.store || !b.mayRead() || b.readForRoom {
 		return
 	}
 	for _, c := range p.Copies {
