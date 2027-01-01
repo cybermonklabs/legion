@@ -99,6 +99,7 @@ func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFix
 	p.sideBySide(
 		func(p sightPlanter) {
 			p.plantReasoning(seeds.hub)
+			p.plantDaemon(seeds.hub.Issue)
 			p.plantDelivery(seeds.hub)
 			p.plantBoard()
 			p.plantAnsweredByBoth(seeds.hub.Issue)

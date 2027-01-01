@@ -327,15 +327,15 @@ describe("a request", () => {
     expect(sent?.method).toBe("GET");
     expect(sent?.headers.get("Authorization")).toBe(`DPoP ${trade?.token}`);
     const proof = claimsOf(sent?.headers.get("DPoP") ?? null);
-    expect(proof.htm).toBe("GET");
-    expect(proof.htu).toBe(`${server.url}/api/v1/whoami`);
-    expect(proof.ath).toBe(
+    expect(proof["htm"]).toBe("GET");
+    expect(proof["htu"]).toBe(`${server.url}/api/v1/whoami`);
+    expect(proof["ath"]).toBe(
       createHash("sha256")
         .update(trade?.token ?? "")
         .digest("base64url")
     );
-    expect(proof.jti).toEqual(expect.any(String));
-    expect(proof.jti).not.toBe(trade?.proof.jti);
+    expect(proof["jti"]).toEqual(expect.any(String));
+    expect(proof["jti"]).not.toBe(trade?.proof["jti"]);
     expect(sent?.headers.get(IDEMPOTENCY_KEY_HEADER)).toBeNull();
   });
 
@@ -472,7 +472,7 @@ describe("a request", () => {
     const [sent] = server.sent;
     expect(sent?.method).toBe("POST");
     expect(sent?.headers.get("Authorization")).toStartWith("DPoP ");
-    expect(claimsOf(sent?.headers.get("DPoP") ?? null).htu).toBe(
+    expect(claimsOf(sent?.headers.get("DPoP") ?? null)["htu"]).toBe(
       `${server.url}/api/v2/session-moves`
     );
     const consume = await dispatch(
@@ -495,7 +495,7 @@ describe("a request", () => {
     const [sent] = server.sent;
     expect(sent?.url.pathname).toBe("/api/v1/issues");
     expect(sent?.url.search).toBe("?project=ACME&status=open");
-    expect(claimsOf(sent?.headers.get("DPoP") ?? null).htu).toBe(`${server.url}/api/v1/issues`);
+    expect(claimsOf(sent?.headers.get("DPoP") ?? null)["htu"]).toBe(`${server.url}/api/v1/issues`);
   });
 
   test("--method POST sends the body of --body-file <file> as application/json", async () => {
@@ -525,7 +525,7 @@ describe("a request", () => {
     expect(sent?.body).toBe(COMMENT);
     expect(sent?.headers.get("Content-Type")).toBe("application/json");
     expect(sent?.headers.get(IDEMPOTENCY_KEY_HEADER)).toBeNull();
-    expect(claimsOf(sent?.headers.get("DPoP") ?? null).htm).toBe("POST");
+    expect(claimsOf(sent?.headers.get("DPoP") ?? null)["htm"]).toBe("POST");
   });
 
   test("--method POST sends standard input with --body-file -, and reads none without it", async () => {
