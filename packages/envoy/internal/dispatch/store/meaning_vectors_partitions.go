@@ -249,7 +249,7 @@ func (s *Store) attachMeaningVectorPartition(ctx context.Context, key string, ba
 		return next, err
 	}
 	err = s.Pool.InBackground(ctx, BackgroundStep{
-		Name: "meaning-vector-attach", Subject: key, GiveWay: meaningVectorGiveWay, Wait: meaningVectorMoveSlice, Hold: -1,
+		Name: "meaning-vector-attach", Subject: key, GiveWay: meaningVectorGiveWay, Wait: meaningVectorMoveSlice,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			return LockOwner(ctx, tx, ProjectOwner(key))
 		},
