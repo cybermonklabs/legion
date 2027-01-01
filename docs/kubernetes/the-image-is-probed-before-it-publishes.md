@@ -147,7 +147,7 @@ The first cybermonklabs/oh-my-pi release that takes that flag is `v18.18.6-sami.
 An older worker `legion` is refused first for its daemon API contract.
 Without an exchange audience, the runtime does not judge `omp-session-id`.
 The runtime also requires `omp-resume-in-cwd=taken` whenever a role the deployment runs is on Oh My Pi.
-Every deployment has one, since the architect runs on Oh My Pi alone.
+A role runs on Oh My Pi unless `worker_backends` names another program for it.
 It refuses `absent`, `unread`, or no `omp-resume-in-cwd` mark, and names the Oh My Pi version where the line carries one.
 Every Oh My Pi resume carries `--resume-in-cwd`, and an Oh My Pi without the flag stops at it, so no resumed role would start.
 The first cybermonklabs/oh-my-pi release that takes the flag is `v18.18.6-sami.20261203-024609`, and the Oh My Pi that this release's `.omp-pin` names takes it.

@@ -1469,12 +1469,12 @@ The project's `default_steps` and the operator's `legion claims spawn` take Legi
 
 A step of a role an issue's plan defines runs at the phase `step`, at the place the task's steps give it.
 It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
-Such a role runs on Oh My Pi.
+Such a role runs on Oh My Pi unless `acp_roles` names the built-in role of its type.
 The daemon puts `roles/pod.md` first and `roles/common.md` last, with the role's own text from its block or file between them.
 For `planning`, `implementation`, `testing` and `review`, the daemon puts the corresponding built-in instructions just before the role's own text.
 These instructions apply within the role's existing authority.
 The rest of the prompt follows as for Legion's roles: the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
-Where the role names a `model`, which must be one `models` lists, its agent runs that model (`--model <model>`); without one, Oh My Pi runs its `default` model role (`--model @default`).
+Where the role names a `model`, which must be one `models` lists, its agent runs that model (`--model <model>`); without one, such a role on Oh My Pi runs its `default` model role (`--model @default`).
 The role acts on GitHub as the implement App where its type is `implementation`, and as the review App for another type or none.
 Under `runtime: kubernetes` an issue pod is built with a launcher and a role Secret for each agent of the issue's plan in force whose name none of Legion's roles has, the agent of a role the plan defines among them.
 An issue pod built before the plan named such an agent runs it once the pod's update round replaces the pod.
@@ -1913,7 +1913,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   take --resume-in-cwd …`, or `boot gate: the daemon could not read whether …`). The refusal
   names the version, or that it could not be read, and the invocation as the daemon shows it
   with `omp_launch_prefix`: the prefix's program and how many arguments follow, never an
-  argument. Every deployment reads it, since the architect runs on Oh My Pi alone. Install an
+  argument. A deployment reads it wherever one of its roles runs on Oh My Pi. Install an
   Oh My Pi that takes the flag (the cybermonklabs/oh-my-pi releases from
   `v18.18.6-sami.20261203-024609`; the one this release's `.omp-pin` names takes it) and point
   `omp_invocation` or `LEGION_OMP_PATH` at it.

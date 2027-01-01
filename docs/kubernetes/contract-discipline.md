@@ -76,7 +76,7 @@ Such a claim keeps its pod and its plugin, served on its old contract, until the
 A plugin-contract change for a Claude Code role in a pod is answered by a new image, never by an install, and `legion config check`, which prints the line under `runtime: kubernetes` alone, says so after its plugin line, naming each role this deployment runs on Claude Code:
 `Claude Code runs <roles>, whose plugin is the worker image's: a plugin-contract
 change for such a role is answered by a new image, not by an install.`
-A role the plan in force of an issue defines runs on Oh My Pi on that issue: it loads both plugins, and a stale-plugin relaunch of its claim installs both, as for any other Oh My Pi role.
+A role the plan in force of an issue defines runs on Oh My Pi on that issue, unless `acp_roles` names the built-in role of its type: it loads both plugins, and a stale-plugin relaunch of its claim installs both, as for any other Oh My Pi role.
 
 The pair the install uses is `runtime.kubernetes.plugins: { pi_legion: <exact version | absolute
 tarball path | http(s) URL>, pi_envoy: <same> }` (both keys together;
