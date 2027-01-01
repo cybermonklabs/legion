@@ -183,7 +183,7 @@ The host saves each part of a `save` whole, before its promise resolves, and `st
   Only the library reads it.
   `start` returns the newest one unchanged, `"none"` where the session never had one, and `"lost"` where the host's record is gone.
 - **Without it nothing of a lost project is shown either.**
-  But a start cannot know that a project was lost while the program was away, and a project that comes back is told as `mail-may-be-missing`, without its name and times.
+  But a start cannot know that a project was lost while the program was away, and a project that only a sign-in showed as lost comes back as `mail-may-be-missing`, without its name and times.
 - **`list`** comes back as `savedList`, and the changes that `answered` names are dropped from `changes`.
 - **`notices`** are lines for the agent, and each comes once: `project-lost` and `project-back` name a project and its times.
 
