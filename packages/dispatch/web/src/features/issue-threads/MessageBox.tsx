@@ -6,7 +6,12 @@ import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../api/client";
 import type { DeliveryCapability, Message } from "../../api/types";
-import { heldField, heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import {
+  armHeldClick,
+  heldField,
+  heldPress,
+  useHeldThroughAnswer,
+} from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../hooks/useSending";
@@ -157,6 +162,7 @@ export function MessageBox({
         <div className={pageComposer.controls}>
           <Button
             data-page-chrome=""
+            onClick={armHeldClick}
             pending={held}
             refused={
               address === undefined
