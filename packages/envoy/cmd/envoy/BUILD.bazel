@@ -79,6 +79,16 @@ go_binary(
 
 # keep
 go_binary(
+    name = "envoy_testhooks_dynamic",
+    testonly = True,
+    embed = [":envoy_lib"],
+    gotags = ["testhooks"],
+    pure = "off",
+    race = "off",
+)
+
+# keep
+go_binary(
     name = "envoy_test_natsprobe",
     testonly = True,
     srcs = ["testdata/natsprobe/main.go"],
@@ -89,9 +99,31 @@ go_binary(
 
 # keep
 go_binary(
-    name = "envoy_test_emptymain",
+    name = "envoy_test_emptymain_static",
     testonly = True,
     srcs = ["testdata/emptymain/main.go"],
+    gotags = ["testhooks"],
+    pure = "on",
+    race = "off",
+)
+
+# keep
+go_binary(
+    name = "envoy_test_emptymain_dynamic",
+    testonly = True,
+    srcs = ["testdata/emptymain/main.go"],
+    gotags = ["testhooks"],
+    pure = "off",
+    race = "off",
+)
+
+# keep
+go_binary(
+    name = "envoy_test_netnsrun",
+    testonly = True,
+    srcs = ["testdata/netnsrun/main.go"],
+    pure = "on",
+    race = "off",
 )
 
 # keep
@@ -121,6 +153,21 @@ _ENVOY_TEST_BINARIES = json.encode([
                 ],
                 "path": "$(rlocationpath :envoy_testhooks)",
             },
+            {
+                "flags": [
+                    "-tags",
+                    "testhooks,netgo,osusergo",
+                ],
+                "path": "$(rlocationpath :envoy_testhooks)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "testhooks",
+                    "-ldflags=-linkmode=external",
+                ],
+                "path": "$(rlocationpath :envoy_testhooks_dynamic)",
+            },
         ],
     },
     {
@@ -132,9 +179,29 @@ _ENVOY_TEST_BINARIES = json.encode([
     },
     {
         "command": "emptymain",
+        "binaries": [
+            {
+                "flags": [
+                    "-tags",
+                    "testhooks,netgo,osusergo",
+                ],
+                "path": "$(rlocationpath :envoy_test_emptymain_static)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "testhooks",
+                    "-ldflags=-linkmode=external",
+                ],
+                "path": "$(rlocationpath :envoy_test_emptymain_dynamic)",
+            },
+        ],
+    },
+    {
+        "command": "netnsrun",
         "binaries": [{
             "flags": [],
-            "path": "$(rlocationpath :envoy_test_emptymain)",
+            "path": "$(rlocationpath :envoy_test_netnsrun)",
         }],
     },
     {
@@ -149,7 +216,10 @@ _ENVOY_TEST_BINARIES = json.encode([
 _ENVOY_TEST_DATA = glob(["testdata/**"]) + [
     ":envoy",
     ":envoy_testhooks",
-    ":envoy_test_emptymain",
+    ":envoy_testhooks_dynamic",
+    ":envoy_test_emptymain_dynamic",
+    ":envoy_test_emptymain_static",
+    ":envoy_test_netnsrun",
     ":envoy_test_natsprobe",
     ":envoy_test_serverprobe",
     ":go_files",
@@ -159,7 +229,7 @@ _ENVOY_TEST_DATA = glob(["testdata/**"]) + [
 ]
 
 # keep
-_STRACE = ["TestHelpSystemCallsUnderStrace"]
+_STRACE = ["TestContractReads"]
 
 go_test(
     name = "envoy_test",
@@ -169,6 +239,7 @@ go_test(
         "compat_test.go",
         "config_test.go",
         "conformance_test.go",
+        "contractreads_linux_test.go",
         "examples_test.go",
         "exits_test.go",
         "frame_test.go",
@@ -216,7 +287,7 @@ go_test(
 # keep
 go_test_part(
     name = "envoy_strace_test",
-    size = "small",
+    size = "medium",
     of = "envoy_test",
     args = [
         "-test.run",
