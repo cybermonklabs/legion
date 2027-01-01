@@ -4248,9 +4248,8 @@ function installRecordRestore(
         session: sessionId,
         row: async () =>
           (await options.client.getInterest(sessionId).catch(undefinedOnNotFound))?.topics,
-        save: async (follows) => {
-          await active.append([active.record("follow-change", follows)])
-        },
+        save: (follows, _followed, may) =>
+          active.appendIf([active.record("follow-change", follows)], may),
         log: (message, error) =>
           sessionStderr(`envoy-channel: ${message} (${messageFor(error)})\n`),
       })

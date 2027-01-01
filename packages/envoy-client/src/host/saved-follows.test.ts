@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { type FollowPayload, hostRecord } from "./records";
-import { savedFollows, takeFollowsOfEnvoyAgent } from "./saved-follows";
+import { type FollowPayload, hostRecord, type MayWrite } from "./records";
+import { type FollowsOfEnvoyAgent, savedFollows, takeFollowsOfEnvoyAgent } from "./saved-follows";
 
 const KEPT = "notifications.team.kept";
 const LEFT = "notifications.team.left";
@@ -15,7 +15,7 @@ const BINDING = { sessionId: "ses_follows", journalId: "ses_follows" };
 const scratch = temporaryDirectories("saved-follows");
 
 /** A session whose plugin saved KEPT and LEFT, and which ran beside `envoy-agent` then. */
-function session(asked: object | string | undefined, saved = true) {
+function session(asked: object | string | undefined, saved = true, savedAt = 1) {
   const file = join(scratch(), "envoy-asked.json");
   const written = (content: object | string, at: number): void => {
     writeFileSync(file, typeof content === "string" ? content : JSON.stringify(content));
@@ -36,7 +36,7 @@ function session(asked: object | string | undefined, saved = true) {
   const view = () => ({
     records: changes.map((change) => ({
       raw: "",
-      record: hostRecord(BINDING, "follow-change", change, 1),
+      record: hostRecord(BINDING, "follow-change", change, savedAt),
     })),
   });
   const logged: string[] = [];
@@ -45,11 +45,12 @@ function session(asked: object | string | undefined, saved = true) {
     logged,
     written,
     changes,
+    view,
     follows: () => savedFollows(view()),
     asked: () => JSON.parse(readFileSync(file, "utf8")) as unknown,
     take: (
       row: readonly string[] | undefined | Error,
-      save = async (change: FollowPayload): Promise<void> => void changes.push(change)
+      save: FollowsOfEnvoyAgent["save"] = async (change) => changes.push(change) > 0
     ) =>
       takeFollowsOfEnvoyAgent(view(), {
         file,
@@ -214,7 +215,7 @@ describe("what a session follows when its plugin runs again after envoy-agent", 
     const isHeld = Promise.withResolvers<void>();
     const late = take([KEPT, NEW], async (change) => {
       await isHeld.promise;
-      changes.push(change);
+      return changes.push(change) > 0;
     });
     await take([KEPT, NEW]);
     changes.push(later);
@@ -254,8 +255,8 @@ describe("what a session follows when its plugin runs again after envoy-agent", 
     const next = { topics: [LEFT], instance: "instance-1" };
 
     await take([KEPT, NEW], async (change) => {
-      changes.push(change);
       written(next, 2);
+      return changes.push(change) > 0;
     });
 
     expect(asked()).toEqual(next);
@@ -302,5 +303,64 @@ describe("what a session follows when its plugin runs again after envoy-agent", 
       logged: 1,
     });
     expect(readFileSync(file, "utf8")).toBe('{"topics":["');
+  });
+
+  describe("where the saved lines change while the row is read", () => {
+    const LATE = "notifications.team.late";
+    const added = (topic: string): FollowPayload => ({
+      operation: "change",
+      added: { topics: [topic] },
+      removed: {},
+    });
+    const saving = (
+      { changes, view }: Pick<ReturnType<typeof session>, "changes" | "view">,
+      meanwhile: (tries: number) => void
+    ) => {
+      let tries = 0;
+      return async (change: FollowPayload, _: readonly string[], may: MayWrite) => {
+        tries += 1;
+        meanwhile(tries);
+        const isSaved = may(view());
+        if (isSaved) changes.push(change);
+        return isSaved;
+      };
+    };
+
+    test("the list is made again in the same start, and holds what another process follows since", async () => {
+      const world = session({ topics: [NEW] });
+      const save = saving(world, (tries) => {
+        if (tries === 1) world.changes.push(added(LATE));
+      });
+      expect(await world.take([KEPT, NEW, LATE], save)).toBeTrue();
+      expect(world.follows().state?.topics).toEqual([INBOX, KEPT, LATE, NEW]);
+      expect(world.asked()).toEqual({ taken_over: true });
+    });
+
+    test("a line that changes no topic refuses nothing", async () => {
+      const world = session({ topics: [NEW] });
+      let tries = 0;
+      const save = saving(world, (count) => {
+        tries = count;
+        world.changes.push({ operation: "change", added: {}, removed: {} });
+      });
+      await world.take([KEPT, NEW], save);
+      expect({ tries, topics: world.follows().state?.topics }).toEqual({
+        tries: 1,
+        topics: [INBOX, KEPT, NEW],
+      });
+    });
+
+    test("a start where the topics change at each try fails, and the file stays for the next one", async () => {
+      const world = session({ topics: [NEW] });
+      const save = saving(world, (tries) => world.changes.push(added(`${LATE}-${tries}`)));
+      await expect(world.take([KEPT], save)).rejects.toThrow("keeps changing the topics");
+      expect(world.asked()).toEqual({ topics: [NEW] });
+    });
+  });
+
+  test("a topic that was saved after envoy-agent wrote its file stays, although the row does not have it yet", async () => {
+    const { take, follows } = session({ topics: [] }, true, 2_000);
+    await take([KEPT]);
+    expect(follows().state?.topics).toEqual([INBOX, KEPT, LEFT]);
   });
 });

@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test"
+import { utimesSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { FOLLOW_NOT_SAVED } from "@legion/envoy-client/delivery-ledger"
 import {
   mockScheduledFileSystem,
@@ -983,4 +985,66 @@ describe("a topic that one process leaves and the other one is asked for", () =>
       end: { row: false, followed: [false, false] },
     })
   })
+})
+
+describe("a topic that one process is asked for while the other one starts after envoy-agent", () => {
+  test.each([
+    ["after that start read the saved list", false, false],
+    ["after that start read the saved list", false, true],
+    ["before that, and the listener's row does not hold it yet", true, false],
+    ["before that, and the listener's row does not hold it yet", true, true],
+  ])(
+    "stays where it is asked for %s (registered late: %p, its process ends: %p)",
+    async (_when, isLate, hasEnded) => {
+      const world = await twoProcesses()
+      const { scheduler, stateDirectory, listener, start, kill, first, one, second, isOnRow } =
+        world
+      const { begin, follow, pass, saved } = world
+      await follow(OTHER_TEAM)
+      kill(second)
+      const askedFile = join(stateDirectory, "envoy-asked.json")
+      writeFileSync(askedFile, JSON.stringify({ session: SESSION, topics: [] }))
+      const writtenAt = first.process.now() / 1_000
+      utimesSync(askedFile, writtenAt, writtenAt)
+      await scheduler.advance(5_000)
+      const third = start("p3", { offset: 3_000 })
+      const registers = isLate
+        ? listener.holdNext(
+            ({ process, op }) => process === "p1" && op === "subscribe",
+            "before-apply",
+          )
+        : undefined
+      const reads = listener.holdNext(
+        ({ process, op }) => process === "p3" && op === "read",
+        "before-apply",
+      )
+      const ask = () => begin(first, "follow-team", () => one.follow([TEAM]))
+      const early = isLate ? await ask() : undefined
+      const { pending } = await act(scheduler, third, "start", () =>
+        third.start(stateDirectory, SESSION, { notifier: new FakeNotifier(), askedFile }),
+      )
+      await reads.reached
+      if (!isLate) await (await ask())()
+      reads.release()
+      const three = await scheduler.drive("p3's start", pending, choicesOf("p3", "write"))
+      registers?.release()
+      await early?.()
+      const savedAtStart = saved(SESSION).state?.topics
+      if (hasEnded) kill(first)
+      for (let beat = 0; beat < 2; beat += 1) {
+        await pass(HEARTBEAT_MS, third, ...(hasEnded ? [] : [first]))
+      }
+      expect({
+        savedAtStart,
+        row: isOnRow(TEAM),
+        followed: (hasEnded ? [three] : [one, three]).map((session) =>
+          session.topics().includes(TEAM),
+        ),
+      }).toEqual({
+        savedAtStart: [OTHER_TEAM, TEAM],
+        row: true,
+        followed: hasEnded ? [true] : [true, true],
+      })
+    },
+  )
 })

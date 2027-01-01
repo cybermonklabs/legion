@@ -9403,6 +9403,7 @@ function installSessionWays(
         save: async (follows, followed) => {
           await later.followedByItself(records, followed);
           await records.save("follow-change", follows);
+          return true;
         },
         log: (message, error) => logger.warn(`envoy: ${message}`, { error: messageFor(error) }),
       });

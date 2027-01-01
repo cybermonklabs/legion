@@ -11,7 +11,13 @@ import { z } from "zod";
 import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
 import { rememberedTopics } from "../stream-topics";
-import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
+import type {
+  FollowLists,
+  FollowPayload,
+  HostRecordPayloads,
+  MayWrite,
+  RecordView,
+} from "./records";
 
 const UNBOUND_STREAM = "legacy-unbound";
 
@@ -227,8 +233,15 @@ export interface FollowsOfEnvoyAgent {
   readonly session: string;
   /** The topics of the listener's row, or undefined where it has none. It throws where the listener does not answer. */
   readonly row: () => Promise<readonly string[] | undefined>;
-  /** Saves the list. `followed` holds the topics that the agent itself followed through `envoy-agent`. */
-  readonly save: (follows: FollowPayload, followed: readonly string[]) => Promise<void>;
+  /**
+   * Saves the list where `may` allows it, and answers whether it did. `followed` holds the topics that the agent
+   * itself followed through `envoy-agent`.
+   */
+  readonly save: (
+    follows: FollowPayload,
+    followed: readonly string[],
+    may: MayWrite
+  ) => Promise<boolean>;
   readonly log: (message: string, error: unknown) => void;
 }
 
@@ -248,8 +261,10 @@ export interface FollowsOfEnvoyAgent {
  */
 export async function takeFollowsOfEnvoyAgent(
   view: Pick<RecordView, "records">,
-  { file, session, row, save, log }: FollowsOfEnvoyAgent
+  host: FollowsOfEnvoyAgent,
+  triesLeft = LIST_TRIES
 ): Promise<boolean> {
+  const { file, session, row, save, log } = host;
   if (file === undefined) return false;
   const read = await readAsked(file);
   if (read === undefined || read.asked?.taken_over) return false;
@@ -296,15 +311,19 @@ export async function takeFollowsOfEnvoyAgent(
   const left = new Set(ending.flatMap(formsOf));
   const inRow = registered && new Set(registered.flatMap(formsOf));
   const isKept = (topic: string): boolean =>
-    topic.startsWith(AGENT_TOPIC_PREFIX) || inRow === undefined || isIn(inRow, topic);
-  const { state, position } = savedFollows(view);
+    topic.startsWith(AGENT_TOPIC_PREFIX) ||
+    inRow === undefined ||
+    isIn(inRow, topic) ||
+    (addedAt.get(topic) ?? 0) > read.writtenAt;
+  const { state, position, addedAt } = savedFollows(view);
   const topics = new Set(
     [...(state?.topics.filter(isKept) ?? []), ...followed].filter((topic) => !isIn(left, topic))
   );
   const dropped = new Set(state?.topics.filter((topic) => !topics.has(topic)));
   const keptOf = (times: Readonly<Record<string, number>>) =>
     Object.fromEntries(Object.entries(times).filter(([topic]) => !dropped.has(topic)));
-  await save(
+  let newest = view;
+  const isSaved = await save(
     {
       operation: "replace",
       takenFrom: read.state,
@@ -319,10 +338,23 @@ export async function takeFollowsOfEnvoyAgent(
         ? {}
         : { since: keptOf(position.follows), ended: position.ended && { ...position.ended } }),
     },
-    followed
+    followed,
+    (now) => {
+      newest = now;
+      return listedIn(now) === listedIn(view);
+    }
   );
+  if (!isSaved && triesLeft === 1) throw new Error("another process keeps changing the topics");
+  if (!isSaved) return takeFollowsOfEnvoyAgent(newest, host, triesLeft - 1);
   await mark();
   return true;
+}
+
+const LIST_TRIES = 5;
+
+function listedIn(view: Pick<RecordView, "records">): string {
+  const { state, position } = savedFollows(view);
+  return JSON.stringify([state, position?.follows, position?.ended]);
 }
 
 const isRole = (topic: string): boolean => topic.startsWith(ROLE_TOPIC_PREFIX);
@@ -333,7 +365,7 @@ function withBase(topic: string): readonly string[] {
   return base.includes(".") && !/[*>]/.test(base) ? [base, topic] : [topic];
 }
 
-type AskedFile = { readonly state: string } & (
+type AskedFile = { readonly state: string; readonly writtenAt: number } & (
   | { readonly asked: z.infer<typeof AskedSchema> }
   | { readonly asked?: undefined; readonly error: unknown }
 );
@@ -348,10 +380,11 @@ async function readAsked(file: string): Promise<AskedFile | undefined> {
     const text = await handle.readFile("utf8");
     const { mtimeNs } = await handle.stat({ bigint: true });
     const state = `${createHash("sha256").update(text).digest("hex")}@${mtimeNs}`;
+    const writtenAt = Number(mtimeNs / 1_000_000n);
     try {
-      return { asked: AskedSchema.parse(JSON.parse(text)), state };
+      return { asked: AskedSchema.parse(JSON.parse(text)), state, writtenAt };
     } catch (error) {
-      return { error, state };
+      return { error, state, writtenAt };
     }
   } finally {
     await handle.close();
