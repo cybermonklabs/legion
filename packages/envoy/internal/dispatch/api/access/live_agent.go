@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -52,7 +53,7 @@ func (s *Server) StartAgentView(ctx context.Context, stream core.LiveStreamer, s
 }
 
 func (s *Server) StartAgentSubscription(ctx context.Context, stream core.LiveStreamer, sub string, sessionID string) core.LiveSubscription {
-	running := runSubscription(ctx, func(ctx context.Context) { s.serveAgentView(ctx, stream, sub, sessionID) })
+	running := s.RunSubscription(ctx, &s.AgentSubscriptions, func(ctx context.Context) { s.serveAgentView(ctx, stream, sub, sessionID) })
 	running.agentExit = &s.NatsExit
 	return running
 }
@@ -76,18 +77,18 @@ func (s *Server) serveAgentView(ctx context.Context, stream core.LiveStreamer, s
 	}
 	viewCtx, stop := context.WithCancel(ctx)
 	ended := make(chan string, 1)
-	go func() {
+	var relaying duty.Work
+	relaying.Go(func() {
 		defer close(ended)
 		if seen {
 			ended <- s.relayAgentConversation(viewCtx, stream, sub, sessionID)
 		} else {
 			holdUnseenAgentView(viewCtx, stream, sub)
 		}
-	}()
+	})
 	defer func() {
 		stop()
-		for range ended {
-		}
+		relaying.Wait()
 	}()
 	for {
 		var reason string
@@ -240,6 +241,8 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 		return "", len(reply.frame) == 0 || send(agentEventReplay, reply.frame)
 	}
 	var retryCtx context.Context
+	var retryWork duty.Work
+	defer retryWork.Wait()
 	var replies chan replayReply
 	if state != replayAnswered {
 		var cancelRetry context.CancelFunc
@@ -280,7 +283,8 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 			if state == replayAnswered {
 				rearm.Next()
 			} else {
-				go func(out chan<- replayReply) { out <- askReplay(retryCtx) }(replies)
+				out := replies
+				retryWork.Go(func() { out <- askReplay(retryCtx) })
 			}
 			continue
 		}

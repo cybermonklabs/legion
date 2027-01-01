@@ -13,12 +13,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -270,8 +270,7 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 	limited := envoy()
 	var mu sync.Mutex
 	answered := make(map[string][]listenerwire.InterestRow, len(subjects))
-	var group errgroup.Group
-	group.SetLimit(writeSubjectsAtOnce)
+	group, _ := duty.NewGroup(limited, writeSubjectsAtOnce)
 	for _, subject := range subjects {
 		group.Go(func() error {
 			interests, err := s.Deps.Envoy.ListInterests(limited, subject)

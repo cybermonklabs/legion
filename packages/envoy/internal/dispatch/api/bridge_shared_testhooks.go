@@ -49,6 +49,7 @@ var AllowedStepForTest = allowedStep
 
 type AskRewriteRunForTest = askRewriteRun
 
+const BackgroundExitWarningForTest = backgroundExitWarning
 const AuthSecondsMetricForTest = authSecondsMetric
 
 const BodyNoneForTest = bodyNone
@@ -583,6 +584,8 @@ func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.SocketAccess }
 
 func ServerSocketCheckBoundForTest(v *server) *time.Duration { return &v.SocketCheckBound }
+
+func ServerSocketHandlersForTest(v *server) *duty.Work { return &v.SocketHandlers }
 
 func ServerStartEventsSubscriptionForTest(v *server, ctx context.Context, stream core.LiveStreamer, sub string, since *int64) core.LiveSubscription {
 	return (&apiaccess.Server{Server: v.Server}).StartEventsSubscription(model.WithSocketReader(ctx, model.ServerReader), stream, sub, since)

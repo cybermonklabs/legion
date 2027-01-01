@@ -33,7 +33,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -432,11 +432,38 @@ func DetachedFrom(ctx context.Context) context.Context {
 	return store.WithoutBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))))
 }
 
-// GoReadWorker runs work in a goroutine of its own, which ReadWorkers counts. Only tests wait on
-// that counter: a shutdown does not. Nothing may stop it, since Go drops the work given to a
-// stopped counter.
-func (s *Server) GoReadWorker(work func()) {
-	s.ReadWorkers.Go(work)
+func OnContextEnd(ctx context.Context, callback func()) func() {
+	return joinedCallback(func(run func()) func() bool { return context.AfterFunc(ctx, run) }, callback)
+}
+
+func joinedCallback(schedule func(run func()) (stop func() bool), callback func()) func() {
+	var running duty.Work
+	running.Begin(1)
+	stop := schedule(func() {
+		defer running.Done()
+		callback()
+	})
+	return func() {
+		running.Stop()
+		if stop() {
+			running.Done()
+		}
+		running.Wait()
+	}
+}
+
+// GoReadWorker runs work on ReadWork, which a shutdown joins. ReadWorkers counts it too, for the tests
+// that wait for the read workers alone: ReadWork also holds work that lasts as long as the server.
+func (s *Server) GoReadWorker(work func()) bool {
+	s.ReadWorkers.Begin(1)
+	if !s.ReadWork.Go(func() {
+		defer s.ReadWorkers.Done()
+		work()
+	}) {
+		s.ReadWorkers.Done()
+		return false
+	}
+	return true
 }
 
 // DefaultMeaningSlots is how many meaning slots a process has where SearchDepsInput.MeaningSlots
@@ -655,6 +682,8 @@ func (s *Server) SignInLogin(r *http.Request) (string, error) {
 func Errorf(code apicode.Code, format string, args ...any) *apicode.Refused {
 	return apicode.Refuse(code, format, args...)
 }
+
+var ErrShuttingDown = Errorf(apicode.ShuttingDown, "the server is shutting down")
 
 func InputErrorf(input string, code apicode.Code, format string, args ...any) *apicode.Refused {
 	return apicode.RefuseInput(input, code, format, args...)

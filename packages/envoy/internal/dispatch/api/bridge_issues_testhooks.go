@@ -43,16 +43,6 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 	return core.ReplayRecovered[T](s.Server, replay)
 }
 
-var RunParentStatusRepairAtBootForTest = func(arg0 apiMoveContext.Context, arg1 apiMoveCore.Deps) (*server, error) {
-	result0, result1 := usecases.RunParentStatusRepairAtBootForAPI(arg0, arg1)
-	return func(state *apiMoveCore.Server) *server {
-		if state == nil {
-			return nil
-		}
-		return &server{Server: state}
-	}(result0), result1
-}
-
 func ServerCloseConfirmingForTest(v *server) *func(ctx context.Context, key string) (done func()) {
 	return &v.CloseConfirming
 }
