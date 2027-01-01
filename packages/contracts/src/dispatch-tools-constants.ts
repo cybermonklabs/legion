@@ -9,7 +9,6 @@ export const ISSUE_COMPONENTS_MODES = ["inherit", "explicit", "none"] as const;
 export const NODE_VISIBILITIES = ["project", "author"] as const satisfies readonly NonNullable<
   GraphNode["visibility"]
 >[];
-export type NodeVisibility = (typeof NODE_VISIBILITIES)[number];
 
 export const DISPATCH_BLOCK_UNITS = 32000;
 
@@ -53,6 +52,10 @@ export function isIssueStatus(value: string): value is IssueStatus {
 export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 
 export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
+
+export const ISSUE_NUMBER_SHAPE = "[1-9][0-9]*";
+
+export const PROJECT_NUMBER_SHAPE = `${PROJECT_KEY_PATTERN.source.slice(1, -1)}-[0-9]+`;
 
 export const PATH_KEEPS_BYTES =
   "--path <file> in the CLI, under a name with a non-Markdown extension. If the name has no extension, use a path that does not end in .md or .markdown. A .md or .markdown name always imports as Markdown. Ignore trailing numeric extensions: rows.jsonl.1 uses .jsonl and Plan v1.2 has no extension";

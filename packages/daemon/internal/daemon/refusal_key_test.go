@@ -63,6 +63,7 @@ var (
 		body: `{"error":"envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to \"notifications.agent.ses_denied\": nats: permissions violation"}`}
 	refusedMessage  = listenerAnswer{name: "400 a field it requires", status: http.StatusBadRequest, body: listenerFieldRequired, refusal: true}
 	refusedTooLarge = listenerAnswer{name: "413 past the max payload", status: http.StatusRequestEntityTooLarge, body: listenerTooLarge, refusal: true}
+	answeredEnded   = listenerAnswer{name: "410 ended unread", status: http.StatusGone, body: listenerEndedUnread}
 	answeredBusDown = listenerAnswer{name: "503", status: http.StatusServiceUnavailable, body: listenerBusDown}
 	answeredMaybe   = listenerAnswer{name: "503 maybe_stored", status: http.StatusServiceUnavailable,
 		body: `{"code":"maybe_stored","error":"envoy: an earlier attempt of this message is still being stored: nats: duplicate message id is in process"}`}
@@ -227,7 +228,6 @@ var refusalRows = []refusalRow{
 	{name: "a role message a project's pause still owes its role", kind: record.OutboxKindRoleMessage, queue: queuePauseHeldRoleMessage, ends: []listenerAnswer{refusedCapability, refusedDenied}},
 	{name: "a merge-conflict notice", kind: record.OutboxKindRoleMessage, queue: queueConflictNotice, heldMessage: true},
 	{name: "an update round's ask", kind: record.OutboxKindUpdateAsk, queue: queueUpdateAsk, ends: []listenerAnswer{refusedUnclaimed, refusedGone}},
-	{name: "the ask of the project release this process runs", kind: record.OutboxKindUpdateAsk, queue: queueReleaseAsk},
 }
 
 func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
@@ -265,22 +265,6 @@ func queueClosedChildNotice(t *testing.T, listener *listenerStandIn) (*outbox, i
 	topic := architectTopic(t, closedReholdRoot)
 	listener.holds(strings.TrimPrefix(topic, notify.RoleTopicPrefix), "ses_live")
 	return r.runner, r.noticeRowID(t), topic
-}
-
-func queueReleaseAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, sup, pool := hookRunner(t, listener.publisher)
-	const release = 7
-	runner.release = releasedMark(t)
-	runner.release.recorded(releaseAskHook{id: release, bound: time.Now().Add(time.Hour), reached: func(claim.Token) {}})
-	tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleTester, State: supervise.StateQueued}); err != nil {
-		t.Fatalf("create the tester's claim: %v", err)
-	}
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: claim.RoleTester, Claim: tester,
-		Round: projectReleaseRound(release), Pod: askedPod, Text: askedText}, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
 }
 
 func runRowAt(t *testing.T, runner *outbox, id int64, after time.Duration) {
@@ -745,6 +729,12 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 								got.Generation, got.Session, generation)
 						}
 						waitWithoutPublishing("while the queued fresh launch has no target session")
+						service.otherHolds(role, "")
+						listener.mu.Lock()
+						delete(listener.holders, role)
+						listener.mu.Unlock()
+						waitWithoutPublishing("while nobody holds the role and the queued fresh launch has no target session")
+						service.otherHolds(role, "ses_other")
 						if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: claim.Token(role), By: supervise.AskedByOperator}); err != nil {
 							t.Fatalf("retry the launch stopped before registration: %v", err)
 						}
@@ -845,10 +835,10 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				}
 				betweenReads = true
 				expireRegistration()
-				if final := machine.Claim(); final.State != supervise.StateFailed || final.Session != "" ||
+				if final := machine.Claim(); final.State != supervise.StateExhausted || final.Session != "" ||
 					final.Generation != initial.Generation || final.FailureCause != supervise.CauseNeverRegistered ||
 					final.Budgets.LaunchFailures != limit {
-					t.Fatalf("after the final registration deadline the launch is %+v, want failed without a target session and its launch budget spent", final)
+					t.Fatalf("after the final registration deadline the launch is %+v, want exhausted without a target session and its launch budget spent", final)
 				}
 				return nil
 			}

@@ -5,34 +5,46 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"io"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
 var gitWaitDelay = 10 * time.Second
 
 // GitCommand is where and how a git command runs: Config goes before the subcommand, Env is the
-// whole environment, and a nil Stdin gives git none.
+// whole environment, a nil Stdin gives git none, and a non-nil Stdout takes what git writes to
+// stdout as git writes it, in place of Run's answer.
 type GitCommand struct {
 	Dir         string
 	Env, Config []string
 	Stdin       []byte
+	Stdout      io.Writer
 }
 
 // Run answers what git wrote to stdout, also beside an error: git merge-tree prints its conflicts
-// and exits 1. The error is ctx's once ctx has ended, else a *GitError.
+// and exits 1. The error is ctx's once ctx has ended, else a *GitError. git runs in a process group
+// of its own, which ends whole with ctx: so no child of git, such as the https helper that holds its
+// connection, outlives a git command that ctx ended.
 func (c GitCommand) Run(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(c.Config), args...)...)
 	cmd.Dir = c.Dir
 	cmd.Env = c.Env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return killGroup(cmd.Process.Pid) }
 	cmd.WaitDelay = gitWaitDelay
 	if c.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
+	if c.Stdout != nil {
+		cmd.Stdout = c.Stdout
+	}
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
@@ -41,6 +53,13 @@ func (c GitCommand) Run(ctx context.Context, args ...string) ([]byte, error) {
 		return stdout.Bytes(), &GitError{Args: args, Cause: err, Message: strings.TrimSpace(stderr.String())}
 	}
 	return stdout.Bytes(), nil
+}
+
+func killGroup(leader int) error {
+	if err := syscall.Kill(-leader, syscall.SIGKILL); !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return os.ErrProcessDone
 }
 
 // GitError is a git command that failed. Its text names Args' subcommand, or no command where Args

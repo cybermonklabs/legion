@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -21,8 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"thread is read whole by a credential holding the person scope, since the conversation is that person's own; " +
 			"every other credential names its session in session= and reads only one whose root targets that session or " +
 			"that it replied in (400 SESSION_REQUIRED, 403 THREAD_FORBIDDEN), a guard against reading another session's " +
-			"conversation by mistake. A credential that names a person, a personal token, is refused a session that a " +
-			"secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH); the deployment's shared " +
+			"conversation by mistake. A credential that names a person, a personal token, is refused a session that now acts for another person (403 ACTOR_SESSION_MISMATCH); the deployment's shared " +
 			"token and a service-account token name no person and are not judged so. An id written short - 8 characters or more of the " +
 			"hex digits and hyphens an id starts with - names the one message that carries it (409 ID_AMBIGUOUS where two " +
 			"or more do). 404 MESSAGE_NOT_FOUND for an id no message has.",
@@ -32,9 +32,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: messageReadV2{}},
 		IDs:   v2MessageIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.MessageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal,
+			core.UndeclaredKeyRefusal, conversationkit.MessageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal,
 			core.ActingSessionMismatchRefusal, core.EnvoyUnreachableRefusal,
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

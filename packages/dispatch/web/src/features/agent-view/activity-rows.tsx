@@ -3,9 +3,9 @@ import type {
   AgentStreamPlanChange,
   AgentStreamToolStatus,
 } from "@legion/contracts/agent-stream-tools";
+import { DisclosureButton } from "@legion/design/ui";
 import { memo, type ReactNode, useContext, useId } from "react";
 
-import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { TruncatedText } from "../../components/TruncatedText";
 import { surfaceMutedHoverBg, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -111,15 +111,19 @@ function useFold(toolCallId: string, part?: "others"): Fold {
 
 function ResultToggle({ fold }: { fold: Fold }): ReactNode {
   return (
-    <DisclosureToggle
-      compact
-      controls={fold.id}
-      expanded={fold.open}
-      label="result"
-      onToggle={fold.flip}
-      testId="agent-tool-result-toggle"
-      textClassName={`text-xs ${textMutedOnCanvas}`}
-    />
+    <span
+      className={`ml-auto flex shrink-0 items-center any-pointer-coarse:min-h-11 ${textMutedOnCanvas}`}
+    >
+      <DisclosureButton
+        aria-controls={fold.id}
+        data-testid="agent-tool-result-toggle"
+        dense
+        onClick={fold.flip}
+        open={fold.open}
+      >
+        result
+      </DisclosureButton>
+    </span>
   );
 }
 
@@ -218,11 +222,7 @@ export function SubagentLines({
       <CallRoot status={status} toolCallId={toolCallId}>
         <div className="flex min-w-0 items-center gap-2">
           <SubagentLine subagent={only} />
-          {children === undefined ? null : (
-            <span className="ml-auto shrink-0">
-              <ResultToggle fold={fold} />
-            </span>
-          )}
+          {children === undefined ? null : <ResultToggle fold={fold} />}
         </div>
         {children === undefined ? null : <Folded fold={fold}>{children}</Folded>}
       </CallRoot>
@@ -236,27 +236,25 @@ export function SubagentLines({
         <TruncatedText className="min-w-0" title={words}>
           <span data-testid="agent-subagents-started">{words}</span>
         </TruncatedText>
-        {children === undefined ? null : (
-          <span className="ml-auto shrink-0">
-            <ResultToggle fold={fold} />
-          </span>
-        )}
+        {children === undefined ? null : <ResultToggle fold={fold} />}
       </div>
       {children === undefined ? null : <Folded fold={fold}>{children}</Folded>}
       <div className="pl-4">
         {drawn(subagents.slice(0, LINES_SHOWN))}
         {hidden.length === 0 ? null : (
           <>
-            <div className="flex min-h-8 min-w-0 items-center">
-              <DisclosureToggle
-                compact
-                controls={others.id}
-                expanded={others.open}
-                label={moreWords(hidden.length)}
-                onToggle={others.flip}
-                testId="agent-subagents-more"
-                textClassName={`text-xs ${textMutedOnCanvas}`}
-              />
+            <div
+              className={`flex min-h-8 min-w-0 items-center any-pointer-coarse:min-h-11 ${textMutedOnCanvas}`}
+            >
+              <DisclosureButton
+                aria-controls={others.id}
+                data-testid="agent-subagents-more"
+                dense
+                onClick={others.flip}
+                open={others.open}
+              >
+                {moreWords(hidden.length)}
+              </DisclosureButton>
             </div>
             <Folded fold={others}>{drawn(hidden)}</Folded>
           </>

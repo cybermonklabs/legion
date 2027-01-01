@@ -54,7 +54,7 @@ func TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction(t *testin
 		}](t, response).PrimaryArtifactID)
 	}
 	request := func(artifactID string) int {
-		return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests",
+		return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/approval-requests",
 			map[string]any{"actor": apitest.SessionActor()}).Code
 	}
 	atOnce := func(targets []string) []int {

@@ -251,6 +251,68 @@ func TestARoleClaimDuringARegistrationKeepsTheRegistrationsProjects(t *testing.T
 	}
 }
 
+// TestARegistrationThatOvertakesARoleClaimKeepsTheEdgesMemory: a registration of the session under
+// another key adds INFRA. An edge listener's memory names INFRA already, and the entry not yet, when a
+// role claim with the session's earlier projects passes its first check. The registration's entry
+// lands before the claim's refresh, so the claim is refused by its second check. The memory names the
+// registration's projects at that moment, and so do the entry, the record and the memory at the end.
+func TestARegistrationThatOvertakesARoleClaimKeepsTheEdgesMemory(t *testing.T) {
+	t.Parallel()
+	c, _ := newClaimCase(t, true)
+	entries := &bucketWriteProbe{}
+	c.reopenSessions(t, entries.wrap)
+	earlier, both := c.token("PRIV"), []string{"INFRA", "PRIV"}
+	first := c.rig.subscribe(t, earlier, accessSession, c.topics("PRIV")...)
+	requireStatus(t, first, http.StatusOK, "the session's first registration")
+	proof := registrationProof(t, first)
+
+	refreshes, lands := make(chan struct{}), make(chan struct{})
+	claims := make(chan *httptest.ResponseRecorder, 1)
+	var sent atomic.Int64
+	var landed atomic.Bool
+	var claim *httptest.ResponseRecorder
+	var during []string
+	entries.set(func() {
+		entries.beforeSend = func(_, key string) error {
+			if key != accessSession {
+				return nil
+			}
+			switch sent.Add(1) {
+			case 1:
+				go func() { claims <- c.claimWith(t, c.rig.caller, earlier, accessSession) }()
+				testwait.Receive(t, "the claim to refresh the session's entry", refreshes)
+			case 2:
+				close(refreshes)
+				<-lands
+			}
+			return nil
+		}
+		entries.after = func(write observedBucketWrite) {
+			if write.key != accessSession || !landed.CompareAndSwap(false, true) {
+				return
+			}
+			close(lands)
+			claim = testwait.Receive(t, "the claim's answer", claims)
+			during, _ = c.rig.relays.delivery.admissions.of(accessSession)
+		}
+	})
+	next := ciphertokentest.NewCaller(t)
+	registered := c.registerProving(t, next, c.tokenOf(next, "eve@example.com", both...), proof, c.topics(both...)...)
+	if claim == nil {
+		t.Fatalf("UNKNOWN: no claim ran while the registration's entry landed: %d %s", registered.Code, registered.Body.String())
+	}
+	requireStatus(t, claim, http.StatusServiceUnavailable, "the claim that the registration overtook")
+	c.requireHolder(t, accessRole, "")
+	if !slices.Equal(during, both) {
+		t.Errorf("as the claim was refused, the edge listener's memory named %v, want the registration's %v", during, both)
+	}
+	requireStatus(t, registered, http.StatusOK, "the registration under another key")
+	want := recordedProjects{entry: both, admitted: both, record: both, entryKnown: true, recordKnown: true}
+	if after := c.recorded(t, true); !after.same(want) {
+		t.Errorf("after the registration the session's projects read %+v, want %+v", after, want)
+	}
+}
+
 func (c *accessCase) keepForRole(t *testing.T, role string) contracts.Envelope {
 	t.Helper()
 	item := newEnvelope("agent", contracts.RoleTopicPrefix+role, "kept for "+role)

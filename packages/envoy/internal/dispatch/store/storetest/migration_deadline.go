@@ -53,7 +53,22 @@ func MigrationBefore(t testing.TB, version int) int {
 // OpenThrough gives t a database of its own that this tree's runner migrated through version alone.
 func OpenThrough(t testing.TB, version int) *store.Store {
 	t.Helper()
-	return OpenFrom(t, fmt.Sprintf("this tree's runner through %d", version), func(databaseURL string) error {
+	return openMigratedWith(t, fmt.Sprintf("this tree's runner through %d", version), func(ctx context.Context, database *store.Store) error {
+		return MigrateThrough(ctx, database, version)
+	})
+}
+
+// OpenWithout gives t a database of its own that has every migration of this tree but the one of version.
+func OpenWithout(t testing.TB, version int) *store.Store {
+	t.Helper()
+	return openMigratedWith(t, fmt.Sprintf("this tree's runner without %d", version), func(ctx context.Context, database *store.Store) error {
+		return MigrateWithout(ctx, database, version)
+	})
+}
+
+func openMigratedWith(t testing.TB, key string, migrate func(context.Context, *store.Store) error) *store.Store {
+	t.Helper()
+	return OpenFrom(t, key, func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
@@ -61,6 +76,6 @@ func OpenThrough(t testing.TB, version int) *store.Store {
 		}
 		WithBuildDeadline(database)
 		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, version)
+		return migrate(ctx, database)
 	})
 }

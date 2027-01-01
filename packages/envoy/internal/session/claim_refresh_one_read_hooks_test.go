@@ -22,13 +22,13 @@ func TestAClaimRefreshThatKeepsTheMachineLeavesTheSessionsOwn(t *testing.T) {
 	ctx := testwait.Context(t)
 	for _, test := range []struct {
 		sessionID string
-		refresh   func(context.Context, string, string, bool) (SessionEntry, bool, ClaimRegistration, error)
+		refresh   func(context.Context, string, string, bool, ...EntryCheck) (SessionEntry, bool, ClaimRegistration, error)
 		want      string
 	}{
 		{"ses_refresh_keeps_machine", r.PutClearingGapKeepingMachine, "own-hub"},
 		{"ses_refresh_names_machine", r.PutClearingGap, "dispatch"},
 	} {
-		if _, _, err := r.PutWithin(ctx, test.sessionID, SessionEntry{MachineID: "own-hub", Projects: []string{"PUB"}, Delivery: DeliveryConsumer, Epoch: "e1", Port: 7}, nil); err != nil {
+		if _, err := r.PutWithin(ctx, test.sessionID, SessionEntry{MachineID: "own-hub", Projects: []string{"PUB"}, Delivery: DeliveryConsumer, Epoch: "e1", Port: 7}, nil); err != nil {
 			t.Fatalf("register %s: %v", test.sessionID, err)
 		}
 		prior, own, registration, err := test.refresh(ctx, test.sessionID, "dispatch", true)
@@ -58,7 +58,7 @@ func TestAClaimRefreshThatKeepsTheMachineLeavesTheSessionsOwn(t *testing.T) {
 	}
 
 	const noKey = "ses_refresh_keeps_no_key"
-	if _, _, err := r.PutWithin(ctx, noKey, SessionEntry{MachineID: "own-hub", Projects: []string{"PUB"}}, nil); err != nil {
+	if _, err := r.PutWithin(ctx, noKey, SessionEntry{MachineID: "own-hub", Projects: []string{"PUB"}}, nil); err != nil {
 		t.Fatalf("register %s: %v", noKey, err)
 	}
 	restore := r.SetStoredByWriterSeamForTest(noKey, SessionEntry{MachineID: "own-hub", Projects: []string{"PUB"}}, true, nil)

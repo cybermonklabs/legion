@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -114,7 +115,7 @@ func (heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry, e
 	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
-func (heldRoles) LastSeen(string) int64 { return 0 }
+func (heldRoles) LastSeen(context.Context, string) int64 { return 0 }
 
 // heardEnvelope is the envelope id the stand-in listener mints for every send to s-heard.
 const heardEnvelope = "envelope-heard-1"
@@ -981,6 +982,7 @@ func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 // state that was taken back.
 func TestTheTraceStatesAnAskAsAReadOfItDoes(t *testing.T) {
 	r := newRig(t)
+	facts.LetRowsDiffer(t, r.database.Pool)
 	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
 	issue, _ := createIssue(t, r, "ACME", "Ask", "An ask.\n")
 	ctx := context.Background()

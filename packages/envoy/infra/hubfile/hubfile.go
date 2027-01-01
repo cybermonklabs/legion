@@ -69,7 +69,7 @@ func SharedConfigMapName(statefulSet string) string { return statefulSet + "-con
 // mounts, also where some of its pods do not have it yet. An error names the object that is missing or
 // wrong, and gives no line of a file.
 func Now(ctx context.Context, client kubernetes.Interface, namespace, statefulSet string) (File, error) {
-	hub, err := statefulSetOf(ctx, client, namespace, statefulSet)
+	hub, err := kubeclient.StatefulSet(ctx, client, namespace, statefulSet)
 	if err != nil {
 		return File{}, err
 	}
@@ -91,6 +91,26 @@ func Of(ctx context.Context, client kubernetes.Interface, hub *appsv1.StatefulSe
 	return file, nil
 }
 
+// ConfigMapOf is the name of the ConfigMap that gives pod its auth.conf. It is read from pod alone, so it
+// says nothing of an object that is missing or wrong.
+func ConfigMapOf(pod corev1.PodSpec) (string, error) {
+	volume, projections, err := configSources(pod)
+	if err != nil {
+		return "", err
+	}
+	var names []string
+	for _, projection := range projections {
+		held := projection.ConfigMap
+		if held != nil && (len(held.Items) == 0 || slices.ContainsFunc(held.Items, func(item corev1.KeyToPath) bool { return path.Clean(item.Path) == authConf })) {
+			names = append(names, held.Name)
+		}
+	}
+	if len(names) != 1 {
+		return "", fmt.Errorf("its volume %q takes %s from %d ConfigMaps, and a hub's from one", volume, authConf, len(names))
+	}
+	return names[0], nil
+}
+
 // OfPods is the file that each pod of the StatefulSet mounts, by the pod's name. A server that the
 // StatefulSet declares and that has no pod is left out.
 //
@@ -107,7 +127,7 @@ func Of(ctx context.Context, client kubernetes.Interface, hub *appsv1.StatefulSe
 // StatefulSet does not count that server, because its owner or its labels are others. Only a list of the
 // pods would show it, which needs the right to list them.
 func OfPods(ctx context.Context, client kubernetes.Interface, namespace, statefulSet string) (map[string]File, error) {
-	hub, err := statefulSetOf(ctx, client, namespace, statefulSet)
+	hub, err := kubeclient.StatefulSet(ctx, client, namespace, statefulSet)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +160,7 @@ func OfPods(ctx context.Context, client kubernetes.Interface, namespace, statefu
 			return nil, fmt.Errorf("the file of the pod %s/%s: %w", namespace, name, err)
 		}
 	}
-	after, err := statefulSetOf(ctx, client, namespace, statefulSet)
+	after, err := kubeclient.StatefulSet(ctx, client, namespace, statefulSet)
 	if err != nil {
 		return nil, err
 	}
@@ -158,14 +178,6 @@ func OfPods(ctx context.Context, client kubernetes.Interface, namespace, statefu
 func controls(hub *appsv1.StatefulSet, pod *corev1.Pod) bool {
 	owner := metav1.GetControllerOf(pod)
 	return owner != nil && owner.UID == hub.UID && owner.Kind == "StatefulSet" && owner.Name == hub.Name
-}
-
-func statefulSetOf(ctx context.Context, client kubernetes.Interface, namespace, name string) (*appsv1.StatefulSet, error) {
-	hub, err := client.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("the StatefulSet %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))
-	}
-	return hub, nil
 }
 
 type reader struct {

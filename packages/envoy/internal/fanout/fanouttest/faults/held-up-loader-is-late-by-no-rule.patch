@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/measure.go b/packages/envoy/internal/fanout/fanouttest/measure.go
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -565,7 +565,7 @@
+ 			case stop != 0 && (ok && logged+slack.Nanoseconds() > stop || !ok && j.terms.LogRead && !j.terms.NoClocks):
+ 				unstored++
+ 			case ok:
+-				loggedAfter = append(loggedAfter, time.Duration(logged-own).Seconds())
++				loggedAfter = append(loggedAfter, time.Duration(logged-sent).Seconds())
+ 			}
+ 		}
+ 	})

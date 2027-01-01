@@ -86,13 +86,13 @@ const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carrie
 // ReviewOrder sorts a document's reviews newest first by the order their events committed: the
 // event sequence each review kept on its document's owner, then, for a review recorded before the
 // sequence was kept, its own time and id. Every review written once migration 0120 committed
-// carries a sequence, whichever release wrote it: this release's QueueReview writes it, and the
+// carries a sequence, whichever release wrote it: this release's queueReview writes it, and the
 // migration's deferred trigger gives one to a review the release before it writes during a
 // rollout or a rollback. A row without one was committed before that migration, so every row that
 // carries a sequence is newer than every row without one, which `nulls last` says. created_at is
 // the review's transaction start, so it places two reviews only when neither carries a sequence.
-// This holds only while QueueReview is the one writer of the table: an insert into or update of
-// artifact_reviews anywhere else in the module could leave a review with no sequence. Its id is
+// This holds only while queueReview is the one function that inserts a review or sets its
+// sequence: another one could leave a review with no sequence. Its id is
 // the table's column, artifact_reviews.id: a bare `id` in an order by names the output column
 // ReviewColumns selects, `id::text`, which orders the same and which no index holds, so
 // artifact_reviews_by_artifact_event_seq could not give the order whole. Every read that orders by

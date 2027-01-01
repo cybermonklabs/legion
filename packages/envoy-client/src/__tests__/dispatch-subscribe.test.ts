@@ -4,7 +4,7 @@ import {
   followedAsk,
   followNoticeText,
   subscriptionCovers,
-  subscriptionRemovedTopics,
+  subscriptionRemoval,
 } from "../dispatch-subscribe";
 
 function notice(details: unknown, topics: readonly string[] | null): string {
@@ -101,7 +101,7 @@ describe("the follow notice", () => {
   });
 });
 
-describe("subscriptionRemovedTopics", () => {
+describe("subscriptionRemoval", () => {
   function envelope(payload: unknown): string {
     return JSON.stringify({ source: "dispatch", payload: JSON.stringify(payload) });
   }
@@ -109,6 +109,7 @@ describe("subscriptionRemovedTopics", () => {
   test("extracts the removed topics from a subscription.removed envelope naming this session", () => {
     const raw = envelope({
       issue_key: "DSP-1",
+      created_at: "2026-12-30T12:00:00Z",
       type: "subscription.removed",
       actor: { kind: "user", id: "alice" },
       payload: {
@@ -118,9 +119,10 @@ describe("subscriptionRemovedTopics", () => {
       },
     });
 
-    expect(subscriptionRemovedTopics(raw, "ses_target")).toEqual([
-      "notifications.dispatch.issue.DSP-1.>",
-    ]);
+    expect(subscriptionRemoval(raw, "ses_target")).toEqual({
+      topics: ["notifications.dispatch.issue.DSP-1.>"],
+      askedAt: Date.UTC(2026, 11, 30, 12),
+    });
   });
 
   test("returns undefined for a removal naming a different session — this event also reaches the issue's own topic, so every other subscriber must ignore it", () => {
@@ -135,7 +137,7 @@ describe("subscriptionRemovedTopics", () => {
       },
     });
 
-    expect(subscriptionRemovedTopics(raw, "ses_other")).toBeUndefined();
+    expect(subscriptionRemoval(raw, "ses_other")).toBeUndefined();
   });
 
   test("returns undefined for a different Dispatch event type", () => {
@@ -146,19 +148,16 @@ describe("subscriptionRemovedTopics", () => {
       payload: {},
     });
 
-    expect(subscriptionRemovedTopics(raw, "ses_target")).toBeUndefined();
+    expect(subscriptionRemoval(raw, "ses_target")).toBeUndefined();
   });
 
   test("returns undefined for a non-dispatch envelope, and for malformed JSON at either layer", () => {
     expect(
-      subscriptionRemovedTopics(JSON.stringify({ source: "agent", payload: "{}" }), "ses_target")
+      subscriptionRemoval(JSON.stringify({ source: "agent", payload: "{}" }), "ses_target")
     ).toBeUndefined();
-    expect(subscriptionRemovedTopics("not json", "ses_target")).toBeUndefined();
+    expect(subscriptionRemoval("not json", "ses_target")).toBeUndefined();
     expect(
-      subscriptionRemovedTopics(
-        JSON.stringify({ source: "dispatch", payload: "not json" }),
-        "ses_target"
-      )
+      subscriptionRemoval(JSON.stringify({ source: "dispatch", payload: "not json" }), "ses_target")
     ).toBeUndefined();
   });
 });

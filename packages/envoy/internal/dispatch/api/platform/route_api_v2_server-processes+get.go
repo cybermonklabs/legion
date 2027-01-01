@@ -8,7 +8,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/server-processes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Method: http.MethodGet, Pattern: "/server-processes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightDeploymentForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "The live server processes of this deployment, from the registry each process writes before it serves " +
@@ -19,10 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
 		Handler:  (&Server{Server: s}).listServerProcesses,
 		Resource: "server-processes", Kind: core.KindCollectionForAPI,
-		Query:       serverProcessesQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[serverProcess]{}},
-		List:        core.ListBoundsForAPI{Whole: true},
-		Refusals:    core.ListRefusals(),
-		RefusalForm: core.RefusalProblem,
+		Query:    serverProcessesQuery{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[serverProcess]{}},
+		List:     core.ListBoundsForAPI{Whole: true},
+		Refusals: core.ListRefusals(),
 	}
 })

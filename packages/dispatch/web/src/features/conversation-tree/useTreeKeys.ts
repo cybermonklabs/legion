@@ -16,7 +16,8 @@ const LETTERS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz"].flatMap((le
 ]);
 
 export interface TreeKeys {
-  readonly acts: Pick<NodeActs, "accept" | "reject" | "say" | "undo" | "undoSteps" | "unsaved">;
+  readonly acts: Pick<NodeActs, "accept" | "reject" | "say" | "undo" | "undoSteps">;
+  readonly unsaved: ReadonlySet<string>;
   readonly editing: false | "proposal" | "own";
   readonly enter: () => void;
   readonly folded: ReadonlySet<string>;
@@ -93,7 +94,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       keys().maySettle &&
       isProposalKind(row.kind) &&
       row.state === "proposed" &&
-      !keys().acts.unsaved.has(row.id)
+      !keys().unsaved.has(row.id)
       ? row
       : undefined;
   };
@@ -248,7 +249,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       label: "Edit the proposal's words",
       run: () => {
         const row = current();
-        if (row !== undefined && keys().mayWrite) keys().startEdit(row);
+        if (row === undefined) keys().enter();
+        else if (keys().mayWrite) keys().startEdit(row);
       },
     },
     {

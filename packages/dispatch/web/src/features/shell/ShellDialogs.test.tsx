@@ -11,6 +11,7 @@ import { issueQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Issue, IssueDetails, Message, Project } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { issue as issueFixture } from "../margin/margin-fixture";
+import { setSelectedIssues } from "../search/bar-scope";
 import { recordRecent } from "../search/recents";
 import { searchAnswer } from "../search/search-fixture";
 import * as loader from "./dialog-parts-loader";
@@ -115,6 +116,9 @@ function Shell({ onOne }: { onOne: () => void }): ReactNode {
       <Link to="/another">Another page</Link>
       <button onClick={() => navigate(-1)} type="button">
         Back
+      </button>
+      <button onClick={() => navigate("/projects/OPS/issues", { replace: true })} type="button">
+        Correct the address
       </button>
       <p data-testid="address">{useLocation().pathname}</p>
       <ShellSearch onClose={() => setSearching(false)} open={searching} />
@@ -722,5 +726,24 @@ test("Search: opened from a block before its code has come, it can still act on 
   } finally {
     editable.remove();
     window.getSelection()?.removeAllRanges();
+  }
+});
+
+test("Search: opened before its code has come, it acts on the page and the selected issues of the press, though the page then corrects its address", async () => {
+  setSelectedIssues(["CORE-1", "CORE-2"]);
+  try {
+    const { address, user } = openPage("Search", "/projects/CORE/issues");
+    await user.keyboard("/");
+    setSelectedIssues([]);
+    await user.click(screen.getByRole("button", { hidden: true, name: "Correct the address" }));
+    expect(address()).toBe("/projects/OPS/issues");
+    const line = () => screen.getByTestId("search-scope");
+    expect(line()).toHaveTextContent("Acting on CORE-1 and CORE-2");
+    await arrives();
+    expect(line()).toHaveTextContent("Acting on CORE-1 and CORE-2");
+    await user.keyboard("{Backspace}");
+    expect(line()).toHaveTextContent("Acting on the project CORE");
+  } finally {
+    setSelectedIssues([]);
   }
 });

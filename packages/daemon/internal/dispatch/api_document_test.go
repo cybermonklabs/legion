@@ -145,7 +145,7 @@ func (d *apiDocument) resolve(schema *apiSchema, at string) resolvedSchema {
 		}
 		resolved.apiSchema = target
 	}
-	resolved.null = slices.Contains(resolved.Type, "null")
+	resolved.null = slices.Contains(resolved.Type, "null") || resolved.takesAnything()
 	var branches []resolvedSchema
 	for _, branch := range slices.Concat(resolved.AnyOf, resolved.OneOf) {
 		if slices.Equal(branch.Type, apiTypes{"null"}) {
@@ -181,6 +181,10 @@ func (d *apiDocument) resolve(schema *apiSchema, at string) resolvedSchema {
 	joined.Type = slices.Compact(joined.Type)
 	joined.name = strings.Join(slices.Compact(names), "|")
 	return joined
+}
+
+func (s *apiSchema) takesAnything() bool {
+	return len(s.Type)+len(s.Enum)+len(s.AnyOf)+len(s.OneOf) == 0
 }
 
 func (s resolvedSchema) kinds() []string {
@@ -477,13 +481,10 @@ func (g goTypes) compare(t reflect.Type, schema *apiSchema, at string, omitted b
 		custom = jsonMarshaler
 	}
 	raw := t.Kind() == reflect.Interface || t != timeType && reflect.PointerTo(t).Implements(custom)
-	if value, ok := g.named.rawValue(at); ok {
-		if raw {
+	if raw {
+		if value, ok := g.named.rawValue(at); ok {
 			g.compare(value, schema, at+" (raw)", true)
 			return
-		}
-		if t != value {
-			g.fault("%s is %s in Go, which is not raw: delete it from rawValues", at, t)
 		}
 	}
 	if !g.write && s.null && !nullable && !raw && !g.named.has(nullReadsAsZero, at) {
@@ -550,6 +551,8 @@ func (g goTypes) own(t reflect.Type, s resolvedSchema, actor bool) {
 		reason = holdsActor
 	case g.named.exported[s.name]:
 		reason = exportedUnused
+	case g.named.joinsExported(s.name):
+		reason = joinsAnswers
 	case g.actor:
 		reason = besideActor
 	}

@@ -4,6 +4,7 @@ package allroutes
 
 import (
 	_ "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	_ "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	_ "github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	_ "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	_ "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -16,4 +17,5 @@ import (
 	_ "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	_ "github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	_ "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	_ "github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 )

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
@@ -41,6 +42,8 @@ type controllerKeeper struct {
 	launchProfile          func(ctx context.Context, token claim.Token, generation uint64) (string, error)
 	sameProfile            uint64
 	ticks                  <-chan time.Time
+	reads                  *appauth.LaunchReads
+	queued                 bool
 }
 
 func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst time.Duration, log *slog.Logger) *controllerKeeper {
@@ -106,13 +109,18 @@ func (k *controllerKeeper) keep() error {
 	}
 	var request supervise.Event
 	state := m.Claim().State
-	if state != supervise.StateFailed {
+	wasQueued := k.queued
+	k.queued = state == supervise.StateQueued
+	if !supervise.IsGone(state) {
 		k.leaveHeld()
 	}
 	switch state {
 	case supervise.StateQueued:
+		if created || !wasQueued {
+			k.reads.Spawn()
+		}
 		request = supervise.RequestSpawn{Claim: token}
-	case supervise.StateFailed:
+	case supervise.StateFailed, supervise.StateExhausted:
 		now := k.now()
 		if k.retryAt.IsZero() {
 			k.backoff = k.retryFirst
@@ -129,11 +137,15 @@ func (k *controllerKeeper) keep() error {
 		retrying := []any{"claim", token, "state", state, "nextRetryAt", k.retryAt}
 		if k.heldReason != "" {
 			retrying = append(retrying, "reason", k.heldReason)
+		} else if parked := k.reads.Parked(); parked != "" {
+			retrying = append(retrying, "reason", parked)
 		}
 		k.log.Warn("controller: retrying the daemon's controller", retrying...)
+		k.reads.Relaunch()
 		request = supervise.RequestRetry{Claim: token}
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		k.retryAt, k.backoff = time.Time{}, 0
+		k.reads.Running()
 		return k.compareProfile(ctx, m)
 	default:
 		return nil

@@ -1,13 +1,7 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { oneForm, RecordReader, requestId } from "./envoy-native-record-reader";
 import { isNativeSessionId } from "./envoy-native-subjects";
-import {
-  compareUtf8,
-  isRandomId,
-  number,
-  objectText,
-  quoted,
-} from "./envoy-native-text";
+import { compareUtf8, isRandomId, number, objectText, quoted } from "./envoy-native-text";
 
 export const SESSION_CALL_REFUSALS = [
   "unavailable",

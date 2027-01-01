@@ -60,7 +60,32 @@ type repositoryRoleHead struct {
 	commit      string
 	expires     time.Time
 	err         error
+	limit       *githubrest.Answer
 	provisional bool
+}
+
+type heldRefusal struct {
+	error
+	answer githubrest.Answer
+}
+
+func (h *heldRefusal) Unwrap() error { return h.error }
+
+func (h *heldRefusal) As(target any) bool {
+	answer, ok := target.(**githubrest.Answer)
+	if ok {
+		*answer = &h.answer
+	}
+	return ok
+}
+
+func (h *repositoryRoleHead) refusalAt(now time.Time) error {
+	if h.limit == nil {
+		return h.err
+	}
+	left := *h.limit
+	left.RetryAfter = h.expires.Sub(now)
+	return &heldRefusal{error: h.err, answer: left}
 }
 
 type roleListing struct {
@@ -116,7 +141,7 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 		}
 		if started.Before(kept.expires) {
 			r.mu.Unlock()
-			return kept.commit, nil
+			return kept.commit, kept.refusalAt(started)
 		}
 	}
 	event := r.pushes[key]
@@ -138,7 +163,15 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 		loading.expires = now.Add(repositoryCacheRecheckWait)
 	}
 	if err != nil && r.heads[key] == loading {
-		delete(r.heads, key)
+		if answer, wait, limited := defaultBranchLimit(err); limited {
+			loading.limit = answer
+			loading.expires = now.Add(wait)
+			err = fmt.Errorf("%w; the daemon reads it again after %s, when GitHub's rate limit ends, or sooner after a push notice for the branch",
+				err, loading.expires.UTC().Format(time.RFC3339))
+			loading.err = err
+		} else {
+			delete(r.heads, key)
+		}
 	}
 	close(loading.done)
 	r.mu.Unlock()

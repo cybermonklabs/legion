@@ -251,12 +251,12 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "message",
-    route: "POST /api/v1/issues/{key}/messages",
+    route: "POST /api/v2/issues/{key}/messages",
     call: (client) => client.message("ACME-1", { body: "A message", actor }),
   },
   {
     method: "agentMessage",
-    route: "POST /api/v1/agents/{session_id}/messages",
+    route: "POST /api/v2/agents/{session_id}/messages",
     call: (client) => client.agentMessage("session-2", { body: "Hello", delivery: "queue" }),
   },
   {
@@ -272,8 +272,13 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "editMessage",
-    route: "PATCH /api/v1/messages/{id}",
+    route: "PATCH /api/v2/messages/{id}",
     call: (client) => client.editMessage("message-1", { body: "Corrected.", actor }),
+  },
+  {
+    method: "deleteMessage",
+    route: "DELETE /api/v2/messages/{id}",
+    call: (client) => client.deleteMessage("message-1", actor),
   },
   {
     method: "deliveryReply",
@@ -302,6 +307,21 @@ const CASES: readonly WriteRowCase[] = [
     method: "renameArtifact",
     route: "PATCH /api/v2/artifacts/{id}",
     call: (client) => client.renameArtifact("doc-1", { name: "Notes.md", actor }),
+  },
+  {
+    method: "deleteArtifact",
+    route: "DELETE /api/v2/artifacts/{id}",
+    call: (client) => client.deleteArtifact("doc-1", actor),
+  },
+  {
+    method: "followAsk",
+    route: "PUT /api/v2/asks/{id}/followers/{session_id}",
+    call: (client) => client.followAsk("ask-1", "session-1", actor),
+  },
+  {
+    method: "unfollowAsk",
+    route: "DELETE /api/v2/asks/{id}/followers/{session_id}",
+    call: (client) => client.unfollowAsk("ask-1", "session-1", actor),
   },
   {
     method: "resolveComment",
@@ -374,75 +394,6 @@ const CASES: readonly WriteRowCase[] = [
     method: "restoreArtifact",
     route: "POST /api/v2/artifacts/{id}/restores",
     call: (client) => client.restoreArtifact("doc-1", actor),
-  },
-  {
-    method: "invokeLens",
-    route: "POST /api/v2/issues/{key}/lenses",
-    call: (client) =>
-      client.invokeLens("ACME-1", { actor, on: "dispatch://ACME-1/spec", kind: "pre-mortem" }),
-  },
-  {
-    method: "addLensFinding",
-    route: "POST /api/v1/issues/{key}/nodes/{id}/findings",
-    call: (client) =>
-      client.addLensFinding("ACME-1", "lens/00000000-0000-4000-8000-000000000001", {
-        actor,
-        text: "A finding.",
-      }),
-  },
-  {
-    method: "writeRisk",
-    route: "POST /api/v1/issues/{key}/risks",
-    call: (client) =>
-      client.writeRisk("ACME-1", {
-        actor,
-        lens: "dispatch://lens/00000000-0000-4000-8000-000000000001",
-        heading: "Timeout",
-        early_warning: "Slow responses",
-        prevention: "Bound statements",
-      }),
-  },
-  {
-    method: "writeConstraint",
-    route: "POST /api/v1/issues/{key}/constraints",
-    call: (client) =>
-      client.writeConstraint("ACME-1", {
-        actor,
-        standard: "RFC 9110",
-        reference: "section 15",
-      }),
-  },
-  {
-    method: "writePointer",
-    route: "POST /api/v1/issues/{key}/nodes/{id}/pointers",
-    call: (client) =>
-      client.writePointer("ACME-1", "risk/00000000-0000-4000-8000-000000000001", {
-        actor,
-        kind: "prevented_by",
-        action: "append",
-        to: "dispatch://ACME-1/spec#b-k1",
-      }),
-  },
-  {
-    method: "writeNodeState",
-    route: "POST /api/v1/issues/{key}/nodes/{id}/state",
-    call: (client) =>
-      client.writeNodeState("ACME-1", "ACME-1/spec#r1", { actor, state: "proposed" }),
-  },
-  {
-    method: "settleNode",
-    route: "POST /api/v1/issues/{key}/nodes/{id}/settle",
-    call: (client) => client.settleNode("ACME-1", "ACME-1/spec#r1", { actor }),
-  },
-  {
-    method: "convertPremortem",
-    route: "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
-    call: (client) =>
-      client.convertPremortem("ACME-1", "premortem", {
-        actor,
-        prevented_by: [],
-        dry_run: true,
-      }),
   },
 ];
 

@@ -94,7 +94,9 @@ type preparedPullChecker interface {
 	CheckPreparedPull(context.Context, string, dispatch.PreparedPullCheck) (dispatch.PreparedPullAnswer, error)
 }
 
-func (w *workflowRuntime) keepPreparedTaskBranches(ctx context.Context, issue, team string, stage *store.TaskWorkflowImportStage, input *dispatch.TaskWorkflowImport) error {
+func (w *workflowRuntime) keepPreparedTaskBranches(ctx context.Context, issue, team string, stage *store.TaskWorkflowImportStage,
+	input *dispatch.TaskWorkflowImport, askDispatch bool,
+) error {
 	var archived retainedTaskPlan
 	if err := json.Unmarshal(stage.Legacy, &archived); err != nil {
 		return err
@@ -163,6 +165,12 @@ func (w *workflowRuntime) keepPreparedTaskBranches(ctx context.Context, issue, t
 		check, err := live.preparedCheck(issue, current, w.repositories)
 		if err != nil {
 			return err
+		}
+		if !askDispatch {
+			if _, err := importedPreparedInputs(input, ref, definitions, check.Inputs); err != nil {
+				return fmt.Errorf("prepare retained task %s of %s: %w", saved.ID, issue, err)
+			}
+			continue
 		}
 		checker, ok := w.dispatch.(preparedPullChecker)
 		if !ok {

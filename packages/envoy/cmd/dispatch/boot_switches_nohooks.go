@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -17,6 +18,8 @@ import (
 func (bootTestSettings) skipsEmbedder() bool { return false }
 
 func (bootTestSettings) poolOptions() []store.OpenOption { return nil }
+
+func (bootTestSettings) storeOptions() []store.OpenOption { return nil }
 
 func (bootTestSettings) afterPoolOpen(*store.Pool) {}
 
@@ -34,6 +37,8 @@ func (bootTestSettings) firstCIReconcileTick(tick duty.FirstTick) duty.FirstTick
 
 func (bootTestSettings) beforeArchitectureImport(context.Context, *architecture.Importer, duty.Leases, time.Duration) {
 }
+
+func (bootTestSettings) ciRepairWaits() cievents.Waits { return cievents.DefaultWaits }
 
 func (bootTestSettings) mergeBotIntervals() mergebot.Intervals { return mergebot.Intervals{} }
 

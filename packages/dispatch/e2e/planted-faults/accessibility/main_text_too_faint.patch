@@ -9,7 +9,7 @@ palette).
 --- a/packages/dispatch/web/src/styles.css
 +++ b/packages/dispatch/web/src/styles.css
 @@ -1586,6 +1586,11 @@
-   padding: 0.6666667em 1em;
+   padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3);
  }
  
 +/* Planted fault (INFRA-8839 B5): every page's main text is too faint to read in light. */

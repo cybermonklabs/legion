@@ -32,6 +32,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["issue-update", "issue blocker add", "issue blocker remove"],
   },
   { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/close", commands: ["issue-update"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
   { method: "DELETE", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/asks", commands: ["ask"] },
@@ -67,11 +68,11 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   },
   { method: "PATCH", pattern: "/api/v1/comments/{id}", commands: ["edit-comment"] },
   { method: "DELETE", pattern: "/api/v1/comments/{id}", commands: ["delete-comment"] },
-  { method: "PATCH", pattern: "/api/v1/messages/{id}", commands: ["edit-message"] },
-  { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-message"] },
+  { method: "PATCH", pattern: "/api/v2/messages/{id}", commands: ["edit-message"] },
+  { method: "DELETE", pattern: "/api/v2/messages/{id}", commands: ["delete-message"] },
   {
     method: "POST",
-    pattern: "/api/v1/issues/{key}/messages",
+    pattern: "/api/v2/issues/{key}/messages",
     commands: ["message", "issue-update"],
   },
   { method: "POST", pattern: "/api/v1/messages/{id}/reply", commands: ["message"] },
@@ -86,7 +87,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["message", "comment"],
   },
   { method: "POST", pattern: "/api/v1/comments/{id}/direct-replies", commands: ["comment"] },
-  { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
+  { method: "POST", pattern: "/api/v2/agents/{session}/messages", commands: ["send-to-agent"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/edits", commands: ["doc-edit"] },
   { method: "PATCH", pattern: "/api/v1/artifacts/{id}", commands: ["artifact-rename"] },
   { method: "PATCH", pattern: "/api/v2/artifacts/{id}", commands: ["artifact-rename"] },
@@ -111,24 +112,11 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
   { method: "POST", pattern: "/api/v2/deploys", commands: ["deploy"] },
   { method: "POST", pattern: "/api/v2/issues/{key}/handoffs", commands: ["handoff-write"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/lenses", commands: ["lens"] },
-  { method: "POST", pattern: "/api/v2/issues/{key}/lenses", commands: ["lens"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/findings", commands: ["finding"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/risks", commands: ["risk"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/constraints", commands: ["constraint"] },
   {
     method: "POST",
     pattern: "/api/v2/issues/{key}/node-operations",
     commands: ["requirement", "check"],
     showAllProxyCommands: true,
-  },
-  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/pointers", commands: ["pointer"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/state", commands: ["state"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/settle", commands: ["settle"] },
-  {
-    method: "POST",
-    pattern: "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
-    commands: ["premortem-convert"],
   },
   { method: "POST", pattern: "/api/v1/issues/{key}/artifacts", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/artifacts", commands: ["artifact"] },
@@ -178,8 +166,6 @@ const V1_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
     ["/api/v1/projects/{key}/proven-sessions", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/legion/daemon", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", ["PUT", "DELETE"]],
-    ["/api/v1/settings/new-issue", ["PUT", "DELETE"]],
-    ["/api/v1/settings/delivery", ["PUT"]],
   ] as const
 ).flatMap(([pattern, methods]) =>
   methods.map((method) => ({ method, pattern, commands: ["config"] }))
@@ -204,10 +190,22 @@ const V1_PROJECT_WRITE_ROUTES: readonly WriteRoute[] = [
   },
 ];
 
+const V1_MESSAGE_WRITE_ROUTES: readonly WriteRoute[] = [
+  {
+    method: "POST",
+    pattern: "/api/v1/issues/{key}/messages",
+    commands: ["message", "issue-update"],
+  },
+  { method: "PATCH", pattern: "/api/v1/messages/{id}", commands: ["edit-message"] },
+  { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-message"] },
+  { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
+];
+
 export const WRITE_ROUTES: readonly WriteRoute[] = [
   ...SETTING_WRITE_ROUTES,
   ...V1_SETTING_WRITE_ROUTES,
   ...V1_PROJECT_WRITE_ROUTES,
+  ...V1_MESSAGE_WRITE_ROUTES,
   ...NAMED_WRITE_ROUTES,
 ];
 

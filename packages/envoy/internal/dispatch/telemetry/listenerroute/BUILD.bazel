@@ -1,0 +1,82 @@
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+
+# keep
+_PARTS = 8
+
+# keep
+_EVENT_STORE = ["TestOneRecordThroughTheListenerPart%d" % (part + 1) for part in range(_PARTS)]
+
+go_test(
+    name = "listenerroute_test",
+    size = "small",
+    srcs = [
+        "event_store_route_test.go",
+        "main_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_EVENT_STORE),
+    ],  # keep
+    data = [
+        "//packages/envoy/cmd/listener:listener_test_alone",
+        "//packages/envoy/internal/dispatch/telemetry:testdata",
+    ],  # keep
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "envoy-listener",
+            "binaries": [{
+                "flags": [
+                    "-ldflags",
+                    "-X main.publishAckWaitBuild=1h0m0s -X main.consumerAckWaitBuild=2h0m0s -X main.storeRequestWaitBuild=2h0m0s -X main.sendRequestBudgetBuild=2h0m0s",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_alone)",
+            }],
+        }),
+    },  # keep
+    race = "on",  # keep
+    deps = [
+        "//packages/envoy/consumernames",
+        "//packages/envoy/envoybus/envoybustest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerservertest",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/topicmatch",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "event_store_containers_test_part_1",
+    size = "small",
+    timeout = "short",
+    of = "listenerroute_test",
+    args = [
+        "-test.run",
+        anchored(_EVENT_STORE[:1]),
+    ],
+    deadline = 60,
+    services = [
+        "clickhouse_migrated",
+        "nats_event_store",
+    ],
+    shared_inner = True,
+)
+
+# keep
+[
+    go_test_part(
+        name = "event_store_containers_test_part_%d" % (part + 1),
+        of = "event_store_containers_test_part_1",
+        args = [
+            "-test.run",
+            anchored([_EVENT_STORE[part]]),
+        ],
+        shared = True,
+    )
+    for part in range(1, _PARTS)
+]

@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: referencedByCountV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: referencedByCountV2{}},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, referenceInvalidRefusal, core.ActingSessionMismatchRefusal,
+			core.UndeclaredKeyRefusal, referenceInvalidRefusal, referencedByIncompleteRefusal, core.ActingSessionMismatchRefusal,
 			{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
 		},
 	}

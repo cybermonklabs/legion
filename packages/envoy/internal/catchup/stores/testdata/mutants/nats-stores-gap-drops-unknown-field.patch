@@ -1,0 +1,14 @@
+# nats-stores-gap-drops-unknown-field: a gap goes back into the record without the fields that this build does not know.
+# package: ./internal/catchup/stores/
+# must fail: TestAStoredGapKeepsWhatThisBuildDoesNotKnow
+--- a/packages/envoy/internal/catchup/stores/session_values.go
++++ b/packages/envoy/internal/catchup/stores/session_values.go
+@@ -36,7 +36,7 @@
+ // MarshalJSON writes the unknown fields back beside the known ones.
+ func (g StoredGap) MarshalJSON() ([]byte, error) {
+ 	type plain StoredGap
+-	return jsonobject.EncodeFrom(g.fields, plain(g))
++	return jsonobject.EncodeFrom(nil, plain(g))
+ }
+ 
+ func (g StoredGap) malformed() bool {
