@@ -87,6 +87,7 @@ func TestDirectSendActsOnEachAnswer(t *testing.T) {
 		{name: "connected, and the stream holds it already", answer: connected, stream: []streamAnswer{{ack: envoybus.StoredAck{Sequence: 3, Duplicate: true}}}, stored: 1, asked: 1, want: SendResult{State: SendStateConnected, Duplicate: true}},
 		{name: "stopped", answer: outcome(listenerwire.DispatchOutcomeStopped), stored: 1, asked: 1, want: SendResult{State: SendStateStopped}},
 		{name: "stopped, for a session that is connected only", change: func(s *SendInput) { s.ConnectedOnly = true }, answer: outcome(listenerwire.DispatchOutcomeStopped), asked: 1, text: "the session is stopped", final: true},
+		{name: "stopped, for a session that is connected only, and the message is stored", change: func(s *SendInput) { s.ConnectedOnly = true }, answer: listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeStopped, Stored: true}, stream: []streamAnswer{{ack: envoybus.StoredAck{Sequence: 3, Duplicate: true}}}, stored: 1, asked: 1, want: SendResult{State: SendStateStopped, Duplicate: true}},
 		{name: "handed_off", answer: outcome(listenerwire.DispatchOutcomeHandedOff), asked: 1},
 		{name: "unknown", answer: words(listenerwire.DispatchOutcomeUnknown, "no live session ses_target"), asked: 1, is: []error{ErrNotFound}, text: "no live session ses_target"},
 		{name: "refused", answer: words(listenerwire.DispatchOutcomeRefused, "the session does not take steer"), asked: 1, text: "the session does not take steer", final: true},

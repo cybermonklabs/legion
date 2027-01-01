@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -183,7 +184,7 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 			var read legionEntryRead
 			got, err := decideSend(ctx, rig.deps, &target, sendDuty{
 				address: row.sessionID, subject: item.Topic, payload: cmp.Or(row.payload, item.Payload), read: &read,
-				handOff: legionHandOff(rig.deps, row.sessionID, item.Topic, item, &read),
+				handOff: legionHandOff(rig.deps, &target, item.Topic, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(row.sessionID)), item, &read),
 			})
 			if err != nil || got != row.want {
 				t.Fatalf("a send to %s is decided %+v (%v), want %+v", row.sessionID, got, err, row.want)
@@ -1008,6 +1009,110 @@ func TestAResolvedHandOffThatTheStreamMayHoldSaysSo(t *testing.T) {
 				t.Errorf("the route answers the same send %d %s, want it to say %s: %t", routed.status, routed.raw, listenerwire.CodeMaybeStored, doubt)
 			}
 		})
+	}
+}
+
+// storeCopy stores item for sessionID as Dispatch does.
+func (rig *endpointsRig) storeCopy(ctx context.Context, item contracts.Envelope, sessionID string) error {
+	subject, _, err := contracts.DispatchSessionCopyNames("INFRA", sessionID)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	_, err = rig.harness.client.PublishRetained(ctx, subject, data, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(sessionID)))
+	return err
+}
+
+func TestTheResolveDecidesNothingAgainForAMessageThatIsStored(t *testing.T) {
+	t.Parallel()
+	const agent, returned, raced = "ses_stored_agent", "ses_stored_returned", "ses_stored_raced"
+	const stopped, running, outside = "ses_stored_stopped", "ses_stored_running", "ses_stored_outside"
+	const connected, handedOff = listenerwire.DispatchOutcomeConnected, listenerwire.DispatchOutcomeHandedOff
+	rig := newEndpointsRig(t)
+	agents := withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
+	for index, sessionID := range []string{returned, raced} {
+		putLegionAgent(t, agents, legionAgentEntry(sessionID, fmt.Sprintf("INFRA-%d", 205+index), "implementer"))
+	}
+	for _, sessionID := range []string{stopped, running, outside} {
+		rig.register(t, sessionID, deliveryModes(nil))
+	}
+	rig.stop(t, stopped)
+	rig.standIn(t, running)
+	var storedFirst atomic.Pointer[contracts.Envelope]
+	rig.deps.handoff.retain = func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error) {
+		if item := storedFirst.Load(); item != nil {
+			if err := rig.storeCopy(ctx, *item, raced); err != nil {
+				t.Errorf("store a copy for %s: %v", raced, err)
+			}
+		}
+		return rig.harness.client.PublishRetained(ctx, subject, data, msgID)
+	}
+	rig.serve(t)
+	repeat := func(outcome string) map[string]any { return map[string]any{"outcome": outcome, "stored": true} }
+
+	for _, row := range []struct {
+		name, sessionID string
+		changed         map[string]any
+		want            map[string]any
+	}{
+		{"a stopped Legion agent", agent, nil, repeat(listenerwire.DispatchOutcomeStopped)},
+		{"a stopped session, connected_only", stopped, map[string]any{"connected_only": true}, repeat(listenerwire.DispatchOutcomeStopped)},
+		{"a running session", running, nil, repeat(connected)},
+		{"a session outside the item's private project", outside, map[string]any{"project": "PRIV"}, map[string]any{"outcome": listenerwire.DispatchOutcomeOutsideProjects}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			item := dispatchItem(row.sessionID)
+			if err := rig.storeCopy(testwait.Context(t), item, row.sessionID); err != nil {
+				t.Fatalf("store a copy for %s: %v", row.sessionID, err)
+			}
+			requireSameJSON(t, "the send to "+row.sessionID, rig.resolve(t, resolveRequest(item, row.sessionID, row.changed)), row.want)
+			rig.requireHandoffs(t, row.sessionID, 0)
+		})
+	}
+	t.Run("a hand-off, and the agent runs again", func(t *testing.T) {
+		request := resolveRequest(dispatchItem(returned), returned)
+		requireSameJSON(t, "the first try", rig.resolve(t, request), map[string]any{"outcome": handedOff})
+		rig.register(t, returned, deliveryModes(nil))
+		rig.standIn(t, returned)
+		requireSameJSON(t, "the next try", rig.resolve(t, request), repeat(handedOff))
+		rig.requireHandoffs(t, returned, 1)
+		rig.requireOutcome(t, "control: another message", resolveRequest(dispatchItem(returned), returned), connected)
+	})
+	t.Run("a copy that is stored after the look", func(t *testing.T) {
+		item := dispatchItem(raced)
+		storedFirst.Store(&item)
+		requireSameJSON(t, "the send to "+raced, rig.resolve(t, resolveRequest(item, raced)), repeat(listenerwire.DispatchOutcomeStopped))
+		rig.requireHandoffs(t, raced, 0)
+	})
+}
+
+func TestTheResolveIsUnavailableWhereItsLookForAStoredMessageIsNotAnswered(t *testing.T) {
+	t.Parallel()
+	const running = "ses_unanswered_look"
+	rig := newEndpointsRig(t)
+	rig.register(t, running, deliveryModes(nil))
+	rig.standIn(t, running)
+	relay, held := startListenerRelay(t, rig.url), clocktest.New(time.Unix(0, 0))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), answeredRequests(t), bus.WithPublishAcknowledgementClock(held))
+	if err != nil {
+		t.Fatalf("connect the listener through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig.deps.client = client
+	item := dispatchItem(running)
+	relay.arm(" "+bus.ExceptionTopicPrefix+item.Topic+" ", 1)
+	request := endpointRequest(t, "req-1", resolveRequest(item, running))
+	answered := make(chan endpointCall, 1)
+	go func() {
+		answered <- serveDispatchEndpoint(testwait.Context(t), rig.deps, rig.harness.config.logger, newEndpointCall(native.DispatchEndpointSendsResolve, request), request)
+	}()
+	testwait.Receive(t, "the relay to hold the look", relay.swallowed)
+	held.Advance(bus.PublishBound)
+	if call := testwait.Receive(t, "the resolve to end", answered); call.outcome != listenerwire.DispatchOutcomeUnavailable || call.reason != listenerwire.DispatchUnavailableFailed {
+		t.Fatalf("the send is answered %s %s (%s), want %s with the reason %s", call.outcome, call.reason, call.failure, listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
 	}
 }
 

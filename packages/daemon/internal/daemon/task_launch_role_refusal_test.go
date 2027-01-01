@@ -31,19 +31,20 @@ func TestSelectedCustomRolesAttestTheImplementation(t *testing.T) {
 	const checkerPrompt = "Check the implementation using the repository's procedure."
 	const taskText = "Inspect the output of the build."
 	for _, tc := range []struct {
-		name      string
-		role      claim.Role
-		planModel string
-		repoModel string
-		repoType  string
-		reason    string
+		name       string
+		role       claim.Role
+		planModel  string
+		repoModel  string
+		repoType   string
+		removeRole bool
+		reason     string
 	}{
 		{name: "plan/available", role: "prober", planModel: listed},
 		{name: "plan/model unavailable", role: "prober", planModel: unlisted, reason: `uses unavailable model "` + unlisted + `"`},
 		{name: "plan/undefined", role: "prober", reason: "is undefined"},
 		{name: "repository/available", role: "checker", repoModel: listed},
 		{name: "repository implementation attester", role: "checker", repoModel: listed, repoType: "implementation"},
-		{name: "repository/undefined checker", role: "checker", reason: "is undefined"},
+		{name: "repository/undefined checker", role: "checker", repoModel: listed, removeRole: true, reason: "is undefined"},
 		{name: "repository/model unavailable", role: "checker", repoModel: unlisted, reason: `uses unavailable model "` + unlisted + `"`},
 		{name: "repository/undefined prober", role: "prober", repoModel: listed, reason: "is undefined"},
 	} {
@@ -55,6 +56,13 @@ func TestSelectedCustomRolesAttestTheImplementation(t *testing.T) {
 				if tc.repoModel != "" {
 					body := fmt.Sprintf("---\ntype: %s\nmodel: %s\n---\n%s\n", cmp.Or(tc.repoType, "testing"), tc.repoModel, checkerPrompt)
 					r.repo.Commit(t, "main", map[string]string{repositoryRolePath("checker"): body}, "Define the repository checker")
+				}
+				if tc.removeRole {
+					dir := t.TempDir()
+					r.git.Run(dir, "git", "clone", "--quiet", "--branch", "main", r.repo.Dir(), ".")
+					r.git.Run(dir, "git", "rm", "--", repositoryRolePath(tc.role))
+					r.git.Run(dir, "git", "commit", "--quiet", "-m", "Remove the repository checker")
+					r.git.Run(dir, "git", "push", "--quiet", "origin", "HEAD:refs/heads/main")
 				}
 			})
 			base := r.repo.Head(t, "main")
@@ -88,13 +96,24 @@ Build the change.
 				!slices.Equal(definition.Attests, []string{"build"}) {
 				t.Fatalf("the selected %s task must both need and attest build: %+v", tc.role, definition)
 			}
+			if build := slices.IndexFunc(view.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == "build" }); build < 0 {
+				t.Fatalf("the selected plan lacks build: %+v", view.Plan.Tasks)
+			}
 			requireTaskNotStarted(r, view, "check")
 			approveTypedPlan(r)
 
 			work := takeAttestationTask(r, client, "build", claim.RoleImplementer, base, 0)
 			requireTaskNotStarted(r, readTypedPlan(t, client, r.key), "check")
 			head := r.repo.Commit(t, "checked-build", map[string]string{"work.txt": "built change\n"}, "Build the change")
-			finished := work.submit(t, client, report.Facts{Summary: "The build produced the expected output.", Commit: head, Body: "{}"})
+			workFacts := report.Facts{Summary: "The build produced the expected output.", Commit: head, Body: "{}"}
+			if tc.reason == "" && tc.repoType != "implementation" {
+				approveAttestationCheck(r)
+				_, pull := attestationPull(r, "checked-build", head, base)
+				workFacts.PullRequest = &report.ResultPullRequest{Repository: liveRepo, Number: pull}
+				recordAttestationCheck(r, head, "pass")
+				awaitAttestationCheck(r, client, head, "yes", "")
+			}
+			finished := work.submit(t, client, workFacts)
 			work.worker.endTurn()
 
 			if tc.reason != "" {
@@ -145,27 +164,42 @@ Build the change.
 			if launch.Model != listed || err != nil || !strings.Contains(prompt, wantPrompt) {
 				t.Fatalf("%s model = %q and prompt = %q (%v), want %q and %q", tc.role, launch.Model, prompt, err, listed, wantPrompt)
 			}
-			if !strings.Contains(check.message, taskText) || !strings.Contains(check.message, finished.Summary) {
-				t.Fatalf("%s task prompt lacks the task text or implementation report: %q", tc.role, check.message)
+			if !strings.Contains(check.message, " of "+r.key+" as "+string(tc.role)+".") ||
+				!strings.Contains(check.message, taskText) || !strings.Contains(check.message, finished.Summary) {
+				t.Fatalf("%s task prompt lacks the issue, task text or implementation report: %q", tc.role, check.message)
 			}
+			facts := report.Facts{Summary: "The implementation passes", Commit: head, Verdict: "pass"}
 			if tc.repoType == "implementation" {
 				saved, found, err := r.st.ReadClaim(t.Context(), check.worker.token)
 				if err != nil || !found || saved.SessionRun.RoleType != "implementation" {
 					t.Fatalf("the session lost its repository role type: %+v, found %t, error %v", saved.SessionRun, found, err)
 				}
 				_, pull := attestationPull(r, "checked-build", head, base)
-				receipt := check.submit(t, client, report.Facts{
-					Summary: "The implementation passes", Commit: head, Verdict: "pass",
-					PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull},
-				})
-				view = readTypedPlan(t, client, r.key)
-				requireAttestationResult(t, view, "check", receipt)
-				checked := attestationAttempt(t, view, check.start.Run)
-				if checked.RoleType != string(stepplan.TypeReview) || !slices.Contains(checked.Independent, attestationAttempt(t, view, finished.Run).TaskKey) ||
-					slices.ContainsFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
-						return slot.Serves != nil && *slot.Serves == checked.TaskKey
-					}) {
-					t.Fatalf("the repository attester's pass must count for build without adding duties: %+v", checked)
+				facts.PullRequest = &report.ResultPullRequest{Repository: liveRepo, Number: pull}
+			}
+			receipt := check.submit(t, client, facts)
+			check.worker.endTurn()
+			view = readTypedPlan(t, client, r.key)
+			requireAttestationResult(t, view, "check", receipt)
+			checked := attestationAttempt(t, view, check.start.Run)
+			wantType := string(stepplan.TypeTesting)
+			if tc.repoType == "implementation" {
+				wantType = string(stepplan.TypeReview)
+			}
+			if len(attempt.Launches) != 1 || attempt.Launches[0].RoleType != wantType || checked.RoleType != attempt.Launches[0].RoleType {
+				t.Fatalf("checker types at launch and settlement = %+v and %q, want %q at both", attempt.Launches, checked.RoleType, wantType)
+			}
+			if want := []string{attestationAttempt(t, view, finished.Run).TaskKey}; !slices.Equal(checked.Independent, want) {
+				t.Fatalf("checker independently passed %v, want %v", checked.Independent, want)
+			}
+			for _, slot := range view.Tasks {
+				if slot.Role == "merger" && (slot.Ready || slot.LaunchReady || slot.Attempt != "") {
+					t.Fatalf("custom plan without a merge started or offered a merger: %+v", slot)
+				}
+			}
+			for _, call := range r.rt.Calls() {
+				if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == r.key && call.Spec.Role == claim.RoleMerger {
+					t.Fatalf("custom plan without a merge launched a merger: %+v", call.Spec)
 				}
 			}
 		})
@@ -364,7 +398,7 @@ func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t 
 			slot := dispatch.WorkflowTaskSlot{Key: take.Task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true,
 				ReadinessRevision: take.ReadinessRevision}
 
-			launchErr := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client)
+			launchErr := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client, nil)
 			if spawned := r.rt.CallsOf("Spawn"); len(spawned) != 0 {
 				t.Fatalf("the refused role started %d processes, want none: %+v", len(spawned), spawned)
 			}
@@ -414,7 +448,7 @@ func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t 
 						when, all, custodyTestIssue, take.Task, tc.reason, take.Issue)
 				}
 			}
-			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client); err != nil {
+			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client, nil); err != nil {
 				t.Fatalf("observe the refused launch: %v", err)
 			}
 			wantOneNotice("after a second pass")
@@ -425,7 +459,7 @@ func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t 
 				take.TeamRun, launch.Claim); err != nil {
 				t.Fatal(err)
 			}
-			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client); err != nil {
+			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client, nil); err != nil {
 				t.Fatalf("pass over the unstarted launch 2 of the gone claim: %v", err)
 			}
 			wantOneNotice("after launch 2 waits unstarted on the claim that launch 1 left gone")

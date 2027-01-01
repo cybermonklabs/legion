@@ -79,7 +79,7 @@ func (d *Direct) send(ctx context.Context, input SendInput) (SendResult, error) 
 	case listenerwire.DispatchOutcomeOutsideProjects:
 		return SendResult{}, ErrOutsideProjects
 	case listenerwire.DispatchOutcomeStopped:
-		if input.ConnectedOnly {
+		if input.ConnectedOnly && !answer.Stored {
 			return SendResult{}, errSessionStopped
 		}
 	}

@@ -751,7 +751,7 @@ func TestWhatALimitedMemberMayGetPassesByItsValueAlone(t *testing.T) {
 		{"a refused claim that names a hidden issue too", http.MethodPut, claim, `{"error":"session ` + agent + ` (` + title + `) claimed it with HIDDEN-2"}`, []string{"error"}, []string{"error"}},
 		{"an agent's title in an origin", http.MethodGet, comments, `{"items":[{"author":{"origin":{"session_title":"` + title + `"}}}]}`, nil, []string{"items[].author.origin.session_title"}},
 		{"a hidden title in an origin", http.MethodGet, comments, `{"items":[{"author":{"origin":{"session_title":"planted06original"}}}]}`, []string{"items[].author.origin.session_title"}, []string{"items[].author.origin.session_title"}},
-		{"an agent whom a question waits for", http.MethodGet, events, event(`{"ask_sessions":["` + agent + `"]}`), nil, []string{"items[].payload.ask_sessions[]"}},
+		{"an agent whom a question waits for", http.MethodGet, events, event(`{"ask_sessions":["` + agent + `"]}`), []string{"items[].payload.ask_sessions[]"}, []string{"items[].payload.ask_sessions[]"}},
 		{"a hidden issue in place of that agent", http.MethodGet, events, event(`{"ask_sessions":["HIDDEN-2"]}`), []string{"items[].payload.ask_sessions[]"}, []string{"items[].payload.ask_sessions[]"}},
 		{"why a delivery to the agent failed", http.MethodGet, comment, `{"deliveries":[{"error":"session ` + agent + ` (` + title + `) does not advertise btw"}]}`, nil, []string{"deliveries[].error"}},
 		{"the agent in another field of a delivery", http.MethodGet, comment, `{"deliveries":[{"attempt":"session ` + agent + `"}]}`, []string{"deliveries[].attempt"}, []string{"deliveries[].attempt"}},

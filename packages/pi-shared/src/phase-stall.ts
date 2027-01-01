@@ -1,3 +1,4 @@
+import { cutText } from "@legion/contracts/text-cut";
 import { lastCustomEntry } from "./custom-entry";
 import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
 
@@ -230,7 +231,7 @@ export function phaseStallEntryFrom(data: object | undefined): PhaseStallEntry |
   const report = phaseStallReportFrom(data);
   const lastMessage =
     "lastMessage" in data && typeof data.lastMessage === "string"
-      ? data.lastMessage.slice(0, LAST_MESSAGE_LIMIT)
+      ? cutText(data.lastMessage, LAST_MESSAGE_LIMIT)
       : "";
   const waitId =
     "waitId" in data && typeof data.waitId === "string" && data.waitId !== ""

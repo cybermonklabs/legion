@@ -47,15 +47,29 @@ type SightFixture struct {
 	nobodysAgents             int
 	HiddenNoLonger            func(t *testing.T)
 	kinds                     map[string][]string
+	t                         *testing.T
+	listing                   sync.Once
+	table                     []core.ApiRouteForTest
+}
+
+// At is a request of a walk over core.RoutesAndEntries for target, an address of route, as a client
+// sends it to the fixture's server.
+func (f *SightFixture) At(route core.ApiRouteForTest, target string, body any) Asked {
+	f.listing.Do(func() { f.table = ServedRoutes(f.Rig.Served) })
+	return AtPublicAddress(f.t, f.table, route, target, body)
 }
 
 type SightPlanted struct{ Word, What, Where string }
 
 const (
-	SightHiddenSessionTitle = "An agent at work planted05sessiontitle"
-	SightHiddenAgentSession = "session-of-control-in-HIDDEN"
-	SightHiddenAgentTitle   = "An agent of the member planted90sessiontitle"
-	SightSeenAgentSession   = "session-of-control-in-SEEN"
+	SightHiddenSessionTitle   = "An agent at work planted05sessiontitle"
+	SightHiddenSessionFolder  = "/w/planted05sessionfolder"
+	SightHiddenSessionMachine = "planted05sessionmachine"
+	SightHiddenAgentSession   = "session-of-control-in-HIDDEN"
+	SightHiddenAgentTitle     = "An agent of the member planted90sessiontitle"
+	SightHiddenAgentFolder    = "/w/planted90sessionfolder"
+	SightHiddenAgentMachine   = "planted90sessionmachine"
+	SightSeenAgentSession     = "session-of-control-in-SEEN"
 )
 
 func (f *SightFixture) Plant(word, what, where string) string {
@@ -139,7 +153,7 @@ func SightFixtureWhilePublicOn(t *testing.T, rig *BrokerTokenRig, seed func(*Sig
 
 func sightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture), private bool) *SightFixture {
 	t.Helper()
-	fixture := &SightFixture{Rig: rig, HiddenSession: apitest.SightHiddenSession, WalkValues: map[string]string{}, seenValues: map[string]string{},
+	fixture := &SightFixture{t: t, Rig: rig, HiddenSession: apitest.SightHiddenSession, WalkValues: map[string]string{}, seenValues: map[string]string{},
 		PlantedIDs: map[string][]string{}, DriveValues: map[string]string{}, WalkCalls: map[string][]apitest.SightCall{}}
 	plant := func(string, string, string) string { return "" }
 	file := "HIDDEN.png"

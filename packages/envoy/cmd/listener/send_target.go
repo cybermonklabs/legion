@@ -307,7 +307,8 @@ func receivesFirstHandling(entry session.SessionEntry) bool {
 	return entry.Delivery == session.DeliveryConsumer && len(entry.Capabilities) != 0
 }
 
-func legionHandOff(d *listenerDeps, sessionID, subject string, item contracts.Envelope, read *legionEntryRead) func(context.Context) (bool, error) {
+func legionHandOff(d *listenerDeps, target *sendTarget, subject, msgID string, item contracts.Envelope, read *legionEntryRead) func(context.Context) (bool, error) {
+	sessionID := target.sessionID
 	return func(ctx context.Context) (bool, error) {
 		data, err := json.Marshal(item)
 		if err != nil {
@@ -323,7 +324,12 @@ func legionHandOff(d *listenerDeps, sessionID, subject string, item contracts.En
 		}
 		handed, err := d.handoff.handOffToLegion(ctx, legionHandoffTarget{
 			envelope: item, session: sessionID, stampSender: true, checkFinishedBody: d.stampedTooLarge, mustRead: true, read: read,
+			msgID: msgID,
 		})
-		return handed != nil, err
+		if err != nil || handed == nil {
+			return false, err
+		}
+		target.repeat, err = answerHandedOff(ctx, d.client, requestSender{}, handed, &item, true)
+		return target.repeat == nil || target.repeat.handoff != nil, err
 	}
 }

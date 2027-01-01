@@ -77,6 +77,137 @@ function patchIssue(running: Fake, key: string, body: unknown) {
   return call(running, "PATCH", `/api/v1/issues/${key}`, { body });
 }
 
+function documentPanelFake(): Fake {
+  const scenario = shellScenario();
+  return fake(scenario.endpoints, {
+    ...scenario.world,
+    issues: [
+      ...scenario.world.issues,
+      {
+        key: "CORE-40",
+        project: "CORE",
+        spec: {
+          id: "019a2c02-0000-7000-8000-0000000000aa",
+          text: "# Readable sync log",
+        },
+        title: "Readable sync log",
+      },
+      { key: "CORE-41", project: "CORE", title: "Issue without a document" },
+    ],
+  });
+}
+
+test("the issue document panel lists the visible Spec of each known issue", async () => {
+  const running = documentPanelFake();
+  for (const key of ["CORE-12", "CORE-40"]) {
+    const path = `/api/v1/issues/${key}/artifacts`;
+    const detail = await readIssue(running, key);
+    const artifacts = detail.artifacts ?? [];
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]).toMatchObject({
+      id: detail.primary_artifact_id,
+      name: "spec.md",
+      ref_key: `${key}/spec`,
+      version_count: 1,
+    });
+    expect(await call(running, "GET", `${path}?versions=latest`)).toEqual({
+      body: artifacts,
+      status: 200,
+    });
+    const allVersions = artifacts.map(({ version_count: _count, ...spec }) => spec);
+    expect(await call(running, "GET", `${path}?include_deleted=false`)).toEqual({
+      body: allVersions,
+      status: 200,
+    });
+  }
+  expect(await call(running, "GET", "/api/v1/issues/CORE-41/artifacts")).toEqual({
+    body: [],
+    status: 200,
+  });
+  expect(await report(running)).toEqual({ checked: 7, offContract: [], unanswered: [] });
+});
+
+test("the issue document panel reads reference counts and reports deliberately unserved reads", async () => {
+  const running = documentPanelFake();
+  for (const key of ["CORE-12", "CORE-40"]) {
+    const path = `/api/v1/issues/${key}/references`;
+    for (const query of ["counts=only&versions=latest", "counts=only"]) {
+      expect(await call(running, "GET", `${path}?${query}`)).toEqual({
+        body: { referenced_by_count: 0, references_count: 0, truncated: false },
+        status: 200,
+      });
+    }
+  }
+  expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
+
+  const unserved = [
+    "/api/v1/issues/CORE-999999/artifacts?versions=latest",
+    "/api/v1/issues/CORE-999999/references?counts=only&versions=latest",
+    "/api/v1/issues/CORE-12/references?direction=in&versions=latest",
+  ];
+  for (const path of unserved) {
+    const response = await call(running, "GET", path);
+    expect(response.status).toBe(501);
+    expect(response.body).toMatchObject({ code: "FAKE_UNANSWERED" });
+  }
+  const { unanswered } = await report(running);
+  expect(unanswered.map((entry) => entry.split(": ", 1)[0])).toEqual(
+    unserved.map((path) => `GET ${path}`)
+  );
+});
+
+test("the issue document panel refuses invalid list and count query values", async () => {
+  const running = documentPanelFake();
+  for (const path of [
+    "/api/v1/issues/CORE-12/artifacts?versions=all",
+    "/api/v1/issues/CORE-12/artifacts?include_deleted=maybe",
+    "/api/v1/issues/CORE-12/references?counts=only&versions=all&versions=latest",
+    "/api/v1/issues/CORE-12/references?counts=only&direction=in",
+  ]) {
+    const response = await call(running, "GET", path);
+    expect(response.status).toBe(400);
+    expect(response.body).toMatchObject({ code: "INVALID_QUERY" });
+  }
+  expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
+});
+
+test("a known issue without a thread has empty comment lists and an empty activity page", async () => {
+  const scenario = shellScenario();
+  const key = "CORE-9";
+  const artifact = "019a2c01-0000-7000-8000-00000000d009";
+  const running = fake(scenario.endpoints, {
+    ...scenario.world,
+    threads: scenario.world.threads.filter((thread) => thread.issue.key !== key),
+  });
+  const path = `/api/v1/issues/${key}/comments`;
+
+  expect((await readIssue(running, key)).key).toBe(key);
+  expect(await call(running, "GET", path)).toEqual({ body: [], status: 200 });
+  expect(await call(running, "GET", `${path}?artifact=${artifact}`)).toEqual({
+    body: [],
+    status: 200,
+  });
+  expect(
+    await call(running, "GET", `${path}?artifact=${artifact}&limit=100&order=activity`)
+  ).toEqual({
+    body: { before: null, remaining: 0, threads: [] },
+    status: 200,
+  });
+  expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
+
+  const unknown = "/api/v1/issues/CORE-999999/comments";
+  for (const suffix of ["", "?order=activity"]) {
+    const response = await call(running, "GET", `${unknown}${suffix}`);
+    expect(response.status).toBe(501);
+    expect(response.body).toMatchObject({ code: "FAKE_UNANSWERED" });
+  }
+  const { unanswered } = await report(running);
+  expect(unanswered.map((entry) => entry.split(": ", 1)[0])).toEqual([
+    `GET ${unknown}`,
+    `GET ${unknown}?order=activity`,
+  ]);
+});
+
 test("GET /api/v1/me/state answers {} before the person marks any issue, on the contract", async () => {
   const { running } = shell();
 
@@ -151,7 +282,7 @@ test("a mark PUT is refused as Dispatch refuses it: a last_read_seq out of range
   });
 });
 
-test("another world reads neither the marks nor the status one world wrote", async () => {
+test("another login reads the same issue status and only its own marks", async () => {
   const { running } = shell();
 
   await mark(running, "CORE-12", { pinned: true });
@@ -161,7 +292,7 @@ test("another world reads neither the marks nor the status one world wrote", asy
     body: {},
     status: 200,
   });
-  expect((await readIssue(running, "CORE-12", "bob")).status).toBe("triage");
+  expect((await readIssue(running, "CORE-12", "bob")).status).toBe("done");
   expect(keysOf((await call(running, "GET", "/api/v1/me/state")).body)).toEqual(["CORE-12"]);
   expect((await readIssue(running, "CORE-12")).status).toBe("done");
   expect((await report(running)).offContract).toEqual([]);
@@ -369,7 +500,7 @@ test("a repeat of Close issue returns a conflict and leaves the closed issue int
   expect(await report(running)).toEqual({ checked: 7, offContract: [], unanswered: [] });
 });
 
-test("encoded issue paths share state with literal paths only within their login", async () => {
+test("encoded and literal paths read the same issue, with marks kept per login", async () => {
   const { running } = shell();
   const marked = await call(running, "PUT", "/api/v1/me/issues/%43ORE%2D12/state", {
     body: { pinned: true, seq: 1 },
@@ -390,7 +521,10 @@ test("encoded issue paths share state with literal paths only within their login
     login: "bob",
   });
   expect(bob.status).toBe(200);
-  expect(await readIssue(running, "%43ORE%2D12", "bob")).toMatchObject({ status: "triage" });
+  expect(await readIssue(running, "%43ORE%2D12", "bob")).toMatchObject({
+    key: "CORE-12",
+    status: "done",
+  });
   expect((await call(running, "GET", "/api/v1/me/state", { login: "bob" })).body).toEqual({
     "CORE-12": bob.body,
   });
@@ -798,32 +932,65 @@ test("Close issue and Reopen append their events, with each withdrawn or restore
   expect((await report(running)).offContract).toEqual([]);
 });
 
-test("a keyed Close sent again is answered as the first one was, and the same close under a new key is refused", async () => {
+test("keyed Close replays only for the same request and login, and another Close sees the closed issue", async () => {
   const { running } = shell();
-  const path = "/api/v1/issues/CORE-12";
-  const first = await call(running, "PATCH", path, { body: { status: "done" }, key: "close-once" });
-  const again = await call(running, "PATCH", path, { body: { status: "done" }, key: "close-once" });
-  const fresh = await call(running, "PATCH", path, {
-    body: { status: "done" },
-    key: "close-twice",
-  });
-  const reused = await call(running, "PATCH", path, {
-    body: { status: "todo" },
-    key: "close-once",
+  const close = (key = "close-once", login = "alice", status = "done") =>
+    fetch(`${running.url}/api/v1/issues/CORE-12`, {
+      body: JSON.stringify({ status }),
+      headers: {
+        "content-type": "application/json",
+        cookie: `dispatch_fake_login=${login}`,
+        "idempotency-key": key,
+        origin: running.url,
+      },
+      method: "PATCH",
+    });
+
+  const first = await close();
+  expect(first.status).toBe(200);
+  expect(first.headers.get("idempotency-key")).toBe("close-once");
+  expect(first.headers.get("idempotency-replayed")).toBeNull();
+  const firstBody = await first.text();
+  expect(JSON.parse(firstBody)).toMatchObject({ key: "CORE-12", status: "done" });
+
+  const repeated = await close();
+  expect(repeated.status).toBe(200);
+  expect(repeated.headers.get("idempotency-key")).toBe("close-once");
+  expect(repeated.headers.get("idempotency-replayed")).toBe("?1");
+  expect(await repeated.text()).toBe(firstBody);
+
+  const changed = await close("close-once", "alice", "todo");
+  expect(changed.status).toBe(422);
+  expect(changed.headers.get("idempotency-key")).toBe("close-once");
+  expect(changed.headers.get("idempotency-replayed")).toBeNull();
+  expect(await changed.json()).toEqual({
+    code: "KEY_REUSED",
+    error:
+      'Idempotency-Key "close-once" was already used for a different request; this request was not run: a changed request needs a new key',
   });
 
-  expect(first.status).toBe(200);
-  expect(again).toEqual(first);
-  expect(fresh).toEqual({ body: { code: "ISSUE_CLOSED", error: "issue is closed" }, status: 409 });
-  expect(reused.status).toBe(501);
-  expect((await readIssue(running, "CORE-12")).last_seq).toBe(1);
-  const bob = await call(running, "PATCH", path, {
-    body: { status: "done" },
-    key: "close-once",
-    login: "bob",
-  });
-  expect(bob.status).toBe(200);
-  expect((bob.body as { last_seq: number }).last_seq).toBe(1);
+  const closed = { code: "ISSUE_CLOSED", error: "issue is closed" };
+  const bob = await close("close-once", "bob");
+  expect(bob.status).toBe(409);
+  expect(bob.headers.get("idempotency-key")).toBe("close-once");
+  expect(bob.headers.get("idempotency-replayed")).toBeNull();
+  expect(await bob.json()).toEqual(closed);
+
+  const fresh = await close("close-twice");
+  expect(fresh.status).toBe(409);
+  expect(fresh.headers.get("idempotency-key")).toBe("close-twice");
+  expect(fresh.headers.get("idempotency-replayed")).toBeNull();
+  expect(await fresh.json()).toEqual(closed);
+  const repeatedRefusal = await close("close-twice");
+  expect(repeatedRefusal.status).toBe(409);
+  expect(repeatedRefusal.headers.get("idempotency-replayed")).toBe("?1");
+  expect(await repeatedRefusal.json()).toEqual(closed);
+  for (const login of ["alice", "bob"]) {
+    expect(await readIssue(running, "CORE-12", login)).toMatchObject({
+      last_seq: 1,
+      status: "done",
+    });
+  }
 });
 
 test("a mark PUT that writes an integer member as a decimal is left unmodelled, as Go's decoder refuses it", async () => {

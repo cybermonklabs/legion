@@ -67,7 +67,7 @@ func (e *standInEnvoy) refusal(ctx context.Context, session, project string) (st
 func refusedDestinationsOf(t *testing.T, database *store.Store, id int64) map[string]string {
 	t.Helper()
 	var refused map[string]string
-	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from events where id = $1`, id).Scan(&refused); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from event_delivery where id = $1`, id).Scan(&refused); err != nil {
 		t.Fatal(err)
 	}
 	return refused
@@ -163,7 +163,7 @@ func TestAPrivateCopyAsksBeforeItIsSent(t *testing.T) {
 			t.Errorf("the replies reached %q and ended at %v, though Envoy said nothing", reached, refused)
 		}
 		envoy.wait = nil
-		execAll(t, r.database, `update events set next_attempt_at = now() where published_at is null`)
+		execAll(t, r.database, `update event_delivery_state set next_attempt_at = now() where published_at is null`)
 		r.scan()
 		if reached := sessionsReached(r.publisher, r.replies...); !slices.Equal(reached, []string{claimant}) || readEventRow(t, r.database, first).publishedAt == nil {
 			t.Errorf("once Envoy answered the replies reached %q, want %q", reached, claimant)
