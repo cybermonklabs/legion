@@ -157,14 +157,11 @@ WRONG_B = SAYS + ".lake/build/lib/lean/T/B.olean"
 WRONG_BC = SAYS + ".lake/build/ir/T/C.c, .lake/build/lib/lean/T/B.olean, .lake/build/lib/lean/T/C.olean, messages of T/C"
 WRONG_C = SAYS + ".lake/build/ir/T/C.c, .lake/build/lib/lean/T/C.olean, messages of T/C"
 STAGED = "a write into a new output of T.B in the directory of its compile is kept as T.B's output"
-MAPPED = "a write in place into an import that a `lean` has mapped is read, and its record does not show it"
 OPEN = {
     "publish-before": (STAGED, (WRONG_B,)),
     "publish-before-cp": (STAGED, (WRONG_B,)),
     # On the build service T.C is given T.B by the digest of what T.B's compile made there, so only T.B's file is wrong
     "semantic-publish-before": (STAGED, (WRONG_BC, WRONG_B)),
-    "open-swap": (MAPPED, (WRONG_C,)),
-    "bounce-swap": (MAPPED, (SAYS + "messages of T/C",)),
 }
 
 
