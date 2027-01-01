@@ -571,6 +571,12 @@ select pg_advisory_xact_lock(hashtextextended('ci-loss:' || :'receipt', 0)) \g /
 \echo '# captured at 27881922 (internal/dispatch/cievents/repair_receipts.go:193)'
 select 'ci-loss', 'exclusive', 'transaction', 'receipt=' || :'receipt', * from fixture_advisory_locks;
 rollback;
+begin;
+select receipt from (values (:'receipt'::text)) as r(receipt)
+where pg_try_advisory_xact_lock(hashtextextended('ci-loss:' || receipt, 0)) \g /dev/null
+\echo '# captured at 27881922 (source: internal/dispatch/cievents/repair_receipts.go:193, which waits for the key; standalone SQL capture on an isolated database)'
+select 'ci-loss', 'tried', 'transaction', 'receipt=' || :'receipt', * from fixture_advisory_locks;
+rollback;
 
 -- d53d2670 internal/dispatch/delivery/window_facts.go:551, the lock of a repository's merge-window base
 begin;

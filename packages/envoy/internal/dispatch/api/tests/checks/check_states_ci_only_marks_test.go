@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -53,7 +53,7 @@ func TestOnePassDropsTheCIMarksOfEveryIssueWhoseChecksDoNotRestOnCI(t *testing.T
 
 	facts(700)
 	after, since := apitest.LastEventID(t, rig.Database), statements.Mark()
-	apiMoveDelivery.CheckStatesSettlerPassForTest(settler, poolguard.WithTransactionTracking(t.Context()))
+	delivery.CheckStatesSettlerPassForTest(settler, poolguard.WithTransactionTracking(t.Context()))
 	if left := apitest.DueCheckStateMarks(t, rig.Database); left != 0 {
 		t.Errorf("one pass left %d marks due, want none", left)
 	}
@@ -67,7 +67,7 @@ func TestOnePassDropsTheCIMarksOfEveryIssueWhoseChecksDoNotRestOnCI(t *testing.T
 	facts(800)
 	rig.Ci.Webhook(apitest.CiJobRepository, head(issues), apitest.CheckStatesJob, 900, "completed", "success", apitest.CiRunCompletedAt)
 	after = apitest.LastEventID(t, rig.Database)
-	apiMoveDelivery.CheckStatesSettlerPassForTest(settler, poolguard.WithTransactionTracking(t.Context()))
+	delivery.CheckStatesSettlerPassForTest(settler, poolguard.WithTransactionTracking(t.Context()))
 	apitest.WantEvents(t, "the pass behind more dropped issues than one pass settles", apitest.CheckStateEventsAfter(t, rig.Database, after),
 		apitest.StateWant{Check: "k3", Head: head(issues), State: "yes"})
 }
@@ -142,7 +142,7 @@ func TestACIFactSettlesAnIssueWhoseLiveChecksAreNotTheStoredOnes(t *testing.T) {
 		testserver.SettleOwed(t, rig)
 		_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: rig.Database, BrowserPeers: true, Settle: time.Hour})
 		documents := deps.Docs.(*docs.Service)
-		*apiMoveDelivery.CheckStatesSettlerDocsForTest(rig.Settler) = documents
+		*delivery.CheckStatesSettlerDocsForTest(rig.Settler) = documents
 		stored := func() (versions int) {
 			t.Helper()
 			if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions where artifact_id = $1`, rig.Verification).Scan(&versions); err != nil {
@@ -181,7 +181,7 @@ func TestACIFactSettlesAnIssueWhoseLiveChecksAreNotTheStoredOnes(t *testing.T) {
 		rig := live(t, apitest.CheckStatesWithCI)
 		rig.write(t, apitest.CheckStatesTwoChecks)
 		settler, statements := rig.CountedSettler(t, "a counted settler")
-		*apiMoveDelivery.CheckStatesSettlerDocsForTest(settler) = *apiMoveDelivery.CheckStatesSettlerDocsForTest(rig.Settler)
+		*delivery.CheckStatesSettlerDocsForTest(settler) = *delivery.CheckStatesSettlerDocsForTest(rig.Settler)
 		rig.Owe(t, rig.Issue)
 		testserver.SettleOwedBy(t, rig.Database, settler)
 		rig.fact(apitest.CheckStatesJob, 701)
@@ -262,10 +262,10 @@ func TestACIFactSettlesAnIssueWhoseApprovalMovedWhileItsChecksWereRead(t *testin
 			}
 			once := testserver.CheckStatesTestSchedule
 			once.Rounds = 1
-			settler := apiMoveDelivery.NewCheckStatesSettlerForTest(*api.ServerDepsForTest(served), leases, once, core.CheckStatesHooksForTest{})
+			settler := delivery.NewCheckStatesSettlerForTest(*api.ServerDepsForTest(served), leases, once, core.CheckStatesHooksForTest{})
 			other := rig.NewSettler(t, "the other process")
-			for _, process := range []*apiMoveDelivery.CheckStatesSettlerForTest{settler, other} {
-				*apiMoveDelivery.CheckStatesSettlerDocsForTest(process) = documents
+			for _, process := range []*delivery.CheckStatesSettlerForTest{settler, other} {
+				*delivery.CheckStatesSettlerDocsForTest(process) = documents
 			}
 			testserver.SettleOwedBy(t, rig.Database, other)
 
@@ -287,7 +287,7 @@ func TestACIFactSettlesAnIssueWhoseApprovalMovedWhileItsChecksWereRead(t *testin
 				}, func(context.Context, *pgx.Conn) { withdraw() })
 			})
 			rig.Owe(t, rig.Issue)
-			apiMoveDelivery.CheckStatesSettlerPassForTest(settler, poolguard.WithTransactionTracking(t.Context()))
+			delivery.CheckStatesSettlerPassForTest(settler, poolguard.WithTransactionTracking(t.Context()))
 			if !approved {
 				t.Fatal("the settle read no approval")
 			}
@@ -318,7 +318,7 @@ func TestACIFactThatMeetsTheSettleOfANewVersionIsPublished(t *testing.T) {
 			}
 			met = true
 			rig.Ci.Webhook(apitest.CiJobRepository, head, apitest.CheckStatesJob, 701, "completed", "success", apitest.CiRunCompletedAt)
-			apiMoveDelivery.CheckStatesSettlerPassForTest(other, poolguard.WithTransactionTracking(t.Context()))
+			delivery.CheckStatesSettlerPassForTest(other, poolguard.WithTransactionTracking(t.Context()))
 		},
 	}))
 	events := testserver.SettleOwedBy(t, rig.Database, settler)
