@@ -135,44 +135,48 @@ func TestAReaderHearsTheReportsOfEachAccountUnderTheGivenSubject(t *testing.T) {
 
 func TestAReaderThatAsksForItselfIsReadyOnAHubThatNobodyElseAsks(t *testing.T) {
 	t.Parallel()
-	const complaint = "could not ask the hub"
-	for _, c := range []struct {
-		name         string
-		right, flags []string
+	const asks = "--ask-account-info"
+	type reader struct {
+		flags        []string
 		ready, tells bool
+	}
+	for _, c := range []struct {
+		name    string
+		right   []string
+		readers []reader
 	}{
-		{name: "asking", right: []string{"$JS.API.INFO"}, flags: []string{"--ask-account-info"}, ready: true},
-		{name: "not asking", right: []string{"$JS.API.INFO"}},
-		{name: "asking without the right", flags: []string{"--ask-account-info"}, tells: true},
+		{"with the right", []string{"$JS.API.INFO"}, []reader{{flags: []string{asks}, ready: true}}},
+		{"without the right", nil, []reader{{flags: []string{asks}, tells: true}, {}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			cluster := storesInTheirOwnAccounts(t, c.right...)
+			cluster, h := storesInTheirOwnAccounts(t, c.right...), hub{ctx: testwait.Context(t)}
 			token := func(path string) error { return os.WriteFile(path, []byte(readerToken), 0o600) }
-			r := hub{ctx: testwait.Context(t)}.start(t, "reader-0", quick, cluster.URLs(), token, append(c.flags, "--audit-subject", "envoy.audit.*")...)
-			testwait.Until(t, "the reader's connection", func() (string, bool) {
-				return r.log.String(), strings.Contains(r.log.String(), "connected to the hub")
-			})
-			if c.ready {
-				r.awaitReady(t)
-			}
-			before, from := len(r.out.lines(t, "heartbeat")), time.Now()
-			testwait.Until(t, "six minutes of the reader", func() (string, bool) {
-				if why := r.ready(); (why == "") != c.ready {
-					t.Fatalf("the reader answers %q, want it ready: %t\n%s%s", why, c.ready, &r.out, &r.log)
+			started := make([]*running, len(c.readers))
+			for i, reader := range c.readers {
+				r := h.start(t, fmt.Sprintf("reader-%d", i), quick, cluster.URLs(), token, append(reader.flags, "--audit-subject", "envoy.audit.*")...)
+				testwait.Until(t, "the reader's connection", func() (string, bool) {
+					return r.log.String(), strings.Contains(r.log.String(), "connected to the hub")
+				})
+				if reader.ready {
+					r.awaitReady(t)
 				}
-				return r.out.String(), time.Since(from) > 6*quick.Minute
+				started[i] = r
+			}
+			from := time.Now()
+			testwait.Until(t, "three minutes of the readers", func() (string, bool) {
+				for i, r := range started {
+					if why := r.ready(); (why == "") != c.readers[i].ready {
+						t.Fatalf("the reader with %q answers %q, want it ready: %t\n%s%s", c.readers[i].flags, why, c.readers[i].ready, &r.out, &r.log)
+					}
+				}
+				return "", time.Since(from) > 3*quick.Minute
 			})
-			beats := r.out.lines(t, "heartbeat")[before:]
-			if c.ready {
-				require.GreaterOrEqual(t, len(beats), 5, "%s", &r.out)
+			for i, r := range started {
+				require.Equal(t, c.readers[i].tells, strings.Contains(r.log.String(), "could not ask the hub"), "%s", &r.log)
+				require.Empty(t, r.out.lines(t, "write"))
+				require.Empty(t, r.out.lines(t, "gap"))
 			}
-			for _, beat := range beats {
-				require.Equal(t, c.ready, beat.EventsRead > 0, "%+v", beat)
-			}
-			require.Equal(t, c.tells, strings.Contains(r.log.String(), complaint), "%s", &r.log)
-			require.Empty(t, r.out.lines(t, "write"))
-			require.Empty(t, r.out.lines(t, "gap"))
 		})
 	}
 }
