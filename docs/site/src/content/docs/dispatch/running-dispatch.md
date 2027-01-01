@@ -1924,7 +1924,8 @@ This version does none of the work that they finish, and reads what that work wr
    With `priority=` it leaves that issue out.
 
 4. Run `legion-envoy-v79.6.0` on every server until its one-time work is done.
-   Where a later release, but still one before this version, last served the database, run that release in its place: it does the same work.
+
+   If a later release last served the database, run the query below first: where it answers `0`, this work is done, so go on with step 5.
 
    Before `legion-envoy-v79.6.0` migrates the database, stop every server of a release before `legion-envoy-v64.4.0`.
    Those servers learn from a trigger that an issue closed or reopened, and `legion-envoy-v79.6.0` drops that trigger.
@@ -1948,11 +1949,12 @@ This version does none of the work that they finish, and reads what that work wr
             where f.task_run_starts is null
               and (v.markdown is not null or f.text_form is not null)
               and (not exists (select from task_run_starts_fill_unreadable u where u.version_id = v.id)
-                or not exists (select from artifact_versions n where n.artifact_id = v.artifact_id and n.number > v.number)))
+                or v.artifact_id not in (select artifact_id from artifact_retirements union select artifact_id from artifact_deletions where deleted_at is not null)
+                   and not exists (select from artifact_versions n where n.artifact_id = v.artifact_id and n.number > v.number)))
         + case when exists (select from release_pass_receipts where pass = 'search-names-split-at-slash') then 0 else 1 end as unfinished;
    ```
 
-   A document version that no release can read keeps no task run starts, and the query counts it only where it is the newest version of its document.
+   A document version that no release can read keeps no task run starts, and the query counts it only where it is the newest version of a document that is neither retired nor deleted.
    If the log has the line above and the query still does not answer `0`, look for such a document:
 
    ```sql
@@ -1961,10 +1963,11 @@ This version does none of the work that they finish, and reads what that work wr
    join task_run_starts_fill_unreadable u on u.version_id = v.id
    left join artifact_version_forms f on f.version_id = v.id
    where f.task_run_starts is null
+     and v.artifact_id not in (select artifact_id from artifact_retirements union select artifact_id from artifact_deletions where deleted_at is not null)
      and not exists (select from artifact_versions n where n.artifact_id = v.artifact_id and n.number > v.number);
    ```
 
-   Change each document that it names and save it, so that it has a newer version.
+   Change each document that it names and save it, so that it has a newer version; if its issue is closed, reopen the issue first.
    Then start a server whose roles include `worker` again, and run the first query again.
 
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
