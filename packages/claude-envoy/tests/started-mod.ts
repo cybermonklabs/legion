@@ -50,6 +50,7 @@ type StepHook = (
 ) => AsyncIterable<TurnStepChunk>
 
 async function fetchOverSocket(url: string, init: HttpInit = {}, signal?: AbortSignal) {
+  await Bun.sleep(40)
   const response = await fetch(url, {
     unix: init.socketPath,
     method: init.method,
