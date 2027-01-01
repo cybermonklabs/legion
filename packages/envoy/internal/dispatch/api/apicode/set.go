@@ -3,7 +3,8 @@ package apicode
 import "fmt"
 
 // Set is a set of the codes this package declares. It holds a bit for each, by the order the
-// package declares them.
+// package declares them. That order starts at 1, so the bit of 0, which each undeclared code has, is
+// in no Set.
 type Set struct {
 	bits string
 }
