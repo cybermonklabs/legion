@@ -56,7 +56,7 @@ async function saveFrom(page: Page, link: Locator) {
 }
 
 function versionAddress(id: string, number: number, download = false): string {
-  return `/api/v1/artifacts/${id}/versions/${number}${download ? "?download=true" : ""}`;
+  return `/api/v2/artifacts/${id}/versions/${number}${download ? "?download=true" : ""}`;
 }
 
 async function openArtifactsTab(page: Page, issueKey: string): Promise<void> {

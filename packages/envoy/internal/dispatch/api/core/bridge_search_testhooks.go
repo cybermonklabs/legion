@@ -64,8 +64,6 @@ type ServerSearchStateFieldsForTest struct {
 	SearchFallbackBudget   time.Duration
 }
 
-const ServiceLoginPrefixForTest = ServiceLoginPrefix
-
 func FillRecordReadLastForTest(v *fillRecordRead) *atomic.Int32 { return &v.last }
 
 func FillRecordReadRereadAtForTest(v *fillRecordRead) *atomic.Int64 { return &v.rereadAt }
