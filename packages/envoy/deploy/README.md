@@ -553,6 +553,7 @@ curl "http://$(tailscale ip -4):8766/healthz"
 ```
 
 Compose passes `DISPATCH_SERVER_URL`, `NATS_URLS` and `DISPATCH_MACHINE_ID` (as `ENVOY_MACHINE_ID`) from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
+It also passes `DISPATCH_NATIVE_NATS_URLS`, a second set of NATS servers for the live view of an agent, and unsets it where it is empty.
 The service does not mount an agent's `envoy.json`.
 Set `DISPATCH_NATS_DISABLED=1` when no NATS connection is available.
 When NATS is enabled, provision `ENVOY_NOTIFICATIONS` on the bus before starting Dispatch.
