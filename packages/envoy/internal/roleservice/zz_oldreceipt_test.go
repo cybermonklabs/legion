@@ -9,48 +9,46 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// The holder has read a message and its receipt has no answer yet. The mail is lost, a message under the same id is stored, and the library sends the receipt again.
-func TestZZAnOldReceiptAfterTheMailIsLost(t *testing.T) {
+// A receipt names its copy by id and place, and a mailbox that is made again starts its places anew. So the receipt of a copy that was lost with
+// its mailbox meets the next copy under that id, which must hold the words that the holder has read.
+func TestAnOldReceiptEndsNoTextThatItsHolderNeverRead(t *testing.T) {
 	for _, row := range []struct {
-		name   string
-		by     rolelease.Caller
-		words  func(*roleservice.SendRequest)
-		before int
+		name  string
+		words func(*roleservice.SendRequest)
+		first bool
+		want  rolelease.SendAnswer
 	}{
-		{"the same words", sender, nil, 0},
-		{"other words", sender, inOtherWords, 0},
-		{"other words behind another message", sender, inOtherWords, 1},
+		{"the same words", nil, false, rolelease.SendAnswer{Result: rolelease.SendDelivered}},
+		{"other words", inOtherWords, false, rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendKeyTaken}},
+		{"other words behind another message", inOtherWords, true, rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendKeyTaken}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, a := newScene(t, row.name), agent(sessionA)
 			s.holds(a)
-			s.send(row.by, "m-1", nil)
+			s.send(sender, "m-1", nil)
 			s.read(a)
 			old := s.ref(a)
 			s.world.Mail.Lose()
-			for range row.before {
+			if row.first {
 				s.send(sender, "m-0", nil)
 			}
-			delete(s.sent, "m-1")
 			s.world.Pass(time.Minute)
 			s.world.Seen(a.Session, "p")
-			second := s.send(row.by, "m-1", row.words)
-			got := s.engine.Receipt(t.Context(), a, old)
+			delete(s.sent, "m-1")
+			if got := s.send(sender, "m-1", row.words); got.Result != row.want.Result || got.Reason != row.want.Reason {
+				t.Errorf("the send after the loss hears %s %s, want %s %s", got.Result, got.Reason, row.want.Result, row.want.Reason)
+			}
+			if got := s.engine.Receipt(t.Context(), a, old); got.Result != native.RoleEndResultDone {
+				t.Errorf("the old receipt hears %+v, want done", got)
+			}
 			s.read(a)
-			shown := false
 			for _, c := range s.copies {
-				shown = shown || c.Copy == old.Copy
+				if c.Copy == old.Copy {
+					t.Error("the holder is handed a copy under the id of the lost one")
+				}
 			}
-			s.world.Pass(rolelease.CopyAge)
-			s.world.Seen(a.Session, "p")
-			if err := s.engine.Pass(t.Context()); err != nil {
-				t.Errorf("Pass = %v", err)
-			}
-			told, _ := s.told(second.EventID)
-			t.Logf("ZZG %s: the second send hears %s, the old receipt (place %d) hears %s, the holder still gets the second text: %t, its sender hears of an end without a read: %t",
-				row.name, second.Result, old.Seq, got.Result, shown, told)
-			if row.words != nil && got.Result == native.RoleEndResultDone && !shown && !told {
-				t.Error("the old receipt confirmed a text that the holder never read")
+			if want := len(s.copies) == 1; want != row.first {
+				t.Errorf("the holder is handed %d messages, want the other one alone: %t", len(s.copies), row.first)
 			}
 		})
 	}
