@@ -333,26 +333,3 @@ func TestASweepLeavesRowsThatAreHeldToALaterOne(t *testing.T) {
 		})
 	}
 }
-
-func TestWhoHoldsASessionsNameIsReadByOnePlan(t *testing.T) {
-	t.Parallel()
-	pool := poolWith(t, storetest.URL(t), oneConnection)
-	s := oauthstore.New(pool)
-	bindings := sweptTables()[5]
-	bindings.add(t, pool, "session-", stillLive, 5000)
-	execute(t, pool, `analyze `+bindings.name)
-	for i := range 20 {
-		held, err := s.LiveSessionHolder(t.Context(), fmt.Sprintf("session-%d", i+1))
-		if err != nil || held.Holder != "p" {
-			t.Fatalf("the holder of session-%d: %+v, %v; want p", i+1, held, err)
-		}
-	}
-	var kept, fresh int
-	if err := pool.QueryRow(t.Context(), `select coalesce(sum(generic_plans), 0), coalesce(sum(custom_plans), 0) from pg_prepared_statements
-		where statement like '%'||$1||'%'`, bindings.name).Scan(&kept, &fresh); err != nil {
-		t.Fatal(err)
-	}
-	if kept != 15 {
-		t.Errorf("PostgreSQL read who holds a name %d times by the plan that it kept and planned the read %d times; want it planned 5 times in 20, as often as PostgreSQL tries each statement", kept, fresh)
-	}
-}

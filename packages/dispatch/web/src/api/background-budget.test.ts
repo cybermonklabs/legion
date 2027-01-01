@@ -21,7 +21,11 @@ import {
 } from "../features/refs/agent-registry";
 import { ReadsTogether } from "../features/refs/reference-reads-together";
 import { comments, ISSUE, REFERENCE } from "../features/refs/referenced-by-list-fixture";
-import { referencedByPagesQuery, referencedByRead } from "../features/refs/referenced-by-pages";
+import {
+  referencedByPagesQuery,
+  referencedByRead,
+  referencedByWindow,
+} from "../features/refs/referenced-by-pages";
 import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
 import { resetReadObservation } from "../lib/read-observation";
 import { BACKGROUND_REFILL_MS, BackgroundBudget } from "./background-budget";
@@ -462,7 +466,7 @@ test("Show more in a Referenced-by list starts at once while the list's own back
   const query = referencedByPagesQuery(REFERENCE, "details");
   stops.push(new InfiniteQueryObserver(client, query).subscribe(() => undefined));
   await advance(100);
-  const list = referencedByRead(client, REFERENCE, "details").list(20);
+  const list = referencedByRead(client, REFERENCE, "details").list(referencedByWindow());
   stops.push(list.open());
   for (let more = 0; more < 2; more += 1) {
     void list.press();

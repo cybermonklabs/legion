@@ -17,7 +17,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"bearer names its session in actor. It resumes the attempt a stopped send left owed in the same mode, carrying " +
 			"that attempt's urgency. An attempt owed in another mode is failed, whether or not its send went out, and the " +
 			"retry opens an attempt of its own, carrying none, as it does when none is owed. Answers 201 the attempt as the relay settled it within a second, " +
-			"or pending. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
+			"or pending. For a message to an agent that the caller may not see, it answers the first attempt as it was stored " +
+			"and write_recipients with known false and no item, whatever becomes of the new one. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
 		Handler:  (&Server{Server: s}).createMessageDeliveryV2,
 		Resource: "deliveries", Kind: core.KindCollectionForAPI, Key: "{attempt}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createDeliveryInput{}},

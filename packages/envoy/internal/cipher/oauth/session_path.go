@@ -158,6 +158,8 @@ const (
 	noPath pathAsked = iota
 	storedPath
 	servedPath
+	// hubSignIn asks for no path either, and not for who holds the session's name.
+	hubSignIn
 )
 
 func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspection, asks pathAsked, asked time.Time) oauthwire.Introspection {

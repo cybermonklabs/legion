@@ -177,7 +177,7 @@ func (a *Admission) Place(key string) (place, length int, ok bool) {
 // not decode as one. The board and one issue's read both take the project's `admission` row
 // through it (api/core/legion_board.go's observeProject, ReadIssue), so both read a value of another
 // shape as no block: the daemon owns the wire shape, and a reader of one names what it expects
-// rather than trusting it. It is the one decode of the block, which the metrics read it by too.
+// rather than trusting it.
 func AdmissionOf(value []byte) *Admission {
 	var admission Admission
 	if err := json.Unmarshal(value, &admission); err != nil {
