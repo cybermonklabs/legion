@@ -165,7 +165,7 @@ func TestARefusedPublishIsTheAnswerWhereTheConnectionIsLostAfterTheFlushsAnswer(
 			definite := DialWith(url, testnats.SeedOption(t, seed), nats.SetCustomDialer(dialer))
 			dialed := make(chan *nats.Conn, 1)
 			lost := make(chan bool, 1)
-			answered := make(chan struct{})
+			answered, ended := make(chan struct{}), make(chan struct{})
 			flushed := func(conn *nats.Conn) {
 				if !ownConn(dialed, conn) {
 					return
@@ -183,7 +183,7 @@ func TestARefusedPublishIsTheAnswerWhereTheConnectionIsLostAfterTheFlushsAnswer(
 				}
 				select {
 				case <-answered:
-				case <-time.After(connectBudget / 4):
+				case <-ended:
 				}
 			}
 			definiteAskFlushAnswered.Store(&flushed)
@@ -200,6 +200,7 @@ func TestARefusedPublishIsTheAnswerWhereTheConnectionIsLostAfterTheFlushsAnswer(
 				return nc, err
 			}
 			got := definiteWithin(t, connectBudget, dial, askFor("definite.denied"))
+			close(ended)
 			if !dialer.cut() {
 				t.Fatalf("the connection was not cut at the refusal of the publish; the ask answered %v", got.err)
 			}
@@ -406,12 +407,8 @@ func TestADefiniteAskCountsItsFlushBehindTheSubjectItSentWhereItsCallerReusesIts
 	var own atomic.Pointer[nats.Conn]
 	reused := make(chan struct{})
 	flushed := func(conn *nats.Conn) {
-		if conn != own.Load() {
-			return
-		}
-		select {
-		case <-reused:
-		case <-time.After(connectBudget / 2):
+		if conn == own.Load() {
+			<-reused
 		}
 	}
 	definiteAskFlushAnswered.Store(&flushed)
