@@ -10,6 +10,7 @@ that has other bytes or is cut.
 
 After each build on the service every file of the compiler has to be the one that `lake build` on the same service leaves at the same
 path, and the one that `leanplug` leaves here. So have those to be that `--files` brings after a build that left them on the service.
+One build is killed while it writes down that a native file stays there (`reads/halt.c`), and the next one may leave nothing of that.
 The controls: a file with another byte is found, and another option of the compiler finds nothing on the service. Exit status 0: every
 case holds, and the controls are found.
 """
@@ -22,6 +23,7 @@ import pathlib
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -119,7 +121,8 @@ def main():
             (options.work / side / file).write_text(text)
 
     def build(side, *names, more=None, is_there=None, brings=False, at_once=1, meanwhile=None):
-        """Builds these modules in the sources of that side, at the path that all have while they build."""
+        """Builds these modules in the sources of that side, at the path that all have while they build. What `halt.c` kills is the
+        group of the build, so that gets one of its own."""
         env = {"HOME": str(options.work / f"{side}-home"), "PATH": f"{options.toolchain}/bin:/usr/bin:/bin"}
         env |= {"LAKESIDE": str(HERE / ".lake/build/bin/lakeside"), "FARSIDE": str(HERE / ".lake/build/bin/farside")}
         env |= service if (side != "here" if is_there is None else is_there) else {}
@@ -129,7 +132,7 @@ def main():
         lake = [options.toolchain / "bin/lake", "build", *(f"+{name}" for name in names)]
         (options.work / side).rename(tree)
         command = [str(part) for part in (lake if side == "lake" else ours)]
-        started = [subprocess.Popen(command, cwd=tree, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(at_once)]
+        started = [subprocess.Popen(command, cwd=tree, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session="HALT_DOES" in env) for _ in range(at_once)]
         if meanwhile:
             meanwhile(tree)
         done = [(one.communicate(timeout=600), one.returncode) for one in started]
@@ -317,7 +320,21 @@ def main():
         case(what, (lake.returncode, done.returncode, ran(again), other) == (0, 0, [], []), (said(done), ran(again), other))
     for file in ("Look/B.lean", "Look/D.lean", "data.txt"):
         write(file, FILES[file])
-    build("lake"), build("lazy")
+
+    def notes():
+        """The unfinished files in which this side writes that an output stays on the service."""
+        return sorted(path.name for path in (options.work / "lazy/.lake/build").rglob("*.there.*"))
+
+    write("quick/Fast.lean", FILES["quick/Fast.lean"].replace("n + 1", "1 + n"))
+    halt, mark = options.work / "halt.so", options.work / "halt.mark"
+    subprocess.run(["cc", "-O1", "-shared", "-fPIC", "-o", halt, HERE / "test/reads/halt.c"], check=True)
+    at = {"HALT_CALL": "name", "HALT_PATH": "*/ir/Fast.c.o.export.there", "HALT_DOES": "kill-before", "HALT_MARK": str(mark)}
+    done, left = build("lazy", more=at | {"LD_PRELOAD": str(halt)}), notes()
+    case("a build that is killed while it writes that a native file stays there leaves that", (done.returncode, mark.exists(), len(left)) == (-signal.SIGKILL, True, 1), (said(done), left))
+    shutil.rmtree(options.work / "lake/.lake")
+    lake, done = build("lake"), build("lazy", brings=True)
+    is_same = differs("lake") == [] and code("lazy") == code("lake")
+    case("the next one leaves nothing of it, and the files of a build from nothing", (lake.returncode, done.returncode, notes(), is_same) == (0, 0, [], True), (said(done), notes(), differs("lake")))
 
     if options.blobs:
         shutil.rmtree(options.work / "lazy/.lake")

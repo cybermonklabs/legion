@@ -244,6 +244,7 @@ A file or directory that a compile makes for itself under a random name is no in
 - `test/service.py` builds a project on the build service that `LAKE_REMOTE_EXEC` names, with `leanplug` and with `lake build`, and with `leanplug` on your machine, and compares all files.
   It also shows that the service has each result that `lake build` left there, and it fails if an option that no build had before finds one.
   With `--blobs`, files of the service get other bytes or are cut: none of them comes to your machine, and a later build makes them again.
+  One build is killed while it writes down that a native file stays on the service: the next one may leave nothing of that.
 - `test/listing.py` compares what the plug-in knows of each module by the short reply of `lakeside` with Lake's own values, in a project with odd names.
 - `test/walks.py` makes random edits of these projects, one on top of the other, and holds each against a build from nothing.
 - `test/toolchain.py` writes to files of a copy of the toolchain, before and during a build, and builds with it beside `lake build`.
