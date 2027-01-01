@@ -39,7 +39,7 @@ func EventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 		cancel()
 		testwait.Receive(t, "the outbox to stop", stopped)
 	}()
-	const about = `from events where type = $1 and payload->>'id' = $2`
+	const about = `from event_delivery where type = $1 and payload->>'id' = $2`
 	testwait.Until(t, fmt.Sprintf("the outbox to publish every %s event for %s (the count unpublished of the count in all)", eventType, id), func() (string, bool) {
 		var unpublished, total int
 		if err := database.Pool.QueryRow(context.Background(), `select count(*) filter (where published_at is null), count(*) `+about,

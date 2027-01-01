@@ -672,7 +672,7 @@ func TestTheAgentsListRefusesPodsToALimitedTokenAndListsForIt(t *testing.T) {
 	t.Run("a read-only token", func(t *testing.T) {
 		t.Parallel()
 		world := testserver.NewDriveRig(t)
-		api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world)
+		api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world.Rig.Database.Pool)
 		reader, writer := world.BrokerSend("a read-only token", world.ReadOnly), world.BrokerSend("a writing token", world.Writer)
 		check(t, apitest.DriveSession, apicode.ReadOnlyToken.Name(), func(path string) *httptest.ResponseRecorder { return world.Rig.Serve(reader.Request(t, path)) })
 		demand := func() (count int) {

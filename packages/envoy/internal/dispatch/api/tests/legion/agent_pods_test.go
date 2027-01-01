@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -692,7 +693,7 @@ func TestAgentPodsRejectsReadOnlyBeforeRecordingDemand(t *testing.T) {
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix, func(t *testing.T) {
 			world := testserver.NewDriveRig(t)
-			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world)
+			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world.Rig.Database.Pool)
 			target := prefix + "/agents/pods?id=" + apitest.DriveSession
 			reader := world.BrokerSend("a read-only token", world.ReadOnly)
 			writer := world.BrokerSend("a writing token", world.Writer)
@@ -714,6 +715,72 @@ func TestAgentPodsRejectsReadOnlyBeforeRecordingDemand(t *testing.T) {
 			authorized := world.Rig.Serve(writer.Request(t, target))
 			if authorized.Code != http.StatusOK || demand() != 1 {
 				t.Errorf("authorized GET = %d %s; want one demand record", authorized.Code, authorized.Body.String())
+			}
+		})
+	}
+}
+
+func TestAgentPodsRecordsDemandAsTheOwnerOnARequestPool(t *testing.T) {
+	const ended = "ses_of_last_week"
+	turned := time.Date(2026, 9, 13, 12, 0, 0, 0, time.UTC)
+	rowsOfPods := func(t *testing.T, answer *httptest.ResponseRecorder) []legion.AgentPodRowForTest {
+		return apitest.DecodeBody[core.PageForTest[legion.AgentPodRowForTest]](t, answer).Items
+	}
+	podsOfList := func(t *testing.T, answer *httptest.ResponseRecorder) (rows []legion.AgentPodRowForTest) {
+		states := map[string]string{}
+		for _, item := range apitest.DecodeBody[core.PageForTest[struct {
+			SessionID string           `json:"session_id"`
+			State     string           `json:"state"`
+			Pod       *legion.AgentPod `json:"pod"`
+		}]](t, answer).Items {
+			states[item.SessionID] = item.State
+			if item.Pod != nil {
+				rows = append(rows, legion.AgentPodRowForTest{SessionID: item.SessionID, AgentPod: *item.Pod})
+			}
+		}
+		if want := map[string]string{apitest.DriveSession: "live", ended: "gone"}; !maps.Equal(states, want) {
+			t.Errorf("the list answers the sessions %v, want %v", states, want)
+		}
+		return rows
+	}
+	for _, read := range []struct {
+		pattern, query string
+		pods           func(*testing.T, *httptest.ResponseRecorder) []legion.AgentPodRowForTest
+	}{
+		{"/api/v1/agents/pods", "id=" + apitest.DriveSession, rowsOfPods},
+		{"/api/v2/agents/pods", "id=" + apitest.DriveSession, rowsOfPods},
+		{"/api/v2/agents", "include=pod&ids=" + apitest.DriveSession + "," + ended, podsOfList},
+	} {
+		t.Run(read.pattern, func(t *testing.T) {
+			world := testserver.NewDriveRig(t)
+			served := world.Rig.Served
+			api.ServerDepsForTest(served).PodView = testserver.AgentPodFiguresReader(t, storetest.Request(t, world.Raw).Pool, testserver.AgentPodCallsTable)
+			apitest.SeedExec(t, world.Raw, "an event that a session wrote before it ended", `
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+				select min(key), 1000000, 'message.created', jsonb_build_object('kind', 'session', 'id', $1::text), '{}', false, $2::timestamptz
+				from issues where project_key = $3`, ended, turned, apitest.DriveProject)
+			apitest.SeedExec(t, world.Raw, "the figures that an earlier read saved", `
+				insert into podview_metric_cache (metric, session_id, asked_at, source, read_at, spend_usd, last_turn_at)
+				values ('spend', $1, now() - interval '2 hours', $2, now(), 12.5, null),
+				       ('turns', $1, now() - interval '2 hours', $3, now(), null, $4::timestamptz)`,
+				apitest.DriveSession, testserver.AgentPodSpendTable, testserver.AgentPodCallsTable, turned)
+			handler := testserver.RoutesOnRequests(t, world.Raw, served, "GET "+read.pattern)
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, world.BrokerSend("a writing token", world.Writer).Request(t, read.pattern+"?"+read.query))
+			apitest.RequireTaken(t, "read the session's pod", answer, http.StatusOK)
+			rows := read.pods(t, answer)
+			if len(rows) != 1 || rows[0].SessionID != apitest.DriveSession {
+				t.Fatalf("the read answers the pods %+v, want the named session's pod alone", rows)
+			}
+			if spend := rows[0].SpendUSD; spend == nil || *spend != 12.5 {
+				t.Errorf("the pod's spend_usd is %v, want the saved 12.5", spend)
+			}
+			if at := rows[0].LastTurnAt; at == nil || *at != "2026-09-13T12:00:00Z" {
+				t.Errorf("the pod's last_turn_at is %v, want the saved 2026-09-13T12:00:00Z", at)
+			}
+			if asked := apitest.CountRows(t, world.Raw, `select count(*) from podview_metric_cache
+				where session_id = $1 and asked_at > now() - interval '1 hour'`, apitest.DriveSession); asked != 2 {
+				t.Errorf("the read left demand for %d figures of the session, want 2", asked)
 			}
 		})
 	}

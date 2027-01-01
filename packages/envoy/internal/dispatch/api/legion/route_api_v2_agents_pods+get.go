@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // AgentPodsRead is the read class of the pods. A route that answers them only for some requests holds
@@ -16,6 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/agents/pods", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 		Sight:       core.SightOpenOnlyForAPI,
+		OwnerRules:  []store.OwnerRule{store.OwnerReadsPodMetrics},
 		Read:        AgentPodsRead,
 		Description: agentPodsDescription,
 		Handler:     (&Server{Server: s}).listAgentPods,
