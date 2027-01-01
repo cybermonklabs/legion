@@ -694,8 +694,6 @@ func RosterCacheTimeoutForTest(v *RosterCache) *time.Duration { return &v.timeou
 
 func RosterCacheTtlForTest(v *RosterCache) *time.Duration { return &v.Ttl }
 
-type RouteAnswerForTest = RouteAnswer
-
 type RouteDeclForTest = RouteDecl
 
 var RouteNameForTest = RouteName

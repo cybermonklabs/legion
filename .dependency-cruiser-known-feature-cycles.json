@@ -716,6 +716,12 @@
   {
     "rule": "feature-cycle",
     "from": "inbox",
+    "to": "kept-edits",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
     "to": "margin",
     "owner": "INFRA-7732"
   },
@@ -1545,12 +1551,6 @@
     "rule": "feature-cycle",
     "from": "steps",
     "to": "refs",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "threads",
-    "to": "conversation",
     "owner": "INFRA-7732"
   },
   {

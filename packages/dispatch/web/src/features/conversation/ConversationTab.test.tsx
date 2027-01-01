@@ -97,6 +97,7 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { useDocumentQuoteReply } from "../doc/document-quote";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -111,7 +112,6 @@ import { LOST_ACCEPT_WORDS } from "../margin/useCommentActionQueue";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as postBody from "../refs/PostBody";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { seedUnread } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";

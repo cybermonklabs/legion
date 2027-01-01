@@ -28,8 +28,8 @@ import { conversationPage, IDS, treeNode } from "../features/conversation-tree/t
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { treeRowPath } from "../features/refs/page-routes";
-import { userPreferenceStorageKey } from "../features/shell/userPreference";
 import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
+import { userPreferenceStorageKey } from "../hooks/userPreference";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -760,7 +760,7 @@ test("the column and the narrow rail draw their buttons with the shared controls
 test("the open agents and their narrow rail draw their buttons with the shared controls in the rail's colours", async () => {
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({});
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
   const column = await screen.findByTestId("open-agents-column");
   const beside = await within(column).findByRole("button", { name: "Open Planner to the side" });

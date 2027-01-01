@@ -133,7 +133,7 @@ func (s *Server) deleteCommentAttempt(r *http.Request, actor model.Actor) (model
 	comment.Body = ""
 	comment.Suggestion = nil
 	if quoteIsBody {
-		comment.Anchor.Quote = ""
+		comment.Anchor.Quote, comment.Anchor.TornParts = "", ""
 	}
 	comment.DeletedAt = &deletedAt
 	comment.DeletedBy = &actor

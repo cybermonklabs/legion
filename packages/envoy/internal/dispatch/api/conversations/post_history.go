@@ -90,7 +90,7 @@ func (s *Server) clearDeletedPostBody(
 	}
 	statement := `update comments set body = '', suggestion = null, deleted_at = $3, deleted_by = $2 where id = $1`
 	if quoteIsBody {
-		statement = `update comments set body = '', suggestion = null, anchor = jsonb_set(anchor, '{quote}', to_jsonb(''::text)),
+		statement = `update comments set body = '', suggestion = null, anchor = jsonb_set(anchor - 'torn_parts', '{quote}', to_jsonb(''::text)),
 			deleted_at = $3, deleted_by = $2 where id = $1`
 	}
 	history, err := postBodyHistoryStep(kind, itemID, previousBody, actor)
