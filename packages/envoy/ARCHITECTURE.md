@@ -4391,7 +4391,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One that refuses stands for its 30 seconds, and a copy that cannot read the counts asks Dispatch.
   A request reads the counts of all its people and projects in one statement (`projectaccess.Expect`).
   A decision that rests on several answers reads them once more at its verdict (`projectaccess.Settle`), since a loss can come while it waits for a later answer, and is made anew where one has moved.
-  A list judges all its rows by the counts from its start, and stops asking 3 seconds after it has read them.
+  A list judges all its rows by the counts from its start.
+  The page of a request is one decision with everything that it shows, since nothing but its request's own time ends it.
+  A list stops asking Dispatch 3 seconds after it has read its rows, and reads the stored answers for one second more, all rows together.
   The sign-in at the hub compares no counts for the kind of its person, since it takes the word `member` of the token, and the loss that limits a person has ended the token that the person signs in with.
   A token that has ended keeps its row until it expires, since a loss finds by the row whose connections have to go.
   A person who becomes a limited member also ends the tokens of machines that are held for them (`oauthwire.Claims.HeldFor`), but one who loses a project does not, since a machine has its projects by the operator's entry.
