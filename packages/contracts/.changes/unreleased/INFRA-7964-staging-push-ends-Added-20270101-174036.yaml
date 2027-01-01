@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  In the Dispatch `/api/v2` document, `MergeBotStagingPushV2` requires three members:
+  In the Dispatch `/api/v2` document and its internal copy, `MergeBotStagingPushV2` requires three members:
   `completed_at` (a date-time or null), `timed_out` (a list of job names) and `cancel`
   (`MergeBotStagingPushCancelV2` or null). `MergeBotStagingPushCancelV2` holds `reason` (a string
   or null), `named` (pull request numbers or null) and `works`, a list of
