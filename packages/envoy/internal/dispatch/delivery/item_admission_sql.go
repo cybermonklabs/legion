@@ -39,7 +39,7 @@ func pullRequestItemUsesSQL(asked, viewer, relations, claims, observed string) s
 	return `viewer as materialized (
 	` + viewer + `
 ), item_listed as materialized (
-	select regexp_replace(n.name, '\.git$', '') as repo, p.number, p.place, n.present
+	select case n.name when r.repo then r.repo else regexp_replace(n.name, '\.git$', '') end as repo, p.number, p.place, n.present
 	from (select distinct repo from ` + asked + `) r
 	cross join lateral public.pull_request_repository_names(r.repo) n
 	join ` + asked + ` on p.repo = r.repo

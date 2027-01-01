@@ -40,7 +40,7 @@ with viewer as materialized (
 		coalesce(current_setting('dispatch.viewer_open', true) in ('true', 'false'), false) as bound
 	from (select public.dispatch_viewer_projects() as projects offset 0) seen
 ), item_listed as materialized (
-	select regexp_replace(n.name, '\.git$', '') as repo, p.number, p.place, n.present
+	select case n.name when r.repo then r.repo else regexp_replace(n.name, '\.git$', '') end as repo, p.number, p.place, n.present
 	from (select distinct repo from (
 		select regexp_replace(lower(l.repo), '\.git$', '') as repo, l.number, l.place
 		from unnest(p_repos, p_numbers) with ordinality l(repo, number, place)
