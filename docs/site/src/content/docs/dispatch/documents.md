@@ -116,8 +116,8 @@ A person decides this, because the upload replaces the whole document:
 
 - What was typed after the version you choose is lost. If an open page still shows those words, copy
   them first.
-- Check that the document is still broken just before you upload. An open page can have mended it,
-  and the upload would replace good text without asking.
+- Check that the document is still broken just before you upload. An open page can have mended it.
+  Then Dispatch refuses an upload that names no version, and the mended text stays.
 - Choose the newest version that is whole. In a damaged table one row is short.
 
 **In the web page,** for a document other than a spec: open it, choose **Show all versions** where
