@@ -144,6 +144,15 @@
     },
     {
       "endpoint": "sends_resolve",
+      "name": "read for a stopped move's registration",
+      "body": {
+        "request_id": "req-1",
+        "read_only": "stopped_move_registration",
+        "session_id": "ses_a"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
       "name": "an id that fits no key",
       "body": {
         "request_id": "req-1",
@@ -861,6 +870,17 @@
     },
     {
       "endpoint": "sends_resolve",
+      "name": "unavailable, with a hand-off that the stream may hold",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "unavailable",
+        "reason": "maybe_stored",
+        "error": "the stream did not acknowledge the publish, so it may hold the message",
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
       "name": "unknown",
       "body": {
         "request_id": "req-1",
@@ -969,6 +989,32 @@
     },
     {
       "endpoint": "sends_resolve",
+      "name": "a stopped move's registration",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "stopped_registration",
+        "stopped_registration": {
+          "session_id": "ses_a",
+          "principal": "service:a",
+          "key_thumbprint": "key"
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "a stopped move's registration with no principal and no key",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "stopped_registration",
+        "stopped_registration": {
+          "session_id": "ses_a",
+          "principal": "",
+          "key_thumbprint": ""
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
       "name": "no move record",
       "body": {
         "request_id": "req-1",
@@ -1022,12 +1068,13 @@
       "body": {
         "request_id": "req-1",
         "outcome": "roles",
-        "sessions": []
+        "sessions": [],
+        "unregistered": []
       }
     },
     {
       "endpoint": "sessions_roles",
-      "name": "two sessions",
+      "name": "two sessions with roles and two that run with no registration",
       "body": {
         "request_id": "req-1",
         "outcome": "roles",
@@ -1039,6 +1086,20 @@
           {
             "session_id": "ses_b",
             "roles": ["planner"]
+          }
+        ],
+        "unregistered": [
+          {
+            "session_id": "ses_b",
+            "title": "a planner",
+            "capabilities": ["btw"],
+            "last_seen": 1766000000000
+          },
+          {
+            "session_id": "ses_c",
+            "title": "",
+            "capabilities": [],
+            "last_seen": 0
           }
         ]
       }
@@ -1237,7 +1298,17 @@
             "session_id": "ses_a",
             "roles": []
           }
-        ]
+        ],
+        "unregistered": []
+      }
+    },
+    {
+      "endpoint": "sessions_roles",
+      "name": "roles without the sessions that run with no registration",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "roles",
+        "sessions": []
       }
     }
   ],

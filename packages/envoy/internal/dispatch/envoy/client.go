@@ -185,12 +185,12 @@ const listenerRefillingCode = listenerwire.CodeRefilling
 // RefillingError is ErrRefilling as one list read met it.
 type RefillingError struct {
 	RetryAfter string
-	route      string
+	answered   string
 	reason     string
 }
 
 func (e *RefillingError) Error() string {
-	return fmt.Sprintf("%v: %s returned %d: %s", ErrRefilling, e.route, http.StatusServiceUnavailable, e.reason)
+	return fmt.Sprintf("%v: %s: %s", ErrRefilling, e.answered, e.reason)
 }
 
 // Is makes every RefillingError match ErrRefilling.
@@ -250,7 +250,6 @@ type Session struct {
 	Capabilities []string                `json:"capabilities"`
 	LastSeen     int64                   `json:"last_seen"`
 	State        string                  `json:"state"`
-	FromRecord   bool                    `json:"-"`
 }
 
 func (s *Session) normalize(sessionID string) {
@@ -281,7 +280,6 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 		Capabilities: info.Capabilities,
 		LastSeen:     info.LastSeen,
 		State:        string(info.State),
-		FromRecord:   info.FromRecord,
 	}
 	session.normalize(sessionID)
 	return session
@@ -1022,10 +1020,14 @@ func (c *Client) LiveMoveRegistration(ctx context.Context, sessionID string) (li
 	case refusal != nil:
 		return listenerwire.LiveMoveRegistration{}, unavailableGetStatus(refusal)
 	}
+	return registration, checkLiveMove(registration, sessionID)
+}
+
+func checkLiveMove(registration listenerwire.LiveMoveRegistration, sessionID string) error {
 	if registration.SessionID == sessionID && registration.RegistrationPrincipal != "" {
-		return registration, nil
+		return nil
 	}
-	return listenerwire.LiveMoveRegistration{}, fmt.Errorf("%w: invalid live move registration", ErrUnavailable)
+	return fmt.Errorf("%w: invalid live move registration", ErrUnavailable)
 }
 
 // StoppedMoveOwner reads the owner only for a first assignment after the live record is gone.
@@ -1041,11 +1043,15 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 	case refusal != nil:
 		return listenerwire.StoppedMoveOwner{}, unavailableGetStatus(refusal)
 	}
+	return owner, checkStoppedMoveOwner(owner, sessionID)
+}
+
+func checkStoppedMoveOwner(owner listenerwire.StoppedMoveOwner, sessionID string) error {
 	if owner.SessionID != sessionID || (owner.NonPerson && owner.Unsupported) ||
 		(owner.Person != "") == (owner.NonPerson || owner.Unsupported) {
-		return listenerwire.StoppedMoveOwner{}, fmt.Errorf("%w: ambiguous stopped move owner", ErrUnavailable)
+		return fmt.Errorf("%w: ambiguous stopped move owner", ErrUnavailable)
 	}
-	return owner, nil
+	return nil
 }
 
 func (c *Client) StoppedMoveRegistration(ctx context.Context, sessionID string) (listenerwire.StoppedMoveRegistration, error) {
@@ -1059,10 +1065,14 @@ func (c *Client) StoppedMoveRegistration(ctx context.Context, sessionID string) 
 	case refusal != nil:
 		return listenerwire.StoppedMoveRegistration{}, unavailableGetStatus(refusal)
 	}
+	return registration, checkStoppedMove(registration, sessionID)
+}
+
+func checkStoppedMove(registration listenerwire.StoppedMoveRegistration, sessionID string) error {
 	if registration.SessionID != sessionID || strings.IndexFunc(registration.KeyThumbprint, unicode.IsSpace) >= 0 {
-		return listenerwire.StoppedMoveRegistration{}, fmt.Errorf("%w: invalid stopped move registration", ErrUnavailable)
+		return fmt.Errorf("%w: invalid stopped move registration", ErrUnavailable)
 	}
-	return registration, nil
+	return nil
 }
 
 func (c *Client) readMove(ctx context.Context, sessionID, view, named string, answer any) (*listenerclient.Refusal, error) {
@@ -1469,7 +1479,10 @@ func listenerRefusal(refusal *listenerclient.Refusal, reason string) error {
 func listFailure(refusal *listenerclient.Refusal) error {
 	var body listenerwire.APIError
 	if refusal.Status == http.StatusServiceUnavailable && decodeRefusal(refusal, &body) == nil && body.Code == listenerRefillingCode {
-		return &RefillingError{RetryAfter: refusal.Header.Get("Retry-After"), route: refusal.Route, reason: body.Error}
+		return &RefillingError{
+			RetryAfter: refusal.Header.Get("Retry-After"),
+			answered:   fmt.Sprintf("%s returned %d", refusal.Route, refusal.Status), reason: body.Error,
+		}
 	}
 	return unavailableGetStatus(refusal)
 }
