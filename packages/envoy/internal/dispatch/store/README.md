@@ -558,7 +558,7 @@ The test compares words, so only a reader can see that two sentences mean one th
 
 **A migration drops a table that the key fill walks only while no row of `key_fills` has a `started_at`, or once the table's own row has a `done_at`.**
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
-In the first case the migration also deletes the table's row there ([Key fill](#key-fill)).
+In the first case the migration also ends the table's row there ([Key fill](#key-fill)).
 From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
 
 **A migration that adds a column or a table grants the read role the columns it may read.**
@@ -1404,7 +1404,9 @@ Run it as the login that owns `search_items`: for a login that may not vacuum th
 
 One background job of the server (`search.RunKeyFill`) fills the keys of rows stored before their table had key columns.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
-A release that takes a step out of the fill deletes the step's row in a migration, because every row without a `done_at` keeps the fill from being done.
+A release that takes a step out of the fill ends the step's row in a migration: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
+Every row without a `done_at` keeps the fill from being done, and an older server adds a missing row again at each start (`NameKeyFillSteps`), so the migration does not delete the row.
+A `started_at` would say that the fill has begun.
 
 `key_fill_control` holds one row: `paused` says whether that job may run, `duty` and `wal_bytes_per_second` give its pace, and `watched_until` says how long somebody watches it.
 Its migration makes the row: paused on a database where `projects`, `issues`, `events` or `agent_sessions` holds a row, and not paused on a new one.
