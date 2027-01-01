@@ -12,6 +12,7 @@ go_library(
         "judgements.go",
         "landing.go",
         "main_failure_records.go",
+        "operator_stop_sends.go",
         "operator_stops.go",
         "outcome_claims.go",
         "queue_entry_start.go",
@@ -36,6 +37,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
@@ -46,6 +48,7 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/text",
@@ -108,6 +111,7 @@ go_test(
     # one storetest.Open skips them, which only the deleted native job's server used to prevent.
     services = ["postgres_dispatch"],  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/duty",

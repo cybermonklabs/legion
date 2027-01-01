@@ -104,16 +104,16 @@ func proxyRefusedBeforeForwarding(err error) bool {
 	var status *githubapp.StatusError
 	var tunnel *brokertokens.TunnelRefused
 	return errors.As(err, &tunnel) ||
-		errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired && status.ProxyNotForwarded
+		errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired && status.ProxyForwarded == "false"
 }
 
 func notSent(err error) bool {
-	var status *githubapp.StatusError
-	if errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired {
+	if proxyRefusedBeforeForwarding(err) {
 		return true
 	}
-	var tunnel *brokertokens.TunnelRefused
-	if errors.As(err, &tunnel) {
+	var status *githubapp.StatusError
+	if !errors.Is(err, githubapp.ErrWriteUnanswered) &&
+		errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired && status.ProxyForwarded == "" {
 		return true
 	}
 	var op *net.OpError
@@ -198,20 +198,22 @@ func (c grantCall) failure(err error) error {
 	if err == nil {
 		return nil
 	}
-	var end error
+	var cause error
 	switch {
 	case errors.Is(err, context.Canceled):
-		end = context.Canceled
+		cause = context.Canceled
 	case errors.Is(err, context.DeadlineExceeded):
-		end = context.DeadlineExceeded
+		cause = context.DeadlineExceeded
+	case errors.Is(err, githubapp.ErrWriteUnanswered) && !notSent(err):
+		cause = mergebot.ErrSendUnanswered
 	}
-	return grantCallError{message: c.grant.Redact(err.Error()), end: end}
+	return grantCallError{message: c.grant.Redact(err.Error()), cause: cause}
 }
 
 func (c grantCall) mergeFailure(err error) error {
 	var status *githubapp.StatusError
-	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && errors.As(err, &status) &&
-		status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError &&
+	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && !errors.Is(err, githubapp.ErrWriteUnanswered) &&
+		errors.As(err, &status) && status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError &&
 		status.Status != http.StatusTooManyRequests && status.Status != http.StatusProxyAuthRequired {
 		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.grant.Redact(status.Body))}
 	}
@@ -220,9 +222,9 @@ func (c grantCall) mergeFailure(err error) error {
 
 type grantCallError struct {
 	message string
-	end     error
+	cause   error
 }
 
 func (e grantCallError) Error() string { return e.message }
 
-func (e grantCallError) Is(target error) bool { return e.end != nil && target == e.end }
+func (e grantCallError) Is(target error) bool { return e.cause != nil && target == e.cause }

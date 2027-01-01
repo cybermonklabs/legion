@@ -274,6 +274,16 @@ func mergeBotRepositories(modes mergebot.Modes, window []string) []string {
 }
 
 func (startup *startupState) startMergeBot(ctx context.Context, bot *mergebot.Bot, repos []string) {
-	stopped := startMergeBotLoop(ctx, &startup.runner, bot, repos)
+	registered := func() bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-startup.serving:
+		}
+		records := bot.Stagings.(*mergebotstore.Store).WithProcess(startup.registered.Load().ID)
+		bot.Stagings = records
+		return true
+	}
+	stopped := startMergeBotLoop(ctx, &startup.runner, bot, repos, registered, startup.wakes.mergeBot)
 	startup.waitMergeBot = func() { waitForJob(stopped) }
 }

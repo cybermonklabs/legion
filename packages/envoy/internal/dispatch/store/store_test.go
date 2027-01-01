@@ -219,6 +219,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"server_process_excerpts_owed_by_document",
 		"server_process_keyword_spec_vectors",
 		"server_process_fence_protocols",
+		"server_process_merge_bot_stop_protocols",
 		"server_process_rank_lock_order",
 		"server_process_session_recording",
 		"events",

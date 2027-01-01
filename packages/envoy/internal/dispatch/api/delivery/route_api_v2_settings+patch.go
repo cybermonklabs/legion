@@ -20,12 +20,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"stops before its next merge call; a merge call already sent is not taken back, a merge-bot failure that takes a success back " +
 			"is still posted, and the stagings stay. The changes are made in one transaction, each as the caller, after any other change " +
 			"of the same repositories that is under way; a change to the state that stands changes and records nothing. Where a stop " +
-			"stands after the change, the answer waits, after the commit, until no merge call or success post that the bot began in the " +
-			"repository before the stop can still begin: until each such send has returned, and where one does not return, about 65 " +
-			"seconds after the commit. Once a 200 answers, the bot begins neither there while the stop stands. Where the request ends " +
-			"before that, the stop stands all the same, and the answer is 503 MERGE_BOT_STOP_UNCONFIRMED. After it, or after an error or " +
-			"a timeout, read GET /api/v2/settings?include=merge_bot: 65 seconds after a read that shows the stop, no send that the bot " +
-			"began before it can begin; or send the stop again, which changes nothing and waits again. Any person may stop or resume the " +
+			"stands after the change, Dispatch confirms it only once every send it read has settled with a live sender context or " +
+			"without making a call, and every registered build follows the stop. If it cannot confirm the stop, it saves the change " +
+			"and answers 503 MERGE_BOT_STOP_UNCONFIRMED with the reasons. A repeat under the same Idempotency-Key replays that answer. " +
+			"Read GET /api/v2/settings?include=merge_bot for the current state, and check the merge bot journal and GitHub for sends. " +
+			"A stop under a new key checks again. Any person may stop or resume the " +
 			"landings: a person's sign-in or personal token, or the owner proxy's session token, which acts for a person; a credential " +
 			"that acts for no person is refused, and so is a restricted member. A repository that the merge window does not serve in " +
 			"this Dispatch, a key that is no owner/name, two keys of one repository, a missing stopped and a missing or empty reason are " +
@@ -38,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal,
 			{Condition: apicode.MergeBotUnconfigured, Code: apicode.FeatureOff},
-			{Condition: apicode.MergeBotStopWaitEnded, Code: apicode.MergeBotStopUnconfirmed},
+			{Condition: apicode.MergeBotStopProofMissing, Code: apicode.MergeBotStopUnconfirmed},
 		},
 		RefusalForm: routing.RefusalProblem,
 	}

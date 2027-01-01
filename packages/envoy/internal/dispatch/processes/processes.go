@@ -104,6 +104,10 @@ const pruneLease = "server-processes"
 // that reads who the members are (internal/dispatch/startup's announcer).
 const MembershipChannel = "dispatch_server_processes"
 
+// MergeBotStopProtocol is the version of the operator stop protocol this process follows.
+// Version 1 records and settles sends so a stop can confirm they have finished.
+const MergeBotStopProtocol = 1
+
 // ErrKeySetMismatch is Register refusing to start a process beside a live process whose signing
 // key set does not share this process's both ways, or a heartbeat refusing to count a process that
 // had dropped out of Live as live again beside one (Registration.Lost). The error wraps it and
@@ -554,6 +558,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($14::integer, 0))
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
+		), merge_bot_stops as (
+			insert into server_process_merge_bot_stop_protocols (instance, stop_protocol)
+			select instance, $16::integer from registered
+			on conflict (instance) do nothing
 		), ranks as (
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
 			select instance, $13::integer from registered
@@ -580,7 +588,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, RankLockOrder, instance.GoingRunShape, SessionRecording); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, RankLockOrder, instance.GoingRunShape, SessionRecording, MergeBotStopProtocol); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -782,6 +790,8 @@ const deregisterStatement = `
 		delete from server_process_version_forms f using removed where f.instance = removed.instance
 	), fences as (
 		delete from server_process_fence_protocols f using removed where f.instance = removed.instance
+	), merge_bot_stops as (
+		delete from server_process_merge_bot_stop_protocols s using removed where s.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	)
@@ -828,6 +838,8 @@ const pruneStatement = `
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
 	), fences as (
 		delete from server_process_fence_protocols f using pruned where f.instance = pruned.instance
+	), merge_bot_stops as (
+		delete from server_process_merge_bot_stop_protocols s using pruned where s.instance = pruned.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b
 		where b.instance in (select instance from pruned)

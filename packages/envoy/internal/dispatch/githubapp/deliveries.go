@@ -515,10 +515,11 @@ func (c *Client) limitNow() time.Time {
 // StatusError is GitHub answering a request with a status other than 200 that is no rate limit
 // (CheckResponse): the status, and the whole body GitHub answered. Its text is StatusText's, which
 // leaves out the body of an answer at a 2xx status and shows any other body as ShownBody does.
+// For repository writes, ProxyForwarded records the forwarding status reported by the proxy.
 type StatusError struct {
-	Status            int
-	Body              string
-	ProxyNotForwarded bool
+	Status         int
+	Body           string
+	ProxyForwarded string
 }
 
 func (e *StatusError) Error() string {

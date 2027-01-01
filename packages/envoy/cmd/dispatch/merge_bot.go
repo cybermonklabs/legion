@@ -138,10 +138,28 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	return bot
 }
 
-func startMergeBotLoop(ctx context.Context, runner *jobRunner, bot *mergebot.Bot, repos []string) <-chan struct{} {
+func startMergeBotLoop(ctx context.Context, runner *jobRunner, bot *mergebot.Bot, repos []string, registered func() bool, wake <-chan struct{}) <-chan struct{} {
 	for _, repo := range repos {
 		if bot.WantsJudgement(repo) {
 			return runner.startTrackedJob(jobMergeBot, func() {
+				if registered != nil && !registered() {
+					return
+				}
+				if wake != nil {
+					go func() {
+						for {
+							select {
+							case <-ctx.Done():
+								return
+							case _, ok := <-wake:
+								if !ok {
+									return
+								}
+								bot.Wake()
+							}
+						}
+					}()
+				}
 				if bot.BuildTester != nil {
 					go bot.BuildTester.Watch(ctx, bot.Wake)
 				}

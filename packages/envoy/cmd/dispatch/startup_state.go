@@ -178,6 +178,7 @@ type startupWakes struct {
 	schema                                            <-chan struct{}
 	windowRefresh                                     <-chan struct{}
 	mergeWindow                                       []<-chan struct{}
+	mergeBot                                          <-chan struct{}
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}

@@ -20,20 +20,20 @@
 --
 -- merge_bot_operator_stop_fences holds one row for each repository whose stop somebody changed. A
 -- change of the stop holds the row FOR UPDATE before its first write, so two changes of one repository
--- take their turns, and counts in changes each change that changed the stop.
+-- take their turns. The fence counts real changes and records removals by a stop so a concurrent
+-- stop can distinguish them from senders settling their own records.
 --
 -- merge_bot_operator_stop_sends holds one row for each merge call or merge-bot post that the bot may be
--- sending: the bot writes the row, then reads the stop, and sends only where no stop stands, on a
--- deadline a minute away at most; it deletes the row once the send has returned. A change that leaves a
--- stop standing reads, after its commit, the rows of the repository, and waits until each of them is
--- deleted or its own clock says that a minute and a margin have passed since that read, when no sender
--- that wrote one can begin anything more; it then deletes the rows that are left. No row holds a time,
--- so no clock of the database's ends a wait.
+-- sending. The bot records its process instance, reads the stop, and sends only where no stop stands.
+-- A sender deletes its record if it sent nothing or the call returned before its context ended.
+-- A call that returned after the context ended is unanswered. A stop reads the records after its
+-- commit, waits for its senders to settle them, and reports any remaining, unanswered or gone
+-- senders. It removes only the unanswered or gone records it reported. No send row holds a time.
 --
--- The tables are new and no other table refers to them. The release before this one neither reads nor
--- writes them, so they serve beside this one while the release rolls (internal/dispatch/store/README.md),
--- and lands where a stop stands until it stops serving. The read role (dispatch_reader) reads the
--- columns, which hold no credential.
+-- server_process_merge_bot_stop_protocols records which server builds follow this protocol. A
+-- registered process without a sufficient protocol prevents confirmation. The release before
+-- this one reads and writes none of these tables and can still land while a stop stands.
+-- The new tables take no locks on existing tables. The read role may read their columns.
 create table public.merge_bot_operator_stops (
   id uuid primary key default gen_random_uuid(),
   repo text not null check (repo <> '' and repo = lower(repo)),
@@ -52,22 +52,32 @@ create index merge_bot_operator_stops_newest on public.merge_bot_operator_stops 
 
 create table public.merge_bot_operator_stop_fences (
   repo text primary key check (repo <> '' and repo = lower(repo)),
-  changes bigint not null default 0 check (changes >= 0)
+  changes bigint not null default 0 check (changes >= 0),
+  discarded_sends bigint not null default 0 check (discarded_sends >= 0)
 );
 
 create table public.merge_bot_operator_stop_sends (
   id uuid primary key default gen_random_uuid(),
-  repo text not null check (repo <> '' and repo = lower(repo))
+  repo text not null check (repo <> '' and repo = lower(repo)),
+  instance uuid,
+  unanswered boolean not null default false
 );
 create index merge_bot_operator_stop_sends_repo on public.merge_bot_operator_stop_sends (repo);
+
+create table public.server_process_merge_bot_stop_protocols (
+  instance uuid primary key,
+  -- squawk-ignore prefer-bigint-over-int
+  stop_protocol integer not null
+);
 
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (id, repo, stopped_by, reason, stopped_at, cleared_by, cleared_at, cleared_reason, last_change)
       on public.merge_bot_operator_stops to dispatch_reader;
-    grant select (repo, changes) on public.merge_bot_operator_stop_fences to dispatch_reader;
-    grant select (id, repo) on public.merge_bot_operator_stop_sends to dispatch_reader;
+    grant select (repo, changes, discarded_sends) on public.merge_bot_operator_stop_fences to dispatch_reader;
+    grant select (id, repo, instance, unanswered) on public.merge_bot_operator_stop_sends to dispatch_reader;
+    grant select (instance, stop_protocol) on public.server_process_merge_bot_stop_protocols to dispatch_reader;
   end if;
 end
 $$;

@@ -1,12 +1,16 @@
+//go:build testhooks
+
 package mergebotstore_test
 
 import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -91,48 +95,32 @@ func TestAnOperatorStopStandsUntilResumedAndKeepsItsRecord(t *testing.T) {
 	}
 }
 
-// TestAStopSetWhileASendRunsAnswersOnlyOnceTheSendReturns sets a stop while a send that
-// SendUnlessStopped let through runs. SetOperatorStop commits, reads the record of the send and
-// begins to wait it out, and answers once the send has returned and deleted its record, well before
-// the minute that the send could run. The send's own error comes back, and the send ran on a deadline
-// a minute away at most. Under the stop that then stands, SendUnlessStopped runs no send, and no
-// record of a send is left.
-//
-// Fails where SendUnlessStopped records no send before it reads the stop, where SetOperatorStop
-// answers without waiting out the sends that it reads, or where it waits out a send that has returned.
+// TestAStopSetWhileASendRunsAnswersOnlyOnceTheSendReturns fails if an unrelated notice proves a
+// held send complete, or if a returned send cannot wake a stop without advancing its clock.
 func TestAStopSetWhileASendRunsAnswersOnlyOnceTheSendReturns(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
 	const repo = "acme/widgets"
 	octo := model.Actor{Kind: "user", ID: "octo"}
-	errSent := errors.New("the send's own answer")
-	waits := make(chan int, 1)
-	stopper := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Waits: func(_ []string, sends int) { waits <- sends }})
-	var stopped <-chan error
-	var sends int
-	var deadline time.Time
-	began := time.Now()
-	stop, err := s.SendUnlessStopped(t.Context(), repo, func(ctx context.Context) error {
-		deadline, _ = ctx.Deadline()
-		stopped = setStopAside(t, stopper, repo, octo, "main is red")
-		sends = stopWaits(t, stopped, waits)
-		return errSent
-	})
-	returned := time.Now()
-	if !errors.Is(err, errSent) || stop.Stopped || sends != 1 {
-		t.Fatalf("the send answered %+v, %v, and the stop waited out %d sends; want no stop read, the send's error, and the stop waiting out the one send", stop, err, sends)
+	fake := clocktest.New(time.Time{})
+	stopper, waits, rechecked := stopProbe(s, fake)
+	release, sent := holdStopSend(t, stopper, repo, errors.New("the send's own answer"))
+	stopped := setStopAside(t, stopper, repo, octo, "main is red")
+	if got := stopWaits(t, stopped, waits); got != 1 {
+		t.Fatalf("the stop read %d sends, want 1", got)
 	}
-	if deadline.Before(began) || deadline.After(returned.Add(time.Minute)) {
-		t.Fatalf("the send ran on the deadline %v, want one a minute away at most", deadline)
+	requirePending(t, stopped, rechecked, 1)
+	notifyStopSend(t, pool, "acme/unrelated")
+	requirePending(t, stopped, rechecked, 1)
+	release()
+	if err := testwait.Receive(t, "the held send to settle", sent); err == nil || err.Error() != "the send's own answer" {
+		t.Fatalf("the send returned %v, want its own error", err)
 	}
 	if err := testwait.Receive(t, "the stop to answer once the send returned", stopped); err != nil {
 		t.Fatalf("the stop set during the send failed: %v", err)
 	}
-	if waited := time.Since(began); waited >= time.Minute {
-		t.Fatalf("the stop answered %v after the send began, want it to answer once the send returned, before the minute that the send could run", waited)
-	}
 	var ran bool
-	stop, err = s.SendUnlessStopped(t.Context(), repo, func(context.Context) error {
+	stop, err := stopper.SendUnlessStopped(t.Context(), repo, func(context.Context) error {
 		ran = true
 		return nil
 	})
@@ -156,11 +144,11 @@ func TestAStopCommittedBetweenTheRecordOfASendAndItsReadRunsNoSend(t *testing.T)
 	s, pool := openStore(t)
 	const repo = "acme/widgets"
 	octo := model.Actor{Kind: "user", ID: "octo"}
-	waits := make(chan int, 1)
-	stopper := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Waits: func(_ []string, sends int) { waits <- sends }})
+	fake := clocktest.New(time.Time{})
+	stopper, waits, _ := stopProbe(s, fake)
 	var stopped <-chan error
 	var sends int
-	sender := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Recorded: func(string) {
+	sender := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Clock: fake, Recorded: func(string) {
 		stopped = setStopAside(t, stopper, repo, octo, "main is red")
 		sends = stopWaits(t, stopped, waits)
 	}})
@@ -180,55 +168,441 @@ func TestAStopCommittedBetweenTheRecordOfASendAndItsReadRunsNoSend(t *testing.T)
 	}
 }
 
-// TestAStopWaitsOutTheRecordOfASendWhoseSenderIsGone leaves the record of a send that no sender
-// deletes, as a sender that lost its process or its connection leaves it. The record holds no time.
-// SetOperatorStop reads it, waits on its own clock for the limit of a send and the margin after it,
-// and no less, then deletes the record and answers.
-//
-// Fails where a stop answers before the limit and the margin have passed, waits on a sender's
-// connection or transaction, or leaves the record.
-func TestAStopWaitsOutTheRecordOfASendWhoseSenderIsGone(t *testing.T) {
+// TestAStopReportsAndRemovesASendWhoseSenderIsGone fails if a missing process proves a send
+// complete or its record remains after the stop reports it.
+func TestAStopReportsAndRemovesASendWhoseSenderIsGone(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
 	const repo = "acme/widgets"
-	const limit, margin = time.Second, 500 * time.Millisecond
+	if _, err := pool.Exec(t.Context(), `insert into merge_bot_operator_stop_sends (repo, instance) values ($1, gen_random_uuid())`, repo); err != nil {
+		t.Fatal(err)
+	}
+	stopper, _, _ := stopProbe(s, clocktest.New(time.Time{}))
+	stopped := setStopAside(t, stopper, repo, model.Actor{Kind: "user", ID: "octo"}, "main is red")
+	failure := unconfirmedStop(t, testwait.Receive(t, "the stop to report the gone sender", stopped))
+	if failure.Gone != 1 || failure.Pending != 0 || failure.Unanswered != 0 || failure.Unread {
+		t.Fatalf("the stop reported %+v, want one gone sender", failure)
+	}
+	if left := sendRecords(t, pool, repo); left != 0 {
+		t.Fatalf("%d records remain, want the gone send removed", left)
+	}
+}
+
+// TestAStopReportsAProcessThatLeavesDuringItsWait fails if a send omits its process instance
+// or if the stop misses the registry's notification that the sender left.
+func TestAStopReportsAProcessThatLeavesDuringItsWait(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	var instance string
+	if err := pool.QueryRow(t.Context(), `with registered as (
+		insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake)
+			values (gen_random_uuid(), 'sender', $1, 1) returning instance
+	) insert into server_process_merge_bot_stop_protocols (instance, stop_protocol)
+		select instance, 1 from registered returning instance::text`, store.OwnerLockProtocol).Scan(&instance); err != nil {
+		t.Fatal(err)
+	}
+	const repo = "acme/widgets"
+	stopper, waits, rechecked := stopProbe(s, clocktest.New(time.Time{}))
+	release, sent := holdStopSend(t, stopper.WithProcess(instance), repo, nil)
+	stopped := setStopAside(t, stopper, repo, model.Actor{Kind: "user", ID: "octo"}, "main is red")
+	if got := stopWaits(t, stopped, waits); got != 1 {
+		t.Fatalf("the stop read %d sends, want 1", got)
+	}
+	requirePending(t, stopped, rechecked, 1)
+	if _, err := pool.Exec(t.Context(), `delete from server_processes where instance = $1`, instance); err != nil {
+		t.Fatal(err)
+	}
+	failure := unconfirmedStop(t, testwait.Receive(t, "membership to wake the stop", stopped))
+	if failure.Gone != 1 || failure.Unread {
+		t.Fatalf("the stop reported %+v, want one gone sender", failure)
+	}
+	release()
+	if err := testwait.Receive(t, "the former member's send to return", sent); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAStopWithAnUnreadSnapshotFailsAtItsReadBound fails if a blocked read can hold the
+// request beyond the first phase or if a stop can confirm without reading the sends.
+func TestAStopWithAnUnreadSnapshotFailsAtItsReadBound(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	holder, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := holder.Exec(t.Context(), `lock table merge_bot_operator_stop_sends in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(time.Time{})
+	stopper, _, _ := stopProbe(s, fake)
+	stopped := setStopAside(t, stopper, "acme/widgets", model.Actor{Kind: "user", ID: "octo"}, "main is red")
+	storetest.WaitForLockWaiters(t, holder, 1)
+	fake.Advance(time.Minute + 5*time.Second)
+	failure := unconfirmedStop(t, testwait.Receive(t, "the stop to report its unread snapshot", stopped))
+	if !failure.Unread || failure.Ended || failure.Pending != 0 {
+		t.Fatalf("the stop reported %+v, want unread only", failure)
+	}
+}
+
+// TestAStopTimesOutWithAPendingRecordIntact fails if elapsed time can confirm a stop or
+// authorize deleting a send whose sender could still act.
+func TestAStopTimesOutWithAPendingRecordIntact(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo = "acme/widgets"
 	if _, err := pool.Exec(t.Context(), `insert into merge_bot_operator_stop_sends (repo) values ($1)`, repo); err != nil {
 		t.Fatal(err)
 	}
-	waits := make(chan int, 1)
-	stopper := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Limit: limit, Margin: margin,
-		Waits: func(_ []string, sends int) { waits <- sends }})
-	began := time.Now()
+	fake := clocktest.New(time.Time{})
+	stopper, waits, rechecked := stopProbe(s, fake)
 	stopped := setStopAside(t, stopper, repo, model.Actor{Kind: "user", ID: "octo"}, "main is red")
-	if sends := stopWaits(t, stopped, waits); sends != 1 {
-		t.Fatalf("the stop waits out %d sends, want the gone one", sends)
+	if got := stopWaits(t, stopped, waits); got != 1 {
+		t.Fatalf("the stop read %d sends, want 1", got)
 	}
-	if err := testwait.Receive(t, "the stop to answer once the limit and the margin passed", stopped); err != nil {
-		t.Fatalf("the stop failed: %v", err)
+	requirePending(t, stopped, rechecked, 1)
+	fake.Advance(time.Minute)
+	notifyStopSend(t, pool, repo)
+	requirePending(t, stopped, rechecked, 1)
+	fake.Advance(5 * time.Second)
+	failure := unconfirmedStop(t, testwait.Receive(t, "the stop to report the pending send at its bound", stopped))
+	if failure.Pending != 1 || failure.Gone != 0 || failure.Unanswered != 0 || failure.Unread || failure.Ended {
+		t.Fatalf("the stop reported %+v, want one pending send", failure)
 	}
-	if waited := time.Since(began); waited < limit+margin {
-		t.Fatalf("the stop answered %v after it began, want %v at least, the limit of a send and its margin", waited, limit+margin)
+	if left := sendRecords(t, pool, repo); left != 1 {
+		t.Fatalf("%d records remain, want the pending send kept", left)
 	}
-	if left := sendRecords(t, pool, repo); left != 0 {
-		t.Fatalf("%d records of sends are left after the stop answered, want the gone send's deleted", left)
+}
+
+// TestAStopWaitsForBothSendsOfItsOwnRepository fails if another repository holds a stop or
+// if the first of two settlements confirms it.
+func TestAStopWaitsForBothSendsOfItsOwnRepository(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo, other = "acme/widgets", "acme/gadgets"
+	stopper, waits, rechecked := stopProbe(s, clocktest.New(time.Time{}))
+	first, firstSent := holdStopSend(t, stopper, repo, nil)
+	second, secondSent := holdStopSend(t, stopper, repo, nil)
+	third, thirdSent := holdStopSend(t, stopper, other, nil)
+	stopped := setStopAside(t, stopper, repo, model.Actor{Kind: "user", ID: "octo"}, "main is red")
+	if got := stopWaits(t, stopped, waits); got != 2 {
+		t.Fatalf("the stop read %d sends, want 2", got)
 	}
-	var ran bool
-	stop, err := s.SendUnlessStopped(t.Context(), repo, func(context.Context) error {
-		ran = true
+	requirePending(t, stopped, rechecked, 2)
+	if stop, err := stopper.SendUnlessStopped(t.Context(), other, func(context.Context) error { return nil }); err != nil || stop.Stopped {
+		t.Fatalf("another send in %s read %+v, error=%v", other, stop, err)
+	}
+	requirePending(t, stopped, rechecked, 2)
+	first()
+	if err := testwait.Receive(t, "the first send to settle", firstSent); err != nil {
+		t.Fatal(err)
+	}
+	requirePending(t, stopped, rechecked, 1)
+	second()
+	if err := testwait.Receive(t, "the second send to settle", secondSent); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the stop to confirm with the other repository still sending", stopped); err != nil {
+		t.Fatal(err)
+	}
+	if left := sendRecords(t, pool, other); left != 1 {
+		t.Fatalf("%d sends in %s remain, want the one still held", left, other)
+	}
+	third()
+	if err := testwait.Receive(t, "the other repository's send to settle", thirdSent); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAStopReportsAnUnansweredSend fails if expiry of either the sender's context or an
+// earlier transport deadline is taken as settlement, or if the stop waits for its own deadline.
+func TestAStopReportsAnUnansweredSend(t *testing.T) {
+	t.Parallel()
+	for _, child := range []bool{false, true} {
+		name := "sender_deadline"
+		if child {
+			name = "transport_deadline"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, pool := openStore(t)
+			const repo = "acme/widgets"
+			fake := clocktest.New(time.Time{})
+			stopper, waits, rechecked := stopProbe(s, fake)
+			entered, sent := make(chan struct{}), make(chan error, 1)
+			var senderErr error
+			go func() {
+				_, err := stopper.SendUnlessStopped(t.Context(), repo, func(ctx context.Context) error {
+					transport := ctx
+					if child {
+						var cancel context.CancelFunc
+						transport, cancel = fake.WithTimeout(ctx, time.Second)
+						defer cancel()
+					}
+					close(entered)
+					<-transport.Done()
+					senderErr = ctx.Err()
+					return transport.Err()
+				})
+				sent <- err
+			}()
+			testwait.Receive(t, "the send to begin", entered)
+			stopped := setStopAside(t, stopper, repo, model.Actor{Kind: "user", ID: "octo"}, "main is red")
+			if got := stopWaits(t, stopped, waits); got != 1 {
+				t.Fatalf("the stop read %d sends, want 1", got)
+			}
+			requirePending(t, stopped, rechecked, 1)
+			if child {
+				fake.Advance(time.Second)
+			} else {
+				fake.Advance(time.Minute)
+			}
+			if err := testwait.Receive(t, "the send's deadline to end it", sent); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("the send returned %v, want deadline exceeded", err)
+			}
+			if child && senderErr != nil {
+				t.Fatalf("the transport's deadline ended the sender's own context: %v", senderErr)
+			}
+			failure := unconfirmedStop(t, testwait.Receive(t, "the stop to report the unanswered send", stopped))
+			if failure.Unanswered != 1 || failure.Pending != 0 || failure.Gone != 0 || failure.Unread {
+				t.Fatalf("the stop reported %+v, want one unanswered send", failure)
+			}
+			if left := sendRecords(t, pool, repo); left != 0 {
+				t.Fatalf("%d records remain, want the reported record removed", left)
+			}
+		})
+	}
+}
+
+// TestAnotherStopsCleanupIsNotProof fails if one stop takes the removal of a record reported
+// unanswered by a concurrent stop as proof that the sender returned in time.
+func TestAnotherStopsCleanupIsNotProof(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo = "acme/widgets"
+	operator := model.Actor{Kind: "user", ID: "octo"}
+	fake := clocktest.New(time.Time{})
+	stopper, waits, rechecked := stopProbe(s, fake)
+	release, sent := holdStopSend(t, stopper, repo, nil)
+	first := setStopAside(t, stopper, repo, operator, "first reason")
+	if got := stopWaits(t, first, waits); got != 1 {
+		t.Fatalf("the first stop read %d sends, want 1", got)
+	}
+	requirePending(t, first, rechecked, 1)
+	captured, held := make(chan int, 1), make(chan struct{})
+	allowRead := sync.OnceFunc(func() { close(held) })
+	secondStopper := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Clock: fake, Waits: func(_ []string, sends int) {
+		captured <- sends
+		<-held
+	}})
+	second := setStopAside(t, secondStopper, repo, operator, "second reason")
+	t.Cleanup(allowRead)
+	if got := stopWaits(t, second, captured); got != 1 {
+		t.Fatalf("the second stop read %d sends, want 1", got)
+	}
+	fake.Advance(time.Minute)
+	release()
+	if err := testwait.Receive(t, "the send to return after its deadline", sent); err != nil {
+		t.Fatal(err)
+	}
+	firstFailure := unconfirmedStop(t, testwait.Receive(t, "the first stop to report the unanswered send", first))
+	if firstFailure.Unanswered != 1 || sendRecords(t, pool, repo) != 0 {
+		t.Fatalf("first stop reported %+v, want one unanswered record removed", firstFailure)
+	}
+	allowRead()
+	unconfirmedStop(t, testwait.Receive(t, "the second stop to report its lack of proof", second))
+}
+
+// TestARepeatStopStillWaitsForItsSends fails if a no-op change skips confirmation or
+// increments last_change.
+func TestARepeatStopStillWaitsForItsSends(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo = "acme/widgets"
+	operator := model.Actor{Kind: "user", ID: "octo"}
+	stopper, waits, rechecked := stopProbe(s, clocktest.New(time.Time{}))
+	release, sent := holdStopSend(t, stopper, repo, nil)
+	first := setStopAside(t, stopper, repo, operator, "initial reason")
+	if got := stopWaits(t, first, waits); got != 1 {
+		t.Fatalf("the first stop read %d sends, want 1", got)
+	}
+	requirePending(t, first, rechecked, 1)
+	repeat := setStopAside(t, stopper, repo, operator, "repeat reason")
+	if got := stopWaits(t, repeat, waits); got != 1 {
+		t.Fatalf("the repeat read %d sends, want 1", got)
+	}
+	requirePending(t, repeat, rechecked, 1)
+	var changes int
+	if err := pool.QueryRow(t.Context(), `select changes from merge_bot_operator_stop_fences where repo = $1`, repo).Scan(&changes); err != nil || changes != 1 {
+		t.Fatalf("the fence counted %d changes, error=%v, want 1", changes, err)
+	}
+	release()
+	if err := testwait.Receive(t, "the send to settle", sent); err != nil {
+		t.Fatal(err)
+	}
+	for _, answer := range []<-chan error{first, repeat} {
+		if err := testwait.Receive(t, "the stop to confirm", answer); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestAStopRequiresEveryBuildToRegisterItsProtocol fails if a process without the stop
+// protocol can coexist with a confirmed stop, or a higher protocol is refused.
+func TestAStopRequiresEveryBuildToRegisterItsProtocol(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	var instance string
+	if err := pool.QueryRow(t.Context(), `insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake)
+		values (gen_random_uuid(), 'older', $1, 1) returning instance::text`, store.OwnerLockProtocol).Scan(&instance); err != nil {
+		t.Fatal(err)
+	}
+	const repo = "acme/widgets"
+	operator := model.Actor{Kind: "user", ID: "octo"}
+	stopper, _, _ := stopProbe(s, clocktest.New(time.Time{}))
+	stopped := setStopAside(t, stopper, repo, operator, "initial reason")
+	failure := unconfirmedStop(t, testwait.Receive(t, "the stop to report the earlier build", stopped))
+	if failure.EarlierBuilds != 1 || failure.Unread || !slices.Equal(failure.Changed, []bool{true}) {
+		t.Fatalf("the stop reported %+v, want one earlier build and a saved change", failure)
+	}
+	if _, err := pool.Exec(t.Context(), `insert into server_process_merge_bot_stop_protocols (instance, stop_protocol) values ($1, 2)`, instance); err != nil {
+		t.Fatal(err)
+	}
+	repeat := setStopAside(t, stopper, repo, operator, "repeat reason")
+	if err := testwait.Receive(t, "the same stop to confirm after the process registers the protocol", repeat); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestOperatorStopChangesWakeTheBot fails if a stop or resume misses its wake, or if a
+// repeat that changes nothing wakes the bot.
+func TestOperatorStopChangesWakeTheBot(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	ctx := testwait.Context(t)
+	listener, err := pool.Listener(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close(ctx) }()
+	if _, err := listener.Exec(ctx, `listen dispatch_merge_bot_operator_stops`); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ stop, changed bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
+		if _, changed, err := s.SetOperatorStop(ctx, "acme/widgets", model.Actor{Kind: "user", ID: "octo"}, "main changed", step.stop); err != nil || changed != step.changed {
+			t.Fatalf("stopped=%t changed=%t error=%v, want changed=%t", step.stop, changed, err, step.changed)
+		}
+		if _, err := pool.Exec(ctx, `select pg_notify('dispatch_merge_bot_operator_stops', 'marker')`); err != nil {
+			t.Fatal(err)
+		}
+		n, err := listener.WaitForNotification(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if woke := n.Payload != "marker"; woke != step.changed {
+			t.Fatalf("stopped=%t, received wake=%t, want %t", step.stop, woke, step.changed)
+		}
+		if step.changed {
+			n, err = listener.WaitForNotification(ctx)
+			if err != nil || n.Payload != "marker" {
+				t.Fatalf("after the change received %v, error=%v, want marker", n, err)
+			}
+		}
+	}
+}
+
+// TestARecordedSendHasABoundedDeadline fails if SendUnlessStopped hands a send a context
+// with no deadline or more than one minute remaining.
+func TestARecordedSendHasABoundedDeadline(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	called := false
+	_, err := s.SendUnlessStopped(t.Context(), "acme/widgets", func(ctx context.Context) error {
+		called = true
+		now := time.Now()
+		deadline, ok := ctx.Deadline()
+		if !ok || !deadline.After(now) || deadline.After(now.Add(time.Minute)) {
+			t.Fatalf("the send's deadline = %v (present=%t) at %v", deadline, ok, now)
+		}
 		return nil
 	})
-	if err != nil || ran || !stop.Stopped {
-		t.Fatalf("under the stop SendUnlessStopped answered %+v, %v, and ran the send: %t; want the stop and no send", stop, err, ran)
+	if err != nil || !called {
+		t.Fatalf("send called=%t, error=%v", called, err)
 	}
+}
+
+func stopProbe(s *mergebotstore.Store, fake *clocktest.Fake) (*mergebotstore.Store, <-chan int, <-chan int) {
+	waits, rechecked := make(chan int, 16), make(chan int, 16)
+	return s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{
+		Clock: fake, Waits: func(_ []string, sends int) { waits <- sends },
+		Rechecked: func(pending int) { rechecked <- pending },
+	}), waits, rechecked
+}
+
+func holdStopSend(t *testing.T, s *mergebotstore.Store, repo string, answer error) (func(), <-chan error) {
+	t.Helper()
+	entered, held, sent := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	go func() {
+		_, err := s.SendUnlessStopped(t.Context(), repo, func(context.Context) error {
+			close(entered)
+			<-held
+			return answer
+		})
+		sent <- err
+	}()
+	testwait.Receive(t, "a send in "+repo+" to begin", entered)
+	return release, sent
+}
+
+func requirePending(t *testing.T, stopped <-chan error, rechecked <-chan int, want int) {
+	t.Helper()
+	got := testwait.UntilBeforeAnswer(t, "the records to be classified", "SetOperatorStop", stopped, func() (int, bool) {
+		select {
+		case count := <-rechecked:
+			return count, true
+		default:
+			return 0, false
+		}
+	})
+	if got != want {
+		t.Fatalf("the stop found %d pending sends, want %d", got, want)
+	}
+	select {
+	case err := <-stopped:
+		t.Fatalf("the stop answered with %d sends still pending: %v", want, err)
+	default:
+	}
+}
+
+func notifyStopSend(t *testing.T, pool *store.Pool, repo string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `select pg_notify($1, $2)`, mergebotstore.OperatorStopSendsChannel, repo); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func unconfirmedStop(t *testing.T, err error) *mergebotstore.OperatorStopsUnconfirmed {
+	t.Helper()
+	var failure *mergebotstore.OperatorStopsUnconfirmed
+	if !errors.As(err, &failure) {
+		t.Fatalf("the stop answered %v, want an unconfirmed stop", err)
+	}
+	return failure
 }
 
 func setStopAside(t *testing.T, s *mergebotstore.Store, repo string, by model.Actor, reason string) <-chan error {
 	t.Helper()
 	stopped, done := make(chan error, 1), make(chan struct{})
-	t.Cleanup(func() { testwait.Receive(t, "the stop set aside to end", done) })
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the stop set aside to end", done)
+	})
 	go func() {
 		defer close(done)
-		_, _, err := s.SetOperatorStop(t.Context(), repo, by, reason, true)
+		_, _, err := s.SetOperatorStop(ctx, repo, by, reason, true)
 		stopped <- err
 	}()
 	return stopped

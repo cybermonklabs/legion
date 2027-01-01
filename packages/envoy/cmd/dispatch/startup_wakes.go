@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -132,6 +133,7 @@ func (state *startupState) configureWakes() {
 		schema:                 schemaWake,
 		windowRefresh:          windowRefreshWake,
 		mergeWindow:            mergeWindowWakes,
+		mergeBot:               wakeFor(jobMergeBot, mergebotstore.OperatorStopsChannel),
 		mergeGroupCancel:       mergeGroupCancelWake,
 		deployFanOut:           deployFanOutWake,
 		textVersionsEvents:     textVersionsEventsWake,

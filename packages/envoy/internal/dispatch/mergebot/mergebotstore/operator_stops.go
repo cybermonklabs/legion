@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -26,42 +25,30 @@ const (
 	holdOperatorStopFence  = `select from merge_bot_operator_stop_fences where repo = $1 for update`
 	readOperatorStopFence  = `select changes from merge_bot_operator_stop_fences where repo = $1`
 	countOperatorStopFence = `update merge_bot_operator_stop_fences set changes = $2 where repo = $1`
-	openOperatorStopSend   = `insert into merge_bot_operator_stop_sends (repo) values ($1) returning id::text`
-	closeOperatorStopSends = `delete from merge_bot_operator_stop_sends where id = any($1::uuid[])`
-	readOperatorStopSends  = `select id::text from merge_bot_operator_stop_sends where repo = any($1)`
-	countOperatorStopSends = `select count(*) from merge_bot_operator_stop_sends where id = any($1::uuid[])`
 )
 
-const (
-	operatorStopSendLimit  = time.Minute
-	operatorStopSendMargin = 5 * time.Second
-	operatorStopSendPoll   = 100 * time.Millisecond
-	operatorStopSendClose  = 10 * time.Second
-)
+// OperatorStopsChannel is notified when a transaction stops or resumes the merge bot.
+const OperatorStopsChannel = "dispatch_merge_bot_operator_stops"
 
-type operatorStopSends struct {
-	limit, margin time.Duration
-	waits         func(repos []string, sends int)
-	recorded      func(repo string)
-}
-
-func (s operatorStopSends) bound() (limit, margin time.Duration) {
-	return cmp.Or(s.limit, operatorStopSendLimit), cmp.Or(s.margin, operatorStopSendMargin)
-}
-
-// OperatorStopsUnconfirmed is the error of SetOperatorStops where its changes committed, but its ctx
-// ended before no send that the merge bot began before them could begin anything more. Stops and
-// Changed are what SetOperatorStops answers where it succeeds; Repos are the repositories whose stop
-// stands.
+// OperatorStopsUnconfirmed reports a saved change whose stop could not be confirmed.
+// Stops and Changed are the results as the change left them. Repos names the repositories
+// that had a stop after the change.
 type OperatorStopsUnconfirmed struct {
-	Stops   []mergebot.OperatorStop
-	Changed []bool
-	Repos   []string
-	Err     error
+	Stops                                    []mergebot.OperatorStop
+	Changed                                  []bool
+	Repos                                    []string
+	Pending, Unanswered, Gone, EarlierBuilds int
+	Unread, Ended                            bool
+	Err                                      error
 }
 
 func (e *OperatorStopsUnconfirmed) Error() string {
-	return fmt.Sprintf("the stop of %s stands, but a send that the merge bot began before it may still begin: %v", strings.Join(e.Repos, ", "), e.Err)
+	message := fmt.Sprintf("merge bot stop unconfirmed for %v (pending=%d unanswered=%d gone=%d earlier_builds=%d unread=%t ended=%t)",
+		e.Repos, e.Pending, e.Unanswered, e.Gone, e.EarlierBuilds, e.Unread, e.Ended)
+	if e.Err != nil {
+		return message + ": " + e.Err.Error()
+	}
+	return message
 }
 
 func (e *OperatorStopsUnconfirmed) Unwrap() error { return e.Err }
@@ -95,11 +82,9 @@ func (s *Store) SetOperatorStop(ctx context.Context, repo string, by model.Actor
 // repositories' fences in the order of their names. It answers each repository's stop as the changes
 // left it, and whether each change changed it, in the order of changes: a change that asks for the
 // state that stands changes, counts and records nothing. Where a stop stands after the changes, it
-// answers only once no send that the merge bot began in the repository before the commit can begin
-// anything more: after the commit it reads the sends that SendUnlessStopped recorded there, and waits
-// until each of them is deleted, or until a minute and a margin have passed on its own clock since that
-// read, and then deletes those that are left. No clock of the database's ends the wait. Where ctx ends
-// first, the changes stand all the same, and the error is an *OperatorStopsUnconfirmed.
+// checks the sends recorded at the time of its first read after the commit and the protocol of
+// each registered server process. If it cannot confirm the stop, it returns an
+// *OperatorStopsUnconfirmed with the committed changes and the evidence it found.
 func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []OperatorStopChange) ([]mergebot.OperatorStop, []bool, error) {
 	actor, err := json.Marshal(by.Recorded())
 	if err != nil {
@@ -152,11 +137,17 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 			}
 			stops[at] = stop
 		}
+		if slices.Contains(changed, true) {
+			if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, OperatorStopsChannel); err != nil {
+				return fmt.Errorf("wake the merge bot: %w", err)
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, nil, err
 	}
+	committedAt := s.clock.Now()
 	var stopped []string
 	for _, at := range order {
 		if stops[at].Stopped {
@@ -164,101 +155,15 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 		}
 	}
 	stopped = slices.Compact(stopped)
-	if err := s.waitOutOperatorStopSends(ctx, stopped); err != nil {
-		return nil, nil, &OperatorStopsUnconfirmed{Stops: stops, Changed: changed, Repos: stopped, Err: err}
+	if len(stopped) != 0 {
+		outcome := &OperatorStopsUnconfirmed{Stops: stops, Changed: changed, Repos: stopped}
+		s.confirmOperatorStops(ctx, committedAt, outcome)
+		if outcome.Pending != 0 || outcome.Unanswered != 0 || outcome.Gone != 0 ||
+			outcome.EarlierBuilds != 0 || outcome.Unread || outcome.Ended || outcome.Err != nil {
+			return nil, nil, outcome
+		}
 	}
 	return stops, changed, nil
-}
-
-// SendUnlessStopped runs send unless an operator's stop of repo stands, and answers the stop that it
-// read (mergebot.LandStore). It records the send in merge_bot_operator_stop_sends before it reads the
-// stop, and deletes the record once send has returned. SetOperatorStops commits a stop before it reads
-// the records, so either the read here sees the stop, or the change sees the record and waits for it.
-// send runs on ctx bounded, from before the record, to a minute at most, so a sender that never
-// deletes its record can begin nothing more a minute after any read of the record. The error is
-// send's where send ran, and the store's where it did not.
-func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(context.Context) error) (mergebot.OperatorStop, error) {
-	limit, _ := s.sends.bound()
-	if deadline, ok := ctx.Deadline(); ok {
-		limit = min(limit, time.Until(deadline))
-	}
-	if limit <= 0 {
-		return mergebot.OperatorStop{}, fmt.Errorf("record a send to %s: %w", repo, context.DeadlineExceeded)
-	}
-	bounded, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	var id string
-	if err := s.pool.QueryRow(bounded, openOperatorStopSend, repo).Scan(&id); err != nil {
-		return mergebot.OperatorStop{}, fmt.Errorf("record a send to %s before reading its operator's stop: %w", repo, err)
-	}
-	defer s.closeOperatorStopSends(ctx, []string{id})
-	if s.sends.recorded != nil {
-		s.sends.recorded(repo)
-	}
-	stop, err := s.OperatorStop(bounded, repo)
-	if err != nil {
-		return mergebot.OperatorStop{}, fmt.Errorf("read the operator's stop of %s: %w", repo, err)
-	}
-	if stop.Stopped {
-		return stop, nil
-	}
-	return stop, send(bounded)
-}
-
-func (s *Store) closeOperatorStopSends(ctx context.Context, ids []string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), operatorStopSendClose)
-	defer cancel()
-	_, _ = s.pool.Exec(ctx, closeOperatorStopSends, ids)
-}
-
-func (s *Store) waitOutOperatorStopSends(ctx context.Context, repos []string) error {
-	if len(repos) == 0 {
-		return nil
-	}
-	limit, margin := s.sends.bound()
-	end := time.Now().Add(limit + margin)
-	poll := time.NewTicker(operatorStopSendPoll)
-	defer poll.Stop()
-	var ids []string
-	read := false
-	for {
-		if !read {
-			found, err := s.operatorStopSendsOf(ctx, repos)
-			if err == nil {
-				read, ids, end = true, found, time.Now().Add(limit+margin)
-				if len(ids) == 0 {
-					return nil
-				}
-				if s.sends.waits != nil {
-					s.sends.waits(repos, len(ids))
-				}
-			}
-		} else {
-			var left int
-			if err := s.pool.QueryRow(ctx, countOperatorStopSends, ids).Scan(&left); err == nil && left == 0 {
-				return nil
-			}
-		}
-		if !time.Now().Before(end) {
-			if read {
-				s.closeOperatorStopSends(ctx, ids)
-			}
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-poll.C:
-		}
-	}
-}
-
-func (s *Store) operatorStopSendsOf(ctx context.Context, repos []string) ([]string, error) {
-	rows, err := s.pool.Query(ctx, readOperatorStopSends, repos)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 func lockOperatorStopFence(ctx context.Context, tx pgx.Tx, repo string) (int64, error) {

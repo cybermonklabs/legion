@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -20,6 +21,8 @@ type Store struct {
 	pool   *store.Pool
 	broker *events.Broker
 
+	clock             clock.Clock
+	instance          string
 	mainFailureWriter func(context.Context, mergebot.Staging, int, string, map[string]string) error
 	sends             operatorStopSends
 }
@@ -28,7 +31,16 @@ var _ mergebot.Store = (*Store)(nil)
 var _ mergebot.BotStore = (*Store)(nil)
 var _ mergebot.StagingStore = (*Store)(nil)
 
-func New(pool *store.Pool) *Store { return &Store{pool: pool, broker: events.NewBroker()} }
+func New(pool *store.Pool) *Store {
+	return &Store{pool: pool, broker: events.NewBroker(), clock: clock.Real()}
+}
+
+// WithProcess returns a store that records sends under the given server process instance.
+func (s *Store) WithProcess(instance string) *Store {
+	copy := *s
+	copy.instance = instance
+	return &copy
+}
 
 func (s *Store) WithEvents(broker *events.Broker) *Store {
 	if broker == nil {

@@ -805,7 +805,8 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 			return false
 		}
 	case http.StatusServiceUnavailable:
-		return answer.RefusalCode() == contracts.CheckStatesUnsettled
+		code := answer.RefusalCode()
+		return code == contracts.CheckStatesUnsettled || code == apicode.MergeBotStopUnconfirmed.Name()
 	}
 	return storedStatus(status)
 }

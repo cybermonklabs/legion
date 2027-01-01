@@ -231,7 +231,7 @@ func TestMergeBotLoopStartsOnlyForConfiguredEnabledRepos(t *testing.T) {
 			runner := jobRunner{roles: roles.All}
 			stopped, stop := context.WithCancel(t.Context())
 			stop()
-			waitForJob(startMergeBotLoop(stopped, &runner, &mergebot.Bot{Modes: row.modes}, row.repos))
+			waitForJob(startMergeBotLoop(stopped, &runner, &mergebot.Bot{Modes: row.modes}, row.repos, nil, nil))
 			if starts := len(runner.started); starts != row.starts {
 				t.Fatalf("loop launched %d times, want %d", starts, row.starts)
 			}

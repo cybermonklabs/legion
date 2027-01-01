@@ -2,21 +2,29 @@
 
 package mergebotstore
 
-import "time"
+import (
+	"cmp"
+	"time"
 
-// OperatorStopSendsForTest is, for a test, how long a send that SendUnlessStopped records may run
-// (Limit) and the margin that SetOperatorStops waits past it (Margin), each the deployment's where
-// zero; Waits runs where SetOperatorStops has read the sends of repos and begins to wait them out, and
-// Recorded runs where SendUnlessStopped has recorded its send to repo and not yet read the stop.
+	"github.com/sjawhar/envoy/clock"
+)
+
+// OperatorStopSendsForTest sets the send limit, stop margin, and clock. Zero durations and a nil
+// clock select the production defaults. Waits runs after the first read, Recorded runs before
+// the sender reads the stop, and Rechecked runs after each classification with the count still pending.
 type OperatorStopSendsForTest struct {
 	Limit, Margin time.Duration
+	Clock         clock.Clock
 	Waits         func(repos []string, sends int)
 	Recorded      func(repo string)
+	Rechecked     func(pending int)
 }
 
 // WithOperatorStopSendsForTest is s with sends in place of the deployment's.
 func (s *Store) WithOperatorStopSendsForTest(sends OperatorStopSendsForTest) *Store {
 	copy := *s
-	copy.sends = operatorStopSends{limit: sends.Limit, margin: sends.Margin, waits: sends.Waits, recorded: sends.Recorded}
+	copy.clock = cmp.Or(sends.Clock, clock.Real())
+	copy.sends = operatorStopSends{limit: sends.Limit, margin: sends.Margin,
+		waits: sends.Waits, recorded: sends.Recorded, rechecked: sends.Rechecked}
 	return &copy
 }

@@ -168,10 +168,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	stops, _, err := s.Deps.MergeBotStops.SetOperatorStops(r.Context(), operator, changes)
 	if unconfirmed := (*mergebotstore.OperatorStopsUnconfirmed)(nil); errors.As(err, &unconfirmed) {
-		core.WriteError(w, r, apicode.MergeBotStopUnconfirmed, fmt.Sprintf("Dispatch saved the stop of %s, but this request ended before Dispatch "+
-			"confirmed that no earlier merge call or merge-bot success post can still begin. "+
-			"Read GET /api/v2/settings?include=merge_bot to see whether the stop still stands. "+
-			"If it does, none of those sends can begin 65 seconds after that read. To wait again, send a new stop request.", checkkit.JoinAnd(unconfirmed.Repos)))
+		core.WriteError(w, r, apicode.MergeBotStopUnconfirmed, unconfirmedStopMessage(unconfirmed))
 		return
 	}
 	if err != nil {
@@ -179,6 +176,38 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, settingsAnswer{MergeBot: mergeBotSettingsOf(stops)})
+}
+
+func unconfirmedStopMessage(outcome *mergebotstore.OperatorStopsUnconfirmed) string {
+	var reasons []string
+	for _, reason := range []struct {
+		count int
+		label string
+	}{
+		{outcome.Pending, "pending send record"},
+		{outcome.Unanswered, "unanswered send record"},
+		{outcome.Gone, "gone send record"},
+		{outcome.EarlierBuilds, "earlier build"},
+	} {
+		if reason.count == 0 {
+			continue
+		}
+		label := reason.label
+		if reason.count != 1 {
+			label += "s"
+		}
+		reasons = append(reasons, fmt.Sprintf("%d %s", reason.count, label))
+	}
+	if outcome.Unread {
+		reasons = append(reasons, "send records or the process registry unread")
+	}
+	if outcome.Ended {
+		reasons = append(reasons, "request ended before confirmation")
+	}
+	return fmt.Sprintf("Dispatch saved the stop of %s. Confirmation failed (%s). "+
+		"Read GET /api/v2/settings?include=merge_bot for the current settings. "+
+		"Check GET /api/v2/merge-bot/journal?repo=<owner/name>&day=<YYYY-MM-DD UTC> and GitHub for sends. "+
+		"Send a stop request with a new Idempotency-Key to check again.", checkkit.JoinAnd(outcome.Repos), strings.Join(reasons, ", "))
 }
 
 func servedRepos(repos []string) string {

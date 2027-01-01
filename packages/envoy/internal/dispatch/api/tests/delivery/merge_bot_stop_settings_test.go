@@ -14,10 +14,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -241,7 +245,8 @@ func TestAStopWhoseRequestEndsWhileItWaitsSaysThatItStands(t *testing.T) {
 			end()
 			response := testwait.Receive(t, "the stop to answer once its request ended", answered)
 			apitest.RequireRefused(t, response, http.StatusServiceUnavailable, "MERGE_BOT_STOP_UNCONFIRMED")
-			if _, text := testserver.RefusalOf(t, response); !strings.Contains(text, "Dispatch saved the stop of "+stopRepo) || strings.Contains(text, "saved and stands") {
+			if _, text := testserver.RefusalOf(t, response); !strings.Contains(text, "Dispatch saved the stop of "+stopRepo) ||
+				!strings.Contains(text, "request ended before confirmation") || strings.Contains(text, "saved and stands") {
 				t.Fatalf("the refusal says %q, want it to report the saved stop of %s and leave the current state to a settings read", text, stopRepo)
 			}
 			release()
@@ -249,6 +254,73 @@ func TestAStopWhoseRequestEndsWhileItWaitsSaysThatItStands(t *testing.T) {
 				t.Fatalf("after the request ended the merge bot reads %+v (error %v), want stopped=%t", stop, err, !resumed)
 			}
 		})
+	}
+}
+
+// TestStopSettingsReplaysTheUnconfirmedAnswer fails if a keyed 503 is dropped and the repeat
+// executes again or returns KEY_COMMITTED instead of the original refusal.
+func TestStopSettingsReplaysTheUnconfirmedAnswer(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Clock: fake, DeliveryTestOptions: apitest.DeliveryTestOptions{MergeWindowRepos: []string{stopRepo, stopOtherRepo}},
+	})
+	apitest.SeedPeople(t, database, "alice")
+	bot := mergebotstore.New(database.Pool)
+	waits := make(chan int, 1)
+	api.ServerDepsForTest(served).MergeBotStops = bot.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{
+		Waits: func(_ []string, sends int) { waits <- sends },
+	})
+	release := holdASend(t, bot)
+	body := stopBody(stopRepo, true, "stop before a replay")
+	key := uuid.NewString()
+	request := func(key string) *http.Request {
+		r := apitest.NewDispatchRequest(t, http.MethodPatch, settingsPath, body, "alice")
+		r.Header.Set("Idempotency-Key", key)
+		return r
+	}
+	firstRequest := request(key)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- apitest.ServedBy(handler, firstRequest) }()
+	if got := testwait.Receive(t, "the keyed stop to read the held send", waits); got != 1 {
+		t.Fatalf("the keyed stop read %d sends, want 1", got)
+	}
+	fake.Advance(contracts.IdempotencyRunLimit)
+	first := testwait.Receive(t, "the keyed stop's run to end at its deadline", answered)
+	apitest.RequireRefused(t, first, http.StatusServiceUnavailable, "MERGE_BOT_STOP_UNCONFIRMED")
+	release()
+
+	replay := apitest.ServedBy(handler, request(key))
+	apitest.RequireRefused(t, replay, http.StatusServiceUnavailable, "MERGE_BOT_STOP_UNCONFIRMED")
+	_, firstText := testserver.RefusalOf(t, first)
+	if _, text := testserver.RefusalOf(t, replay); text != firstText {
+		t.Fatalf("replayed refusal says %q, want %q", text, firstText)
+	}
+	requireStopSettings(t, apitest.ServedBy(handler, request(uuid.NewString())), "a stop under a fresh key", stopRepo)
+}
+
+// TestStopSettingsReportsTheReasonsForItsOwnRepositories fails if a refusal omits a known
+// reason, counts a send in an unnamed repository, or treats a subsequent read as proof.
+func TestStopSettingsReportsTheReasonsForItsOwnRepositories(t *testing.T) {
+	t.Parallel()
+	handler, database := newStopServer(t)
+	apitest.SeedExec(t, database, "earlier build", `insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake)
+		values (gen_random_uuid(), 'earlier', $1, 1)`, store.OwnerLockProtocol)
+	apitest.SeedExec(t, database, "unconfirmed sends", `insert into merge_bot_operator_stop_sends (repo, instance, unanswered)
+		values ($1, gen_random_uuid(), false), ($1, gen_random_uuid(), false), ($1, null, true), ($2, null, true)`, stopRepo, stopOtherRepo)
+	response := apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "main is red"), "alice")
+	apitest.RequireRefused(t, response, http.StatusServiceUnavailable, "MERGE_BOT_STOP_UNCONFIRMED")
+	_, text := testserver.RefusalOf(t, response)
+	for _, detail := range []string{
+		"Dispatch saved the stop of " + stopRepo, "2 gone", "1 unanswered", "1 earlier build",
+		"GET /api/v2/settings?include=merge_bot", "GET /api/v2/merge-bot/journal?repo=<owner/name>&day=<YYYY-MM-DD UTC>", "GitHub",
+	} {
+		if !strings.Contains(text, detail) {
+			t.Errorf("refusal says %q, want %q", text, detail)
+		}
+	}
+	if strings.Contains(text, stopOtherRepo) || strings.Contains(text, "65 seconds") {
+		t.Fatalf("refusal mentions an unnamed repository or promises confirmation by time: %q", text)
 	}
 }
 

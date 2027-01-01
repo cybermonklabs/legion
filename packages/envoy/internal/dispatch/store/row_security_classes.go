@@ -1142,6 +1142,7 @@ var RowSecurityClasses = RowSecurityList{
 	"server_process_excerpts_owed_by_document": {Class: RowSecurityNone},
 	"server_process_fence_protocols":           {Class: RowSecurityNone, Surface: "content"},
 	"server_process_keyword_spec_vectors":      {Class: RowSecurityNone, Surface: "content"},
+	"server_process_merge_bot_stop_protocols":  {Class: RowSecurityNone},
 	"server_process_mergeable_barriers":        {Class: RowSecurityNone},
 	"server_process_rank_lock_order":           {Class: RowSecurityNone},
 	"server_process_version_forms":             {Class: RowSecurityNone, Surface: "content"},

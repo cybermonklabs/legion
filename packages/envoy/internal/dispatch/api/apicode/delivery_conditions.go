@@ -20,8 +20,6 @@ var (
 	// MergeBotRepositoryUnserved is a read of a repository outside this process's merge window, GET
 	// /api/v2/merge-bot/shadow or /api/v2/merge-window/tail.
 	MergeBotRepositoryUnserved = Condition{"merge bot repository unserved"}
-	// MergeBotStopWaitEnded is a change of PATCH /api/v2/settings that committed and left an
-	// operator's stop standing, whose request ended while it waited out the sends that the merge bot
-	// began before it.
-	MergeBotStopWaitEnded = Condition{"merge bot stop wait ended"}
+	// MergeBotStopProofMissing is a saved merge bot settings change whose stop could not be confirmed.
+	MergeBotStopProofMissing = Condition{"merge bot stop proof missing"}
 )

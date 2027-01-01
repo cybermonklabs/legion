@@ -14,6 +14,9 @@ import (
 
 var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 
+// ErrSendUnanswered marks a GitHub write whose forwarding or answer could not be confirmed.
+var ErrSendUnanswered = errors.New("the merge bot did not receive a definitive answer to the send")
+
 type LandWrites interface {
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error)
 	PrepareMerge(ctx context.Context, repo string, workflows bool) (context.Context, error)
