@@ -216,7 +216,7 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	if err := w.releaseSlot(ctx, tx, slot, kept); err != nil {
 		return result, false, err
 	}
-	if err := w.FinishFailureRounds(ctx, tx); err != nil {
+	if _, err := w.FinishFailureRounds(ctx, tx); err != nil {
 		return result, false, err
 	}
 	result.Launches = recorded

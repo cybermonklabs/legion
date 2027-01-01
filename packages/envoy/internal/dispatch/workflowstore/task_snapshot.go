@@ -404,82 +404,53 @@ func IssueHasTaskAttempts(ctx context.Context, q store.Queryer, issue string) (b
 	return held, err
 }
 
-// IssueNativeSteps reads the native attempt records used by the mounted Steps
-// routes. The positional reader remains the source of historical positional rows.
-func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool) ([]model.StepRecord, error) {
-	held, err := IssueHasTaskAttempts(ctx, q, issue)
-	if err != nil || !held {
-		return nil, err
-	}
-	w, err := readTaskWorkflowFacts(ctx, q, issue)
+// IssueNativeSteps answers the runs that the page shows of the issue's attempts that the reader may
+// see, numbered for the page. IssueStepsByWriter reads the runs that step nodes hold.
+func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool) ([]StepRead, error) {
+	stored, err := readTaskRuns(ctx, q, `select issue_key as issue, id from workflow_task_attempts where issue_key = $1`, issue)
 	if err != nil {
 		return nil, err
 	}
-	if err := w.ProjectNativeSteps(ctx, q, plans, visible); err != nil {
-		return nil, err
-	}
-	steps := make([]model.StepRecord, 0, len(w.Attempts))
-	for _, attempt := range w.Attempts {
-		if attempt.PlanID != "" && attempt.Step != nil {
-			steps = append(steps, *attempt.Step)
-		}
-	}
-	return steps, nil
+	return nativeRuns(slices.DeleteFunc(stored, func(attempt storedTaskRun) bool { return !attempt.seen(visible) }), plans), nil
 }
 
 // ProjectNativeSteps adds Step records for views of native attempts. It uses
-// each attempt's own plan and the event that accepted its exact report.
-func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, plans []MadePlan, visible func(string) bool) error {
-	expose := func(attempt *TaskAttempt) bool {
-		return attempt.Step == nil && attempt.PlanID != "" && len(attempt.Launches) != 0 &&
-			(attempt.TeamProject == "" || attempt.TeamProject == w.Project || visible(attempt.TeamProject))
+// each attempt's own plan and the event that accepted its exact report, lays an imported attempt
+// over its step node (OverNode), and numbers the attempts alone. visible answers whether the reader
+// sees the project whose agents run an attempt, and writer whether the reader sees the node that an
+// actor wrote.
+func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, visible func(string) bool, writer func(model.Actor) bool) error {
+	var stored []storedTaskRun
+	for _, attempt := range w.Attempts {
+		run := storedTaskRun{issue: w.Issue, project: w.Project, attempt: attempt, decision: w.byAttempt[attempt.ID].decision}
+		if attempt.Step != nil || len(attempt.Launches) == 0 || !run.seen(visible) {
+			continue
+		}
+		stored = append(stored, run)
 	}
-	if !slices.ContainsFunc(w.Attempts, func(attempt TaskAttempt) bool { return expose(&attempt) }) {
+	if len(stored) == 0 {
 		return nil
 	}
-	if plans == nil {
-		held, err := IssuesPlans(ctx, q, []string{w.Issue})
-		if err != nil {
-			return err
-		}
-		plans = held[w.Issue].Versions
+	nodes, err := IssueStepsByWriter(ctx, q, w.Issue, writer)
+	if err != nil {
+		return err
 	}
-	var receipts []string
-	runs := make(map[string]string)
-	for i := range w.Attempts {
-		a := &w.Attempts[i]
-		if expose(a) && a.Report != nil {
-			receipts = append(receipts, a.Report.ID)
-			runs[a.Report.ID] = a.ID
-		}
+	plans, err := IssuesPlans(ctx, q, []string{w.Issue})
+	if err != nil {
+		return err
 	}
-	accepted := make(map[string]time.Time, len(receipts))
-	if len(receipts) != 0 {
-		rows, err := q.Query(ctx, `
-			select payload->>'receipt', payload->>'run', min(created_at)
-			from events
-			where issue_key = $1 and type = '`+report.Event+`' and payload->>'receipt' = any($2::text[])
-			group by payload->>'receipt', payload->>'run'`, w.Issue, receipts)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var receipt string
-			var run *string
-			var at time.Time
-			if err := rows.Scan(&receipt, &run, &at); err != nil {
-				return err
-			}
-			if run != nil && *run == runs[receipt] {
-				accepted[receipt] = at
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
+	if err := acceptRunReports(ctx, q, stored); err != nil {
+		return err
 	}
-	w.projectNativeSteps(plans, accepted, expose)
+	for _, run := range nativeRuns(stored, plans[w.Issue].Versions) {
+		if at := slices.IndexFunc(nodes, func(node StepRead) bool { return node.ID == run.ID }); at >= 0 {
+			attempt := run.Attempt
+			run = OverNode(nodes[at], run)
+			run.Attempt = attempt
+		}
+		record := run.Record()
+		w.Attempt(run.ID).Step = &record
+	}
 	return nil
 }
 
@@ -498,85 +469,6 @@ func nativeStepPlacement(taskKey string) (kind string, place int) {
 		}
 	}
 	return StepKindStep, 1
-}
-
-func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]time.Time, expose func(*TaskAttempt) bool) {
-	type planVersion struct {
-		id      string
-		version int
-	}
-	byID := make(map[string]Plan)
-	byVersion := make(map[planVersion]*report.StepPlanDocument)
-	for _, made := range plans {
-		p := made.Plan
-		byID[p.ID] = p
-		if d := p.Document; d != nil {
-			byVersion[planVersion{p.ID, d.Version}] = &report.StepPlanDocument{ArtifactID: d.ArtifactID, Version: d.Version}
-		}
-	}
-	ordinals := make(map[nativeStepOrdinal]int)
-	for i := range w.Attempts {
-		a := &w.Attempts[i]
-		if !expose(a) {
-			continue
-		}
-		plan, known := byID[a.PlanID]
-		if !known || plan.Generation <= 0 {
-			continue
-		}
-		launch := a.LatestLaunch()
-		if a.Report != nil {
-			at := slices.IndexFunc(a.Launches, func(l AttemptLaunch) bool {
-				return uint64(l.Number) == a.Report.Launch && l.Session == a.Report.Session
-			})
-			if at < 0 {
-				continue
-			}
-			launch = &a.Launches[at]
-		}
-		if launch == nil || launch.Session == "" {
-			continue
-		}
-		kind, place := nativeStepPlacement(a.TaskKey)
-		key := nativeStepOrdinal{plan.Generation, a.Task, kind}
-		ordinals[key]++
-		step := model.StepRecord{
-			ID: a.ID, Issue: w.Issue, Task: a.Task, Step: place, Kind: kind,
-			Role: a.Definition.Role, Type: cmp.Or(launch.RoleType, a.Definition.Type),
-			Agent: launch.Agent, Session: launch.Session, SetModel: a.Definition.Model,
-			Attempt: ordinals[key], StartedAt: a.StartedAt, EndedAt: launch.EndedAt,
-			Generation: plan.Generation, PlanDocument: byVersion[planVersion{a.PlanID, a.PlanVersion}],
-			FixCheck: textOrNull(a.FixCheck),
-		}
-		if m := launch.ExecutionModel; m != nil {
-			step.Model = *m
-		}
-		if placement := launch.Placement; placement != nil {
-			step.StartCommit = textOrNull(placement.Revision)
-			if placement.PullRequest > 0 {
-				step.Repo, step.PullRequest = textOrNull(placement.Repository), new(placement.PullRequest)
-			}
-		}
-		if r := a.Report; r != nil {
-			if at, known := accepted[r.ID]; known {
-				step.EndedAt = &at
-			}
-			step.Report, step.EndCommit = textOrNull(r.Summary), textOrNull(r.Commit)
-			step.Rating, step.RatingReason = r.Rating, r.RatingReason
-			if pull := r.PullRequest; pull != nil {
-				step.Repo, step.PullRequest = textOrNull(pull.Repository), new(pull.Number)
-			}
-			switch w.byAttempt[a.ID].decision {
-			case report.TaskPass:
-				step.Result = "passed"
-			case report.TaskFail:
-				step.Result = "failed"
-			}
-		} else if launch.Retired {
-			step.Result = "stopped"
-		}
-		a.Step = &step
-	}
 }
 
 // ReadTaskRoles fills the snapshot's displayed roles, including cancelled tasks
@@ -678,7 +570,7 @@ func (w *TaskWorkflow) KeepStepsByWriter(visible func(model.Actor) bool) {
 	}
 	kept := make([]TaskAttempt, 0, len(w.Attempts))
 	for _, attempt := range w.Attempts {
-		if attempt.Step != nil && attempt.PlanID == "" {
+		if attempt.Step != nil && attempt.TaskKey == "" {
 			record, shown := records[attempt.ID]
 			if !shown {
 				continue
@@ -701,7 +593,14 @@ func (w *TaskWorkflow) FilterTaskTeamIdentity(visible func(string) bool) {
 		attempt := &w.Attempts[i]
 		if attempt.TeamProject != "" && attempt.TeamProject != w.Project && !visible(attempt.TeamProject) {
 			attempt.TeamProject, attempt.TeamIssue, attempt.TeamRun = "", "", ""
-			attempt.CustodyPrevious = nil
+			attempt.CustodyPrevious, attempt.PreparedPlacement, attempt.Definition.Agent = nil, nil, ""
+			for j := range attempt.Launches {
+				launch := &attempt.Launches[j]
+				launch.Session, launch.Agent, launch.Placement = "", "", nil
+			}
+			if attempt.Report != nil {
+				attempt.Report.Session = ""
+			}
 			if slot := w.Slot(attempt.TaskKey); slot != nil && slot.Attempt == attempt.ID {
 				slot.TeamRun = ""
 			}

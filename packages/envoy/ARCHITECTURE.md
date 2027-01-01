@@ -1754,6 +1754,20 @@ The four share one module, which pins their dependency versions, and one image; 
   Accepting a report does not certify its work.
   Older daemons and plugins keep using the legacy handoff and step records.
 
+- A run of an issue stands as a step node, as an attempt of a task with its starts and its reports, or, where the daemon imported it, as both under one id.
+  `workflowstore.IssuesRuns` answers each run of an issue once, whichever form holds it, and leaves out each run that the reader may not see.
+  Five readers have statements of their own, because they page, count or cut the runs: an issue's page, the issue lists, the list of plans with the plan facts of the issue lists, the changes of a day and the workflow answer.
+  They keep the same two rules.
+  An attempt is a run from its first start that has a session.
+  A run that both forms hold is its step node, and the attempt fills only what the node leaves open, such as its end.
+  `workflowstore.OverNode` makes that one run for every reader but the changes of a day, whose SQL statement keeps the two rules for the acceptances.
+  The step nodes alone answer the events of a step's writes, the rules of an import, and the acceptance of a pull request (`IssueSteps`).
+  A write of a step is answered from them too, but a write that would make the node of an attempt is taken only from the daemon of the project that runs the attempt, because each reader takes the identity and the end of the run from its node.
+  After it imported the run, that daemon can still deliver a step of it.
+  Each write that begins, changes or ends a run that an attempt holds appends an event of its issue in the same transaction.
+  The merge bot, the live view of an issue and a read of the issues changed since a time learn of such a run from that event alone, since only a step node has tuples and a signal on the runs channel.
+  Such a write that changes who ran it, the type or the end of one of its starts, or the pull request that it names also owes a settlement of the checks that the run's result decides without a CI job (`checkkit.OweCIAttesters`), which a trigger does for a step node.
+
 - A task attempt keeps the number of its team issue's last event at its start (`team_seq` in its stored definition).
   A close of that issue as cancelled stops the attempt's launches only where it came after that event.
   For an attempt with no `team_seq`, which an earlier build made, a workflow import stored, or whose team issue was closed at its start, every such close counts, whatever its number.

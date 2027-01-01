@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -657,8 +658,14 @@ func TestAnIssuesLegionReadCountsTheRunsRevision(t *testing.T) {
 	}
 	apitest.PutRatingOK(t, handler, key, uuid.NewString(), apitest.WithFields(apitest.RetroIdentity(apitest.DaemonSessionOf("RUNS"), 1),
 		map[string]any{"rating": 4, "rating_reason": "The plan fit the work."}))
-	if rated := legionIssueOf(t, handler, key).RunsRevision; rated <= started {
+	rated := legionIssueOf(t, handler, key).RunsRevision
+	if rated <= started {
 		t.Fatalf("%s's runs revision is %d after a rating write made a retro's record, want above %d", key, rated, started)
+	}
+	apitest.SeedTaskRun(t, database, apitest.TaskRun{Issue: key, TaskKey: "default/work", Role: "tester", Started: time.Now(),
+		Starts: []apitest.TaskRunStart{{Session: "worker"}}, Report: &apitest.TaskRunReport{Launch: 1, Decision: report.TaskPass, Accepted: time.Now()}})
+	if reported := legionIssueOf(t, handler, key).RunsRevision; reported <= rated {
+		t.Fatalf("%s's runs revision is %d after the run of a task reported, want above %d", key, reported, rated)
 	}
 }
 
