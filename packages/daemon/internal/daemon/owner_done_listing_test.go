@@ -300,3 +300,36 @@ func TestABootListingsOwnerDoneIsJudgedWithoutALinkItsEventRemoved(t *testing.T)
 		})
 	}
 }
+
+// When the done links a pull request that another issue links, and that issue's row of it stands only for that link,
+// intake's takeLinks moves the link and removes the other issue's row (linkRemoved): the pull request is then unread
+// and holds the done. A boot listing judges the done after the same move.
+func TestABootListingsOwnerDoneIsHeldByAPullRequestWhoseLinkItsEventMovesFromAnotherIssue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		linked bool
+	}{
+		{name: "a pull request another issue links, whose link the done moves to the child, holds it", linked: true},
+		{name: "control: a pull request of another issue that no issue links stays that issue's and does not hold it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, client, _ := writeBoard(t, noIdentity, "", record.DoneStatus, 2, nil, nil)
+			seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: writeRoot, Repo: "acme/widgets", Number: 95,
+					Branch: "feature/95", Base: "main", HeadSHA: "head-95", State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+					return err
+				}
+				if !tc.linked {
+					return nil
+				}
+				return records.ReplacePullRequestLinks(ctx, tx, writeRoot, []record.PullRequestLink{{Issue: writeRoot, Repo: "acme/widgets", Number: 95}})
+			})
+			url := "https://github.com/acme/widgets/pull/95"
+			client.logs[writeChild] = []json.RawMessage{listedEvent(t, 2, "issue.closed", "session", listedOwner, writeRoot, []string{url}, "status", "closed_at", "external_links")}
+			recordListedArchitect(t, w, writeRoot, writeRoot, listedOwner)
+			ownersListedDoneLeaves(t, w, !tc.linked, fmt.Sprintf("whose event links %s, which %s holds (linked by %s: %t)", url, writeRoot, writeRoot, tc.linked))
+		})
+	}
+}
