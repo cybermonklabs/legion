@@ -399,7 +399,7 @@ export function AskReplyComposer({
 
   const sendReply = () => {
     if (refusal !== null || replyHeld() || uploading) return;
-    press(() =>
+    press("reply", () =>
       submit.mutate({
         ask,
         inboxSend: inInbox,
@@ -499,7 +499,7 @@ export function AskReplyComposer({
             onDiscard={submit.kept.discard}
             onRetry={() => {
               const kept = submit.kept;
-              if (kept !== undefined) press(kept.retry);
+              if (kept !== undefined) press("reply", kept.retry);
             }}
           />
         )
@@ -507,7 +507,7 @@ export function AskReplyComposer({
         <QueryError
           message={replyRefusal(submit)}
           onRetry={() => {
-            if (!replyHeld()) press(submit.retry);
+            if (!replyHeld()) press("reply", submit.retry);
           }}
           retrying={sending}
         />

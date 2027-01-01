@@ -148,7 +148,7 @@ func (r workloadRig) run(t *testing.T, project, label string, writes []workloadW
 				values ($1, $2, $3, $4::jsonb, clock_timestamp())`, project, write.issue, write.field, string(value)); err != nil {
 				return err
 			}
-			return legion.NotifyRead(ctx, tx, project)
+			return legion.NotifySettings(ctx, tx)
 		}); err != nil {
 			t.Fatalf("write %s: %v", write.name, err)
 		}
