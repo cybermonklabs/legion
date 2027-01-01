@@ -4409,8 +4409,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Of the messages that it has forgotten the part keeps the last 256 numbers and falls back to the greatest one below such a copy; after a restore that goes back further, the place is unknown until the next copy is finished, as at a first page.
 
 - A reading that a session of `nativeclient` begins anew on the same connection drops what waits in the row, and the service can have lost such a message meanwhile.
+  Only a reading that a dropped live copy asks for leaves the row as it is.
   So what the host has put off, and what a dropped page has brought, stays in memory until the new reading is through, and comes from there if no page shows it.
   A message of a dropped page does not, where the new reading passes its number without it: another program has confirmed it, or the session may not see it any more.
+  Where another message has that number by then, it does come, since the number says nothing of it.
   A new connection, new rights and a sign-in that is owed keep nothing, since what the session may see can have changed.
   Another mailbox identity keeps nothing either, since the service tells of a gap for what such a mailbox lacks.
 
@@ -4462,12 +4464,46 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where a mailbox goes, what the host has not been given of it is dropped, and its open calls, its gaps and its refusals stay, since the same mailbox can come back.
   A dropped message that the own mailbox has too is read again there.
 
+- A project that a `nativeclient` session loses takes its waiting mail along at once, whether the service's word, a page that counts for nothing or the rights of a sign-in say so first (`lostprojects.go`, `withheld.go`).
+  Such a message stays unfinished without its text, so no receipt passes it, and a reading from the confirmed place brings it once the project is back under the same rights.
+  Under rights without the project the service leaves it out, and its place is passed like that of each other hidden copy: then the host hears from when to when mail may be missing.
+  Rights that name their projects hold none once the last one is taken away, while those of the kinds `all`, `person` and `public` never name any, and nobody can see from them what they hold.
+  So `NewRights` hands the difference on, and an empty list alone says nothing.
+  A word can be older than a right that came back since, so it takes the project only where its log number is above the first list under the present rights.
+  Each word leads to rights that were asked for after the host has saved it, and only a list that is stored under them settles it: a crash before that leaves it open, and the next start settles it.
+  An answer that only names the list which the service has can name one from before the word, so the list then goes once more.
+  A word is known by its id alone, since its time and the host's come from two clocks, and its number is confirmed once a saved record has the id.
+  What an answer to a list says of projects is taken in with the save of that list, and a loss that comes meanwhile after it, so each record fits the list beside it.
+
+- Mail that an operator gives again, or that a server brought late, stands beside the ordinary mail of a `nativeclient` session (`givenagain.go`).
+  A message counts once for each time at which it was given, so its id and that time together are its key, and nothing of it touches a place, a number or a refusal.
+  What was given at one time out of one mailbox is a stretch, for which the service keeps one number.
+  So a receipt names the last copy before the first one that is not finished, or a crash would lose what the host has put off.
+  A message that left the memory unfinished, as at a lost connection, goes on holding its stretch until the page of a later read brings it again or names a higher copy without it.
+  The flag of a heartbeat starts a read only where nothing of it is known or where such a message has left the memory, and each answered receipt starts the next one: a flag alone would bring a read at every heartbeat while the host works.
+
+- A mailbox holds only a reference to a CI event, and a session of `nativeclient` fetches the text once the reference is the next message for the host (`cievents.go`).
+  So its order, its place and its receipt are those of each other message, and nothing of a CI event passes the mail before it or is passed by the mail behind it.
+  The lookup names the copy that holds the reference, since the event is owed also after the agent has ended the follow.
+  The store of the events must not hold up the other mail: after 30 seconds without an answer an event goes without its text, and from then on one lookup a minute may hold the mail for 5 seconds.
+  Only a definite answer ends that, and no new connection does, or a connection that breaks again and again would begin the 30 seconds anew.
+  An answer that names the lookup and cannot be read is a definite one, since a single event that no release can read would else look like a store that is silent.
+  A copy that is not for the session is settled alone: where another mailbox of the session holds the event too, the library asks for that copy next.
+  An event whose copies are all not for the session never reaches the host, and no receipt names it as handled: a later session compares its conversation with the last message that the host was given.
+
 - Where the program of a `nativeclient` session goes on in a new one, the old session says what it has handled and no answered receipt covers (`handover.go`).
   The service knows only what receipts say, so without these ids the new session would show such a message once more.
   The new session counts them as finished and not as handled by itself: a later session of the same agent would else compare its conversation with a message that this one was never shown.
   Its first list waits for them, since that list brings the mail to it, and for the two ends of the old session, which would else take the mail back.
   A sign-in of the old session that the service stores after the new one's first list takes the mail back too, and no library can call it back.
   So the old connection stays for up to 30 seconds while such a sign-in or an end has no answer, and ends the list that it makes.
+  It ends no list that an answer names only after the host's word, since that can be one of another program of the same session.
+  A message can lie in a replaced session's mailbox and in the own one, so a handled one stays known and passes on until the own mailbox is read to its end.
+
+- The answer to its token's request alone says on which path a session of `nativeclient` is, and in Go the host's own `Dial` makes that request.
+  So `ErrOldPath` from it ends the session's connections, and each other error is a path that is not known, which the session asks for again.
+  A connection that stands goes on in both cases, since the service serves it until it ends.
+  A session that has left the path is not used again: what its agent changes on the old side would stand beside the changes that this session still holds, and the next start gives only what still waits.
 
 - A list of a session of `nativeclient` that others always overtake goes again at once after the first `changed` and then with growing pauses.
   The count and its pause belong to what those lists carried: they end once all of it is stored or nothing is left to send, not at a sign-in that is stored in between, else two programs with different rights would store against each other without a pause.
