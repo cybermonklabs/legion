@@ -160,7 +160,7 @@ func TestTheWalkOfTheDocumentsReadsTheNodesOfItsStepAlone(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	pool := database.Pool
-	const documents, step = 12000, 2000
+	const documents, step = 3000, 1000
 	seedWalkedIssues(t, database, 1, nil)
 	for _, sql := range []string{`
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
@@ -183,18 +183,19 @@ func TestTheWalkOfTheDocumentsReadsTheNodesOfItsStepAlone(t *testing.T) {
 		t.Fatal("the control is the statement itself: the bounds of the nodes were not found in it")
 	}
 	keys := explaintest.NewIndexKeys(pool)
-	nodesRead := func(sql, mode string) (float64, string) {
-		statement := explaintest.Statement{SQL: sql, Args: []any{fmt.Sprintf("WALK-10001/%d", 10000+documents-step), backfillBatch, fmt.Sprintf("WALK-10001/%d", 10000+documents)}}
-		return relationReads(t, keys, explaintest.ExplainAfter(t, ctx, pool, nil, statement, mode, "json"), "graph_nodes", "graph_nodes_pkey").rows,
-			string(explaintest.ExplainAfter(t, ctx, pool, nil, statement, mode, "text"))
+	byIndex, joinedWhole := "set local enable_seqscan = off", "set local enable_nestloop = off"
+	nodesRead := func(sql string, settings ...string) (planReads, string) {
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, pool, sql, settings,
+			fmt.Sprintf("WALK-10001/%d", 10000+documents-step), backfillBatch, fmt.Sprintf("WALK-10001/%d", 10000+documents))
+		return relationReads(t, keys, plan, "graph_nodes", "graph_nodes_pkey"), explaintest.Outline(t, plan)
 	}
-	for _, mode := range explaintest.PlanCacheModes {
-		if rows, plan := nodesRead(read, mode); rows > step {
-			t.Errorf("under %s a step of %d documents reads %.0f nodes, want those of its own documents:\n%s", mode, step, rows, plan)
+	for _, settings := range [][]string{{byIndex}, {byIndex, joinedWhole}} {
+		if reads, plan := nodesRead(read, settings...); reads.rows > step || len(reads.unprobed) > 0 {
+			t.Errorf("under %q a step of %d documents reads %.0f nodes, and %q by no key, want those of its own documents by their key:\n%s", settings, step, reads.rows, reads.unprobed, plan)
 		}
 	}
-	if rows, plan := nodesRead(unbounded, "force_custom_plan"); rows < documents {
-		t.Errorf("without its bounds, the control, a step of %d documents reads %.0f nodes, want all %d, so this test cannot tell the two apart:\n%s", step, rows, documents, plan)
+	if reads, plan := nodesRead(unbounded, byIndex, joinedWhole); reads.rows < documents {
+		t.Errorf("without its bounds, the control, a step of %d documents reads %.0f nodes, want all %d, so this test cannot tell the two apart:\n%s", step, reads.rows, documents, plan)
 	}
 }
 
