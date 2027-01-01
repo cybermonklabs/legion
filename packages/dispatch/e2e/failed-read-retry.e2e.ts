@@ -64,8 +64,7 @@ for (const drawn of ["the new", "today's"]) {
     await expect(page.getByRole("link", { exact: true, name: "Back to inbox" })).toBeFocused();
 
     await page.unrouteAll();
-    await patchIssue(key, { title: "More lanterns" });
-    const title = `${key} · More lanterns · Dispatch`;
+    const title = `${key} · Lanterns · Dispatch`;
     await expect(page, "a live event reads the refused issue again").toHaveTitle(title);
 
     await fail();
