@@ -232,7 +232,7 @@ func generateMutations(root, tree any, typ reflect.Type, path string, shape read
 			}
 			at := strictPath(path, field.name)
 			gapAt := at
-			if field.optional {
+			if field.optional || field.absent != "" {
 				gapAt = ""
 			}
 			out = append(out, readerMutation{kind: "delete", path: at, gapAt: gapAt, tree: withoutKey(root, path, field.name)})
