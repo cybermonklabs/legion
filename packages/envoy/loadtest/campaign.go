@@ -47,6 +47,7 @@ const (
 	campaignCopyStands      = 26 * time.Hour
 	campaignKeptCopyStands  = 38 * time.Hour
 	campaignCloneLife       = 12 * time.Hour
+	campaignReadyTier       = "db-custom-2-7680" // where a finished prepared copy waits for its clones, each of which gets its own
 	campaignFetchReads      = 10
 	campaignDelayFault      = "GET /api/v1/search=2s"
 	campaignRegion          = "us-west1"
@@ -1630,10 +1631,12 @@ func (c *campaign) estimate(ctx context.Context) error {
 		}
 	}
 	type copyCost struct {
-		Copy  string  `json:"copy"`
-		Tier  string  `json:"tier"`
-		Hours float64 `json:"hours"`
-		USD   float64 `json:"usd"`
+		Copy       string  `json:"copy"`
+		Tier       string  `json:"tier"`
+		Hours      float64 `json:"hours"`
+		ReadyTier  string  `json:"ready_tier,omitempty"`
+		ReadyHours float64 `json:"ready_hours,omitempty"` // of Hours, those at ReadyTier
+		USD        float64 `json:"usd"`
 	}
 	var copies []copyCost
 	for i, cp := range c.copiesOf(nil) {
@@ -1641,15 +1644,22 @@ func (c *campaign) estimate(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		hours := cfg.deriveLife().Hours()
+		cost := copyCost{Copy: cp.Key, Tier: cp.Tier, Hours: cfg.deriveLife().Hours()}
 		if cp.Role == campaignRolePrepare {
 			stands := campaignCopyStands
 			if c.st.KeepCopy == fmt.Sprintf("d1-c%d", i+1) {
 				stands = campaignKeptCopyStands
 			}
-			hours = min(time.Duration(cfg.CopyTime)+stands, cfg.copyLife()).Hours() + cfg.m1Life().Hours()
+			cost.Hours = min(time.Duration(cfg.CopyTime)+stands, cfg.copyLife()).Hours() + cfg.m1Life().Hours()
+			cost.ReadyTier, cost.ReadyHours = campaignReadyTier, max(min(stands, cfg.copyLife()-time.Duration(cfg.CopyTime)), 0).Hours()
+			ready, err := c.priceSetting(ctx, "estimate-ready-"+cp.Key, cost.ReadyTier, tableEditionEnterprise, cp.DiskType, cfg.CopyStorageGB, c.copyIOPS(cp), c.copyThroughput(cp), false)
+			if err != nil {
+				return err
+			}
+			cost.USD = cost.ReadyHours * ready / campaignMonthHours
 		}
-		copies = append(copies, copyCost{Copy: cp.Key, Tier: cp.Tier, Hours: hours, USD: hours * usd / campaignMonthHours})
+		cost.USD += (cost.Hours - cost.ReadyHours) * usd / campaignMonthHours
+		copies = append(copies, cost)
 	}
 	if cfg.NeighbourTier != "" {
 		out := c.path("prices", "alone-extra.json")
@@ -1707,8 +1717,8 @@ func (c *campaign) estimate(ctx context.Context) error {
 		USD           float64    `json:"usd"`
 		Basis         string     `json:"basis"`
 	}{Plan: c.path("estimate-plan.json"), ShapesMonthly: monthly, Copies: copies,
-		Basis: fmt.Sprintf("the first runs of the table's shapes as campaign-plan times them, each at its shape's zonal list price from shape-price; each copy that is prepared for the %s of -copy-time and the %s after which the campaign deletes it (%s for the one that -keep-copy names), at most %s after its create, each copy made from it until the sweeper deletes it, %s after its create, and prepare's 1x clone for at most %s",
-			time.Duration(cfg.CopyTime), campaignCopyStands, campaignKeptCopyStands, cfg.copyLife(), cfg.deriveLife(), cfg.m1Life())}
+		Basis: fmt.Sprintf("the first runs of the table's shapes as campaign-plan times them, each at its shape's zonal list price from shape-price; each copy that is prepared for the %s of -copy-time and the %s after which the campaign deletes it (%s for the one that -keep-copy names), at most %s after its create, each copy made from it until the sweeper deletes it, %s after its create, and prepare's 1x clone for at most %s; once -copy-time has the prepared copy ready, it is at %s's price",
+			time.Duration(cfg.CopyTime), campaignCopyStands, campaignKeptCopyStands, cfg.copyLife(), cfg.deriveLife(), cfg.m1Life(), campaignReadyTier)}
 	est.Runs.InstanceHours, est.Runs.USD = plan.InstanceHours, plan.InstanceUSD
 	if plan.InstanceUSD == nil {
 		return errors.New("campaign-plan priced no instance-hours, though -price named every run")
@@ -2841,7 +2851,7 @@ func (c *campaign) copyOf(d *campaignDump, shape string) (*campaignCopy, *campai
 	return serving, prepared
 }
 
-var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", "--delete-after", "--m1-life", "--tier", "--edition", "--zonal",
+var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", "--delete-after", "--m1-life", "--ready-tier", "--tier", "--edition", "--zonal",
 	"--regional", "--zone", "--storage-type", "--storage-gb", "--iops", "--throughput", "--data-cache", "--no-data-cache",
 	"--instance-prefix", "--tool-configmap", "--tool-key", "--scratch-sql-image", "--prod-address", "--reuse-copy",
 	"--neighbour-profile", "--drop-neighbours", "--wave", "--run-kind", "--base-build", "--dispatch-image", "--dispatch-commit",
@@ -2932,6 +2942,9 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 		args = append(args, "--seed-manifest", d.SeedManifest, "--seed-issue", d.SeedIssue)
 	} else {
 		args = append(args, "--dump-bucket", d.Bucket, "--dump-prefix", d.Prefix, "--public-projects", cfg.PublicProjects)
+	}
+	if !cfg.RecallOnly { // whose check runs on the copy itself
+		args = append(args, "--ready-tier", campaignReadyTier)
 	}
 	args = append(args, "--title-check-accept", d.TitleColumns)
 	args = append(args, "--mark-sql", cfg.MarkSQL, "--guard-sql", cfg.GuardSQL, "--neighbour-prefix", cfg.NeighbourPrefix)
