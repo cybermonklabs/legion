@@ -388,7 +388,7 @@ func assertReleaseWritesUnchanged(t *testing.T, before, after releaseWrites) {
 	}
 }
 
-const repeatableMigration = "20261222175000_release_pass_receipts"
+const repeatableMigration = "20270101164000_search_text_versions_autovacuum"
 
 func unrecordRepeatableMigration(t *testing.T, db *store.Store) string {
 	t.Helper()

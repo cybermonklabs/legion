@@ -1,11 +1,13 @@
 package testdispatchstep
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -15,7 +17,10 @@ func standInDispatch(t *testing.T, settings, migrate string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "envoy-dispatch")
 	script := "#!/bin/sh\ncase \"$*\" in\nsettings) " + settings + " ;;\nmigrate) " + migrate + " ;;\n*) exit 9 ;;\nesac\n"
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(path, []byte(script), 0o755)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -71,6 +76,29 @@ func TestTheStepOfDispatchRunsUnlessTheBuildMigratesAtItsStart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestADispatchThatDoesNotStartIsAnErrorAndIsReadAgain(t *testing.T) {
+	t.Parallel()
+	binary := standInDispatch(t, listing(`,{"name":"DISPATCH_MIGRATE_STEP","default":null}`), `: >"$RAN"`)
+	ran := filepath.Join(t.TempDir(), "ran")
+	server := exec.Command(binary)
+	server.Env = []string{"RAN=" + ran}
+	if err := os.Chmod(binary, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(testwait.Context(t), binary, server); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("a binary that may not be executed answers %v, want its permission error", err)
+	}
+	if err := os.Chmod(binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(testwait.Context(t), binary, server); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ran); err != nil {
+		t.Errorf("once the binary starts, its step did not run: %v", err)
 	}
 }
 

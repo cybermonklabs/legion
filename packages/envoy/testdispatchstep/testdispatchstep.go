@@ -5,6 +5,7 @@ package testdispatchstep
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,15 +19,19 @@ const migrateStepSetting = "DISPATCH_MIGRATE_STEP"
 // Run runs `binary migrate` before server, the command that is to start binary, an
 // envoy-dispatch. The step gets server's directory and its environment without DISPATCH_LISTEN_FD,
 // whose socket it is not handed, and without GOGC and GODEBUG, with which a test measures the
-// server's heap and which can double the step's time. A build that migrates at its own start needs no step and gets
-// none: its `settings` lists no DISPATCH_MIGRATE_STEP, or lists it with the default `off`, and
-// server's environment does not set it to `on`.
+// server's heap and which can double the step's time. A build that migrates at its own start needs
+// no step and gets none: its `settings` lists no DISPATCH_MIGRATE_STEP, or lists it with the
+// default `off`, and server's environment does not set it to `on`.
 func Run(ctx context.Context, binary string, server *exec.Cmd) error {
 	env := server.Env
 	if env == nil {
 		env = os.Environ()
 	}
-	value, listed := Settings(ctx, binary, env)[migrateStepSetting]
+	settings, err := Settings(ctx, binary, env)
+	if err != nil {
+		return err
+	}
+	value, listed := settings[migrateStepSetting]
 	if !listed || value == "`off`" && !slices.Contains(env, migrateStepSetting+"=on") {
 		return nil
 	}
@@ -52,23 +57,27 @@ var listings sync.Map
 // envoy-dispatch, lists, by the setting's name, and nil for a build that has no such command. The
 // command gets env, since a test binary serves as an envoy-dispatch only under a variable of its
 // own, but not its DATABASE_URL, without which a build that reads no arguments ends instead of
-// serving. Settings reads each binary once.
-func Settings(ctx context.Context, binary string, env []string) map[string]string {
+// serving. Settings reads each binary once. A binary that does not start, or that ctx ends, is an
+// error, since neither says which settings the build has.
+func Settings(ctx context.Context, binary string, env []string) (map[string]string, error) {
 	if read, ok := listings.Load(binary); ok {
-		return read.(map[string]string)
+		return read.(map[string]string), nil
 	}
 	command := exec.CommandContext(ctx, binary, "settings")
 	command.Env = without(env, "DATABASE_URL")
 	output, err := command.Output()
-	if ctx.Err() != nil {
-		return nil
+	var exited *exec.ExitError
+	if cut := ctx.Err(); cut != nil {
+		return nil, fmt.Errorf("%s settings: %w", binary, cut)
+	} else if err != nil && !errors.As(err, &exited) {
+		return nil, fmt.Errorf("%s settings: %w", binary, err)
 	}
 	var defaults map[string]string
 	if err == nil {
 		defaults = listedDefaults(output)
 	}
 	read, _ := listings.LoadOrStore(binary, defaults)
-	return read.(map[string]string)
+	return read.(map[string]string), nil
 }
 
 func listedDefaults(output []byte) map[string]string {
