@@ -161,6 +161,13 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
             daemon_test_env,
             daemon_test_data,
         )
+    _composed_workflow_test_part(
+        "repository_role_merge",
+        "repository-role-merge",
+        anchored(["TestRepositoryRoleMergeRequiresIndependentExactHeadPass"]),
+        daemon_test_env,
+        daemon_test_data,
+    )
 
 def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data):
     go_test_part(
