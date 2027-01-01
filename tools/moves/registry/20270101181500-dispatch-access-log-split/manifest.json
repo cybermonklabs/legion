@@ -1,0 +1,35 @@
+{
+  "id": "20270101181500-dispatch-access-log-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/accesslog/accesslog.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/accesslog/caller.go",
+    "packages/envoy/internal/dispatch/accesslog/client_closed.go",
+    "packages/envoy/internal/dispatch/accesslog/handler.go",
+    "packages/envoy/internal/dispatch/accesslog/inbox.go",
+    "packages/envoy/internal/dispatch/accesslog/notes.go",
+    "packages/envoy/internal/dispatch/accesslog/response_writer.go",
+    "packages/envoy/internal/dispatch/accesslog/stream.go",
+    "packages/envoy/internal/dispatch/accesslog/timing.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/accesslog/accesslog.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/accesslog/accesslog.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/accesslog/accesslog.go",
+    "packages/envoy/internal/dispatch/accesslog/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/accesslog/accesslog.go",
+    "packages/envoy/internal/dispatch/accesslog/caller.go",
+    "packages/envoy/internal/dispatch/accesslog/client_closed.go",
+    "packages/envoy/internal/dispatch/accesslog/handler.go",
+    "packages/envoy/internal/dispatch/accesslog/inbox.go",
+    "packages/envoy/internal/dispatch/accesslog/notes.go",
+    "packages/envoy/internal/dispatch/accesslog/response_writer.go",
+    "packages/envoy/internal/dispatch/accesslog/stream.go",
+    "packages/envoy/internal/dispatch/accesslog/timing.go",
+    "packages/envoy/internal/dispatch/accesslog/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "d55a53b5c863a938a360a1208a52af5981ac086d"
+}

@@ -1,6 +1,5 @@
+import type { IssueSteps, StepRecord } from "@legion/contracts";
 import { answeredText, setModelText } from "@legion/contracts/step-answers";
-
-import type { IssueSteps, StepRecord } from "../../api/types";
 
 type ReadTask = NonNullable<IssueSteps["tasks"]>[number];
 type AnsweredStep = NonNullable<ReadTask["planned"]>[number];
