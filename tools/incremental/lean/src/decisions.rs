@@ -18,12 +18,15 @@ use incremental::store::Record;
 use incremental::{COMMIT, On as _, Result};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
 use std::io::{BufWriter, Write as _};
 use std::path::Path;
 
-/// Writes the decisions of a build that began then into this file, after the last one that decided something.
-pub fn write(file: &Path, build: &Value, engine: &Engine, ends: &BTreeMap<String, End>) -> Result<()> {
-    let to = std::fs::File::create(file).on(file.display())?;
+/// Writes the decisions of a build that began then into this file, after the last one that decided something. Those of a build that
+/// began once more (`is_more`) go behind the first ones, with a first line of their own.
+pub fn write(file: &Path, is_more: bool, build: &Value, engine: &Engine, ends: &BTreeMap<String, End>) -> Result<()> {
+    let to = OpenOptions::new().create(true).write(true).append(is_more).truncate(!is_more).open(file);
+    let to = to.on(file.display())?;
     let mut to = BufWriter::with_capacity(1 << 20, to);
     writeln!(to, "{build}").on(file.display())?;
     for (unit, end) in ends {

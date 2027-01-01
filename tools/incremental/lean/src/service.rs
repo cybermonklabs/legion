@@ -302,11 +302,21 @@ impl Service {
         });
         let mut listed = ready.inputs_there(|import| self.digests(project, import))?;
         let (mut is_by_file, mut lost) = (false, HashSet::new());
+        // The modules whose files nothing brings back, and why. The request goes on without them for the names of what else is
+        // lost, and nobody takes what it gives.
+        let (mut without, mut why_not) = (HashSet::new(), None);
         loop {
             let mut head = head.clone();
+            if why_not.is_some() {
+                head["put"] = json!([]);
+                head["run"]["fetchOutputs"] = json!([]);
+            }
             head["listed"] = json!(listed.len());
             let said = self.ask(head, &[text, &setup, &listed])?;
             let Some(error) = &said.error else {
+                if let Some(why) = why_not {
+                    return Ok(Err(why));
+                }
                 if is_by_file {
                     for (_, import) in ready.modules_there() {
                         let digests = self.digests(project, import)?;
@@ -317,26 +327,30 @@ impl Service {
             };
             // It names the first one that it did not find, and can name another one the next time.
             if said.missing.is_empty() || !said.missing.iter().all(|digest| lost.insert(digest.clone())) {
-                return Ok(Err(error.trim().to_owned()));
+                return Ok(Err(why_not.unwrap_or_else(|| error.trim().to_owned())));
             }
             locked(&self.has).retain(|digest| !said.missing.contains(digest));
             is_by_file = true;
             let away;
-            (listed, away) = self.by_file(ready)?;
+            (listed, away) = self.by_file(ready, &without)?;
             let of: BTreeSet<&str> = said.missing.iter().filter_map(|digest| away.get(digest).copied()).collect();
             for name in of {
                 if let Err(why) = self.make_again(project, ready.graph, name)? {
-                    return Ok(Err(why));
+                    without.insert(name);
+                    why_not.get_or_insert(why);
                 }
+            }
+            if why_not.is_some() {
+                (listed, _) = self.by_file(ready, &without)?;
             }
         }
     }
 
-    /// The lines of all files of the modules below this one, with the file itself where nobody knows in this run that the service has
-    /// it. Gives the digest of each such file that is not here too, with the module that made it.
-    fn by_file<'r>(&self, ready: &'r Ready) -> Result<(String, HashMap<String, &'r str>)> {
+    /// The lines of all files of the modules below this one but for these, with the file itself where nobody knows in this run that the
+    /// service has it. Gives the digest of each such file that is not here too, with the module that made it.
+    fn by_file<'r>(&self, ready: &'r Ready, without: &HashSet<&str>) -> Result<(String, HashMap<String, &'r str>)> {
         let (mut text, mut away) = (String::new(), HashMap::new());
-        for (module, import) in ready.modules_there() {
+        for (module, import) in ready.modules_there().filter(|(module, _)| !without.contains(module)) {
             for ((name, file), digest) in import.files.iter().zip(self.digests(ready.project, import)?) {
                 let _ = write!(text, "{name}\t{digest}");
                 if !locked(&self.has).contains(&digest) {

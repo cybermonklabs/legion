@@ -61,14 +61,15 @@ FILES = {
     "Look/N.lean": "module\npublic import Look.M\npublic def n : Nat := m + 1\n",
     # a file that nobody declares; no default target needs this module
     "Look/Asks.lean": 'import Look.A\n#eval (System.FilePath.pathExists "secret.txt" : IO Bool)\n',
-    # a module that is another one after each compile, and one that imports it
-    "Look/Moment.lean": """import Lean
+    # modules that are other ones after each compile, and what imports them
+    **{f"Look/{name}.lean": f"""import Lean
 open Lean Elab Command
 run_cmd do
   let now ← IO.monoNanosNow
-  elabCommand (← `(def $(mkIdent `moment) : Nat := $(quote now)))
-""",
-    "Look/After.lean": "import Look.Moment\ndef after : Nat := moment + 1\n",
+  elabCommand (← `(def $(mkIdent `{name.lower()}) : Nat := $(quote now)))
+""" for name in ("Moment", "Later", "Again")},
+    "Look/After.lean": "import Look.Moment\nimport Look.Later\ndef after : Nat := moment + later + 1\n",
+    "Look/Last.lean": "import Look.After\nimport Look.Again\ndef last : Nat := after + again + 1\n",
     # a compile that takes its time, so that something can change meanwhile
     "Look/Slow.lean": 'import Look.D\n#eval (IO.sleep 2000 : IO Unit)\ndef slow : Nat := b + 0\n',
 }
@@ -137,7 +138,7 @@ def main():
     def decisions(side):
         """What the last build of this side says of each module: what became of it, and the run whose result it has."""
         rows = [json.loads(line) for line in (options.work / f"{side}-decisions").read_text().splitlines()[1:]]
-        rows = {row["unit"]: row for row in rows if ":" not in row["unit"]}
+        rows = {row["unit"]: row for row in rows if ":" not in row.get("unit", ":")}
         return {name: (row["is"], (row.get("from") or row.get("record") or {}).get("record")) for name, row in rows.items()}
 
     def case(what, is_right, got):
@@ -303,12 +304,25 @@ def main():
         done = build("lazy", brings=True)
         case("--files has those compiled again that the service lost", done.returncode == 0 and made_again(done) >= 2 and differs("lake") == [], (lost, said(done), differs("lake")))
 
-        done = build("lazy", "Look.After")
-        lost = lose("Look/Moment")
-        write("Look/After.lean", FILES["Look/After.lean"].replace("+ 1", "+ 2"))
-        first, second = build("lazy", "Look.After"), build("lazy", "Look.After")
-        is_told = "the build service lost files of Look.Moment, and its compile gives another" in first.stdout
-        case("a module that compiles to another one then: it is told, and the next build compiles it anew", (done.returncode, first.returncode, is_told) == (0, 1, True) and (second.returncode, ran(second)) == (0, ["Look.After", "Look.Moment"]), (lost, said(done), said(first), said(second)))
+        def changed(name, number):
+            write(f"Look/{name}.lean", FILES[f"Look/{name}.lean"].replace("+ 1", f"+ {number}"))
+
+        def begins():
+            """How many runs the last build of this side had: each writes a first line of its own."""
+            return sum("program" in json.loads(line) for line in (options.work / "lazy-decisions").read_text().splitlines())
+
+        done = build("lazy", "Look.Last")
+        lost = lose("Look/Moment", "Look/Later")
+        changed("After", 2)
+        first, runs, second = build("lazy", "Look.Last"), begins(), build("lazy", "Look.Last")
+        is_told = re.search(r"lost files of Look\.(Moment|Later), Look\.(Moment|Later), which .* begins once more", first.stderr)
+        case("two modules that compile to other ones then: the same build begins once more", (done.returncode, first.returncode, runs, ran(first)) == (0, 0, 2, ["Look.After", "Look.Last", "Look.Later", "Look.Moment"]) and is_told and not re.search("^(failed|cannot)", first.stdout, re.M), (lost, said(done), said(first), runs))
+        case("and the next one has nothing to do", (second.returncode, ran(second), begins()) == (0, [], 1), said(second))
+        lost = lose("Look/Moment", "Look/Again")
+        changed("After", 3)
+        first, runs, second = build("lazy", "Look.Last"), begins(), build("lazy", "Look.Last")
+        is_told = "the build service lost files of Look.Again, and its compile gives another" in first.stdout
+        case("one that the second run finds: that one fails, and the next build compiles it anew", (first.returncode, runs, is_told) == (1, 2, True) and (second.returncode, ran(second), begins()) == (0, ["Look.Again", "Look.Last"], 1), (lost, said(first), said(second)))
 
     write("lakefile.toml", LAKEFILE.replace(str(DEPTH), str(DEPTH + 1)))
     done = build("ours")
