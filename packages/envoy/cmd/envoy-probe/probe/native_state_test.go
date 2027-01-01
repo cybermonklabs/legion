@@ -1067,6 +1067,39 @@ func TestTheNativeSessionDialsTheHubByNameThroughTheProxy(t *testing.T) {
 	}
 }
 
+func TestTheNativeSessionsServersTakeTheRulesOfTheProbesOwn(t *testing.T) {
+	t.Parallel()
+	const here, elsewhere, unreadable = "nats://127.0.0.1:4222", "nats://hub.example:4222", "nats://127.0.0.1:4222/a@b"
+	for _, row := range []struct {
+		name, server string
+		environment  map[string]string
+		refusal      error
+	}{
+		{"this machine's", here, nil, nil},
+		{"another machine's", elsewhere, nil, bus.ErrRemoteNATS},
+		{"another machine's, allowed", elsewhere, map[string]string{bus.AllowRemoteEnvVar: "1"}, nil},
+		{"through a proxy", here, map[string]string{natscred.SOCKS5ProxyEnvVar: "127.0.0.1:1080"}, bus.ErrRemoteNATS},
+		{"through a proxy, allowed", elsewhere, map[string]string{natscred.SOCKS5ProxyEnvVar: "127.0.0.1:1080", bus.AllowRemoteEnvVar: "1"}, nil},
+		{"unreadable", unreadable, nil, bus.ErrUnreadableNATSURL},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newNativeRig(t, newStubListener(t))
+			r.probe.lookup = func(name string) (string, bool) { value, set := row.environment[name]; return value, set }
+			r.probe.settings.NativeNATSURLs = []string{row.server}
+			r.probe.settings.NATSURLs = []string{unreadable}
+			err := r.probe.Run(t.Context())
+			want := row.refusal
+			if want == nil {
+				want = bus.ErrUnreadableNATSURL
+			}
+			if named := err != nil && strings.Contains(err.Error(), NativeNATSURLsSetting); !errors.Is(err, want) || named != (row.refusal != nil) {
+				t.Errorf("Run ended with %v, want %v, and %s named only where its own server is refused", err, want, NativeNATSURLsSetting)
+			}
+		})
+	}
+}
+
 func TestTheSettingsRefuseANativeSessionThatCannotRun(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -1074,16 +1107,18 @@ func TestTheSettingsRefuseANativeSessionThatCannotRun(t *testing.T) {
 		RoleSetting: "probe", MetricsAddrSetting: "127.0.0.1:0",
 	}
 	for _, row := range []struct {
-		name, value, token string
-		refusal            []string
+		name, value, token, servers string
+		refusal                     []string
 	}{
-		{"unset", "", "", nil},
-		{"unset beside a bearer file", "", "/a/bearer", nil},
-		{"a third session", " ses_native ", "", nil},
-		{"no id of the native path", "ses.native", "", []string{NativeSessionSetting}},
-		{"the probe's session", "ses_holder", "", []string{NativeSessionSetting, SessionSetting}},
-		{"the probe's sender", "ses_sender", "", []string{NativeSessionSetting, SenderSetting}},
-		{"beside a bearer file", "ses_native", "/a/bearer", []string{NativeSessionSetting, TokenFileSetting}},
+		{"unset", "", "", "", nil},
+		{"unset beside a bearer file", "", "/a/bearer", "", nil},
+		{"a third session", " ses_native ", "", "", nil},
+		{"a third session on servers of its own", "ses_native", "", " nats://127.0.0.1:4223 , ", nil},
+		{"no id of the native path", "ses.native", "", "", []string{NativeSessionSetting}},
+		{"the probe's session", "ses_holder", "", "", []string{NativeSessionSetting, SessionSetting}},
+		{"the probe's sender", "ses_sender", "", "", []string{NativeSessionSetting, SenderSetting}},
+		{"beside a bearer file", "ses_native", "/a/bearer", "", []string{NativeSessionSetting, TokenFileSetting}},
+		{"servers for no session", "", "", "nats://127.0.0.1:4223", []string{NativeNATSURLsSetting, NativeSessionSetting}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1093,12 +1128,17 @@ func TestTheSettingsRefuseANativeSessionThatCannotRun(t *testing.T) {
 					return row.value
 				case TokenFileSetting:
 					return row.token
+				case NativeNATSURLsSetting:
+					return row.servers
 				}
 				return base[name]
 			})
 			if row.refusal == nil {
 				if err != nil || settings.NativeSessionID != strings.TrimSpace(row.value) {
 					t.Fatalf("LoadSettings gave the session %q and %v, want %q", settings.NativeSessionID, err, strings.TrimSpace(row.value))
+				}
+				if got, want := strings.Join(settings.NativeNATSURLs, ","), strings.Trim(row.servers, " ,"); got != want {
+					t.Errorf("LoadSettings gave that session the servers %q, want %q", got, want)
 				}
 				return
 			}
