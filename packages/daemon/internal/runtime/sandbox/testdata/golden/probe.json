@@ -44,6 +44,10 @@
             ],
             "env": [
               {
+                "name": "PI_CONFIG_FILES",
+                "value": ":"
+              },
+              {
                 "name": "OMP_SESSION_SQL_DSN_FILE",
                 "value": "/var/run/legion/providers/OMP_SESSION_SQL_DSN"
               },

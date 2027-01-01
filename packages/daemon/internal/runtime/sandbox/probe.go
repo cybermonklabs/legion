@@ -1104,6 +1104,10 @@ func (r *Runtime) probeChecksVirtualWorkspace(p ImageProbe) bool {
 	return r.sandboxConfig.Virtual != nil && (!p.blockWork || p.image == r.image)
 }
 
+func (r *Runtime) probeOperatorEnv() []corev1.EnvVar {
+	return composeEntry(r.operatorEnv(), settingsOverlays, func(operator string) string { return cmp.Or(operator, runtime.NoSettingsFile) })
+}
+
 func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) probeSandbox {
 	labels := map[string]string{labelProject: r.project, labelProbe: "image"}
 	providers, providersMounts := r.providers()
@@ -1133,7 +1137,7 @@ func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) p
 		Name:            probeContainer,
 		Image:           cmp.Or(p.image, r.image),
 		Command:         command,
-		Env:             slices.Concat(r.operatorEnv(), r.providersPointers(), r.sessionDSNPointer(), []corev1.EnvVar{{Name: bootprobe.ImageProbeRunVariable, Value: bootprobe.ImageProbeRunBoot}}),
+		Env:             slices.Concat(r.probeOperatorEnv(), r.providersPointers(), r.sessionDSNPointer(), []corev1.EnvVar{{Name: bootprobe.ImageProbeRunVariable, Value: bootprobe.ImageProbeRunBoot}}),
 		VolumeMounts:    slices.Concat([]corev1.VolumeMount{{Name: roleProbeVolume, MountPath: RoleProbeDir}}, providersMounts, r.pod.VolumeMounts),
 		Resources:       p.Resources,
 		SecurityContext: restrictedContainer(),

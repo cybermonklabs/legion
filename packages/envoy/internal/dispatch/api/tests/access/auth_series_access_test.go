@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
@@ -64,7 +65,7 @@ func TestAReadOfACallersGrantsIsTimedByTheContextItIsGiven(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	served := testserver.DirectServer(core.Deps{})
-	(*api.ServerAuthSecondsForTest(served)) = api.RegisterAuthSecondsForTest(registry)
+	(*api.ServerAuthSecondsForTest(served)) = requestkit.RegisterAuthSecondsForTest(registry)
 	testwait.Bubble(t, func(t testing.TB) {
 		api.ServerTimeAuthForTest(served, func(_ http.ResponseWriter, r *http.Request) {
 			core.AuthTimeNameForTest(core.AuthTimeOfForTest(r.Context()), core.CredentialSharedTokenForTest, nil, r)
@@ -90,7 +91,7 @@ func TestAReadOfACallersGrantsIsTimedByTheContextItIsGiven(t *testing.T) {
 // Controls, each a planted edit: access.Resolve without its hook fails the three viewer rows;
 // callerReadsRoom without its span fails the room row; the live socket observing before its viewer
 // read (liveSocketViewer), or the document socket before its gate, fails that socket's access rows;
-// timeAuth holding a span open over its handler fails the route's other row; a socket observed only
+// TimeAuth holding a span open over its handler fails the route's other row; a socket observed only
 // as it ends, with no observeAndClearAuthTime before it is served, fails its other row's count.
 func TestAnObservedAuthTimeHoldsTheAccessReadsAndNoOther(t *testing.T) {
 	t.Parallel()

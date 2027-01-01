@@ -96,25 +96,16 @@ func (o *Outbox) endSessions(ctx context.Context, pool *store.Pool, hold *duty.H
 		}
 		total += len(ended)
 		for open := len(ended); open > 0; {
-			o.pause(bounded, endedSessionsCheck)
+			_ = o.clock.Sleep(bounded, endedSessionsCheck)
 			if err := pool.QueryRow(bounded, openSessionsStatement, ended, identity).Scan(&open); err != nil {
 				return fmt.Errorf("wait for %d of %d ended sessions to leave: %w", open, total, err)
 			}
 		}
-		o.pause(bounded, nextEndingPause)
+		_ = o.clock.Sleep(bounded, nextEndingPause)
 	}
 	if total > 0 {
 		slog.Info("dispatch outbox: ended the replaced holder's database sessions",
 			"instance", o.instance, "replaced", replaced.Holder, "sessions", total, "at_work", atWork)
 	}
 	return nil
-}
-
-func (o *Outbox) pause(ctx context.Context, d time.Duration) {
-	timer := o.clock.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C():
-	case <-ctx.Done():
-	}
 }

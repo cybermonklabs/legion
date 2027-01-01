@@ -53,7 +53,7 @@ export interface PageWords {
     | "version"
   >;
   readonly PROPERTY_LABELS: Words<"advances" | "claim" | "components" | "priority" | "repository">;
-  readonly STATE_LINES: Words<"advances_at_cap" | "github_unreadable">;
+  readonly STATE_LINES: Words<"advances_at_cap" | "closed" | "github_unreadable">;
   readonly issueStatusWord: (token: string) => string;
   readonly pageChrome: Readonly<Record<string, string>>;
   readonly authorText: Readonly<Record<string, string>>;
