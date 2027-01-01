@@ -513,7 +513,7 @@ func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int
 			return -1, stepModelsStep{}, 0
 		}
 		s.step, s.inStep, s.inTurn = s.next, 0, true
-		s.identity, s.workingCopy = stepModelsIdentityIn(turn.text), stepModelsWorkingCopyIn(turn.text)
+		s.identity, s.workingCopy = stepModelsIdentityIn(turn.text), ""
 		s.copies = append(s.copies, stepModelsCopyRun{command: s.workingCopy})
 		s.next++
 	} else if !s.inTurn {
