@@ -33,10 +33,10 @@ var errAnswered = errors.New("the hub has answered")
 // Silent says whether err, the Why of one store or the error of HasOtherStores, holds no answer at all: the time ran
 // out, JetStream has no meta leader (error 10008), or the asker's own connection is down. Every other error is an answer,
 // also one that this package does not know. So is a silence that came after an answer: no responders, a refusal, a server
-// that is not the stream's leader, or a store that exists and did not give its record.
+// that is not the stream's leader, the answer to another question, or a store that exists and did not give its record.
 func Silent(err error) bool {
 	is := func(known error) bool { return errors.Is(err, known) }
-	if slices.ContainsFunc([]error{errAnswered, bus.ErrBucketAnswered, bus.ErrPublishDenied, bus.ErrNotFromLeader, nats.ErrNoResponders}, is) {
+	if slices.ContainsFunc([]error{errAnswered, bus.ErrBucketAnswered, bus.ErrPublishDenied, bus.ErrNotFromLeader, bus.ErrOtherAnswer, nats.ErrNoResponders}, is) {
 		return false
 	}
 	if code, answered := bus.APIErrorCode(err); answered {

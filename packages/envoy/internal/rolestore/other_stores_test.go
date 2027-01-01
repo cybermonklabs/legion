@@ -56,12 +56,14 @@ func TestOnlyThreeThingsAreSilence(t *testing.T) {
 		{"a refusal", bus.ErrPublishDenied, false},
 		{"another server than the leader", bus.ErrNotFromLeader, false},
 		{"no leader that answers", bus.ErrNoLeaderAnswered, false},
+		{"the answer to another question", bus.ErrOtherAnswer, false},
 		{"an offline stream", &jetstream.APIError{Code: 500, ErrorCode: 10118}, false},
 		{"a missing stream", nats.ErrStreamNotFound, false},
 		{"records that are not written yet", rolestore.ErrGroupsUnwritten, false},
 		{"an error that nobody has thought of", errors.New("the moon is in the way"), false},
 		{"no responders, and then the end of the time", fmt.Errorf("%w: %w", context.DeadlineExceeded, nats.ErrNoResponders), false},
 		{"a refusal, and then the end of the time", fmt.Errorf("%w: %w", bus.ErrPublishDenied, context.DeadlineExceeded), false},
+		{"the answer to another question, and then the end of the time", fmt.Errorf("%w: %w", context.DeadlineExceeded, bus.ErrOtherAnswer), false},
 		{"an offline stream, and then the end of the time", fmt.Errorf("%w: %w", context.DeadlineExceeded, &jetstream.APIError{Code: 500, ErrorCode: 10118}), false},
 	} {
 		err := row.err
