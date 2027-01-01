@@ -2900,7 +2900,7 @@ func rootArchitectRanOut(c supervise.Claim) bool {
 // (rootArchitectRanOut), and the start carries no re-admission that c has not taken yet. A re-admission c took
 // brought the claim back once already, so a start that carries it again is no new act of a person.
 func ranOutRootStart(c supervise.Claim, payload record.SuperviseRequest) bool {
-	return rootArchitectRanOut(c) && (payload.Readmission == nil || c.Readmissions.Took(readmissionOf(payload)))
+	return rootArchitectRanOut(c) && true
 }
 
 // finishRanOutRootStart finishes a start of the ran-out claim c that ranOutRootStart refuses, and launches nothing.
