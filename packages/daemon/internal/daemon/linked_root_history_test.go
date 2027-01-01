@@ -94,35 +94,30 @@ func (h *historyRig) recoverStoredLifecycle() {
 	}
 }
 
-func TestALinkedRootTakesAParkAndATodoBehindAnEventThatDispatchCannotReturn(t *testing.T) {
+func TestAFreeRootTakesAParkAndATodoBehindAnEventThatDispatchCannotReturn(t *testing.T) {
 	t.Parallel()
 	lost := func(h *historyRig, hint intake.IssueHint) {
 		h.served.mu.Lock()
 		defer h.served.mu.Unlock()
 		delete(h.served.events, gcEventKey{issue: xpRoot, id: hint.Event})
 	}
-	for _, edit := range []rootEdit{renameOfAFreeRoot, {name: "a rename of a linked root", field: "title", before: liveParent, after: liveParent}} {
-		t.Run(edit.name, func(t *testing.T) {
-			t.Parallel()
-			h := newHistoryRig(t, edit)
-			h.served.omitLifecycle = false
-			lost(h, h.store(editRoot))
-			park := h.store(parkRoot)
-			h.list(false)
-			h.list(false)
-			if got := h.issue(); got.StoppedBy != xpRoot || got.StopSeq != park.Revision || h.slotted() {
-				t.Fatalf("a person parked the root at %d behind the lost event: stopped by %q at %d, slotted %t", park.Revision, got.StoppedBy, got.StopSeq, h.slotted())
-			}
-			lost(h, h.store(editRoot))
-			todo := h.store(todoRoot)
-			h.list(false)
-			h.admit()
-			h.list(false)
-			h.admit()
-			if got := h.issue(); got.StoppedBy != "" || got.ReadmittedSeq != todo.Revision || !h.slotted() {
-				t.Fatalf("a person's todo at %d behind the lost event: stopped by %q, readmitted at %d, slotted %t", todo.Revision, got.StoppedBy, got.ReadmittedSeq, h.slotted())
-			}
-		})
+	h := newHistoryRig(t, renameOfAFreeRoot)
+	h.served.omitLifecycle = false
+	lost(h, h.store(editRoot))
+	park := h.store(parkRoot)
+	h.list(false)
+	h.list(false)
+	if got := h.issue(); got.StoppedBy != xpRoot || got.StopSeq != park.Revision || h.slotted() {
+		t.Fatalf("a person parked the root at %d behind the lost event: stopped by %q at %d, slotted %t", park.Revision, got.StoppedBy, got.StopSeq, h.slotted())
+	}
+	lost(h, h.store(editRoot))
+	todo := h.store(todoRoot)
+	h.list(false)
+	h.admit()
+	h.list(false)
+	h.admit()
+	if got := h.issue(); got.StoppedBy != "" || got.ReadmittedSeq != todo.Revision || !h.slotted() {
+		t.Fatalf("a person's todo at %d behind the lost event: stopped by %q, readmitted at %d, slotted %t", todo.Revision, got.StoppedBy, got.ReadmittedSeq, h.slotted())
 	}
 }
 

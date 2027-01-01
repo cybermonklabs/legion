@@ -153,7 +153,7 @@ func TestAListingReadsTheLogOnlyOfAWaitingRootAndOnceForEachChange(t *testing.T)
 				t.Parallel()
 				h := tc.stands(t, edit)
 				first, again := tc.first, tc.again
-				if name == parked && !h.served.omitLifecycle {
+				if name == parked && edit.before == "" && !h.served.omitLifecycle {
 					first, again = 0, 0
 				}
 				listing := func() int64 {

@@ -2076,8 +2076,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
-	if lifecycle := snapshot.Lifecycle; lifecycle != nil && !scan.orderedReplay && local.ClosedOnChecksAt == nil &&
-		(snapshot.Parent == nil || lifecycle.CloseSeq <= local.LastDispatchSeq) {
+	if !scan.orderedReplay && snapshotRecoversTaskLifecycle(snapshot, *local) {
 		return q.recoverSnapshotLifecycle(ctx, snapshot, through, applied, local, scan)
 	}
 	from := local.LastDispatchSeq
