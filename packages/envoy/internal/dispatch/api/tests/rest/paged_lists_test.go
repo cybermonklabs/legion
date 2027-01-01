@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
@@ -195,7 +196,7 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 		t.Fatalf("GET %s without a query: %v", route.Pattern, err)
 	}
 	decoded, _ := core.DecodedV2(request)
-	order, named := core.OrderNamed(route.Orders, reflect.ValueOf(decoded.Query).FieldByIndex(sort.Index).Interface().(core.QuerySort))
+	order, named := routing.OrderNamed(route.Orders, reflect.ValueOf(decoded.Query).FieldByIndex(sort.Index).Interface().(core.QuerySort))
 	return named && order.Fixed
 }
 

@@ -2,7 +2,7 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| A merge-only hold from the train, the merge window’s check (`Legion merge order` or `merge-window`), `merge-bot` or Dispatch verification | Wait on the merge route and head. Continue testing and review. A hold alone starts no retry or return. |
+| A merge-only hold from the train, the merge window’s check (`Legion merge order` or `merge-window`), `merge-bot` or Dispatch verification | Wait on the merge route and head. Continue your assigned checks. A hold alone starts no retry or return. |
 | A required CI job fails, a merge group fails, or the train reports a failed check | Follow “Diagnosis” in the merger prompt and the route’s instructions below. |
 | Any pull request | `skill://verification-before-completion` before you report its merge or push a base merge into it |
 
@@ -13,11 +13,9 @@
   If the rules read fails, tell the architect what the read showed and end the turn.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
-- **A base merge into an approved pull request, on every route below.**
-  After you push a merge of `main` or of a stack's lower layer, read `reviewDecision` at that head.
-  If it is `APPROVED` and the earlier approval still covers the pull request's own changes, ask no one for a new approval.
-  If you resolved a conflict by hand, give the architect the pull request and the exact head. Wait for a passing review of that resolution before you enqueue or submit the head. If the reviewer finds a defect, fix it and get the resolution checked at the next head.
-  If GitHub requires a new approval, or the pull request holds changes that the earlier review did not cover, follow the ordinary review procedure.
+- **A base merge into an accepted pull request, on every route below.**
+  Use the merger prompt's conflict worker classification to decide whether the planned attestations and acceptance stand.
+  Check any approval GitHub requires at the new head separately.
 
 - **Choose the route from those rules before handling an open pull request, including one from a fork.**
   If `main` requires `merge-bot`, alone or beside the merge window’s check (`Legion merge order` or `merge-window`), Dispatch’s merge bot merges: select it without looking up or contacting the train.
@@ -39,14 +37,15 @@
 
 - **If you selected the train, send it accepted heads.**
   Submit the accepted head to the train in place of merging or enqueuing it yourself.
-  For the current head, or the last head before your merges of main, read the issue’s comments for the architect’s recorded acceptance in Dispatch.
+  Read the issue’s comments for the architect’s recorded acceptance in Dispatch.
+  Use a record from before a base merge only when the conflict worker's classification carries it to the current head.
   If the acceptance is missing, ask the architect once to record it and wait as below.
   Once accepted, record the ordinary handoff where “Route” in the merger prompt asks for one.
   Send the holder this line alone with `envoy_send`, once per head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
   If the handoff or send fails, tell the architect with the failure and end the turn.
   Call `declare_wait` once with a `waiting_on` that names the train and head, then end the turn.
   The train posts the merge commit on the issue when it merges the pull request: at each end of the wait, read the comments again for it, and while the pull request is not merged, declare a new wait.
-  A train base merge whose first parent is the submitted head and whose message starts `Merge main into` needs no new acceptance or submission.
+  If the conflict worker's classification carries the earlier acceptance through a base merge made by the train, keep the existing submission and wait for the train.
   After submission, leave the head in place until the train or an issue comment identifies a conflict or failed check.
   For a named conflict, merge the conflicting base (`main` or the stack's lower layer) into the head and resolve it yourself.
   For a named failed check, follow “Diagnosis” in the merger prompt.

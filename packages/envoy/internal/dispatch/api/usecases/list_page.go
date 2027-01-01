@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (d *V2Decoder) pagesAs(route core.ApiRoute) bool {
@@ -42,7 +43,7 @@ func (d *V2Decoder) openPage(r *http.Request, decoded *core.V2Request) (*keyset.
 	query := reflect.ValueOf(decoded.Query)
 	order := d.orders[0]
 	if sort, sorts := d.query.Field("sort"); sorts {
-		order, _ = core.OrderNamed(d.orders, query.FieldByIndex(sort.Index).Interface().(core.QuerySort))
+		order, _ = routing.OrderNamed(d.orders, query.FieldByIndex(sort.Index).Interface().(core.QuerySort))
 	}
 	limit, _ := d.query.Field("limit")
 	page, err := keyset.Open(order, r.URL.EscapedPath(), sent, int(query.FieldByIndex(limit.Index).Int()))

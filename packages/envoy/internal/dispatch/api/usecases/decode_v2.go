@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type V2Decoder struct {
@@ -33,7 +34,7 @@ type V2Decoder struct {
 	arms                    map[string]reflect.Type
 	query                   core.QuerySchema
 	orders                  []keyset.Order
-	ownPage                 core.OwnPage
+	ownPage                 routing.OwnPage
 	tooLarge                *apicode.Refused
 }
 
