@@ -15,6 +15,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -150,6 +151,30 @@ func TestALookEndsAFrozenPodAndItsAgentDiedAlsoWhileThePodStays(t *testing.T) {
 	}
 	if len(told) != 0 {
 		t.Errorf("the daemon was told again: %+v, want one word of one pod", <-told)
+	}
+}
+
+func TestAReportThatWaitsKeepsNoFrozenPodAndALostConnectionEndsNone(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(takesReports))
+	g.suspendDelay.Store(int64(time.Hour))
+	spec := workerSpec(t)
+	loc := g.spawn(spec)
+	name := loc.Sandbox.Name
+	g.answers(name)
+	g.reportLauncher(spec.Claim, shimwire.LauncherState{UnsentReports: 1})
+	dropLauncher(t, g, spec.Claim)
+	later := rigNow.Add(10 * time.Minute)
+	g.now.Store(&later)
+	if obs := g.observed(loc); obs.Kind == runtime.Gone || g.sandbox(name).mode() != modeRunning {
+		t.Fatalf("observed %+v with the Sandbox %s, want a pod that answers to stay ten minutes after its launcher's connection ended", obs, g.sandbox(name).mode())
+	}
+	g.freeze(name, loc.Sandbox.PodUID)
+
+	g.eventually("the agent of the frozen pod to be seen as gone", func() bool { return g.observed(loc).Kind == runtime.Gone })
+
+	if !g.endedAsFrozen(name) {
+		t.Errorf("the Sandbox is %s with %v, want it suspended although a report of the pod is not sent", g.sandbox(name).mode(), g.sandbox(name).Annotations)
 	}
 }
 
