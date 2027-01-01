@@ -47,7 +47,10 @@ let received = 0;
 
 function decide(id: string, question: WireQuestion): Record<string, unknown> {
   if (question.type === "noul") {
-    const yes = decisions.yes.includes(id) || (LINE_NOULS[id]?.includes(lineWanted()) ?? false);
+    const yes =
+      decisions.yes.includes(id) ||
+      id.startsWith("fits:") ||
+      (LINE_NOULS[id]?.includes(lineWanted()) ?? false);
     return { confidence: 1, noul: yes ? 1 : 0, type: "noul" };
   }
   const options = Object.keys(question.criteria ?? {}).sort();
