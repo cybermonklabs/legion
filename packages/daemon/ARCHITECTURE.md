@@ -544,6 +544,34 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A project pause, a project release and a stop each block delivery from the affected launch.
   The daemon learns that a launch ended from the runtime before it starts a replacement.
 
+- A project pause creates no role stop records.
+  Running sessions keep their processes and conversations, and their pods stay.
+  An operator's pause holds new controller launches and tasks until Resume, while the controller's running process and turn continue.
+  During Pause, `POST /legion/v1/claims/task` can still remind a live role of the task it already took or an architect of its open acceptance.
+  The daemon keeps the original process, session and generation while the pause holds a replacement before it releases the original claim.
+  If the replacement already released its original claim, the daemon finishes stopping that process before holding the replacement until Resume.
+  A launch that reaches Pause before entering the wake pacing waits there without taking a place.
+  A held role launch keeps its pacing turn if it had already reached it.
+  A task start whose turn came during Pause joins the pacing again after Resume.
+  Several role launches that received their pacing turns during the pause can start together at Resume.
+  A held message waits for its role to hold its topic again while that role is still active or has a launch owed, including a role stopped by an earlier daemon.
+  Another pause holds that message again.
+  An exit, failure, retirement or departure from the workflow ends that delivery.
+  During Pause, `GET /legion/v1/state` carries `paused` with the pause's `id`, `since`, `by` and `reason`.
+  Its `held` list shows each held outbox row, its kind, issue, claim where present, and the seconds it has waited.
+  The `waitsOn` list can show pending stops left by an earlier daemon.
+  The daemon logs `pause: the project is paused` with the pause, who paused and the reason.
+
+- On upgrade, a pending `pause_stop` row from an earlier daemon is cancelled without stopping the role.
+  The daemon logs `outbox pause stop ended its stop row` for such a row, with its cancellation.
+  At boot, pending stop rows left by an earlier daemon are expedited so they can be cancelled.
+  The resume's transaction cancels any pending stops left by an earlier daemon.
+  It also queues the starts an earlier daemon already recorded as owed.
+  An earlier daemon's `pause_stop` row that is still present after Resume ends without acting.
+  Where the earlier daemon already stopped a role and recorded that the pause owes it a launch, Resume keeps the exact claim generation and releases the owed launch.
+  This includes a launch recorded after Resume when an earlier stop cut the worker's start short.
+  For a task worker, the roster reads the queued claim before starting the owed launch.
+
 - A phase worker between turns can ask for its task through its plugin (`POST /legion/v1/claims/task`).
   The daemon answers with the task delivery the claim holds, the phase's resume task or an acceptance owner's owed task.
   A phase worker, or a tree root's own architect, behind the entry it stands on is answered no task; its ask queues it that entry's start, which comes as a delivery.

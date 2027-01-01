@@ -32,14 +32,11 @@ func (s *server) stopRefusal(request string) string {
 // claim a second time. A delivery to a claim the release stopped still waits for that claim's next
 // start.
 //
-// A pause once the release has finished is taken, and the release's finish has already ended its
-// hold of the project's starts: a finished release reads, asks, stops and deletes nothing more, and
-// every claim it stopped is stored queued over the session it kept, with claims.release_stopped
-// set, until the read of the task roster that the finish asks for starts it again where its task is
-// owed; the pause stops each claim that read started, and the next boot comes up paused, holding
-// the start of each claim still marked as a held start row until the resume (the controller gets no
-// boot start and no pause hold, so the controller keeper starts the controller again once the
-// release has finished, paused or not).
+// Pause can begin after the release has finished. The release's finish has already ended its hold
+// of the project's starts: each claim it stopped is stored queued over the session it kept, with
+// claims.release_stopped set, until the read of the task roster that the finish asks for starts it
+// again where its task is owed. A claim which that read has started keeps running under the pause,
+// and the pause holds the start of each claim still marked until Resume.
 //
 // Without role_service, a row of the daemon's own messages to a role that a project release holds
 // waits unrun until the release finishes and spends no attempt, and nothing ends it while the
