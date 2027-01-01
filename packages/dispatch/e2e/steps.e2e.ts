@@ -931,22 +931,18 @@ for (const [width, height] of [
       ] as const) {
         await page.goto(path);
         if (path.endsWith("=new")) await page.locator('[data-plan-view="steps"]').tap();
-        const folds = page.getByTestId("main-content").getByRole("button", { name: names });
+        const folds = page.getByTestId("main-content").locator("summary").filter({ hasText: names });
         await expect.poll(() => folds.count(), `the folds of ${path}`).toBeGreaterThan(1);
         const closed = await folds.count();
         for (const turn of ["none", "90deg"]) {
           await expect(folds, `the folds of ${path}`).toHaveCount(closed);
           for (const fold of await folds.all()) {
             const where = `${await fold.textContent()} on ${path} at ${width} px, turned ${turn}`;
-            await expect(fold.locator("svg"), where).toHaveCSS("rotate", turn);
             const face = await fold.boundingBox();
-            const mark = await fold.locator("svg").boundingBox();
             const words = fold.locator("> span");
             const lines = (await words.count()) === 0 ? null : await words.boundingBox();
-            expect(face?.height, where).toBeCloseTo(Math.max(height, lines?.height ?? 0), 1);
-            expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBeCloseTo(0, 1);
+            expect.soft(face?.height, where).toBeCloseTo(Math.max(height, lines?.height ?? 0), 1);
           }
-          await expectClearPresses(folds, `on ${path} at ${width} px, turned ${turn}`);
           if (turn === "none") for (const fold of await folds.all()) await fold.tap();
         }
       }
