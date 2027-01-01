@@ -5,6 +5,7 @@ import {
   type RefObject,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -27,6 +28,12 @@ const ROW = `grid w-full grid-cols-[88px_140px_16px] items-center gap-x-2 rounde
 const OPEN_ROW = "bg-surface-muted";
 
 const FIELD_ROW = "data-field-row";
+
+interface ActedRow {
+  readonly first: boolean;
+  readonly row: HTMLElement;
+  readonly rows: readonly HTMLElement[];
+}
 
 function rowsIn(root: HTMLElement | null): HTMLElement[] {
   return root === null ? [] : Array.from(root.querySelectorAll<HTMLElement>(`[${FIELD_ROW}]`));
@@ -60,17 +67,17 @@ function Face({
 function FieldRow({
   field,
   listId,
+  onActed,
   onToggle,
   open,
   rowRefs,
-  root,
 }: {
   readonly field: MenuField;
   readonly listId: string;
+  readonly onActed: (row: HTMLElement) => void;
   readonly onToggle: () => void;
   readonly open: boolean;
   readonly rowRefs: RefObject<Map<string, HTMLElement>>;
-  readonly root: RefObject<HTMLDivElement | null>;
 }): ReactNode {
   const keep = (element: HTMLElement | null) => {
     if (element === null) rowRefs.current.delete(field.id);
@@ -101,9 +108,7 @@ function FieldRow({
         className={ROW}
         data-field-row=""
         onClick={(event) => {
-          const rows = rowsIn(root.current);
-          const at = rows.indexOf(event.currentTarget);
-          (rows[at + 1] ?? rows[at - 1])?.focus({ preventScroll: true });
+          onActed(event.currentTarget);
           field.onRemove();
         }}
         ref={keep}
@@ -189,6 +194,28 @@ export function FieldMenu({ children, groups }: FieldMenuProps): ReactNode {
   };
   const closeNow = useRef(closeField);
   closeNow.current = closeField;
+  const acted = useRef<ActedRow | null>(null);
+  const actOn = (row: HTMLElement, first: boolean) => {
+    acted.current = { first, row, rows: rowsIn(root.current) };
+  };
+  useLayoutEffect(() => {
+    const menu = root.current;
+    const act = acted.current;
+    if (menu === null || act === null) return;
+    const rows = rowsIn(menu);
+    const same =
+      rows.length === act.rows.length && rows.every((row, index) => row === act.rows[index]);
+    if (same && act.row.isConnected) return;
+    acted.current = null;
+    const held = document.activeElement;
+    if (held !== null && held !== document.body && held !== act.row && held.isConnected) return;
+    const standing = (row: HTMLElement) => row.isConnected && menu.contains(row);
+    const at = act.rows.indexOf(act.row);
+    const next = act.first
+      ? rows[0]
+      : (act.rows.slice(at + 1).find(standing) ?? act.rows.slice(0, at).reverse().find(standing));
+    (next ?? menu.closest<HTMLElement>('[role="dialog"]') ?? menu).focus({ preventScroll: true });
+  });
   const opened = open !== undefined;
   useEffect(() => {
     if (!opened) return;
@@ -225,7 +252,15 @@ export function FieldMenu({ children, groups }: FieldMenuProps): ReactNode {
   };
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only moves the focus between the menu's own rows, each a button or a link of its own.
-    <div className="flex flex-col" data-field-menu="" onKeyDown={walk} ref={root}>
+    <div
+      className="flex flex-col"
+      data-field-menu=""
+      onKeyDown={walk}
+      onPointerDown={() => {
+        acted.current = null;
+      }}
+      ref={root}
+    >
       {children}
       {groups.map((group, index) => {
         const headingId = `${id}-${group.id}`;
@@ -244,9 +279,9 @@ export function FieldMenu({ children, groups }: FieldMenuProps): ReactNode {
                   <FieldRow
                     field={field}
                     listId={listId}
+                    onActed={(row) => actOn(row, false)}
                     onToggle={() => setOpen(isOpen ? undefined : field.id)}
                     open={isOpen}
-                    root={root}
                     rowRefs={rowRefs}
                   />
                   {isOpen && (field.kind === "many" || field.kind === "one") ? (
@@ -260,8 +295,8 @@ export function FieldMenu({ children, groups }: FieldMenuProps): ReactNode {
                 <ListboxAction
                   className={`${ROW} text-sm ${textMutedOnSurface}`}
                   data-field-row=""
-                  onClick={() => {
-                    rowsIn(root.current)[0]?.focus({ preventScroll: true });
+                  onClick={(event) => {
+                    actOn(event.currentTarget, true);
                     setOpen(undefined);
                     group.foot?.onPress();
                   }}

@@ -160,6 +160,104 @@ function renderBar(props: { readonly onPageKey?: () => void; readonly phone?: bo
   );
 }
 
+function AgentAndTypeBar(): ReactNode {
+  const [agent, setAgent] = useState(true);
+  const [type, setType] = useState<readonly string[]>(["Question"]);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const fields = (): MenuField[] => [
+    ...(agent
+      ? ([
+          {
+            id: "agent",
+            kind: "remove",
+            label: "Agent",
+            name: "Remove agent filter",
+            onRemove: () => setAgent(false),
+            value: "Night planner",
+          },
+          {
+            id: "agent-live",
+            kind: "link",
+            label: "",
+            name: "Open live conversation with Night planner",
+            to: "/agents/session-1",
+            value: "Live conversation",
+          },
+        ] as const)
+      : []),
+    {
+      emptyMessage: "No matching type.",
+      id: "type",
+      kind: "many",
+      label: "Type",
+      name: "Filter by type",
+      onChange: setType,
+      options: ["Question", "Approval", "Reply"],
+      selected: type,
+    },
+  ];
+  const count = (agent ? 1 : 0) + type.length;
+  return (
+    <MemoryRouter future={FUTURE}>
+      <ControlRow
+        clear={
+          count === 0
+            ? undefined
+            : () => {
+                setAgent(false);
+                setType([]);
+              }
+        }
+        filter={{ count, fields, onOpenChange: setFilterOpen, open: filterOpen }}
+        search={{ label: "Search", onChange: () => undefined, value: "" }}
+      >
+        {() => null}
+      </ControlRow>
+    </MemoryRouter>
+  );
+}
+
+function renderAgentAndType() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <KeymapProvider>
+        <AgentAndTypeBar />
+      </KeymapProvider>
+    </QueryClientProvider>
+  );
+}
+
+test("Remove on the Agent row, which takes its Live conversation row with it, leaves the focus on the Type row, and Escape then closes Filter onto its button", async () => {
+  const user = userEvent.setup();
+  renderAgentAndType();
+  await user.click(screen.getByRole("button", { name: "Filter · 2" }));
+  const panel = screen.getByRole("dialog", { name: "Filter" });
+  await user.click(within(panel).getByRole("button", { name: "Remove agent filter" }));
+  expect(within(panel).queryByRole("link", { name: /^Open live conversation/ })).toBeNull();
+  expect(document.activeElement).toBe(
+    within(panel).getByRole("button", { name: "Filter by type" })
+  );
+  await user.keyboard("{Escape}");
+  expect(panel).not.toBeInTheDocument();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Filter · 1" }));
+});
+
+test("Clear filters, which takes the Agent and Live conversation rows away, leaves the focus on the Type row, and Escape then closes Filter onto its button", async () => {
+  const user = userEvent.setup();
+  renderAgentAndType();
+  await user.click(screen.getByRole("button", { name: "Filter · 2" }));
+  const panel = screen.getByRole("dialog", { name: "Filter" });
+  await user.click(within(panel).getByRole("button", { name: "Clear filters" }));
+  expect(within(panel).queryByRole("button", { name: "Remove agent filter" })).toBeNull();
+  const type = within(panel).getByRole("button", { name: "Filter by type" });
+  expect(type).toHaveTextContent("TypeAny");
+  expect(document.activeElement).toBe(type);
+  await user.keyboard("{Escape}");
+  expect(panel).not.toBeInTheDocument();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Filter" }));
+});
+
 test("Filter counts the narrowings with no chip line, and its open panel names each value and clears one or all", async () => {
   const user = userEvent.setup();
   renderBar();
