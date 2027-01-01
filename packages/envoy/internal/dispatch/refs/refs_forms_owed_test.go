@@ -773,7 +773,7 @@ func TestTheFormsQueueKeepsARowWhoseRuleThisBuildDoesNotKnow(t *testing.T) {
 		if _, err := SettleOwed(ctx, database.Pool, settle); err != nil {
 			t.Fatalf("settle the comment: %v", err)
 		}
-		if err := ForgetDocument(ctx, database.Pool, document); err != nil {
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error { return ForgetDocument(ctx, tx, document) }); err != nil {
 			t.Fatalf("forget the document: %v", err)
 		}
 		if owed := formsOwed(t, database.Pool); !slices.Equal(owed, row.want) {
