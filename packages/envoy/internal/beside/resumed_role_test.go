@@ -15,8 +15,9 @@ import (
 
 // Legion's v-no-restart-release, the third run: another session claims the role that Legion gave the agent while
 // the agent is suspended. The program that starts again at the resume claims the role at once, and softly: the
-// role service refuses it while the other session holds it, the agent is told so, as any agent whose role another
-// session took is, and the other session keeps the role through the next registrations.
+// role service refuses it while the other session holds it, the program notes the loss, and the agent hears of it
+// in its next turn, as any agent whose role another session took does (news is quiet and starts no turn). The other
+// session keeps the role through the next registrations.
 //
 // Control (run first): a program that claims the role outright at the resume takes it back over the other
 // session's claim, and the case fails.
@@ -37,20 +38,26 @@ func TestAResumedAgentDoesNotTakeItsRoleBackFromAnotherHolder(t *testing.T) {
 	require.Equal(t, "session-other", p.holder(t, legionsRole).Holder)
 
 	p.resumed = true
+	p.admits(true)
 	p.startProgram(t)
 	testwait.Eventually(t, "the agent to be registered again", func() bool { return p.registered(t).SessionID == hubSession })
-	p.admits(true)
 	want := "This session does not have the role " + legionsRole + " now, and the role's mail does not come here: " + legionsRole + " is held by session session-other"
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
-		saved, waiting := p.texts()
-		if slices.ContainsFunc(append(saved, waiting...), func(text string) bool { return strings.Contains(text, want) }) {
+		require.Equal(t, "session-other", p.holder(t, legionsRole).Holder, "the resumed program took the other session's role over")
+		own, err := readAsked(Settings{StateDir: p.state}.askedFile())
+		if err == nil && own.Lost != "" && slices.ContainsFunc(own.News, func(one news) bool { return strings.Contains(one.Text, want) }) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("a minute after the resume the agent was not told that session-other holds %s: the role's holder is %+v, the session says %+v, the agent got %q and waits on %q",
-				legionsRole, p.holder(t, legionsRole), p.described(t), saved, waiting)
+			t.Fatalf("a minute after the resume the program has not noted that session-other holds %s: it saved %+v (error %v), and the session says %+v",
+				legionsRole, own, err, p.described(t))
 		}
 	}
+	p.send(t, 1)
+	testwait.Eventually(t, "the agent's next turn to tell it that session-other holds its role", func() bool {
+		saved, waiting := p.texts()
+		return slices.ContainsFunc(append(saved, waiting...), func(text string) bool { return strings.Contains(text, want) })
+	})
 	p.passes(t)
 	require.Equal(t, "session-other", p.holder(t, legionsRole).Holder, "the other session's claim was taken over")
 	require.Empty(t, p.described(t).Role)
