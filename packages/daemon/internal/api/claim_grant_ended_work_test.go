@@ -79,23 +79,25 @@ func bindTask(t *testing.T, h *harness, worker liveClaim, task string) {
 
 // The architect of an issue that left its tree keeps its claim in the old tree while it works a task of the issue.
 // Its grant is of the issue's own tree: it gives a plan for an issue under its own, none for one under the old root,
-// and it registers the gate of its own tree.
+// and it registers the gate of its own tree. Each plan's document is on the issue the plan is for (childOn), so a
+// refusal is the tree's, not the document's.
 func TestTheArchitectOfAnIssueThatLeftItsTreeActsInTheTreeTheIssueIsIn(t *testing.T) {
 	t.Parallel()
 	const design = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
 	old, own := "LEGION-208", "LEGION-209"
 	for _, tc := range []struct {
 		name    string
+		childOn string
 		act     func(h *harness, grant string) *httptest.ResponseRecorder
 		refusal string
 	}{
-		{name: "a plan for an unreleased child of its own root", act: func(h *harness, grant string) *httptest.ResponseRecorder {
+		{name: "a plan for an unreleased child of its own root", childOn: "LEGION-214", act: func(h *harness, grant string) *httptest.ResponseRecorder {
 			return registerPlan(h, grant, "LEGION-214", childDoc, 1)
 		}},
-		{name: "a plan for an unreleased child of the old root", act: func(h *harness, grant string) *httptest.ResponseRecorder {
+		{name: "a plan for an unreleased child of the old root", childOn: "LEGION-215", act: func(h *harness, grant string) *httptest.ResponseRecorder {
 			return registerPlan(h, grant, "LEGION-215", childDoc, 1)
 		}, refusal: "ISSUE_OUTSIDE_TREE"},
-		{name: "the design gate of its own root", act: func(h *harness, grant string) *httptest.ResponseRecorder {
+		{name: "the design gate of its own root", childOn: "LEGION-214", act: func(h *harness, grant string) *httptest.ResponseRecorder {
 			return h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{"grantId": grant, "issue": own, "artifactId": design, "version": 1}, nil)
 		}},
 	} {
@@ -112,7 +114,7 @@ func TestTheArchitectOfAnIssueThatLeftItsTreeActsInTheTreeTheIssueIsIn(t *testin
 				"LEGION-214": {Key: "LEGION-214", Status: "backlog", Parent: &own},
 				"LEGION-215": {Key: "LEGION-215", Status: "backlog", Parent: &old},
 			}
-			statuses.documents[childDoc], statuses.documents[design] = "LEGION-214", own
+			statuses.documents[childDoc], statuses.documents[design] = tc.childOn, own
 			statuses.giveAuthoredPlan(childDoc, 1, authoredPlanBlock("a", "implementer"))
 			answer := tc.act(h, architect.grant(t))
 			if tc.refusal != "" {
