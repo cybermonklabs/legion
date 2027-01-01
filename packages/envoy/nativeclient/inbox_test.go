@@ -929,10 +929,11 @@ func (w *mailWorld) waitsForLater(i *boxItem) (later string) {
 		return ""
 	}
 	at := slices.Index(w.box.items, i)
+	number := func(i *boxItem) uint64 { return cmp.Or(w.lowestHere(i.key), i.copy.Seq) }
 	for n, other := range w.box.items {
 		isLater := n > at
 		if i.gap == nil && other.gap == nil {
-			isLater = w.lowestHere(other.key) > w.lowestHere(i.key)
+			isLater = number(other) > number(i)
 		}
 		if _, isOpen := w.open[other.key]; isLater && isOpen && w.openIn[other.key] == w.box.store {
 			return other.key
@@ -2366,8 +2367,11 @@ func (w *mailWorld) key() string {
 			fmt.Fprint(&s, c.store, c.Seq, c.isPassed, c.isShown, c.isDoubted, c.isOthers, c.heardWith < b.read.number, c.heardWith < b.began)
 		}
 	}
+	for _, i := range b.kept {
+		fmt.Fprint(&s, ";kept", i.key, i.given != 0, i.copy.Seq)
+	}
 	for _, i := range b.items {
-		fmt.Fprint(&s, ";", i.key, i.page, i.state, i.old, i.slept, i.store == b.store, w.isAgain[i.key], w.openIn[i.key] == b.store)
+		fmt.Fprint(&s, ";", i.key, i.page, i.state, i.old, i.slept, i.store == b.store, i.link == b.links, w.isAgain[i.key], w.openIn[i.key] == b.store)
 		if i.copy != nil {
 			fmt.Fprint(&s, i.copy.Seq)
 		}
@@ -2427,8 +2431,8 @@ func TestInbox_TheSearchWasWrittenForEachFieldOfTheLibrary(t *testing.T) {
 		of     any
 		fields string
 	}{
-		{inbox{}, "mailbox others unpaged words isReplaced ending limits slept answerGaps waitsUntil online reads listDue sign signRead first items run handing handingIn given restUntil pauses gapHeard saved knownGaps refusals sentAway calls read readAfter othersAfter readWords receiptWords readStore readReach readWanted readForOther receipt placeFell sent toldHandled receipts beatAt enteredAt enteredWith pagedAt pagedWith readsGone oldsPutOff settled finished sentFinished"},
-		{boxItem{}, "key copy gap fault state old given page slept recordOnly store"},
+		{inbox{}, "mailbox others unpaged words isReplaced ending limits slept answerGaps waitsUntil online reads listDue sign signRead first items run handing handingIn given restUntil pauses gapHeard saved knownGaps refusals sentAway calls read readAfter othersAfter readWords receiptWords readStore readReach readWanted readForOther receipt placeFell sent toldHandled receipts beatAt enteredAt enteredWith pagedAt pagedWith readsGone oldsPutOff links kept settled finished sentFinished"},
+		{boxItem{}, "key copy gap fault state old given link page slept recordOnly store"},
 		{boxCall{}, "number tries at beat until stale"},
 		{boxRefusal{}, "boxCall store session left leftAs seq went reason"},
 		{mailbox{}, "messages session otherStore reading number shown stands reach more isBelow until pastGaps sentMost came nothingMissing"},
@@ -2475,6 +2479,11 @@ func (w *mailWorld) clone() *mailWorld {
 		if old == w.box.handing {
 			b.handing = &item
 		}
+	}
+	b.kept = make([]*boxItem, len(w.box.kept))
+	for at, old := range w.box.kept {
+		item := *old
+		b.kept[at] = &item
 	}
 	if b.handing == w.box.handing && b.handing != nil {
 		item := *b.handing
@@ -3029,6 +3038,9 @@ func boxState(b *inbox) string {
 	fmt.Fprint(&s, b.online, b.reads, b.listDue, b.sign, b.signRead, b.first, b.pastGaps, b.readStore, b.run, b.handingIn, b.restUntil, b.waitsUntil, b.pauses, b.gapHeard,
 		b.saved, b.calls, b.read, b.readReach, b.readWanted, b.readForOther, b.receipt, b.sent, b.toldHandled,
 		b.receipts, b.hostHad, b.beatAt, b.nothingMissing, b.sentAway, b.enteredWith, b.pagedWith, b.words, b.readWords, b.receiptWords, len(b.others), len(b.othersAfter), b.unpaged)
+	for _, i := range b.kept {
+		fmt.Fprint(&s, "kept", i.key, i.copy, i.given, i.link)
+	}
 	if b.readAfter != nil {
 		fmt.Fprint(&s, *b.readAfter)
 	}
@@ -3038,7 +3050,7 @@ func boxState(b *inbox) string {
 	}
 	fmt.Fprint(&s, slices.Sorted(maps.Keys(b.knownGaps)))
 	for _, i := range b.items {
-		fmt.Fprint(&s, i.key, i.copy, i.gap, i.fault, i.state, i.old, i.given, i.page, i.slept, i == b.handing)
+		fmt.Fprint(&s, i.key, i.copy, i.gap, i.fault, i.state, i.old, i.given, i.link, i.page, i.slept, i == b.handing)
 	}
 	for _, id := range slices.Sorted(maps.Keys(b.refusals)) {
 		fmt.Fprint(&s, id, *b.refusals[id])
