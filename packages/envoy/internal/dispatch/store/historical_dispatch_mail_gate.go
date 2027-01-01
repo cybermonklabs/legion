@@ -142,7 +142,7 @@ type historicalMailGateQuerier interface {
 }
 
 func (g *ControllerDeliveryGate) historicalMailGate(ctx context.Context, q historicalMailGateQuerier, client *bus.Client, recreatedSince time.Time, serving bool) (HistoricalMailGateReport, error) {
-	custody, err := historicalMailGateCustody(ctx, q)
+	custody, err := readHistoricalMailGateCustody(ctx, q)
 	if err != nil {
 		return HistoricalMailGateReport{}, err
 	}
@@ -172,7 +172,7 @@ const historicalMailGateColumns = `
 			quarantined_at is not null
 		from public.historical_dispatch_mail`
 
-func historicalMailGateCustody(ctx context.Context, q historicalMailGateQuerier) ([]historicalMailGateCustody, error) {
+func readHistoricalMailGateCustody(ctx context.Context, q historicalMailGateQuerier) ([]historicalMailGateCustody, error) {
 	return queryHistoricalMailGateCustody(ctx, q, historicalMailGateColumns+`
 		where quarantined_at is not null or permit_id is not null
 		order by stream_id, stream_sequence`)
