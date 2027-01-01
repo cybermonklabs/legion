@@ -316,8 +316,11 @@ func TestASnoozeWhoseTimePassedWhileItWaitedIsRefused(t *testing.T) {
 	for ahead := time.Second; ; ahead *= 2 {
 		until = apitest.DatabaseClock(t, process.seen).Add(ahead)
 		snooze = process.send(t, turnRequest{
-			name: "the snooze", method: http.MethodPut, target: "/api/v1/me/asks/" + ask + "/snooze",
-			body: map[string]any{"snoozed_until": until.Format(time.RFC3339Nano)},
+			name: "the marks", method: http.MethodPatch, target: "/api/v2/me/marks",
+			body: map[string]any{"items": []map[string]any{
+				{"kind": "issue", "id": issue, "pinned": true},
+				{"kind": "ask", "id": ask, "snoozed_until": until.Format(time.RFC3339Nano)},
+			}},
 		})
 		place := process.awaitPlaces(t, "the snooze to answer or to wait", snooze)
 		if place.Answered == 1 && ahead < time.Minute {
@@ -332,6 +335,11 @@ func TestASnoozeWhoseTimePassedWhileItWaitedIsRefused(t *testing.T) {
 	release()
 	testwait.Receive(t, "the snooze to answer", snooze.done)
 	apitest.RequireRefused(t, snooze.response, http.StatusBadRequest, "SNOOZE_INPUT")
+	if stored := apitest.CountRows(t, process.seen, `
+		select (select count(*) from user_ask_snooze) + (select count(*) from user_issue_state where pinned)
+	`); stored != 0 {
+		t.Errorf("%d marks are stored, want none", stored)
+	}
 }
 
 // If this test fails because it is brittle, delete it.
