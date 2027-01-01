@@ -1693,11 +1693,15 @@ var specPagers = []struct{ Severity, Message string }{
 	{"ERROR", "dispatch: merge bot: a merge gave an untested tree"},
 }
 
-// pages reports whether the line is a page: the structured attribute page=true. The code base has
-// no pager; a log monitor pages on that attribute.
+// pages reports whether the line is a page: a line the pager matches, by its severity and its exact
+// message (specPagers). An attribute page=true pages nothing.
 func (l specLogLine) pages() bool {
-	page, ok := l.Fields["page"].(bool)
-	return ok && page
+	for _, p := range specPagers {
+		if l.Severity == p.Severity && l.Message == p.Message {
+			return true
+		}
+	}
+	return false
 }
 
 // TestMergeBotRehearsalSpecPagesMatchThePager checks that the rehearsals count as a page exactly the
