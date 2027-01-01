@@ -63,10 +63,14 @@ const DetailsContents = memo(function DetailsContents({
           saving: writes.labels.isPending,
           words: { ANSWER_LINES, CONTROL_LABELS },
         });
-        return usableControl(
-          document.querySelector(
-            `[${DETAILS_ROW_ATTRIBUTE}="labels"] button[aria-label="${CSS.escape(name)}"]`
-          )
+        const control = document.querySelector<HTMLButtonElement>(
+          `[${DETAILS_ROW_ATTRIBUTE}="labels"] button[aria-label="${CSS.escape(name)}"]`
+        );
+        if (usableControl(control)) return true;
+        return (
+          control?.closest(`aside[${DETAILS_ATTRIBUTE}] dl[hidden]`) != null &&
+          !control.disabled &&
+          !control.matches('[aria-disabled="true"]')
         );
       },
     },
