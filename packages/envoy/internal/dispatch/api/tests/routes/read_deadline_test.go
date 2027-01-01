@@ -418,7 +418,7 @@ func TestAnArtifactReadWithNoVersionAndNoPastContentsEndsAtTheDefault(t *testing
 	for _, query := range []string{"", "?include=text", "?include=blocks", "?include=text,blocks", "?as_of=" + past} {
 		read := func(takes time.Duration) *httptest.ResponseRecorder {
 			request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/artifacts/"+document+query, nil, "alice")
-			return statements.Read(t, handler, request, map[string]time.Duration{"document_visibility.arg": takes})
+			return statements.Read(t, handler, request, map[string]time.Duration{"coalesce(artifact_deletions.delete_count, 0)": takes})
 		}
 		if whole := read(bound - time.Millisecond); whole.Code != http.StatusOK {
 			t.Errorf("GET %s, whose row is read right before the %s bound, answered %d %s, want 200", query, bound, whole.Code, whole.Body.String())

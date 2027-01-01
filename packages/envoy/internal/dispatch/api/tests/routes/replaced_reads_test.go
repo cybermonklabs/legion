@@ -125,20 +125,20 @@ func compareReplacedReads(t *testing.T, server callerfixture.CallerServer, reads
 	}
 }
 
-const restrictedMember = "restricted"
+const restrictedMember, fullMember = "restricted", "outsider"
 
-func restrictedCaller(t *testing.T) callerfixture.CapturedCaller {
+func replacedCaller(t *testing.T, id string) callerfixture.CapturedCaller {
 	t.Helper()
-	at := slices.IndexFunc(callerfixture.CapturedCallers(), func(caller callerfixture.CapturedCaller) bool { return caller.Id == restrictedMember })
+	at := slices.IndexFunc(callerfixture.CapturedCallers(), func(caller callerfixture.CapturedCaller) bool { return caller.Id == id })
 	if at < 0 {
-		t.Fatalf("the callers hold no %s", restrictedMember)
+		t.Fatalf("the callers hold no %s", id)
 	}
 	return callerfixture.CapturedCallers()[at]
 }
 
 func sendAsRestrictedMember(t *testing.T, w *callerfixture.CallerWorld, now, final string, names map[string]string, want string) {
 	t.Helper()
-	member := restrictedCaller(t)
+	member := replacedCaller(t, restrictedMember)
 	was := replacedAnswer(t, sendReplaced(t, w, member, now, names, names["session"]))
 	is := replacedAnswer(t, sendReplaced(t, w, member, final, names, names["session"]))
 	if is.brief != want || was.brief != want {

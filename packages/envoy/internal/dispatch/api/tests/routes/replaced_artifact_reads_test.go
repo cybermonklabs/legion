@@ -58,10 +58,17 @@ func TestARestrictedMemberReadsTheVersionsOfTheirOwnProjectsArtifactsAlone(t *te
 				}
 			}
 			for _, version := range []string{"/api/v2/artifacts/$notes/versions/2", "/api/v2/artifacts/$notes?version=2&include=text"} {
-				answer := sendReplaced(t, w, restrictedCaller(t), version, things[replacedElsewhere], things[replacedElsewhere]["session"])
+				answer := sendReplaced(t, w, replacedCaller(t, restrictedMember), version, things[replacedElsewhere], things[replacedElsewhere]["session"])
 				body := answer.Body.String()
-				if !strings.Contains(body, replacedAuthor) || strings.Contains(body, replacedAuthorTitle) != server.Public {
-					t.Errorf("a restricted member reads %s as %d %s, want the name of the agent that wrote it, and its title only where every project is public", version, answer.Code, body)
+				if !strings.Contains(body, `{"kind":"session","id":"`+replacedAuthor+`","owner":"alice"`) || strings.Contains(body, replacedAuthorTitle) {
+					t.Errorf("a restricted member reads %s as %d %s, want the id, the kind and the person of the agent that wrote it, and not its title", version, answer.Code, body)
+				}
+				if !server.Public {
+					continue
+				}
+				answer = sendReplaced(t, w, replacedCaller(t, fullMember), version, things[replacedElsewhere], things[replacedElsewhere]["session"])
+				if body := answer.Body.String(); !strings.Contains(body, replacedAuthorTitle) {
+					t.Errorf("a full member reads %s as %d %s, want the title of the agent that wrote it", version, answer.Code, body)
 				}
 			}
 		})
