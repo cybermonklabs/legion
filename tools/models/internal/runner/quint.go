@@ -92,7 +92,7 @@ func (r quintTestRun) run(ctx context.Context, s *session, m manifest.Model, tre
 	if r.evaluator == "typescript" {
 		verbosity = "2"
 	}
-	args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=" + r.evaluator, "--seed=" + seed, "--max-samples=" + r.samples, "--verbosity=" + verbosity}
+	args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=" + r.evaluator, "--seed=" + seed, "--verbosity=" + verbosity}
 	if file == filepath.Join(m.Dir, m.Quint.Main) {
 		args = append(args, "--main", m.Quint.Module)
 	}
