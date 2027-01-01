@@ -1,10 +1,14 @@
 package core
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
 
 // InternalPrefix is the root of the calls that only Dispatch's own programs make. The public
 // document and the index of /api/v2 name none of them.
-const InternalPrefix = "/api/internal"
+const InternalPrefix = routing.InternalRoot
 
 // Program is a program that an internal call is for. It gives the program no right: the row's caller
 // rule decides who may call.
@@ -14,7 +18,10 @@ type Program string
 const (
 	AnyProgram   Program = "any program"
 	LegionDaemon Program = "the Legion daemon"
+	WebPage      Program = "the web page"
 	LegionTool   Program = "the plugins' legion tool"
+	LegionWorker Program = "the dispatch command of a Legion worker"
+	PrivacyStore Program = "a store that holds a copy"
 )
 
 // InternalAddress is the address of a row under InternalPrefix. An empty Method or Pattern is the
@@ -46,6 +53,15 @@ func (route ApiRoute) RowAddress() RowAddress {
 	return RowAddress{Method: route.Method, Pattern: strings.TrimPrefix(route.Pattern, VersionPrefix(route.Version))}
 }
 
+// CalledAddress is the method and the pattern that a refusal names: the ones the caller used, also
+// where the route is the entry of a case, which answers at no address of its own.
+func (route ApiRoute) CalledAddress() (method, pattern string) {
+	if route.Called != (RowAddress{}) {
+		return route.Called.Method, route.Called.Pattern
+	}
+	return route.Method, route.Pattern
+}
+
 // KeyedAddress is the method and the pattern that the digest of a keyed write covers. A row with a
 // public address and an internal one gives its public address at both, so a write that got no answer
 // at one of them gets its first answer at the other.
@@ -64,5 +80,5 @@ func (route ApiRoute) AtInternal() bool {
 
 // AtSecondAddress says that the route is the internal address of a row that has a public one too.
 func (route ApiRoute) AtSecondAddress() bool {
-	return route.AtInternal() && route.Versions != OnlyInternal
+	return route.AtInternal() && route.Versions != routing.OnlyInternal
 }

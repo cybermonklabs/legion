@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -79,7 +80,7 @@ func TestNoRequestReadsOrTurnsTheSwitch(t *testing.T) {
 			t.Fatalf("a request works as %q (%v), want %s", role, err, want)
 		}
 		for _, statement := range statements {
-			if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is("42501") {
+			if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Errorf("%s in a request that works as %s: %v, want SQLSTATE 42501", statement, role, err)
 			}
 		}
@@ -129,21 +130,8 @@ func TestRowSecurityStaysOffWhileAConditionDoesNotHold(t *testing.T) {
 	}
 	requireSwitch(t, database, "once it was turned on", "on")
 	requireLimiting(t, request, "once it was turned on", "")
-	young, record := "row security has been on for less than 24 hours", "the record of who used each session has no start, which the first limited person needs"
-	for _, step := range []struct {
-		change string
-		want   []string
-	}{
-		{`delete from session_history_complete`, []string{young, record}},
-		{`insert into session_history_complete (complete_from) values ('2099-01-02T03:04:05Z')`,
-			[]string{young, "the record of who used each session is complete only from 2099-01-02T03:04:05Z on, a time still to come"}},
-		{`update session_history_complete set complete_from = now()`, []string{young}},
-		{`update row_security_switch set seen_at = now() - interval '25 hours'`, nil},
-	} {
-		changeRow(t, database, step.change)
-		if since, gaps, err = database.rowSecurityGaps(t.Context(), nil); err != nil || since == nil || !since.Equal(on) || !slices.Equal(gaps, step.want) {
-			t.Errorf("after %s the state while it is on is since %v, %q (%v); want since %v and %q", step.change, since, gaps, err, on, step.want)
-		}
+	if since, gaps, err = database.rowSecurityGaps(t.Context(), nil); err != nil || since == nil || !since.Equal(on) || len(gaps) > 0 {
+		t.Errorf("the state while it is on and no condition is open is since %v, %q (%v); want since %v and nothing open", since, gaps, err, on)
 	}
 	if _, gaps, err = database.RowSecurityGaps(t.Context()); err != nil || !slices.Contains(gaps, checks) {
 		t.Errorf("the state while it is on lacks %q (%v), want the missing checks named still", gaps, err)

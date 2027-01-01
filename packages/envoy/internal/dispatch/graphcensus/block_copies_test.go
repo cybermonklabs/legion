@@ -168,6 +168,14 @@ func connectTraced(t *testing.T, database *store.Store, tracer pgx.QueryTracer) 
 	return conn
 }
 
+// A run sleeps between two batches, so what stands in for the sleep happens between them.
+type betweenBatches struct {
+	clock.Clock
+	do func(context.Context) error
+}
+
+func (c betweenBatches) Sleep(ctx context.Context, _ time.Duration) error { return c.do(ctx) }
+
 func copiesRunOf(t *testing.T, database *store.Store) *CopiesRun {
 	t.Helper()
 	run := NewCopiesRun(connectCopies(t, database), clock.Real(), nil)
@@ -298,18 +306,6 @@ func requireOnlyTheCopiesGo(t *testing.T, database *store.Store, planted planted
 	}
 }
 
-type actAtRest struct {
-	clock.Clock
-	act func(context.Context) error
-}
-
-func (r actAtRest) Sleep(ctx context.Context, pause time.Duration) error {
-	if err := r.act(ctx); err != nil {
-		return err
-	}
-	return r.Clock.Sleep(ctx, pause)
-}
-
 func TestAStoppedRunGoesOnToTheSameSums(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -335,7 +331,7 @@ func TestAStoppedRunGoesOnToTheSameSums(t *testing.T) {
 	starts := 0
 	for ; starts < 100; starts++ {
 		run := copiesRunOf(t, database)
-		run.clock = actAtRest{run.clock, func(context.Context) error { return stopped }}
+		run.clock = betweenBatches{clock.Real(), func(context.Context) error { return stopped }}
 		report, err := run.Delete(t.Context())
 		if errors.Is(err, stopped) {
 			continue
@@ -597,8 +593,7 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 			stopped := errors.New("stopped between two batches")
 			run := copiesRunOf(t, database)
 			run.rows = 1
-			rests := run.clock
-			run.clock = actAtRest{rests, func(ctx context.Context) error {
+			run.clock = betweenBatches{clock.Real(), func(ctx context.Context) error {
 				var left bool
 				if err := database.Pool.QueryRow(ctx, `
 					select exists (select from graph_tuples where from_kind = 'block' and from_id = $1 and kind <> 'state')`, c.after).Scan(&left); err != nil || left {
@@ -607,7 +602,7 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 				return stopped
 			}}
 			if c.ended {
-				run.clock, stopped = rests, nil
+				run.clock, stopped = clock.Real(), nil
 			}
 			if _, err := run.Delete(t.Context()); !errors.Is(err, stopped) {
 				t.Fatalf("the first start ends with %v, want %v", err, stopped)
@@ -729,7 +724,7 @@ func TestARowWrittenWhileARunGoesKeepsItsBlocksRows(t *testing.T) {
 	}
 	run := copiesRunOf(t, database)
 	wrote := false
-	run.clock = actAtRest{run.clock, func(ctx context.Context) error {
+	run.clock = betweenBatches{clock.Real(), func(ctx context.Context) error {
 		if wrote {
 			return nil
 		}
@@ -743,7 +738,6 @@ func TestARowWrittenWhileARunGoesKeepsItsBlocksRows(t *testing.T) {
 		}
 		return nil
 	}}
-
 	report, err := run.Delete(t.Context())
 	if err != nil {
 		t.Fatalf("delete the copies beside a write: %v", err)
@@ -926,7 +920,7 @@ func TestARunDeletesNothingWhileTheKeyFillCouldMeetIt(t *testing.T) {
 				t.Fatalf("pause the key fill before it has begun: %v", err)
 			}
 			run := copiesRunOf(t, database)
-			run.clock = actAtRest{run.clock, func(ctx context.Context) error {
+			run.clock = betweenBatches{clock.Real(), func(ctx context.Context) error {
 				_, err := database.Pool.Exec(ctx, change)
 				return err
 			}}

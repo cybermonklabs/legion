@@ -205,6 +205,9 @@ func TestADropThatIsSaidDuringTheNextTurn(t *testing.T) {
 	require.Equal(t, 2, h.turns)
 }
 
+// offeredAndHeld is the request with a dropped message that the launcher answers with "stopped", so no turn starts.
+const offeredAndHeld = legionacp.MethodSteering
+
 // While the launcher looks for a message of a stopped turn, it takes a new offer for one that it has. So it can say
 // "dropped" when the next turn is over already, and then nothing else would bring the message.
 func TestADropThatIsSaidAfterTheNextTurn(t *testing.T) {
@@ -253,8 +256,123 @@ func TestADropThatIsSaidAfterTheNextTurn(t *testing.T) {
 			h.dropLocked("m1")
 			h.mu.Unlock()
 			if !row.comes {
+				calls := []string{legionacp.MethodSteering, legionacp.MethodSteering}
+				if row.kept {
+					calls = append(calls, offeredAndHeld)
+				}
+				testwait.Eventually(t, "the program to offer the message", func() bool {
+					h.mu.Lock()
+					defer h.mu.Unlock()
+					return len(h.calls["m1"]) >= len(calls)
+				})
 				testwait.Span(t, 500*time.Millisecond, "the message would start a turn at once, and nothing says that it does not")
-				h.wantCalls("m1", legionacp.MethodSteering, legionacp.MethodSteering)
+				h.wantCalls("m1", calls...)
+				h.begin()
+			}
+			testwait.Eventually(t, "the message to go in again", func() bool {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return slices.Contains(h.waiting, "m1")
+			})
+			h.save()
+			r.wantSettled("m1")
+			require.Equal(t, turns+1, h.turns)
+		})
+	}
+}
+
+// The launcher can have the message only when the turn after the stop is over too. What it says then decides: the
+// earlier stop holds nothing in the program any more.
+func TestADropOfAMessageThatTheLauncherTookLate(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		turn  acp.StopReason
+		calls []string
+		comes bool
+	}{
+		{"after a turn that ended well", acp.StopReasonEndTurn, nil, true},
+		{"after a turn that failed", legionacp.StopReasonFailed, []string{legionacp.MethodSteering, offeredAndHeld}, false},
+		{"after a turn that a person stopped", acp.StopReasonCancelled, []string{legionacp.MethodSteering}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			h.begin()
+			h.fates["m1"] = "silent"
+			r := join(t, h)
+			r.put("m1")
+			h.awaitAsked(1)
+			h.end(acp.StopReasonCancelled)
+			h.begin()
+			h.mu.Lock()
+			h.endLocked(row.turn)
+			turns := h.turns
+			h.held["m1"] = !row.comes
+			h.tellLocked("m1")
+			h.late(wentIn)
+			h.dropLocked("m1")
+			h.mu.Unlock()
+			if !row.comes {
+				h.awaitAsked(len(row.calls))
+				testwait.Span(t, 500*time.Millisecond, "the message would start a turn at once, and nothing says that it does not")
+				h.wantCalls("m1", row.calls...)
+				h.begin()
+			}
+			h.waitFor("m1")
+			h.save()
+			r.wantSettled("m1")
+			require.Equal(t, turns+1, h.turns)
+		})
+	}
+}
+
+func TestADropThatIsSaidAfterANewJoin(t *testing.T) {
+	t.Parallel()
+	good := func(h *hub) { h.begin(); h.end(acp.StopReasonEndTurn) }
+	for _, row := range []struct {
+		name    string
+		away    func(*hub)
+		program bool
+		comes   bool
+	}{
+		{"a new connection after a turn that ended well", good, false, true},
+		{"a new connection after no turn", func(*hub) {}, false, false},
+		{"a new program after a turn that ended well", good, true, true},
+		{"a new program after no turn", func(*hub) {}, true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			h.unsure = true
+			h.begin()
+			r := join(t, h)
+			r.put("m1")
+			h.waitFor("m1")
+			h.end(acp.StopReasonCancelled)
+			h.mu.Lock()
+			h.fates["m1"] = "slow"
+			h.mu.Unlock()
+			h.unseen(func() {
+				row.away(h)
+				if row.program {
+					r.stop()
+					testwait.Receive(t, "the earlier program to end", r.ended)
+				}
+			})
+			if row.program {
+				r = join(t, h)
+				r.put("m1")
+			}
+			h.awaitAsked(2)
+			h.mu.Lock()
+			h.late(wentIn)
+			turns := h.turns
+			h.held["m1"], h.waiting = !row.comes, nil
+			h.dropLocked("m1")
+			h.mu.Unlock()
+			if !row.comes {
+				testwait.Span(t, 500*time.Millisecond, "the message would start a turn at once, and nothing says that it does not")
 				h.begin()
 			}
 			testwait.Eventually(t, "the message to go in again", func() bool {
@@ -313,7 +431,9 @@ func TestADropThatIsReadBeforeTheAnswer(t *testing.T) {
 			h.mu.Lock()
 			h.late(wentIn)
 			h.mu.Unlock()
-			testwait.Span(t, 200*time.Millisecond, "the program would offer the message at once, and nothing says that it does not")
+			calls = append(calls, offeredAndHeld)
+			h.awaitAsked(len(calls))
+			testwait.Span(t, 200*time.Millisecond, "the message would start a turn at once, and nothing says that it does not")
 			h.wantCalls("m1", calls...)
 			h.begin()
 			h.waitFor("m1")
@@ -414,8 +534,8 @@ func TestAStopWithoutAStateForTheMessage(t *testing.T) {
 }
 
 // The launcher says that it dropped the message after the end of the turn, or only during the next one, or
-// nothing at all. No request may come before the next turn: the launcher would refuse it, and no count of
-// turns shows that.
+// nothing at all. After a turn that failed, the program offers the dropped message once, and the launcher answers
+// that it is held. No other request may come before the next turn, and no count of turns shows that.
 func TestAMessageOfATurnThatEndedBadlyGoesInWithTheNextTurn(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []acp.StopReason{acp.StopReasonCancelled, acp.StopReasonRefusal, legionacp.StopReasonFailed, legionacp.StopReasonInterrupted} {
@@ -430,9 +550,14 @@ func TestAMessageOfATurnThatEndedBadlyGoesInWithTheNextTurn(t *testing.T) {
 				r.put("m1")
 				h.waitFor("m1")
 				h.end(reason)
+				calls := []string{legionacp.MethodSteering, acp.AgentMethodSessionPrompt}
+				if reason == legionacp.StopReasonFailed && dropped == "after the turn" {
+					calls = append(calls, offeredAndHeld)
+				}
+				h.awaitAsked(len(calls))
 				testwait.Span(t, 500*time.Millisecond, "a request would come at once, and nothing says that none does")
 				h.waitFor()
-				h.wantCalls("m1", legionacp.MethodSteering, acp.AgentMethodSessionPrompt)
+				h.wantCalls("m1", calls...)
 				require.Equal(t, 1, h.turns)
 				h.mu.Lock()
 				h.beginLocked("")
@@ -442,7 +567,7 @@ func TestAMessageOfATurnThatEndedBadlyGoesInWithTheNextTurn(t *testing.T) {
 				h.mu.Unlock()
 				h.waitFor("m1")
 				r.catchUp(h)
-				h.wantCalls("m1", legionacp.MethodSteering, acp.AgentMethodSessionPrompt, legionacp.MethodSteering)
+				h.wantCalls("m1", append(calls, legionacp.MethodSteering)...)
 				h.save()
 				r.wantSettled("m1")
 			})

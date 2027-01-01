@@ -1096,6 +1096,7 @@ for (const scheme of SCHEMES) {
     await open(page, 1440, scheme);
     const count = page.locator('[data-row="labels"]').getByText(/^\d+$/).nth(1);
     await expect(count).toBeVisible();
+    expect((await count.boundingBox())?.height, "the height of the count's box").toBe(20);
     expect(
       await renderedContrast(count, "text"),
       `attention Count text contrast in ${scheme}`

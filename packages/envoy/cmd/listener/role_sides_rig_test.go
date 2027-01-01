@@ -50,6 +50,7 @@ type sidesRig struct {
 	serviceLogs *logtest.Buffer
 	stop        func()
 	readKeys    atomic.Pointer[readKey]
+	listAge     atomic.Int64
 }
 
 type readKey = func(ctx context.Context, key string) (rolestore.GroupRead, error)
@@ -63,7 +64,7 @@ func (r *sidesRig) loseKeys() {
 	sides.mu.Lock()
 	defer sides.mu.Unlock()
 	for key, now := range sides.keys {
-		now.asked = now.asked.Add(-roleKeyServes)
+		now.asked, now.doubted = now.asked.Add(-roleKeyServes), sides.clk.Now()
 		sides.keys[key] = now
 	}
 }
@@ -111,7 +112,10 @@ func newSidesRigOn(t *testing.T, config string, small, rest roles.Group) *sidesR
 	t.Helper()
 	hub, url := testnats.StartConfig(t, config, []string{"-js"}, true)
 	cluster := &testnats.Cluster{Servers: []*testnats.Server{hub}}
-	rig := &sidesRig{privateRig: newPrivateRigWith(t, privateRigOptions{url: url}), serviceLogs: &logtest.Buffer{}}
+	rig := &sidesRig{serviceLogs: &logtest.Buffer{}}
+	rig.privateRig = newPrivateRigWith(t, privateRigOptions{
+		url: url, now: func() time.Time { return time.Now().Add(time.Duration(rig.listAge.Load())) },
+	})
 	rig.admin = testnats.Connect(t, url)
 	rolestoretest.ProvisionMissing(t, cluster, rig.admin)
 	rolestoretest.Private(t, rig.admin)

@@ -19,6 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and reads its children in tree order. Each page holds at most 50 children of a node, " +
 			"and each node names its visible child_count and a children_cursor where more remain. " +
 			"Send that cursor beside the same branch to read its next children. " +
+			"A node of a document carries document.position, which rises through the document: sort by it, but it has gaps and is no index. " +
 			"The page's cursor and remaining describe its requested branch. kind=issue reads at most 20 " +
 			"direct child issues with status, claim holder and direct-child counts. " +
 			"Each child's plan_needs names the stored qualified needs of its selected plan whose issue the reader may see; " +
@@ -69,13 +70,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
 		Query: apiissues.IssueTreeQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueTreeRead{}},
-		Refusals: []apicode.Refusal{
+		Refusals: core.StoredVersionRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.TreeQueryInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.TreeBranchMissing, Code: apicode.NotFound},
 			{Condition: apicode.TreeNodeTooLargeForPage, Code: apicode.TreeNodeTooLarge},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
-			core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
-		},
+		}...),
 	}
 })

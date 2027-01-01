@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A session signs in at the NATS hub with less work for the broker's database.
+  The read of who holds the session's name was planned anew at each sign-in, which took five times as long as the read.
+  While many sessions came back at once, that doubled the database's work.
+  Where PostgreSQL had kept a plan from the time when the table was nearly empty, the read went through the whole table; it now finds its one row.
+time: 2027-01-01T11:15:00.000000000Z
+custom:
+    Issue: INFRA-9351

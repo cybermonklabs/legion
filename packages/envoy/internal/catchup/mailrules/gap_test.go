@@ -968,3 +968,65 @@ func TestAFanoutListGapNeedsANewLostRowNumber(t *testing.T) {
 		t.Fatalf("a newly lost higher row was suppressed: %+v", next)
 	}
 }
+
+func TestAWayBackIsNotedOnceUntilTheSessionComesAgain(t *testing.T) {
+	t.Parallel()
+	open := []Gap{{ID: gapOne, Kind: "went_back", Session: "s"}, {ID: gapTwo, Kind: "lost", Session: "l"}}
+	for _, tc := range []struct {
+		name       string
+		unfinished []string
+		session    string
+		want       bool
+	}{
+		{"noted", []string{"x"}, "s", true},
+		{"come and gone once more", []string{"x", "s"}, "s", false},
+		{"another session", nil, "a", false},
+		{"a gap of another kind", nil, "l", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := WentBackNoted(open, tc.unfinished, tc.session); got != tc.want {
+				t.Fatalf("noted %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestASessionThatWentBackAlwaysHasItsOneGap(t *testing.T) {
+	t.Parallel()
+	open := fullGapRecord()
+	for i := range open {
+		open[i].Kind, open[i].To = "went_to", "b"
+	}
+	first := Gap{ID: gapOne, Kind: "went_back", Session: "x", MailboxID: "m", Since: 500}
+	later, earlier, other := first, first, first
+	later.ID, later.Since = gapTwo, 900
+	earlier.ID, earlier.Since = gapTwo, 100
+	other.ID, other.Session = gapTwo, "y"
+	again, joined, sooner := first, first, earlier
+	again.ID, joined.ID, sooner.ID = gapTwo, gapThree, gapThree
+	full := append(slices.Clone(open), first)
+	for _, tc := range []struct {
+		name string
+		open []Gap
+		next Gap
+		want []Gap
+	}{
+		{"into_a_full_record", open, first, full},
+		{"the_same_again", full, again, full},
+		{"once_more_later", full, later, append(slices.Clone(open), joined)},
+		{"once_more_with_an_earlier_time", full, earlier, append(slices.Clone(open), sooner)},
+		{"another_session", full, other, append(slices.Clone(full), other)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			before := slices.Clone(tc.open)
+			if got := AddWentBack(tc.open, tc.next, gapThree); !slices.Equal(got, tc.want) {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+			if !slices.Equal(tc.open, before) {
+				t.Fatal("the input changed")
+			}
+		})
+	}
+}

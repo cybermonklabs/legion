@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -143,6 +145,9 @@ func TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen(t *testing.T) {
 	missing, err := missingConditions(t.Context(), database.Pool, rowSecurityConditions)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(namesIn(missing, "check_ins")) != 0 {
+		t.Errorf("the released switch still names check_ins: %q", missing)
 	}
 	policed := readNames(t, database.Pool, `select relname::text from pg_catalog.pg_class where relnamespace = 'public'::regnamespace and relrowsecurity`)
 	for name, table := range RowSecurityClasses {
