@@ -9,29 +9,29 @@ import {
   SESSION,
 } from "../../test/native/role-bench";
 import {
+  forced,
   free,
+  HARD,
+  HELD,
   held,
+  hiddenHolder,
   holdOf,
   idle,
+  LOST,
+  LOST_TO_B,
+  losses,
+  NAMELESS,
   newBench,
+  PENDING,
   runTo,
+  SOFT,
   THIRD_SESSION,
   takeOver,
   told,
 } from "../../test/native/role-cases";
 
-const LOST = "reviewer lost to ";
-const LOST_TO_B = `${LOST}${OTHER_SESSION}`;
-const HELD = "reviewer held";
-const PENDING = "reviewer pending";
-const NAMELESS = '{"protocol":1,"result":"refused","reason":"held_by_other"}';
-const SOFT = "claim reviewer soft";
-const forced = (epoch: bigint) => `claim reviewer hard seen ${epoch}`;
-const losses = (heard: readonly string[]) => heard.filter((word) => word.startsWith(LOST));
-
 describe("a claim of this process that is younger than 5 seconds and has no answer", () => {
   const LATE = { request: { lateBy: 3_000 } };
-  const FORCED = "claim reviewer hard";
   const LOOK = "read reviewer";
   const want = ({ program }: Bench) => program.mail.want(REVIEWER);
 
@@ -56,10 +56,11 @@ describe("a claim of this process that is younger than 5 seconds and has no answ
 
   async function takenOverABreak() {
     const bench = await idle();
-    bench.service.plan("claim", LATE);
+    hiddenHolder(bench);
+    bench.service.plan("claim", {}, LATE);
     bench.program.mail.take(REVIEWER);
     await bench.run(0.4);
-    expect(bench.asked("claim", "read")).toEqual([LOOK, FORCED]);
+    expect(bench.asked("claim", "read")).toEqual([LOOK, SOFT, HARD]);
     bench.service.give("reviewer", OTHER_SESSION);
     await comesBack(bench);
     return bench;
@@ -123,7 +124,7 @@ describe("a claim of this process that is younger than 5 seconds and has no answ
       () => wantedOverABreak({ answer: { raw: NAMELESS } }),
       [SOFT, SOFT],
     ],
-    [4, "by force without an epoch, and a look names B", takenOverABreak, [LOOK, FORCED, LOOK]],
+    [4, "by force without an epoch, and a look names B", takenOverABreak, [LOOK, SOFT, HARD, LOOK]],
     [
       4,
       "by force with an epoch, and a look names B with a higher one",
