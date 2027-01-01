@@ -22,6 +22,7 @@ import type {
 } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { messageQuery } from "../refs/reference-target";
 import { anchoredAsk, comment as commentFixture, stubViewport } from "./margin-fixture";
 import { PinnedTab } from "./PinnedTab";
 import type { MarginAsksRead } from "./useAnsweredAsks";
@@ -415,13 +416,15 @@ const pinnedAsk: IssueAskRow = {
 
 function openPinnedTab(
   pins: readonly string[],
-  events: readonly DispatchEvent[] | (() => Promise<DispatchEvent[]>),
+  events: readonly DispatchEvent[] | typeof api.getIssueEvents,
   {
     asksRead,
+    getMessage,
     listAsks,
     newPage = false,
   }: {
     readonly asksRead?: MarginAsksRead;
+    readonly getMessage?: typeof api.getMessage;
     readonly listAsks?: typeof api.listIssueAsks;
     readonly newPage?: boolean;
   } = {}
@@ -471,10 +474,11 @@ function openPinnedTab(
       answering(() => ({ comment: commentRead(), replies: [] }))
     ),
     spyOn(api, "getMessage").mockImplementation(
-      answering(() => ({
-        message: { ...pinnedMessage, body: said(pinnedMessage.body) },
-        replies: [],
-      }))
+      getMessage ??
+        answering(() => ({
+          message: { ...pinnedMessage, body: said(pinnedMessage.body) },
+          replies: [],
+        }))
     ),
     spyOn(api, "getIssueEvents").mockImplementation(
       typeof events === "function" ? events : refusing([...events])
@@ -557,14 +561,18 @@ test("a pinned comment's and message's cards whose refetch fails read as edited,
     tab.fail();
 
     await tab.deliver(correction("comment", PINNED_COMMENT, true), [["comment", PINNED_COMMENT]]);
-    await tab.deliver(correction("message", PINNED_MESSAGE, true), [["issue-messages"]]);
+    await tab.deliver(correction("message", PINNED_MESSAGE, true), [
+      messageQuery("CORE-1", PINNED_MESSAGE).queryKey,
+    ]);
     expect(tab.cards()).toEqual([
       expect.stringMatching(/^Hold the deploy\.alice · .+ · edited$/),
       expect.stringMatching(/^Ship on Friday\.alice · .+ · edited$/),
     ]);
 
     await tab.deliver(correction("comment", PINNED_COMMENT, false), [["comment", PINNED_COMMENT]]);
-    await tab.deliver(correction("message", PINNED_MESSAGE, false), [["issue-messages"]]);
+    await tab.deliver(correction("message", PINNED_MESSAGE, false), [
+      messageQuery("CORE-1", PINNED_MESSAGE).queryKey,
+    ]);
     await waitFor(() =>
       expect(tab.cards()).toEqual([
         expect.stringMatching(/^Deleted by alice.*alice · [^·]+$/),
@@ -820,31 +828,29 @@ test("after the connection is lost in the tabbed layout, a pinned ask that every
   }
 });
 
-test("after the connection is lost, the read of the pinned messages keeps none of the words it read before, not only hides them, until it is read again", async () => {
+test("after the connection is lost, the Pinned tab draws none of a message's words read before until the message's own read answers, though that read keeps them for other views", async () => {
   const tab = openPinnedTab([`message:${PINNED_MESSAGE}`], []);
-  const held = () =>
-    tab.client
-      .getQueryCache()
-      .findAll({
-        exact: true,
-        queryKey: ["issue-messages", "CORE-1", "margin-pinned", [PINNED_MESSAGE]],
-      })
-      .map((read) => JSON.stringify(read.state.data) ?? "nothing");
   try {
     await waitFor(() =>
       expect(tab.cards()).toEqual([expect.stringContaining(PINNED_WORDS.message)])
     );
-    expect(held()).toEqual([expect.stringContaining(PINNED_WORDS.message)]);
 
     tab.reads.hold();
     readAgainLater();
     act(() => refreshQueries(tab.client, accessSensitiveReads));
+    await waitFor(() => expect(tab.cards()).toEqual([""]));
     await waitFor(() => expect(tab.reads.waiting()).toBe(1));
-    expect(held()).toEqual(["nothing"]);
     expect(tab.cards()).toEqual([""]);
+    const kept = JSON.stringify(
+      tab.client.getQueryData(messageQuery("CORE-1", PINNED_MESSAGE).queryKey)
+    );
+    expect(kept).toContain(PINNED_WORDS.message);
+    expect(kept).not.toContain("Read again.");
 
     await act(async () => tab.reads.release());
-    await waitFor(() => expect(held()).toEqual([expect.stringContaining("Read again.")]));
+    await waitFor(() =>
+      expect(tab.cards()).toEqual([expect.stringContaining(`${PINNED_WORDS.message} Read again.`)])
+    );
   } finally {
     tab.reads.release();
     setSystemTime();
@@ -910,6 +916,93 @@ test("after the connection is lost, a pinned comment whose read fails draws no w
     expect(screen.getByRole("button", { name: "Unpin" })).toBeVisible();
   } finally {
     tab.reads.release();
+    setSystemTime();
+    tab.restore();
+  }
+});
+
+test("after the connection is lost, a pinned message whose read fails draws no words and keeps its Unpin, and the pinned message read again beside it draws its words", async () => {
+  const refused = "5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c";
+  const refusedMessage: MessageWithTrees = { ...pinnedMessage, body: "Hold the tag.", id: refused };
+  const again = Promise.withResolvers<void>();
+  let gap = false;
+  const tab = openPinnedTab([`message:${PINNED_MESSAGE}`, `message:${refused}`], [], {
+    getMessage: async (_key, id) => {
+      const message = id === refused ? refusedMessage : pinnedMessage;
+      if (!gap) return { message, replies: [] };
+      await again.promise;
+      if (id === refused) throw new Error("the pinned message's read was refused");
+      return { message: { ...message, body: `${message.body} Read again.` }, replies: [] };
+    },
+  });
+  try {
+    await waitFor(() =>
+      expect(tab.cards()).toEqual([
+        expect.stringContaining(PINNED_WORDS.message),
+        expect.stringContaining(refusedMessage.body),
+      ])
+    );
+
+    gap = true;
+    readAgainLater();
+    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    expect(await screen.findByRole("status")).toHaveTextContent("Loading pinned items…");
+    expect(tab.cards()).toEqual(["", ""]);
+
+    await act(async () => again.resolve());
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    expect(tab.cards()).toEqual([
+      expect.stringContaining(`${PINNED_WORDS.message} Read again.`),
+      "",
+    ]);
+    expect(screen.getAllByRole("button", { name: "Unpin" })).toHaveLength(2);
+  } finally {
+    again.resolve();
+    setSystemTime();
+    tab.restore();
+  }
+});
+
+test("after the connection is lost, pinned events whose batch of reads fails draw no card, and the pinned events another batch read again keep theirs", async () => {
+  const pins = Array.from({ length: 51 }, (_, index) => `event:${index + 1}`);
+  const again = Promise.withResolvers<void>();
+  let gap = false;
+  const tab = openPinnedTab(pins, async (_key, query) => {
+    const ids = String(query?.ids ?? "").split(",");
+    if (gap) {
+      await again.promise;
+      if (!ids.includes("1")) throw new Error("the second batch of pinned events was refused");
+    }
+    return ids.map(
+      (id) =>
+        ({
+          ...messageEvent,
+          id: Number(id),
+          payload: {
+            ...messageEvent.payload,
+            body: gap ? `Pinned event ${id} read again` : `Pinned event ${id}`,
+          },
+          seq: Number(id),
+        }) as DispatchEvent
+    );
+  });
+  try {
+    await waitFor(() => expect(tab.cards()).toHaveLength(51));
+
+    gap = true;
+    readAgainLater();
+    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    expect(await screen.findByRole("status")).toHaveTextContent("Loading pinned items…");
+
+    await act(async () => again.resolve());
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    expect(tab.cards()).toHaveLength(50);
+    expect(tab.cards()).toEqual(
+      Array.from({ length: 50 }, () => expect.stringMatching(/^Pinned event \d+ read again/u))
+    );
+    expect(screen.getAllByRole("button", { name: "Unpin" })).toHaveLength(50);
+  } finally {
+    again.resolve();
     setSystemTime();
     tab.restore();
   }

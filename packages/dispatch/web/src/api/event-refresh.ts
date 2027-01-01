@@ -1360,11 +1360,6 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
     matchesKey: (key) => key.length === 3 && key[2] === "steps",
     discardData: true,
   },
-  {
-    queryKey: ["issue-messages"],
-    matchesKey: (key) => key.length === 4 && key[2] === "margin-pinned",
-    discardData: true,
-  },
 ];
 
 function ownerTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
