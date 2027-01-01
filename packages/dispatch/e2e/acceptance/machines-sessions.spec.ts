@@ -25,9 +25,19 @@ type Fixture = {
   running?: [Session, Session, Session];
   control?: Session & { wait_minutes?: number };
   suspended?: Session;
-  long_suspended?: Session & { link: string; suspended_since: string };
-  turned_private?: Session & { project: string };
-  unreadable_projects?: Session;
+  long_suspended?: Session & {
+    link: string;
+    suspended_since: string;
+    mark_after_restore?: unknown;
+    presence_gone_at?: string;
+  };
+  turned_private?: Session & {
+    project: string;
+    suspended_since?: string;
+    read_public_at?: string;
+    made_private_at?: string;
+  };
+  unreadable_projects?: Session & { owner?: string };
   second_viewer_storage_state?: string;
 };
 type Agent = {
@@ -68,6 +78,55 @@ function isAgent(value: unknown): value is Agent {
     "state" in value &&
     typeof value.state === "string"
   );
+}
+
+// The owner's mark of a session, as the person copied it from the marks store.
+function isMark(value: unknown): value is { state: string; at: string } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "state" in value &&
+    typeof value.state === "string" &&
+    "at" in value &&
+    typeof value.at === "string"
+  );
+}
+
+// A time the fixture or the registry records, or NaN where it records none.
+function recordedTime(value: unknown): number {
+  return typeof value === "string" ? Date.parse(value) : Number.NaN;
+}
+
+// The origin of the deployment under test, from the config's baseURL.
+function configuredOrigin(): string {
+  const { baseURL } = test.info().project.use;
+  if (baseURL === undefined)
+    throw new Error("Set DISPATCH_MACHINES_URL to the deployment's origin");
+  return new URL(baseURL).origin;
+}
+
+// A page the test acts on must be on the deployment under test, not on an origin a redirect
+// reached.
+function expectConfiguredOrigin(page: Page, what: string): void {
+  const origin = configuredOrigin();
+  expect(new URL(page.url()).origin, `${what} must be at ${origin}`).toBe(origin);
+}
+
+// The login of the person a viewer is signed in as, from GET /auth/whoami, or undefined where the
+// answer names no signed-in person.
+async function signedInAs(request: APIRequestContext): Promise<string | undefined> {
+  const response = await request.get("/auth/whoami", { maxRedirects: 0 });
+  if (response.status() !== 200) return undefined;
+  const body: unknown = await response.json();
+  return typeof body === "object" &&
+    body !== null &&
+    "kind" in body &&
+    body.kind === "user" &&
+    "login" in body &&
+    typeof body.login === "string" &&
+    body.login !== ""
+    ? body.login
+    : undefined;
 }
 
 function readFixture(): Fixture {
@@ -172,6 +231,17 @@ async function openMachines(page: Page): Promise<void> {
     .getByTestId("machine-list")
     .or(page.getByText("No agent is connected, so no machine is listed.", { exact: true }));
   await expect(page.getByTestId("machines-page").locator(drawn)).toBeVisible();
+  expectConfiguredOrigin(page, "The Machines page");
+}
+
+// The hosts the Machines page lists.
+async function machineNames(page: Page): Promise<string[]> {
+  await openMachines(page);
+  const names: string[] = [];
+  for (const row of await page.locator('[data-testid="machine-row"]').all()) {
+    names.push((await row.getAttribute("data-machine")) ?? "");
+  }
+  return names;
 }
 
 async function openMachine(page: Page, machine: string): Promise<void> {
@@ -181,6 +251,7 @@ async function openMachine(page: Page, machine: string): Promise<void> {
   await row.getByRole("link").click();
   await expect(page.getByTestId("machine-page")).toHaveAttribute("data-machine", machine);
   await expect(page.getByRole("heading", { name: machine, exact: true })).toBeVisible();
+  expectConfiguredOrigin(page, `The page of ${machine}`);
 }
 
 // The rows of a host's page, or none where the Machines page lists no such host.
@@ -190,6 +261,7 @@ async function expectNotOnMachine(page: Page, machine: string, id: string): Prom
   if ((await row.count()) === 0) return;
   await row.getByRole("link").click();
   await expect(page.getByTestId("machine-page")).toHaveAttribute("data-machine", machine);
+  expectConfiguredOrigin(page, `The page of ${machine}`);
   await expect(sessionRow(page, id), `${id} must not show under ${machine}`).toHaveCount(0);
 }
 
@@ -218,8 +290,9 @@ async function sendAndAwaitAnswer(
   wakes: boolean
 ): Promise<void> {
   await link.click();
-  await expect(page).toHaveURL(
-    new RegExp(`${liveLink(id).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`)
+  const origin = configuredOrigin();
+  await expect(page, `${id}'s page must open at ${origin}`).toHaveURL(
+    new URL(liveLink(id), origin).href
   );
   const path = `/api/v1/agents/${encodeURIComponent(id)}/messages`;
   const nonce = randomUUID();
@@ -228,10 +301,12 @@ async function sendAndAwaitAnswer(
     .locator("textarea")
     .fill(`Reply with only the word machines, then one space, then this identifier: ${nonce}`);
   const [sent] = await Promise.all([
-    page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === path && response.request().method() === "POST"
-    ),
+    page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.origin === origin && url.pathname === path && response.request().method() === "POST"
+      );
+    }),
     composer.getByRole("button", { name: "Send" }).click(),
   ]);
   expect(sent.ok(), `Sending to ${id} returned ${sent.status()}`).toBe(true);
@@ -303,7 +378,9 @@ test("a-control: a session restarted with machine label control-devpods moves to
           `its machine label set to ${CONTROL_MACHINE} and run this case again`
       );
     }
-    expect(row.state).toBe("live");
+    if (row.state !== "live") {
+      unknown(`${control.id} is ${row.state}, not running; start it and run this case again`);
+    }
     await openMachine(page, CONTROL_MACHINE);
     await checkRow(page, control, false);
     await expectNotOnMachine(page, fixture.machine, control.id);
@@ -344,11 +421,23 @@ test("a-grouping: one host, the person's <owner>-devpods, lists the three runnin
     expect(hits, `The registry must list ${session.id} exactly once`).toHaveLength(1);
     expect(hits[0].title).toBe(session.title);
     expect(hits[0].machine_label, `${session.id}'s machine label`).toBe(fixture.machine);
-    expect(hits[0].state, `${session.id}'s registry state`).toBe("live");
+    if (hits[0].state !== "live") unknown(`${session.id} is ${hits[0].state}, not running`);
   }
-  await openMachines(page);
-  const host = page.locator(`[data-testid="machine-row"][data-machine="${fixture.machine}"]`);
-  await expect(host).toHaveCount(1);
+  // Each of the three shows under its host alone. Other sessions and other hosts may show.
+  const hosts = await machineNames(page);
+  expect(
+    hosts.filter((host) => host === fixture.machine),
+    `The Machines page must list the host ${fixture.machine} once`
+  ).toHaveLength(1);
+  for (const host of hosts.filter((name) => name !== fixture.machine)) {
+    await openMachine(page, host);
+    for (const session of running) {
+      await expect(
+        sessionRow(page, session.id),
+        `${session.id} must not show under ${host}`
+      ).toHaveCount(0);
+    }
+  }
   await openMachine(page, fixture.machine);
   for (const session of running) await checkRow(page, session, false);
 });
@@ -386,26 +475,48 @@ test("c-long-suspended: a session suspended over 1 hour after its Envoy presence
   if (Date.now() - recorded <= HOUR_MS) {
     unknown(`${session.id} was suspended at ${session.suspended_since}, not over 1 hour ago`);
   }
+  // The test cannot read the owner's marks or Envoy's presence. The person records both after the
+  // restore; without them, a missing or changed entry cannot tell a suspension the restore lost
+  // from a Dispatch that dropped the entry.
+  const mark = session.mark_after_restore;
+  if (!isMark(mark)) {
+    unknown(
+      `the fixture records no owner's mark of ${session.id} read after the restore ` +
+        "(long_suspended.mark_after_restore)"
+    );
+  }
+  if (mark.state !== "stands" || recordedTime(mark.at) !== recorded) {
+    unknown(
+      `the owner's mark of ${session.id} read after the restore is ${mark.state} at ${mark.at}, ` +
+        `not standing at the recorded ${session.suspended_since}: the prepared session did not stay suspended`
+    );
+  }
+  const presenceGone = recordedTime(session.presence_gone_at);
+  if (!(presenceGone >= recorded && presenceGone <= Date.now())) {
+    unknown(
+      `the fixture records no time after the suspend at which Envoy held no presence of ${session.id} ` +
+        `(long_suspended.presence_gone_at ${session.presence_gone_at ?? "(none)"})`
+    );
+  }
   const row = await listed(page.request, session.id);
   expect(
     row,
     `Dispatch must still list ${session.id} from the owner's record; a list built from Envoy presence alone drops it`
   ).toBeDefined();
   if (row === undefined) throw new Error("unreachable");
-  if (row.state !== "suspended") {
-    unknown(`${session.id} is ${row.state}: the prepared session did not stay suspended`);
-  }
-  if (row.suspended_since === undefined || Date.parse(row.suspended_since) !== recorded) {
+  if (row.last_seen && (row.last_seen > presenceGone || Date.now() - row.last_seen <= HOUR_MS)) {
     unknown(
-      `${session.id} reads suspended since ${row.suspended_since ?? "(none)"}, not the recorded ` +
-        `${session.suspended_since}: the prepared session did not stay suspended`
+      `Envoy last saw ${session.id} at ${new Date(row.last_seen).toISOString()}, after the ` +
+        `recorded end of its presence or within the hour`
     );
   }
-  if (row.last_seen && Date.now() - row.last_seen <= HOUR_MS) {
-    unknown(
-      `Envoy last saw ${session.id} at ${new Date(row.last_seen).toISOString()}, within the hour`
-    );
-  }
+  expect(row.state, `${session.id}'s registry state while the owner's mark stands`).toBe(
+    "suspended"
+  );
+  expect(
+    recordedTime(row.suspended_since),
+    `${session.id} reads suspended since ${row.suspended_since ?? "(none)"}, not the recorded ${session.suspended_since}`
+  ).toBe(recorded);
   expect(row.title).toBe(session.title);
   await openMachine(page, fixture.machine);
   const link = await checkRow(page, session, true);
@@ -424,6 +535,20 @@ test("d-turned-private: a suspended session whose project turned private shows t
   const secondState =
     fixture.second_viewer_storage_state ??
     unknown("the fixture names no second viewer's sign-in state");
+  // The test reads the project's access now, not when the session suspended. The person records
+  // the order: the suspend, a read of the project as public after it, then the change to private.
+  // A project made private before the suspend is not case (d).
+  const suspendedAt = recordedTime(session.suspended_since);
+  const publicAt = recordedTime(session.read_public_at);
+  const privateAt = recordedTime(session.made_private_at);
+  if (!(suspendedAt <= publicAt && publicAt < privateAt && privateAt <= Date.now())) {
+    unknown(
+      `the fixture records no suspend of ${session.id}, then a read of ${session.project} as public, ` +
+        `then its change to private, in that order (turned_private.suspended_since ` +
+        `${session.suspended_since ?? "(none)"}, read_public_at ${session.read_public_at ?? "(none)"}, ` +
+        `made_private_at ${session.made_private_at ?? "(none)"})`
+    );
+  }
   const second = await viewer(browser, secondState);
   try {
     const own = await projectAccess(page.request, session.project);
@@ -438,7 +563,13 @@ test("d-turned-private: a suspended session whose project turned private shows t
         `the second viewer reads ${session.project} as ${other}: they are no viewer without access`
       );
     }
-    await requireSuspended(page.request, session);
+    const row = await requireSuspended(page.request, session);
+    if (recordedTime(row.suspended_since) !== suspendedAt) {
+      unknown(
+        `${session.id} reads suspended since ${row.suspended_since ?? "(none)"}, not the recorded ` +
+          `${session.suspended_since}: it suspended again after the recorded suspend`
+      );
+    }
     await openMachine(page, fixture.machine);
     await checkRow(page, session, true);
     await checkHiddenFrom(second, fixture.machine, session.id);
@@ -454,11 +585,28 @@ test("e-unreadable-projects: a suspended session whose record names no readable 
   const fixture = readFixture();
   const session =
     fixture.unreadable_projects ?? unknown("the fixture names no session with unreadable projects");
+  const owner =
+    typeof session.owner === "string" && session.owner !== ""
+      ? session.owner.toLowerCase()
+      : unknown(`the fixture names no person of ${session.id} (unreadable_projects.owner)`);
   const secondState =
     fixture.second_viewer_storage_state ??
     unknown("the fixture names no second viewer's sign-in state");
   const second = await viewer(browser, secondState);
   try {
+    const first = await signedInAs(page.request);
+    if (first !== owner) {
+      unknown(
+        `the person signed in is ${first ?? "no one"}, not ${owner}, the person the fixture ` +
+          `records for ${session.id} (unreadable_projects.owner)`
+      );
+    }
+    const other = await signedInAs(second.request);
+    if (other === undefined || other === first) {
+      unknown(
+        `the second viewer is signed in as ${other ?? "no one"}: the case needs another person`
+      );
+    }
     await requireSuspended(page.request, session);
     await openMachine(page, fixture.machine);
     await checkRow(page, session, true);
