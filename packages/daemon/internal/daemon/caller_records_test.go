@@ -459,13 +459,14 @@ func (testAuthProviderPlugin) Login() error                                     
 const unreachableCluster = "    server: https://127.0.0.1:1\n"
 
 // unreachableHTTPCluster is the lines of a kubeconfig cluster whose http server no request
-// reaches. client-go reads no user of a kubeconfig for an http server: its rest.Config has no exec
-// and no auth-provider block, and it makes a client that sends no credentials.
+// reaches. For an http server, client-go leaves the user's exec and auth-provider blocks and its
+// credentials out of the rest.Config, and makes a client that sends no credentials.
 const unreachableHTTPCluster = "    server: http://127.0.0.1:1\n"
 
 // callerRecordsKubeconfig writes a kubeconfig whose one cluster has the lines cluster, indented
 // under `cluster:`, and whose one user has the lines user, indented under `user:`, and returns its
-// path.
+// path. The path has a directory named command-tests, so a test that requires a refusal not to say
+// "command" must read the refusal after the path, as it would under TMPDIR=/tmp/command-tests.
 func callerRecordsKubeconfig(t *testing.T, cluster, user string) string {
 	t.Helper()
 	body := "apiVersion: v1\nkind: Config\n" +
@@ -473,7 +474,11 @@ func callerRecordsKubeconfig(t *testing.T, cluster, user string) string {
 		"users:\n- name: test\n  user:\n" + user +
 		"contexts:\n- name: test\n  context:\n    cluster: test\n    user: test\n" +
 		"current-context: test\n"
-	path := filepath.Join(t.TempDir(), "kubeconfig")
+	dir := filepath.Join(t.TempDir(), "command-tests")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("make the kubeconfig's directory: %v", err)
+	}
+	path := filepath.Join(dir, "kubeconfig")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write the kubeconfig: %v", err)
 	}
@@ -497,7 +502,7 @@ func TestCallerRecordsClientRefusesAnExecUserAndAnAuthProviderUserAndTakesAToken
 	}
 	command := filepath.Join(t.TempDir(), "credential")
 	// The auth-provider refusal must give the auth-provider reason, not the exec user's reason about
-	// a credential command, so it must not say "command".
+	// a credential command, so its explanation after the kubeconfig path must not say "command".
 	for _, refused := range []struct{ name, user, says, because, never string }{
 		{"exec", "    exec:\n" +
 			"      apiVersion: client.authentication.k8s.io/v1\n" +
@@ -510,12 +515,16 @@ func TestCallerRecordsClientRefusesAnExecUserAndAnAuthProviderUserAndTakesAToken
 		for _, server := range []struct{ scheme, cluster string }{{"https", unreachableCluster}, {"http", unreachableHTTPCluster}} {
 			kubeconfig := callerRecordsKubeconfig(t, server.cluster, refused.user)
 			kube, err := clientOf(kubeconfig)
-			want := "caller_records.kubeconfig " + kubeconfig + ": " + refused.says
-			if kube != nil || err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), refused.because) ||
-				(refused.never != "" && strings.Contains(err.Error(), refused.never)) {
+			head := "caller_records.kubeconfig " + kubeconfig + ": "
+			explanation, named := "", false
+			if err != nil {
+				explanation, named = strings.CutPrefix(err.Error(), head)
+			}
+			if kube != nil || !named || !strings.HasPrefix(explanation, refused.says) || !strings.Contains(explanation, refused.because) ||
+				(refused.never != "" && strings.Contains(explanation, refused.never)) {
 				t.Errorf("callerRecordsClient of a kubeconfig whose %s server has a user with an %s block = a client %t, error %v; "+
-					"want no client and a refusal that starts %q, says %q and does not say %q",
-					server.scheme, refused.name, kube != nil, err, want, refused.because, refused.never)
+					"want no client and a refusal that starts %q, then says %q and does not say %q",
+					server.scheme, refused.name, kube != nil, err, head+refused.says, refused.because, refused.never)
 			}
 		}
 	}

@@ -15,12 +15,13 @@ import (
 const callerRecordsKey = "caller_records"
 
 // callerRecordsClient refuses two kinds of kubeconfig user. It reads the user from the kubeconfig
-// file, not from the rest.Config, because client-go leaves the user out of the rest.Config for a
-// server that is not https. An exec user runs a credential command, and client-go runs that command
-// without the request's context, so a cancelled request stays blocked until the command exits, and
-// a pass could outlive callerrecord's one-minute bound on a pass. An auth-provider user names an
-// in-process plugin, and client-go does not make a plugin end its work when a request ends: its
-// own oidc plugin refreshes a token with context.Background and an http.Client with no timeout.
+// file, not from the rest.Config, because client-go leaves exec and auth-provider out of the
+// rest.Config for a server that is not https. An exec user runs a credential command, and
+// client-go runs that command without the request's context, so a cancelled request stays blocked
+// until the command exits, and a pass could outlive callerrecord's one-minute bound on a pass. An
+// auth-provider user names an in-process plugin, and client-go does not make a plugin end its work
+// when a request ends: its own oidc plugin refreshes a token with context.Background and an
+// http.Client with no timeout.
 func callerRecordsClient(cfg config.Config) (kubernetes.Interface, error) {
 	if cfg.Runtime.Name != "kubernetes" {
 		return nil, fmt.Errorf("%s is set, but the runtime %s tells the daemon no caller a record can list", callerRecordsKey, cfg.Runtime.Name)

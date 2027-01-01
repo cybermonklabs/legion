@@ -242,9 +242,8 @@ func kubeClient(k config.Kubernetes) (*rest.Config, error) {
 }
 
 // restConfigOf also returns the user of the kubeconfig context that it selects, as the file writes
-// that user, and no user for in-cluster credentials. client-go reads that user into the rest.Config
-// only for a server that it reaches over TLS: for an http server, the rest.Config has no exec or
-// auth-provider block, whatever the user holds.
+// that user, and no user for in-cluster credentials. For a server that it does not reach over TLS,
+// client-go leaves the user's exec and auth-provider blocks out of the rest.Config.
 func restConfigOf(kubeconfig, kubeContext, key string) (*rest.Config, *clientcmdapi.AuthInfo, error) {
 	if kubeconfig == "" {
 		rc, err := rest.InClusterConfig()
