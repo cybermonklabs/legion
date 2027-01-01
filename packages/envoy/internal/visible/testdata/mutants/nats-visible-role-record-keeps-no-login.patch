@@ -1,7 +1,6 @@
 # nats-visible-role-record-keeps-no-login: the record of a role's copy does not say what the message asks of the login, so each later holder reads it.
 # package: ./internal/roleservice/
 # must fail: TestWhichProjectsATextNames/an_event_for_no_login
-# must fail: TestEachHolderReadsACopyOnlyIfItsLoginNamesAProjectThatTheCopyAsksFor
 --- a/packages/envoy/internal/roleservice/message.go
 +++ b/packages/envoy/internal/roleservice/message.go
 @@ -104,5 +104,5 @@

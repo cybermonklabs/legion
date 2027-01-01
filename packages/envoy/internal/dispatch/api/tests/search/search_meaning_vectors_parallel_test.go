@@ -413,7 +413,7 @@ func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	parameters := searchkit.SearchParameters{Text: "cold queue", Limit: searchkit.SearchDefaultLimit, Clock: fake, Viewer: apitest.EveryProjectViewer}
 	q := searchkit.ServerNewMeaningQueueForTest(served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{searchkit.MeaningVectorIssueArmForTest, searchkit.MeaningVectorAskArmForTest, searchkit.MeaningVectorMessageArmForTest},
-		nil, fake.Now().Add(time.Minute), "", nil)
+		nil, fake.Now().Add(time.Minute), "")
 	(*searchkit.MeaningQueueColdSpentForTest(q)) = searchkit.MeaningColdBudgetForTest
 	refusing := refusingMeaningTx{err: errors.New("the item was sent, want it dropped")}
 	var dropped [][2]string
@@ -700,7 +700,7 @@ func TestACancelledItemStatementEndsTheSearchUnlessItsOwnShareRanOut(t *testing.
 		{"the search's bound ran out", t.Context(), 10 * time.Second, true},
 		{"the caller left", ended, time.Second, true},
 	} {
-		q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{}, nil, nil, time.Now().Add(time.Minute), "test", nil)
+		q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{}, nil, nil, time.Now().Add(time.Minute), "test")
 		(*searchkit.MeaningQueueRunningForTest(q)) = 1
 		item := searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{
 			Kind: searchkit.MeaningWalkItemForTest, Arm: searchkit.MeaningVectorIssueArmForTest, Project: "SHARE", Cold: true})
