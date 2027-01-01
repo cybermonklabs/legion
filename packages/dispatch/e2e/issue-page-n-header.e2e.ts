@@ -187,7 +187,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       });
     }, NARROWED_ONCE_DRAWN);
     await page.context().addInitScript(recordLabelLines);
-    await page.setViewportSize(viewportAt(990));
+    await page.setViewportSize(viewportAt(1792));
     await gotoIssue(page, `/issues/${seeded.key}`);
     await expectHeaderDrawn(page);
     const countReadings = () =>
@@ -263,7 +263,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       page.getByTestId("issue-header-labels"),
       "the labels' box is drawn"
     ).not.toHaveClass(/\binvisible\b/);
-    const where = "at 990 px, the box narrowed in the frame of the reading that drew its fit";
+    const where = "at 1792 px, the box narrowed in the frame of the reading that drew its fit";
     const drawn = await settledValue(`the header's labels ${where}`, async () => ({
       ...(await labelsAgainstTheCount(page)),
       held: await propertiesLine(page).evaluate(
