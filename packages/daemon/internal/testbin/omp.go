@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type OMPFrame struct {
@@ -46,6 +49,24 @@ func WriteOMPProfile(t *testing.T, home, models, config string) string {
 
 func OMPEnviron(home string) []string {
 	return []string{"HOME=" + home, "OMP_PROFILE=legion", "PATH=/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}
+}
+
+// OMPMaxRetries is the retry.maxRetries that Oh My Pi reads in dir under env.
+func OMPMaxRetries(t *testing.T, omp, dir string, env []string) int {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", "retry.maxRetries", "--json")
+	cmd.Dir, cmd.Env = dir, env
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("omp config get retry.maxRetries in %s: %v\n%s%s", dir, err, raw, stderr.String())
+	}
+	var setting struct{ Value int }
+	if err := json.Unmarshal(raw, &setting); err != nil {
+		t.Fatalf("omp config get retry.maxRetries printed %q: %v", raw, err)
+	}
+	return setting.Value
 }
 
 func StateModel(t *testing.T, stdout string) string {

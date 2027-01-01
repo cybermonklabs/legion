@@ -5,7 +5,8 @@ import "github.com/sjawhar/legion/daemon/internal/paneuser"
 const OMPWorkerSettingsFile = "omp-worker-settings.yml"
 
 // OMPWorkerSettingsYAML holds what the daemon sets for every agent it starts on Oh My Pi. It is the
-// first overlay of a launch, so an operator's file that names a key wins.
+// first overlay of a launch, so a file of the operator's or the role's list that names a key wins, and
+// Oh My Pi's own config.yml does not.
 //
 // Oh My Pi 19.9 asks a model for the intent of a tool call only in a terminal, and Dispatch's live
 // view titles the call with it. It asks a person about a tool call that a model writes as text, and
