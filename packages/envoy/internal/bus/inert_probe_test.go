@@ -384,6 +384,118 @@ func TestALocalRefusalOfTheDefiniteRepeatLeavesTheSendUncertain(t *testing.T) {
 	}
 }
 
+func TestADefiniteCallReturnsWithinItsBudgetWhileItsStatusReadIsHeld(t *testing.T) {
+	t.Parallel()
+	const budget, slack = 2 * time.Second, 3 * time.Second
+	client := connectRefused(t, refusingGrant())
+	reading, release := make(chan struct{}, 1), make(chan struct{})
+	defer close(release)
+	hold := func(*nats.Conn) {
+		select {
+		case reading <- struct{}{}:
+		default:
+		}
+		<-release
+	}
+	client.definiteStatus.Store(&hold)
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
+	defer cancel()
+	answered := make(chan error, 1)
+	go func() {
+		_, err := definiteCall(ctx, client, func(context.Context, *nats.Conn) (struct{}, error) {
+			return struct{}{}, errors.New("a local error that is no answer")
+		})
+		answered <- err
+	}()
+	select {
+	case err := <-answered:
+		if !errors.Is(err, errNoDefiniteAnswer) {
+			t.Fatalf("the definite call whose read of its connection's state is held = %v, want no definite answer", err)
+		}
+	case <-time.After(budget + slack):
+		t.Fatalf("the definite call has not returned %s after its %s budget began while its read of its connection's state is held", budget+slack, budget)
+	}
+	select {
+	case <-reading:
+	default:
+		t.Fatal("the definite call never read its connection's state, so the row held nothing")
+	}
+}
+
+func TestARepeatThatNoResponderHeardLeavesTheSendUncertain(t *testing.T) {
+	t.Parallel()
+	client := connectRefused(t, refusingGrant())
+	const subject = "repeat.nobody.listens"
+	stored := &nats.Msg{Subject: subject, Header: nats.Header{nats.MsgIdHdr: []string{"repeat-nobody-listens"}}, Data: []byte("stored")}
+	var seen atomic.Pointer[error]
+	_, err := answeredDefinitely(testnats.Context(t), client, (*nats.PubAck)(nil), probeUncertainty(subject), func(ctx context.Context, nc *nats.Conn) (*nats.PubAck, error) {
+		ack, err := publishDefinitely(ctx, nc, stored)
+		seen.Store(&err)
+		return ack, err
+	})
+	got := seen.Load()
+	if got == nil {
+		t.Fatal("the stored publish's repeat never ran")
+	}
+	if !errors.Is(*got, nats.ErrNoResponders) {
+		t.Fatalf("the repeat ended with %v, want nats.ErrNoResponders from the server, so the row tested no answer that reached no one", *got)
+	}
+	if !errors.Is(err, ErrPublishUncertain) || !sendUnanswered(err) {
+		t.Fatalf("the stored publish whose repeat no responder heard = %v, want the send's uncertainty beside the repeat's answer, as the first copy may be stored", err)
+	}
+}
+
+func TestARepeatThatReadAMissKeepsItWhenItsConnectionClosesAfterIt(t *testing.T) {
+	t.Parallel()
+	client := connectRefused(t, refusingGrant())
+	const present = "repeat-miss-present"
+	if _, err := client.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: present}); err != nil {
+		t.Fatalf("create the bucket %s: %v", present, err)
+	}
+	for _, row := range []struct {
+		name string
+		miss error
+		read func(servedJetStream) error
+	}{
+		{"a bucket the server does not hold", nats.ErrBucketNotFound, func(js servedJetStream) error {
+			_, err := js.KeyValue("repeat-miss-absent")
+			return err
+		}},
+		{"a key the bucket does not hold", nats.ErrKeyNotFound, func(js servedJetStream) error {
+			kv, err := js.KeyValue(present)
+			if err != nil {
+				return err
+			}
+			_, err = kv.Get("absent")
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var seen atomic.Pointer[error]
+			_, err := answeredDefinitely(testnats.Context(t), client, any(nil), probeUncertainty(jsAPI("STREAM.INFO", "KV_"+present)), func(_ context.Context, nc *nats.Conn) (any, error) {
+				js, err := jetStreamOn(nc, 0)
+				if err == nil {
+					err = row.read(js)
+				}
+				nc.Close()
+				seen.Store(&err)
+				return nil, err
+			})
+			got := seen.Load()
+			if got == nil {
+				t.Fatalf("the repeat of the read of %s never ran", row.name)
+			}
+			if !errors.Is(*got, row.miss) {
+				t.Fatalf("the repeat of the read of %s ended with %v, want %v from the server, so the row tested no miss", row.name, *got, row.miss)
+			}
+			if !errors.Is(err, row.miss) || errors.Is(err, ErrPublishUncertain) {
+				t.Fatalf("the read of %s whose connection of its own closed after the server's answer = %v, want that answer, %v", row.name, err, row.miss)
+			}
+		})
+	}
+}
+
 type subjectsReadCaller struct{}
 
 func TestTheDefiniteRepeatOfTheStreamsSubjectsReadRunsInItsCallersContext(t *testing.T) {
