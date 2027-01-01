@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"weak"
 
 	"github.com/nats-io/nats.go"
@@ -611,6 +613,12 @@ func inertProbeBody(subject string) ([]byte, bool) {
 	return nil, false
 }
 
+type definiteWaitKey struct{}
+
+func withDefiniteWait(ctx context.Context, wait time.Duration) context.Context {
+	return context.WithValue(ctx, definiteWaitKey{}, wait)
+}
+
 func definiteCall[T any](ctx context.Context, owner *Client, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	var none T
 	if err := ctx.Err(); err != nil {
@@ -620,8 +628,9 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, errNoDefiniteDial)
 	}
 	if _, bounded := ctx.Deadline(); !bounded {
+		wait, _ := ctx.Value(definiteWaitKey{}).(time.Duration)
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, owner.confirmedWait())
+		ctx, cancel = context.WithTimeout(ctx, cmp.Or(wait, owner.confirmedWait()))
 		defer cancel()
 	}
 	owner.beforeDefiniteDialForTest(ctx)

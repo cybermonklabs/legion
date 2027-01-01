@@ -679,6 +679,9 @@ func TestARoleSendIsNotAloneWhileAPublishLeftBehindCanStillGoOut(t *testing.T) {
 	if _, _, err := requester.Request(ctx, hiddenSubject, []byte(strings.Repeat("s", int(conn.MaxPayload()))), nil); err == nil {
 		t.Fatal("the request whose write stalled answered, want it ended at its deadline")
 	}
+	testwait.Eventually(t, "the stalled request's path to end while its publish stays left behind", func() bool {
+		return len(goroutinetest.Running(".requestOnItsReply(")) == 0
+	})
 	testnats.RequireLockHeld(t, conn)
 	requester.sends.end(requester.sends.begin(), true)
 	if requester.sends.end(requester.sends.begin(), true) {

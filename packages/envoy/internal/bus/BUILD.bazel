@@ -701,6 +701,7 @@ _CONTROLS = [(
     ("definite-flush-blocks-the-call", "TestADefiniteCallReturnsWithinItsBudgetWhileItsFallbackFlushIsHeld", "the definite call has not returned"),
     ("retry-drops-the-callers-context", "TestTheDefiniteRepeatOfTheStreamsSubjectsReadRunsInItsCallersContext", "ran outside its caller's context"),
     ("role-send-left-behind-ignored", "TestARoleSendIsNotAloneWhileAPublishLeftBehindCanStillGoOut", "a send was alone after another send's verdict"),
+    ("retry-outlasts-the-reads-own-wait", "TestTheStartupReadOfTheStreamsSubjectsRepeatsWithinItsOwnWait", "has not returned"),
 ]]
 
 # keep

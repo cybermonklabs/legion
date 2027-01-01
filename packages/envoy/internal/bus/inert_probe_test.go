@@ -332,3 +332,42 @@ func TestTheDefiniteRepeatOfTheStreamsSubjectsReadRunsInItsCallersContext(t *tes
 		t.Fatal("the definite repeat of the stream's subjects read ran outside its caller's context")
 	}
 }
+
+func TestTheStartupReadOfTheStreamsSubjectsRepeatsWithinItsOwnWait(t *testing.T) {
+	t.Parallel()
+	const wait, slack = 500 * time.Millisecond, 3 * time.Second
+	client, _ := probedServer(t, jsAPI("STREAM.INFO", Stream))
+	release := make(chan struct{})
+	defer close(release)
+	left := make(chan time.Duration, 1)
+	stall := func(ctx context.Context) {
+		remaining := time.Duration(-1)
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining = time.Until(deadline)
+		}
+		select {
+		case left <- remaining:
+		default:
+		}
+		select {
+		case <-ctx.Done():
+		case <-release:
+		}
+	}
+	client.definiteDialIn.Store(&stall)
+	read := make(chan bool, 1)
+	go func() { read <- client.readDeployedSubjectsAs(context.Background(), client.Connection(), wait, 0) }()
+	select {
+	case <-read:
+	case <-time.After(wait + slack):
+		t.Fatalf("the startup read of the stream's subjects has not returned %s after it began with its own %s wait, while its repeat's dial stalls", wait+slack, wait)
+	}
+	select {
+	case remaining := <-left:
+		if remaining < 0 || remaining > wait {
+			t.Fatalf("the repeat's dial of the startup read began with %v left, want at most the read's own %s wait", remaining, wait)
+		}
+	default:
+		t.Fatal("the startup read of the stream's subjects dialed no connection for a definite answer, so the row tested no repeat")
+	}
+}

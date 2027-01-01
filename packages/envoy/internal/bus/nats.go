@@ -981,7 +981,7 @@ func (c *Client) readDeployedSubjectsAs(ctx context.Context, conn *nats.Conn, ti
 	js, err := jetStreamOn(conn, 0, nats.MaxWait(timeout))
 	if err == nil {
 		var subjects []string
-		reads := c.readsOwnRefusals(conn, requestsUnder(ctx, js))
+		reads := c.readsOwnRefusals(conn, requestsUnder(withDefiniteWait(ctx, timeout), js))
 		if subjects, err = readStreamSubjects(reads); err == nil {
 			c.keepSubjects(started, subjects)
 			return true
