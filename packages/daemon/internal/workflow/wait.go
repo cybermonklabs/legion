@@ -216,7 +216,7 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 		if err != nil {
 			return err
 		}
-		if stopped {
+		if stopped && wait.run.Claim == "" {
 			// The wait stands. Each fact that is stored after the stop is lifted comes here again (SettleFact).
 			continue
 		}
