@@ -49,13 +49,46 @@ func (d ValidDocument) validateChanged(out *Node) error {
 		return out.Validate()
 	}
 	first, end := ChangedBlocks(d.doc.Children, out.Children)
-	for _, block := range out.Children[first:end] {
-		if err := validateNode(block, 1); err != nil {
-			return err
-		}
+	if err := validateChangedChildren(d.doc.Children, out.Children, 1); err != nil {
+		return err
 	}
 	if len(out.Children) == 0 || first < end && contentBreak(BlockContentBlocks, out.Children[first:end]) != "" {
 		return out.Validate()
+	}
+	return nil
+}
+
+func (d ValidDocument) validateInPlaceOf(before, after *Node, depth int) error {
+	if d.schema != active.Load() {
+		return validateNode(after, depth)
+	}
+	return validateBeside(before, after, depth)
+}
+
+func validateBeside(before, after *Node, depth int) error {
+	if err := validateOwn(after, depth); err != nil {
+		return err
+	}
+	if err := validateChangedChildren(before.Children, after.Children, depth+1); err != nil {
+		return err
+	}
+	return validateContent(after)
+}
+
+func validateChangedChildren(before, after []*Node, depth int) error {
+	first, end := ChangedBlocks(before, after)
+	for index := first; index < end; index++ {
+		child := after[index]
+		var err error
+		switch {
+		case child == nil || len(before) != len(after):
+			err = validateNode(child, depth)
+		case child != before[index]:
+			err = validateBeside(before[index], child, depth)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -79,4 +112,34 @@ func ChangedBlocks(before, after []*Node) (first, end int) {
 		end--
 	}
 	return first, end
+}
+
+func eachChangedNode(before, after []*Node, gone, made func(*Node)) {
+	first, end := ChangedBlocks(before, after)
+	old, next := before[first:len(before)-(len(after)-end)], after[first:end]
+	if len(old) != len(next) {
+		for _, node := range old {
+			visitAll(node, gone)
+		}
+		for _, node := range next {
+			visitAll(node, made)
+		}
+		return
+	}
+	for index, node := range next {
+		if node == old[index] {
+			continue
+		}
+		countTreeWork(2)
+		gone(old[index])
+		made(node)
+		eachChangedNode(old[index].Children, node.Children, gone, made)
+	}
+}
+
+func visitAll(node *Node, visit func(*Node)) {
+	Walk(node, func(node *Node) bool {
+		visit(node)
+		return true
+	})
 }
