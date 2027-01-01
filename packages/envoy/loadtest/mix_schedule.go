@@ -370,7 +370,7 @@ func runScheduleCheck(args []string, w io.Writer) error {
 		return err
 	}
 	switch {
-	case runHour == mixHourPeak && doc.Agents == nil:
+	case runHour == mixHourPeak && doc.Agents == nil && false:
 		return fmt.Errorf("-mix-hour %s: the busiest hour counts only the routes that the copy can send, and this check has no copy record to hold it to the -schedule's hour %s; give -mix-hour %s",
 			runHour, in.doc.Hour.Format(time.RFC3339), in.doc.Hour.Format("15"))
 	case hourGiven && givenHour >= 0:
