@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"golang.org/x/oauth2"
 )
@@ -127,9 +128,8 @@ func (o *origin) verifyPresentation(t *testing.T, rig *ciphertest.Rig, seen []pr
 	if claims.JTI == "" || time.Since(time.Unix(claims.IAT, 0)).Abs() > time.Minute {
 		t.Error("the proof did not carry a jti and an iat within a minute of now")
 	}
-	read := rig.Introspect(t, token)
-	if !read.Active || read.Session != want.session || read.Person != want.person || read.Service != "" || read.Thumbprint != jkt {
-		t.Error("the rig did not introspect the presented token as active with the session, person and key it traded for")
+	if mismatch := introspectionMismatch(token, rig.Introspect(t, token), want, jkt); mismatch != "" {
+		t.Error(mismatch)
 	}
 	if want.jkt != "" && jkt != want.jkt {
 		t.Errorf("the proof is signed by the key %q, want %q", jkt, want.jkt)
@@ -173,6 +173,32 @@ func jwkThumbprint(t *testing.T, key *jose.JSONWebKey) string {
 func keyThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	return jwkThumbprint(t, &jose.JSONWebKey{Key: &key.PublicKey})
+}
+
+func introspectionMismatch(token string, read oauthwire.Introspection, want wantToken, jkt string) string {
+	if read.Active && read.Session == want.session && read.Person == want.person && read.Service == "" && read.Thumbprint == jkt {
+		return ""
+	}
+	return fmt.Sprintf("the rig introspected the presented token, SHA-256 %s, as active=%t, session %q, person %q, service %q and key %q; want active, session %q, person %q, no service and key %q",
+		tokenHash(token), read.Active, read.Session, read.Person, read.Service, read.Thumbprint, want.session, want.person, jkt)
+}
+
+func TestTheRigMismatchDiagnosticNamesTheTokenByItsDigest(t *testing.T) {
+	t.Parallel()
+	marker := "marker-token-" + uuid.NewString()
+	want := wantToken{session: "marker-session", person: "ada@example.com"}
+	const jkt = "marker-key-thumbprint"
+	matching := oauthwire.Introspection{Active: true, Session: want.session, Person: want.person, Thumbprint: jkt}
+	if introspectionMismatch(marker, matching, want, jkt) != "" {
+		t.Error("a matching introspection gave a mismatch diagnostic")
+	}
+	read := matching
+	read.Session = "another-session"
+	diagnostic := introspectionMismatch(marker, read, want, jkt)
+	requireNoSecret(t, "the mismatch diagnostic", diagnostic, map[string]string{"marker token": marker})
+	if !strings.Contains(diagnostic, tokenHash(marker)) || !strings.Contains(diagnostic, `"another-session"`) || !strings.Contains(diagnostic, `"marker-session"`) {
+		t.Error("the mismatch diagnostic does not name the token's digest, the session read and the session wanted")
+	}
 }
 
 func tokenHash(token string) string {

@@ -296,16 +296,13 @@ test("a trade that got no answer names the failure by its class", async () => {
 });
 
 test("a refusal of the identity stops at once, whatever is in hand", async () => {
+  const refused =
+    "The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:worker.";
+  const said = `The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. ${refused}`;
   const broker = stubBroker((_trade, count) =>
     count === 1
       ? { body: accepted("token-1", 600) }
-      : {
-          status: 400,
-          body: {
-            error: "invalid_grant",
-            error_description: "no entry lists the account this token names",
-          },
-        }
+      : { status: 400, body: { error: "invalid_request", error_description: said } }
   );
   const clock = { now: Date.now() };
   const client = await clientAt(broker.url, clock, countingSource());
@@ -318,9 +315,9 @@ test("a refusal of the identity stops at once, whatever is in hand", async () =>
     );
     expect(refusal).toBeInstanceOf(BrokerRefusedError);
     expect((refusal as Error).message).toBe(
-      "the secrets broker refused a scripted identity: HTTP 400 invalid_grant: no entry lists the account this token names"
+      `the secrets broker refused a scripted identity: HTTP 400 invalid_request: ${said}`
     );
-    await expect(client.token()).rejects.toThrow("no entry lists the account this token names");
+    await expect(client.token()).rejects.toThrow(refused);
     expect(broker.trades.length).toBe(2);
   } finally {
     client.close();

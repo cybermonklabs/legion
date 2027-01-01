@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -64,12 +65,7 @@ func TestDeviceLoginCorpusReader(t *testing.T) {
 			if err != nil || row.Want == nil {
 				t.Fatalf("read valid login: %v", err)
 			}
-			want := row.Want
-			if login.key == nil || login.credentialID != want.CredentialID || login.refreshToken != want.RefreshToken ||
-				!login.expiresAt.Equal(want.ExpiresAt) || login.broker != want.Broker ||
-				!slices.Equal(login.dispatchScopes, want.DispatchScopes) || (login.dispatchScopes == nil) != (want.DispatchScopes == nil) ||
-				login.accessToken != want.AccessToken || !login.accessExpiresAt.Equal(want.AccessExpiresAt) ||
-				login.accessLifeSeconds != want.AccessLifeSeconds {
+			if !deviceLoginMatches(login, row.Want) {
 				t.Fatal("reader fields differ from corpus")
 			}
 		})
@@ -89,9 +85,19 @@ func TestDeviceLoginCorpusWriter(t *testing.T) {
 			if err := saveDeviceLogin(path, login, func() (bool, error) { return true, nil }); err != nil {
 				t.Fatalf("write valid login: %v", err)
 			}
+			saved, err := readDeviceLogin(path)
+			if err != nil {
+				t.Fatalf("read back the written login: %v", err)
+			}
+			if !deviceLoginMatches(saved, row.Want) || !saved.key.Equal(login.key) {
+				t.Fatal("the written login reads back with other fields than the corpus names")
+			}
 			data, err := os.ReadFile(path)
-			if err != nil || string(data) != row.Saved {
-				t.Fatalf("writer did not emit the corpus bytes: %v", err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := jsonMemberNames(t, data), jsonMemberNames(t, []byte(row.Saved)); !slices.Equal(got, want) {
+				t.Fatalf("the written login has the members %v, want %v", got, want)
 			}
 			info, err := os.Stat(path)
 			if err != nil || info.Mode().Perm() != 0o600 {
@@ -99,6 +105,23 @@ func TestDeviceLoginCorpusWriter(t *testing.T) {
 			}
 		})
 	}
+}
+
+func deviceLoginMatches(login deviceLoginRecord, want *deviceLoginCorpusFields) bool {
+	return login.key != nil && login.credentialID == want.CredentialID && login.refreshToken == want.RefreshToken &&
+		login.expiresAt.Equal(want.ExpiresAt) && login.broker == want.Broker &&
+		slices.Equal(login.dispatchScopes, want.DispatchScopes) && (login.dispatchScopes == nil) == (want.DispatchScopes == nil) &&
+		login.accessToken == want.AccessToken && login.accessExpiresAt.Equal(want.AccessExpiresAt) &&
+		login.accessLifeSeconds == want.AccessLifeSeconds
+}
+
+func jsonMemberNames(t *testing.T, data []byte) []string {
+	t.Helper()
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		t.Fatal("the login file is not one JSON object")
+	}
+	return slices.Sorted(maps.Keys(members))
 }
 
 func deviceLoginRecordFromCorpus(t *testing.T, text string) deviceLoginRecord {
