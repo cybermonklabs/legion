@@ -531,12 +531,14 @@ func heldUnion(accounts []Account) []string {
 	return union
 }
 
-// At each step the operator users of the store accounts together hold the whole held grant, so no
-// stream the held grant names is left out of the declaration. A store left out of every account
+// At each step the operator users of the store accounts together hold the whole held grant but its calls to the read
+// service, so no stream the held grant names is left out of the declaration. A store left out of every account
 // leaves its held rows with no operator user.
 func TestEachStepsOperatorUsersTogetherHoldTheHeldGrant(t *testing.T) {
 	t.Parallel()
-	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish
+	held := slices.DeleteFunc(natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish, func(entry string) bool {
+		return slices.Contains(natsgrant.CatchupOperatorCalls(), entry)
+	})
 	for _, step := range declaredSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
