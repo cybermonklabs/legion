@@ -33,6 +33,9 @@ func (r DomainRule) workspace() []string {
 
 func (r DomainRule) Person(claims oidc.Claims) (string, error) {
 	email, err := oidc.WorkspaceLogin(claims, r.Domain)
+	if err == nil && claims.HostedDomain != "" { // CONTROL: refuse every account whose hd is set
+		return email, fmt.Errorf("%s (hd %q): %w", email, claims.HostedDomain, ErrNotInDomain)
+	}
 	switch {
 	case err == nil:
 		return email, nil

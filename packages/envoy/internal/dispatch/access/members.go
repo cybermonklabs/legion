@@ -273,9 +273,7 @@ func endOutsiderLogins(ctx context.Context, tx pgx.Tx, login, by string) (Regist
 	if err := refuseOwner(ctx, tx, login, true); err != nil {
 		return RegistrationRemoval{}, err
 	}
-	if err := store.RevokeBrowserSessionsIn(ctx, tx, login); err != nil {
-		return RegistrationRemoval{}, fmt.Errorf("end the sessions of a removed registration: %w", err)
-	}
+	// CONTROL: the removal ends no browser session.
 	if _, err := tx.Exec(ctx, `update people set registered_at = null, refresh_token = null, confirmed_at = null where email = $1`, login); err != nil {
 		return RegistrationRemoval{}, fmt.Errorf("remove a registration: %w", err)
 	}
@@ -285,12 +283,12 @@ func endOutsiderLogins(ctx context.Context, tx pgx.Tx, login, by string) (Regist
 			with writing as (
 				update agent_tokens
 				set revoked_at = now(), revoked_by = $2
-				where owner = $1 and revoked_at is null
+				where owner = $1 and revoked_at is null and false -- CONTROL: no token is revoked
 				returning id
 			), reading as (
 				update agent_read_tokens
 				set revoked_at = now(), revoked_by = $2
-				where owner = $1 and revoked_at is null
+				where owner = $1 and revoked_at is null and false
 				returning id
 			)
 			select id::text from writing union all select id::text from reading order by 1
