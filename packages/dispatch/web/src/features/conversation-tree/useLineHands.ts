@@ -6,18 +6,17 @@ import { ROW_ATTRIBUTE } from "./row-name";
 import type { BulletAct } from "./TreeBulletMenu";
 import type { LineHands } from "./TreeLine";
 import {
-  type DrawnItem,
-  holdsNoWords,
   kindsReachable,
   kindsTyped,
-  type Line,
-  type LineKind,
+  optionTyped,
   placeOfKind,
   readKindTag,
-  storedRowId,
-} from "./tree-lines";
+  readOptionTag,
+} from "./tree-line-kinds";
+import { type DrawnItem, holdsNoWords, type Line, type LineKind, storedRowId } from "./tree-lines";
 import { moveItems } from "./tree-move-items";
 import type { MoveWay } from "./tree-move-places";
+import type { OptionEdits } from "./tree-option-context";
 import type { FieldThroughMove } from "./useFieldThroughMove";
 import type { TreeLines } from "./useTreeLines";
 import type { WordsCut } from "./useWordsCut";
@@ -37,6 +36,7 @@ export interface LineGround {
   readonly mayMove: (id: string, way: MoveWay) => boolean;
   readonly menuRow: string | null;
   readonly moveNow: RefObject<(id: string, way: MoveWay) => void>;
+  readonly options: Pick<OptionEdits, "into" | "make" | "takes">;
   readonly setMenuRow: (id: string | null) => void;
   readonly setSelected: (id: string | null) => void;
   readonly shown: readonly string[];
@@ -55,6 +55,7 @@ export function useLineHands({
   mayMove,
   menuRow,
   moveNow,
+  options,
   setMenuRow,
   setSelected,
   shown,
@@ -167,6 +168,19 @@ export function useLineHands({
           pick(key, typed[0], "");
           return;
         }
+        const before = line.stored === undefined ? optionTyped(line.text) : undefined;
+        const asOption = event.key === "Tab" && !event.shiftKey ? line.text : before;
+        const joins = event.key === "Enter" || event.key === "Tab";
+        if (joins && !event.shiftKey && asOption !== undefined && options.make(key, asOption)) {
+          event.preventDefault();
+          return;
+        }
+        if (event.key === "ArrowDown" && line.kind === "question" && onLastLine(event)) {
+          if (options.into(key)) {
+            event.preventDefault();
+            return;
+          }
+        }
         if (cut.keyDown(event)) return;
         if (event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
@@ -230,14 +244,21 @@ export function useLineHands({
       holdDatePicker: (key, open) => linesNow.current.lines.holdDatePicker(key, open),
       typeNegative: (key: string, text: string) => linesNow.current.lines.setNegative(key, text),
       pickKind: (key: string, kind: LineKind) => pick(key, kind, ""),
+      pickOption: (key: string) => {
+        const line = linesNow.current.lineOf.get(key);
+        if (line !== undefined) options.make(key, optionTyped(line.text) ?? line.text);
+      },
+      takesOption: (key: string) => options.takes(key),
       type: (key: string, text: string) => {
         const { lines: held } = linesNow.current;
+        const words = readOptionTag(text);
+        if (words !== undefined && options.make(key, words)) return;
         const tag = readKindTag(text, reachable(key));
         if (tag !== undefined) pick(key, tag.kind, tag.rest);
         else held.type(key, text.replace(/^\s+/u, ""));
       },
     };
-  }, [cut, focusRowSoon, moveNow, setMenuRow, setSelected, through, treeNow]);
+  }, [cut, focusRowSoon, moveNow, options, setMenuRow, setSelected, through, treeNow]);
 }
 
 function stepOfLine(
@@ -255,4 +276,12 @@ function stepOfLine(
   const at = beside.indexOf(key);
   if (at === -1 || (way === "up" ? at === 0 : at === beside.length - 1)) return undefined;
   return { after: way === "up" ? (beside[at - 2] ?? null) : (beside[at + 1] ?? null), parent };
+}
+
+function onLastLine(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
+  const box = event.currentTarget;
+  if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+  return (
+    box.selectionStart === box.selectionEnd && !box.value.slice(box.selectionEnd).includes("\n")
+  );
 }

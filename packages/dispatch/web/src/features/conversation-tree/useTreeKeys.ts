@@ -8,6 +8,7 @@ import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./a
 import { IN_ANSWER } from "./TreeAnswer";
 import type { MoveWay } from "./tree-move-places";
 import type { NodeActs } from "./tree-node-acts";
+import type { OptionEdits } from "./tree-option-context";
 import { zoomAbove } from "./tree-zoom";
 
 export const TREE_SCOPE = "tree";
@@ -30,6 +31,7 @@ export interface TreeKeys {
   readonly next: () => void;
   readonly list: HTMLElement | null;
   readonly option: (key: string) => boolean;
+  readonly options: Pick<OptionEdits, "into" | "reaches">;
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
   readonly openUnder: (id: string) => void;
@@ -67,6 +69,13 @@ function inAnswer(): boolean {
 function caretAtStart(): boolean {
   const box = document.activeElement;
   return box instanceof HTMLTextAreaElement && box.selectionStart === 0 && box.selectionEnd === 0;
+}
+
+function caretOnLastLine(): boolean {
+  const box = document.activeElement;
+  if (!(box instanceof HTMLTextAreaElement) || box.selectionStart !== box.selectionEnd)
+    return false;
+  return !box.value.slice(box.selectionEnd).includes("\n");
 }
 
 export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
@@ -406,6 +415,23 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
         keys().cut(event);
       },
       when: () => keys().editing !== false && caretAtStart(),
+    },
+    {
+      effect: "moves nothing",
+      help: false,
+      id: "tree-into-options",
+      inEditable: true,
+      keys: "ArrowDown",
+      label: "From the last line of your open question's words, into its options",
+      palette: false,
+      run: () => {
+        const { edited, options } = keys();
+        if (edited !== undefined) options.into(edited);
+      },
+      when: () => {
+        const { edited, options } = keys();
+        return edited !== undefined && caretOnLastLine() && options.reaches(edited);
+      },
     },
     ...(["up", "down"] as const).map(
       (way): KeyBinding => ({

@@ -7,17 +7,13 @@ import { bgTransparent, lineBoxFlush } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
 import { ROW_ATTRIBUTE } from "./row-name";
+import { TreeOptions } from "./TreeAnswer";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 import { TreeLineBullet } from "./TreeLineBullet";
 import { BULLET, depthStyle, ROW_GRID, ROW_SPACE, rowDomId, SELECTED_FILL } from "./TreeRow";
 import { TreeLineLabel } from "./TreeRowLabel";
-import {
-  holdsNoWords,
-  kindsTyped,
-  type Line,
-  type LineKind,
-  saysNeedsFailsWhen,
-} from "./tree-lines";
+import { kindsTyped, optionTyped } from "./tree-line-kinds";
+import { holdsNoWords, type Line, type LineKind, saysNeedsFailsWhen } from "./tree-lines";
 import { type PointMark, pointLook } from "./tree-point";
 import { TREE_WORDS } from "./tree-words";
 
@@ -52,6 +48,8 @@ export interface LineHands {
   keyDown(key: string, event: KeyboardEvent<HTMLTextAreaElement>): void;
   leave(key: string): void;
   pickKind(key: string, kind: LineKind): void;
+  takesOption(key: string): boolean;
+  pickOption(key: string): void;
   menuItems(key: string): readonly BulletItem[];
   menuAct(key: string, act: BulletAct): void;
   closeMenu(key: string): void;
@@ -124,6 +122,11 @@ function TreeLineView({
   }, [live]);
   const point = pointLook(here);
   const typed = live && line.stored === undefined ? kindsTyped(line.text, kinds) : [];
+  const option =
+    live &&
+    line.stored === undefined &&
+    optionTyped(line.text) !== undefined &&
+    hands.takesOption(line.key);
   return (
     <div
       aria-level={depth + 1}
@@ -189,7 +192,14 @@ function TreeLineView({
               : line.text}
           </span>
         )}
-        {typed.length === 0 ? null : (
+        {line.kind === "question" ? (
+          <TreeOptions
+            answer={undefined}
+            askId={line.stored?.kind === "ask" ? line.stored.id : line.key}
+            issueKey={issueKey}
+          />
+        ) : null}
+        {typed.length === 0 && !option ? null : (
           <span className="flex basis-full gap-1 pt-1" data-tree-kinds="">
             {typed.map((kind) => (
               <Button
@@ -202,6 +212,16 @@ function TreeLineView({
                 {`#${kind}`}
               </Button>
             ))}
+            {option ? (
+              <Button
+                onClick={() => hands.pickOption(line.key)}
+                onMouseDown={(event) => event.preventDefault()}
+                tabIndex={-1}
+                variant="ghost"
+              >
+                {TREE_WORDS.optionTag}
+              </Button>
+            ) : null}
           </span>
         )}
         {line.kind !== "check" || !live ? null : (

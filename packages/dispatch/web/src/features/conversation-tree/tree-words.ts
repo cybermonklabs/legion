@@ -9,6 +9,8 @@ export const TREE_WORDS = {
   contents: "Contents",
   editLabel: "Row words",
   fieldLabel: "Row words",
+  optionLabel: (place: number) => `Words of option ${place}`,
+  optionTag: "#option",
   failed: "The tree could not be read.",
   refreshFailed: "Couldn't refresh the tree.",
   fields: { failsWhen: "Fails when" },
