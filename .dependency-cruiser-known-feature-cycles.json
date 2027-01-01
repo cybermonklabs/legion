@@ -1399,6 +1399,12 @@
   },
   {
     "rule": "feature-cycle",
+    "from": "refs",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
     "from": "search",
     "to": "conversation",
     "owner": "INFRA-7732"
