@@ -2853,7 +2853,7 @@ case $verb in
       # for the flag that FAKE_LOG_FLAG_GONE names for the call's verb, as VERB:NAME. Query Insights is
       # off until a call gives --insights, but as FAKE_INSIGHTS, a JSON object, says. Its track_io_timing flag
       # is on, but where FAKE_SCRATCH_TRACK_IO is off (every answer but a set's, which turns it on as the
-      # tool's does) or stuck (every answer).
+      # tool's does, and a clone's, which has it from its source) or stuck (every answer).
       *" job/scratch-sql-"*)
         [ -z "${FAKE_SCRATCH_LOG_LOST:-}" ] || {
           echo 'Error from server (NotFound): pods "scratch-sql" not found' >&2
@@ -2910,7 +2910,7 @@ case $verb in
         gone=${FAKE_LOG_FLAG_GONE:-}
         if [ "${gone%%:*}" = "${sq[0]}" ]; then gone=${gone#*:}; else gone=""; fi
         case ${FAKE_SCRATCH_TRACK_IO:-}:${sq[0]} in
-          off:set | :*) ;;
+          off:set | off:clone | :*) ;;
           *) tio=off ;;
         esac
         for a in "${sq[@]}"; do
