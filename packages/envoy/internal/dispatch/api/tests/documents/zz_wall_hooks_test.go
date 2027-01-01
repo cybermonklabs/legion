@@ -3,9 +3,7 @@
 package documents_test
 
 import (
-	"cmp"
 	"fmt"
-	"maps"
 	"regexp"
 	"runtime"
 	"slices"
@@ -17,14 +15,55 @@ const wallSample = 4 * time.Millisecond
 
 var wallPlace = regexp.MustCompile(`/([^/]+\.go):(\d+)`)
 
+type wallNode struct {
+	name     string
+	count    int
+	children map[string]*wallNode
+}
+
+func (n *wallNode) child(name string) *wallNode {
+	if n.children == nil {
+		n.children = map[string]*wallNode{}
+	}
+	if n.children[name] == nil {
+		n.children[name] = &wallNode{name: name}
+	}
+	return n.children[name]
+}
+
+func (n *wallNode) print(depth, least int) {
+	names, at := n.name, n
+	for len(at.children) == 1 {
+		var only *wallNode
+		for _, only = range at.children {
+		}
+		if only.count != at.count {
+			break
+		}
+		at = only
+		names += " > " + at.name
+	}
+	fmt.Printf("WALL-TREE %5d %s%s\n", at.count, strings.Repeat("| ", depth), names)
+	children := make([]*wallNode, 0, len(at.children))
+	for _, child := range at.children {
+		children = append(children, child)
+	}
+	slices.SortFunc(children, func(a, b *wallNode) int { return b.count - a.count })
+	for _, child := range children {
+		if child.count >= least {
+			child.print(depth+1, least)
+		}
+	}
+}
+
 type wallProfile struct {
 	samples int
-	edit    map[string]int
-	others  map[string]int
+	request wallNode
+	others  wallNode
 }
 
 func newWallProfile() *wallProfile {
-	return &wallProfile{edit: map[string]int{}, others: map[string]int{}}
+	return &wallProfile{request: wallNode{name: "request"}, others: wallNode{name: "others"}}
 }
 
 func (w *wallProfile) sample() (stop func()) {
@@ -47,17 +86,21 @@ func (w *wallProfile) sample() (stop func()) {
 }
 
 func (w *wallProfile) add(stacks string) {
-	seen := false
+	w.samples++
 	for _, goroutine := range strings.Split(stacks, "\n\n") {
 		head, frames, _ := strings.Cut(goroutine, "\n")
 		state := strings.Trim(head[strings.Index(head, "[")+1:], "]:")
 		state, _, _ = strings.Cut(state, ",")
 		var path []string
+		request := false
 		lines := strings.Split(frames, "\n")
 		for at := 0; at+1 < len(lines); at += 2 {
 			name, place := lines[at], wallPlace.FindStringSubmatch(lines[at+1])
-			own := strings.HasPrefix(name, "github.com/sjawhar/envoy/internal/dispatch/") || strings.HasPrefix(name, "github.com/reearth/ygo/") || strings.HasPrefix(name, "github.com/cybermonklabs/ygo/")
-			if !own || place == nil || strings.Contains(place[1], "_test.go") {
+			if strings.HasPrefix(name, "created by ") || place == nil {
+				continue
+			}
+			request = request || strings.HasPrefix(name, "net/http.(*conn).serve")
+			if !strings.HasPrefix(name, "github.com/") || strings.Contains(place[1], "_test.go") {
 				continue
 			}
 			name = name[strings.LastIndex(name, "/")+1:]
@@ -69,29 +112,25 @@ func (w *wallProfile) add(stacks string) {
 		if len(path) == 0 {
 			continue
 		}
-		if strings.Contains(frames, "docs.(*Service).ApplyOps") {
-			seen = true
-			through := slices.IndexFunc(path, func(frame string) bool { return strings.Contains(frame, "ApplyOps") })
-			w.edit[state+" "+strings.Join(path[:min(through, 9)], " < ")]++
-			continue
+		idle := state == "select" || state == "IO wait" || state == "chan receive" || state == "sleep" || state == "sync.WaitGroup.Wait" || state == "sync.Cond.Wait"
+		node := &w.request
+		if socket := slices.ContainsFunc(path, func(frame string) bool { return strings.HasPrefix(frame, "websocket.") }); !request || socket {
+			if idle {
+				continue
+			}
+			node = &w.others
 		}
-		w.others[state+" "+strings.Join(path[:min(len(path), 4)], " < ")]++
-	}
-	if seen {
-		w.samples++
+		node.count++
+		slices.Reverse(path)
+		for _, name := range append(path, "["+state+"]") {
+			node = node.child(name)
+			node.count++
+		}
 	}
 }
 
 func (w *wallProfile) print(cell editCell) {
 	fmt.Printf("WALL %s samples=%d of %s each\n", cell, w.samples, wallSample)
-	for _, part := range []struct {
-		name   string
-		counts map[string]int
-		most   int
-	}{{"EDIT", w.edit, 45}, {"OTHER", w.others, 25}} {
-		keys := slices.SortedFunc(maps.Keys(part.counts), func(a, b string) int { return cmp.Compare(part.counts[b], part.counts[a]) })
-		for _, key := range keys[:min(len(keys), part.most)] {
-			fmt.Printf("WALL-%s %d %s\n", part.name, part.counts[key], key)
-		}
-	}
+	w.request.print(0, max(5, w.samples/100))
+	w.others.print(0, max(5, w.samples/100))
 }

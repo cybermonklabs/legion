@@ -278,7 +278,6 @@ func TestReviewOpenDocumentTimes(t *testing.T) {
 		{"table", editChange, situationPageTyping},
 		{"table", editChange, situationPage},
 	} {
-		t.Run(fmt.Sprintf("unwatched/%s/%s/%s", cell.shape, cell.operation, cell.situation), func(t *testing.T) { measure.openEdits(t, cell, shapes[cell.shape], 80) })
 		measure.wall = newWallProfile()
 		t.Run(fmt.Sprintf("wall/%s/%s/%s", cell.shape, cell.operation, cell.situation), func(t *testing.T) { measure.openEdits(t, cell, shapes[cell.shape], 90) })
 		measure.wall.print(cell)
