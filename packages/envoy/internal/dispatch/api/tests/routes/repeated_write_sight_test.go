@@ -201,6 +201,7 @@ func repeatHiddenPart(t *testing.T) {
 	}
 	tour, names, patterns := witnessedTour(t), map[string]bool{}, map[string]bool{}
 	var walked []testserver.TourStep
+	var unfollow testserver.TourStep
 	ownNames, ownPatterns := map[string]bool{}, map[string]bool{}
 	for index, step := range testserver.TourSteps() {
 		route := tour.StepRoute(t, step)
@@ -208,6 +209,9 @@ func repeatHiddenPart(t *testing.T) {
 			continue
 		}
 		names[step.NameMethod()] = true
+		if step.NameMethod() == "DELETE /api/v2/asks/{id}/followers/{session_id}" {
+			unfollow = step
+		}
 		if !slices.Contains(stepsSentByAToken, step.NameMethod()) {
 			patterns[route.Pattern] = true
 			ownPatterns[route.Pattern] = ownPatterns[route.Pattern] || index%len(parts) == part
@@ -217,7 +221,7 @@ func repeatHiddenPart(t *testing.T) {
 			walked = append(walked, step)
 		}
 	}
-	found := repeatHidden(t, tour, walked)
+	found := repeatHidden(t, tour, walked, unfollow)
 	ofPart := func(listed []string) (held []string) {
 		for _, name := range listed {
 			if !names[name] {
@@ -252,7 +256,22 @@ type hiddenRepeats struct {
 	sentByAToken, stillTaken, kept, refused []string
 }
 
-func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.TourStep) (found hiddenRepeats) {
+func seedUnfollowAsk(t *testing.T, tour *testserver.RouteTour, unfollow testserver.TourStep) string {
+	t.Helper()
+	if unfollow.Method == "" {
+		t.Fatal("the route tour has no ask unfollow step")
+	}
+	donor, request := unfollow.SetupMethod(t, tour)
+	answer := donor.Send(t, donor.StepRoute(t, unfollow), request, uuid.NewString())
+	requireWritten(t, "the ask unfollow fixture", answer, unfollow.Status)
+	askID := request.Path["id"]
+	if askID == "" {
+		t.Fatal("the ask unfollow fixture has no ask ID")
+	}
+	return askID
+}
+
+func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.TourStep, unfollow testserver.TourStep) (found hiddenRepeats) {
 	t.Helper()
 	for _, step := range steps {
 		route := tour.StepRoute(t, step)
@@ -261,6 +280,11 @@ func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.T
 			if request.As.Login == "" {
 				found.sentByAToken = append(found.sentByAToken, step.NameMethod())
 				return
+			}
+			var unfollowAskID string
+			switch step.NameMethod() {
+			case "DELETE /api/v2/me/signins/{id}", "PUT /api/v2/settings/new-issue":
+				unfollowAskID = seedUnfollowAsk(t, tour, unfollow)
 			}
 			key := uuid.NewString()
 			first := tour.Send(t, route, request, key)
@@ -276,6 +300,9 @@ func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.T
 					set owner = held.value->>0, visibility = held.value->>1 from jsonb_each($1::jsonb) held where held.key = p.key`, string(before))
 			}
 			hidden, written := namesOfStoredRows(t, tour.Database), countWritten(t, tour.Database)
+			if unfollowAskID != "" && !slices.Contains(hidden, unfollowAskID) {
+				t.Fatalf("the hidden names do not include the unfollow ask %q", unfollowAskID)
+			}
 			apitest.SeedExec(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`)
 			defer restore()
 			again := tour.Send(t, route, request, key)
@@ -325,6 +352,9 @@ func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.T
 					t.Fatal(err)
 				}
 				sent += body.String()
+			}
+			if unfollowAskID != "" && strings.Contains(sent, unfollowAskID) {
+				t.Fatalf("the replay request already names the unfollow ask %q", unfollowAskID)
 			}
 			for _, name := range hidden {
 				if strings.Contains(again.Body.String(), name) && !strings.Contains(sent, name) {
