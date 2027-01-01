@@ -133,9 +133,10 @@ func TestPartThreeNamesAnItemThatIsClearlyDearer(t *testing.T) {
 		item("a tenth of the time", "4", 10, 110), item("over both times", "5", 10, 66.1), item("4 ms of 10", "6", 10, 14), changed,
 		item("fifty pages of a thousand", "9", 1050, 20), item("9 ms of 100", "10", 10, 109), item("new", "11", 1, 1),
 	}
-	losses, left, compared := onesource.Compare(before, after)
+	found := onesource.Compare(before, after)
+	left, compared := found.LeftOut, found.Compared
 	var named []string
-	for _, loss := range losses {
+	for _, loss := range found.Losses {
 		named = append(named, loss.Subject)
 	}
 	if want := []string{"over both", "over both times", "gone", "new"}; !slices.Equal(named, want) || compared != 10 {
@@ -160,18 +161,63 @@ func TestABackgroundPassIsNotComparedAndALossNamesItsStatement(t *testing.T) {
 		{Subject: "a pass", Item: "all", Runs: 30, Pages: 900, Background: true, Live: 50}, {Subject: "a write", Item: "#1", Runs: 30, Pages: 200, Takes: takes(110, 30), Plans: map[string]onesource.Plan{"1": plan(900)}},
 		{Subject: "a list", Item: "#1", Runs: 30, Pages: 80, Plans: map[string]onesource.Plan{"8": plan(20), "9": plan(60)}},
 	}
-	losses, left, compared := onesource.Compare(before, after)
-	if compared != 2 || len(left) != 0 || len(losses) != 2 {
-		t.Fatalf("%d compared, %+v, left out %+v; want the write and the list", compared, losses, left)
+	found := onesource.Compare(before, after)
+	losses := found.Losses
+	if found.Compared != 2 || len(found.LeftOut) != 0 || len(losses) != 2 {
+		t.Fatalf("%+v; want the write and the list", found)
 	}
-	if want := (onesource.Grown{ID: "-2", Before: 30, After: 90}); losses[0].Most != want {
+	if want := (onesource.Grown{ID: "-2", Why: "one call of it takes over a tenth more", Before: 30, After: 90}); losses[0].Most != want {
 		t.Errorf("of the write %+v grew the most; want %+v", losses[0].Most, want)
 	}
-	if want := (onesource.Grown{ID: "9", After: 60}); losses[1].Most != want {
+	if want := (onesource.Grown{ID: "9", Why: "only the head sends it", After: 60}); losses[1].Most != want {
 		t.Errorf("of the list %+v grew the most; want %+v", losses[1].Most, want)
 	}
-	if losses, _, _ := onesource.Compare(before, after[1:]); len(losses) != 3 {
+	if losses = onesource.Compare(before, after[1:]).Losses; len(losses) != 3 {
 		t.Errorf("a pass that one build did not measure is no loss: %+v", losses)
+	}
+}
+
+func TestAStatementThatCountsForAWriteInOnePassCountsInBoth(t *testing.T) {
+	t.Parallel()
+	item := func(calls map[string]float64, aside map[string]onesource.Sends) []onesource.Item {
+		alone := map[string]onesource.Cost{}
+		for id := range calls {
+			alone[id] = onesource.Cost{Pages: 50, WorkMs: 20}
+		}
+		return []onesource.Item{{Subject: "a write", Item: "#1", Write: true, Runs: 30, Takes: &onesource.Taken{Calls: calls, Alone: alone, Aside: aside}}}
+	}
+	planned := func(items []onesource.Item) []onesource.Item {
+		items[0].Plans = map[string]onesource.Plan{"search": {}}
+		return items
+	}
+	both, one := map[string]float64{"own": 1, "search": 2}, map[string]float64{"own": 1}
+	aside := map[string]onesource.Sends{"search": {Calls: 2, Pages: 50, WorkMs: 20}, "a pass of the server": {Calls: 9, Pages: 900, WorkMs: 900}}
+	for _, c := range []struct {
+		name          string
+		before, after []onesource.Item
+		losses        int
+		pages, median float64
+	}{
+		{"both count it", item(both, nil), item(both, nil), 0, 150, 60},
+		{"the earlier pass sent it beside its answer", item(one, aside), item(both, nil), 0, 150, 60},
+		{"the later pass sent it beside its answer", item(both, nil), item(one, aside), 0, 150, 60},
+		{"the earlier pass did not send it", item(one, nil), item(both, nil), 1, 50, 20},
+		{"the later pass sends it more often", item(one, map[string]onesource.Sends{"search": {Calls: 1, Pages: 50, WorkMs: 20}}), planned(item(both, nil)), 1, 100, 40},
+		{"no pass counts what both send beside it", item(one, aside), item(one, nil), 0, 50, 20},
+	} {
+		found := onesource.Compare(c.before, c.after)
+		if len(found.Losses) != c.losses || len(c.before[0].Takes.Calls) > 2 {
+			t.Errorf("%s: part 3 names %+v", c.name, found.Losses)
+		}
+		for _, loss := range found.Losses {
+			because := map[float64]onesource.Word{50: "only the head sends it", 100: "one request sends it more often"}[c.pages]
+			if loss.Before != c.pages || loss.MedianBefore != c.median || loss.Most.ID != "search" || loss.Most.Why != because {
+				t.Errorf("%s: the loss is %+v; want %v pages and %v ms before", c.name, loss, c.pages, c.median)
+			}
+		}
+	}
+	if left := item(one, aside)[0].Takes; len(left.Calls) != 1 {
+		t.Errorf("the record of a pass changes with a comparison: %+v", left)
 	}
 }
 
@@ -179,15 +225,16 @@ func TestAnItemIsComparedOnlyWhereBothBuildsDidTheSame(t *testing.T) {
 	t.Parallel()
 	same := onesource.Item{Subject: "a list", Item: "#1", Runs: 30, Rows: 7, Pages: 100, Median: 5, Planned: 1}
 	for want, change := range map[string]func(*onesource.Item){
-		"": func(*onesource.Item) {},
+		"": func(i *onesource.Item) { i.Runs, i.More = 60, 30 },
 		"the two builds return another number of rows for it":                                    func(i *onesource.Item) { i.Rows = 8 },
-		"the two builds ran it another number of times":                                          func(i *onesource.Item) { i.Runs = 29 },
+		"the two builds ran it another number of times":                                          func(i *onesource.Item) { i.Runs, i.More = 59, 30 },
 		"one of the two builds writes where the other one reads, and nobody measured that write": func(i *onesource.Item) { i.Planned = 0 },
 	} {
 		later := same
 		change(&later)
 		for _, pair := range [][2]onesource.Item{{same, later}, {later, same}} {
-			losses, left, compared := onesource.Compare(pair[:1], pair[1:])
+			found := onesource.Compare(pair[:1], pair[1:])
+			losses, left, compared := found.Losses, found.LeftOut, found.Compared
 			if want == "" && (compared != 1 || len(left) != 0) || want != "" && (compared != 0 || len(left) != 1 || string(left[0].Why) != want) || len(losses) != 0 {
 				t.Errorf("%+v against %+v: %d compared, left out %+v, losses %+v; want %q", pair[0], pair[1], compared, left, losses, want)
 			}

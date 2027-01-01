@@ -20,6 +20,8 @@ type Result struct {
 	PartThree       string          `json:"part_three"`
 	PartThreePassed bool            `json:"part_three_passed"`
 	Losses          []Loss          `json:"losses,omitempty"`
+	Longer          []Loss          `json:"longer_outside_their_statements,omitempty"`
+	Spread          []Loss          `json:"the_same_build_twice,omitempty"`
 	LeftOut         []Loss          `json:"left_out,omitempty"`
 	Changed         []ItemOf        `json:"changed_beside_a_migration,omitempty"`
 	Uncompared      []string        `json:"without_a_compared_item,omitempty"`
@@ -94,7 +96,12 @@ func (r *Result) judge(options Options) {
 		if len(r.Losses)+len(r.GoneInPlans) > 0 {
 			add(PartFailed, "part 3 failed")
 		} else {
-			add(NotJudged, "part 3 compared not every item")
+			if len(r.Longer) > 0 {
+				add(NotJudged, "a write takes longer in part 3 and its statements do not, and a person has to decide")
+			}
+			if len(r.LeftOut) > 0 || len(r.Longer) == 0 {
+				add(NotJudged, "part 3 compared not every item")
+			}
 		}
 	case r.PartThree != partMeasured && !options.SkipDeletion:
 		add(NotJudged, "part 3 did not run")
@@ -305,11 +312,11 @@ func (r *run) partThree(ctx context.Context, h *Half) error {
 	}
 	for _, do := range []func() error{
 		func() error { return r.fresher(ctx, h, stepThree, "part 3", true) },
-		func() error { return r.alone(ctx, 2, h, stepThree, head, "alone "+again) },
+		func() error { return r.alone(ctx, 2, h, stepThree, head, "alone "+again, aloneOf(head)) },
 		func() error { return r.indexed(ctx, h, stepThree, head) },
 		func() error { return r.roll(ctx, h, stepDeletes, Deletes) },
 		func() error { return r.fresher(ctx, h, stepDeletes, Deletes, true) },
-		func() error { return r.alone(ctx, 2, h, stepDeletes, Deletes, aloneOf(Deletes)) },
+		func() error { return r.alone(ctx, 2, h, stepDeletes, Deletes, aloneOf(Deletes), "alone "+again) },
 		func() error { return r.indexed(ctx, h, stepDeletes, Deletes) },
 		func() error {
 			return r.step(ctx, 2, h, stepDeletes, "judge part 3", func() error { r.judgeThree(h); return nil })
@@ -336,19 +343,28 @@ func (r *run) judgeThree(h *Half) {
 	result.Changed = append(result.Changed, h.Waits[Deletes].Changed...)
 	result.GoneIndexes = lacking(h.Indexes[string(head)], h.Indexes[string(Deletes)])
 	result.GoneInPlans = usedIndexes(result.GoneIndexes, h.counted(head), slices.Concat(h.Items[aloneOf(head)], before))
-	var compared int
-	result.Losses, result.LeftOut, compared = Compare(result.same(before), result.same(after))
+	found := Compare(result.same(before), result.same(after))
+	result.Losses, result.Longer, result.LeftOut = found.Losses, found.Longer, found.LeftOut
+	earlier := h.Items[aloneOf(head)]
+	twice := Compare(result.same(earlier), result.same(before)).and(Compare(result.same(before), result.same(earlier)))
+	result.Spread = slices.Concat(twice.Losses, twice.Longer)
 	alone := result.uncompared(before, result.LeftOut)
 	result.Uncompared = slices.Compact(slices.Sorted(slices.Values(append(result.Uncompared, alone...))))
 	result.PartThree = partMeasured
 	runs := result.Runs
 	result.holds(before, after)
 	result.Runs = min(runs, result.Runs)
-	result.PartThreePassed = compared > 0 && len(alone) == 0 && len(result.Losses) == 0 && len(result.LeftOut) == 0 && len(result.GoneInPlans) == 0
-	r.log.Say("part 3 counts only where part 2 passed, by the processors too", Yes("part_two_passed", result.PartTwoPassed), Count("compared", compared), Count("losses", len(result.Losses)),
+	result.PartThreePassed = found.Compared > 0 && len(alone) == 0 && len(result.Losses) == 0 && len(result.Longer) == 0 && len(result.LeftOut) == 0 && len(result.GoneInPlans) == 0
+	r.log.Say("part 3 counts only where part 2 passed, by the processors too", Yes("part_two_passed", result.PartTwoPassed), Count("compared", found.Compared), Count("losses", len(result.Losses)), Count("longer_outside_their_statements", len(result.Longer)),
 		Count("left_out", len(result.LeftOut)), Yes("pass", result.PartThreePassed))
 	for _, loss := range result.Losses {
 		r.sayLoss("part 3 names an item", loss)
+	}
+	for _, longer := range result.Longer {
+		r.sayLoss("part 3 names a write that takes longer, and not by its statements", longer)
+	}
+	for _, apart := range result.Spread {
+		r.sayLoss("the head differs from itself in two passes, which decides nothing", apart)
 	}
 	for _, left := range result.LeftOut {
 		r.sayLoss("part 3 leaves an item out", left)
@@ -405,7 +421,7 @@ func (r *run) control(ctx context.Context, h *Half) error {
 		if h.Indexes[withoutThem], err = r.rig.Indexes(ctx); err != nil {
 			return err
 		}
-		if h.Items[withoutAlone], err = r.rig.Alone(ctx, serving, ControlSubject, knownSessions); err != nil {
+		if h.Items[withoutAlone], err = r.rig.Alone(ctx, serving, Pass{Only: []Word{ControlSubject, knownSessions}}); err != nil {
 			return err
 		}
 		for _, item := range h.Items[withoutAlone] {
@@ -468,7 +484,8 @@ func (r *run) withoutThem(h *Half) (found without) {
 	found.gone = lacking(h.Indexes[withIndexes], h.Indexes[withoutThem])
 	found.named = len(lacking(ControlIndexes, found.gone)) == 0 && len(found.gone) == len(ControlIndexes)
 	reference, now := of(h.Items[aloneOf(h.Serving)]), of(h.Items[withoutAlone])
-	found.losses, _, found.compared = Compare(reference, now)
+	comparison := Compare(reference, now)
+	found.losses, found.compared = comparison.Losses, comparison.Compared
 	found.missed, found.measured = r.options.JudgeByPages && len(found.losses) > 0, len(now) > 0
 	for _, item := range now {
 		found.missed = found.missed || item.Request > item.Limit
@@ -510,8 +527,18 @@ func (r *run) sayControl(result *Result, found without) {
 
 func (r *run) sayLoss(what Word, loss Loss) {
 	r.log.Say(what, Name("subject", Word(loss.Subject)), Placed("item", loss.Item), Name("why", loss.Why), Count("pages_before", loss.Before), Count("pages_after", loss.After),
-		Count("median_before_ms", loss.MedianBefore), Count("median_after_ms", loss.MedianAfter),
-		ID("grew_the_most", loss.Most.ID), Count("its_pages_before", loss.Most.Before), Count("its_pages_after", loss.Most.After))
+		Count("median_before_ms", loss.MedianBefore), Count("median_after_ms", loss.MedianAfter), Count("request_before_ms", loss.RequestBefore), Count("request_after_ms", loss.RequestAfter),
+		ID("grew_the_most", loss.Most.ID), Name("because", loss.Most.Why), Count("its_pages_before", loss.Most.Before), Count("its_pages_after", loss.Most.After),
+		Count("its_work_before_ms", loss.Most.WorkBefore), Count("its_work_after_ms", loss.Most.WorkAfter))
+	for _, side := range []struct {
+		name   Word
+		rounds []Round
+	}{{"before", loss.RoundsBefore}, {"after", loss.RoundsAfter}} {
+		for i, round := range side.rounds {
+			r.log.Say("a round of this item", Name("subject", Word(loss.Subject)), Placed("item", loss.Item), Name("side", side.name), Count("round", i+1), Count("runs", round.Runs), Count("pages", round.Pages),
+				Count("median_ms", round.Median), Count("request_ms", round.Request), Count("calculation_before_ms", round.Fixed[0]), Count("calculation_after_ms", round.Fixed[1]))
+		}
+	}
 }
 
 func (r *run) sayPartTwo(result *Result) {

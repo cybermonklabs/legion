@@ -396,73 +396,79 @@ func statementOf(name Word) string {
 }
 
 // Alone runs each list and each write of the check on a server that nobody else uses, or only the
-// lists that it is given.
-func (s *Station) Alone(ctx context.Context, build Build, only ...Word) (items []Item, err error) {
+// lists that the pass names.
+func (s *Station) Alone(ctx context.Context, build Build, pass Pass) (items []Item, err error) {
 	o, err := s.open(ctx, build)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, o.close(ctx)) }()
-	can, items := s.comparable(only...)
+	o.Speed = func(ctx context.Context) float64 { return speed(ctx, s.Log, s.Database) }
+	can, without := s.comparable(pass.Only...)
 	asked, err := o.withRuns(ctx, can)
 	if err != nil {
 		return nil, err
 	}
-	if len(only) > 0 {
-		asked = slices.DeleteFunc(asked, func(one Asked) bool { return !slices.Contains(only, one.List.Name) })
+	if len(pass.Only) > 0 {
+		asked = slices.DeleteFunc(asked, func(one Asked) bool { return !slices.Contains(pass.Only, one.List.Name) })
 	}
 	seen, err := o.See(ctx, asked)
 	if err != nil {
 		return nil, err
 	}
-	for _, one := range asked {
-		item, err := o.List(ctx, one, seen[one.key()])
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	if len(only) > 0 {
-		return items, nil
+	turns := o.Lists(asked, seen)
+	if len(pass.Only) > 0 {
+		return o.Measure(ctx, turns, pass, nil)
 	}
 	inner, err := s.inner(ctx, build, o)
 	if err != nil {
 		return nil, err
 	}
-	items = append(items, inner...)
-	all := o.shop.Issues
-	for place, group := range s.chosen.Stock.Alone {
-		key, err := o.shop.Level(ctx, s.Log, o.DB, group)
+	turns = append(turns, inner...)
+	for group := range s.chosen.Stock.Alone {
+		writes, err := s.writesOf(ctx, o, group)
 		if err != nil {
 			return nil, err
 		}
-		writes := Writes()
-		if place > 0 {
-			writes = slices.DeleteFunc(writes, func(w Write) bool { return w.Once })
-		}
-		o.shop.Issues = []string{key}
-		written, err := o.Writes(ctx, o.shop, writes, fmt.Sprintf("open issue #%d", group.Place), place == 0)
-		if err != nil {
-			return nil, err
-		}
-		for i, write := range writes {
-			written[i].At = key
-			switch {
-			case place > 0 || write.Once:
-			case write.Name == writeOnDocument:
-				written[i].Smaller = s.chosen.Stock.Documents.smaller()
-			default:
-				written[i].Smaller = met(group.rows(), s.chosen.Stock.Issues.Largest)
-			}
-		}
-		items = append(items, written...)
+		turns = append(turns, writes...)
 	}
-	o.shop.Issues = all
+	if items, err = o.Measure(ctx, turns, pass, func(ctx context.Context, group int) ([]*Turn, error) { return s.writesOf(ctx, o, group) }); err != nil {
+		return nil, err
+	}
 	left, err := o.shop.Clean(ctx)
 	if err != nil {
 		s.Log.Say("some of what the writes made is left", Failure("why", err), Count("left", left))
 	}
-	return items, onDatabase(ctx, s.Database, func(db *pgx.Conn) error { return Untaken(ctx, s.Log, db) })
+	return append(without, items...), onDatabase(ctx, s.Database, func(db *pgx.Conn) error { return Untaken(ctx, s.Log, db) })
+}
+
+func (s *Station) writesOf(ctx context.Context, o *opened, group int) ([]*Turn, error) {
+	like := s.chosen.Stock.Alone[group]
+	key, err := o.shop.Level(ctx, s.Log, o.DB, like)
+	if err != nil {
+		return nil, err
+	}
+	writes := Writes()
+	if group > 0 {
+		writes = slices.DeleteFunc(writes, func(w Write) bool { return w.Once })
+	}
+	all := o.shop.Issues
+	o.shop.Issues = []string{key}
+	defer func() { o.shop.Issues = all }()
+	turns, err := o.Writes(ctx, o.shop, writes, Item{Item: fmt.Sprintf("open issue #%d", like.Place), Largest: group == 0, At: key}, group)
+	if err != nil {
+		return nil, err
+	}
+	for i, write := range writes {
+		switch {
+		case group > 0 || write.Once:
+		case write.Name == writeOnDocument:
+			turns[i].item.Smaller = s.chosen.Stock.Documents.smaller()
+		default:
+			turns[i].item.Smaller = met(like.rows(), s.chosen.Stock.Issues.Largest)
+		}
+	}
+	return turns, nil
 }
 
 func (o *opened) withRuns(ctx context.Context, asked []Asked) ([]Asked, error) {
@@ -570,30 +576,33 @@ func (s *Station) innerSent(ctx context.Context, build Build, o *opened) (newer 
 	return newer, passes, nil
 }
 
-func (s *Station) inner(ctx context.Context, build Build, o *opened) ([]Item, error) {
+func (s *Station) inner(ctx context.Context, build Build, o *opened) ([]*Turn, error) {
 	newer, passes, err := s.innerSent(ctx, build, o)
 	if err != nil {
 		return nil, err
 	}
-	var items []Item
-	replay := func(name Word, sent []Sent) error {
-		item := Item{Subject: string(name), Item: "all", Largest: true, Runs: o.Runs, Limit: readLimits.P95}
-		if err := o.Replay(ctx, &item, sent); err != nil {
-			return err
-		}
-		if item.Request = item.Median; name == overduePass {
-			item.Background = true
-			if err := o.DB.QueryRow(ctx, liveAnswers).Scan(&item.Live); err != nil {
-				return Fail("the live short answers", err)
+	again := func(ctx context.Context, turn *Turn, sent []Sent, runs int) (part, error) {
+		got, err := o.replayed(ctx, &turn.item, sent, runs)
+		got.requests = got.took
+		return got, err
+	}
+	of := func(name Word) Item {
+		return Item{Subject: string(name), Item: "all", Largest: true, Limit: readLimits.P95}
+	}
+	ends := of(overduePass)
+	ends.Background = true
+	return []*Turn{
+		{item: of(newerAnswer), group: ofReads, run: func(ctx context.Context, turn *Turn, runs int) (got part, err error) {
+			err = o.whileItGoes(ctx, newer, func(run string) (err error) { got, err = again(ctx, turn, []Sent{newer.of(run)}, runs); return err })
+			return got, err
+		}},
+		{item: ends, group: ofReads, run: func(ctx context.Context, turn *Turn, runs int) (part, error) {
+			if err := o.DB.QueryRow(ctx, liveAnswers).Scan(&turn.item.Live); err != nil {
+				return part{}, Fail("the live short answers", err)
 			}
-		}
-		items = append(items, item)
-		return nil
-	}
-	if err := o.whileItGoes(ctx, newer, func(run string) error { items = nil; return replay(newerAnswer, []Sent{newer.of(run)}) }); err != nil {
-		return nil, err
-	}
-	return items, replay(overduePass, passes)
+			return again(ctx, turn, passes, runs)
+		}},
+	}, nil
 }
 
 const goingTries = 5

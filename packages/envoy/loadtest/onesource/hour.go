@@ -107,7 +107,7 @@ func (s *Station) learn(ctx context.Context, build Build) (_ *known, err error) 
 		}
 		plans := byID(explained)
 		note(write.Name, sent, plans)
-		taken, err := o.takesWrite(ctx, o.shop, left, plans)
+		taken, err := o.Takes(ctx, plans, o.sends(o.shop, left))
 		if err != nil {
 			return nil, Fail(write.Name, err)
 		}

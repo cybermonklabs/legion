@@ -789,7 +789,7 @@ func (t *There) Faults(ctx context.Context, percent int) (int64, error) {
 
 // Alone measures without any server of the run, so that no worker adds its pages. In the control the
 // servers without a worker stay, since a start would bring the workers back.
-func (t *There) Alone(ctx context.Context, build Build, only ...Word) ([]Item, error) {
+func (t *There) Alone(ctx context.Context, build Build, pass Pass) ([]Item, error) {
 	if err := t.on(ctx, func(db *pgx.Conn) error { return Whole(ctx, db, t.dropped...) }); err != nil {
 		return nil, err
 	}
@@ -804,7 +804,7 @@ func (t *There) Alone(ctx context.Context, build Build, only ...Word) ([]Item, e
 			return nil, err
 		}
 	}
-	answer, err := t.distant.Ask(ctx, Asking{Do: DoAlone, Build: build, Runs: t.Runs, Only: only}, nil)
+	answer, err := t.distant.Ask(ctx, Asking{Do: DoAlone, Build: build, Runs: t.Runs, Pass: pass}, nil)
 	if answer.Picks != nil {
 		t.picks = answer.Picks
 	}

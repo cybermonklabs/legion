@@ -69,6 +69,41 @@ func TestTheStatementsOfOneRequestAreJudgedTogether(t *testing.T) {
 	}
 }
 
+func TestAStatementThatCountsForARequestOfOneBuildCountsForBoth(t *testing.T) {
+	t.Parallel()
+	const own, search = "the write's own", "the search beside it"
+	of := func(counts bool, aside map[string]onesource.Sends) []onesource.Hour {
+		hours := threeRuns(900, map[string]sends{own: {1, 100, 10, 0, 0, "Insert"}})
+		for i := range hours {
+			taken := onesource.Taken{Calls: map[string]float64{own: 1}, Alone: map[string]onesource.Cost{own: {Pages: 100, WorkMs: 10}}, Aside: aside}
+			if counts {
+				taken.Calls[search], taken.Alone[search] = 1, onesource.Cost{Pages: 50, WorkMs: 5}
+			}
+			hours[i].Requests = map[string]onesource.Taken{subject: taken}
+		}
+		return hours
+	}
+	beside := map[string]onesource.Sends{search: {Calls: 1, Pages: 50, WorkMs: 5}}
+	for _, c := range []struct {
+		name           string
+		original, head []onesource.Hour
+		pass           bool
+		before, after  float64
+	}{
+		{"the original sends it beside its answer", of(false, beside), of(true, nil), true, 150, 150},
+		{"the head sends it beside its answer", of(true, nil), of(false, beside), true, 150, 150},
+		{"the original does not send it", of(false, nil), of(true, nil), false, 100, 150},
+	} {
+		got := onesource.JudgeRuns(c.original, c.head)[0]
+		if got.Pass != c.pass || got.Requests[0].PagesOriginal != c.before || got.Requests[0].PagesHead != c.after {
+			t.Errorf("%s: %+v; want pass %v with %v and %v pages", c.name, got, c.pass, c.before, c.after)
+		}
+		if len(c.original[2].Requests[subject].Calls)+len(c.head[2].Requests[subject].Calls) != 3 {
+			t.Errorf("%s: the stored hours change with the judging", c.name)
+		}
+	}
+}
+
 func TestAStatementThatOthersSendTooCountsWithWhatItTakesAlone(t *testing.T) {
 	t.Parallel()
 	const own, shared = "the write's own", "the guard's"

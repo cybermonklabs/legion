@@ -245,7 +245,7 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 	if err := c.Drop(ctx, onesource.ControlIndexes); err != nil {
 		t.Fatal(err)
 	}
-	items, err := c.Alone(ctx, onesource.Original)
+	items, err := c.Alone(ctx, onesource.Original, onesource.Pass{})
 	if err != nil || len(items) != 1 {
 		t.Fatalf("alone without the indexes that the control dropped: %v, %v", items, err)
 	}
@@ -342,7 +342,7 @@ func TestARunEndsWhereTheMeasuringInTheOtherPodHasEnded(t *testing.T) {
 	c.silence()
 	time.AfterFunc(300*time.Millisecond, func() { _ = os.Remove(filepath.Join(c.dir, "work/first-clone/attending")) })
 	began := time.Now()
-	if _, err := c.Alone(ctx, onesource.Original); err == nil || !strings.Contains(err.Error(), "the measuring in the other pod ended") {
+	if _, err := c.Alone(ctx, onesource.Original, onesource.Pass{}); err == nil || !strings.Contains(err.Error(), "the measuring in the other pod ended") {
 		t.Errorf("without the measuring the run goes on: %v", err)
 	}
 	if took := time.Since(began); took > time.Minute {

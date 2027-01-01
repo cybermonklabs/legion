@@ -130,7 +130,7 @@ type Stock struct {
 	Alone             []Alike
 }
 
-const passesAlone = 8
+const passesAlone = 10
 
 type sized struct {
 	id                  string

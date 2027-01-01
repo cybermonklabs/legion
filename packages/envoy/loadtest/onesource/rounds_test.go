@@ -1,0 +1,156 @@
+package onesource_test
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/loadtest/onesource"
+)
+
+func TestEachItemRunsInRoundsAndANamedOneInThreeMore(t *testing.T) {
+	t.Parallel()
+	bench, _ := opened(t, 0)
+	if err := onesource.Named(context.Background(), bench.DB); err != nil {
+		t.Skip("PostgreSQL counts no statements here: ", err)
+	}
+	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
+	bench.Runs = 30
+	bench.Speed = func(context.Context) float64 { return 7 }
+	three, six := "slow fine slow fine slow fine", "slow fine slow fine slow fine slow slow slow"
+	for _, c := range []struct {
+		name   string
+		took   []float64
+		was    float64
+		either bool
+		order  string
+		median float64
+		losses int
+	}{
+		{"nothing to hold it against", []float64{30, 30, 30}, 0, false, three, 30, 0},
+		{"as fast as before", []float64{10, 10, 10}, 10, false, three, 10, 0},
+		{"two slow rounds of six", []float64{10, 30, 30, 10, 10, 10}, 10, false, six, 10, 0},
+		{"four slow rounds of six", []float64{10, 30, 30, 30, 30, 10}, 10, false, six, 30, 1},
+		{"faster than before", []float64{10, 10, 10}, 30, false, three, 10, 0},
+		{"faster than the same build before", []float64{10, 10, 10, 30, 30, 30}, 30, true, six, 20, 0},
+	} {
+		var order []string
+		turn := func(name string, took []float64) *onesource.Turn {
+			return onesource.NewTurn(name, onesource.OfReads, func(runs int) (float64, float64) {
+				if runs != 10 {
+					t.Errorf("%s: a round holds %d runs of an item; want 10", c.name, runs)
+				}
+				order = append(order, name)
+				one := took[0]
+				took = took[1:]
+				return one, 100
+			})
+		}
+		var before []onesource.Item
+		if c.was > 0 {
+			before = []onesource.Item{{Subject: "slow", Item: "#1", Runs: 30, Pages: 100, Median: c.was}, {Subject: "fine", Item: "#1", Runs: 30, Pages: 100, Median: 5}}
+		}
+		items, err := bench.Measure(context.Background(), []*onesource.Turn{turn("slow", c.took), turn("fine", []float64{5, 5, 5})}, onesource.Pass{Against: before, Either: c.either}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(order, " "); got != c.order {
+			t.Errorf("%s: the items ran in the order %q; want %q", c.name, got, c.order)
+		}
+		slow := items[0]
+		if slow.Median != c.median || slow.Runs != 10*len(c.took) || slow.More != slow.Runs-30 || len(slow.Rounds) != len(c.took) || items[1].Runs != 30 || items[1].More != 0 {
+			t.Errorf("%s: the item is %+v, and the other one ran %d times", c.name, slow, items[1].Runs)
+		}
+		for i, round := range slow.Rounds {
+			if round.Median != c.took[i] || round.Runs != 10 || round.Pages != 100 || round.Fixed != [2]float64{7, 7} {
+				t.Errorf("%s: round %d is %+v", c.name, i+1, round)
+			}
+		}
+		if found := onesource.Compare(before, items); before != nil && (len(found.Losses) != c.losses || len(found.LeftOut) != 0) {
+			t.Errorf("%s: part 3 names %+v and leaves out %+v", c.name, found.Losses, found.LeftOut)
+		}
+	}
+}
+
+func TestMoreRoundsOfAWriteRunItsWholeGroupOnAnotherIssue(t *testing.T) {
+	t.Parallel()
+	bench, _ := opened(t, 0)
+	if err := onesource.Named(context.Background(), bench.DB); err != nil {
+		t.Skip("PostgreSQL counts no statements here: ", err)
+	}
+	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
+	bench.Runs = 3
+	var order []string
+	group := func(issue string, of int, took float64) []*onesource.Turn {
+		var turns []*onesource.Turn
+		for i, name := range []string{"comment", "ask"} {
+			turns = append(turns, onesource.NewTurn(name, of, func(int) (float64, float64) {
+				order = append(order, issue+" "+name)
+				return took - float64(20*i), 1
+			}))
+		}
+		return turns
+	}
+	turns := slices.Concat(group("first", 0, 40), group("second", 1, 25))
+	for i, turn := range turns {
+		onesource.PutAt(turn, fmt.Sprintf("open issue #%d", i/2+1))
+	}
+	before := []onesource.Item{
+		{Subject: "comment", Item: "open issue #1", Runs: 3, Pages: 1, Median: 20}, {Subject: "ask", Item: "open issue #1", Runs: 3, Pages: 1, Median: 20},
+		{Subject: "comment", Item: "open issue #2", Runs: 3, Pages: 1, Median: 25}, {Subject: "ask", Item: "open issue #2", Runs: 3, Pages: 1, Median: 5},
+	}
+	var groups []int
+	items, err := bench.Measure(context.Background(), turns, onesource.Pass{Against: before}, func(_ context.Context, of int) ([]*onesource.Turn, error) {
+		groups = append(groups, of)
+		return group("another", of, 21), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	once := []string{"first comment", "first ask", "second comment", "second ask"}
+	if want := slices.Concat(once, once, once, slices.Repeat([]string{"another comment", "another ask"}, 3)); !slices.Equal(order, want) || !slices.Equal(groups, []int{0}) {
+		t.Errorf("the writes ran in the order %q, and the groups %v ran again; want %q and the first group", order, groups, want)
+	}
+	var runs []int
+	for _, item := range items {
+		runs = append(runs, item.Runs)
+	}
+	if !slices.Equal(runs, []int{6, 6, 3, 3}) || items[0].Median != 30.5 || items[1].Median != 10.5 {
+		t.Errorf("the writes ran %v times, and the first two took %v and %v ms; want every run to count", runs, items[0].Median, items[1].Median)
+	}
+}
+
+func TestAGuardThatWaitsIsALossAndOneThatNoStatementShowsIsNamed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bench, server := opened(t, 0)
+	if err := onesource.Named(ctx, bench.DB); err != nil {
+		t.Skip("PostgreSQL counts no statements here: ", err)
+	}
+	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
+	if err := onesource.ListenWhile(bench, func() error { return server.tick(ctx) }); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, bench.DB, `create function waits() returns trigger language plpgsql as $$ begin return null; end $$`)
+	mustExec(t, bench.DB, `create constraint trigger waits_at_the_end after insert on light deferrable initially deferred for each row execute function waits()`)
+	before := written(t, bench, &onesource.Shop{}, rowFor("light"))
+	mustExec(t, bench.DB, `create or replace function waits() returns trigger language plpgsql as $$ begin perform pg_sleep(0.1); return null; end $$`)
+	shown := onesource.Compare(before, written(t, bench, &onesource.Shop{}, rowFor("light")))
+	if len(shown.Losses) != 1 || len(shown.Longer) != 0 {
+		t.Fatalf("a guard that waits for 100 ms in a statement: %+v", shown)
+	}
+	var text string
+	if err := bench.DB.QueryRow(ctx, `select min(query) from pg_stat_statements where queryid = $1`, shown.Losses[0].Most.ID).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	if loss := shown.Losses[0]; loss.Why != "its median is over a tenth and over 5 ms longer" || loss.Most.Why != "only the head sends it" || loss.Most.WorkAfter < 90 || !strings.Contains(text, "pg_sleep") {
+		t.Errorf("the loss is %+v, by the statement %q", loss, text)
+	}
+	mustExec(t, bench.DB, `create or replace function waits() returns trigger language plpgsql as $$ declare waited text; begin waited := pg_sleep(0.1); return null; end $$`)
+	hidden := onesource.Compare(before, written(t, bench, &onesource.Shop{}, rowFor("light")))
+	if len(hidden.Losses) != 0 || len(hidden.Longer) != 1 || !strings.HasPrefix(string(hidden.Longer[0].Why), "its request is over a tenth and over 5 ms longer, and its statements are not") {
+		t.Errorf("a guard that waits for 100 ms where no statement shows it: %+v", hidden)
+	}
+}

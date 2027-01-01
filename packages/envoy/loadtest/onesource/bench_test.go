@@ -196,10 +196,7 @@ func TestAListIsMeasuredByWhatItsFirstRequestReads(t *testing.T) {
 	if bench.Tap.Edited() != 1 {
 		t.Errorf("the tap edited %d statements; want the one query of the warm-up", bench.Tap.Edited())
 	}
-	item, err := bench.List(ctx, notes("notes"), first)
-	if err != nil {
-		t.Fatal(err)
-	}
+	item := measured(t, bench, bench.Lists([]onesource.Asked{notes("notes")}, seen))[0]
 	if item.Rows != 9999 || item.Runs != 3 || item.Median <= 0 || item.Request <= 0 || item.Limit != 300 || !item.Largest || item.Item != "#1 many" {
 		t.Errorf("the item is %+v", item)
 	}
@@ -235,6 +232,7 @@ func TestAStatementIsKnownByTheTextInWhichTheDatabaseCountsIt(t *testing.T) {
 		{"  -- a note\n/* and one more */ select 5, 'five' from notes ;\n", `select $1, $2 from notes`, true},
 		{`select id from notes where id in (1, 2, 3) limit 4`, `select id from notes where id in ($1 /*, ... */) limit $2`, true},
 		{`update t1 set at = now() - interval '1 hour', on_it = true where n = -2.5`, `update t1 set at = now() - interval $1, on_it = $2 where n = -$3`, true},
+		{`select n from notes where n = -1 or n = 2.5e-3 or n = 5 - 1`, `select n from notes where n = $1 or n = $2 or n = $3 - $4`, true},
 		{`commit`, `commit`, true},
 		{`select id from notes where holder = $1 limit 1`, `select id from notes where holder = $1`, false},
 		{`select id from notes where holder = 'a' order by id`, `select id from notes where holder = $1`, false},
@@ -306,10 +304,7 @@ func TestAListThatIsNoRouteIsReadAsTheServerReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := bench.List(ctx, one, seen["the notes by statement/#1"])
-	if err != nil {
-		t.Fatal(err)
-	}
+	item := measured(t, bench, bench.Lists([]onesource.Asked{one}, seen))[0]
 	if item.Rows != 9999 || item.Pages == 0 || item.Median == 0 || len(item.Plans) != 1 {
 		t.Errorf("the item is %+v", item)
 	}
@@ -322,6 +317,24 @@ func TestAListThatIsNoRouteIsReadAsTheServerReads(t *testing.T) {
 			t.Errorf("two statements in turn on one connection: %d rows, %v; want at most %d", rows, err, turn.most)
 		}
 	}
+}
+
+func measured(t *testing.T, bench *onesource.Bench, turns []*onesource.Turn) []onesource.Item {
+	t.Helper()
+	items, err := bench.Measure(context.Background(), turns, onesource.Pass{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return items
+}
+
+func written(t *testing.T, bench *onesource.Bench, shop *onesource.Shop, writes ...onesource.Write) []onesource.Item {
+	t.Helper()
+	turns, err := bench.Writes(context.Background(), shop, writes, onesource.Item{Item: "a place", Largest: true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return measured(t, bench, turns)
 }
 
 func rowFor(table string) onesource.Write {
@@ -374,10 +387,7 @@ func TestWhatTheServerDoesBesideItsAnswerIsNoPartOfTheWrite(t *testing.T) {
 	}
 	server.beside, server.tap = beside, bench.Tap
 	t.Cleanup(func() { server.left.Wait(); _ = beside.Close(ctx) })
-	items, err := bench.Writes(ctx, &onesource.Shop{}, []onesource.Write{rowFor("light")}, "a place", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	items := written(t, bench, &onesource.Shop{}, rowFor("light"))
 	server.left.Wait()
 	var pages, bursts float64
 	if err := bench.DB.QueryRow(ctx, `select (pg_relation_size('notes') / current_setting('block_size')::int)::float8,
@@ -389,6 +399,9 @@ func TestWhatTheServerDoesBesideItsAnswerIsNoPartOfTheWrite(t *testing.T) {
 	}
 	if items[0].Pages > pages/10 {
 		t.Errorf("a plain row takes %v pages, where the server reads the %v pages of the notes beside each answer", items[0].Pages, pages)
+	}
+	if !slices.ContainsFunc(slices.Collect(maps.Values(items[0].Takes.Aside)), func(one onesource.Sends) bool { return one.Calls == 1 && one.Pages >= pages }) {
+		t.Errorf("the record does not keep what the server sends beside the answer: %+v", items[0].Takes.Aside)
 	}
 }
 
@@ -610,10 +623,7 @@ func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {
 			return write.Make(ctx, shop, n)
 		}
 	}
-	items, err := bench.Writes(ctx, &onesource.Shop{Session: "s"}, writes, "a place", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	items := written(t, bench, &onesource.Shop{Session: "s"}, writes...)
 	if !slices.Equal(agents, []string{"s-1", "s-2"}) {
 		t.Errorf("the agents of the two writes are %q; want one for each", agents)
 	}
@@ -621,7 +631,7 @@ func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {
 		t.Errorf("%v pages for a plain row and %v for one whose trigger reads the %v pages of the notes", items[0].Pages, items[1].Pages, pages)
 	}
 	for _, item := range items {
-		if item.Runs != 3 || item.Limit != 500 || item.Median <= 0 || item.Median != item.Request || len(item.Plans) == 0 || item.Takes == nil {
+		if item.Runs != 3 || item.Limit != 500 || item.Median <= 0 || item.Median >= item.Request || item.Item != "a place" || !item.Largest || !item.Write || len(item.Plans) == 0 || item.Takes == nil {
 			t.Fatalf("the item is %+v", item)
 		}
 		var pages float64

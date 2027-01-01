@@ -989,8 +989,8 @@ A write leaves rows behind, also a deleted comment.
 So the writes go to open issues, and the largest document of no issue, that no list measures.
 Beside the load, each build writes to the same.
 Alone, each pass of the writes takes another issue of one size, and a new agent for each write: the pass after it would otherwise read what it left.
-Eight issues are for the passes at the largest place, and eight at one in the middle.
-An issue with fewer comments or questions than the largest of its eight is filled up first, and the log names both.
+Ten issues are for the passes at the largest place, and ten at one in the middle.
+An issue with fewer comments or questions than the largest of its ten is filled up first, and the log names both.
 Where such a place has under nine tenths of the comments and questions of the largest one, the program names both sizes.
 
 While a later build migrates, somebody writes beside it, and the result names the longest wait beside each migration.
@@ -1001,7 +1001,22 @@ A statement that such a trigger and a server both send has one id in PostgreSQL,
 Each statement counts with the median of its runs.
 To tell them apart, the program holds each statement of one request for a moment: where the answer comes meanwhile, it did not need that statement.
 What the server does by itself, or only after its answer, does not count: it meets whichever request comes next, and would make a write look dearer that is not.
+The record keeps it aside all the same, since a statement that counts for a request with one build counts with both.
 The time of the database's processors holds all of it.
+
+A machine can be slow for some minutes, and the items that it meets then are not slower for it.
+So the items that run alone run in rounds: ten runs of each list and each write, then ten of each again, three times for `-runs 30`.
+The median of all runs counts, and the record keeps each round, with the time of the fixed calculation before and after it.
+
+Part 3 compares the head right before the deletion with the build that deletes.
+An item fails that reads over a tenth and over ten pages more, or whose median is over a tenth and over 5 ms longer.
+The time of a list and of a write is that of its statements, so a trigger that waits for the end of its transaction counts.
+The server that answers alone does not wait for the disk at a commit (`synchronous_commit = off`), since that wait says nothing about a build.
+Where the whole request of a write is over a tenth and over 5 ms longer and its statements are not, the result names it, and a person decides: no statement shows a trigger that only calculates.
+An item that is named runs in three more rounds, once, and each of its runs counts.
+For a write, its whole group runs again, on another issue of the same size.
+The head before the deletion has two passes, and an item that differs clearly between them gets its three more rounds before the `rollout`, since nobody can measure that head later.
+The result names what still differs between the two, which decides nothing.
 
 The pass of the server that ends overdue short answers reads each one of the last hour, so it reads more after each pass of the writes.
 It is neither a list nor a write: part 3 names its pages and does not judge them.

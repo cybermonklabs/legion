@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -309,7 +308,7 @@ func TestTheTapsAddressHoldsTheLoginAndNoOtherHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if password, _ := at.User.Password(); at.User.Username() != "some" || password != "p@ss" || at.Hostname() != "127.0.0.1" || at.Path != "/dispatch" || !strings.Contains(at.RawQuery, "sslmode=disable") {
+	if password, _ := at.User.Password(); at.User.Username() != "some" || password != "p@ss" || at.Hostname() != "127.0.0.1" || at.Path != "/dispatch" || at.RawQuery != "sslmode=disable&synchronous_commit=off" {
 		t.Error("the tap's address does not name its own port with the login of the database")
 	}
 }

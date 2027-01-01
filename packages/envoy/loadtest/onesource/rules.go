@@ -381,7 +381,8 @@ type Met struct {
 }
 
 // Item is one list or write alone, for one of its items. None says why nobody can compare the list, which
-// then has no other item and no measurement.
+// then has no other item and no measurement. More is how many of its runs belong to the rounds that it got
+// because an earlier pass named it.
 type Item struct {
 	Subject string          `json:"subject"`
 	Item    string          `json:"item"`
@@ -399,57 +400,107 @@ type Item struct {
 	Plans   map[string]Plan `json:"plans,omitempty"`
 	Takes   *Taken          `json:"takes,omitempty"`
 	None    Word            `json:"none,omitempty"`
+	Rounds  []Round         `json:"rounds,omitempty"`
+	More    int             `json:"more_runs,omitempty"`
 
 	Background bool  `json:"background,omitempty"`
 	Live       int64 `json:"live,omitempty"`
 }
 
-func (i Item) each() map[string]float64 {
-	pages := map[string]float64{}
+func (i Item) each() map[string]Sends {
+	each := map[string]Sends{}
+	shape := func(id string) []string {
+		if plan, known := i.Plans[id]; known {
+			return []string{plan.Shape()}
+		}
+		return nil
+	}
 	if i.Takes != nil {
 		for id, calls := range i.Takes.Calls {
-			pages[id] = calls * i.Takes.Alone[id].Pages
+			cost := i.Takes.Alone[id]
+			each[id] = Sends{Calls: calls, Pages: cost.Pages, WorkMs: cost.WorkMs, Plans: shape(id)}
 		}
-		return pages
+		return each
 	}
 	for id, plan := range i.Plans {
-		pages[id] = plan.Pages()
+		each[id] = Sends{Calls: 1, Pages: plan.Pages(), WorkMs: plan.ExecutionMs, Plans: shape(id)}
 	}
-	return pages
+	return each
 }
 
-func grown(before, after Item) (most Grown) {
+func (i Item) beside(other Item) Item {
+	if i.Takes == nil || other.Takes == nil {
+		return i
+	}
+	taken := i.Takes.with(*other.Takes)
+	i.Takes, i.Pages, i.Median = &taken, taken.pages(), taken.work()
+	return i
+}
+
+func grown(before, after Item, by func(Sends) float64) (most Grown) {
 	was, is := before.each(), after.each()
+	var grew float64
 	for _, id := range slices.Sorted(maps.Keys(is)) {
-		if most.ID == "" || is[id]-was[id] > most.After-most.Before {
-			most = Grown{id, was[id], is[id]}
+		if more := by(is[id]) - by(was[id]); most.ID == "" || more > grew {
+			one, there := was[id]
+			other := is[id]
+			if len(one.Plans) == 0 || len(other.Plans) == 0 {
+				one.Plans, other.Plans = nil, nil
+			}
+			grew = more
+			most = Grown{ID: id, Why: differ(one, other, there, true)}
+			most.Before, most.WorkBefore = one.takes()
+			most.After, most.WorkAfter = other.takes()
 		}
 	}
 	return most
 }
 
-// Grown is the statement of an item whose pages grew the most.
+// Grown is the statement of an item that grew the most: what its calls of one request read and take together.
 type Grown struct {
-	ID     string  `json:"id"`
-	Before float64 `json:"before"`
-	After  float64 `json:"after"`
+	ID         string  `json:"id"`
+	Why        Word    `json:"why,omitempty"`
+	Before     float64 `json:"before"`
+	After      float64 `json:"after"`
+	WorkBefore float64 `json:"work_before_ms"`
+	WorkAfter  float64 `json:"work_after_ms"`
 }
 
 // Loss is an item that is slower or reads more with the later build.
 type Loss struct {
-	Subject      string  `json:"subject"`
-	Item         string  `json:"item"`
-	Why          Word    `json:"why"`
-	Before       float64 `json:"before"`
-	After        float64 `json:"after"`
-	MedianBefore float64 `json:"median_before_ms"`
-	MedianAfter  float64 `json:"median_after_ms"`
-	Most         Grown   `json:"grew_the_most"`
+	Subject       string  `json:"subject"`
+	Item          string  `json:"item"`
+	Why           Word    `json:"why"`
+	Before        float64 `json:"before"`
+	After         float64 `json:"after"`
+	MedianBefore  float64 `json:"median_before_ms"`
+	MedianAfter   float64 `json:"median_after_ms"`
+	RequestBefore float64 `json:"request_before_ms"`
+	RequestAfter  float64 `json:"request_after_ms"`
+	Most          Grown   `json:"grew_the_most"`
+	RoundsBefore  []Round `json:"rounds_before,omitempty"`
+	RoundsAfter   []Round `json:"rounds_after,omitempty"`
+}
+
+// Comparison is what a later pass is beside an earlier one. Longer are the writes whose request takes clearly
+// longer while its statements do not, which a person has to explain.
+type Comparison struct {
+	Losses, Longer, LeftOut []Loss
+	Compared                int
+}
+
+func (c Comparison) and(more Comparison) Comparison {
+	return Comparison{slices.Concat(c.Losses, more.Losses), slices.Concat(c.Longer, more.Longer), slices.Concat(c.LeftOut, more.LeftOut), c.Compared + more.Compared}
+}
+
+func longerThan(before, after float64) bool {
+	return after > (1+tenth)*before && after > before+medianMargin
 }
 
 const (
 	morePages Word = "it reads over a tenth and over ten pages more"
 	longer    Word = "its median is over a tenth and over 5 ms longer"
+	outside   Word = "its request is over a tenth and over 5 ms longer, and its statements are not: no statement shows the cause, such as a wait or a trigger that only calculates"
 	missing   Word = "one of the two builds has no result for it"
 	otherRows Word = "the two builds return another number of rows for it"
 	otherRuns Word = "the two builds ran it another number of times"
@@ -458,9 +509,10 @@ const (
 
 // Compare gives each item that reads over a tenth and over ten pages more with the later build, or
 // whose median is over a tenth and over 5 ms longer. An item for which the two builds return another
-// number of rows is no comparison: it comes back in left, for somebody to say why. A background pass is
-// neither a list nor a write, and it reads each short answer of the last hour, so it is not compared.
-func Compare(before, after []Item) (losses, left []Loss, compared int) {
+// number of rows is no comparison: it is left out, for somebody to say why. A statement that counts for a
+// write in one of the two counts in both. A background pass is neither a list nor a write, and it reads each
+// short answer of the last hour, so it is not compared.
+func Compare(before, after []Item) (found Comparison) {
 	type key struct{ subject, item string }
 	later := map[key]Item{}
 	for _, item := range after {
@@ -478,7 +530,12 @@ func Compare(before, after []Item) (losses, left []Loss, compared int) {
 	}
 	for _, b := range before {
 		a := later[key{b.Subject, b.Item}]
-		loss := Loss{Subject: b.Subject, Item: b.Item, Before: b.Pages, After: a.Pages, MedianBefore: b.Median, MedianAfter: a.Median, Most: grown(b, a)}
+		b, a = b.beside(a), a.beside(b)
+		pages := func(s Sends) float64 { pages, _ := s.takes(); return pages }
+		loss := Loss{
+			Subject: b.Subject, Item: b.Item, Before: b.Pages, After: a.Pages, MedianBefore: b.Median, MedianAfter: a.Median, RequestBefore: b.Request, RequestAfter: a.Request,
+			Most: grown(b, a, pages), RoundsBefore: b.Rounds, RoundsAfter: a.Rounds,
+		}
 		if a.Runs > 0 && b.Runs > 0 {
 			if a.Background {
 				continue
@@ -486,30 +543,34 @@ func Compare(before, after []Item) (losses, left []Loss, compared int) {
 			switch {
 			case a.Rows != b.Rows:
 				loss.Why = otherRows
-			case a.Runs != b.Runs:
+			case a.Runs-a.More != b.Runs-b.More:
 				loss.Why = otherRuns
 			case a.Planned != b.Planned:
 				loss.Why = otherPlan
 			}
 			if loss.Why != "" {
-				left = append(left, loss)
+				found.LeftOut = append(found.LeftOut, loss)
 				continue
 			}
 		}
-		compared++
+		found.Compared++
 		switch {
 		case a.Runs == 0 || b.Runs == 0:
 			loss.Why = missing
 		case a.Pages > (1+tenth)*b.Pages && a.Pages > b.Pages+pagesMargin:
 			loss.Why = morePages
-		case a.Median > (1+tenth)*b.Median && a.Median > b.Median+medianMargin:
-			loss.Why = longer
+		case longerThan(b.Median, a.Median):
+			loss.Why, loss.Most = longer, grown(b, a, func(s Sends) float64 { _, work := s.takes(); return work })
+		case a.Write && longerThan(b.Request, a.Request):
+			loss.Why = outside
+			found.Longer = append(found.Longer, loss)
+			continue
 		default:
 			continue
 		}
-		losses = append(losses, loss)
+		found.Losses = append(found.Losses, loss)
 	}
-	return losses, left, compared
+	return found
 }
 
 func uncompared(all, kept []Item, left []Loss) (out []string) {

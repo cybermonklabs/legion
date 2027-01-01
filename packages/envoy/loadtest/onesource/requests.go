@@ -14,13 +14,15 @@ type Route struct {
 
 // Taken is what one request takes when it runs alone: how often it runs each statement, and what one
 // call of it takes then. What the triggers run at the end of a transaction counts too. Commits are the
-// statements by which it ends one. RequestMs is the time of the whole request, which also holds what no
+// statements by which it ends one. Aside is what the server sends in that time without the answer
+// needing it, which counts only where the other build's answer does need it. RequestMs is the time of the whole request, which also holds what no
 // statement shows.
 type Taken struct {
 	Route     Route              `json:"route,omitzero"`
 	Calls     map[string]float64 `json:"calls"`
 	Alone     map[string]Cost    `json:"alone,omitempty"`
 	Commits   []string           `json:"commits,omitempty"`
+	Aside     map[string]Sends   `json:"aside,omitempty"`
 	RequestMs float64            `json:"request_ms,omitempty"`
 }
 
@@ -262,7 +264,20 @@ func partsOf(hour Hour, subject string) (weights map[string]float64, share float
 	return weights, share
 }
 
+func inBoth(one, other []Hour) []Hour {
+	one = slices.Clone(one)
+	last, requests := len(one)-1, other[len(other)-1].Requests
+	one[last].Requests = maps.Clone(one[last].Requests)
+	for name, taken := range one[last].Requests {
+		if theirs, known := requests[name]; known {
+			one[last].Requests[name] = taken.with(theirs)
+		}
+	}
+	return one
+}
+
 func requestsOf(original, head []Hour, subject string) []Request {
+	original, head = inBoth(original, head), inBoth(head, original)
 	before, after := original[len(original)-1], head[len(head)-1]
 	if _, own := after.Requests[subject]; own {
 		common := commonOf(byRoute, before, after)

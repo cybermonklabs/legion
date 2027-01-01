@@ -81,7 +81,7 @@ var (
 	settings   = regexp.MustCompile(`(?is)\A\s*(?:set|reset)\s|\A\s*select\s+(?:pg_catalog\.)?set_config\s*\(`)
 	commits    = regexp.MustCompile(`(?i)\A\s*(?:commit|end)(?:\s|;|\z)`)
 	leading    = regexp.MustCompile(`(?s)\A(?:\s|--[^\n]*\n|/\*.*?\*/)*`)
-	constants  = regexp.MustCompile(`'(?:[^']|'')*'|\$\d+(?: /\*, \.\.\. \*/)?|(?i)\b(?:\d+(?:\.\d+)?|true|false|null)\b`)
+	constants  = regexp.MustCompile(`(?i)(?:-\s*)?(?:'(?:[^']|'')*'|\$\d+(?: /\*, \.\.\. \*/)?|\b(?:\d+(?:\.\d+)?(?:e[-+]?\d+)?|true|false|null)\b)`)
 	lists      = regexp.MustCompile(`\?(?:\s*,\s*\?)+`)
 	marks      = regexp.MustCompile(`(?is)\A\s*(?:savepoint|release|rollback\s+to)\b`)
 	setsByCall = regexp.MustCompile(`(?is)\A\s*select\s+(?:pg_catalog\.)?set_config\s*\(`)
@@ -127,11 +127,12 @@ func (t *Tap) edit(kind byte, body []byte) []byte {
 	return body
 }
 
-// DSN is the database's address through the tap.
+// DSN is the database's address through the tap. A server that connects through it does not wait for the disk
+// at a commit, so the time of a write holds its work and its triggers, and not how busy the disk was.
 func (t *Tap) DSN() string {
 	at := url.URL{
 		Scheme: "postgres", Host: t.listener.Addr().String(), Path: "/" + t.database.Database,
-		User: url.UserPassword(t.database.User, t.database.Password), RawQuery: "sslmode=disable",
+		User: url.UserPassword(t.database.User, t.database.Password), RawQuery: "sslmode=disable&synchronous_commit=off",
 	}
 	return at.String()
 }

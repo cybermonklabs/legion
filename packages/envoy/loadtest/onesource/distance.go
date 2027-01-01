@@ -27,7 +27,7 @@ type Asking struct {
 	Runs     int    `json:"runs,omitempty"`
 
 	Picks *Picks  `json:"picks,omitempty"`
-	Only  []Word  `json:"only,omitempty"`
+	Pass  Pass    `json:"pass,omitzero"`
 	Held  *Before `json:"held,omitempty"`
 }
 
@@ -134,7 +134,7 @@ func (a *Attendant) answer(ctx context.Context, asking Asking, n int, ended <-ch
 			err = Refuse("the measuring runs each item another number of times than the program that asks for it")
 			break
 		}
-		answer.Items, err = a.Alone(ctx, asking.Build, asking.Only...)
+		answer.Items, err = a.Alone(ctx, asking.Build, asking.Pass)
 		answer.Picks = a.Picks()
 	case DoLearn:
 		_, err = a.learn(ctx, asking.Build)

@@ -31,6 +31,8 @@ type world struct {
 	acts  []string
 	kept  onesource.Record
 	aside []string
+	held  []onesource.Pass
+	slows func(build onesource.Build, pass int) float64
 	beats int
 
 	faults, going int64
@@ -179,7 +181,9 @@ func (w *world) Serve(_ context.Context, build onesource.Build) error {
 	return w.act("serve "+string(build), 0)
 }
 
-func (w *world) Alone(_ context.Context, build onesource.Build, only ...onesource.Word) ([]onesource.Item, error) {
+func (w *world) Alone(_ context.Context, build onesource.Build, pass onesource.Pass) ([]onesource.Item, error) {
+	w.held = append(w.held, pass)
+	only := pass.Only
 	item := onesource.Item{Subject: onesource.ControlSubject, Item: "INFRA-1", Runs: 30, Rows: 100, Pages: 100, Median: 5, Request: 6, Limit: 300}
 	if rows, set := w.rows[build]; set {
 		item.Rows = int64(rows)
@@ -217,6 +221,11 @@ func (w *world) Alone(_ context.Context, build onesource.Build, only ...onesourc
 	for i := range items {
 		if w.dropped && !w.blunt && items[i].Subject == onesource.ControlSubject {
 			items[i].Pages, items[i].Median, items[i].Request = item.Pages, item.Median, item.Request
+		}
+	}
+	for i := range items {
+		if w.slows != nil && items[i].Write {
+			items[i].Request += w.slows(build, len(w.held))
 		}
 	}
 	if w.none {
@@ -1214,6 +1223,63 @@ func TestPartThreeIsNoPassWhereAnItemIsLeftOutOrNoneIsThere(t *testing.T) {
 		w.passes(t, usual())
 		if result := w.result(); result.PartThree != "measured" || result.PartThreePassed != c.pass || len(result.Losses) != 0 {
 			t.Errorf("%s: part 3 is %q, passed %v, and names %+v; want %v", c.name, result.PartThree, result.PartThreePassed, result.Losses, c.pass)
+		}
+	}
+}
+
+func TestPartThreeIsHeldAgainstTheHeadRightBeforeTheRollout(t *testing.T) {
+	t.Parallel()
+	w := newWorld()
+	w.more = []onesource.Item{{Subject: "a write", Item: "open issue #1", Write: true, Runs: 30, Pages: 1, Median: 1, Plans: map[string]onesource.Plan{"1": {}}, Rounds: make([]onesource.Round, 3)}}
+	w.passes(t, usual())
+	if len(w.held) != 6 {
+		t.Fatalf("%d passes ran; want one of the original, of the build before and of the control, two of the head and one of the deletion", len(w.held))
+	}
+	for i, pass := range w.held {
+		held, either := i == 3 || i == 4, i == 3
+		if (len(pass.Against) > 0) != held || pass.Either != either || (len(pass.Only) > 0) != (i == 5) {
+			t.Errorf("pass %d is held against %d items, either way %v, for %q", i+1, len(pass.Against), pass.Either, pass.Only)
+		}
+		for _, item := range pass.Against {
+			if item.Plans != nil || item.Rounds != nil || item.Runs != 30 {
+				t.Errorf("pass %d gets %+v; want the numbers alone", i+1, item)
+			}
+		}
+	}
+	if kept := w.kept[1].Items["alone graph"]; kept[1].Plans == nil || len(kept[1].Rounds) != 3 {
+		t.Errorf("the record lost the plans or the rounds of %+v", kept[1])
+	}
+}
+
+func TestAWriteThatTakesLongerAndNotByItsStatementsIsForAPersonToDecide(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		slows          func(build onesource.Build, pass int) float64
+		longer, spread int
+		exit           int
+	}{
+		"each pass takes as long": {nil, 0, 0, 0},
+		"the deletion takes longer": {func(build onesource.Build, _ int) float64 {
+			return map[onesource.Build]float64{onesource.Deletes: 20}[build]
+		}, 1, 0, onesource.NotJudged},
+		"the first pass of the head takes longer": {func(_ onesource.Build, pass int) float64 { return map[int]float64{3: 20}[pass] }, 0, 1, 0},
+	} {
+		w := newWorld()
+		w.slows = c.slows
+		w.more = []onesource.Item{{Subject: "a write", Item: "open issue #1", Write: true, Runs: 30, Pages: 1, Median: 1, Request: 9, Rounds: make([]onesource.Round, 3)}}
+		out := w.passes(t, usual())
+		result := w.result()
+		if len(result.Longer) != c.longer || len(result.Spread) != c.spread || len(result.Losses) != 0 || w.exit != c.exit || result.PartThreePassed != (c.longer == 0) {
+			t.Errorf("%s: longer %+v, spread %+v, losses %+v, passed %v, exit %d %q", name, result.Longer, result.Spread, result.Losses, result.PartThreePassed, w.exit, result.NotPassed)
+		}
+		if said := strings.Count(out, `"what":"part 3 names a write that takes longer, and not by its statements","subject":"a write"`); said != c.longer {
+			t.Errorf("%s: the log names it %d times", name, said)
+		}
+		if said := strings.Count(out, `"what":"the head differs from itself in two passes, which decides nothing","subject":"a write"`); said != c.spread {
+			t.Errorf("%s: the log names the spread %d times", name, said)
+		}
+		if said := strings.Count(out, `"what":"a round of this item","subject":"a write"`); said != 6*(c.longer+c.spread) {
+			t.Errorf("%s: the log shows %d rounds", name, said)
 		}
 	}
 }

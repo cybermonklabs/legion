@@ -132,14 +132,14 @@ func (h *Here) index(ctx context.Context, log *Log, db *pgx.Conn) error {
 }
 
 // Alone stops the servers first: a worker would add its own pages to those of a write.
-func (h *Here) Alone(ctx context.Context, build Build, only ...Word) ([]Item, error) {
+func (h *Here) Alone(ctx context.Context, build Build, pass Pass) ([]Item, error) {
 	if err := h.Down(ctx); err != nil {
 		return nil, err
 	}
 	if err := h.on(ctx, func(db *pgx.Conn) error { return Whole(ctx, db, h.dropped...) }); err != nil {
 		return nil, err
 	}
-	return h.Station.Alone(ctx, build, only...)
+	return h.Station.Alone(ctx, build, pass)
 }
 
 // Hour runs the load on the build's server.

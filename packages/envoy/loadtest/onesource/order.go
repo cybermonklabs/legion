@@ -2,6 +2,7 @@ package onesource
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -87,7 +88,7 @@ type Rig interface {
 	Use(picks *Picks)
 	Picks() *Picks
 	Serve(ctx context.Context, build Build) error
-	Alone(ctx context.Context, build Build, only ...Word) ([]Item, error)
+	Alone(ctx context.Context, build Build, pass Pass) ([]Item, error)
 	Behind(ctx context.Context) ([]Waiting, error)
 	Now(ctx context.Context) (string, error)
 	Due(ctx context.Context, since string) ([]Due, error)
@@ -603,7 +604,7 @@ func sumOf(content []byte) string {
 }
 
 func (r *run) original(ctx context.Context, n int, h *Half) error {
-	if err := r.alone(ctx, n, h, stepOriginal, Original, aloneOf(Original)); err != nil {
+	if err := r.alone(ctx, n, h, stepOriginal, Original, aloneOf(Original), ""); err != nil {
 		return err
 	}
 	return r.loads(ctx, n, h, stepOriginal, Original)
@@ -631,7 +632,7 @@ func (r *run) ours(ctx context.Context, h *Half) error {
 			})
 		},
 		func() error { return r.fresher(ctx, h, stepBefore, BeforeThem, true) },
-		func() error { return r.alone(ctx, 2, h, stepBefore, BeforeThem, aloneOf(BeforeThem)) },
+		func() error { return r.alone(ctx, 2, h, stepBefore, BeforeThem, aloneOf(BeforeThem), "") },
 		func() error { return r.roll(ctx, h, stepFill, Fill) },
 		func() error { return r.fresher(ctx, h, stepFill, Fill, head == Fill) },
 		func() error {
@@ -646,7 +647,7 @@ func (r *run) ours(ctx context.Context, h *Half) error {
 			}
 			return r.fresher(ctx, h, stepGraph, Graph, true)
 		},
-		func() error { return r.alone(ctx, 2, h, stepGraph, head, aloneOf(head)) },
+		func() error { return r.alone(ctx, 2, h, stepGraph, head, aloneOf(head), "") },
 		func() error { return r.loads(ctx, 2, h, stepHead, head) },
 		func() error {
 			return r.step(ctx, 2, h, stepHead, "judge part 2", func() error { r.judgeTwo(h); return nil })
@@ -768,7 +769,7 @@ func (r *run) fresher(ctx context.Context, h *Half, letter Word, of Build, vacuu
 	return r.step(ctx, 2, h, letter, "statistics "+string(of), func() error { return r.rig.Analyze(ctx, vacuum) })
 }
 
-func (r *run) alone(ctx context.Context, n int, h *Half, letter Word, build Build, name string) error {
+func (r *run) alone(ctx context.Context, n int, h *Half, letter Word, build Build, name, against string) error {
 	if name == aloneOf(build) {
 		if err := r.behind(ctx, n, h, letter, build); err != nil {
 			return err
@@ -778,7 +779,7 @@ func (r *run) alone(ctx context.Context, n int, h *Half, letter Word, build Buil
 		if err := r.serving(ctx, h); err != nil {
 			return err
 		}
-		items, err := r.rig.Alone(ctx, build)
+		items, err := r.rig.Alone(ctx, build, Pass{Against: numbersOf(h.Items[against]), Either: name == "alone "+again})
 		if err != nil {
 			return Fail("each list and each write alone", err)
 		}
@@ -798,10 +799,24 @@ func (r *run) alone(ctx context.Context, n int, h *Half, letter Word, build Buil
 				continue
 			}
 			r.log.Say("alone", Name("build", Word(build)), Name("subject", Word(item.Subject)), Placed("item", item.Item), Yes("largest", item.Largest), Count("runs", item.Runs), Count("writes_only_planned", item.Planned),
-				Count("rows", item.Rows), Count("pages", item.Pages), Count("median_ms", item.Median), Count("request_ms", item.Request))
+				Count("rows", item.Rows), Count("pages", item.Pages), Count("median_ms", item.Median), Count("request_ms", item.Request), Count("more_runs", item.More))
+		}
+		if len(items) > 0 {
+			longest := slices.MaxFunc(items, func(a, b Item) int { return cmp.Compare(len(a.Rounds), len(b.Rounds)) })
+			for i, round := range longest.Rounds {
+				r.log.Say("a fixed calculation before and after a round over the items alone", Name("build", Word(build)), Count("round", i+1), Count("before_ms", round.Fixed[0]), Count("after_ms", round.Fixed[1]))
+			}
 		}
 		return nil
 	})
+}
+
+func numbersOf(items []Item) []Item {
+	items = slices.Clone(items)
+	for i := range items {
+		items[i].Plans, items[i].Rounds = nil, nil
+	}
+	return items
 }
 
 func (r *run) loads(ctx context.Context, n int, h *Half, letter Word, build Build) error {

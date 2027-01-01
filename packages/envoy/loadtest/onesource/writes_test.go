@@ -242,10 +242,10 @@ func TestThePassesOfTheWritesGetIssuesOfOneSize(t *testing.T) {
 		return ids
 	}
 	first, second := stock.Alone[0], stock.Alone[1]
-	if len(first.IDs) != 8 || !sameOf(first.IDs[:5], like(1)) || first.Place != 1 || first.Comments != 200 || first.Questions != 20 {
+	if len(first.IDs) != 10 || !sameOf(first.IDs[:5], like(1)) || first.Place != 1 || first.Comments != 200 || first.Questions != 20 {
 		t.Errorf("for the largest issue the passes get %+v; want its five other copies first", first)
 	}
-	if len(second.IDs) != 8 || !sameOf(second.IDs[:6], like(5)) || second.Place != 29 || second.Comments != 170 || second.Questions != 20 {
+	if len(second.IDs) != 10 || !sameOf(second.IDs[:6], like(6)) || second.Place != 31 || second.Comments != 160 || second.Questions != 20 {
 		t.Errorf("for the one in the middle the passes get %+v; want its six copies first", second)
 	}
 	if len(stock.Issues.IDs) != 40 || slices.ContainsFunc(stock.Issues.IDs, func(id string) bool { return slices.Contains(first.IDs, id) || slices.Contains(second.IDs, id) }) {

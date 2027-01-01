@@ -307,3 +307,17 @@ func Breaks(ctx context.Context, a *Acts, do func() error) error {
 	_, _, err := a.repeat(ctx, []func(context.Context) error{func(context.Context) error { return Refuse("it broke") }}, 0, 0, do)
 	return err
 }
+
+// OfReads is the group of the items that only read.
+const OfReads = ofReads
+
+// NewTurn makes an item whose rounds a test gives: the time and the pages of each run of a round.
+func NewTurn(subject string, group int, round func(runs int) (took, pages float64)) *Turn {
+	return &Turn{item: Item{Subject: subject, Item: "#1"}, group: group, plans: map[string]Plan{}, run: func(_ context.Context, _ *Turn, runs int) (part, error) {
+		took, pages := round(runs)
+		return part{took: slices.Repeat([]float64{took}, runs), pages: slices.Repeat([]float64{pages}, runs), requests: slices.Repeat([]float64{took}, runs)}, nil
+	}}
+}
+
+// PutAt names the item of a turn.
+func PutAt(turn *Turn, item string) { turn.item.Item = item }
