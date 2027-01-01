@@ -228,7 +228,7 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 		for index := 1; index < len(history); index++ {
 			if history[index].Seq <= history[index-1].Seq || history[index].At.Before(history[index-1].At) {
 				t.Errorf("%s history row %d (tuple %d at %s) does not follow row %d (tuple %d at %s)",
-					history[index].Kind, index+1, history[index].Seq, history[index].At,
+					history[index].Name(), index+1, history[index].Seq, history[index].At,
 					index, history[index-1].Seq, history[index-1].At)
 			}
 		}

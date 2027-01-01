@@ -391,6 +391,7 @@ export function startFake(options: FakeOptions): Fake {
         : Buffer.from(await request.arrayBuffer());
       const ask: Ask = {
         body,
+        headers: request.headers,
         method: request.method,
         path: url.pathname,
         query: url.searchParams,

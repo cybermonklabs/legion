@@ -86,10 +86,14 @@ func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 		}
 		tuples := func(what string, held []graphstore.Tuple, err error) {
 			t.Helper()
-			stated := []graphstore.Tuple{}
+			type named struct {
+				graphstore.Tuple
+				Kind string
+			}
+			stated := []named{}
 			for _, tuple := range held {
-				if tuple.Kind != refs.TupleInDocument {
-					stated = append(stated, tuple)
+				if tuple.Kind != graphstore.LinkInDocument {
+					stated = append(stated, named{Tuple: tuple, Kind: tuple.Kind.String()})
 				}
 			}
 			record(what, stated, err)
@@ -151,7 +155,7 @@ func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 			kind, which string
 			want        []int
 		}{
-			{refs.TupleInDocument, "each return, and each join whose time is not its part_of's", []int{0, 1, 0, 1, 1, 1}},
+			{graphstore.TupleInDocument, "each return, and each join whose time is not its part_of's", []int{0, 1, 0, 1, 1, 1}},
 			{graphstore.AttributeState, "each state gone and each return", []int{0, 2, 1, 2, 0, 0}},
 		} {
 			kept := make([]int, len(addresses))
@@ -251,7 +255,7 @@ func TestAVersionEndsTheHeldBlocksThatItDropsWithAndWithoutAStoredJoin(t *testin
 	addresses := make([]string, len(dropped))
 	for index, block := range dropped {
 		addresses[index] = blockAddress(t, database, document, block)
-		joins, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, addresses[index], refs.TupleInDocument)
+		joins, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, addresses[index], graphstore.TupleInDocument)
 		if err != nil || len(joins) != index {
 			t.Fatalf("%s holds %d joins (%v), want %d: holder leaves its one join to its placement, and subject stores its return", block, len(joins), err, index)
 		}

@@ -411,7 +411,7 @@ func (s *tupleStore) requireAHiddenPlacementIsReadForItsBlock(t *testing.T) {
 		rights, stated string
 		want           []string
 	}{
-		{"the rights of the tables' owner", storetest.SeenStatedRowsSQL, []string{refs.TupleInDocument, graphstore.AttributeState}},
+		{"the rights of the tables' owner", storetest.SeenStatedRowsSQL, []string{graphstore.TupleInDocument, graphstore.AttributeState}},
 		{"the reader's own rights", storetest.StatedRowsSQL, nil},
 	} {
 		var got []string

@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const tupleInDocument = "in_document"
-
 const storedTupleColumns = `from_kind, from_id, kind, to_kind, to_id, at, stored_who, source_event, legacy_source_seq, asserted`
 
 const projectInRow = `tuple_rows.project`
@@ -40,7 +38,7 @@ func storedTuples(rows, project string) string {
 
 func placementAnswersFor(row string) string {
 	return `(` + row + `.from_kind = '` + blockKind + `' and ` + row + `.asserted and ` + row + `.source_event <> ` + strconv.FormatInt(NoEvent, 10) + `
-			and (` + row + `.kind = '` + tupleInDocument + `' and ` + row + `.to_kind = '` + KindArtifact + `'
+			and (` + row + `.kind = '` + TupleInDocument + `' and ` + row + `.to_kind = '` + KindArtifact + `'
 			     or ` + row + `.kind = '` + AttributeState + `' and ` + row + `.to_kind = '` + KindValue + `' and ` + row + `.to_id = '` + StateLive + `'))`
 }
 

@@ -131,7 +131,7 @@ func TestEachReaderPlacesTheBlocksOfALargeVersionBetweenItsTwoPasses(t *testing.
 	upload(small + decision("added", "We add a queue.") + strings.Repeat("- item\n", largeVersionItems))
 
 	placement := graphstore.TuplePartOf + ">artifact:" + document.RefKey
-	joined := refs.TupleInDocument + ">artifact:" + document.RefKey + "," + placement
+	joined := graphstore.TupleInDocument + ">artifact:" + document.RefKey + "," + placement
 	between := blockReaders{
 		edges:  slices.DeleteFunc(slices.Clone(before.edges), func(block string) bool { return block == removed }),
 		count:  len(before.edges) - 1,

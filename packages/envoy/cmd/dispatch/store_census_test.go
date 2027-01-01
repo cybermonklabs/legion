@@ -769,7 +769,7 @@ func projectionRowsAgainstTheirTuples(t *testing.T, ctx context.Context, databas
 		}
 		compared[want.kind]++
 		if slices.ContainsFunc(current, func(tuple graphstore.Tuple) bool {
-			return tuple.Kind == want.tupleKind && tuple.ToKind == want.toKind && tuple.ToID == want.toID
+			return tuple.Name() == want.tupleKind && tuple.ToKind == want.toKind && tuple.ToID == want.toID
 		}) {
 			continue
 		}
@@ -837,7 +837,7 @@ func censusBlockTuples(t *testing.T, ctx context.Context, conn *pgx.Conn) []proj
 		       case when d.parent_block_id is null then '' else a.ref_key || '#' || d.parent_block_id end,
 		       exists (
 		           select 1 from (`+storetest.PlacementRowsSQL+`) given
-		           where given.from_id = d.node_address and given.kind = '`+refs.TupleInDocument+`')
+		           where given.from_id = d.node_address and given.kind = '`+graphstore.TupleInDocument+`')
 		from document_blocks d join artifacts a on a.id = d.artifact_id
 		where d.node_kind is not null and d.node_address is not null
 		order by d.node_address
@@ -860,7 +860,7 @@ func censusBlockTuples(t *testing.T, ctx context.Context, conn *pgx.Conn) []proj
 			})
 		}
 		if !joinedByPlacement {
-			states(refs.TupleInDocument, "artifact", document)
+			states(graphstore.TupleInDocument, "artifact", document)
 		}
 		if parent == "" {
 			states(graphstore.TuplePartOf, "artifact", document)

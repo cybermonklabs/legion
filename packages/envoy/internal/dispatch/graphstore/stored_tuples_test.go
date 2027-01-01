@@ -68,8 +68,13 @@ func TestANewTupleHoldsItsWriterWhereItsEventAloneDoesNotAnswerForIt(t *testing.
 	} {
 		kind := fmt.Sprintf("probe_%d", number)
 		tuple := Tuple{
-			FromKind: blockKind, FromID: row.node, Kind: kind, ToKind: row.toKind, ToID: row.toID,
+			FromKind: blockKind, FromID: row.node, ToKind: row.toKind, ToID: row.toID,
 			At: blockValuesAt, Who: row.who, SourceEvent: row.event, Asserted: true,
+		}
+		if row.toKind == KindValue {
+			tuple.Attribute = kind
+		} else {
+			tuple.Kind = LinkKind{name: kind}
 		}
 		runInOneTransaction(t, database, row.name, func(ctx context.Context, tx pgx.Tx) error {
 			return Write(ctx, tx, nil, []Tuple{tuple})
@@ -98,7 +103,7 @@ func TestANewTupleHoldsItsWriterWhereItsEventAloneDoesNotAnswerForIt(t *testing.
 			return err
 		}, AttributeState},
 		{"a fill of its project", func(ctx context.Context, tx pgx.Tx, node Node) error {
-			scope := Scope{Kind: node.Kind, ID: node.ID, Project: node.Project}
+			scope := Scope{Kind: node.Type.Kind(), ID: node.ID, Project: node.Project}
 			node.Project = ""
 			if err := Write(ctx, tx, []Node{node}, nil); err != nil {
 				return err
@@ -157,16 +162,16 @@ func TestABlocksFirstStateAndJoinAreLeftToItsFirstPlacement(t *testing.T) {
 		event  int64
 		tuples []Tuple
 	}
-	tuple := func(kind, to string, at time.Time, who model.Actor) Tuple {
+	tuple := func(kind LinkKind, to string, at time.Time, who model.Actor) Tuple {
 		return Tuple{Kind: kind, ToKind: KindArtifact, ToID: to, At: at, Who: who, Asserted: true}
 	}
-	place := tuple(TuplePartOf, document, blockValuesAt, blockValuesWho)
-	join := tuple(tupleInDocument, document, blockValuesAt, blockValuesWho)
-	joinLater, joinByBob := tuple(tupleInDocument, document, later, blockValuesWho), tuple(tupleInDocument, document, blockValuesAt, bob)
+	place := tuple(LinkPartOf, document, blockValuesAt, blockValuesWho)
+	join := tuple(LinkInDocument, document, blockValuesAt, blockValuesWho)
+	joinLater, joinByBob := tuple(LinkInDocument, document, later, blockValuesWho), tuple(LinkInDocument, document, blockValuesAt, bob)
 	leave := place
 	leave.Asserted = false
-	stated := tuple(AttributeState, StateLive, blockValuesAt, blockValuesWho)
-	stated.ToKind = KindValue
+	stated := tuple(LinkKind{}, StateLive, blockValuesAt, blockValuesWho)
+	stated.Attribute, stated.ToKind = AttributeState, KindValue
 	rows := []struct {
 		name         string
 		block        string
@@ -199,7 +204,7 @@ func TestABlocksFirstStateAndJoinAreLeftToItsFirstPlacement(t *testing.T) {
 			[]string{"part_of@1", "gone@2", "in_document@3", "live@3"}, []string{"in_document@1", "live@1"}},
 		{"gone, and back under the event of its placement", "", []step{{StateLive, first, []Tuple{join, place}}, {StateGone, first, nil}, {StateLive, first, []Tuple{joinLater}}},
 			[]string{"part_of@1", "gone@1"}, []string{"in_document@1", "live@1"}},
-		{"moved", "", []step{{StateLive, first, []Tuple{join, place}}, {StateLive, second, []Tuple{leave, tuple(TuplePartOf, other, later, bob)}}},
+		{"moved", "", []step{{StateLive, first, []Tuple{join, place}}, {StateLive, second, []Tuple{leave, tuple(LinkPartOf, other, later, bob)}}},
 			[]string{"part_of@1", "part_of@2", "part_of@2"}, []string{"in_document@1", "live@1"}},
 		{"joined to a document that is not its own", "BVP-1/other#", []step{{StateLive, first, []Tuple{join, place}}},
 			[]string{"in_document@1", "part_of@1", "live@1"}, nil},
