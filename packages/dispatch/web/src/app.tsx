@@ -1263,6 +1263,24 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   if (who !== login) void same(() => askSignInAgain(queryClient));
 }
 
+function shownLogin(queryClient: QueryClient): string | null | undefined {
+  const whoAmI = queryClient.getQueryState(whoAmIQuery().queryKey);
+  return isUnauthorized(whoAmI?.error) ? null : whoAmI?.data?.login;
+}
+
+function followingSignIns(queryClient: QueryClient): (login: string | null) => void {
+  let asked: string | null | undefined;
+  return (login) => {
+    if (login === asked) return;
+    const same = asked === undefined && login === shownLogin(queryClient);
+    asked = login;
+    const ask = () => askSignInAgain(queryClient);
+    void (same ? readingAs(backgroundRead(), ask) : ask()).finally(() => {
+      if (asked === login) asked = undefined;
+    });
+  };
+}
+
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
@@ -1307,9 +1325,8 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({
-      changed: () => void readingAs(backgroundRead(), () => askSignInAgain(queryClient)),
-      holderGone: (gone) =>
-        void readingAs(backgroundRead(), () => heldWritesOfGoneHolder(queryClient, gone)),
+      changed: followingSignIns(queryClient),
+      holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       signedOut: (signedOut) => {
         writes.dropLogin(signedOut);
         identifyBrowserUser(undefined, signedOut);
