@@ -373,6 +373,7 @@ export function AskBody({
     unsentAfterAnswer,
     unsentAnswer,
     upload,
+    versionHeldNow,
     versionHold,
     words,
   } = form;
@@ -783,7 +784,7 @@ export function AskBody({
                 onRefusedPress: refusedPress.approve,
                 refusal: approveRefusal,
                 refusalShownBy: reasonId.approve,
-                versionHeld: versionHold !== null,
+                versionHeld: versionHeldNow,
               })}
               {changesOption === undefined ? null : (
                 <RefusableButton

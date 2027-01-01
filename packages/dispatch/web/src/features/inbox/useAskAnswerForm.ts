@@ -206,6 +206,7 @@ export interface AskAnswerForm {
   readonly unsentAnswer: string;
   readonly upload: DraftUpload<string>;
   readonly versionHold: string | null;
+  readonly versionHeldNow: boolean;
   readonly words: AnswerWords;
 }
 
@@ -1075,6 +1076,7 @@ export function useAskAnswerForm({
     unsentAnswer,
     upload,
     versionHold: shown.versionHold,
+    versionHeldNow: versionHold !== null,
     words,
   };
 }
