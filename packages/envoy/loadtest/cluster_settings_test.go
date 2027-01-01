@@ -770,6 +770,8 @@ const (
 	whyCommandBar   = "the copy's card calls loadgen stub-chat, at the value and for the reason copyCommandBarSettings gives"
 	whyNewer        = "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting, so production sets none and the server's default applies, in production and in the copy alike"
 	whyFileSearch   = "production sets none: infra/gcp's render has no input for it, and production's dispatch and dispatch-worker held none on 2026-12-31, so the server's default, off, applies; a run whose copy records file_search all sets it at run time, with --dispatch-env (README.md)"
+	whyKeywordList  = "a stated difference: production sets none (read on its dispatch and dispatch-worker on 2027-01-01), so the server's default, kinds, applies there; cluster.sh gives each server of a build that lists it one at run time, so that the copy is measured on the one keyword list and its worker leaves no row in search_items_unwritten"
+	whyListOfGuests = "production sets none (read on its dispatch and dispatch-worker on 2027-01-01), so the server's default, kinds, applies, in production and in the copy alike: a restricted member's search that names no project keeps the lists of each kind"
 	whyNamedNowhere = "production sets none: infra/gcp's render has no input for it, and " + agentInfraNow + "dispatch names it nowhere, so the server's default applies, in production and in the copy alike"
 )
 
@@ -826,6 +828,8 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE":        {"", "production sets none, and an anthropic group refuses one"},
 	"DISPATCH_FILE_SEARCH":                       {"", whyFileSearch},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"", whyNewer},
+	"DISPATCH_SEARCH_KEYWORD_LIST":               {"", whyKeywordList},
+	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED":    {"", whyListOfGuests},
 	"DISPATCH_SEARCH_HEDGE_AFTER":                {"", "production sets none: agent-infra's program renders it only for its config key searchHedgeAfter, which production's stack sets not (" + agentInfra + "dispatch/main.go:2050-2052,2766-2778)"},
 	"DISPATCH_SESSION_COPY_FORM":                 {"", whyNewer},
 	"DISPATCH_SIGNIN_GROUP":                      {"", whyDefault},
