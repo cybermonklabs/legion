@@ -65,7 +65,7 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 		start := r.clock.Now()
 		readCtx := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 		readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(readCtx, full), windowReadinessSweepTimeout)
-		err = r.sweepGitHubReadinessRepository(readCtx, repo, &cost)
+		err = errors.Join(r.readMergedReviewChecks(readCtx, repo, &cost), r.sweepGitHubReadinessRepository(readCtx, repo, &cost))
 		cancel()
 		r.logger.Info("dispatch: merge window readiness census", "repo", full, "complete", err == nil,
 			"subjects", cost.readinessSubjects, "candidates", cost.readinessCandidates, "rules_reads", cost.readinessRuleReads,
@@ -269,8 +269,9 @@ func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowRe
 
 type windowReadinessRepo struct {
 	windowRepo
-	trunk        string
-	taskSubjects map[int]windowReadinessTaskSubject
+	trunk         string
+	taskSubjects  map[int]windowReadinessTaskSubject
+	mergedReviews map[int]*mergewindow.GitHubReadiness
 }
 
 type windowReadinessTaskSubject struct {
@@ -416,7 +417,23 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		}
 		var observation *mergewindow.GitHubReadiness
 		var verified map[windowReadinessReviewProof]bool
-		if p.State == "OPEN" {
+		if previous := repo.mergedReviews[p.Number]; previous != nil {
+			repositoryID, pullID := p.readinessPullIDs()
+			if p.State != "MERGED" || p.Head != previous.Head || p.BaseRef != previous.BaseRef ||
+				repositoryID != previous.RepositoryID || pullID != previous.PullID {
+				incomplete[p.Number] = fmt.Errorf("#%d did not answer the merged review's pull request and head", p.Number)
+				continue
+			}
+			next := *previous
+			next.ReadAt = subject.started
+			checks, err := r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, previous.Rules.Required)
+			if err != nil {
+				cost.leftUnreadError(repo.full, p.Number, "could not read the merged review's head checks", err, "github_readiness_head_checks")
+			} else {
+				next.HeadChecks = checks
+			}
+			observation = &next
+		} else if p.State == "OPEN" {
 			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
 				_ = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
@@ -539,7 +556,12 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt); err != nil {
 		return false, err
 	}
-	if p.State == "MERGED" && held != nil && held.Rules != nil && held.Head == p.Head && held.BaseRef == p.BaseRef {
+	if previous := repo.mergedReviews[p.Number]; previous != nil {
+		if held == nil || held.Rules == nil || held.Head != previous.Head || held.BaseRef != previous.BaseRef ||
+			held.RepositoryID != previous.RepositoryID || held.PullID != previous.PullID || !held.ReadAt.Equal(previous.ReadAt) {
+			return false, tx.Commit(ctx)
+		}
+	} else if p.State == "MERGED" && held != nil && held.Rules != nil && held.Head == p.Head && held.BaseRef == p.BaseRef {
 		repositoryID, pullID := p.readinessPullIDs()
 		if repositoryID > 0 && pullID > 0 && held.RepositoryID == repositoryID && held.PullID == pullID {
 			return true, tx.Commit(ctx)
@@ -581,7 +603,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			fence = &windowReadinessFence{Head: o.Head}
 		}
 		if fence != nil {
-			if !newerHeld {
+			if !newerHeld && p.State == "OPEN" {
 				fence.apply(o, p, verified)
 			}
 			fence.applyChecks(o, recent)
@@ -594,7 +616,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if fence != nil {
 		fence.Retry = !covered && (invalidated != nil || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 	}
-	if o != nil && o.BaseRef != "" && o.Base != "" {
+	if p.State == "OPEN" && o != nil && o.BaseRef != "" && o.Base != "" {
 		moved, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt)
 		if err != nil {
 			return false, err
