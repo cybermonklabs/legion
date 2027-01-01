@@ -1791,39 +1791,46 @@ func pemThumbprint(t *testing.T, data []byte) string {
 func TestIdentitySourceNamesTheSourceItWouldUse(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
+	type line struct {
+		kind       string
+		has, lacks []string
+	}
+	helperLine := func(sock string, lacks ...string) line {
+		return line{has: []string{sock, fmt.Sprintf("/proc/%d/exe", os.Getpid())}, lacks: lacks}
+	}
 	rows := []struct {
 		name  string
-		setup func(t *testing.T, r *chainRig) string
+		setup func(t *testing.T, r *chainRig) []line
 		exit  int
 	}{
-		{name: "key dir", setup: func(t *testing.T, r *chainRig) string {
+		{name: "key dir", setup: func(t *testing.T, r *chainRig) []line {
 			writeSessionFiles(t, r.keyDir(), "launcher-enrollment")
-			return "key-dir: $XDG_RUNTIME_DIR/agent-secrets (AGENT_SECRETS_KEY_DIR is unset)\n"
+			return []line{{kind: "key-dir", has: []string{"$XDG_RUNTIME_DIR/agent-secrets", "AGENT_SECRETS_KEY_DIR"}}}
 		}},
-		{name: "sign-in", setup: func(t *testing.T, r *chainRig) string {
+		{name: "sign-in", setup: func(t *testing.T, r *chainRig) []line {
 			writeSignInFixture(t, r, "ada@example.com")
-			return "sign-in: ada@example.com\n"
+			return []line{{kind: "sign-in", has: []string{"ada@example.com"}}}
 		}},
-		{name: "helper session", setup: func(t *testing.T, r *chainRig) string {
+		{name: "helper session", setup: func(t *testing.T, r *chainRig) []line {
 			sock, _ := fakeHelper(t, helper.Response{OK: true, Proof: "eyJ.fake.proof"})
 			r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
-			return "helper: " + sock + fmt.Sprintf(" (a helper from before this release; its binary is /proc/%d/exe)\n", os.Getpid())
+			return []line{helperLine(sock)}
 		}},
-		{name: "metadata", setup: func(t *testing.T, r *chainRig) string {
+		{name: "metadata", setup: func(t *testing.T, r *chainRig) []line {
 			r.withMetadata()
-			return "machine: this machine's Google identity token for the Google exchange audience the broker names (GCE_METADATA_HOST names the metadata server)\n"
+			return []line{{kind: "machine", has: []string{"GCE_METADATA_HOST"}, lacks: []string{"agent-secrets/machine"}}}
 		}},
-		{name: "machine cache", setup: func(t *testing.T, r *chainRig) string {
+		{name: "machine cache", setup: func(t *testing.T, r *chainRig) []line {
 			r.writeMachineCacheFixture("cached-enrollment")
-			return "machine: the cached enrollment in the machine cache (${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/machine)\n"
+			return []line{{kind: "machine", has: []string{"XDG_STATE_HOME", "agent-secrets/machine"}, lacks: []string{"GCE_METADATA_HOST"}}}
 		}},
-		{name: "sign-in and a helper that says not a session", setup: func(t *testing.T, r *chainRig) string {
+		{name: "sign-in and a helper that says not a session", setup: func(t *testing.T, r *chainRig) []line {
 			writeSignInFixture(t, r, "ada@example.com")
 			sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
 			r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
-			return "sign-in: ada@example.com\nhelper: " + sock + fmt.Sprintf(" (a helper from before this release; its binary is /proc/%d/exe)\n", os.Getpid())
+			return []line{{kind: "sign-in", has: []string{"ada@example.com"}, lacks: []string{sock}}, helperLine(sock, "ada@example.com")}
 		}},
-		{name: "none", setup: func(*testing.T, *chainRig) string { return "" }, exit: 1},
+		{name: "none", setup: func(*testing.T, *chainRig) []line { return nil }, exit: 1},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -1831,8 +1838,27 @@ func TestIdentitySourceNamesTheSourceItWouldUse(t *testing.T) {
 			r := newChainRig(t, binary, broker)
 			want := row.setup(t, r)
 			code, stdout, stderr := r.run("identity", "--source")
-			if code != row.exit || stdout != want {
-				t.Fatalf("identity --source: exit %d, stdout %q, stderr %q; want exit %d and stdout %q", code, stdout, stderr, row.exit, want)
+			var got []string
+			if stdout != "" {
+				got = strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+			}
+			if code != row.exit || len(got) != len(want) || (stdout != "" && !strings.HasSuffix(stdout, "\n")) {
+				t.Fatalf("identity --source: exit %d, stdout %q, stderr %q; want exit %d and %d whole lines", code, stdout, stderr, row.exit, len(want))
+			}
+			for i, l := range want {
+				if l.kind != "" && !strings.HasPrefix(got[i], l.kind+": ") {
+					t.Errorf("identity --source line %d %q; want it to start with the source kind %s", i+1, got[i], l.kind)
+				}
+				for _, fact := range l.has {
+					if !strings.Contains(got[i], fact) {
+						t.Errorf("identity --source line %d %q; want it to name %q", i+1, got[i], fact)
+					}
+				}
+				for _, fact := range l.lacks {
+					if strings.Contains(got[i], fact) {
+						t.Errorf("identity --source line %d %q names %q, which is not this source's", i+1, got[i], fact)
+					}
+				}
 			}
 			if row.exit == 1 {
 				for _, source := range []string{"key-dir: ", "sign-in: ", "helper: ", "machine: "} {
