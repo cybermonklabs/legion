@@ -56,7 +56,7 @@ func TestTheOperatorEndsASignInWhileDispatchIsAway(t *testing.T) {
 	if status, body := plain.postJSON(t, "/v1/person-signins/"+id+"/revoke", map[string]any{"person": person}, operator); status != http.StatusOK || body["state"] != "revoked" {
 		t.Fatalf("the operator's revoke of the sign-in = %d %v, want 200 revoked", status, body)
 	}
-	broker.AwaitRecord(t, "person sign-in revocation relayed", map[string]any{"caller": "operator@" + pathOperator, "person": person, "signin": id})
+	broker.AwaitRecord(t, "person sign-in revoked", map[string]any{"caller": "operator@" + pathOperator, "person": person, "signin": id})
 
 	if status, body := plain.introspect(t, token, accountToken(t, cluster, clusterKey, listenerAccount)); status != http.StatusOK || body["active"] != false {
 		t.Errorf("introspection of the ended sign-in's token = %d %v, want 200 with the token not live", status, body)

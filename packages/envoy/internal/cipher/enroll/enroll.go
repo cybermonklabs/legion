@@ -1641,16 +1641,20 @@ func (s *Service) RevokeReusedCredential(ctx context.Context, tx pgx.Tx, id stri
 	return err
 }
 
-func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor string) (int, error) {
+func revokedBy(person, operator, what string) (actor, reason string) {
+	if operator != "" {
+		return record.OperatorActor(operator), "the operator revoked " + what
+	}
+	return record.HumanActor(person), "the person revoked " + what
+}
+
+func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, operator string) (int, error) {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	reason := "the person revoked this machine's sign-in"
-	if strings.HasPrefix(actor, record.OperatorActor("")) {
-		reason = "the operator revoked this machine's sign-in"
-	}
+	actor, reason := revokedBy(person, operator, "this machine's sign-in")
 	_, ended, err := s.endSignIn(ctx, tx, id, person, actor, reason)
 	if err != nil {
 		return 0, err
