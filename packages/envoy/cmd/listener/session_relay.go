@@ -3758,7 +3758,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		header.Del(bus.RelayHeaderGap)
 		header.Del(bus.RelayHeaderGapReason)
 		var withoutGap *bus.MessageTooLargeError
-		if err := m.delivery.publishRelayFrame(ctx, out, bound); !errors.As(err, &withoutGap) {
+		if err := publish(ctx, out, bound); !errors.As(err, &withoutGap) {
 			return err == nil, err
 		}
 		putBack()
