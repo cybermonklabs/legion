@@ -145,7 +145,12 @@ export interface ThreadTurn {
   readonly note?: TurnNote;
 }
 
-export type TurnActions = (turn: ThreadTurn) => ReactNode;
+type DrawSuggestion = (comment: CommentWithTrees) => ReactNode;
+
+export interface TurnActions {
+  readonly acts: (turn: ThreadTurn) => ReactNode;
+  readonly suggestion: DrawSuggestion;
+}
 
 interface SubjectTurn {
   readonly id: string;
@@ -276,7 +281,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
   unread: boolean;
 }): ReactNode {
   const read = isRead(turn);
-  const actions = read ? turnActions?.(turn) : undefined;
+  const actions = read ? turnActions?.acts(turn) : undefined;
   const note = read ? turn.note : undefined;
   const drawnNote =
     note === undefined ? undefined : "live" in note ? (
@@ -794,7 +799,11 @@ function CommentThreadBody({
       openAtFirstUnread={openAtFirstUnread}
       owner={owner}
       replies={replies}
-      root={root === undefined ? undefined : commentTurn(root, thread.thread_id)}
+      root={
+        root === undefined
+          ? undefined
+          : commentTurn(root, thread.thread_id, turnActions?.suggestion)
+      }
       sending={sending}
       stale={
         failed === undefined || opening !== undefined
@@ -840,14 +849,20 @@ function CommentThreadBody({
 
 function CommentTurnNote({
   comment,
+  drawSuggestion,
   threadId,
 }: {
   readonly comment: CommentWithTrees;
+  readonly drawSuggestion?: DrawSuggestion | undefined;
   readonly threadId: string;
 }): ReactNode {
   return (
     <>
-      {comment.suggestion === null ? null : <TurnSuggestion comment={comment} />}
+      {drawSuggestion === undefined ? (
+        <TurnSuggestion comment={comment} />
+      ) : (
+        drawSuggestion(comment)
+      )}
       {threadMentionFailures(comment, { reads: [commentQuery(threadId).queryKey] })}
     </>
   );
@@ -872,7 +887,11 @@ function rootOfRow(thread: MyReplyThreadRow): RootOfRow | undefined {
   };
 }
 
-function commentTurn(comment: CommentWithTrees, threadId: string): ThreadTurn {
+function commentTurn(
+  comment: CommentWithTrees,
+  threadId: string,
+  drawSuggestion?: DrawSuggestion
+): ThreadTurn {
   return {
     author: comment.author,
     body: comment.body,
@@ -884,7 +903,7 @@ function commentTurn(comment: CommentWithTrees, threadId: string): ThreadTurn {
     kind: "comment",
     questionDocument: comment.question_document,
     tree: comment.body_tree,
-    note: { comment, threadId },
+    note: { comment, drawSuggestion, threadId },
   };
 }
 

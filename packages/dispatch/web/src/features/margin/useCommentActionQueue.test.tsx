@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import type { AcceptSuggestionResponse } from "@legion/contracts";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -12,10 +12,42 @@ import { leftOpenBy } from "../writes/keyed-write";
 import {
   type CommentActionFailure,
   LOST_ACCEPT_WORDS,
+  offeredActions,
   useCommentActionQueue,
 } from "./useCommentActionQueue";
 
 const KEY = ["comments", "CORE-1"];
+
+const OPEN = {
+  anchor: {
+    artifact_id: "spec",
+    block_id: "b",
+    mark_id: "m",
+    orphaned: false,
+    quote: "Friday",
+    version: 1,
+  },
+  resolved: false,
+  suggestion: { accepted: null, replace_with: "Monday" },
+} as const;
+
+test("an open suggestion offers Accept with its sentence alone, or while its Accept is pending", () => {
+  const sentence = {
+    after: ".",
+    before: "It runs on ",
+    kind: "replace",
+    marked: "Friday",
+  } as const;
+  expect(offeredActions(OPEN, undefined, sentence)).toEqual(["accept", "reject"]);
+  expect(offeredActions(OPEN, undefined, undefined)).toEqual(["reject"]);
+  expect(offeredActions(OPEN, undefined, undefined, { kind: "accept", sent: false })).toEqual([
+    "accept",
+    "reject",
+  ]);
+  expect(offeredActions(OPEN, undefined, undefined, { kind: "reject", sent: true })).toEqual([
+    "reject",
+  ]);
+});
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -149,8 +181,8 @@ test("an Accept the server answers with its new text lost says so for that comme
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const accept = spyOn(api, "acceptComment")
-    .mockResolvedValueOnce({ id: "kept", lost: false } as Comment & { lost: boolean })
-    .mockResolvedValueOnce({ id: "gone", lost: true } as Comment & { lost: boolean });
+    .mockResolvedValueOnce({ id: "kept", lost: false } as AcceptSuggestionResponse)
+    .mockResolvedValueOnce({ id: "gone", lost: true } as AcceptSuggestionResponse);
   const hook = renderHook(() => useCommentActionQueue({ comments: undefined, issue: "CORE-1" }), {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -178,7 +210,7 @@ test("a lost Accept's notice stands while an act queued before its answer runs a
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  const accepted = Promise.withResolvers<Comment & { lost: boolean }>();
+  const accepted = Promise.withResolvers<AcceptSuggestionResponse>();
   const resolved = Promise.withResolvers<Comment>();
   const accept = spyOn(api, "acceptComment").mockReturnValue(accepted.promise);
   const resolve = spyOn(api, "resolveComment").mockReturnValue(resolved.promise);
@@ -202,9 +234,7 @@ test("a lost Accept's notice stands while an act queued before its answer runs a
     expect(accept).toHaveBeenCalledTimes(1);
     expect(resolve).not.toHaveBeenCalled();
 
-    await act(async () =>
-      accepted.resolve({ id: "gone", lost: true } as Comment & { lost: boolean })
-    );
+    await act(async () => accepted.resolve({ id: "gone", lost: true } as AcceptSuggestionResponse));
     await tick(1_000, 100);
     expect(resolve).toHaveBeenCalledTimes(1);
     expect(notices(), "while the queued Resolve runs").toEqual([lost]);
@@ -232,7 +262,7 @@ test("two Accepts pressed one after the other that both lose their text each kee
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const accept = spyOn(api, "acceptComment").mockImplementation(
-    async (id) => ({ id, lost: true }) as Comment & { lost: boolean }
+    async (id) => ({ id, lost: true }) as AcceptSuggestionResponse
   );
   const hook = renderHook(() => useCommentActionQueue({ comments: undefined, issue: "CORE-1" }), {
     wrapper: ({ children }: { children: ReactNode }) => (
@@ -269,7 +299,7 @@ test("a queued act's failure stands beside a lost Accept's notice, and a press, 
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-    const accepted = Promise.withResolvers<Comment & { lost: boolean }>();
+    const accepted = Promise.withResolvers<AcceptSuggestionResponse>();
     const accept = spyOn(api, "acceptComment").mockReturnValue(accepted.promise);
     const resolve = spyOn(api, "resolveComment")
       .mockRejectedValueOnce(new ApiError(409, { error: "The comment changed." }))
@@ -284,7 +314,7 @@ test("a queued act's failure stands beside a lost Accept's notice, and a press, 
       await act(async () => hook.result.current.mutateItem({ id: "gone", kind: "accept" }));
       await act(async () => hook.result.current.mutateItem({ id: "other", kind: "resolve" }));
       await act(async () =>
-        accepted.resolve({ id: "gone", lost: true } as Comment & { lost: boolean })
+        accepted.resolve({ id: "gone", lost: true } as AcceptSuggestionResponse)
       );
       await tick(1_000, 100);
       const words = (id: string) => hook.result.current.actionFailures.get(id)?.message;

@@ -91,7 +91,10 @@ function client(): QueryClient {
   return queries;
 }
 
-async function drawnBody(turnActions?: TurnActions): Promise<HTMLElement> {
+const withActs = (acts: TurnActions["acts"]): TurnActions => ({ acts, suggestion: () => null });
+
+async function drawnBody(acts?: TurnActions["acts"]): Promise<HTMLElement> {
+  const turnActions = acts === undefined ? undefined : withActs(acts);
   serveThread();
   const tree: ReactNode = (
     <MemoryRouter>
@@ -156,7 +159,7 @@ test("the pane hands its turn actions to the thread it draws", async () => {
   render(
     <MemoryRouter>
       <QueryClientProvider client={client()}>
-        <ThreadPane thread={THREAD} turnActions={(turn) => <span>Pin {turn.id}</span>} />
+        <ThreadPane thread={THREAD} turnActions={withActs((turn) => <span>Pin {turn.id}</span>)} />
       </QueryClientProvider>
     </MemoryRouter>
   );

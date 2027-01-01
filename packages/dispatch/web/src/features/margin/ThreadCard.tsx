@@ -1,10 +1,10 @@
 import { Button, TextButton } from "@legion/design/ui";
 import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Actor } from "../../api/types";
-import { ownStopOf } from "../../components/focus-place";
+import { focusOwnStop, ownStopOf, useFocusLossOwner } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { Pill } from "../../components/Pill";
@@ -54,8 +54,14 @@ import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { marginReplySendKey, useMargin } from "./margin-context";
+import type { MarkedSentence } from "./open-sentences";
 import { SuggestionDiff } from "./SuggestionDiff";
-import { type CommentActionFailure, offeredActions } from "./useCommentActionQueue";
+import { SuggestionDocumentLink, SuggestionSentence } from "./SuggestionSentence";
+import {
+  type CommentActionFailure,
+  type PendingAction,
+  useOfferedActions,
+} from "./useCommentActionQueue";
 import {
   composerOwner,
   type MarginItemAction,
@@ -87,12 +93,13 @@ export interface ThreadCardProps {
   onToggle(): void;
   onQuoteReply?: ((blocks: readonly string[]) => void) | null;
   owner: MarginOwner;
-  pendingAction: boolean;
+  pendingAction: PendingAction | undefined;
   renderDeliveries?(comment: ThreadComment): ReactNode;
   reopenControl?: string;
   reply?: MarginReply;
   replyBoxRef?: RefCallback<HTMLElement>;
   replyMutationKey?: MutationKey;
+  showDocumentLink?: boolean;
   showReference?: boolean;
   pulseOrphanBlock?: boolean;
   selected?: boolean;
@@ -147,6 +154,8 @@ function CommentBody({
   comment,
   elementTiming,
   owner,
+  sentence,
+  sentenceId,
   showOrphan,
   showReference,
 }: {
@@ -154,6 +163,8 @@ function CommentBody({
   comment: ThreadComment;
   elementTiming?: string;
   owner: MarginOwner;
+  sentence?: MarkedSentence | undefined;
+  sentenceId?: string;
   showOrphan: boolean;
   showReference: boolean;
 }): ReactNode {
@@ -211,7 +222,11 @@ function CommentBody({
       ) : null}
       {suggestion !== null && anchor !== null ? (
         <div className="space-y-1 font-mono text-xs">
-          <SuggestionDiff clamp={false} quote={anchor.quote} suggestion={suggestion} />
+          {sentence === undefined || sentenceId === undefined ? (
+            <SuggestionDiff clamp={false} quote={anchor.quote} suggestion={suggestion} />
+          ) : (
+            <SuggestionSentence id={sentenceId} sentence={sentence} suggestion={suggestion} />
+          )}
           {comment.body === "Suggested replacement." ? null : (
             <div className={`font-sans ${textSecondaryOnSurface}`}>
               <PostBody
@@ -393,6 +408,7 @@ export function ThreadCard({
   onQuoteReply,
   owner,
   selected = false,
+  showDocumentLink = true,
   showReference = true,
   pendingAction,
   pulseOrphanBlock = true,
@@ -438,7 +454,15 @@ export function ThreadCard({
       : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
   const foldedWords = proseHasWords || showSuggestionDiff;
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
-  const offered = isClosed ? [] : offeredActions(root, actionFailure);
+  const pending = pendingAction !== undefined;
+  const offer = useOfferedActions(root, actionFailure, pendingAction);
+  const offered = isClosed ? [] : offer.actions;
+  const sentence = isClosed ? undefined : offer.sentence;
+  const sentenceId = useId();
+  const documentLink =
+    showDocumentLink && offered.includes("reject") && !offered.includes("accept") ? (
+      <SuggestionDocumentLink comment={root} owner={owner} />
+    ) : null;
   const resolutionLabel =
     rootSuggestion?.accepted === true
       ? "Accepted"
@@ -446,7 +470,7 @@ export function ThreadCard({
         ? "Rejected"
         : "Resolved";
   const decisionRead = useQuery({
-    enabled: expanded && terminalSuggestion && rootDeleted === null && !pendingAction,
+    enabled: expanded && terminalSuggestion && rootDeleted === null && !pending,
     queryKey:
       owner.kind === "issue"
         ? ["comments", owner.key, "suggestion-decision", root.id]
@@ -562,6 +586,14 @@ export function ThreadCard({
     return postDeletion(former) === null ? undefined : cardUnlessPressed(left);
   });
   const failureLeft = useFocusHandOff(cardUnlessPressed);
+  const acceptLeft = useFocusHandOff(cardUnlessPressed);
+  const decisions = useRef<HTMLSpanElement>(null);
+  useFocusLossOwner(decisions, () => {
+    const card = articleRef.current;
+    if (card === null) return false;
+    focusOwnStop(card);
+    return document.activeElement === card;
+  });
   const closeReply = (byReader: boolean) => {
     replyClosed.current = byReader;
     onToggle();
@@ -664,7 +696,7 @@ export function ThreadCard({
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the card exposes its expand/collapse state to the margin bridge */}
       <article
         aria-current={active ? "true" : undefined}
-        aria-busy={pendingAction || undefined}
+        aria-busy={pending || undefined}
         aria-expanded={expanded}
         className={`rounded-lg border p-3 text-sm shadow-sm ${
           active || hovered ? `${selectedCardBorder} ${selectedCardBg}` : card
@@ -716,15 +748,17 @@ export function ThreadCard({
           <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <Pill>Suggestion</Pill>
             {offered.includes("reject") ? (
-              <span className="flex items-center gap-2">
+              <span className="flex items-center gap-2" ref={decisions}>
                 {offered.includes("accept") ? (
                   <Button
+                    aria-describedby={sentence === undefined ? undefined : sentenceId}
                     aria-label="Accept suggestion"
                     onClick={(event) => {
                       armHeldClick(event);
                       onAction(root.id, "accept");
                     }}
-                    pending={pendingAction}
+                    pending={pending}
+                    ref={acceptLeft}
                     variant="success-outline"
                   >
                     Accept
@@ -736,7 +770,7 @@ export function ThreadCard({
                     armHeldClick(event);
                     onAction(root.id, "reject");
                   }}
-                  pending={pendingAction}
+                  pending={pending}
                   variant="danger-outline"
                 >
                   Reject
@@ -765,6 +799,8 @@ export function ThreadCard({
                   comment={root}
                   elementTiming={elementtiming}
                   owner={owner}
+                  sentence={sentence}
+                  sentenceId={sentenceId}
                   showOrphan
                   showReference={showReference}
                 />
@@ -788,7 +824,7 @@ export function ThreadCard({
                       armHeldClick(event);
                       onAction(root.id, "resolve");
                     }}
-                    pending={pendingAction}
+                    pending={pending}
                     variant="link"
                   >
                     Resolve
@@ -805,11 +841,12 @@ export function ThreadCard({
                     Reply
                   </Button>
                 ) : null}
-                {!isClosed && pendingAction ? (
+                {!isClosed && pending ? (
                   <span className={`text-xs ${textMutedOnSurfaceMuted}`} role="status">
                     Saving…
                   </span>
                 ) : null}
+                {documentLink}
               </div>
             )}
             {terminalSuggestion ? (
@@ -938,12 +975,21 @@ export function ThreadCard({
                       </p>
                     ) : null}
                     <span className="block space-y-1 font-mono text-xs">
-                      <SuggestionDiff
-                        clamp
-                        firstText={!proseHasWords}
-                        quote={root.anchor?.quote}
-                        suggestion={rootSuggestion}
-                      />
+                      {sentence === undefined ? (
+                        <SuggestionDiff
+                          clamp
+                          firstText={!proseHasWords}
+                          quote={root.anchor?.quote}
+                          suggestion={rootSuggestion}
+                        />
+                      ) : (
+                        <SuggestionSentence
+                          firstText={!proseHasWords}
+                          id={sentenceId}
+                          sentence={sentence}
+                          suggestion={rootSuggestion}
+                        />
+                      )}
                     </span>
                   </>
                 ) : root.anchor === null ? null : (
@@ -979,17 +1025,18 @@ export function ThreadCard({
             </TextButton>
           </div>
         )}
+        {expanded || documentLink === null ? null : <p className="mt-2">{documentLink}</p>}
         {keptReply}
         {keptReplyToDeleted}
         {keptReplyToDecided}
         {composerFirst ? null : replyComposer}
         {expanded ? null : renderDeliveries?.(root)}
-        {actionFailure === undefined ? null : (
+        {offer.failure === undefined ? null : (
           <div className="mt-2" ref={failureLeft}>
             <QueryError
-              message={actionFailure.message}
-              onRetry={actionFailure.retryable ? onRetryAction : undefined}
-              retrying={pendingAction}
+              message={offer.failure.message}
+              onRetry={offer.failure.retryable ? onRetryAction : undefined}
+              retrying={pending}
             />
           </div>
         )}

@@ -26,7 +26,7 @@ import { deliveryAttempts, replyRetry } from "../agents/attempts";
 import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
-import type { CommentActionFailure } from "../margin/useCommentActionQueue";
+import type { CommentActionFailure, PendingAction } from "../margin/useCommentActionQueue";
 import { type Thread as CommentThread, useMarginCommentEdit } from "../margin/useMarginItems";
 import { AgentName, type AgentPart, type AgentText, Avatar, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -530,7 +530,7 @@ export function CommentTurn({
   onPin: () => void;
   onReply: (target: ReplyTarget) => boolean;
   onRetryAction: () => void;
-  pendingAction: boolean;
+  pendingAction: PendingAction | undefined;
   pinned: boolean;
   register?: DwellRef;
   replyDisabled: boolean;
@@ -630,6 +630,7 @@ export function CommentTurn({
         pulseOrphanBlock={false}
         reopenControl="Expand thread"
         replyMutationKey={replySendKey}
+        showDocumentLink={false}
         showReference={false}
         renderDeliveries={(comment) => {
           const deliveries = deliveriesFor(comment.id);

@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { closeOpenDocument, openWithSentences } from "../../__tests__/open-sentence";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { Artifact, Comment } from "../../api/types";
@@ -107,7 +108,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           pinned: [],
           pinnedLoading: false,
           pinnedConversations: [],
-          pendingActionIds: new Set<string>(),
+          pendingActions: new Map(),
           pinnedIds: [],
           resolvedThreads: [],
           foldedAskCount: 0,
@@ -220,7 +221,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
               project: "CORE",
               slug: "design-notes",
             },
-            pendingActionIds: new Set<string>(),
+            pendingActions: new Map(),
             pinned: [],
             pinnedLoading: false,
             pinnedConversations: [],
@@ -361,7 +362,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
               needsYou: [],
               onSelectCard: () => {},
               openAskCount: 0,
-              pendingActionIds: new Set<string>(),
+              pendingActions: new Map(),
               pinned: [],
               pinnedLoading: false,
               pinnedConversations: [],
@@ -441,7 +442,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
   }
 });
 
-test("the standalone document phone sheet shows each suggestion's diff and Accept/Reject without opening the thread", async () => {
+test("the standalone document phone sheet shows each suggestion's sentence and Accept/Reject without opening the thread", async () => {
   const user = userEvent.setup();
   const suggestion = (id: string, replaceWith: string): Comment => ({
     anchor: {
@@ -469,6 +470,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
   });
   const first = suggestion("suggestion-1", "red");
   const second = suggestion("suggestion-2", "auburn");
+  openWithSentences(first, second);
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
     ({
@@ -537,7 +539,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
                 selections.push(key);
               },
               openAskCount: 0,
-              pendingActionIds: new Set<string>(),
+              pendingActions: new Map(),
               pinned: [],
               pinnedLoading: false,
               pinnedConversations: [],
@@ -593,7 +595,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
     expect(screen.queryByRole("dialog", { name: "Thread" })).not.toBeInTheDocument();
     const firstCard = screen.getByTestId(`margin-comment-${first.id}`);
     const secondCard = screen.getByTestId(`margin-comment-${second.id}`);
-    expect(firstCard.querySelector("ins")?.textContent).toBe("red");
+    expect(firstCard).toHaveTextContent("It reads removed brown added red in the text.");
     expect(secondCard.querySelector("ins")?.textContent).toBe("auburn");
     await user.click(within(secondCard).getByRole("button", { name: "Accept suggestion" }));
     expect(actions).toEqual([[second.id, "accept"]]);
@@ -601,6 +603,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
     expect(within(firstCard).getByRole("button", { name: "Reject suggestion" })).not.toBeNull();
   } finally {
     view.unmount();
+    closeOpenDocument();
     window.matchMedia = originalMatchMedia;
   }
 });
@@ -697,7 +700,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                   needsYou: [ask],
                   onSelectCard: () => {},
                   openAskCount: 1,
-                  pendingActionIds: new Set<string>(),
+                  pendingActions: new Map(),
                   pinned: [],
                   pinnedLoading: false,
                   pinnedConversations: [],

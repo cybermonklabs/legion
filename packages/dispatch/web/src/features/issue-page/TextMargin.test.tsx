@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import type { Comment } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,8 +8,12 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { closeOpenDocument, openWithSentences } from "../../__tests__/open-sentence";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
+import { issueQuery } from "../../api/queries";
+import type { Comment, IssueDetails } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { TextMargin } from "./TextMargin";
 import type { AddressedTextThread } from "./text-comment-landing";
 
@@ -277,6 +280,52 @@ function suggested(accepted: boolean | null): Comment {
     suggestion: { accepted, replace_with: "the export ledger" },
   });
 }
+
+test("beside a row, an undecided suggestion offers Reject and the link that opens its document in the tree's Conversation, and Accept only with its sentence", async () => {
+  const anchor = {
+    artifact_id: "spec",
+    block_id: "b",
+    mark_id: "m",
+    orphaned: false,
+    quote: "the ledger",
+    version: 1,
+  };
+  const choice = userPreferenceStorageKey("alice", "issue.page");
+  window.localStorage.setItem(choice, "outline");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(issueQuery("CORE-1").queryKey, {
+    artifacts: [{ id: "spec", issue_key: "CORE-1", kind: "doc", primary: true, slug: "spec" }],
+  } as IssueDetails);
+  const suggestion = { ...suggested(null), anchor };
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Margin landing={landingOn(suggestion, suggestion, [])} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const accept = () => screen.queryByRole("button", { name: "Accept suggestion" });
+  try {
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Open in document" })).toHaveAttribute(
+        "href",
+        "/issues/CORE-1/spec?comment=root-1&conversation=tree"
+      )
+    );
+    expect(screen.getByRole("button", { name: "Reject suggestion" })).toBeVisible();
+    expect(accept()).toBeNull();
+
+    openWithSentences(suggestion);
+    expect(accept()).toHaveAccessibleDescription(
+      "It reads removed the ledger added the export ledger in the text."
+    );
+    expect(screen.queryByRole("link", { name: "Open in document" })).toBeNull();
+  } finally {
+    closeOpenDocument();
+    view.unmount();
+    window.localStorage.removeItem(choice);
+  }
+});
 
 function answerDecision(accepted: boolean): void {
   answerRequests(

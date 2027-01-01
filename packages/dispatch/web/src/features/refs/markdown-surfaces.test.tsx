@@ -523,7 +523,7 @@ test("the margin's collapsed thread preview renders the root formatted on one li
         onRetryAction={() => {}}
         onToggle={() => {}}
         owner={{ key: "CORE-1", kind: "issue" }}
-        pendingAction={false}
+        pendingAction={undefined}
         savingCommentEditId={undefined}
         thread={thread}
         viewerLogin="alice"
@@ -707,7 +707,7 @@ const OLD_ADDRESS_TEXTS: readonly (readonly [string, ReactNode])[] = [
       onRetryAction={() => {}}
       onToggle={() => {}}
       owner={{ key: "CORE-1", kind: "issue" }}
-      pendingAction={false}
+      pendingAction={undefined}
       savingCommentEditId={undefined}
       thread={{
         anchor: null,
@@ -968,7 +968,7 @@ describe("a Dispatch picture on every surface", () => {
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           savingCommentEditId={undefined}
           thread={thread}
           viewerLogin="alice"

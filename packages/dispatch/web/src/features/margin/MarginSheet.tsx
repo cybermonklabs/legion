@@ -30,7 +30,7 @@ import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
 import type { AnsweredAsksFailure, PinnedAsksStatus } from "./useAnsweredAsks";
 import { useCardReturn } from "./useCardReturn";
-import type { CommentActionFailure } from "./useCommentActionQueue";
+import type { CommentActionFailure, PendingAction } from "./useCommentActionQueue";
 import { useMarginDialogReturn } from "./useMarginDialogReturn";
 import type {
   DecisionMarginItem,
@@ -83,7 +83,7 @@ export interface MarginSheetModel {
     needsYou: Ask[];
     onSelectCard: (id: string, blockID?: string) => void;
     openAskCount: number;
-    pendingActionIds: ReadonlySet<string>;
+    pendingActions: ReadonlyMap<string, PendingAction>;
     pinned: DispatchEvent[];
     pinnedLoading: boolean;
     pinnedAsksStatus?: PinnedAsksStatus | undefined;
@@ -167,7 +167,7 @@ export function MarginSheet({
       issuePending,
       keptDrafts,
       openAskCount,
-      pendingActionIds,
+      pendingActions,
       pinned,
       pinnedLoading,
       pinnedAsksStatus,
@@ -499,7 +499,7 @@ export function MarginSheet({
                 threadCard.pressed(key);
                 actions.onToggleThread(key);
               }}
-              pendingActionIds={pendingActionIds}
+              pendingActions={pendingActions}
               resolvedThreads={resolvedThreads}
               foldedAskCount={foldedAskCount}
               selectedItemId={selection.selectedItemId}
@@ -539,7 +539,7 @@ export function MarginSheet({
               }
               onToggle={sheet.closeThread}
               owner={owner}
-              pendingAction={pendingActionIds.has(phoneThread.key)}
+              pendingAction={pendingActions.get(phoneThread.key)}
               reply={sheet.reply}
               thread={phoneThread}
               viewerLogin={viewerLogin}

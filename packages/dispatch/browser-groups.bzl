@@ -1088,6 +1088,15 @@ BROWSER_SPLIT_SPECS = {
             2194,
         ],
     },
+    "e2e/suggestion-sentence.e2e.ts": {
+        "seconds": 45,
+        "size": "small",
+        "shards": [
+            2214,
+            2215,
+            2216,
+        ],
+    },
     "e2e/table-controls-interactions.e2e.ts": {
         "seconds": 455,
         "shards": [

@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { answerRequests } from "../../__tests__/network";
+import { closeOpenDocument, openWithSentences } from "../../__tests__/open-sentence";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import type { Comment } from "../../api/types";
@@ -96,7 +97,7 @@ function list(
           onSelect={() => {}}
           onToggle={() => {}}
           onToggleResolved={() => {}}
-          pendingActionIds={new Set()}
+          pendingActions={new Map()}
           resolvedThreads={[resolved]}
           foldedAskCount={0}
           showResolved={false}
@@ -340,6 +341,7 @@ test("a saving card is busy but every card's actions stay clickable", async () =
   const first = suggestion("first", "swift");
   const second = suggestion("second", "red");
   const actions: [string, string][] = [];
+  openWithSentences(first.root.comment, second.root.comment);
   const view = renderList({
     expandedThreadKey: first.key,
     markPlacements: new Map([
@@ -349,7 +351,7 @@ test("a saving card is busy but every card's actions stay clickable", async () =
     onAction: (id, action) => {
       actions.push([id, action]);
     },
-    pendingActionIds: new Set([first.key]),
+    pendingActions: new Map([[first.key, { kind: "accept", sent: true }]]),
     threads: [first, second],
   });
   try {
@@ -369,6 +371,7 @@ test("a saving card is busy but every card's actions stay clickable", async () =
     expect(actions).toEqual([["second", "accept"]]);
   } finally {
     view.unmount();
+    closeOpenDocument();
   }
 });
 

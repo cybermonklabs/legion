@@ -9,6 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { closeOpenDocument, openWithSentences } from "../../__tests__/open-sentence";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
@@ -58,6 +59,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   cleanup();
+  closeOpenDocument();
   resetPinState();
   jest.restoreAllMocks();
 });
@@ -95,7 +97,7 @@ function Actions({
   readonly turn: ThreadTurn;
 }): ReactNode {
   const actions = useThreadActions(ISSUE, thread);
-  return <div data-testid="actions">{actions === undefined ? "none" : actions(turn)}</div>;
+  return <div data-testid="actions">{actions === undefined ? "none" : actions.acts(turn)}</div>;
 }
 
 function drawActions(client: DispatchQueryClient, turn = turnOf(ROOT), thread = THREAD) {
@@ -183,8 +185,14 @@ test("a press begun on a pending Resolve and let go after the answer sends nothi
 test("an open suggestion offers Accept and Reject in place of Resolve, and each is sent for that comment", async () => {
   const user = userEvent.setup();
   const client = seeded(ANCHORED);
-  const accept = spyOn(api, "acceptComment").mockResolvedValue({ ...ANCHORED, lost: false });
+  const accept = spyOn(api, "acceptComment").mockResolvedValue({
+    ...ANCHORED,
+    before_version: null,
+    lost: false,
+    sentence: null,
+  });
   const reject = spyOn(api, "rejectComment").mockResolvedValue(ANCHORED);
+  openWithSentences(ANCHORED);
   drawActions(client, turnOf(ANCHORED));
   expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Accept suggestion" }));
@@ -217,6 +225,7 @@ test.each([
   async (name, root, write) => {
     const user = userEvent.setup();
     spyOn(api, write).mockRejectedValueOnce(new ApiError(409, { error: "The comment changed." }));
+    openWithSentences(ANCHORED);
     drawActions(seeded(root), turnOf(root));
     await user.click(screen.getByRole("button", { name }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed.");
@@ -239,7 +248,7 @@ function RevisitedActions({
   const actions = useThreadActions(ISSUE, THREAD);
   return (
     <section data-testid="inbox-pane-scroller" tabIndex={-1}>
-      <div key={visit}>{actions?.(turn)}</div>
+      <div key={visit}>{actions?.acts(turn)}</div>
     </section>
   );
 }
@@ -281,6 +290,7 @@ test("Discard of a refused act whose thread could not be read again focuses the 
     new ApiError(409, { error: "The comment changed." })
   );
   const client = seeded(ANCHORED);
+  openWithSentences(ANCHORED);
   await discardAfterRevisit(client, ANCHORED, "Accept suggestion", async () => {
     await expect(
       client.fetchQuery({
@@ -298,7 +308,7 @@ function SwitchedActions({ root }: { readonly root: Comment }): ReactNode {
   const actions = useThreadActions(ISSUE, { kind: "comment", thread_id: root.id } as MyReplyRow);
   return (
     <section data-testid="inbox-pane-scroller" tabIndex={-1}>
-      <div key={root.id}>{actions?.(turnOf(root))}</div>
+      <div key={root.id}>{actions?.acts(turnOf(root))}</div>
     </section>
   );
 }
@@ -482,7 +492,7 @@ const readAgain = (client: DispatchQueryClient, id = ROOT.id) =>
   act(async () => client.invalidateQueries({ queryKey: commentQuery(id).queryKey }));
 
 const actionsOffered = () =>
-  [...document.querySelectorAll("[data-inbox-turn-actions] button")].map(
+  [...document.querySelectorAll("[data-inbox-turn-actions] button:not([data-accept-place] *)")].map(
     (button) => button.getAttribute("aria-label") ?? button.textContent
   );
 
@@ -501,6 +511,7 @@ test("an Accept refused in the Threads tab because the suggestion was already de
   const accept = spyOn(api, "acceptComment").mockRejectedValue(
     new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
   );
+  openWithSentences(ANCHORED);
   drawPane(client);
   await user.click(await screen.findByRole("button", { name: "Accept suggestion" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(DECIDED_WORDS);
@@ -520,6 +531,7 @@ test("a read that shows what a stopped Accept left open takes its line away, and
   spyOn(api, "acceptComment").mockRejectedValue(
     new NetworkError(`/api/v1/comments/${ROOT.id}/accept`, new TypeError("Failed to fetch"))
   );
+  openWithSentences(ANCHORED);
   drawPane(client);
   const accept = await screen.findByRole("button", { name: "Accept suggestion" });
   const turn = accept.closest<HTMLElement>("[data-inbox-thread-turn]");
@@ -553,6 +565,7 @@ test("Enter on an Accept that is refused leaves the focus in the thread, and a s
   );
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
+    openWithSentences(ANCHORED);
     drawPane(client);
     const pressed = await screen.findByRole("button", { name: "Accept suggestion" });
     act(() => pressed.focus());
@@ -646,6 +659,7 @@ test("a refused Accept whose next read fails keeps the thread, its warning, and 
   spyOn(api, "acceptComment").mockRejectedValue(
     new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
   );
+  openWithSentences(ANCHORED);
   drawPane(client);
   await user.click(await screen.findByRole("button", { name: "Accept suggestion" }));
   await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
@@ -740,6 +754,7 @@ test("a suggestion that was already decided and could not be read again offers n
     new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
   );
   spyOn(api, "resolveComment").mockResolvedValue({ ...other, resolved: true });
+  openWithSentences(ANCHORED);
   const { rerender } = drawPane(client);
   await user.click(await screen.findByRole("button", { name: "Accept suggestion" }));
   await screen.findByText(NOT_REFRESHED);
@@ -1022,18 +1037,86 @@ test.each(["Pin", RETRY_RESOLVE])(
   }
 );
 
-test("a suggestion whose text the pane cannot place in its document shows its replacement in the root turn beside Accept", async () => {
-  const client = seeded(ANCHORED, { closed_at: null });
+const turnDrawn = async () => {
+  const reject = await screen.findByRole("button", { name: "Reject suggestion" });
+  const turn = reject.closest<HTMLElement>("[data-inbox-thread-turn]");
+  if (turn === null) throw new Error("Reject stands in no turn");
+  const acts = turn.querySelector("[data-inbox-turn-actions]");
+  return {
+    accept: screen.queryByRole("button", { name: "Accept suggestion" }),
+    acceptPlaces: acts?.querySelectorAll("[data-accept-place], [data-thread-act=accept]").length,
+    link: within(turn).queryByRole("link", { name: "Open in document" }),
+    reject,
+    turn,
+  };
+};
+
+const specHeld = (client: DispatchQueryClient) =>
+  act(() => {
+    client.setQueryData(issueQuery(ISSUE).queryKey, {
+      artifacts: [{ id: "spec", issue_key: ISSUE, kind: "doc", primary: true, slug: "spec" }],
+      closed_at: null,
+    } as IssueDetails);
+  });
+
+test("the root turn of an open suggestion offers Accept beside its sentence, else Reject with Accept's place kept and the link to a document that is not open", async () => {
+  const client = seeded({ ...ANCHORED, issue_key: ISSUE }, { closed_at: null });
   drawPane(client);
-  const accept = await screen.findByRole("button", { name: "Accept suggestion" });
-  const root = accept.closest<HTMLElement>("[data-inbox-thread-turn]");
-  if (root === null) throw new Error("Accept stands in no turn");
-  expect(root.getAttribute("data-inbox-thread-turn")).toBe(ROOT.id);
+  specHeld(client);
+  const closed = await turnDrawn();
+  expect(closed.turn.getAttribute("data-inbox-thread-turn")).toBe(ROOT.id);
   expect(document.querySelector("[data-inbox-pane-fallback]")).not.toBeNull();
-  const diff = within(root);
-  expect(root.querySelector("del")?.textContent).toBe("Mirror 1");
-  expect(root.querySelector("ins")?.textContent).toBe("Mirror 2");
-  expect(diff.getByRole("button", { name: "Reject suggestion" })).toBeTruthy();
+  expect(closed.turn.querySelector("del")?.textContent).toBe("Mirror 1");
+  expect(closed.turn.querySelector("ins")?.textContent).toBe("Mirror 2");
+  expect(closed).toMatchObject({ accept: null, acceptPlaces: 1 });
+  expect(closed.link).toHaveAttribute("href", `/issues/${ISSUE}/spec?comment=${ROOT.id}`);
+
+  openWithSentences({ anchor: { ...ANCHORED.anchor, mark_id: "another" } as Comment["anchor"] });
+  expect(await turnDrawn()).toMatchObject({ accept: null, acceptPlaces: 1, link: null });
+
+  openWithSentences(ANCHORED);
+  const open = await turnDrawn();
+  expect(open.accept).toHaveAccessibleDescription(
+    "It reads removed Mirror 1 added Mirror 2 in the text."
+  );
+  expect(open).toMatchObject({ acceptPlaces: 1, link: null });
+  expect(open.turn.querySelectorAll("del")).toHaveLength(1);
+});
+
+test("an Accept pressed by keyboard that fails after its sentence went leaves the focus on the turn, says so with no Retry, and its Discard goes back to the turn", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ANCHORED, { closed_at: null });
+  spyOn(api, "getComment").mockResolvedValue({ ...READ, comment: ANCHORED });
+  const answer = Promise.withResolvers<never>();
+  spyOn(api, "acceptComment").mockReturnValue(answer.promise);
+  const reject = spyOn(api, "rejectComment");
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    openWithSentences(ANCHORED);
+    drawPane(client);
+    const { accept, turn } = await turnDrawn();
+    act(() => accept?.focus());
+    await user.keyboard("{Enter}");
+    openWithSentences({ anchor: { ...ANCHORED.anchor, mark_id: "another" } as Comment["anchor"] });
+    expect(turn).toHaveTextContent("It reads removed Mirror 1");
+    expect(accept).toHaveFocus();
+
+    await act(async () => answer.reject(new ApiError(403, { error: "Not your thread." })));
+    await act(afterFrameAndTasks);
+    expect(accept?.isConnected).toBe(false);
+    expect(document.activeElement === turn).toBe(true);
+    expect(screen.getByRole("alert")).toHaveTextContent("Not your thread.");
+    expect(screen.queryByRole("button", { name: "Retry accepting the suggestion" })).toBeNull();
+
+    act(() => screen.getByRole("button", { name: "Discard" }).focus());
+    await user.keyboard("{Enter}");
+    await act(afterFrameAndTasks);
+    expect(document.activeElement === turn).toBe(true);
+    await user.keyboard("{Enter}");
+    expect(reject).not.toHaveBeenCalled();
+  } finally {
+    stopFocusFixup();
+  }
 });
 
 function drawNewThread(onClose: () => void): void {

@@ -308,6 +308,10 @@ But where a change fits into the document only without the links around its pict
 A suggestion shows the text it would remove and the text it would add. A person decides it:
 
 - **Accept suggestion** applies the change to the document.
+  The button stands beside the open document and in the **Threads** tab, under the sentence that it changes, with the words that go and the words that come marked.
+  The sentence follows the document while others write in it.
+  Accept is not there while the document's connection is lost, or after somebody has changed the suggestion's own words.
+  A card with no document beside it, as in the **Conversation** tab, has the link **Open in document** in its place.
   Dispatch refuses it where somebody has written other words between the suggestion's words, where the suggestion's text stands in several places, or where it has no place in the text any more.
   Reject it then, or make the suggestion again.
   Dispatch also refuses an accept that would remove a picture, a footnote reference, HTML, a divider or a block without text between the words.
