@@ -6,10 +6,10 @@
 
 --- a/packages/envoy/internal/cipher/policy/current.go
 +++ b/packages/envoy/internal/cipher/policy/current.go
-@@ -1646,8 +1646,7 @@
- 				return false
+@@ -1655,8 +1655,7 @@
  			}
  			cause.activation[check] = true
+ 		case cause.reread == "" && version != run.version && now.Sub(run.parkedAt) <= parkedCheckHourly:
 -		case now.Sub(run.triedAt) < parkedCheckEvery:
 -			return false
 +		// MUTANT: a parked check runs at every load and reread, with no hour between its tries.

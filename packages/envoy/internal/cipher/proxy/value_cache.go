@@ -686,11 +686,13 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 // under the version those values were read under it reads on from them, and checks again
 // storedRecheck later (grantValues.forWatch). They stay spent for requests, so the next request
 // that needs a value reads it, and mints it where it is minted, as valuesFor reads. A check that
-// fails is valuesFor's failed read: the values held are forgotten and the error is answered, for
-// the carried read to decide on (carryRead). A check under another version, and everything else
-// the values held do not serve - nothing held, a policy version that has moved, a name dropped since
-// the read - read the grant's values as a request does (valuesFor). Each call is a use of the
-// entry, as valuesFor's is.
+// fails answers its error, for the carried read to decide on (carryRead), and leaves the values
+// held and the last check where they are: the watch's next read checks the grant again, where a
+// values read would mint the scope's next token for no request, and a request reads the values for
+// itself whatever the entry holds. A check under another version, and everything else the values
+// held do not serve - nothing held, a policy version that has moved, a name dropped since the read
+// - read the grant's values as a request does (valuesFor). Each call is a use of the entry, as
+// valuesFor's is.
 func (s *Server) carriedValues(ctx context.Context, grant requests.AirlockConnection) (map[string]requests.AirlockSecret, error) {
 	// Read before the cache's lock is taken, as valuesFor reads it.
 	now := s.clock.Now()
@@ -724,7 +726,6 @@ func (s *Server) watchCheck(ctx context.Context, grant requests.AirlockConnectio
 	}
 	checked, err := s.grants.AirlockCheck(ctx, grant.GrantID)
 	if err != nil {
-		s.values.forget(held)
 		return nil, true, err
 	}
 	if !held.checkedAt(now, checked, drops) {

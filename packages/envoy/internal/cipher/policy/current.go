@@ -42,7 +42,8 @@ import (
 // Cloud KMS key version have failed: that check is then parked (ValueCheckParkedMessage), and a
 // load or reread that reads such a value still reads it and checks it at most once each
 // parkedCheckEvery (mayCheck), at once where a check of that App and key version passed elsewhere
-// in the process (Loader.ValueChecked), and Activate once more before the process serves. The value
+// in the process (Loader.ValueChecked) or where a load within parkedCheckHourly of the park
+// publishes a new Version, and Activate once more before the process serves. The value
 // is decoded and dropped: it is never logged, counted by value or kept.
 type Current struct {
 	loader Loader
@@ -159,7 +160,8 @@ type appCheck struct{ app, keyVersion string }
 // appCheckRun is what Current knows of the checks of one appCheck since its last check that passed
 // or that GitHub refused: how many failed in a row (failed), the secrets whose own check of it
 // failed (names), and parkedAt, the moment the run reached appCheckFailures, zero until then.
-// triedAt is when its latest check began, and version the Version of the set Current published
+// triedAt is when its latest try began, a try being any check mayCheck let run but the first of a
+// secret outside names once the run parked, and version the Version of the set Current published
 // then.
 type appCheckRun struct {
 	failed   int
@@ -174,10 +176,12 @@ const (
 	// before Current parks that check (mayCheck, ValueCheckParkedMessage).
 	appCheckFailures = 3
 	// parkedCheckEvery is the least time from one check of a parked App and key version to the
-	// next, but for Activate's re-check (recheckParked).
+	// next, but for a check that passed elsewhere, a load of a new Version within
+	// parkedCheckHourly of the park, and Activate's re-check (recheckParked).
 	parkedCheckEvery = time.Hour
 	// parkedCheckHourly is how long after the park any load or reread that reads the value checks
-	// it, once parkedCheckEvery has passed since its last check.
+	// it, once parkedCheckEvery has passed since its last check, and a load of a Version other
+	// than the one at its last check checks it at once.
 	parkedCheckHourly = 24 * time.Hour
 )
 
@@ -187,14 +191,15 @@ const (
 // store of the secret whose check failed last, app and kms_key_version what its value names, error
 // that check's failure, next_try the moment from which the first load or reread that reads the
 // value checks it again, and hourly_until the end of the parkedCheckHourly in which any load or
-// reread checks it, once each parkedCheckEvery. After that a staged broker's own load, a load of
-// another policy version or a reread of such a secret checks it, still once each
-// parkedCheckEvery at most, and Activate checks it once before the process serves. A load or
-// reread that reads it checks it at once, with no wait, when a check of the same App and key version
-// made elsewhere in the process, such as a release's mint, has passed since (Loader.ValueChecked),
-// which check asks GitHub nothing. A park writes one line: a try that fails after it writes none,
-// and a check that passes or that GitHub refuses ends the park.
-const ValueCheckParkedMessage = "broker: a github-app-kms secret's App check failed 3 times in a row and is parked: it is tried hourly from next_try until hourly_until, then on a staged load, a new policy version or a reread, at activation, and once another check of its App and key version passes"
+// reread checks it, once each parkedCheckEvery, and the first load of each new policy version
+// checks it at once. After that a staged broker's own load, a load of another policy version or a
+// reread of such a secret checks it, still once each parkedCheckEvery at most, and Activate checks
+// it once before the process serves. A load or reread that reads it checks it at once, with no
+// wait, when a check of the same App and key version made elsewhere in the process, such as a
+// release's mint, has passed since (Loader.ValueChecked), which check asks GitHub nothing. A park
+// writes one line: a try that fails after it writes none, and a check that passes or that GitHub
+// refuses ends the park.
+const ValueCheckParkedMessage = "broker: a github-app-kms secret's App check failed 3 times in a row and is parked: it is tried hourly from next_try and at each new policy version until hourly_until, then on a staged load, a new policy version or a reread, at activation, and once another check of its App and key version passes"
 
 // errCheckParked is what a value read comes to when the check of the App and key version its
 // github-app-kms value names is parked and no try is due (mayCheck), so no check ran: readValues
@@ -1621,14 +1626,17 @@ func appCheckOf(secretType, value string) (appCheck, bool) {
 
 // mayCheck reports whether the check of the App and key version check holds, for the secret name
 // whose value a read by cause found, runs now, and records the moment and the published set's
-// Version when it does. A check whose run has not parked runs, and so does the first of a secret
-// whose own check of it has not failed, since only its check refuses a secret the deployment does
-// not bind (secrets.ErrMintNotBound). Otherwise the check is parked. It runs at once where passed
-// says a check of the same App and key version passed elsewhere in the process since, which check
-// asks GitHub nothing. Else it runs at most once each parkedCheckEvery: at the first load or reread
-// within parkedCheckHourly of the park, and after that at a staged broker's load, a load whose
-// published Version differs from the one at its last check, or a reread of name; and at Activate's
-// re-check once, whenever its last check ran.
+// Version as the run's latest try when it does. A check whose run has not parked runs. So does the
+// first of a secret whose own check of it has not failed, since only its check refuses a secret the
+// deployment does not bind (secrets.ErrMintNotBound); it records no try, so a secret that asks
+// GitHub nothing moves no try of the parked check. Otherwise the check is parked. It runs at once
+// where passed says a check of the same App and key version passed elsewhere in the process since,
+// which check asks GitHub nothing, and at a load within parkedCheckHourly of the park whose
+// published Version differs from the one at its last try, so each new Version wakes one try. Else
+// it runs at most once each parkedCheckEvery: at the first load or reread within parkedCheckHourly
+// of the park, and after that at a staged broker's load, a load whose published Version differs
+// from the one at its last try, or a reread of name; and at Activate's re-check once, whenever its
+// last try ran.
 func (c *Current) mayCheck(check appCheck, name string, cause readCause, passed bool) bool {
 	now, version := c.now(), c.Get().Version
 	c.checksMu.Lock()
@@ -1646,11 +1654,15 @@ func (c *Current) mayCheck(check appCheck, name string, cause readCause, passed 
 				return false
 			}
 			cause.activation[check] = true
+		case cause.reread == "" && version != run.version && now.Sub(run.parkedAt) <= parkedCheckHourly:
 		case now.Sub(run.triedAt) < parkedCheckEvery:
 			return false
 		case now.Sub(run.parkedAt) > parkedCheckHourly && !c.staged.Load() && cause.reread != name && version == run.version:
 			return false
 		}
+	}
+	if !run.parkedAt.IsZero() && !run.names[name] {
+		return true
 	}
 	run.triedAt, run.version = now, version
 	return true
