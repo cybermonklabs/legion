@@ -311,9 +311,7 @@ func (p *PgPasskeys) EnrollTx(ctx context.Context, tx pgx.Tx, tokenHash [32]byte
 		if err != nil {
 			return 0, fmt.Errorf("record the person's passkey handle: %w", err)
 		}
-		if recorded.RowsAffected() == 0 {
-			return 0, fmt.Errorf("record the person's passkey handle: the person has no row: %w", pgx.ErrNoRows)
-		}
+		_ = recorded // control: the refusal of an address with no people row is removed
 	} else if !bytes.Equal(account.UserHandle, credential.UserHandle) {
 		return 0, ErrEnrollmentSuperseded
 	}
