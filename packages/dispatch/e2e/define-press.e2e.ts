@@ -340,9 +340,12 @@ for (const place of PLACES) {
         target.dispatchEvent(
           new KeyboardEvent("keydown", { ...key, bubbles: true, cancelable: true })
         );
+        const returnedAt = performance.now();
         select(find(root, after));
         return {
           keyAt,
+          returnedAt,
+          selectionChangedAt: performance.now(),
           proseMirror: { empty, from, to },
           target: {
             editable: target instanceof HTMLElement && target.isContentEditable,
@@ -377,6 +380,16 @@ for (const place of PLACES) {
     await expect(popover(page)).toHaveAttribute("aria-label", named(WORDS_AT_KEY));
     expect(await selectedWords(page), "the page's selection after the key").toBe(WORDS_AFTER_KEY);
     const openedAt = await page.evaluate(() => window.__definePressOpenedAt ?? null);
+    console.log(
+      "define-press-profile",
+      JSON.stringify({
+        place: place.name,
+        keyAt: pressed.keyAt,
+        returnedAt: pressed.returnedAt,
+        selectionChangedAt: pressed.selectionChangedAt,
+        openedAt,
+      })
+    );
     expect(openedAt, "when the page drew the popover").not.toBeNull();
     expect((openedAt ?? Number.POSITIVE_INFINITY) - pressed.keyAt).toBeLessThan(OPENS_WITHIN_MS);
     await page.keyboard.press("Escape");
