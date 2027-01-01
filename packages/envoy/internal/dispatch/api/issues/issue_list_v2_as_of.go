@@ -74,7 +74,7 @@ const (
 var issueProgressLateralV2AtCut = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from ` + issuekit.IssueCandidateChildren(`i.key`, `c.status, c.project_key`, `c`) + `
+		from ` + issuekit.IssueCandidateChildren(`i.key`, `c.status, c.project_key`, `c`, ``) + `
 		where ` + issueSeenV2("$19")("c") + `
 	) progress on true`
 

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"os"
@@ -12,14 +13,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 var (
 	buildLine   = regexp.MustCompile(`^[[:space:]]*//go:build`)
 	packageLine = regexp.MustCompile(`^[[:space:]]*package[[:space:]]`)
-	testFunc    = regexp.MustCompile(`^func[[:space:]]+(Test|Fuzz|Example)([^a-z][A-Za-z0-9_]*)?[[:space:]]*\(`)
-	funcPrefix  = regexp.MustCompile(`^func[[:space:]]+`)
-	funcRest    = regexp.MustCompile(`[[:space:]]*\(.*$`)
 	notTagChar  = regexp.MustCompile(`[^[:alnum:]_.]`)
 )
 
@@ -110,6 +110,8 @@ func taggedFiles(dir, tag string) ([]string, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	context := build.Default
+	context.BuildTags = []string{tag, "testhooks"}
 	var files []string
 	hasTests := false
 	for _, entry := range entries {
@@ -128,7 +130,13 @@ func taggedFiles(dir, tag string) ([]string, bool, error) {
 			}
 			continue
 		}
-		files = append(files, path)
+		built, err := context.MatchFile(dir, entry.Name())
+		if err != nil {
+			return nil, true, err
+		}
+		if built {
+			files = append(files, path)
+		}
 	}
 	if hasTests && len(files) == 0 {
 		return nil, true, fmt.Errorf("%s: no tests constrained by //go:build %s alone or with testhooks", dir, tag)
@@ -137,30 +145,49 @@ func taggedFiles(dir, tag string) ([]string, bool, error) {
 }
 
 func sequentialNames(path string) ([]string, error) {
-	names, err := testNames(path)
-	if err != nil {
-		return nil, err
-	}
 	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
 	}
 	testing := testingNames(file)
 	var sequential []string
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") || !slices.Contains(names, fn.Name.Name) {
-			continue
-		}
-		if !startsParallel(fn, testing) {
+	for _, fn := range declaredTests(file) {
+		if strings.HasPrefix(fn.Name.Name, "Test") && !startsParallel(fn, testing) {
 			sequential = append(sequential, fn.Name.Name)
 		}
 	}
 	return sequential, nil
 }
 
+func declaredTests(file *ast.File) []*ast.FuncDecl {
+	testing := testingNames(file)
+	var found []*ast.FuncDecl
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Type.TypeParams != nil || fn.Type.Results != nil || fn.Name.Name == "TestMain" {
+			continue
+		}
+		name := fn.Name.Name
+		_, test := testingParam(fn.Type, testing, "T")
+		_, fuzz := testingParam(fn.Type, testing, "F")
+		if named(name, "Test") && test || named(name, "Fuzz") && fuzz || named(name, "Example") && fn.Type.Params.NumFields() == 0 {
+			found = append(found, fn)
+		}
+	}
+	return found
+}
+
+func named(name, prefix string) bool {
+	rest, ok := strings.CutPrefix(name, prefix)
+	if !ok {
+		return false
+	}
+	first, _ := utf8.DecodeRuneInString(rest)
+	return rest == "" || !unicode.IsLower(first)
+}
+
 func startsParallel(fn *ast.FuncDecl, testing map[string]bool) bool {
-	param := testingT(fn.Type, testing)
+	param, _ := testingParam(fn.Type, testing, "T")
 	if param == nil || fn.Body == nil || len(fn.Body.List) == 0 {
 		return false
 	}
@@ -195,30 +222,30 @@ func testingNames(file *ast.File) map[string]bool {
 	return names
 }
 
-func testingT(fn *ast.FuncType, testing map[string]bool) *ast.Ident {
-	if fn.Params == nil || len(fn.Params.List) != 1 || len(fn.Params.List[0].Names) != 1 {
-		return nil
+func testingParam(fn *ast.FuncType, testing map[string]bool, typ string) (*ast.Ident, bool) {
+	if fn.Params == nil || len(fn.Params.List) != 1 || len(fn.Params.List[0].Names) > 1 {
+		return nil, false
 	}
 	star, ok := fn.Params.List[0].Type.(*ast.StarExpr)
 	if !ok {
-		return nil
+		return nil, false
 	}
-	switch typ := star.X.(type) {
+	switch t := star.X.(type) {
 	case *ast.SelectorExpr:
-		if pkg, ok := typ.X.(*ast.Ident); !ok || !testing[pkg.Name] || typ.Sel.Name != "T" {
-			return nil
+		if pkg, ok := t.X.(*ast.Ident); !ok || !testing[pkg.Name] || t.Sel.Name != typ {
+			return nil, false
 		}
 	case *ast.Ident:
-		if !testing["."] || typ.Name != "T" {
-			return nil
+		if !testing["."] || t.Name != typ {
+			return nil, false
 		}
 	default:
-		return nil
+		return nil, false
 	}
-	if name := fn.Params.List[0].Names[0]; name.Name != "_" {
-		return name
+	if names := fn.Params.List[0].Names; len(names) == 1 && names[0].Name != "_" {
+		return names[0], true
 	}
-	return nil
+	return nil, true
 }
 
 func constraintOf(path string) (string, error) {
@@ -242,22 +269,13 @@ func constraintOf(path string) (string, error) {
 }
 
 func testNames(path string) ([]string, error) {
-	file, err := os.Open(path)
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
 	var names []string
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if testFunc.MatchString(line) {
-			name := funcRest.ReplaceAllString(funcPrefix.ReplaceAllString(line, ""), "")
-			if name != "TestMain" {
-				names = append(names, name)
-			}
-		}
+	for _, fn := range declaredTests(file) {
+		names = append(names, fn.Name.Name)
 	}
-	return names, scanner.Err()
+	return names, nil
 }
