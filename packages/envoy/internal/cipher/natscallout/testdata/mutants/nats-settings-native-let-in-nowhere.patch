@@ -1,0 +1,15 @@
+# nats-settings-native-let-in-nowhere: the start takes settings that offer native where no servers let it in.
+# package: ./internal/cipher/config/
+# must fail: TestThePathsThatTodaysServersLetIn/legacy_while_native_is_let_in_nowhere
+--- a/packages/envoy/internal/cipher/config/nats.go
++++ b/packages/envoy/internal/cipher/config/nats.go
+@@ -180,9 +180,6 @@
+ 	if settings.URLs == nil {
+ 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
+ 	}
+-	if err := refuseNativeLetInNowhere(settings); err != nil {
+-		return NATSCallout{}, err
+-	}
+ 	list := func(raw string) []string {
+ 		return strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+ 	}

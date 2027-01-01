@@ -372,7 +372,7 @@ func (d Deps) answered(grant natsgrant.Permissions) natsgrant.Permissions {
 }
 
 func operatorNotHeldReason(user string) string {
-	return "operator_user_not_held: the user " + user + " is admitted only while the NATS writer hold is held, where its server's layout step places it"
+	return "operator_user_not_held: the user " + user + " gets in while the NATS writer hold is held, where its server's layout step places it, and outside a hold only as the operator of a store account on a server at the step native"
 }
 
 func operatorDecision(entry config.NATSService, user string, layout natslayout.Layout, phase natsgrant.OperatorPhase) (decision Decision, admitted bool, err error) {

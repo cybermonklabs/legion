@@ -1,0 +1,17 @@
+# nats-sets-old-program-refused-for-its-path: a program too old for its session's path counts as one on that path.
+# package: ./cmd/cipherd/
+# must fail: TestAProgramTooOldForNativeStillRegisters/a_request_that_names_legacy
+# package: ./internal/cipher/natscallout/
+# must fail: TestASetLetsInTheSessionsOfItsPathsAlone/told_native,_but_is_too_old
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -28,9 +28,6 @@
+ // none, or the stored one beside sessionpath.ProgramTooOld, and keeps the subscribes of legacy.
+ func pathTold(answer oauthwire.Introspection) sessionpath.Path {
+ 	told := sessionpath.LoginOf(answer).Told
+-	if told.Problem == sessionpath.ProgramTooOld {
+-		return sessionpath.Legacy
+-	}
+ 	return cmp.Or(told.Path, sessionpath.Legacy)
+ }
+ 
