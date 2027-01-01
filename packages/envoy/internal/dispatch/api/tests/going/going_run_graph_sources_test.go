@@ -57,7 +57,7 @@ func TestAnAnswerMadeFromALensIsKeptWhileItsReaderSeesTheLensAndItsAuthor(t *tes
 				}
 				authors[graphSourcesCarol], _ = signInAgain(t, w, graphSourcesCarol)
 			}
-			invoked := apitest.DispatchRequest(t, authors[tc.author], http.MethodPost, "/api/v1/issues/"+spec.Key+"/lenses", map[string]any{
+			invoked := apitest.DispatchRequest(t, authors[tc.author], http.MethodPost, "/api/v2/issues/"+spec.Key+"/lenses", map[string]any{
 				"on": "dispatch://" + spec.Key + "/spec", "kind": "trade-off", "verdict": "Keep one quay.", "findings": []string{"A second quay doubles the cost."},
 			}, "")
 			apitest.RequireCommandStatus(t, "invoke a lens on the spec", invoked, http.StatusCreated)
