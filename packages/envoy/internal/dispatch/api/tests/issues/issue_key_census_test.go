@@ -20,12 +20,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -408,7 +409,7 @@ func (u *unbornIssues) reachingCaller(t *testing.T, caller testserver.TourCaller
 	if caller.Token == "" || !told || len(answer.Projects) == 0 {
 		return caller
 	}
-	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 	twin := caller
 	twin.Token = caller.Token + "-person"
 	u.tour.BrokerSays(twin.Token, answer)
@@ -549,11 +550,8 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	seen := map[string]map[string]bool{}
 	var unclassified, unread, walkable []string
 	writes := 0
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range issueKeyWrites(slices.DeleteFunc(api.ServerRoutesForTest(served), testserver.MadeUp)) {
 		name := route.Method + " " + route.Pattern
-		if route.Method == http.MethodGet || route.AtSecondAddress() {
-			continue
-		}
 		writes++
 		classify := func(typeName, path, field, opaque string) {
 			if seen[typeName] == nil {
@@ -618,6 +616,21 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 		}
 	}
 	return wanted, read
+}
+
+func issueKeyWrites(table []core.ApiRouteForTest) []core.ApiRouteForTest {
+	return slices.DeleteFunc(core.RoutesAndEntries(table), func(route core.ApiRouteForTest) bool {
+		return route.Method == http.MethodGet || route.AtSecondAddress()
+	})
+}
+
+func TestTheIssueKeyCensusReadsAWriteThatOnlyACaseServes(t *testing.T) {
+	t.Parallel()
+	row := testserver.OnlyACaseOf(t, &api.ServerForTest{Server: &core.Server{}}, http.MethodPost, "/issues/{key}/comments")
+	writes := issueKeyWrites(requestkit.MountRowForTest(row))
+	if len(writes) != 1 || writes[0].Pattern != "/api/v2/_test/issues/{key}/comments" {
+		t.Errorf("the census reads %d writes of an address with one case, want the entry of the case: %+v", len(writes), writes)
+	}
 }
 
 func requestTypesOf(route core.ApiRouteForTest) []reflect.Type {

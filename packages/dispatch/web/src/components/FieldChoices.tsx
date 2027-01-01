@@ -1,20 +1,23 @@
-import { ListboxAction, useListbox } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
 import {
+  ListboxAction,
+  ListboxHead,
+  ListboxNote,
+  ListboxSearch,
+  useListbox,
+} from "@legion/design/ui";
+import {
+  type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
   useContext,
-  useEffect,
   useLayoutEffect,
   useRef,
 } from "react";
 
-import { usersQuery } from "../api/queries";
-import { ReferenceReadsHeld } from "../features/refs/reference-reads-held";
 import { foldPerson } from "../lib/fold-person";
-import { textMutedOnSurfaceMuted } from "../theme/shell-classes";
-import { ChoiceRows, FieldClear, FieldFailure, FieldSearch, useKeptFoot } from "./field-list";
+import { ChoiceRows, FieldClear, useKeptFoot } from "./field-list";
 import type { PickManyField, PickOneField } from "./field-menu";
+import { PeopleReads } from "./people-read";
 
 const ROW_KEYS: readonly string[] = ["ArrowDown", "ArrowUp", "Enter"];
 
@@ -32,15 +35,8 @@ interface Listed {
 
 function useListed(field: PickManyField | PickOneField): Listed {
   const rows = field.kind === "many" ? field.people : undefined;
-  const people = useQuery({
-    ...usersQuery(),
-    enabled: rows !== undefined,
-    subscribed: !useContext(ReferenceReadsHeld),
-  });
-  const { refetch } = people;
-  useEffect(() => {
-    if (rows !== undefined) void refetch({ cancelRefetch: false });
-  }, [refetch, rows]);
+  const usePeople = useContext(PeopleReads);
+  const people = usePeople(rows !== undefined);
   if (field.kind === "one") {
     return {
       error: null,
@@ -60,11 +56,11 @@ function useListed(field: PickManyField | PickOneField): Listed {
     };
   }
   return {
-    error: people.isError ? "Could not load the people list." : null,
-    loading: people.isPending ? "Loading people…" : undefined,
+    error: people.failed ? "Could not load the people list." : null,
+    loading: people.logins === undefined && !people.failed ? "Loading people…" : undefined,
     normalize: foldPerson,
-    options: rows((people.data ?? []).map(({ login }) => login)),
-    retry: () => void refetch(),
+    options: rows(people.logins ?? []),
+    retry: people.retry,
   };
 }
 
@@ -72,10 +68,12 @@ export function FieldChoices({
   close,
   field,
   listId,
+  typed,
 }: {
   readonly close: () => void;
   readonly field: PickManyField | PickOneField;
   readonly listId: string;
+  readonly typed?: string;
 }): ReactNode {
   const listed = useListed(field);
   const many = field.kind === "many";
@@ -88,7 +86,8 @@ export function FieldChoices({
     field.kind === "one"
       ? field.value === value
       : field.selected.some((picked) => listed.normalize(picked) === listed.normalize(value));
-  const optionId = (value: string) => `${listId}-${encodeURIComponent(value)}`;
+  const optionId = (value: string) => `${listId}-option-${encodeURIComponent(value)}`;
+  const startQuery = searchable ? typed : undefined;
   const {
     active,
     keys: walk,
@@ -103,13 +102,25 @@ export function FieldChoices({
       document.getElementById(optionId(value))?.scrollIntoView({ block: "nearest" }),
     onPick: (value) => pick(value),
     options: listed.options,
-    startOn: listed.options.find(chosen),
+    startOn: startQuery === undefined ? listed.options.find(chosen) : undefined,
+    startQuery,
   });
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const heldRow = useRef<Element | null>(null);
   useLayoutEffect(() => {
     (input.current ?? list.current)?.focus({ preventScroll: true });
   }, []);
+  useLayoutEffect(() => {
+    const held = heldRow.current;
+    if (held === null || held.isConnected) return;
+    heldRow.current = null;
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    (input.current ?? list.current)?.focus({ preventScroll: true });
+  });
+  const noteFocus = ({ target }: FocusEvent<HTMLDivElement>) => {
+    heldRow.current = target.getAttribute("role") === "option" ? target : null;
+  };
   const pick = (value: string) => {
     setActive(value);
     if (field.kind === "one") {
@@ -147,20 +158,23 @@ export function FieldChoices({
   return (
     <div className="pb-1" id={listId}>
       {searchable ? (
-        <FieldSearch
-          inline
-          input={{
-            "aria-activedescendant": active === undefined ? undefined : optionId(active),
-            "aria-controls": `${listId}-options`,
-            "aria-describedby": listed.error === null ? undefined : errorId,
-            "aria-label": field.searchLabel ?? field.label,
-            onChange: (event) => search(event.target.value),
-            onKeyDown: keys,
-            placeholder: field.searchLabel,
-            ref: input,
-            value: query,
-          }}
-        />
+        <ListboxHead htmlFor={`${listId}-search`} inline>
+          <ListboxSearch
+            aria-activedescendant={active === undefined ? undefined : optionId(active)}
+            aria-controls={`${listId}-options`}
+            aria-describedby={listed.error === null ? undefined : errorId}
+            aria-label={field.searchLabel ?? field.label}
+            id={`${listId}-search`}
+            onChange={(event) => {
+              search(event.target.value);
+              if (field.kind === "many") field.onQueryChange?.(event.target.value);
+            }}
+            onKeyDown={keys}
+            placeholder={field.searchLabel}
+            ref={input}
+            value={query}
+          />
+        </ListboxHead>
       ) : null}
       <ChoiceRows
         active={active}
@@ -173,6 +187,7 @@ export function FieldChoices({
           className: "outline-none",
           id: `${listId}-options`,
           multiple: many,
+          onFocus: noteFocus,
           onKeyDown: searchable ? undefined : keys,
           ref: list,
           tabIndex: searchable ? undefined : 0,
@@ -189,12 +204,11 @@ export function FieldChoices({
       />
       {listed.error === null ? null : (
         <>
-          <FieldFailure id={errorId} message={listed.error} />
+          <ListboxNote failed id={errorId}>
+            {listed.error}
+          </ListboxNote>
           {listed.retry === undefined ? null : (
-            <ListboxAction
-              className={`field-control w-full rounded-md px-3 text-left text-sm ${textMutedOnSurfaceMuted}`}
-              onClick={listed.retry}
-            >
+            <ListboxAction afterMark onClick={listed.retry}>
               Retry
             </ListboxAction>
           )}

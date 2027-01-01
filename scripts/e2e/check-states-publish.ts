@@ -191,8 +191,6 @@ async function recordResult(
     issue,
     "--check",
     check,
-    "--role",
-    "tester",
     "--verdict",
     verdict,
     "--commit",

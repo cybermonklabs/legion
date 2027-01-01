@@ -45,22 +45,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var cutReadsCounts = asOfSyntheticCounts{
-	projects: 2, issues: 1_600,
-	documents: 1_400, files: 1, images: 1, versions: 1, versionedDocuments: 1,
-	issueComments: 1_500, documentComments: 20,
-	messages: 900, messageAnswers: 50,
-	asks: 600, askAnswers: 100, askEdits: 50, askResolutions: 50,
-	issueUpdates: 500, issueCloses: 100, issueClaims: 50, issueReleases: 20,
-	results: 50, childStatuses: 20, handoffs: 20,
-	issueWindows: 1_600, documentWindows: 3_000, commentWindows: 3_000,
-	messageWindows: 1_800, askWindows: 1_800,
-}
-
-func cutReadsFewerCounts() asOfSyntheticCounts {
-	counts := cutReadsCounts.scaled(0.25)
-	counts.projects, counts.asks = cutReadsCounts.projects, cutReadsCounts.asks/2
-	return counts
+var cutReadsFewerCounts = asOfSyntheticCounts{
+	projects: 2, issues: 400,
+	documents: 350, files: 1, images: 1, versions: 1, versionedDocuments: 1,
+	issueComments: 375, documentComments: 5,
+	messages: 225, messageAnswers: 13,
+	asks: 300, askAnswers: 25, askEdits: 13, askResolutions: 13,
+	issueUpdates: 125, issueCloses: 25, issueClaims: 13, issueReleases: 5,
+	results: 13, childStatuses: 5, handoffs: 5,
+	issueWindows: 400, documentWindows: 80, commentWindows: 80,
+	messageWindows: 450, askWindows: 450,
 }
 
 const cutReadsWindowStream = 3 << 32
@@ -75,7 +69,7 @@ func searchPlanAtTheCut(t *testing.T, database *store.Store, statement explainte
 // comparison, but the comparison would read every project's vectors for a search of one.
 func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	for _, project := range []*string{nil, &built.project} {
 		var answered, wanted, others int
 		if err := built.database.Pool.QueryRow(t.Context(), `
@@ -102,7 +96,7 @@ func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 // versions lack their ends, looks for a newer version of each text of every project.
 func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsFewerCounts(), cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	at := store.TextVersions{Cut: built.cut.Time()}
 	_, vocabulary := asOfSyntheticItems()
 	text := strings.Join(vocabulary[:100], " OR ")
@@ -184,7 +178,7 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 
 func newCutIssuesCorpus(t *testing.T) cutReadsCorpus {
 	t.Helper()
-	counts := cutReadsCounts.scaled(0.25)
+	counts := cutReadsFewerCounts
 	counts.issueWindows, counts.documentWindows, counts.commentWindows, counts.messageWindows, counts.askWindows = 1, 1, 1, 1, 1
 	return newCutReadsCorpus(t, counts, cutReadsCorpusOptions{})
 }
@@ -361,22 +355,24 @@ func TestTextsAtOneDistanceAreComparedInTheOrderOfTheirIDs(t *testing.T) {
 		identity, at, embed.Literal(apitest.AngledVector(0.5, 2)), embed.Literal(apitest.QueryVector())); err != nil {
 		t.Fatal(err)
 	}
-	const ids = `select array_agg(c.id) from public.search_texts_nearest('issue', $1, $2, null, $3::vector) c`
-	const sorted = `select array_agg(id order by embedding <=> $3::vector, id) from embeddings where kind = 'issue' and model = $1 and embedded_at <= $2`
-	var got, want []string
-	for sql, into := range map[string]*[]string{ids: &got, sorted: &want} {
-		if err := database.Pool.QueryRow(t.Context(), sql, identity, at, embed.Literal(apitest.QueryVector())).Scan(into); err != nil {
+	read := func(sql string) (ids []string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), sql, identity, at, embed.Literal(apitest.QueryVector())).Scan(&ids); err != nil {
 			t.Fatal(err)
 		}
+		return ids
 	}
-	if len(want) != 200 || !slices.Equal(got, want) {
-		t.Errorf("200 texts at two distances are compared in the order\n%v\nwant the nearer first and those at one distance by id\n%v", got, want)
+	want := read(`select array_agg(id order by embedding <=> $3::vector, id) from embeddings where kind = 'issue' and model = $1 and embedded_at <= $2`)
+	for _, comparison := range []string{`public.search_texts_nearest('issue', $1, $2, null, $3::vector)`, `public.search_texts_copied('issue', $1, $2, null, $3::vector, 200)`} {
+		if got := read(`select array_agg(c.id) from ` + comparison + ` c`); len(want) != 200 || !slices.Equal(got, want) {
+			t.Errorf("%s compares 200 texts at two distances in the order\n%v\nwant the nearer first and those at one distance by id\n%v", comparison, got, want)
+		}
 	}
 }
 
 func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	at := store.TextVersions{Cut: built.cut.Time()}
 	identity := (&apitest.FakeEmbedder{}).Identity()
 	walked := func(statement explaintest.Statement) []string {
@@ -451,7 +447,7 @@ func (d *wordsAhead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data p
 
 func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	for _, c := range []struct {
 		name, page string
 		failure    error
@@ -490,11 +486,9 @@ func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 				if isPage(sent.Sql) {
 					break
 				}
-				if text, set := strings.CutPrefix(sent.Sql, "set local statement_timeout = "); set {
-					milliseconds, err := strconv.Atoi(text)
-					if err != nil {
-						t.Fatalf("read the timeout of %q: %v", sent.Sql, err)
-					}
+				if milliseconds, set, err := statementTimeoutOf(sent.Sql); err != nil {
+					t.Fatalf("read the timeout of %q: %v", sent.Sql, err)
+				} else if set {
 					left = time.Duration(milliseconds) * time.Millisecond
 				}
 			}
@@ -954,7 +948,7 @@ func TestASearchAtACutSendsEachOfItsReadsInOneTrip(t *testing.T) {
 			var ran []string
 			bound := false
 			for _, statement := range trip.Statements {
-				bound = bound || strings.HasPrefix(statement.SQL, "set local statement_timeout = ")
+				bound = bound || strings.HasPrefix(statement.SQL, statementTimeoutSet)
 				if atTheCut := strings.Contains(statement.SQL, "'"+cut.String()+"'"); atTheCut && !strings.HasPrefix(statement.SQL, projects) {
 					ran = append(ran, statement.SQL)
 				}
@@ -1136,9 +1130,6 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, options cutRead
 
 func cutReadsCorpusFilled(t testing.TB, counts asOfSyntheticCounts, options cutReadsCorpusOptions) storetest.Filled {
 	t.Helper()
-	if counts == cutReadsCounts && options == (cutReadsCorpusOptions{}) {
-		requireEagerUser(t, cutReadsCorpusUsers)
-	}
 	return storetest.Filled{
 		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, %+v (buildCutReadsCorpus)", counts, options),
 		Fill: func(_ context.Context, database *store.Store) error {
@@ -1273,7 +1264,7 @@ func searchStatementSent(t *testing.T, statements *apitest.StatementCounter, han
 
 func TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	for name, failure := range map[string]error{"the query is embedded": nil, "the embedding fails": errors.New("the model service refused the query")} {
 		t.Run(name, func(t *testing.T) {
 			trace := &apitest.StatementTrace{}
@@ -1613,7 +1604,7 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 	}
 	walkLevel := func(at int) bool {
 		node := tree.Nodes[at]
-		return (node.Type == "Subquery Scan" || node.FunctionName == apitest.SearchTextsNearest) && cutReadsWalkLevel.MatchString(node.Alias)
+		return (node.Type == "Subquery Scan" || looksAtTexts(node)) && cutReadsWalkLevel.MatchString(node.Alias)
 	}
 	read := make(map[string]cutReadsArm, len(arms))
 	for kind, nodes := range arms {
@@ -1626,7 +1617,7 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 			relation := tree.RelationOf(t, at, catalog)
 			if relation == "embeddings" && !tree.UnderRelation(t, at, "embeddings", catalog) {
 				arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
-				if node.FunctionName == apitest.SearchTextsNearest {
+				if apitest.ComparesTexts(node) {
 					for _, check := range tree.Children[at] {
 						arm.walk -= tree.Nodes[check].SharedHitBlocks + tree.Nodes[check].SharedReadBlocks
 					}

@@ -367,6 +367,8 @@ var (
 	wakeKeyGet          = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.wake-key"
 	checkpointKeyGet    = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.*"
 	checkpointOneKeyGet = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.0"
+	signKeys            = "$KV.envoy_fanout.sign.*"
+	signKeyGet          = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*"
 	notificationsDelete = "$JS.API.STREAM.MSG.DELETE.ENVOY_NOTIFICATIONS"
 	roleMailboxesPurge  = "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"
 	mailboxesDelete     = "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"
@@ -379,8 +381,6 @@ var (
 	readerRowsCreate    = "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-0"
 	readerLogReset      = "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-log-0"
 	dispatchOccupant    = natslayout.Occupant{Kind: natsgrant.KindDispatch, User: natscred.ServiceUser}
-	controlKeyGets      = "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"
-	operatorFanoutLane  = natsgrant.Permissions{Publish: []string{"notifications.envoy.control.fanout.zz"}, Subscribe: []string{natsgrant.OperatorInbox + ".>"}}
 )
 
 type verifierRow struct {
@@ -788,6 +788,25 @@ func verifierRows() []verifierRow {
 		{"fanout-leader-get-into-clients", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout")
 		}, RuleFanoutCrossing, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", false},
+		{"fanout-key-prefix-into-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$KV.envoy_fanout.>")
+		}, RuleFanoutCrossing, "$KV.envoy_fanout.>", false},
+		{"fanout-key-prefix-into-clients-first-hold", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "$KV.envoy_fanout.>")
+		}, RuleFanoutCrossing, "$KV.envoy_fanout.>", false},
+		{"fanout-key-get-prefix-into-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, fanoutStreamGet+".$KV.envoy_fanout.>")
+		}, RuleFanoutCrossing, fanoutStreamGet + ".$KV.envoy_fanout.>", false},
+		{"sign-keys-elsewhere", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, signKeys)
+		}, RuleFanoutCrossing, signKeys, false},
+		{"sign-key-get-elsewhere", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, signKeyGet)
+		}, RuleFanoutCrossing, signKeyGet, false},
+		{"sign-keys-from-another-exporter", containment, func(t *testing.T, in *Input) {
+			dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, signKeys)
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, signKeys)
+		}, RuleFanoutCrossing, signKeys, false},
 		{"fanout-direct-get-elsewhere", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, fanoutStreamGet)
 		}, RuleFanoutCrossing, fanoutStreamGet, false},
@@ -925,6 +944,21 @@ func verifierRows() []verifierRow {
 		{"planned-static-user-publishes-a-catchup-session", containment, func(_ *testing.T, in *Input) {
 			in.Grants[plannedStatic] = wideGrant()
 		}, RuleCatchupSessionPublish, "static/role-marker-collector", false},
+		{"static-user-asks-as-the-operator", firstHold, func(_ *testing.T, in *Input) {
+			in.Grants[wideStatic] = natsgrant.Permissions{Publish: []string{"envoy.catchup.v1.give_again.operator"}}
+		}, RuleCatchupOperatorPublish, "static/fixture-wide", false},
+		{"session-asks-as-the-operator", containment, func(_ *testing.T, in *Input) {
+			session := natslayout.Occupant{Kind: natslayout.KindSession}
+			grant := in.Grants[session]
+			grant.Publish = append(slices.Clone(grant.Publish), "envoy.catchup.v1.*.operator")
+			in.Grants[session] = grant
+		}, RuleCatchupOperatorPublish, "session/", false},
+		{"session-ends-a-list-as-the-move-tool", containment, func(_ *testing.T, in *Input) {
+			session := natslayout.Occupant{Kind: natslayout.KindSession}
+			grant := in.Grants[session]
+			grant.Publish = append(slices.Clone(grant.Publish), "envoy.catchup.v1.move_end.tool.ses_b")
+			in.Grants[session] = grant
+		}, RuleCatchupMoveEndPublish, "session/", false},
 		{"planned-static-user-names-no-consumer", containment, func(_ *testing.T, in *Input) {
 			in.Grants[plannedStatic] = natsgrant.Permissions{Publish: []string{notificationsCreate}}
 		}, RuleFiveTokenCreate, notificationsCreate, false},
@@ -987,6 +1021,12 @@ func verifierRows() []verifierRow {
 		{"residual-crossing", firstHold, func(t *testing.T, in *Input) {
 			importStream(t, &in.Layout, natslayout.JetStreamAccount, natslayout.ClientsAccount, "ordinary.x", natslayout.MapTo("notifications.envoy.kept.zz.x"))
 		}, RuleCaptureResidual, "notifications.envoy.kept.zz.x", false},
+		{"residual-service-crossing", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.kept.zz.x")
+		}, RuleCaptureResidual, "notifications.envoy.kept.zz.x", false},
+		{"residual-held-operator-grant", containment, func(t *testing.T, in *Input) {
+			in.Grants[natslayout.Occupant{Kind: natsgrant.KindOperator, User: natslayout.OperatorUser(natslayout.JetStreamAccount)}] = natsgrant.Permissions{Publish: []string{"notifications.envoy.kept.zz.x"}, Subscribe: []string{natsgrant.OperatorInbox + ".>"}}
+		}, RuleCaptureResidual, "", true},
 		{"residual-aimed-answer", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, releasedOperator, natslayout.JetStreamAccount)
 			in.Grants[releasedOperator] = natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}, Subscribe: []string{natsgrant.OperatorInbox + ".>"}}
@@ -1012,87 +1052,9 @@ func verifierRows() []verifierRow {
 		{"booking-delete-wide", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, "$JS.API.STREAM.MSG.DELETE.*")
 		}, RuleBookingImport, "$JS.API.STREAM.MSG.DELETE.*", false},
-		{"control-direct-get-in-dispatchs-grant", firstHold, func(t *testing.T, in *Input) {
-			grant, ok := in.Grants[dispatchOccupant]
-			require.True(t, ok, "the step's grants hold no %v", dispatchOccupant)
-			grant.Publish = append(slices.Clone(grant.Publish), controlKeyGets)
-			in.Grants[dispatchOccupant] = grant
-		}, RuleControlDirectGet, controlKeyGets, false},
-		{"control-direct-get-in-static-dispatch", firstHold, func(t *testing.T, in *Input) {
-			static := natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-dispatch"}
-			grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantDispatch)
-			grant.Publish = append(grant.Publish, controlKeyGets)
-			in.Grants[static] = grant
-			in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}
-		}, RuleControlDirectGet, controlKeyGets, false},
-		{"control-direct-get-into-clients", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, controlKeyGets)
-		}, RuleControlDirectGet, controlKeyGets, false},
-		{"control-direct-get-into-fanout", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, controlKeyGets)
-		}, RuleControlDirectGet, controlKeyGets, false},
-		{"control-direct-get-into-catchup-store", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.CatchupStoreAccount, natslayout.StoreAccount, controlKeyGets)
-		}, RuleControlDirectGet, controlKeyGets, false},
-		{"control-lane-row-dropped", containment, func(t *testing.T, in *Input) {
-			in.rows.families = slices.DeleteFunc(in.rows.families, func(f reviewed.Family) bool { return f.Pattern == "notifications.envoy.control.catchup.>" })
-		}, RuleFamilyCoverage, "notifications.envoy.control.>", false},
-		{"third-writer-under-catchup-lane", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, "notifications.envoy.control.catchup.zz")
-		}, RuleClassification, "notifications.envoy.control.catchup.>", false},
-		{"third-writer-under-fanout-lane", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.control.fanout.zz")
-		}, RuleClassification, "notifications.envoy.control.fanout.zz", false},
 		{"witness-route-excluded", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "notifications.envoy.catchup.witness")
 		}, RuleRouteExclusion, "notifications.envoy.catchup.witness", false},
-		{"catchup-lane-route-excluded", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "notifications.envoy.control.catchup.zz")
-		}, RuleRouteExclusion, "notifications.envoy.control.catchup.>", false},
-		{"fanout-lane-residual-operator-grant", containment, func(t *testing.T, in *Input) {
-			place(&in.Layout, releasedOperator, natslayout.StoreAccount)
-			in.Grants[releasedOperator] = operatorFanoutLane
-		}, RuleCaptureResidual, "notifications.envoy.control.fanout.zz", false},
-		{"fanout-lane-residual-crossing-first-hold", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.control.fanout.zz")
-		}, RuleCaptureResidual, "notifications.envoy.control.fanout.zz", false},
-		{"fanout-lane-residual-crossing", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "notifications.envoy.control.fanout.zz")
-		}, RuleCaptureResidual, "notifications.envoy.control.fanout.zz", false},
-		{"fanout-lane-residual-held-operator-grant", containment, func(t *testing.T, in *Input) {
-			in.Grants[natslayout.Occupant{Kind: natsgrant.KindOperator, User: natslayout.OperatorUser(natslayout.StoreAccount)}] = operatorFanoutLane
-		}, RuleCaptureResidual, "", true},
-	}
-	for _, get := range []struct{ label, subject string }{
-		{"key", "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.visibility"},
-		{"stream-level", "$JS.API.DIRECT.GET.ENVOY_CONTROL"},
-		{"any-stream", "$JS.API.DIRECT.GET.*.>"},
-		{"whole-api", "$JS.API.>"},
-	} {
-		rows = append(rows,
-			verifierRow{"control-direct-get-" + get.label + "-in-dispatchs-grant", firstHold, func(t *testing.T, in *Input) {
-				grant, ok := in.Grants[dispatchOccupant]
-				require.True(t, ok, "the step's grants hold no %v", dispatchOccupant)
-				grant.Publish = append(slices.Clone(grant.Publish), get.subject)
-				in.Grants[dispatchOccupant] = grant
-			}, RuleControlDirectGet, get.subject, false},
-			verifierRow{"control-direct-get-" + get.label + "-in-static-dispatch", firstHold, func(t *testing.T, in *Input) {
-				static := natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-dispatch"}
-				grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantDispatch)
-				grant.Publish = append(grant.Publish, get.subject)
-				in.Grants[static] = grant
-				in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}
-			}, RuleControlDirectGet, get.subject, false},
-		)
-		for _, into := range []struct{ label, account string }{
-			{"clients", natslayout.ClientsAccount},
-			{"fanout", natslayout.FanoutAccount},
-			{"catchup-store", natslayout.CatchupStoreAccount},
-		} {
-			rows = append(rows, verifierRow{"control-direct-get-" + get.label + "-into-" + into.label, containment, func(t *testing.T, in *Input) {
-				importService(t, &in.Layout, into.account, natslayout.StoreAccount, get.subject)
-			}, RuleControlDirectGet, get.subject, false})
-		}
 	}
 	return rows
 }

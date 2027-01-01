@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
@@ -52,13 +52,13 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 	}
 	kinds := []struct {
 		name, id, code string
-		record         wire.RecordResponse
+		record         cipherwire.RecordResponse
 	}{
-		{"machine login", strings.Repeat("a", 64), "ABCD-2345", wire.RecordResponse{Kind: "launcher_credential"}},
-		{"Dispatch sign-in", strings.Repeat("b", 64), "BCDF-2345", wire.RecordResponse{Kind: "launcher_credential", DispatchScopes: new([]string{"person"})}},
-		{wire.KindPersonSignInApprove, strings.Repeat("c", 64), "CDEF-2345", wire.RecordResponse{Kind: wire.KindPersonSignInApprove}},
+		{"machine login", strings.Repeat("a", 64), "ABCD-2345", cipherwire.RecordResponse{Kind: "launcher_credential"}},
+		{"Dispatch sign-in", strings.Repeat("b", 64), "BCDF-2345", cipherwire.RecordResponse{Kind: "launcher_credential", DispatchScopes: new([]string{"person"})}},
+		{cipherwire.KindPersonSignInApprove, strings.Repeat("c", 64), "CDEF-2345", cipherwire.RecordResponse{Kind: cipherwire.KindPersonSignInApprove}},
 	}
-	for _, route := range routes {
+	for _, route := range core.RoutesAndEntries(routes) {
 		name := route.Method + " " + route.Pattern
 		states, listed := credentialCreationRows[name]
 		if !listed {
@@ -85,7 +85,8 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 					kind.record.RecordID, kind.record.State = kind.id, "pending"
 					broker.BodyByRoute["POST /v1/machine-logins/lookup"] = apitest.AsJSON(t, kind.record)
 					before, beforeTokens := broker.Calls, tokens(t)
-					request := caller.Presenting(t, route.Method, target, token, body)
+					asked := testserver.AtPublicAddress(t, routes, route, target, body)
+					request := caller.Presenting(t, asked.Method, asked.Target, token, asked.Body)
 					request.Header.Set(contracts.IdempotencyKeyHeader, "refused-credential-write")
 					response := rig.Serve(request)
 					if response.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != apicode.BrowserSignInRequired.Name() {
@@ -94,7 +95,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 					if broker.Calls != before || tokens(t) != beforeTokens {
 						t.Error("the refused request reached the broker or wrote a personal token")
 					}
-					browser := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, route.Method, target, body, "", ""), apitest.BrokerTestPerson))
+					browser := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, asked.Method, asked.Target, asked.Body, "", ""), apitest.BrokerTestPerson))
 					assertPastBoxApproveGate(t, route, browser)
 				})
 			}
@@ -123,14 +124,20 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 	})
 	const member = "member@example.com"
 	testserver.SeedMember(t, rig.Database, rig.Deps, member, "full", "")
+	table := testserver.ServedRoutes(rig.Served)
 	for _, route := range testserver.ApproveRows(rig.Served) {
 		name := route.Method + " " + route.Pattern
 		if _, listed := credentialCreationRows[name]; listed {
 			continue
 		}
+		send := func(t *testing.T) *httptest.ResponseRecorder {
+			t.Helper()
+			asked := testserver.AtPublicAddress(t, table, route, apitest.RouteProbePath(route.Pattern), testserver.ApproveProbeBody(t, route))
+			return rig.Serve(caller.Presenting(t, asked.Method, asked.Target, token, asked.Body))
+		}
 		if requestkit.CallerRuleAuthForTest(route.Caller) == "sign-in" {
 			t.Run("sign-in only "+name, func(t *testing.T) {
-				response := rig.Serve(caller.Presenting(t, route.Method, apitest.RouteProbePath(route.Pattern), token, testserver.ApproveProbeBody(t, route)))
+				response := send(t)
 				if refused, code := testserver.AuthRefusal(response, route.Caller); !refused || code != "403 "+apicode.OAuthScopeRequired.V1Name() {
 					t.Errorf("box sign-in: %d %s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 				}
@@ -139,19 +146,18 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 		}
 		if route.Caller.Kind != core.CallerAdminApproveForTest {
 			t.Run("allowed "+name, func(t *testing.T) {
-				response := rig.Serve(caller.Presenting(t, route.Method, apitest.RouteProbePath(route.Pattern), token, testserver.ApproveProbeBody(t, route)))
-				assertPastBoxApproveGate(t, route, response)
+				assertPastBoxApproveGate(t, route, send(t))
 			})
 			continue
 		}
 		t.Run("refused "+name, func(t *testing.T) {
 			target := strings.ReplaceAll(apitest.RouteProbePath(route.Pattern), "{email}", member)
-			body := map[string]string{"member_kind": "full"}
-			response := rig.Serve(caller.Presenting(t, route.Method, target, token, body))
+			asked := testserver.AtPublicAddress(t, table, route, target, map[string]string{"member_kind": "full"})
+			response := rig.Serve(caller.Presenting(t, asked.Method, asked.Target, token, asked.Body))
 			if response.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != apicode.AdminRequired.Name() {
 				t.Fatalf("%s under the confirmed box token answered %d %s, want 403 ADMIN_REQUIRED", name, response.Code, response.Body.String())
 			}
-			browser := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, route.Method, target, body, "", ""), apitest.BrokerTestPerson))
+			browser := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, asked.Method, asked.Target, asked.Body, "", ""), apitest.BrokerTestPerson))
 			if browser.Code != http.StatusOK {
 				t.Fatalf("%s from %s's browser answered %d %s, want 200", name, apitest.BrokerTestPerson, browser.Code, browser.Body.String())
 			}

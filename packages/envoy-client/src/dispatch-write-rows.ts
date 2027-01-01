@@ -546,4 +546,16 @@ export const WRITE_ROWS = {
       ),
     })
   ),
+  recordCheckInReminder: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordCheckInReminder", () =>
+    z.looseObject({
+      reminder: z.looseObject({
+        id: z.string(),
+        due_at: z.string(),
+        recorded_at: z.string(),
+        message: z.string(),
+      }),
+      next_due_at: z.string(),
+      now: z.string(),
+    })
+  ),
 } satisfies Record<string, z.ZodType>;

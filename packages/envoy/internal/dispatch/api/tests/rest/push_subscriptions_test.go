@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -286,6 +287,61 @@ func TestPushSubscriptionStorageErrorsDoNotDiscloseDeviceCredentials(t *testing.
 		if strings.Contains(err.Error(), value) {
 			t.Fatal("the returned storage error disclosed a device credential")
 		}
+	}
+}
+
+func TestAPushSubscriptionWriteThatConflictsRunsAgainAndTellsNoDeviceCredential(t *testing.T) {
+	body := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
+	keys := body["keys"].(map[string]string)
+	for _, write := range []struct {
+		name, method, path, event, row string
+		conflicts, status              int
+		stored                         []string
+	}{
+		{"a registration that conflicts once", http.MethodPost, apitest.PushSubscriptionsPath, "insert", "new", 1, http.StatusOK, []string{apitest.PushTestEndpoint}},
+		{"a registration that conflicts each time", http.MethodPost, apitest.PushSubscriptionsPath, "insert", "new", 3, http.StatusServiceUnavailable, nil},
+		{"a removal that conflicts once", http.MethodDelete, apitest.PushSubscriptionsPath + "/" + apitest.PushTestEndpointID, "delete", "old", 1, http.StatusNoContent, nil},
+		{"a removal that conflicts each time", http.MethodDelete, apitest.PushSubscriptionsPath + "/" + apitest.PushTestEndpointID, "delete", "old", 3, http.StatusServiceUnavailable, []string{apitest.PushTestEndpoint}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			apitest.ExpectConflict(t)
+			logged := apitest.CaptureLog(t)
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{PushPublicKey: apitest.PushTestPublicKey, Logger: slog.Default()})
+			var sent any = body
+			if write.method == http.MethodDelete {
+				apitest.WantStatus(t, "push response", apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, body), http.StatusOK)
+				sent = nil
+			}
+			pushSQL(t, database, `create sequence push_writes`)
+			pushSQL(t, database, fmt.Sprintf(`create function conflict_on_push() returns trigger language plpgsql as $$
+				begin
+					if nextval('push_writes') <= %d then
+						raise exception using errcode = '40001', message = 'device ' || %[2]s.endpoint, detail = %[2]s.p256dh || ' ' || %[2]s.auth;
+					end if;
+					return %[2]s;
+				end
+			$$`, write.conflicts, write.row))
+			pushSQL(t, database, `create trigger conflict_on_push before `+write.event+` on push_subscriptions for each row execute function conflict_on_push()`)
+
+			response := apitest.PushTestRequest(t, handler, write.method, write.path, "alice", apitest.TestServerURL, sent)
+			if runs := apitest.CountRows(t, database, `select last_value from push_writes`); response.Code != write.status || runs != int64(min(write.conflicts+1, 3)) {
+				t.Fatalf("the write answered %d %s after %d runs, want %d after %d", response.Code, response.Body.String(), runs, write.status, min(write.conflicts+1, 3))
+			}
+			if write.status == http.StatusServiceUnavailable {
+				testserver.RequireWriteConflict(t, response, "")
+			}
+			if got := pushEndpoints(t, database, "alice"); !slices.Equal(got, write.stored) {
+				t.Errorf("stored endpoints = %v, want %v", got, write.stored)
+			}
+			if !strings.Contains(logged.String(), "a write met another in the database") {
+				t.Fatalf("the log holds no conflict, so it proves nothing:\n%s", logged.String())
+			}
+			for _, value := range []string{apitest.PushTestEndpoint, keys["p256dh"], keys["auth"]} {
+				if strings.Contains(logged.String(), value) || strings.Contains(response.Body.String(), value) {
+					t.Errorf("the log or the answer holds the device's text %q:\n%s\n%s", value, logged.String(), response.Body.String())
+				}
+			}
+		})
 	}
 }
 

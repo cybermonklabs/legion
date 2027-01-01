@@ -14,10 +14,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/cipherwire"
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -191,8 +191,8 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: conversations.CommentBodyV2ForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
 	{Row: conversations.CommentBodyBlockV2ForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
 	{Row: report.Facts{}, Field: "Body", Form: apitest.TreeHandoffFields, Mode: nil, Reads: "the run report reads and the workflow read", Only: nil},
-	{Row: report.PlanTask{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's plan and the finished plans of a project", Only: nil},
-	{Row: report.PlanTask{}, Field: "RolePrompt", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's plan and the finished plans of a project", Only: nil},
+	{Row: report.PlanTask{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's plan, the finished plans of a project and include=plan_facts of the issue lists", Only: nil},
+	{Row: report.PlanTask{}, Field: "RolePrompt", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's plan, the finished plans of a project and include=plan_facts of the issue lists", Only: nil},
 	{Row: report.AttemptPlanTask{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's attempts", Only: nil},
 	{Row: report.AttemptPlanTask{}, Field: "RolePrompt", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's attempts", Only: nil},
 	{Row: graph.LensReadForTest{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
@@ -288,8 +288,8 @@ var plainTextFields = []plainTextField{
 	{report.Facts{}, "Verdict", plainFixedWord},
 	{report.ReviewCheckReadiness{}, "Reason", plainProgramWords},
 	{report.TaskCheck{}, "Reason", plainProgramWords},
-	{wire.PendingEntry{}, "Reason", plainUndrawn},
-	{wire.LauncherCredentialResp{}, "Reason", plainUndrawn},
+	{cipherwire.PendingEntry{}, "Reason", plainUndrawn},
+	{cipherwire.LauncherCredentialResp{}, "Reason", plainUndrawn},
 	{core.IssueCloseRecord{}, "Reason", plainUndrawn},
 	{issues.IssueReadV2{}, "StartHoldReason", plainProgramWords},
 	{access.AgentStateRowForTest{}, "MachineLabel", plainProgramWords},
@@ -329,8 +329,8 @@ var plainTextFields = []plainTextField{
 	{deliverymodel.DeliverySettings{}, "LastError", plainProgramWords},
 	{goingplan.Row{}, "Reason", plainProgramWords},
 	{legion.HeldIssue{}, "Reason", plainProgramWords},
-	{apicheckins.CheckInViewForTest{}, "Prompt", plainUndrawn},
-	{apicheckins.CheckInReminderViewForTest{}, "Text", plainUndrawn},
+	{issues.CheckInView{}, "Prompt", plainUndrawn},
+	{issues.CheckInReminderView{}, "Text", plainUndrawn},
 	{apicheckins.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
 }
 
@@ -353,7 +353,7 @@ func plainTextProblems(fields []plainTextField) []string {
 		plain[row][entry.field] = entry
 		unreached[row.String()+"."+entry.field] = true
 	}
-	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})) {
 		shape := core.ApiRouteShapeForTest(route)
 		bodies := []any{shape.Response}
 		for _, answer := range shape.Also {
@@ -403,7 +403,7 @@ func TestEachTextOfAReadHasATreeOrAReason(t *testing.T) {
 		judged[reflect.TypeOf(entry.row).String()+"."+entry.field] = true
 	}
 	unjudged := map[string]string{}
-	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})) {
 		read := route.Method + " " + route.Pattern
 		if _, posted := storedTextReads[read]; route.Method != http.MethodGet && !posted {
 			continue
@@ -473,7 +473,11 @@ func walkAnswerObjects(row reflect.Type, walked map[reflect.Type]bool, visit fun
 	}
 	flatten(row)
 	visit(row, members, holders)
-	for _, member := range members {
+	for name, member := range members {
+		if raw, named := api.RawFieldGoTypeForTest(holders[name], name); named {
+			walkAnswerObjects(raw, walked, visit)
+			continue
+		}
 		walkAnswerObjects(member.Type, walked, visit)
 	}
 }
@@ -600,11 +604,6 @@ var storedTextReads = map[string]storedTextRead{
 		also: []string{"/api/v1/references?to=$runRef"},
 		why:  "a run target answers the run's whole words at node.text",
 	},
-	"GET /api/v1/projects/{key}/related": {
-		target: "/api/v1/projects/$project/related?title=The+ledger+and+the+rows+of+its+page" +
-			"&text=Which+ledger+posts+each+row%2C+and+which+ledger+does+the+page+draw+its+rows+from%3F",
-		why: "the drive reads the related check of a project with no work at all, which offers no item",
-	},
 	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply", "/api/v1/comments/$pieceReply", "/api/v1/comments/$suggestion"},
 		why: "the drive names a thread root, which answers no reply_block and suggests no replacement"},
 	"GET /api/v1/issues/{key}/messages/{id}": {also: []string{"/api/v1/issues/$issue/messages/$blockReplyMessage"},
@@ -656,8 +655,9 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	documents := readOpenAPIDocuments(t)
 
 	routes, reads := 0, 0
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		name := route.Method + " " + route.Pattern
+	table := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	for answering := range core.AnsweringRoutes(table) {
+		route, name := *answering, answering.Method+" "+answering.Pattern
 		if route.AtSecondAddress() || route.Method != http.MethodGet && name != apitest.RelatedRead && name != apitest.RelatedSearchesRead {
 			continue
 		}
@@ -678,16 +678,23 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 				read.also = append(slices.Clone(read.also), drive.StepReportTarget)
 			}
 		}
+		body := read.body
 		fill := func(addresses []string) []string {
 			filled := make([]string, len(addresses))
 			for index, at := range addresses {
-				filled[index] = world.Fill(t, at)
+				asked := testserver.AtPublicAddress(t, table, route, at, read.body)
+				filled[index], body = world.Fill(t, asked.Target), asked.Body
 			}
 			return filled
 		}
 		targets, atTheCut := fill(append([]string{read.target}, read.also...)), fill(read.atTheCut)
-		t.Run(name, func(t *testing.T) {
-			reads += world.DriveStoredText(t, route, targets, atTheCut, read.body, paths, documents[route.Version], cut)
+		run := name
+		method, pattern := route.CalledAddress()
+		if method+" "+pattern != name {
+			run += " at " + method + " " + pattern
+		}
+		t.Run(run, func(t *testing.T) {
+			reads += world.DriveStoredText(t, route, targets, atTheCut, body, paths, documents.of(t, pattern), cut)
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)

@@ -6,13 +6,20 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 )
 
 func init() { addTourSteps("merge-bot", mergeBotTourSteps) }
 
 func mergeBotTourSteps() []TourStep {
 	day := func(*testing.T, *RouteTour) TourRequest {
-		return TourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}, "day": {"2026-12-07"}}, As: TourPerson("alice")}
+		return TourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}, "day": {time.Now().UTC().Format(time.DateOnly)}}, As: TourPerson("alice")}
+	}
+	readiness := func(*testing.T, *RouteTour) TourRequest {
+		return TourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}, "numbers": {"1"}}, As: TourPerson("alice")}
+	}
+	state := func(*testing.T, *RouteTour) TourRequest {
+		return TourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}, "at": {time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)}}, As: TourPerson("alice")}
 	}
 	shadow := func(t *testing.T, tour *RouteTour) TourRequest {
 		serveTourWindow(t, tour)
@@ -38,6 +45,8 @@ func mergeBotTourSteps() []TourStep {
 		{Method: http.MethodGet, Pattern: "/merge-bot/stops", Internal: true, Status: http.StatusOK, Setup: func(*testing.T, *RouteTour) TourRequest {
 			return TourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}}, As: TourPerson("alice")}
 		}},
+		{Method: http.MethodGet, Pattern: "/merge-bot/first-readiness", Internal: true, Status: http.StatusOK, Setup: readiness},
+		{Method: http.MethodGet, Pattern: "/merge-bot/state", Internal: true, Status: http.StatusOK, Setup: state},
 		{Method: http.MethodGet, Pattern: "/merge-bot/groups", Status: http.StatusOK, Setup: day},
 		{Method: http.MethodGet, Pattern: "/merge-bot/staging", Status: http.StatusOK, Setup: day},
 		{Method: http.MethodGet, Pattern: "/merge-bot/target-reports", Status: http.StatusOK, Setup: func(*testing.T, *RouteTour) TourRequest {

@@ -12,6 +12,7 @@ type MergeBotRecords interface {
 	MergeBotShadowReads
 	MergeBotStagingReads
 	MergeBotJournalReads
+	MergeBotFirstReadinessReads
 	TargetReportBatches(context.Context, string, string) ([]mergebot.BuildTargetReportBatch, error)
 }
 

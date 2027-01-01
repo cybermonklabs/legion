@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -161,7 +160,7 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 		do                  func() error
 	}{
 		{"post the merge-bot check", "POST /repos/" + brokerBotRepo + "/check-runs", brokertokens.GITHUB_DISPATCH_CHECKS, func() error {
-			_, err := bot.Writes.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"}, nil)
+			_, err := bot.Writes.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Conclusion: "success"}, nil)
 			return err
 		}},
 		{"merge a unit that changes no workflow", "PUT /repos/" + brokerBotRepo + "/pulls/7/merge", brokertokens.GITHUB_MERGE_BOT_LAND, func() error {
@@ -260,7 +259,7 @@ func TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp(t *testing.T) {
 		}
 	}
 	writes := func(w mergebot.LandWrites) []error {
-		_, posted := w.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"}, nil)
+		_, posted := w.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Conclusion: "success"}, nil)
 		_, merged := w.SquashMerge(t.Context(), brokerBotRepo, 7, head, "", false)
 		_, stacked := w.MergeStack(t.Context(), brokerBotRepo, 8, head, "", true)
 		_, read := w.StackMerge(t.Context(), brokerBotRepo, 8, "request-1")
@@ -528,7 +527,7 @@ func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
 			do    func() error
 		}{
 			{"post the merge-bot check", false, func() error {
-				_, err := bot.Writes.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"}, nil)
+				_, err := bot.Writes.PostCheck(t.Context(), brokerBotRepo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Conclusion: "success"}, nil)
 				return err
 			}},
 			{"squash merge", true, func() error {
@@ -1024,7 +1023,7 @@ func TestMergeBotProfilesSetting(t *testing.T) {
 			"A", "GITHUB_MERGE_BOT_SCRATCH", "X9_Y2", strings.Repeat("LONG_", 20) + "PREFIX",
 			"GITHUB__X", "GITHUB_", "_GITHUB", "9X", "github_merge_bot", "github.scratch", "GITHUB-X", "GITHUB X",
 		} {
-			_, refused := policy.NameToSlug(prefix + "_STAGE")
+			refused := ciphertest.ProfileNameRefused(prefix + "_STAGE")
 			_, err := parseMergeBotProfiles("acme/widgets="+prefix, []string{"acme/widgets"}, true)
 			if (err == nil) != (refused == nil) {
 				t.Errorf("the setting answers %v for the prefix %q; the broker answers %v for its profile %s_STAGE", err, prefix, refused, prefix)

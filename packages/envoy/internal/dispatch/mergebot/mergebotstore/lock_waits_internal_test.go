@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -36,8 +37,7 @@ func TestTheStagingLocksWaitPastTheRolesDefault(t *testing.T) {
 		return err
 	}
 	pulls := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := advisorystore.LockPullRequestLinkReads("example/wait", []int64{7, 8}).Exec(ctx, tx)
-		return err
+		return store.LockPullRequestHeads(ctx, tx, "example/wait", []int64{7, 8})
 	}
 	if _, err := database.Pool.Exec(ctx, `insert into merge_bot_operator_stop_fences (repo) values ('example/standing')`); err != nil {
 		t.Fatal(err)
@@ -50,7 +50,7 @@ func TestTheStagingLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a repository's staging starts (advisorystore.LockMergeBotStagingStart)", Hold: starts, Wait: starts},
-		{Name: "a staging half's pull requests (advisorystore.LockPullRequestLinkReads)", Hold: pulls, Wait: pulls},
+		{Name: "a staging half's pull requests (store.LockPullRequestHeads)", Hold: pulls, Wait: pulls},
 		{Name: "a confirmed merge's staging row (lockMergeStaging)", Hold: confirm, Wait: confirm},
 		{Name: "a stop's change behind another that claims the fence (lockOperatorStopFence)", Hold: stops("example/wait"), Wait: stops("example/wait")},
 		{Name: "a stop's change behind another on a fence that stands (lockOperatorStopFence)", Hold: stops("example/standing"), Wait: stops("example/standing")},

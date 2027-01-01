@@ -34,8 +34,8 @@ This package has no `AGENTS.md`.
   `Kind`, `Person` with `mark="sign"` and `Time` with the words of `shortDay` are the labels of an issue page's row: a 12 px sign with its word in the kind's colour, the author behind a sign that says who wrote, and the day.
   A `Person` and a `Time` take the size and the colour of the line they stand in.
   `Sign` draws the outlined signs of the kinds and the authors, each from its one path in `src/forms/kind-signs.ts`.
-  Other sets stand beside them: the filled signs of `KindGlyph`, and in Dispatch the icons of `refs/kind-icons.tsx` in the search and the reference picker and those of `ArtifactsTab.tsx`.
-  `KindGlyph` of `@legion/design/ui` is the filled mark of the Inbox's rows and cards and of an agent without a name.
+  Dispatch draws the kinds of its Inbox, its cards, its search, its reference picker and its Artifacts tab with it.
+  A sign without a class takes the size and the colour of its text.
   `PersonAvatar` draws the badge with the initials of a person or an agent, a photo or the agent's mark.
   The letters are a name's leading icon alone, or the first letters of its first two words, and stay out of a selection.
   The badge draws only the letters that fit: a second one that would be cut wraps below the badge and is not seen.
@@ -105,7 +105,6 @@ This package has no `AGENTS.md`.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
-  `PaletteEnd` ends the scope for the controls and draws no element, for a popup whose stuck head and foot must stay its own children: the controls in it have the theme's colours, and text in it that sets no colour of its own has the palette's text colour, which the popup sets.
   Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, `ChoiceMark`, `DisclosureButton`, switches, chips, tabs, menus, popovers and dialogs carry the name; another control draws in the theme's colours until it carries it too.
 
 - `useListbox` (`src/ui/use-listbox.ts`) holds the typed words, the marked row and the keys of a list that a person searches and walks by key.

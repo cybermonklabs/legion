@@ -41,7 +41,7 @@ test("answers-subject: an answered ask's row in Done draws every form of a store
   await expectReadsReferences(answeredQuestionPreview(page, ask.id), world, "link");
 });
 
-// SLOW(>=2s): the reading world, an ask asked and answered with one of its options, and the
+// SLOW(>=2s): the reading world, an ask answered and changed to one of its options, and Done.
 test("answers-chosen-options: an answer's chosen option in Done draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
@@ -52,17 +52,23 @@ test("answers-chosen-options: an answer's chosen option in Done draws every form
     { options: [{ label }, { label: "Later" }], question: PLAIN_QUESTION },
     asReadingSession
   );
-  await answerAsk(ask.id, { expected_edited_at: null, selected: [label] });
+  const first = await answerAsk(ask.id, { expected_edited_at: null, selected: ["Later"] });
+  if (first.answer === null) throw new Error("the first answer is not in its write's response");
+  await answerAsk(ask.id, {
+    expected_answer_at: first.answer.at,
+    expected_edited_at: null,
+    selected: [label],
+  });
 
   await openAnswered(page, ask.id);
   await expectReadsReferences(
-    answerEntries(page, ask.id, "answer").locator(RENDERED_BODY),
+    answerEntries(page, ask.id, "answer").first().locator(RENDERED_BODY),
     world,
     "link"
   );
 });
 
-// SLOW(>=2s): the reading world, an ask asked and answered, and the ask opened in Done.
+// SLOW(>=2s): the reading world, an ask asked, answered and changed, and the ask opened in Done.
 test("answers-answer: an answer's text in Done draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
@@ -72,7 +78,10 @@ test("answers-answer: an answer's text in Done draws every form of a stored refe
     { options: OPTIONS, question: PLAIN_QUESTION },
     asReadingSession
   );
+  const first = await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: "First." });
+  if (first.answer === null) throw new Error("the first answer is not in its write's response");
   await answerAsk(ask.id, {
+    expected_answer_at: first.answer.at,
     expected_edited_at: null,
     selected: [],
     text: readingText(world),
@@ -80,7 +89,7 @@ test("answers-answer: an answer's text in Done draws every form of a stored refe
 
   await openAnswered(page, ask.id);
   await expectReadsReferences(
-    answerEntries(page, ask.id, "answer").locator(RENDERED_BODY),
+    answerEntries(page, ask.id, "answer").first().locator(RENDERED_BODY),
     world,
     "link"
   );
@@ -118,7 +127,7 @@ test("my-reply-subject: a Reply thread's subject line draws every form of a stor
 
   await page.goto("/replies");
   await expect(page).toHaveURL(
-    (url) => url.pathname === "/" && url.searchParams.get("type") === "reply"
+    (url) => url.pathname === "/" && url.searchParams.get("type") === "check-in,reply"
   );
   for (const [index, forms] of groups.entries()) {
     const root = roots[index] ?? "";

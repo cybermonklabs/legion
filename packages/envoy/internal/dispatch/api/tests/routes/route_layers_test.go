@@ -10,8 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -43,7 +42,7 @@ func TestEachRouteIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 		})
 	}
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
-	routes := api.ServerRoutesForTest(served)
+	routes := core.RoutesAndEntries(api.ServerRoutesForTest(served))
 	if len(routes) == 0 {
 		t.Fatal("the table holds no route")
 	}
@@ -74,13 +73,13 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 	t.Parallel()
 	served := &api.ServerForTest{Server: &core.Server{}}
 	(*api.ServerPublisherRefusalForTest(served)) = api.LegionPublisherRefusalForForTest(api.ServerRoutesForTest(served))
-	judgeService, publisherService := oauthwire.DispatchJudge, "legion-full-suite-publisher"
+	judgeService, publisherService := cipheroauth.DispatchJudge, "legion-full-suite-publisher"
 	dispatchJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,
-		Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone}}
+		Credential: &model.Credential{ReadOnly: true, ProjectScope: cipheroauth.ProjectScopeNone}}
 	writingJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,
-		Credential: &model.Credential{ProjectScope: ciphertoken.ProjectScopeNone}}
+		Credential: &model.Credential{ProjectScope: cipheroauth.ProjectScopeNone}}
 	projectJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,
-		Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Projects: []string{"D"}}}
+		Credential: &model.Credential{ReadOnly: true, ProjectScope: cipheroauth.ProjectScopeNone, Projects: []string{"D"}}}
 	writingPublisher := model.Actor{Kind: "session", ID: "publisher", Service: &publisherService, Credential: &model.Credential{}}
 	readingPublisher := model.Actor{Kind: "session", ID: "publisher", Service: &publisherService, Credential: &model.Credential{ReadOnly: true}}
 	publisherNamedAccount := model.Actor{Service: &publisherService,
@@ -148,7 +147,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 		core.CallerIssueCloserForTest,
 	}
 	refused := map[core.CallerKindForTest]bool{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(served)) {
 		name := route.Method + " " + route.Pattern
 		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || !slices.Contains(writers, route.Caller.Kind) {
 			continue

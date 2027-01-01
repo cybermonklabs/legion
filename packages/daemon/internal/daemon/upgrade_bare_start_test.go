@@ -125,7 +125,7 @@ func TestAnUpgradesBareStartAndTheBootsStartOfOneClaimLaunchItOnce(t *testing.T)
 				expectedLaunches = []int{0, 1}
 			}
 			for i, start := range starts {
-				if err := runner.execute(ctx, start.row); err != nil {
+				if err := runner.execute(ctx, start.row); err != nil && !stopEnded(err) {
 					t.Fatalf("run architect start row %d: %v", start.row.ID, err)
 				}
 				machine, found := sup.Machine(architect)

@@ -7,6 +7,16 @@ import (
 
 const stackProfileCutover = "cutover"
 
+// githubStackTarget holds the operator's settings for a run: the App whose bot user posts the
+// check and merges, the check's name, the scratch repository's default branch, and the production
+// repository that the run refuses to write to.
+type githubStackTarget struct {
+	AppID          int64  `json:"app_id"`
+	CheckName      string `json:"check_name"`
+	MainRef        string `json:"main_ref"`
+	ProductionRepo string `json:"production_repo"`
+}
+
 const (
 	caseNoMergeMethod  = "no-merge-method"
 	caseLowerUnchecked = "lower-layer-unchecked"
@@ -200,15 +210,16 @@ type rulesetBypass struct {
 }
 
 type githubStackRecord struct {
-	Repo           string            `json:"repo"`
-	Layers         int               `json:"layers"`
-	Fault          string            `json:"fault,omitempty"`
-	MainRules      *[]branchRule     `json:"main_rules"`
-	MainProtection *branchProtection `json:"main_protection"`
-	RulesetBypass  []rulesetBypass   `json:"ruleset_bypass"`
-	CodeOwners     *codeOwnersRead   `json:"code_owners,omitempty"`
-	App            *appIdentity      `json:"app"`
-	Group          *stackGroup       `json:"group"`
-	Negatives      []negativeCase    `json:"negatives"`
-	Writes         []writeRequest    `json:"writes"`
+	Repo           string             `json:"repo"`
+	Target         *githubStackTarget `json:"target,omitempty"`
+	Layers         int                `json:"layers"`
+	Fault          string             `json:"fault,omitempty"`
+	MainRules      *[]branchRule      `json:"main_rules"`
+	MainProtection *branchProtection  `json:"main_protection"`
+	RulesetBypass  []rulesetBypass    `json:"ruleset_bypass"`
+	CodeOwners     *codeOwnersRead    `json:"code_owners,omitempty"`
+	App            *appIdentity       `json:"app"`
+	Group          *stackGroup        `json:"group"`
+	Negatives      []negativeCase     `json:"negatives"`
+	Writes         []writeRequest     `json:"writes"`
 }

@@ -62,18 +62,20 @@ import {
   graphSections,
   issueCoverageOrReason,
   issueReferencesOrUnavailable,
+  legionStateOrReason,
+  linksEndingInside,
   typedBlockOf,
 } from "./render-graph";
 import {
   childrenSummary,
   edgesSetOnPurposeIn,
-  holdsSession,
   issueSummary,
   liveAgents,
   logSummary,
   olderServerWarnings,
+  readIssueCheckIn,
   readIssueReferences,
-  routeHeldBySession,
+  sessionsNamedBy,
 } from "./render-issue";
 import {
   askSummary,
@@ -462,33 +464,40 @@ export async function readCommand(
   }
   const readPromise = client.read(issueKey, readEvents, cut);
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
+  const checkInPromise = readIssueCheckIn(client, issueKey, cut);
   const read = await readPromise;
   const issueRef = dispatchIssueRef(read.issue.key);
-  const [references, setOnPurposeIn, outgoing, agents, pictures, coverage] = await Promise.all([
-    referencesPromise,
-    edgesSetOnPurposeIn(client, issueRef, cut),
-    graphReferences(client, { from: issueRef }, cut),
-    liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
-    picturesOf([
-      ...(read.issue.open_asks ?? []).flatMap((ask) => {
-        const question: string | undefined = ask.question;
-        return question === undefined ? [] : [{ text: question, at: ask.created_at }];
-      }),
-      ...(await eventTextsWhole(client, read.events, cut)),
-    ]),
-    issueCoverageOrReason(client, read.issue.key, cut),
-  ]);
+  const [references, setOnPurposeIn, inside, outgoing, agents, pictures, coverage, legion] =
+    await Promise.all([
+      referencesPromise,
+      edgesSetOnPurposeIn(client, issueRef, cut),
+      linksEndingInside(client, issueRef, cut),
+      graphReferences(client, { from: issueRef }, cut),
+      liveAgents(client, sessionsNamedBy(read.issue), cut),
+      picturesOf([
+        ...(read.issue.open_asks ?? []).flatMap((ask) => {
+          const question: string | undefined = ask.question;
+          return question === undefined ? [] : [{ text: question, at: ask.created_at }];
+        }),
+        ...(await eventTextsWhole(client, read.events, cut)),
+      ]),
+      issueCoverageOrReason(client, read.issue.key, cut),
+      legionStateOrReason(client, read.issue.key, cut),
+    ]);
   return {
     text: issueSummary(
       read.issue,
       read.events,
       await readIssueReferences(client, read.issue.key, references, setOnPurposeIn, cut),
+      inside,
       pictures.lines,
       outgoing,
       linkBase,
       coverage,
+      legion,
       agents,
-      cut?.asOf
+      cut?.asOf,
+      await checkInPromise
     ),
     details: { issue: read.issue.key },
     ...showImages(pictures),

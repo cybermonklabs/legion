@@ -50,6 +50,8 @@ type laneStateSender struct {
 	requests []*laneStateAnswer
 	keeps    []*laneStateAnswer
 	probing  chan struct{}
+	clock    func() time.Time
+	read     map[<-chan error]time.Time
 }
 
 func newLaneStateSender(t *testing.T, batches int) *laneStateSender {
@@ -86,8 +88,21 @@ func (s *laneStateSender) giveLocked(slot *laneStateAnswer, err error) {
 	if s.stopped || slot.given {
 		return
 	}
+	s.answerLocked(slot, err)
+}
+
+func (s *laneStateSender) answerLocked(slot *laneStateAnswer, err error) {
 	slot.given = true
+	if err == nil && s.clock != nil {
+		s.read[slot.answer] = s.clock()
+	}
 	slot.answer <- err
+}
+
+func (s *laneStateSender) AcknowledgedAt(answer <-chan error) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.read[answer]
 }
 
 func (s *laneStateSender) give(slot *laneStateAnswer, err error) {
@@ -153,8 +168,7 @@ func (s *laneStateSender) PublishBatchAsync(_ context.Context, items []envoybust
 		}
 		for i, slot := range batch.slots {
 			if !slot.given {
-				slot.given = true
-				slot.answer <- envoybustest.BatchItemAnswer(i, ended)
+				s.answerLocked(slot, envoybustest.BatchItemAnswer(i, ended))
 			}
 		}
 		s.mu.Unlock()

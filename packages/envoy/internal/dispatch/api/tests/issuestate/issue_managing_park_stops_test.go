@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -306,7 +306,7 @@ func TestAnInheritedStopKeepsAnotherTeamsExactTaskLaunch(t *testing.T) {
 		taker.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{"status": "backlog"}), http.StatusOK))
 	refused := source.Call(t, http.MethodGet, launch+"?task=work", worker, nil)
 	contract.HoldStatusOrDefault(t, launchRead, refused)
-	if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refused.Code != http.StatusConflict || refusal.Code != "RUN_REPORT_CONFLICT" {
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refused.Code != http.StatusConflict || refusal.Code != "RUN_REPORT_CONFLICT" {
 		t.Errorf("status=%d body=%s, want 409 RUN_REPORT_CONFLICT", refused.Code, refused.Body.String())
 	}
 }

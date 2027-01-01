@@ -106,9 +106,9 @@ func (u *Unsent) isOpening(askID string) bool {
 	return opening
 }
 
-func (u *Unsent) queueReads(b *pgx.Batch, askID string) (keep func(), err error) {
+func (u *Unsent) queueReads(ctx context.Context, b *pgx.Batch, askID string) (keep func(), err error) {
 	held := queueHeldAnswer(b, askID)
-	parts, err := refs.QueueWholeItemIndex(b, refs.ItemAsk, askID)
+	parts, err := refs.QueueWholeItemIndex(ctx, u.writes.Tx(), b, refs.ItemAsk, askID)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +128,7 @@ func (u *Unsent) planSettle(ctx context.Context, askID string, change Change) (s
 	if earlier, planned := u.settled[askID]; planned {
 		settled, err = planSettleAfter(earlier, change)
 	} else if marked, opening := u.added[askID]; opening {
-		settled, err = planSettle(askID, change, heldAnswer{marked: marked, state: StateOpen})
+		settled, err = planSettle(askID, change, heldAnswer{marked: marked})
 	} else if read, ahead := u.settleReads[askID]; ahead {
 		delete(u.settleReads, askID)
 		settled, err = read.planSettle(change)

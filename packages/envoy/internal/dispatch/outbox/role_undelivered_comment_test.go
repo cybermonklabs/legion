@@ -178,7 +178,7 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 		t.Fatalf("event %d's last expiry is settled %q, want %s", event.ID, outcome, expiryUndelivered)
 	}
 	const messageID = "8f14e45f-ceea-467a-9c1e-000000000001"
-	if linked := text.Extract(comment.body, text.Origins{}); len(linked) != 1 || linked[0].Kind != "message" || linked[0].ID != messageID {
+	if linked := text.Refs(text.ExtractAt(comment.body, text.Origins{})); len(linked) != 1 || linked[0].Kind != "message" || linked[0].ID != messageID {
 		t.Fatalf("the comment links %+v, want the event's message %s alone", linked, messageID)
 	}
 	if comment.notify {
@@ -322,7 +322,8 @@ func TestAnEndThatIsNotStoredSaysNothingInTheLog(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return commit(ctx, func(context.Context, pgx.Tx) error { return row.last })
+			_, err = commit(ctx, func(context.Context, pgx.Tx) error { return row.last })
+			return err
 		})
 		if !errors.Is(err, row.last) {
 			t.Fatalf("the end of the copy answered %v, want %v", err, row.last)
