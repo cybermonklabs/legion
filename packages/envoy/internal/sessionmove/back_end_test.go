@@ -61,7 +61,10 @@ func TestStoresThatCannotBeReadHoldAMoveForAQuarterOfAnHour(t *testing.T) {
 		{name: "not at all, but the log for three hours", set: func(n *nativeSide) {
 			n.during(read, 3*time.Hour, func() { n.logErr = errDown }, func() { n.logErr = nil })
 		}, want: begins{seq: 610, unread: "02 09:12:22"}, at: "13:14:11", waits: "the log: no answer"},
-		{name: "not at all, but the log is another one", set: func(n *nativeSide) { n.on(n.step(read), func() { n.logIsLost("log-two") }) },
+		{name: "not at all, but the log is another one, and fan-out has not seen that", set: func(n *nativeSide) {
+			n.on(n.step(read), func() { n.sliceLog = n.id; n.logIsLost("log-two") })
+			n.on(n.step(native.TransferStepEnd), func() { n.sliceLog = "" })
+		},
 			want: begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownStreamReplaced, log: "log-two"}, at: "10:14:11"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,12 +103,16 @@ func TestAfterAHandoverTheOldSideBeginsAtTheEnd(t *testing.T) {
 		at   string
 	}{
 		{"at once", func(*nativeSide) {}, begins{seq: 901, source: native.StartSourceEnd}, "10:14:11"},
-		{"after the read service was down for two hours", func(n *nativeSide) {
-			n.during(native.TransferStepEnd, 2*time.Hour, n.countIsDown, func() { n.answers = nil })
-		}, begins{seq: 901, source: native.StartSourceEnd}, "12:14:11"},
+		{"after the read service was down for an hour", func(n *nativeSide) {
+			n.during(native.TransferStepEnd, time.Hour, n.countIsDown, func() { n.answers = nil })
+		}, begins{seq: 901, source: native.StartSourceEnd}, "11:14:11"},
 		{"after the stores were down for 20 minutes", func(n *nativeSide) {
 			n.during(native.TransferStepRead, 20*time.Minute, func() { n.storesErr = errStores }, func() { n.storesErr = nil })
 		}, begins{seq: 901, source: native.StartSourceEnd}, "10:34:11"},
+		{"while nobody can count after the end", func(n *nativeSide) {
+			n.countsAfter = time.Hour
+			n.on(n.ended, n.countIsDown)
+		}, begins{seq: 901, source: native.StartSourceEnd}, "10:15:11"},
 		{"in a log that has lost its end", func(n *nativeSide) {
 			n.on(n.step(native.TransferStepEnd), func() { n.before, n.through, n.id = n.id, 800, "log-one.b2" })
 		}, begins{seq: 901, source: native.StartSourceEnd}, "10:14:11"},

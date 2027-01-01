@@ -159,11 +159,14 @@ type Places struct {
 }
 
 // SlicePlace is the place of one slice, which it wrote at StoredAt: it has read the log up to Seq. Up to LookSeq it
-// has read each message a second time, and LookSum is the sum over those between the two.
+// has read each message a second time, and LookSum is the sum over those between the two. At and LookAt are the times
+// at which the log stored the messages Seq and LookSeq, and zero where no message stood.
 type SlicePlace struct {
 	LogID    string
 	Seq      uint64
+	At       time.Time
 	LookSeq  uint64
+	LookAt   time.Time
 	LookSum  string
 	StoredAt time.Time
 }

@@ -19,6 +19,7 @@ const (
 	pollSettle      = 15 * time.Second
 	comparesAtMost  = 20_000
 	triesOfCompare  = 2
+	placeIsOld      = 24 * time.Hour
 	nativeStores    = "the stores of the native side"
 	theReadService  = "the read service"
 	withoutTheFlag  = ". To go back all the same, use --without-stores"
@@ -33,6 +34,7 @@ type back struct {
 	named     *ListEntry
 	waiting   time.Time
 	counting  time.Time
+	ended     *MoveEndResult
 	refusedIt bool
 }
 
@@ -303,7 +305,7 @@ func (b *back) read(ctx context.Context) *Result {
 		b.waits(ctx, "the log", err, retry)
 		return nil
 	}
-	if found.unread != nil && !b.WithoutStores && !timeIsOver(b.record, b.Clock.Now()) {
+	if found.unread != nil && found.log.stream() == b.record.Log && !b.WithoutStores && !timeIsOver(b.record, b.Clock.Now()) {
 		b.waits(ctx, nativeStores, found.unread, retry)
 		return nil
 	}
@@ -391,6 +393,9 @@ func (b *back) endList(ctx context.Context) *Result {
 	}
 	source := b.record.Change.Start.Source
 	result, log, err := b.askEnd(ctx)
+	if b.ended != nil && err != nil {
+		result, err = *b.ended, nil
+	}
 	switch {
 	case ctx.Err() != nil:
 		return nil
@@ -419,6 +424,7 @@ func (b *back) endList(ctx context.Context) *Result {
 	record := answered(b.record, result, nil, log.beforeOldest())
 	names, err := b.NewSide.Subagents(ctx, b.Session, record.Change.Start.Seq)
 	if (err != nil || result.Left == nil || !result.Left.Known) && !b.passed(&b.counting) {
+		b.ended = &result
 		b.pause(ctx, retry)
 		return nil
 	}
@@ -437,7 +443,7 @@ func (b *back) closeOwing(ctx context.Context, log LogState, err error) *Result 
 	session, err := b.NewSide.Session(ctx, b.Session)
 	counted := &MoveEndLeft{Known: unread == nil && err == nil && session != nil && session.Alone}
 	return b.close(ctx, withStart(b.record, func(start *native.TransferStart, back *native.TransferBack) {
-		start.Seq, back.Left = present(start.Seq, back.EndOwed, log), leftOf(counted, subagents, more)
+		start.Seq, back.Left = presentStart(b.record, log), leftOf(counted, subagents, more)
 	}))
 }
 
@@ -602,6 +608,14 @@ var (
 	errTooMany       = fmt.Errorf("fan-out's second look is more than %d messages behind", comparesAtMost)
 )
 
+func (b *back) stands(ctx context.Context, log LogState, read LogMessage) (bool, error) {
+	if read.StoredAt.IsZero() || read.Seq < log.First {
+		return true, nil
+	}
+	now, err := b.NewSide.NextMessage(ctx, read.Seq-1)
+	return err == nil && now != nil && now.Seq == read.Seq && now.StoredAt.Equal(read.StoredAt), err
+}
+
 func (b *back) compareOnce(ctx context.Context) (same bool, mark *Mark, err error) {
 	mark, err = b.NewSide.Mark(ctx, b.Session)
 	if err != nil {
@@ -620,6 +634,14 @@ func (b *back) compareOnce(ctx context.Context) (same bool, mark *Mark, err erro
 	for i, place := range places.Each {
 		if sums[i] = b.NewSide.NewLookSum(); place.LogID != log.ID {
 			return false, mark, errOtherStore
+		}
+		if b.Clock.Now().Sub(place.StoredAt) >= placeIsOld {
+			return false, mark, nil
+		}
+		for _, read := range []LogMessage{{place.LookSeq, place.LookAt}, {place.Seq, place.At}} {
+			if stands, err := b.stands(ctx, log, read); err != nil || !stands {
+				return false, mark, err
+			}
 		}
 		if place.Seq > place.LookSeq {
 			first, last = min(first, place.LookSeq), max(last, place.Seq)

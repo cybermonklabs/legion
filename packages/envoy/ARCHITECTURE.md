@@ -194,7 +194,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Fan-out's place is read first and the session's list last, so no message that is copied between two reads is passed over.
   The log alone says where the old side may begin, so no way back starts while the log cannot be read, and an open one waits for it without limit.
   The other stores of the native path hold an open one for 15 minutes, and then the place is unknown and the agent hears of a gap.
-  A session that has stated no list on this stay needs only fan-out's store: it begins where the stay did.
+  A session that has stated no list on this stay then begins where the stay did, if fan-out's store answers.
   While another session gets the session's mail, the old side serves only after the end of the session's list, however long that takes, since its place is the end's own.
   In every other case an end that the read service does not write within a minute stays owed in the closed record, and the same command asks for it again.
   Once the old consumer stands, the command compares what fan-out read last with the log: from then on that consumer brings each message, so no later look can find another gap.

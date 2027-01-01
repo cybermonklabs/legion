@@ -111,6 +111,16 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 			n.handsOver(620)
 			n.entries = n.entries[1:]
 		}, want: begins{seq: 901, source: native.StartSourceEnd}},
+		{name: "after another session replaced it so long ago that the handover names no topics", set: func(n *nativeSide) {
+			n.handsOver(620)
+			n.entries = n.entries[1:]
+			n.last().List.Topics = nil
+		}, want: begins{seq: 901, source: native.StartSourceEnd, topics: []string{taken}}},
+		{name: "begun on native, and replaced so long ago that the handover names no topics", begun: true, set: func(n *nativeSide) {
+			n.handsOver(620)
+			n.entries = n.entries[1:]
+			n.last().List.Topics = nil
+		}, want: begins{seq: 901, source: native.StartSourceEnd, topics: []string{}, lost: "02 09:12:31"}},
 		{name: "without a list on this stay, and one of an earlier stay", set: func(n *nativeSide) {
 			unstated(n)
 			n.states(470, 0, followed)
@@ -146,6 +156,9 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 		}, want: begins{seq: 300, unread: "02 09:07:12"}},
 		{name: "begun on native", begun: true, set: finishes(2), want: begins{seq: 610, unread: "02 09:12:22"}},
 		{name: "begun on native, with nothing finished", begun: true, set: finishes(0), want: begins{seq: 500, unread: "02 09:10:32"}},
+		{name: "begun on native, with nothing finished before a long absence", begun: true, set: func(n *nativeSide) {
+			n.finished, n.last().Count, n.mine = 0, 7, []uint64{470, 520}
+		}, want: begins{seq: 0, unread: "02 09:03:51"}},
 		{name: "begun on native, and it has stated no list", begun: true, set: unstated, want: begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownNoList, topics: []string{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1,6 +1,7 @@
 package sessionmove
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -45,10 +46,10 @@ func (r reading) began(stay uint64, earlier *native.TransferStart) uint64 {
 	switch {
 	case list != nil && list.List.From != nil:
 		from, _ = r.log.number(list.List.From.LogID, list.List.From.LogSeq)
+	case stay == 0 && first != nil && first.Count == 1 && r.log.Before == "":
+		from = first.Seq
 	case earlier != nil && earlier.Log == r.log.stream():
 		from, _ = r.log.number(r.log.nameAt(earlier.At), earlier.Seq)
-	case first != nil && first.WriteBefore == "" && first.List.FirstWrite == "" && first.List.FirstSeq == nil && r.log.Before == "":
-		from = first.Seq
 	}
 	return from
 }
@@ -80,7 +81,7 @@ func (r reading) settled(stay uint64) (seq uint64, waited bool, err error) {
 		}
 		return min(max(at, copied), look), true, nil
 	}
-	if first := r.entries.firstOf(stay); first != nil {
+	if first := r.entries.firstOf(stay); first != nil && copied == 0 {
 		if reached, _ := r.log.number(own.LogID, own.Seq); reached < first.Seq {
 			return 0, true, nil
 		}
@@ -93,7 +94,7 @@ func (r reading) start(stay uint64, earlier *native.TransferStart, opened string
 	list, began := r.entries.listOf(stay), r.began(stay, earlier)
 	floor := max(began, r.entries.signedInOver())
 	switch {
-	case list != nil:
+	case list != nil && list.List.Topics != nil:
 		start.Topics = followedBy(list)
 	case earlier != nil:
 		start.Topics = earlier.Topics
@@ -137,6 +138,9 @@ func (r reading) lost(stay uint64, earlier *native.TransferStart) []native.Trans
 	list := r.entries.listOf(stay)
 	if list != nil && list.List.Waiting != nil && len(list.List.Waiting.Topics) > 0 {
 		lost = append(lost, native.TransferLoss{Since: milliseconds(list.List.Waiting.Since)})
+	}
+	if list != nil && list.List.Topics == nil && earlier == nil {
+		lost = append(lost, native.TransferLoss{Since: milliseconds(list.List.Handover.Since)})
 	}
 	if mark := r.markOf(stay); mark != nil {
 		lost = append(lost, owing(mark))
@@ -254,18 +258,19 @@ func correctedStart(record native.Transfer, found reading) (start native.Transfe
 		start, waited = found.start(owed.Stay, &native.TransferStart{Log: start.Log, Topics: start.Topics}, record.Log)
 		return start, waited, true
 	}
-	if list != nil {
+	if list != nil && list.List.Topics != nil {
 		start.Topics = followedBy(list)
 	}
-	start.Seq = present(start.Seq, owed, found.log)
+	start.Seq = presentStart(record, found.log)
 	return start, false, false
 }
 
-func present(seq uint64, owed *native.TransferEndOwed, log LogState) uint64 {
-	if now, counts := log.number(owed.LogID, seq); counts {
-		return now
+func presentStart(record native.Transfer, log LogState) uint64 {
+	start := record.Change.Start
+	if seq, counts := log.number(cmp.Or(start.Back.EndOwed.LogID, log.nameAt(record.StepSince)), start.Seq); counts {
+		return seq
 	}
-	return seq
+	return start.Seq
 }
 
 func corrected(record native.Transfer, found reading, lostSince, unreadSince time.Time) native.Transfer {
@@ -280,10 +285,7 @@ func corrected(record native.Transfer, found reading, lostSince, unreadSince tim
 		if anew {
 			back.UnreadSince = unreadSince
 		}
-		if places := found.comparison(); places != nil {
-			back.Places = places
-		}
-		fresh.Lost, fresh.Back = joined(append(found.lost(stay, nil), old.Lost...)...), &back
+		fresh.Lost, fresh.Back = joined(append(found.lost(stay, old), old.Lost...)...), &back
 		change := *record.Change
 		change.Start, record.Change = &fresh, &change
 	}

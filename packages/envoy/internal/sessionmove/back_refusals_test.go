@@ -22,6 +22,7 @@ func (n *nativeSide) countIsDown() {
 
 func (n *nativeSide) namesAnother() {
 	n.answers = func(sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error) {
+		n.written = n.written.Add(time.Second)
 		return sessionmove.MoveEndResult{Status: sessionmove.MoveEndChanged, Newer: &sessionmove.LogPosition{LogID: logID, LogSeq: 899}}, nil
 	}
 }

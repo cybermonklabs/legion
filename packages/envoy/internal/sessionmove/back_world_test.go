@@ -31,6 +31,7 @@ type nativeSide struct {
 	renamed    time.Time
 	stored     map[uint64]time.Time
 	gone       map[uint64]bool
+	refilled   uint64
 	mine       []uint64
 	entries    []sessionmove.ListEntry
 
@@ -212,10 +213,10 @@ func (n *nativeSide) Places(context.Context, string) (places sessionmove.Places,
 		for seq := n.look + 1; seq <= n.slice; seq++ {
 			sum.Add(sessionmove.LogMessage{Seq: seq, StoredAt: n.stored[seq]})
 		}
-		place := sessionmove.SlicePlace{LogID: cmp.Or(n.sliceLog, n.id), Seq: n.slice, LookSeq: n.look, LookSum: sum.String(), StoredAt: n.clock.Now()}
+		place := sessionmove.SlicePlace{LogID: cmp.Or(n.sliceLog, n.id), Seq: n.slice, At: n.stored[n.slice], LookSeq: n.look, LookAt: n.stored[n.look], LookSum: sum.String(), StoredAt: n.clock.Now()}
 		places = sessionmove.Places{Own: 3, Each: slices.Repeat([]sessionmove.SlicePlace{place}, 8)}
 		places.Each[5].StoredAt = n.written
-		places.Each[0].LookSeq, places.Each[0].LookSum = n.slice, n.NewLookSum().String()
+		places.Each[0].LookSeq, places.Each[0].LookAt, places.Each[0].LookSum = n.slice, n.stored[n.slice], n.NewLookSum().String()
 	})
 	return places, err
 }
@@ -252,6 +253,9 @@ func (n *nativeSide) NextMessage(_ context.Context, after uint64) (next *session
 		for seq := max(after+1, n.first); seq <= n.world.last; seq++ {
 			if !n.gone[seq] {
 				next = &sessionmove.LogMessage{Seq: seq, StoredAt: n.stored[seq]}
+				if n.refilled > 0 && seq >= n.refilled {
+					next.StoredAt = next.StoredAt.Add(time.Minute)
+				}
 				return
 			}
 		}
