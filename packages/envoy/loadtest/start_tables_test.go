@@ -329,7 +329,8 @@ func TestARunsRecordHoldsTheReadOfSearchItemsBeforeTheLoadAndAfterEachRestart(t 
 		t.Fatalf("the database's start was printed as %q (%v), want %s", out.String(), err, started)
 	}
 	step := filepath.Join(r.dir, "step.json")
-	if err := writeIndentedJSON(step, searchRead{Expected: true, LimitS: 1200, DatabaseStartedAt: &startTablesAt, ReadAt: new(startTablesAt.Add(312 * time.Second)), Pod: "dispatch-worker-1"}); err != nil {
+	if err := writeIndentedJSON(step, searchRead{Expected: true, LimitS: 1200, DatabaseStartedAt: &startTablesAt, ReadAt: new(startTablesAt.Add(312 * time.Second)), Pod: "dispatch-worker-1",
+		Said: `time=2027-01-06T12:05:12Z level=INFO msg="dispatch: read the pages" relations=2 bytes=7340032 seconds=288.4 unread=search_items_bm25`}); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.run(r.clk, "-limit", "30m", "-search-read", step); err != nil {
@@ -341,7 +342,7 @@ func TestARunsRecordHoldsTheReadOfSearchItemsBeforeTheLoadAndAfterEachRestart(t 
 		}
 	}
 	lines := startTablesText(r.dir)
-	for _, want := range [][2]string{{"before the load ", "312 s after the database's start"}, {"after the restart of prewarm-restart ", "288 s after the database's start"}, {"after the restart of prewarm-restart-2 ", "no server"}} {
+	for _, want := range [][2]string{{"before the load ", "312 s after the database's start"}, {"before the load ", "bytes=7340032 relations=2 seconds=288.4"}, {"before the load ", "left something out: unread=search_items_bm25"}, {"after the restart of prewarm-restart ", "288 s after the database's start"}, {"after the restart of prewarm-restart-2 ", "no server"}} {
 		if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, want[0]) && strings.Contains(l, want[1]) }) {
 			t.Errorf("no line begins %q and holds %q:\n%s", want[0], want[1], strings.Join(lines, "\n"))
 		}
