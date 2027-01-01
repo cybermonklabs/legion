@@ -358,6 +358,103 @@ func TestADeregistrationAfterAFailedRestartForgetsTheRestartsRecord(t *testing.T
 	}
 }
 
+func TestARestartCutBetweenItsDeleteAndItsCreateIsFinishedByAnotherListenersRestart(t *testing.T) {
+	t.Parallel()
+	for i, row := range []struct {
+		name                                           string
+		registers, deregisters, overwritten, takenOver bool
+	}{
+		{name: "with no registration"},
+		{name: "beside a registration that creates the consumer first", registers: true},
+		{name: "not after a deregistration", deregisters: true},
+		{name: "not over a record written before the deregistration closes it", deregisters: true, overwritten: true},
+		{name: "not from a start read by a restart whose create failed, past a later deregistration", takenOver: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			session := fmt.Sprintf("ses_restart_finished_elsewhere_%d", i)
+			owner, stopping, filters, held := heldRestartSession(t, session)
+			ctx := testwait.Context(t)
+			if _, err := stopping.recordResumeFloorAt(ctx, session, held, time.Time{}); err != nil {
+				t.Fatalf("record the floor the restart covers: %v", err)
+			}
+			next := append(filters, "notifications.github.o.r.push")
+			term, stop := context.WithCancel(ctx)
+			defer stop()
+			stopping.SetDeleteAnswerFault(func(string) error { stop(); return nil })
+			if _, err := stopping.RestartAtFloor(term, session, next); !errors.Is(err, context.Canceled) {
+				t.Fatalf("control: the restart cut at its delete's answer = %v; want its term's cancellation", err)
+			}
+			stopping.Close()
+			following, registering := anotherListener(t), anotherListener(t)
+			if _, err := following.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
+				t.Fatalf("control: the consumer after the cut restart: %v; want none", err)
+			}
+			requireResumeFloor(t, following, session, 0, true)
+			if row.deregisters {
+				want := uint64(0)
+				if row.overwritten {
+					want = held
+					var once sync.Once
+					following.recordFault = func(string) error {
+						once.Do(func() {
+							if _, err := registering.recordResumeFloorAt(ctx, session, held, time.Time{}); err != nil {
+								t.Errorf("control: the record written before the deregistration's: %v", err)
+							}
+						})
+						return nil
+					}
+				}
+				if _, err := following.Delete(ctx, session, nil); err != nil {
+					t.Fatalf("the deregistration's delete: %v", err)
+				}
+				if start, err := registering.RestartAtFloor(ctx, session, next); !errors.Is(err, ErrSessionConsumerNotFound) {
+					t.Fatalf("a restart after the deregistration = %+v, %v; want no consumer made again", start, err)
+				}
+				requireResumeFloor(t, following, session, want, true)
+				return
+			}
+			if row.takenOver {
+				restartWhoseCreateFails(t, following, session, filters)
+				if _, err := registering.Ensure(ctx, session, filters, 0); err != nil {
+					t.Fatalf("the registration at another listener: %v", err)
+				}
+				pull := pullSession(t, registering, session)
+				if err := requireNext(t, pull, held, "the message the cut restart left unanswered").Ack(); err != nil {
+					t.Fatalf("ack: %v", err)
+				}
+				finished := publishStored(t, owner, filters[0], "finished")
+				if err := requireNext(t, pull, finished, "a message the session finishes at the other listener").Ack(); err != nil {
+					t.Fatalf("ack: %v", err)
+				}
+				pull.Stop()
+				waitForAckPending(t, registering, session, 0)
+				if deleted, err := registering.Delete(ctx, session, nil); err != nil || deleted.Floor != finished {
+					t.Fatalf("control: the deregistration at the other listener = %+v, %v; want floor %d", deleted, err, finished)
+				}
+				if start, err := following.Ensure(ctx, session, filters, 0); err != nil || start.StartSeq != finished+1 {
+					t.Fatalf("the next registration at the listener whose restart's create failed = %+v, %v; want start %d, past the deregistration's floor", start, err, finished+1)
+				}
+				return
+			}
+			var registered error
+			if row.registers {
+				var once sync.Once
+				following.SetCreateFault(func(string) error {
+					once.Do(func() { _, registered = registering.Ensure(ctx, session, filters, 0) })
+					return nil
+				})
+			}
+			start, err := following.RestartAtFloor(ctx, session, next)
+			if err != nil || registered != nil || start.Created == row.registers {
+				t.Fatalf("the next listener's restart = %+v, %v, beside registration %t (%v); want the cut restart finished", start, err, row.registers, registered)
+			}
+			requireNext(t, pullSession(t, following, session), held, "the message the cut restart left unanswered")
+			requireResumeFloor(t, following, session, held, true)
+		})
+	}
+}
+
 func TestAStartOnePastTheStreamsEndStaysPastItAfterTheRestartsOwnRecord(t *testing.T) {
 	t.Parallel()
 	for i, row := range []struct {

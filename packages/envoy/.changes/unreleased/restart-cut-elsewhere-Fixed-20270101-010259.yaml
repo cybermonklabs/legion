@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A relay restart whose term ends between its delete of a session's consumer and its create no
+  longer leaves the session without a consumer until it registers again. The restart's resume
+  record now holds the record it covers, and another listener's restart that finds the consumer
+  missing makes it from that open record, then puts the covered record back. A deregistration
+  that finds the consumer missing closes such a record, only if nobody wrote the record since it
+  was read. A start read from another listener's record is not kept in memory, so a later create
+  reads the record again. A restart whose create meets a consumer that a registration made first
+  tries once more.
+  A restart whose term ends between its short and its configured AckWait update reads the
+  consumer back and keeps a filter another listener wrote in the meantime. While the term lives,
+  the second update is sent as before.
+time: 2027-01-01T01:02:59Z
+custom:
+    Issue: restart-cut-elsewhere

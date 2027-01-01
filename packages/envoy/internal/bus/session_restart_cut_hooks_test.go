@@ -250,7 +250,7 @@ func TestARestartWhoseConsumerIsGoneMakesItsOwnOverAnotherListeners(t *testing.T
 	t.Parallel()
 	for _, refuses := range []bool{false, true} {
 		for _, returns := range []bool{false, true} {
-			t.Run(fmt.Sprintf("the other consumer refuses the second update %t, the session comes back from the other listener %t", refuses, returns), func(t *testing.T) {
+			t.Run(fmt.Sprintf("the other consumer starts later %t, the session comes back from the other listener %t", refuses, returns), func(t *testing.T) {
 				t.Parallel()
 				owner, here := sessionConsumersOnStream(t)
 				there, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t)...)
@@ -284,7 +284,8 @@ func TestARestartWhoseConsumerIsGoneMakesItsOwnOverAnotherListeners(t *testing.T
 					}
 					return false
 				})
-				here.SetRequeueHold(func(ctx context.Context) error {
+				setRecordFault(here, func(string) error {
+					setRecordFault(here, nil)
 					if made, err := there.Ensure(ctx, session, filters, from); err != nil || !made.Created || made.StartSeq != from {
 						t.Errorf("the plant did not take: the other listener's create = %+v, %v, want one from %d", made, err, from)
 					}
@@ -295,7 +296,6 @@ func TestARestartWhoseConsumerIsGoneMakesItsOwnOverAnotherListeners(t *testing.T
 				})
 				start, err := here.RestartAtFloor(ctx, session, filters)
 				here.SetRequeueFault(nil)
-				here.SetRequeueHold(nil)
 				here.SetInfoFault(nil)
 				if !returns {
 					if err != nil {

@@ -659,9 +659,9 @@ So can a message that the old relay had sent and gave back unconfirmed as it sto
 The session drops the repeat by its id.
 The two-build check still requires every durable message once, every session message present and first arrivals in stream order; an allowed same-id repeat can arrive after a later message.
 
-A relay restart that is cut between its delete and its create leaves the session with no consumer, and so without messages, until its next registration, up to 90 s.
-Before that delete this build stores where the consumer stopped, so the registration creates the consumer no later than there, whatever resume point it sends, and the messages stored meanwhile arrive late.
-An older build stores nothing before the delete of a restart, so the registration creates the consumer after the session's resume point: a session that registers without one can lose those messages, and a message below the resume point that never reached the session is lost.
+A relay restart that is cut between its delete and its create leaves the session with no consumer, and so without messages, until the next restart of its relay, on this pod or on the pod that takes the lease, or its next registration.
+Before that delete this build stores where the consumer stopped, so that restart creates the consumer there, and a registration creates it no later than there, whatever resume point it sends; the messages stored meanwhile arrive late.
+An older build stores nothing before the delete of a restart, so only the registration creates the consumer, up to 90 s later, after the session's resume point: a session that registers without one can lose those messages, and a message below the resume point that never reached the session is lost.
 In the first roll, an old build whose link returns relays beside the active pod until its self-health check finds the durable no longer bound to its own subscription, up to 30 s later.
 Each of its relay restarts deletes a session's consumer and makes it again.
 The active pod's relay can look in between and find none, so it looks again for 30 s before it pauses, and goes on once the consumer is back.

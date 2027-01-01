@@ -1740,10 +1740,12 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds
 // missing at that start rather than pausing, and so does a registration's create meanwhile, so no
 // restart loses the session's position. A restart whose create landed and that gives the relay no
-// start leaves that create with the relay (relayLooks), for its next start. A consumer missing with
-// no start pending was never created, was removed after its inactive threshold, or was deleted by
-// another listener's restart, which creates it again: the relay looks again (lookAgain) and pauses
-// until the next registration only once the consumer has been missing for relayMissingBound.
+// start leaves that create with the relay (relayLooks), for its next start. Its resume record stays
+// open until a create finishes it, so a restart here that finds the consumer missing after another
+// listener's restart deleted it creates the consumer from that record. A consumer missing with no
+// start pending and no open record was never created, was removed after its inactive threshold, or
+// was deleted by a deregistration: the relay looks again (lookAgain) and pauses until the next
+// registration only once the consumer has been missing for relayMissingBound.
 //
 // The restart reads the session's stored topics from the bucket under the session's lock, as an
 // unsubscribe reads them before it writes the filter, and a registration holds that lock from the
