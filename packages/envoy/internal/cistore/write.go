@@ -139,7 +139,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 				return err
 			}
 		}
-		kept := s.written.keep(key, buf, written, s.verdictApp)
+		kept := s.written.keep(key, rev, buf, written, s.verdictApp)
 		s.beforeSwap(key)
 		sent := ctx.Err() == nil
 		var revision uint64

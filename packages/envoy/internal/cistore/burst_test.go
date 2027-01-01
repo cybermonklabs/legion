@@ -1202,7 +1202,7 @@ func TestTheRowOfAWriteIsKeptBeforeTheWriteIsSent(t *testing.T) {
 		if row, held := s.written.rowOf(key, 77, record.buf); held && row.Revision == 77 && row.SHA == h.sha {
 			kept++
 		}
-		if _, _, held := s.written.take(key, 77, record.buf); held {
+		if _, _, held := s.written.take(key, record.revision, record.buf); held {
 			t.Error("a write that is not answered yet gives its state to another write")
 		}
 	}

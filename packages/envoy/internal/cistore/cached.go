@@ -84,29 +84,49 @@ func rowFrom(st State, read runsRead, revision uint64, verdictApp string) cached
 	}
 }
 
+func (r cachedRecord) withOwnClaim() cachedRecord {
+	if r.Claim != nil {
+		claim := *r.Claim
+		r.Claim = &claim
+	}
+	return r
+}
+
 func (r cachedRecord) Hash() string {
 	return hex.EncodeToString(r.snapshot[:])
 }
 
 func decodeRecord(entry kvwatch.Entry, verdictApp string) (cachedRecord, bool, error) {
-	st, keep, err := DecodeState(entry)
+	row, _, _, keep, err := readRecord(entry, verdictApp)
+	return row, keep, err
+}
+
+func readRecord(entry kvwatch.Entry, verdictApp string) (row cachedRecord, st State, read runsRead, keep bool, err error) {
+	st, keep, err = DecodeState(entry)
 	if err != nil || !keep {
-		return cachedRecord{}, keep, err
+		return cachedRecord{}, State{}, runsRead{}, keep, err
 	}
-	row := cachedOf(st, entry.Revision, verdictApp)
+	read = readRuns(st, verdictApp)
+	row = rowFrom(st, read, entry.Revision, verdictApp)
 	if !entry.Created.IsZero() {
 		row.stored = entry.Created.UnixMilli()
 	}
-	return row, true, nil
+	return row, st, read, true, nil
 }
 
 // decodeRecord is the row of entry, as decodeRecord reads it. Where entry is the record the store's
 // own last write of its key put (writtenRecords), it is the row the write read from the state it
-// encoded, and the record is not decoded again.
+// encoded, and the record is not decoded again. Where another store wrote it, the state goes to this
+// store's next write of the key.
 func (s *Store) decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
 	row, held := s.written.rowOf(entry.Key, entry.Revision, entry.Value)
 	if !held {
-		return decodeRecord(entry, s.verdictApp)
+		row, st, read, keep, err := readRecord(entry, s.verdictApp)
+		if err != nil || !keep {
+			return cachedRecord{}, keep, err
+		}
+		s.written.saw(entry, st, func() recordEvidence { return s.evidenceFrom(st, read) })
+		return row.withOwnClaim(), true, nil
 	}
 	if !entry.Created.IsZero() {
 		row.stored = entry.Created.UnixMilli()
