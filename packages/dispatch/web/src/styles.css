@@ -32,6 +32,12 @@
   }
 }
 
+@custom-variant row-tight {
+  @container inbox-row (width < 14rem) {
+    @slot;
+  }
+}
+
 /* Container queries inline the breakpoint, but browser tests also read its computed value. */
 @theme static {
   --container-ask-block-line: 36rem;
