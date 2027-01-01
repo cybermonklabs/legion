@@ -18,7 +18,7 @@ import { useSending } from "../../../hooks/useSending";
 import { pageComposer, pageFailedText, pageLineField, pageSend } from "../../../theme/classes";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
-import { deliveryModesOf } from "../../conversation/delivery";
+import { deliveryCapabilities, deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
 import { resetTextareaHistory, useTextareaHistory } from "../../conversation/textarea-history";
 import { textareaListNewline } from "../../conversation/textarea-list-keys";
@@ -99,7 +99,7 @@ export function MessageBox({
   const { agents, current } = useAgentStates(addressNames([target]), false);
   const recipient = current && target !== undefined ? listedRecipient(agents, target) : undefined;
   const takesNoMessage =
-    recipient !== undefined && deliveryModesOf(recipient.capabilities ?? []).length === 0;
+    recipient !== undefined && deliveryModesOf(deliveryCapabilities(recipient)).length === 0;
   const write = useKeyedWrite<Message, MessagePress, unknown, ThreadMessage>({
     detail: (press) => ({ body: press.body, issueKey }),
     inline: true,

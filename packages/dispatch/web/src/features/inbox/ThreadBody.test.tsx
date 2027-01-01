@@ -466,6 +466,19 @@ test("a listed session whose capabilities hold no delivery mode warns the same w
   );
 });
 
+test("a listed session known by its record alone, with no capabilities, warns of nothing", async () => {
+  listed([{ ...session, capabilities: [], from_record: true, state: "unresponsive" }]);
+  spy("listAgentMessages", [
+    { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+
+  await screen.findByTestId("inbox-thread-agent");
+  await waitFor(() => expect(document.querySelector("[data-inbox-agent-composer]")).not.toBeNull());
+  expect(screen.queryByText("Takes no messages")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("agent-takes-no-messages")).not.toBeInTheDocument();
+});
+
 test("a comment thread's card draws the quote it is anchored to and the thread whole", async () => {
   await warmMarkdownRenderer();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);

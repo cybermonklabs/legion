@@ -745,6 +745,7 @@ probe fails is a read to try again, never an absent holder. A row either view bu
 session's known-session record says so (`from_record`). Dispatch exempts a row with no
 capabilities from the mode check where it carries that field or its state is `stopped`, never for an
 empty `machine_id`, which a legacy entry can carry too.
+Its agents lists and its states read answer the field under the same name, and its web app judges a mode by the same rule (`deliveryCapabilities` in `packages/dispatch/web/src/features/conversation/delivery.ts`).
 
 The list, registry read and send authorize the same known-session record snapshot that supplies
 their answer's metadata, delivery capabilities and `last_seen`: the `UpdatedAt` of an entry past

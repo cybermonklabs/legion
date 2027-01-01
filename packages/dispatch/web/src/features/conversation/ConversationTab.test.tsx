@@ -4244,6 +4244,40 @@ test("a comment-delivery retry disables when the target no longer advertises the
   }
 });
 
+test("a comment-delivery retry stays offered when the target is known by its record alone and lists no capabilities", async () => {
+  const stub = stubLists({
+    agents: [{ ...agent("worker-session", "Worker"), from_record: true, state: "unresponsive" }],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [mentionAttempt({ error: `${NO_LIVE_SESSION} worker` })],
+        mentions: [
+          { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
+        ],
+      }),
+    ],
+  });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
+    await waitFor(() =>
+      expect(
+        queryClient.getQueriesData({ queryKey: ["agent-states"] }).map(([, rows]) => rows)
+      ).toContainEqual([
+        expect.objectContaining({ from_record: true, session_id: "worker-session" }),
+      ])
+    );
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(/no longer supports Send/)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a change of the delivery targets' rows draws no text of a targeted message or its replies", async () => {
   const stub = stubLists({

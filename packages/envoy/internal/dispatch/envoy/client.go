@@ -258,7 +258,7 @@ type Session struct {
 	Capabilities []string                `json:"capabilities"`
 	LastSeen     int64                   `json:"last_seen"`
 	State        string                  `json:"state"`
-	FromRecord   bool                    `json:"-"`
+	FromRecord   bool                    `json:"from_record,omitempty"`
 }
 
 func (s *Session) normalize(sessionID string) {

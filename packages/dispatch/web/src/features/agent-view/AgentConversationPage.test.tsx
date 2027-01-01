@@ -5269,6 +5269,18 @@ test("the live view says a session advertising no delivery mode takes no message
   });
   await screen.findByRole("combobox", { name: "Delivery mode" });
   expect(screen.queryByTestId("agent-takes-no-messages")).not.toBeInTheDocument();
+
+  cleanup();
+  for (const spy of spies.splice(0)) spy.mockRestore();
+  const recorded = renderLiveView({
+    agentState: {},
+    agents: [{ ...agent, capabilities: [], from_record: true }],
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  await statesRead(recorded);
+  await modeSettled("steer");
+  expect(screen.queryByTestId("agent-takes-no-messages")).not.toBeInTheDocument();
 });
 
 test("the live view says the session may have ended only from a current agent list", async () => {
@@ -7152,6 +7164,15 @@ function sendButton(name = "Send"): HTMLButtonElement {
 
 function sendHeld(): boolean {
   return heldNotDisabled(sendButton(), "Send");
+}
+
+async function statesRead(client: QueryClient): Promise<void> {
+  await waitFor(() =>
+    expect(
+      client.getQueriesData({ queryKey: ["agent-states"] }).flatMap(([, rows]) => rows)
+    ).toEqual([expect.objectContaining({ session_id: SESSION })])
+  );
+  await act(async () => {});
 }
 
 async function modeSettled(expected: MessageDeliveryMode): Promise<HTMLTextAreaElement> {

@@ -17,8 +17,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"Dispatch's shared copy of the Envoy listener's session list, at most %d s old. "+
 		"Includes only sessions the caller may read. "+core.AgentRosterScope+" "+
 		"The response includes live and unresponsive Envoy sessions. Each row has session_id, title, dir, "+
-		"machine_id, roles, capabilities, and last_seen. Rows sort by latest heartbeat first, then by "+
-		"session_id. If the listener's session list is still refilling, the route returns 503 ENVOY_REFILLING. "+
+		"machine_id, roles, capabilities, and last_seen. "+core.AgentFromRecordText+" "+
+		"Rows sort by latest heartbeat first, then by session_id. If the listener's session list is still refilling, the route returns 503 ENVOY_REFILLING. "+
 		"Retry-After is the listener's value, or %s seconds if it did not send one. If the listener is "+
 		"unreachable, the route returns 503 ENVOY_UNAVAILABLE. Dispatch can reuse the refusal for up to %d "+
 		"seconds without calling the listener again. Neither refusal is an empty list.",

@@ -196,15 +196,11 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string, answer func()) {
-	ctx, _, err := s.ViewerAfterWait(ctx)
-	var seen bool
-	if err == nil {
-		seen, err = s.SeesAgent(ctx, w, sessionID)
-	}
+	seen, err := s.SeesAgentsAfterWait(ctx, w, sessionID)
 	switch {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
-	case !seen:
+	case !seen[sessionID]:
 		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
 	default:
 		answer()
