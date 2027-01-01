@@ -43,8 +43,12 @@ function drawn(rows: readonly Row[], options: { readonly staleTime?: number } = 
       staleTime: options.staleTime ?? 0,
     });
   const view = renderHook(
-    ({ rows: held }: { rows: readonly Row[] }) => {
-      const items = useWithdrawnItems({ idOf: (row: Row) => row.id, itemQuery });
+    ({ listed = [], rows: held }: { listed?: readonly Row[]; rows: readonly Row[] }) => {
+      const items = useWithdrawnItems({
+        idOf: (row: Row) => row.id,
+        itemQuery,
+        listed: (id) => listed.find((row) => row.id === id),
+      });
       useLayoutEffect(() => items.hold(held));
       return items.withdrawn;
     },
@@ -224,13 +228,13 @@ test("a row whose read the cache holds fresh is read again once it is held", asy
   }
 });
 
-test("an item that leaves the held rows stays withdrawn until a read that starts after the refusal succeeds", async () => {
+test("an item that leaves the held rows and is listed again stays withdrawn until a read that starts after the refusal succeeds", async () => {
   const page = drawn([ROW]);
   try {
     await waitFor(() => expect(page.reads.length).toBe(1));
     await page.refuse(403);
     await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
-    page.view.rerender({ rows: [] });
+    page.view.rerender({ listed: [ROW], rows: [] });
     await settle();
     expect(page.withdrawn(ROW.id)).toBe(true);
     await act(async () => {
@@ -310,6 +314,7 @@ test("the item is withdrawn in the render that draws the refusal", async () => {
       const { hold, withdrawn } = useWithdrawnItems({
         idOf: (row: Row) => row.id,
         itemQuery: () => query,
+        listed: () => undefined,
       });
       useLayoutEffect(() => hold([ROW]));
       renders.push({ refused: pane.status === "error", withdrawn: withdrawn(ROW.id) });
@@ -377,6 +382,7 @@ test("a refusal the cache holds over earlier words withdraws the item in the ren
       const { hold, withdrawn } = useWithdrawnItems({
         idOf: (row: Row) => row.id,
         itemQuery: () => query,
+        listed: () => undefined,
       });
       useLayoutEffect(() => hold(rows));
       renders.push({ held: rows.length > 0, withdrawn: withdrawn(ROW.id) });
@@ -404,6 +410,45 @@ test("a refusal the cache holds over earlier words withdraws the item in the ren
       { held: true, withdrawn: false },
       { held: true, withdrawn: true },
     ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a listed row whose item a read refused is withdrawn though this hook never held it", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await client
+    .fetchQuery({
+      queryFn: () => Promise.reject(new ApiError(403, { error: "refused 403" })),
+      queryKey: keyOf(ROW),
+    })
+    .catch(() => undefined);
+  let reads = 0;
+  const view = renderHook(
+    () =>
+      useWithdrawnItems({
+        idOf: (row: Row) => row.id,
+        itemQuery: (row: Row) =>
+          queryOptions({
+            queryFn: () => {
+              reads += 1;
+              return Promise.resolve("words");
+            },
+            queryKey: keyOf(row),
+          }),
+        listed: (id) => (id === ROW.id ? ROW : undefined),
+      }).withdrawn,
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  try {
+    expect(view.result.current(ROW.id)).toBe(true);
+    expect(view.result.current("item-b")).toBe(false);
+    await settle();
+    expect(reads, "no read for a listed row").toBe(0);
   } finally {
     view.unmount();
   }

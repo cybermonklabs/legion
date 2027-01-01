@@ -22,15 +22,17 @@ export interface WithdrawnItems<Row> {
 export function useWithdrawnItems<Row>({
   idOf,
   itemQuery,
+  listed,
 }: {
   readonly idOf: (row: Row) => string;
   readonly itemQuery: (row: Row) => ItemQuery | undefined;
+  readonly listed: (id: string) => Row | undefined;
 }): WithdrawnItems<Row> {
   const client = useQueryClient();
   const refusals = keepItemRefusals(client);
   const [reads] = useState(() => new QueriesObserver(client, []));
   const [subscribe] = useState(() => (changed: () => void) => reads.subscribe(changed));
-  const [itemOf] = useState(() => new Map<string, string>());
+  const held = useRef<ReadonlyMap<string, Row>>(new Map());
   const heldReads = useRef<readonly ItemQuery[] | undefined>(undefined);
   const [, redraw] = useReducer((count: number) => count + 1, 0);
   useSyncExternalStore(refusals.subscribe, refusals.version);
@@ -41,25 +43,26 @@ export function useWithdrawnItems<Row>({
     heldReads.current = undefined;
     reads.setQueries(queries.map((query) => ({ ...query, refetchOnMount: "always" as const })));
   });
+  const refused = (row: Row | undefined): boolean => {
+    const query = row === undefined ? undefined : itemQuery(row);
+    const item = query === undefined ? undefined : itemOfRead(query.queryKey);
+    return item !== undefined && refusals.refused(item);
+  };
   return {
     hold: (rows) => {
+      const before = held.current;
+      const now = new Map<string, Row>();
       const queries = new Map<string, ItemQuery>();
-      let newlyRefused = false;
       for (const row of rows) {
         const query = itemQuery(row);
-        const item = query === undefined ? undefined : itemOfRead(query.queryKey);
-        if (query === undefined || item === undefined) continue;
-        const id = idOf(row);
-        if (itemOf.get(id) !== item && refusals.refused(item)) newlyRefused = true;
-        itemOf.set(id, item);
+        if (query === undefined) continue;
+        now.set(idOf(row), row);
         queries.set(hashKey(query.queryKey), query);
       }
+      held.current = now;
       heldReads.current = [...queries.values()];
-      if (newlyRefused) redraw();
+      if ([...now].some(([id, row]) => !before.has(id) && refused(row))) redraw();
     },
-    withdrawn: (id) => {
-      const item = itemOf.get(id);
-      return item !== undefined && refusals.refused(item);
-    },
+    withdrawn: (id) => refused(listed(id) ?? held.current.get(id)),
   };
 }

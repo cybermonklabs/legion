@@ -94,3 +94,63 @@ test("a held row under the focus that the list only leaves out, and whose ask re
     getInbox.mockRestore();
   }
 });
+
+test("a row whose ask read was refused stays away when a list read from before the refusal lands after it, and after the Inbox mounts again on the same client", async () => {
+  const user = userEvent.setup();
+  const askA = inboxIssue("ask-a", "CORE-1", "Ship it?");
+  const askB = inboxIssue("ask-b", "CORE-2", "Ship the docs?");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([askA, askB]);
+  const getAsk = mockAskReads([askA, askB]);
+  const readAsk = getAsk.getMockImplementation();
+  const getIssue = mockIssueReads();
+  const first = renderInbox("/", { pane: false });
+  const { queryClient } = first;
+  let unmount = first.unmount;
+  try {
+    const card = await screen.findByTestId("ask-ask-a");
+    await user.click(within(card).getByLabelText("Your answer"));
+
+    const refusal = Promise.withResolvers<never>();
+    getAsk.mockImplementation((id: string) =>
+      id === "ask-a" || readAsk === undefined ? refusal.promise : readAsk(id)
+    );
+    getInbox.mockResolvedValue([askB]);
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    expect(rowIds(), "while the ask read is out").toContain("ask-a");
+
+    const earlier = Promise.withResolvers<Awaited<ReturnType<typeof api.getInbox>>>();
+    getInbox.mockImplementation(() => earlier.promise);
+    let older: Promise<void> = Promise.resolve();
+    act(() => {
+      older = queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    await act(async () => {
+      refusal.reject(new ApiError(403, { code: "FORBIDDEN", error: "forbidden" }));
+      await frameAndTasks();
+    });
+    expect(rowIds(), "after the refusal").not.toContain("ask-a");
+
+    await act(async () => {
+      earlier.resolve([askA, askB]);
+      await older;
+      await frameAndTasks();
+    });
+    expect(rowIds(), "a list read from before the refusal").not.toContain("ask-a");
+
+    first.unmount();
+    unmount = renderInbox("/", { client: queryClient, pane: false }).unmount;
+    await screen.findByTestId("ask-ask-b");
+    await act(async () => {
+      await frameAndTasks();
+    });
+    expect(rowIds(), "the Inbox mounted again on the same client").not.toContain("ask-a");
+    expect(rowIds()).toContain("ask-b");
+  } finally {
+    unmount();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});

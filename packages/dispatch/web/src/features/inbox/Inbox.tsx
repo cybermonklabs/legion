@@ -1868,9 +1868,11 @@ function InboxBody({
       </RowsLeftContext>
     </RowDismissContext>
   );
+  const candidateOf = new Map(candidates.map((row) => [rowId(row), row]));
   const { hold: holdWithdrawn, withdrawn } = useWithdrawnItems({
     idOf: rowId,
     itemQuery: inboxItemQuery,
+    listed: (id) => candidateOf.get(id),
   });
   const listPane = {
     acts: {
@@ -2749,7 +2751,7 @@ function InboxBody({
     const drawn = withHeldBands(bands, list.keptBands, presentedBands.current.headings)
       .map((band) => {
         const banded = withHeld(
-          band.rows.filter((row) => !heldById.has(rowId(row))),
+          band.rows.filter((row) => !heldById.has(rowId(row)) && !withdrawn(rowId(row))),
           list.held.flatMap((placed) => (placed.group === band.key ? [placed.row] : [])),
           presented.current,
           rowId

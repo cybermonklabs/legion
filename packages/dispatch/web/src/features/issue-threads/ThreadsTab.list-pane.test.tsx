@@ -17,6 +17,7 @@ import { heldNotDisabled } from "../../__tests__/held-press";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
+import { keepItemRefusals } from "../../api/item-refusals";
 import {
   askThreadQuery,
   handoffsQuery,
@@ -269,18 +270,19 @@ function drawThreadsTab({
     for (const read of reads) read.mockRestore();
   });
   const priorities: string[] = [];
-  render(
+  const routeFor = (mount: number) => (
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <PanelShown value={true}>
             <IssueKeys priorities={priorities} />
-            <IssueThreads />
+            <IssueThreads key={mount} />
           </PanelShown>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const drawn = render(routeFor(0));
   return {
     client,
     listAgain: (threads: readonly string[], listedAsks: readonly string[] = []) =>
@@ -294,6 +296,7 @@ function drawThreadsTab({
           page(asks.filter((ask) => listedAsks.includes(ask.id)))
         );
       }),
+    remountThreads: () => drawn.rerender(routeFor(1)),
     priorities,
     user: userEvent.setup(),
     withdraw: (id: string, answer: Promise<CommentRead>) => withdrawn.set(id, answer),
@@ -590,4 +593,14 @@ test("a withdrawn row that is not open stays out of the list when a list read th
   await afterFrameAndTasks();
   expect(tab.client.getQueryState(query)?.status, "no successful item read").toBe("error");
   expect(rowIds(), "old list words after the refusal").not.toContain("reply:c-4");
+
+  expect(keepItemRefusals(tab.client).refused("comment:c-4")).toBe(true);
+  tab.remountThreads();
+  await rowDrawn("reply:c-5");
+  await rowDrawn("reply:c-3");
+  expect(tab.client.getQueryState(query)?.status, "same session still has the 403").toBe("error");
+  expect(keepItemRefusals(tab.client).refused("comment:c-4")).toBe(true);
+  expect(rowIds(), "earlier list words after the Threads tab is rebuilt").not.toContain(
+    "reply:c-4"
+  );
 });

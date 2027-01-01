@@ -632,6 +632,7 @@ function ThreadsOfIssue({
   const { hold: holdWithdrawn, withdrawn } = useWithdrawnItems({
     idOf: threadsRowId,
     itemQuery: threadsItemQuery(issueKey),
+    listed: (id) => entryOf.get(id)?.row,
   });
   const closedOf = (row: ThreadsRow) =>
     row.kind === "handoff" ||
