@@ -701,9 +701,12 @@ describe("envoy OMP extension", () => {
         const host = managedTimersStandIn();
         const notes: string[] = [];
         const base = sessionContext("ses_start_wakeup");
+        // A settled host takes the outage's notices at once, so the retry is all the start owes.
         const context: SessionContext = {
           ...base,
           ...host,
+          isIdle: () => true,
+          hasPendingMessages: () => false,
           ui: { ...base.ui, notify: (message) => notes.push(message) },
         };
         await envoyExtension(fixture.pi);
