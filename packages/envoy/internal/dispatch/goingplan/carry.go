@@ -17,8 +17,10 @@ import (
 // with no outcome kept come first, then the rest, each group in plan order. A reference to an
 // earlier row takes the record that row made where it ran (created), and the carried row's new
 // place where it did not. From gives, for each change of the proposal, its row's number in plan.
-// A plan that is not approved, whose rows all ran, or that holds a row other than a call, carries
-// nothing: its proposal has no changes.
+// A row that names the record of an earlier row that did not make one there, as a row that failed,
+// is not carried, nor is a row that needs a row not carried so; the other rows are. A plan that is
+// not approved, whose rows all ran, or that holds a row other than a call, carries nothing: its
+// proposal has no changes.
 func Carry(plan Plan, created map[int]string) (proposal agentwire.PlanProposal, from []int, err error) {
 	if plan.State != "approved" {
 		return agentwire.PlanProposal{}, nil, nil
@@ -32,6 +34,20 @@ func Carry(plan Plan, created map[int]string) (proposal agentwire.PlanProposal, 
 				return agentwire.PlanProposal{}, nil, nil
 			}
 			left[row.Number] = true
+		}
+	}
+	lost := make(map[int]bool)
+	for _, row := range plan.Rows {
+		if !left[row.Number] {
+			continue
+		}
+		call, err := parseCall(row.Arguments)
+		if err != nil {
+			return agentwire.PlanProposal{}, nil, changeError(row.Number, row.Tool, err)
+		}
+		if slices.ContainsFunc(row.Needs, func(need int) bool { return lost[need] }) ||
+			slices.ContainsFunc(callRefs(call, row.Needs), func(index int) bool { return !left[index] && created[index] == "" }) {
+			lost[row.Number], left[row.Number] = true, false
 		}
 	}
 	var unsure, rest []int
