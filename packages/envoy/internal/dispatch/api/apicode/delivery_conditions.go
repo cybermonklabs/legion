@@ -9,6 +9,17 @@ var (
 	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
 	// /api/v2/merge-bot/groups and /shadow.
 	MergeBotDayInvalid = Condition{"merge bot day invalid"}
+	// MergeBotDayBeforeRetention is a groups or shadow report for a day wholly before the cutoff.
+	MergeBotDayBeforeRetention = Condition{"merge bot day before retention"}
+	// MergeBotReadinessQueryInvalid is a first-readiness read, GET /api/internal/merge-bot/first-readiness,
+	// whose numbers do not give 1 to 100 positive pull request numbers.
+	MergeBotReadinessQueryInvalid = Condition{"merge bot readiness query invalid"}
+	// MergeBotStateQueryInvalid is a read of the merge bot state, GET /api/internal/merge-bot/state,
+	// whose at gives no RFC 3339 time.
+	MergeBotStateQueryInvalid = Condition{"merge bot state query invalid"}
+	// MergeBotStateBeforeRetention is a read of the merge bot state at a time before the group
+	// history retention cutoff.
+	MergeBotStateBeforeRetention = Condition{"merge bot state time before group history retention"}
 	// MergeBotCommitInvalid is a target report query that does not name a full staging commit.
 	MergeBotCommitInvalid = Condition{"merge bot commit invalid"}
 )

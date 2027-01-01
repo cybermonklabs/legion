@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The workflow read of an issue names its newest verified close, the Todo that reopened it, and the check results recorded in between.
+time: 2027-01-01T15:42:36Z
+custom:
+  Issue: INFRA-3570

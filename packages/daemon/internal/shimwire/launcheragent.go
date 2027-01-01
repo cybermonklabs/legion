@@ -301,12 +301,12 @@ type LauncherAdmissionAnswer struct {
 
 // LauncherAdmissionStatus is the turn admission of the runner, and what the agent has to do. TurnOpen says
 // that a turn runs or waits for the journal, also one that the program started by itself, which the launcher
-// can stop but not refuse. JobsRunning says that a background job of the program runs, also one of Claude Code,
-// which tells the agent itself, as agentrun.Admission says. ResultWaiting says that the end of a job, or
-// what the agent has to read about a cancelled call, waits to go into the conversation; the jobs that a
-// person's stop ended do not count, a result that waits after a person's stop counts for now, and a result
-// that only the program has stops counting once the model has read what the runner told of its job, as
-// agentrun.Admission says. WorkOwed says that a new try, or interrupted or cancelled work, waits.
+// can stop but not refuse. JobsRunning says that a background job of the program runs, also one of Claude Code;
+// for Claude Code a job that ended counts until the model has its result, as agentrun.Admission says. ResultWaiting
+// says that the end of a job, or what the agent has to read about a cancelled call, waits to go into the
+// conversation; the jobs that a person's stop ended do not count, a result that waits after a person's stop counts for
+// now, and a result that only the program has stops counting once the model has read what the runner told of its job,
+// as agentrun.Admission says. WorkOwed says that a new try, or interrupted or cancelled work, waits.
 // InputSinceClose says that since the close something asked for a turn: a new message, the end of a job that
 // goes in as its result, the death of the program, a new try, interrupted or cancelled work, a compaction, or
 // a turn of the program's own.

@@ -893,6 +893,22 @@ test("a refused write names Dispatch's reason in a line that is no alert, and Re
   }
 });
 
+test("the writes indicator keeps the ownership refusal and offers only Discard", async () => {
+  const { client, unmount } = mountIndicator();
+  const reason = "Only the person who turned on the check-in can move it.";
+  try {
+    indicatorWrite(writesOf(client), "Check-in moved", "PATCH", async () => {
+      throw new ApiError(403, { code: "CHECK_IN_NOT_OWNER", error: reason });
+    });
+    const indicator = within(await screen.findByTestId("pending-writes"));
+    await indicator.findByText(`Not saved: Check-in moved — ${reason}`);
+    expect(indicator.getByRole("button", { name: "Discard" })).toBeVisible();
+    expect(indicator.queryByRole("button", { name: "Retry" })).toBeNull();
+  } finally {
+    unmount();
+  }
+});
+
 const patch = { body: { status: "done" }, method: "PATCH", path: "/api/v1/issues/CORE-1" } as const;
 
 test("a write waiting its turn reads Waiting to send and can be discarded", async () => {

@@ -30,7 +30,6 @@ import (
 var termsOwnerRoutes = []string{
 	"POST /api/v1/issues",
 	"POST /api/v2/issues",
-	"GET /api/v1/projects/{key}/related",
 	"POST /api/v1/projects/{key}/related",
 	"POST /api/v2/projects/{key}/related-searches",
 	"POST /api/v1/issues/{key}/asks",
