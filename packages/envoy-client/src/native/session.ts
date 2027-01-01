@@ -14,14 +14,7 @@ import {
   signIn,
   standUnder,
 } from "./follows";
-import {
-  failGiven,
-  hearGiven,
-  isOfGiven,
-  knowGiven,
-  leaveGiven,
-  NONE_GIVEN,
-} from "./given-again";
+import { failGiven, hearGiven, isOfGiven, knowGiven, leaveGiven, NONE_GIVEN } from "./given-again";
 import type { MailStatus } from "./host";
 import { wholeList } from "./list-answer";
 import { NO_LIST_ROW, rowTried, withOwnStart } from "./list-row";

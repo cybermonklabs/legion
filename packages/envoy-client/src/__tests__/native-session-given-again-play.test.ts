@@ -132,44 +132,44 @@ test("what the host has handled stays known to the next session when the mailbox
 });
 
 test.each([
-  { wakes: false, seen: ["m10", "m11", "m12", "A1"] },
-  { wakes: true, seen: ["m10", "m11", "m12"] },
-])("a late page gives nothing again of a session that has its mailbox back (wakes: $wakes)", async ({
-  wakes,
-  seen,
-}) => {
-  const bench = new Bench();
-  const replaced = sessionNo(1);
-  const scope = rightsTo("ACME");
-  bench.service.predecessor(replaced, "live", scope);
-  bench.service.store(replaced, {
-    id: "1".padStart(64, "0"),
-    body: envelopeText("A1"),
-    project: "ACME",
-    origin_subject: `notifications.agent.ACME.${replaced}`,
-  });
-  bench.service.predecessor(replaced, "ended", scope);
-  const opening = bench.opening();
-  const start = { ...opening.start, replaced: [{ session: replaced }] };
-  const mail = openSessionMail({ ...opening, start });
-  await bench.run(1_000);
-  expect(bench.seen).toEqual(["A1"]);
-  bench.seen.length = 0;
-  bench.hold = "session";
-  bench.service.giveAgain(replaced);
-  bench.store(10);
-  await bench.run(100);
-  const reads = bench.calls("mail").length;
-  bench.service.plan("mail", { answer: { lateBy: 500 } });
-  bench.planLive("lost");
-  for (const n of [11, 12]) bench.store(n);
-  await bench.run(100);
-  if (wakes) bench.service.predecessor(replaced, "live", scope);
-  bench.answer("m10", "handled");
-  await bench.run(100);
-  expect(bench.calls("mail")[reads]?.answers).toEqual([]);
-  await bench.run(500);
-  expect(bench.calls("mail")[reads]?.answers).toHaveLength(1);
-  await mail.close(0);
-  expect(bench.seen).toEqual(seen);
-});
+  { wakes: false, later: ["A1"] },
+  { wakes: true, later: [] },
+])(
+  "a late page gives nothing again of a session that has its mailbox back (wakes: $wakes)",
+  async ({ wakes, later }) => {
+    const bench = new Bench();
+    const replaced = sessionNo(1);
+    const scope = rightsTo("ACME");
+    bench.service.predecessor(replaced, "live", scope);
+    bench.service.store(replaced, {
+      id: "1".padStart(64, "0"),
+      body: envelopeText("A1"),
+      project: "ACME",
+      origin_subject: `notifications.agent.ACME.${replaced}`,
+    });
+    bench.service.predecessor(replaced, "ended", scope);
+    const opening = bench.opening();
+    const start = { ...opening.start, replaced: [{ session: replaced }] };
+    const mail = openSessionMail({ ...opening, start });
+    await bench.run(1_000);
+    expect(bench.seen).toEqual(["A1"]);
+    bench.seen.length = 0;
+    bench.hold = "session";
+    bench.service.giveAgain(replaced);
+    bench.store(10);
+    await bench.run(100);
+    const reads = bench.calls("mail").length;
+    bench.service.plan("mail", { answer: { lateBy: 500 } });
+    bench.planLive("lost");
+    for (const n of [11, 12]) bench.store(n);
+    await bench.run(100);
+    if (wakes) bench.service.predecessor(replaced, "live", scope);
+    bench.answer("m10", "handled");
+    await bench.run(100);
+    expect(bench.calls("mail")[reads]?.answers).toEqual([]);
+    await bench.run(500);
+    expect(bench.calls("mail")[reads]?.answers).toHaveLength(1);
+    await mail.close(0);
+    expect(bench.seen).toEqual(["m10", "m11", "m12", ...later]);
+  }
+);

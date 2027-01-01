@@ -1,7 +1,7 @@
 import { endStretches } from "./given-again";
 import { endWait, otherMailbox, reread } from "./mailbox";
 import { beginAnew, mailboxOf } from "./other-mailboxes";
-import { forget, forgetFrom, putBefore, type Row } from "./row";
+import { forget, putBefore, type Row, readAgain } from "./row";
 import { restore as restoreRefusals } from "./session-refusals";
 import {
   outdate,
@@ -29,7 +29,7 @@ export function othersFirst(turn: Turn): void {
 export const forgetMail = (row: Row<Queued>): Row<Queued> => forget(row, (item) => "mail" in item);
 
 export function forgetOwnMail(turn: Turn): void {
-  const row = forgetFrom(turn.state.row, 0, (item) => isOwnMail(turn.state, item));
+  const row = readAgain(turn.state.row, (item) => isOwnMail(turn.state, item));
   update(turn, { row });
 }
 

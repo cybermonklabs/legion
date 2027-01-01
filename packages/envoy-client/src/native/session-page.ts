@@ -11,7 +11,7 @@ import {
   storeOf,
   takeOthersPage,
 } from "./other-mailboxes";
-import type { Entry } from "./row";
+import { type Entry, isInMemory, leaveOut } from "./row";
 import { countAtHost, ingestPage, queueGaps } from "./session-delivery";
 import { fullPageAnswered } from "./session-full-record";
 import { hearEarly, hearRemovals } from "./session-lost";
@@ -55,9 +55,12 @@ export function pageAnswered(
   const { follows, lanes, mailbox, name } = turn.state;
   const old = mailbox.store;
   const isMoved = old !== page.mailbox_id;
+  const isShown = (id: string): boolean => page.copies.some(({ message_id }) => message_id === id);
+  const isKept = (entry: Entry<Queued>): boolean =>
+    isInMemory(entry) && !(entry.place.kind === "gone" && isShown(entry.key));
   const keep = new Set([
     ...turn.state.row.entries
-      .filter(({ place }) => (isMoved ? place.kind === "open" : place.kind !== "gone"))
+      .filter((entry) => (isMoved ? entry.place.kind === "open" : isKept(entry)))
       .flatMap(({ item }) => ("mail" in item ? [item.mail.message_id] : [])),
     ...(isMoved ? [] : turn.state.refusals.pending.keys()),
     ...turn.state.row.entries.flatMap(({ item }) => ("gap" in item ? [item.gap.gap_id] : [])),
@@ -134,9 +137,7 @@ export function pageAnswered(
   if (isNamed && !page.through.has(name)) forgetOwnMail(turn);
   if (isNamed && read.after.size === 0)
     update(turn, { handledAnswered: page.host_handled ?? null });
-  const { row } = turn.state;
-  const entries = row.entries.filter((entry) => !isForgotten(entry, page));
-  update(turn, { row: { ...row, entries } });
+  update(turn, { row: leaveOut(turn.state.row, (entry) => isGoneOver(entry, page)) });
   fit(turn, "mail");
   if (isNamed && !turn.state.lastHandledTold) {
     update(turn, { lastHandledTold: true });
@@ -172,8 +173,8 @@ function firstOfEach(
   return all.filter((copy) => taken.includes(copy) && rest.delete(copy.message_id));
 }
 
-function isForgotten({ item, place }: Entry<Queued>, page: SessionMailPage): boolean {
-  if (place.kind !== "gone" || !("mail" in item)) return false;
+function isGoneOver({ item }: Entry<Queued>, page: SessionMailPage): boolean {
+  if (!("mail" in item)) return false;
   if (page.copies.some(({ message_id }) => message_id === item.mail.message_id)) return false;
   if (storeOf(item.store) !== page.mailbox_id) return true;
   const through = page.through.get(item.mail.session)?.seq;

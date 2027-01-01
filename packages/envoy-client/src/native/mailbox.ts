@@ -503,7 +503,7 @@ export interface ReadWish {
   readonly isFree: boolean;
   readonly hasWaiting?: boolean;
   readonly listDue?: boolean;
-  readonly until?: number;
+  readonly until?: number | undefined;
   readonly gaps?: boolean;
   readonly givenAgain?: boolean;
   /** @internal Another mailbox comes first and is being read, so a mailbox without a reading asks for no read before the host has room. */
