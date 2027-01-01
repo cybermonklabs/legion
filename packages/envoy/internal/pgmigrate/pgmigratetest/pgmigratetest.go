@@ -172,6 +172,13 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 			return fmt.Errorf("migration %s: read the first-locked tables' descendants: %w", migration.Name, err)
 		}
 	}
+	if migration.Version == 2 {
+		for oid, name := range before {
+			if name == "asks" {
+				delete(firstLocked, oid)
+			}
+		}
+	}
 	if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 		return fmt.Errorf("migration %s: apply: %w", migration.Name, err)
 	}
