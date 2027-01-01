@@ -72,8 +72,8 @@ func topicUnder(topic string, subjects []EventSubject) bool {
 	})
 }
 
-// OwnerSubscribersForAPI lists the subscribers of own. The context that it returns is another one than that of r where it
-// waited for the pod bindings.
+// OwnerSubscribersForAPI lists the subscribers of own. The context that it returns carries the caller as read again after the
+// listener's answers (CallerAfterWait), for the checks that r's caller passed before them.
 func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) (context.Context, []Subscriber, bool) {
 	ctx := r.Context()
 	listed, ok := s.SubscribersOf(w, r, subjects...)
@@ -81,6 +81,9 @@ func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, 
 		return ctx, nil, false
 	}
 	subscribers, err := s.withUnsubscribeRequests(ctx, own, listed)
+	if err == nil {
+		ctx, err = s.CallerAfterWait(ctx)
+	}
 	if err == nil {
 		ctx, subscribers, err = s.seenSubscribers(ctx, w, subscribers)
 	}

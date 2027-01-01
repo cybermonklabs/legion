@@ -34,10 +34,7 @@ func (s *Server) issueSubscribers(w http.ResponseWriter, r *http.Request, key st
 		return nil, false
 	}
 	after, subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
-	if ok && after != r.Context() {
-		ok = s.requireIssueAfterWait(w, r.WithContext(after))
-	}
-	return subscribers, ok
+	return subscribers, ok && s.requireIssueAfterWait(w, r.WithContext(after))
 }
 
 func (s *Server) requireIssueAfterWait(w http.ResponseWriter, r *http.Request) bool {
