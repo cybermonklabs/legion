@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
+import { type HeldItem, heldPressWords } from "./held-press-words";
 import { useAskSubmitGuard, useHeldPress, useItemPress, useNotedPresses } from "./second-press";
 
 const SPOT = { clientX: 300, clientY: 200 };
@@ -23,7 +24,7 @@ function Card({
   sent,
   version,
 }: Outbox & { askId: string; held?: boolean; version?: string | undefined }): ReactNode {
-  const submitGuard = useAskSubmitGuard(askId, held, version);
+  const submitGuard = useAskSubmitGuard(askId, held, version, version);
   const heldPress = useHeldPress(askId);
   const send = () => {
     sent.push(version === undefined ? askId : `${askId} ${version}`);
@@ -256,6 +257,84 @@ test("a press elsewhere held again inside the second keeps the words without a b
   expect(sent).toEqual(["first v4"]);
   expect(shown).toEqual([]);
   expect(heldWords("first")).toHaveTextContent("answer version");
+});
+
+type Drawn = Pick<HeldItem, "documents" | "kind"> & { readonly edited: string };
+
+function drawnAsk(first: Drawn) {
+  const sent: string[] = [];
+  let draw: (next: Drawn) => void = () => {};
+  function Asked(): ReactNode {
+    const [{ documents, edited, kind }, setDrawn] = useState(first);
+    draw = setDrawn;
+    const guard = useAskSubmitGuard(
+      "asked",
+      false,
+      edited,
+      documents.map(({ name, version }) => `${name} ${version}`).join("\n")
+    );
+    const words = heldPressWords(useHeldPress("asked"), { changes: false, documents, kind });
+    const action = kind === "request" ? "approve" : "answer";
+    return (
+      <>
+        <button onClick={() => guard.guard(action, () => sent.push(edited))} type="button">
+          Send asked
+        </button>
+        <output aria-label="Held words">{words ?? ""}</output>
+      </>
+    );
+  }
+  renderIn(<Asked />);
+  return { draw: (next: Drawn) => act(() => draw(next)), sent };
+}
+
+const spec = (version: number) => ({ name: "spec.md", version });
+const plan = (version: number) => ({ name: "plan.md", version });
+
+test.each([
+  [
+    "an edited question",
+    { documents: [], edited: "e1", kind: "question" },
+    { documents: [], edited: "e2", kind: "question" },
+    "Not sent: the question was edited just as you pressed. Press again to send.",
+  ],
+  [
+    "a rewritten question",
+    { documents: [], edited: "e1", kind: "question" },
+    { documents: [], edited: "rewritten", kind: "question" },
+    "Not sent: the question was edited just as you pressed. Press again to send.",
+  ],
+  [
+    "a request whose text alone was edited",
+    { documents: [spec(1)], edited: "e1", kind: "request" },
+    { documents: [spec(1)], edited: "e2", kind: "request" },
+    "Not approved: the request was edited just as you pressed. Press again to approve.",
+  ],
+  [
+    "a request whose one document has a new version",
+    { documents: [spec(1)], edited: "e1", kind: "request" },
+    { documents: [spec(2)], edited: "e2", kind: "request" },
+    "Not approved: spec.md is now version 2. Press again to approve it.",
+  ],
+  [
+    "a request with one new version among several documents",
+    { documents: [spec(1), plan(3)], edited: "e1", kind: "request" },
+    { documents: [spec(1), plan(4)], edited: "e2", kind: "request" },
+    "Not approved: a document has a new version. Press again to approve.",
+  ],
+  [
+    "a request whose text was edited and whose document has a new version",
+    { documents: [spec(1)], edited: "e1", kind: "request" },
+    { documents: [spec(2)], edited: "e2 with new words", kind: "request" },
+    "Not approved: spec.md is now version 2. Press again to approve it.",
+  ],
+] as const)("a press held as %s is drawn says what changed", async (_, first, next, words) => {
+  const { draw, sent } = drawnAsk(first);
+  draw(next);
+  await tick(300);
+  await press("Send asked");
+  expect(sent).toEqual([]);
+  expect(screen.getByRole("status", { name: "Held words" })).toHaveTextContent(words);
 });
 
 test("a key or another item in the card takes the held words away", async () => {

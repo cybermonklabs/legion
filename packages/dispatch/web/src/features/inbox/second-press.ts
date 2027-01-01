@@ -23,7 +23,7 @@ export type PressAction = "answer" | "approve" | "ask back" | "decline" | "reply
 
 export interface HeldPress {
   readonly action: PressAction;
-  readonly because: "came" | "version";
+  readonly because: "came" | "edited" | "version";
   readonly item: string;
 }
 
@@ -59,6 +59,7 @@ interface Presses {
     | {
         readonly action?: PressAction | undefined;
         at: number;
+        readonly documents?: string | undefined;
         heldFrom?: Act | undefined;
         readonly item: string;
         left?: Act | undefined;
@@ -188,7 +189,7 @@ export function useHeldPress(item: string): HeldPress | undefined {
   return held?.item === item ? held : undefined;
 }
 
-function useItemPresses(item: string, held = false, version?: string | null) {
+function useItemPresses(item: string, held = false, version?: string | null, documents?: string) {
   const queryClient = useQueryClient();
   const came = useRef<Seen>({ at: 0, by: undefined });
   const freed = useRef<Seen>({ at: 0, by: undefined });
@@ -196,6 +197,9 @@ function useItemPresses(item: string, held = false, version?: string | null) {
   const named = useRef(version);
   const namedFor = useRef(item);
   const lastNamed = useRef(version);
+  const drawn = useRef(documents);
+  const drawnAtMove = useRef(documents);
+  const movedBecause = useRef<"edited" | "version">("edited");
   const downAtMove = useRef<Act | undefined>(undefined);
   const heldFrom = useRef<Act | undefined>(undefined);
   const heldBefore = useRef(false);
@@ -206,15 +210,23 @@ function useItemPresses(item: string, held = false, version?: string | null) {
     const start = (action?: PressAction): void => {
       const { run } = presses;
       if (run !== undefined) run.acts = [run.acts[0]];
-      presses.sent = { action, at: performance.now(), item, version: named.current };
+      presses.sent = {
+        action,
+        at: performance.now(),
+        documents: drawn.current,
+        item,
+        version: named.current,
+      };
       showHeld(presses, undefined);
     };
     const heldBecause = (action?: PressAction): HeldPress["because"] | undefined => {
       const { run, sent } = presses;
       const now = performance.now();
       const namesIt = action !== undefined && NAMES_THE_VERSION[action];
-      if (namesIt && now - moved.current < SECOND_PRESS_MS) return "version";
-      if (namesIt && run !== undefined && run.acts[0] === downAtMove.current) return "version";
+      if (namesIt && now - moved.current < SECOND_PRESS_MS) return movedBecause.current;
+      if (namesIt && run !== undefined && run.acts[0] === downAtMove.current) {
+        return movedBecause.current;
+      }
       if (
         action !== undefined &&
         sent?.action === action &&
@@ -227,12 +239,9 @@ function useItemPresses(item: string, held = false, version?: string | null) {
         run !== undefined && run === by && now - at < SECOND_PRESS_MS;
       if (within(came.current) || within(freed.current)) return "came";
       if (sent === undefined || now - sent.at >= SECOND_PRESS_MS) return undefined;
-      return namesIt &&
-        sent.action !== undefined &&
-        sent.item === item &&
-        sent.version !== named.current
-        ? "version"
-        : "came";
+      if (!namesIt || sent.action === undefined || sent.item !== item) return "came";
+      if (sent.version === named.current) return "came";
+      return sent.documents === drawn.current ? "edited" : "version";
     };
     const isSecond = (action?: PressAction): boolean => {
       const because = heldBecause(action);
@@ -307,17 +316,21 @@ function useItemPresses(item: string, held = false, version?: string | null) {
   }, [held, press]);
   useLayoutEffect(() => {
     named.current = version;
+    drawn.current = documents;
     if (namedFor.current !== item) {
       namedFor.current = item;
       lastNamed.current = version;
+      drawnAtMove.current = documents;
       moved.current = Number.NEGATIVE_INFINITY;
       downAtMove.current = undefined;
       return;
     }
     if (version === undefined || version === lastNamed.current) return;
     lastNamed.current = version;
+    movedBecause.current = documents === drawnAtMove.current ? "edited" : "version";
+    drawnAtMove.current = documents;
     press.moved();
-  }, [item, press, version]);
+  }, [documents, item, press, version]);
   return press;
 }
 
@@ -340,10 +353,11 @@ export interface AskSubmitGuard extends Omit<SubmitGuard, "guard" | "retryLast">
 export function useAskSubmitGuard(
   askId: string,
   held = false,
-  version?: string | null
+  version?: string | null,
+  documents?: string
 ): AskSubmitGuard {
   const submitGuard = useSubmitGuard();
-  const press = useItemPresses(askId, held, version);
+  const press = useItemPresses(askId, held, version, documents);
   return useMemo(() => {
     const guard = (action: PressAction, fn: () => void) =>
       !press.isSecond(action) && submitGuard.guard(() => press.send(action, fn));

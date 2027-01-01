@@ -397,6 +397,7 @@ export function AskReplyComposer({
   const heldPress = heldPressWords(useHeldPress(ask.id), {
     changes: false,
     documents: [],
+    kind: ask.kind === "approval" ? "request" : "question",
   });
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   const refusal = emptyDraftRefusal(draft.text);

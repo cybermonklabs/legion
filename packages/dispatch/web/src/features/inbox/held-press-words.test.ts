@@ -2,15 +2,20 @@ import { expect, test } from "bun:test";
 
 import { type HeldItem, heldPressWords } from "./held-press-words";
 
-const one: HeldItem = { changes: false, documents: [{ name: "spec.md", version: 2 }] };
+const one: HeldItem = {
+  changes: false,
+  documents: [{ name: "spec.md", version: 2 }],
+  kind: "request",
+};
 const two: HeldItem = {
   changes: false,
   documents: [
     { name: "spec.md", version: 2 },
     { name: "plan.md", version: 3 },
   ],
+  kind: "request",
 };
-const none: HeldItem = { changes: false, documents: [] };
+const none: HeldItem = { changes: false, documents: [], kind: "question" };
 
 test.each([
   [
@@ -54,6 +59,18 @@ test.each([
     { action: "reply", because: "came" },
     none,
     "Not sent: this appeared just as you pressed. Press again.",
+  ],
+  [
+    "Answer on a question edited as it was pressed",
+    { action: "answer", because: "edited" },
+    none,
+    "Not sent: the question was edited just as you pressed. Press again to send.",
+  ],
+  [
+    "Send request for changes on a request edited as it was pressed",
+    { action: "answer", because: "edited" },
+    { ...one, changes: true },
+    "Not sent: the request was edited just as you pressed. Press again to request changes.",
   ],
 ] as const)("%s", (_, held, item, words) => {
   expect(heldPressWords({ ...held, item: "ask" }, item)).toBe(words);
