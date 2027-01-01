@@ -640,6 +640,14 @@ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 	return w.storedRendering(), true
 }
 
+func (w *liveWrite) renderingOf(tree *pmdoc.Node) func() (*pmdoc.RenderedDocument, error) {
+	known := w.rendered
+	if w.forkRendering != nil {
+		known = w.forkRendering.of(tree)
+	}
+	return func() (*pmdoc.RenderedDocument, error) { return known, nil }
+}
+
 func (w *liveWrite) storedRendering() renderedTree {
 	return renderedTree{tree: w.rendered.Tree, token: w.rendered.Token, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout, schema: w.rendered.Schema}
 }
