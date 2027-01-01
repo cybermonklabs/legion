@@ -897,7 +897,7 @@ Triggers keep the two tables equal, and never the program, so the new build has 
 Every write, and every delete of a parent row, takes the row in old first and the row in new after it, so two builds do not wait for each other, but for the saves that step 7 names.
 
 **In the first release, the new build reads and writes new alone.**
-New has each foreign key that old has, with the same action on a delete.
+New has each foreign key that old has, with the same actions on a delete and on an update of the key.
 Its migration takes these steps in one transaction and in this order:
 
 1. Lock both tables, and each parent table that the migration touches, in `share row exclusive` mode with `nowait` ([The locks of a merge](#the-locks-of-a-merge)).
@@ -929,6 +929,8 @@ Its migration takes these steps in one transaction and in this order:
    end loop;
    ```
 
+   The key is the one that the save names in its own `on conflict`.
+   A table can have several unique keys, such as an id and a post with its attempt: by the id, a second save of the same item with a new id fails on old.
    With `on conflict … do update`, step 4 writes the row a second time in the same transaction, and PostgreSQL then checks its foreign keys again: the save waits for the parent row while a delete of that parent waits for the save.
    While the trigger runs, a setting of the transaction tells the trigger of step 4 on old to do nothing.
 
@@ -938,6 +940,7 @@ Its migration takes these steps in one transaction and in this order:
    After 100 tries it raises an exception, because the two tables differ.
 
 7. Make a trigger on each parent of the two tables whose delete changes their rows, `before delete` for each row, that locks those rows in old, `for update` and in the order of the older build.
+   Where a foreign key has `on update cascade`, it is `before delete or update of <key>`, and it returns `new` for an update: otherwise a change of the parent's key deadlocks with a save.
    For a parent that only new has, it finds the rows of old through new.
    PostgreSQL runs the actions of the foreign keys after it, in the order of the names of their triggers, which end in numbers that it gives out itself.
    So without this step the delete can take new before old, and deadlock with a save.
@@ -958,17 +961,22 @@ Each write of the new build goes in this order:
 2. If the answer is no, only insert.
    An update or a delete would meet a row that appeared a moment ago, and take new before old.
 
-3. Lock the row in new, `for update`, before the program reads a value from it.
-   Read values from new alone.
+3. If the answer is yes, write so that a missing row is made too: `insert … on conflict … do update`, and never an update alone.
+   From the second release on the function always answers yes, also for a new item, and the build of the first release still runs then: an update alone would change no row, give no error and lose the value.
 
-Three kinds of tables need more:
+4. Lock the row in new, `for update`, before the program reads a value from it.
+   Read values from new alone.
+   A value that depends on the stored one, such as a count, comes from the row that the insert meets: `do update set <count> = <new>.<count> + 1`.
+   Where new has no row yet, there is nothing to lock, and two sessions that each compute the value before they insert keep one of the two.
+
+Some tables need more:
 
 - If old numbers its own rows, both builds hold one lock while they add a row, for example on the node that it is about.
   Otherwise two rows that come at the same time can get one order in old and the other in new.
 
 - If several rows of old fall on one row of new, the function locks all of them, in the order of the older build, and each trigger changes only the columns that come from its own table.
 
-- If old is so large that the copy or the comparison would hold writers for seconds, copy it in batches ([A large old table](#a-large-old-table)).
+- If old is so large that the copy or the comparison would hold writers for seconds, do both in batches ([A large old table](#a-large-old-table)).
 
 - If a trigger on new would cost too much, because new is large and always written, take the form with one trigger ([A new table that gets no trigger](#a-new-table-that-gets-no-trigger)).
 
@@ -999,46 +1007,54 @@ Two rules come from the project keys of the rows, which Dispatch itself changes 
 **The second release comes once production cannot go back to a build that reads old.**
 The oldest build that it may go back to is `ROLLBACK_FLOOR_COMMIT` in [`dispatch-build-pins.txt`](../../../scripts/dispatch-build-pins.txt).
 Before it, point each function of the database that writes old to new: the migration makes old refuse that write too, and with it the act that called the function.
-The migration compares the tables for the last time, moves each foreign key that names old to new, and drops each foreign key that old itself has, with the trigger of step 7.
-The delete of a parent row still reaches new through the foreign keys that new has since the first release; on old it would be a write, and be refused.
-To drop a foreign key takes `ACCESS EXCLUSIVE` on old and on the parent table, so for a busy parent, such as `issues` or `comments`, that drop is a migration of its own, before this one.
-Only once old has no foreign key, the migration replaces the function of step 6 with one that always answers yes, and the triggers with one that refuses every insert, every update of a value and every delete on old:
+The migration compares the tables for the last time and moves each foreign key that names old to new.
+It replaces the function of step 6 with one that always answers yes, drops the triggers of steps 4 and 5 on both tables, and puts two triggers on old that refuse every insert, every update of a value and every delete:
 
 ```sql
-create trigger <name> before insert or update of <value columns> or delete on old
+create trigger <name> before insert or update of <value columns> on old
   for each statement execute function <refuse>();
+create trigger <name>_delete before delete on old
+  for each statement when (pg_trigger_depth() = 0) execute function <refuse>();
 ```
 
-It runs for each statement, because a trigger for each row does not run where old has no such row, and the write would be lost in silence.
+They run for each statement, because a trigger for each row does not run where old has no such row, and the write would be lost in silence.
+A trigger of steps 4 and 5 that stays on new writes old, which refuses it, and each save of the new build fails.
 
-If old still takes one column, such as a mark of owed work, that trigger is too strict: PostgreSQL runs a statement trigger `before insert` also for an insert with `on conflict` that only updates a row.
-Take two triggers then, which let each mark through and refuse each value:
+Old keeps its own foreign keys and the triggers of step 7 until the third release, because dropping a foreign key alone stops the reads of its parent.
+The condition of the second trigger lets the action of such a key pass when a parent row goes, and without it that delete would fail.
+It also passes a delete that another table's trigger makes, which the search for functions that write old finds.
+If a foreign key of old has `on delete set null` or `on update cascade`, the update of its column moves into the second trigger.
+
+If old still takes one column, such as a mark of owed work, the first trigger is too strict: PostgreSQL runs a statement trigger `before insert` also for an insert with `on conflict` that only updates a row.
+Then two triggers take its place, which let each mark through and refuse each value:
 
 ```sql
-create trigger <name> before update of <value columns> or delete on old
+create trigger <name> before update of <value columns> on old
   for each statement execute function <refuse>();
 create trigger <name>_insert before insert on old
   for each row when (new.<value> is not null) execute function <refuse>();
 ```
 
-From then on old falls behind, and the rows of a deleted parent stay in it until the third release, so the build of the first release must not ask it any more, and a process of an older build that still runs gets an error instead of losing its write.
+From then on old falls behind, so the build of the first release must not ask it any more, and a process of an older build that still runs gets an error instead of losing its write.
 The program does not touch old any more.
 It still locks the row in new before it reads a value from it, because the build of the first release runs beside it.
 
 **The third release comes once production cannot go back to a build that reads or writes old, or that asks the function of step 6.**
 A build that only names old in a list, such as `RowSecurityClasses`, does no harm, unless the key fill walks old ([Rolling releases](#rolling-releases), "A migration drops a table that the key fill walks only while").
-Its migration drops old, the function, and the column with old's number.
+Its migration first ends each trigger of step 7, also the one on a parent that only new has: without old, its function would make each delete of that parent fail.
+An empty body for the function is enough and takes no lock on the parent, and a later migration can drop the trigger.
+Then it drops old with its foreign keys, the function of step 6, and the column with old's number ([The locks of a merge](#the-locks-of-a-merge)).
 It compares nothing, because old has fallen behind since the second release.
 
 **Race the writes of your own tables in this form before you build it.**
 Let a dozen connections of both builds write the same few items at once, some that have a row and some that have none yet.
-Each build writes as an upsert, as a read with an update after it, as a delete, and as a delete with an insert after it in one transaction, and some transactions delete a parent row.
+Each build writes as an upsert, as a read with an update after it, as a delete, and as a delete with an insert after it in one transaction, and some transactions delete a parent row, or change its key where a foreign key has `on update cascade`.
 A writer that does one of the things in step 7 locks the parent first, because without that lock it deadlocks for a reason that is not the merge.
 At the end both tables hold what the last write of each item left, and each added one counts.
 Without the trigger of step 5 or of step 7, without the lock on the row in old, or with an update or a delete where old has no row, the builds deadlock.
 Without the lock on the row in new, writes are lost.
 With triggers that ignore a delete, the function of step 6 finds that the tables differ.
-Then, in each release, move an item that has a row in old to another project, and read both rows after it.
+Then, in each release, write an item that has no row yet, delete a parent row, move an item that has a row in old to another project, and read both tables after it.
 
 **Values that a trigger cannot keep equal, such as the text of a document, move in one cutover.**
 The migration moves and compares the values, and the database refuses every later write of an older build to the old place.
@@ -1068,11 +1084,12 @@ Without it, one trigger on old works in one direction, and the releases are thes
 #### A large old table
 
 Steps 2 and 3 of the first release hold both tables while they copy and compare.
-Where a write would wait for seconds, use this order instead.
+Where a write would wait for seconds, use this order instead, and only for a new table that the release itself makes: where new has rows of its own, the early trigger can write a value of old over a truer one.
 Only the trigger from new to old waits for the comparison, because only that one can write a wrong copy back over the true value.
 
-1. A short migration makes new and puts the trigger on old.
-   After each insert, update and delete it writes the whole row to new, and not only the column that changed, so a row that is not copied yet gets there whole.
+1. A short migration makes new and puts the trigger on old, `after insert or update of <value columns> or delete`.
+   It writes the whole row to new, and not only the column that changed, so a row that is not copied yet gets there whole.
+   It names the columns, because on every update it would also run when the key fill writes keys, and the fill stops where a trigger writes another table.
 
 2. A release pass (`cmd/dispatch/release_passes.go`) copies in batches, in the order of the key, each batch in its own transaction.
    It first takes the lock that each save of these rows takes, such as `refs.LockItemOwner` or `lockArtifactOwner` of package `docs`: otherwise a save of several rows can deadlock with the batch.
@@ -1101,6 +1118,9 @@ Take this form only if all of this holds, and test it with the previous release 
 - The view is a plain one on one table, with a condition that shows only the rows of old, if an older build writes with `on conflict`.
   Through an `instead of` trigger PostgreSQL finds no unique index for that.
 
+- The older build's reads through the view stay fast at the size of production.
+  Where the view and the read both name the kind, PostgreSQL counts that condition twice, expects far too few rows and can leave the index out.
+
 - The view has `security_invoker`, and each role that reads the old name has the right to every column that the view names.
   One missing right closes the whole view to the role.
 
@@ -1124,23 +1144,28 @@ A table with rows takes these steps:
 2. Each transaction that was open when the last copied row was committed ends before the view comes, because it would read none of the copied rows and get no error.
    The pass waits for them after its comparison and finds them in `pg_locks` (`virtualxid`, `ExclusiveLock`), which every login can read; `pg_stat_activity` hides the start of other logins' transactions.
 
-3. One migration for each table refuses unless the pass has finished, locks old, new and each parent with `nowait`, compares what can change, drops old and makes the view.
+3. One migration for each table refuses unless the pass has finished, locks old, new and each parent ([The locks of a merge](#the-locks-of-a-merge)), compares what can change, drops old and makes the view.
 
 4. The view goes once no older build, no job of the deployment and no login that reads through `dispatch_reader` names it.
 
 #### The locks of a merge
 
 A change to a foreign key locks its parent table too.
-Each parent that a migration touches therefore belongs in the `nowait` locks at its start, in the mode of this table:
+Each parent that a migration touches therefore belongs in the locks at its start, in the mode of this table:
 
 | The migration | Lock on the parent |
 | --- | --- |
 | adds a foreign key, also one that is `not valid` | `share row exclusive` |
 | makes a trigger on the parent | `share row exclusive` |
 | drops a foreign key, or a table that has one | `access exclusive` |
+| drops a trigger of the parent | `access exclusive` |
+| gives the function of a trigger a new body | none |
 
 Without it, the migration waits for the parent while it holds the other tables, and deadlocks with a request that took the parent first.
-With it, the migration fails at once, and the runner tries it again.
+With `nowait`, the migration fails at once, and the runner tries it again.
+
+`access exclusive` on a table of `testdata/busy_tables.txt` needs another form ([Rolling releases](#rolling-releases), "A migration that stops the reads of a table in `busy_tables.txt`").
+If old has foreign keys to two such tables, a migration before the third release takes one of the two keys away: that is a case of its own for `migration_lock_forms_test.go`, because old stays.
 
 Run `analyze` only on a table that got rows.
 On an empty table it records that there are none, and PostgreSQL can then leave out the index that a query needs, also once rows come.
