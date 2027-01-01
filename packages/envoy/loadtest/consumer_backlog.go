@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"slices"
 	"sync"
@@ -23,13 +24,15 @@ func (r backlogReading) owed() int64 { return r.Undelivered + r.Unacknowledged }
 
 // consumerBacklog is what one consumer of Dispatch on the bus had not yet taken, from the window's
 // start to its end. Each of its Readings is the seconds since the window's start, the messages not
-// delivered and the messages delivered and not acknowledged.
+// delivered and the messages delivered and not acknowledged. AbsentReads counts the readings at which
+// the bus held no such consumer: Dispatch binds its delivery intake's only where it has a GitHub App.
 type consumerBacklog struct {
 	Stream      string          `json:"stream"`
 	Consumer    string          `json:"consumer"`
 	Start       *backlogReading `json:"start"`
 	End         *backlogReading `json:"end"`
 	Largest     *backlogReading `json:"largest"`
+	AbsentReads int             `json:"absent_reads"`
 	FailedReads int             `json:"failed_reads"`
 	Error       string          `json:"error,omitempty"`
 	Readings    [][3]int64      `json:"readings"`
@@ -43,13 +46,14 @@ type backlogWatch struct {
 	mu         sync.Mutex
 	start, end map[string]backlogReading
 	readings   map[string][]backlogReading
+	absent     map[string]int
 	failed     map[string]int
 	why        map[string]string
 }
 
 func newBacklogWatch() *backlogWatch {
 	return &backlogWatch{start: map[string]backlogReading{}, end: map[string]backlogReading{}, readings: map[string][]backlogReading{},
-		failed: map[string]int{}, why: map[string]string{}}
+		absent: map[string]int{}, failed: map[string]int{}, why: map[string]string{}}
 }
 
 func (w *backlogWatch) read(ctx context.Context, spy *pullSpy, edge map[string]backlogReading) {
@@ -67,6 +71,8 @@ func (w *backlogWatch) read(ctx context.Context, spy *pullSpy, edge map[string]b
 			if edge != nil {
 				edge[c.durable] = r
 			}
+		case errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrStreamNotFound):
+			w.absent[c.durable]++
 		case ctx.Err() == nil:
 			w.failed[c.durable]++
 			w.why[c.durable] = err.Error()
@@ -90,7 +96,7 @@ func (w *backlogWatch) summary(from, to time.Time, lg *log.Logger) []consumerBac
 	defer w.mu.Unlock()
 	var out []consumerBacklog
 	for _, c := range windowConsumers() {
-		b := consumerBacklog{Stream: c.stream, Consumer: c.durable, FailedReads: w.failed[c.durable], Error: w.why[c.durable], Readings: [][3]int64{}}
+		b := consumerBacklog{Stream: c.stream, Consumer: c.durable, AbsentReads: w.absent[c.durable], FailedReads: w.failed[c.durable], Error: w.why[c.durable], Readings: [][3]int64{}}
 		if r, ok := w.start[c.durable]; ok {
 			b.Start = &r
 		}
@@ -110,11 +116,14 @@ func (w *backlogWatch) summary(from, to time.Time, lg *log.Logger) []consumerBac
 				b.Largest = &r
 			}
 		}
-		if b.Start != nil && b.End != nil && b.Largest != nil {
-			lg.Printf("consumer %s of %s had not yet taken %d messages at the window's start, %d at its end and %d at the most, over %d readings (%d failed)",
-				c.durable, c.stream, b.Start.owed(), b.End.owed(), b.Largest.owed(), len(b.Readings), b.FailedReads)
-		} else {
-			lg.Printf("consumer %s of %s was not read at both edges of the window: %s", c.durable, c.stream, b.Error)
+		switch {
+		case b.Start != nil && b.End != nil && b.Largest != nil:
+			lg.Printf("consumer %s of %s had not yet taken %d messages at the window's start, %d at its end and %d at the most, over %d readings (%d failed, %d found no such consumer)",
+				c.durable, c.stream, b.Start.owed(), b.End.owed(), b.Largest.owed(), len(b.Readings), b.FailedReads, b.AbsentReads)
+		case b.AbsentReads > 0 && b.FailedReads == 0 && len(b.Readings) == 0:
+			lg.Printf("the bus holds no consumer %s of %s: no server of this run binds it (Dispatch runs its delivery intake only with a GitHub App)", c.durable, c.stream)
+		default:
+			lg.Printf("consumer %s of %s was not read at both edges of the window (%d readings failed, %d found no such consumer): %s", c.durable, c.stream, b.FailedReads, b.AbsentReads, b.Error)
 		}
 		out = append(out, b)
 	}
