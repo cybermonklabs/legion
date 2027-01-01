@@ -4,6 +4,7 @@ set +x
 
 daemon_ref='' dispatch_ref='' pattern='' group='' count=1 out='' job=false
 root='' work='' daemon_tree='' dispatch_tree='' pg='' password='' verdict_printed=false
+skew_postgres='' pg_evidence='' pg_private=''
 refuse() { echo "daemon-dispatch-skew: $*" >&2; exit 2; }
 die() { echo "daemon-dispatch-skew: $*" >&2; exit 3; }
 # shellcheck disable=SC2329 # invoked by the EXIT trap
@@ -12,7 +13,8 @@ cleanup() {
   trap - EXIT
   trap '' INT TERM HUP
   if [ -n "$pg" ]; then
-    timeout --foreground -k 5 90 docker rm --force --volumes "$pg" >/dev/null || {
+    TESTCONTAINERS_RYUK_DISABLED=true timeout --foreground -k 5 90 "$skew_postgres" remove --name "$pg" \
+      --evidence "$pg_evidence" --private "$pg_private" || {
       echo "daemon-dispatch-skew: could not remove the container $pg" >&2
       [ "$status" -ne 0 ] || status=3
     }
@@ -208,6 +210,15 @@ case ${docker_daemon:-unix://} in
   unix://*) ;;
   *) die "the Docker daemon is at $docker_daemon, not a local socket: a local run's tests reach its Postgres at the container's address on the Docker daemon's bridge network, which only a daemon on this machine routes here, so the run takes its daemon only through a local socket; use one (unset DOCKER_HOST, or a local docker context), or run in a build Job with --job" ;;
 esac
+skew_postgres=${SKEW_POSTGRES:-}
+if [ -n "$skew_postgres" ]; then
+  [[ $skew_postgres == /* && -f $skew_postgres && -x $skew_postgres ]] ||
+    refuse "SKEW_POSTGRES is $skew_postgres, not the absolute path of an executable file"
+else
+  (cd "$root/packages/envoy" && timeout --foreground -k 10 600 go build -o "$work/skew-postgres" ./internal/skewpostgres/cmd/skew-postgres) ||
+    die "could not build skew-postgres in $root/packages/envoy (exit $?)"
+  skew_postgres=$work/skew-postgres
+fi
 
 add_worktree "$daemon_tree" "$daemon_commit"
 add_worktree "$dispatch_tree" "$dispatch_commit"
@@ -232,31 +243,25 @@ fi
 echo "omp      $omp ($("$omp" --version 2>&1))"
 
 image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
-pg="${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+log_dir=${out:-$work}
+pg_evidence=${SKEW_ARM_EVIDENCE:-$log_dir/postgres}
+pg_private=${SKEW_ARM_PRIVATE:-$work/postgres-private}
+(umask 077 && mkdir -p "$pg_evidence" "$pg_private") || die "could not make the Postgres evidence directory $pg_evidence and private directory $pg_private"
+prefix=${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew}
+pg="$prefix-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 [[ $password =~ ^[0-9a-f]{32}$ ]] || die 'could not generate the database password'
 (umask 077 && printf 'POSTGRES_PASSWORD=%s\n' "$password" >"$work/postgres.env" &&
   printf '%s\n' "$password" >"$work/password" && printf 's/%s/[redacted]/g\n' "$password" >"$work/redact.sed") ||
   die 'could not write the private password files'
 redact() { LC_ALL=C sed -u -f "$work/redact.sed"; }
-timeout --foreground -k 10 900 docker run --detach --name "$pg" --network bridge --cpus 2 --memory 2g --shm-size=1g \
-  --mount type=tmpfs,destination=/var/lib/postgresql --env-file "$work/postgres.env" "$image" \
+started_pg=$(TESTCONTAINERS_RYUK_DISABLED=true timeout --foreground -k 10 600 "$skew_postgres" start --image "${SKEW_PG_TAG:-$image}" \
+  --pin "$image" --name "$pg" --prefix "$prefix" --env-file "$work/postgres.env" --evidence "$pg_evidence" --private "$pg_private" -- \
   postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 \
-  -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off >/dev/null || die "could not start $pg (docker run exited $?)"
-ready=false
-deadline=$((SECONDS + 300))
-while ((SECONDS < deadline)); do
-  left=$((deadline - SECONDS))
-  ((left <= 10)) || left=10
-  probe=0
-  timeout --foreground -k 2 "$left" docker exec "$pg" pg_isready -q -h 127.0.0.1 -U postgres || probe=$?
-  if ((probe == 0)); then ready=true; break; fi
-  ((probe != 3)) || die "the readiness probe of $pg made no attempt (pg_isready exited 3)"
-  sleep 1
-done
-[ "$ready" = true ] || { timeout --foreground -k 2 30 docker logs "$pg" 2>&1 | redact >&2 || true; die "$pg did not accept connections within 300 s"; }
-address=$(timeout --foreground -k 2 30 docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$pg") || die "could not inspect $pg (docker inspect exited $?)"
-[ -n "$address" ] || die "$pg has no address on Docker's bridge network"
+  -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off) || die "could not start $pg (skew-postgres start exited $?)"
+started_form=$'^id=[0-9a-f]{64}\naddress=([0-9a-f.:]+)$'
+[[ $started_pg =~ $started_form ]] || die "skew-postgres start of $pg printed other than one id=<64 hexadecimal digits> line and one address= line"
+address=${BASH_REMATCH[1]}
 login="postgres:$password"
 dsn="postgres://$login@$address:5432/postgres?sslmode=disable"
 pg_query() {
@@ -283,7 +288,6 @@ wal_before=$(pg_query 'select pg_current_wal_lsn()') || wal_before=$(psql_reason
 [[ $wal_before =~ $lsn || $wal_before == UNKNOWN* ]] || wal_before="UNKNOWN (not an LSN: ${wal_before:0:80})"
 echo "wal_lsn_before_go_test=$wal_before"
 
-log_dir=${out:-$work}
 report_py=$(cat <<'PY'
 import json
 import re

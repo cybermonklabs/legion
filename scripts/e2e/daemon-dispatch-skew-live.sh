@@ -334,12 +334,11 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 # shellcheck source=/dev/null # daemon-dispatch-skew-live-go.sh, beside this script
 source "$here/daemon-dispatch-skew-live-go.sh"
 work=${SKEW_WORK:?}
-mkdir -p "$work/bin" "$work/home"
+mkdir -p "$work/home"
 export HOME=$work/home GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-export SKEW_DOCKER
 SKEW_DOCKER=$(command -v docker)
 printf '%s\n' "$SKEW_DOCKER" >"$work/docker-cli"
-ln -s "$here/daemon-dispatch-skew-docker.sh" "$work/bin/docker"
+export SKEW_POSTGRES=$runfiles/${SKEW_POSTGRES_BINARY:?}
 repo=$work/source
 
 python3 -c 'import json, re, sys; print("Python", sys.version.split()[0], sys.executable)' |
@@ -363,14 +362,11 @@ mkdir -p "$repo/scripts/e2e"
 cp -- "$here/daemon-dispatch-skew.sh" "$repo/scripts/e2e/"
 
 sample_database() {
-  local pid=$1 name rows
+  local pid=$1 rows
   while kill -0 "$pid" 2>/dev/null; do
-    if [[ -s $SKEW_ARM_PRIVATE/container ]]; then
-      name=$(<"$SKEW_ARM_PRIVATE/container")
-      if rows=$("$work/bin/docker" --sample "$name"); then
-        printf '%s\n' "$rows" >>"$SKEW_ARM_EVIDENCE/pg-stat-samples.tsv"
-        printf '%s\n' "$rows" >"$SKEW_ARM_EVIDENCE/pg-stat-last.tsv"
-      fi
+    if [[ -s $SKEW_ARM_PRIVATE/container ]] && rows=$(sample_rows); then
+      printf '%s\n' "$rows" >>"$SKEW_ARM_EVIDENCE/pg-stat-samples.tsv"
+      printf '%s\n' "$rows" >"$SKEW_ARM_EVIDENCE/pg-stat-last.tsv"
     fi
     sleep 0.2
   done
@@ -379,7 +375,7 @@ sample_database() {
 check_cleanup() {
   local listed containers envfile='' workdirs files status=0
   local rc=0
-  containers=$("$work/bin/docker" --list) || { status=$?; containers="UNKNOWN (docker ps exited $status)"; }
+  containers=$(list_arm_containers) || { status=$?; containers="UNKNOWN (docker ps exited $status)"; }
   listed=$(git -C "$repo" worktree list --porcelain | awk '/^worktree / {print}') || listed=UNKNOWN
   if [[ -s $SKEW_ARM_PRIVATE/env-file ]]; then envfile=$(<"$SKEW_ARM_PRIVATE/env-file"); fi
   workdirs=$(find "$SKEW_ARM_PRIVATE/tmp" -maxdepth 1 -name 'daemon-dispatch-skew.*' -print) || workdirs=UNKNOWN
@@ -406,7 +402,7 @@ arm_error() {
 }
 
 check_final_evidence() {
-  local arm=$1 final=$SKEW_ARM_EVIDENCE/postgres-final.txt tsv=$SKEW_ARM_EVIDENCE/pg-stat-final.tsv rows='' ms
+  local final=$SKEW_ARM_EVIDENCE/postgres-final.txt tsv=$SKEW_ARM_EVIDENCE/pg-stat-final.tsv rows='' ms
   local -a lines reasons=()
   if ! mapfile -t lines 2>/dev/null <"$final"; then
     echo 'final evidence: UNKNOWN (cannot read postgres-final.txt)'
@@ -416,9 +412,7 @@ check_final_evidence() {
   [[ ${lines[0]:-} =~ ^memory\.peak=[1-9][0-9]*$ ]] || reasons+=("${lines[0]:-no memory.peak line}")
   [[ ${lines[1]:-} =~ ^memory\.events=low\ [0-9]+\;\ high\ [0-9]+\;\ max\ [0-9]+\;\ oom\ [0-9]+\;\ oom_kill\ 0\;\ oom_group_kill\ 0$ ]] ||
     reasons+=("${lines[1]:-no memory.events line}")
-  if [[ $arm == failure ]]; then
-    [[ ${lines[2]:-} == 'pg_stat_database=not read in this arm' ]] || reasons+=("${lines[2]:-no pg_stat_database line}")
-  elif [[ ${lines[2]:-} =~ ^pg_stat_database=[1-9][0-9]*\ rows\ in\ pg-stat-final\.tsv$ ]]; then
+  if [[ ${lines[2]:-} =~ ^pg_stat_database=[1-9][0-9]*\ rows\ in\ pg-stat-final\.tsv$ ]]; then
     rows=${lines[2]#pg_stat_database=}
     rows=${rows%% *}
     awk -F '\t' -v want="$rows" '
@@ -494,7 +488,7 @@ run_arm() {
   log=$SKEW_ARM_PRIVATE/script.log
   mkdir -p "$SKEW_ARM_EVIDENCE" "$SKEW_ARM_PRIVATE/tmp" "$SKEW_ARM_PRIVATE/out"
   [[ $interrupted == false ]] || fail "$arm arm interrupted before startup"
-  PATH="$work/bin:$PATH" TMPDIR="$SKEW_ARM_PRIVATE/tmp" bash "$repo/scripts/e2e/daemon-dispatch-skew.sh" \
+  TMPDIR="$SKEW_ARM_PRIVATE/tmp" bash "$repo/scripts/e2e/daemon-dispatch-skew.sh" \
     --daemon-ref "$daemon" --dispatch-ref "$dispatch" --run "$pattern" --count 1 --out "$SKEW_ARM_PRIVATE/out" \
     >"$log" 2>&1 &
   child=$!
@@ -511,13 +505,13 @@ run_arm() {
   for file in env-file.txt cleanup-control.txt postgres-limits.txt postgres-final.txt go-failures.txt go-test-stderr.txt; do
     if [[ -s $SKEW_ARM_EVIDENCE/$file ]]; then cat "$SKEW_ARM_EVIDENCE/$file"; fi
   done
-  { grep -E '^(postgres .*max_connections [0-9]+|test DSN .+|wal_(lsn_before|lsn_after|bytes_during)_go_test=.*|SUMMARY .+|go test exited [0-9]+|SKEW (PASS|FAIL.*)|skew Docker: .+|daemon-dispatch-skew: .+)$' "$log" ||
+  { grep -E '^(postgres .*max_connections [0-9]+|test DSN .+|wal_(lsn_before|lsn_after|bytes_during)_go_test=.*|SUMMARY .+|go test exited [0-9]+|SKEW (PASS|FAIL.*)|skew-postgres: .+|daemon-dispatch-skew: .+)$' "$log" ||
     (($? == 1)); } | sanitize_log || arm_error "cannot read the $arm arm's script log"
   [[ $interrupted == false ]] || arm_error "$arm arm interrupted by SIGTERM or the Job deadline"
   ((cleanup_status == 0)) || arm_error "$arm arm cleanup checks failed"
   ((output_status == 0)) || arm_error "$arm arm could not keep its go test output in go-failures.txt and go-test-stderr.txt"
   [[ -s $SKEW_ARM_PRIVATE/container ]] || arm_error "$arm arm did not verify a running Postgres container"
-  check_final_evidence "$arm" | tee "$SKEW_ARM_EVIDENCE/final-evidence.txt" || final_status=$?
+  check_final_evidence | tee "$SKEW_ARM_EVIDENCE/final-evidence.txt" || final_status=$?
   check_database "$arm" "$log" | tee "$SKEW_ARM_EVIDENCE/database.txt" || database_status=$?
   if [[ $arm == pass ]]; then
     record_samples "$sample_status" | tee "$SKEW_ARM_EVIDENCE/pg-stat-sampler.txt" ||

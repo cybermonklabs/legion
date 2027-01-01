@@ -105,3 +105,19 @@ wal_comparison() {
   fi
   echo "WAL comparison: the pass arm wrote $pass bytes of WAL, the failure arm $failure: at least 1048576 and at least 10 times the failure arm's"
 }
+
+sample_rows() {
+  local bridge password rows
+  bridge=$(sed -n 's/^bridge_address=\([0-9a-f.:][0-9a-f.:]*\)$/\1/p' "$SKEW_ARM_EVIDENCE/postgres-limits.txt" 2>/dev/null) &&
+    [[ -n $bridge && $bridge != *$'\n'* ]] || return 1
+  { IFS= read -r password <"$SKEW_ARM_PRIVATE/password"; } 2>/dev/null && [[ $password =~ ^[0-9a-f]{32}$ ]] || return 1
+  rows=$(PGPASSWORD=$password PGCONNECT_TIMEOUT=3 timeout --foreground -k 0.2 5 psql "postgres://postgres@$bridge:5432/postgres?sslmode=disable" \
+    -XAtq -F $'\t' -c 'select datname, numbackends, xact_commit, tup_inserted, tup_returned from pg_stat_database where datname is not null order by datname' \
+    2>/dev/null) && [[ -n $rows ]] || return 1
+  printf 'sample_utc\t%s\ndatname\tnumbackends\txact_commit\ttup_inserted\ttup_returned\n%s\n' "$(date -u +%FT%TZ)" "$rows"
+}
+
+list_arm_containers() {
+  DOCKER_HOST=$LEGION_TEST_DOCKER_HOST timeout --foreground -k 1 5 "$SKEW_DOCKER" ps -a \
+    --filter "name=^/$DAEMON_DISPATCH_SKEW_PG_PREFIX-" --format '{{.Names}}'
+}

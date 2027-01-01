@@ -5,6 +5,7 @@ load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "tool_attribute
 
 _IMAGE = "//bazel/images:ci_pgvector_textsearch"
 _LAUNCHER = "//scripts:e2e/daemon-dispatch-skew-live.sh"
+_SKEW_POSTGRES = "//packages/envoy/internal/skewpostgres/cmd/skew-postgres"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _PACKS = {
     "DAEMON": "daemon-pack",
@@ -41,6 +42,7 @@ def daemon_dispatch_skew_live_test(name):
     env = {
         "LEGION_WRAPPED_TEST": "$(rlocationpath %s)" % _LAUNCHER,
         "SKEW_PG_TAG": IMAGE_TAGS[_IMAGE],
+        "SKEW_POSTGRES_BINARY": "$(rlocationpath %s)" % _SKEW_POSTGRES,
         "SKEW_WITH_TOOLS": "$(rlocationpath %s)" % _WITH_TOOLS,
     } | {variable: "$(rlocationpath %s)" % label for variable, label in pack_labels.items()}
     docker_images_check(name, tags, [_IMAGE], env)
@@ -49,8 +51,8 @@ def daemon_dispatch_skew_live_test(name):
         src = _LAUNCHER,
         data = merge_data([
             _LAUNCHER,
+            _SKEW_POSTGRES,
             _WITH_TOOLS,
-            "//scripts:e2e/daemon-dispatch-skew-docker.sh",
             "//scripts:e2e/daemon-dispatch-skew-event.jq",
             "//scripts:e2e/daemon-dispatch-skew-go-failures.sh",
             "//scripts:e2e/daemon-dispatch-skew-live-go.sh",

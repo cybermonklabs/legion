@@ -428,6 +428,81 @@ wal refused 'UNKNOWN (psql exited 2)' 105568
 wal refused 23709872 ''
 wal refused -5 0
 
+sampler=$work/sampler
+mkdir -p "$sampler/bin" "$sampler/evidence" "$sampler/private"
+cat >"$sampler/bin/psql" <<'BASH'
+#!/usr/bin/env bash
+printf '%s\n' "${PGPASSWORD:-}" >"$SAMPLER/psql.password"
+printf '%s\n' "$@" >"$SAMPLER/psql.args"
+[[ $SAMPLER_MODE != fail ]] || { echo 'psql: error: fixture refusal' >&2; exit 2; }
+printf 'postgres\t3\t10\t0\t42\ntemplate1\t0\t1\t0\t0\n'
+BASH
+cat >"$sampler/bin/timeout" <<'BASH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SAMPLER/timeout.args"
+exec "$SAMPLER_TIMEOUT" "$@"
+BASH
+cat >"$sampler/bin/docker" <<'BASH'
+#!/usr/bin/env bash
+printf '%s\n' "$DOCKER_HOST" "$@" >"$SAMPLER/docker.args"
+echo skew-live-fixture-pass-0badc0de
+BASH
+chmod +x "$sampler/bin/psql" "$sampler/bin/timeout" "$sampler/bin/docker"
+sampler_password=0123456789abcdef0123456789abcdef
+sample() {
+  rm -f -- "$sampler/psql.args" "$sampler/psql.password" "$sampler/timeout.args"
+  (
+    # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
+    fail() { printf 'fail: %s\n' "$*"; exit 1; }
+    # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
+    source "$2"
+    export PATH="$sampler/bin:$PATH" SAMPLER=$sampler SAMPLER_MODE=$1 SAMPLER_TIMEOUT
+    export SKEW_ARM_EVIDENCE=$sampler/evidence SKEW_ARM_PRIVATE=$sampler/private
+    sample_rows
+  ) >"$sampler/out" && sampled=yes || sampled=no
+}
+SAMPLER_TIMEOUT=$(command -v timeout)
+printf 'container=skew-live-fixture-pass-0badc0de\nbridge_address=192.0.2.7\n' >"$sampler/evidence/postgres-limits.txt"
+printf '%s\n' "$sampler_password" >"$sampler/private/password"
+sample ok "$live_go"
+[[ $sampled == yes && $(sed 1d "$sampler/out") == $'datname\tnumbackends\txact_commit\ttup_inserted\ttup_returned\npostgres\t3\t10\t0\t42\ntemplate1\t0\t1\t0\t0' &&
+  $(head -n 1 "$sampler/out") =~ ^sample_utc$'\t'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+  { printf 'sample_rows did not print the time, the header and the rows:\n' >&2; cat "$sampler/out" >&2; exit 1; }
+[[ $(<"$sampler/psql.password") == "$sampler_password" ]] || { echo 'sample_rows did not give psql the password through PGPASSWORD' >&2; exit 1; }
+grep -qxF 'postgres://postgres@192.0.2.7:5432/postgres?sslmode=disable' "$sampler/psql.args" ||
+  { echo 'sample_rows did not reach the bridge_address of postgres-limits.txt' >&2; exit 1; }
+! grep -qF "$sampler_password" "$sampler/psql.args" "$sampler/timeout.args" || { echo 'sample_rows put the password in an argument' >&2; exit 1; }
+[[ $(<"$sampler/timeout.args") == '--foreground -k 0.2 5 psql '* ]] || { echo 'sample_rows does not bound psql by 5 s' >&2; exit 1; }
+sed 's#postgres://postgres@\$bridge#postgres://postgres:$password@$bridge#' "$live_go" >"$sampler/mutant-live-go.sh"
+grep -qF 'postgres://postgres:$password@$bridge' "$sampler/mutant-live-go.sh" || { echo 'the sampler mutant changed nothing' >&2; exit 1; }
+sample ok "$sampler/mutant-live-go.sh"
+grep -qF "$sampler_password" "$sampler/psql.args" || { echo 'the check of the arguments for the password does not see a sampler that puts it in the URL' >&2; exit 1; }
+sample fail "$live_go"
+[[ $sampled == no && ! -s $sampler/out ]] || { echo 'sample_rows kept a sample of a psql that failed' >&2; exit 1; }
+printf 'not a password\n' >"$sampler/private/password"
+sample ok "$live_go"
+[[ $sampled == no && ! -e $sampler/psql.args ]] || { echo 'sample_rows ran psql without a usable private copy of the password' >&2; exit 1; }
+printf '%s\n' "$sampler_password" >"$sampler/private/password"
+printf 'container=skew-live-fixture-pass-0badc0de\nbridge_address=UNKNOWN (fixture)\n' >"$sampler/evidence/postgres-limits.txt"
+sample ok "$live_go"
+[[ $sampled == no && ! -e $sampler/psql.args ]] || { echo 'sample_rows ran psql with no bridge_address' >&2; exit 1; }
+echo 'sample_rows: samples with PGPASSWORD at the bridge address within 5 s; keeps no sample of a failed psql; runs no psql without a password or an address'
+listed=$(
+  # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
+  fail() { printf 'fail: %s\n' "$*"; exit 1; }
+  # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
+  source "$live_go"
+  export PATH="$sampler/bin:$PATH" SAMPLER=$sampler SAMPLER_TIMEOUT SKEW_DOCKER=$sampler/bin/docker
+  export LEGION_TEST_DOCKER_HOST=unix:///fixture/legion-test-docker/docker.sock DAEMON_DISPATCH_SKEW_PG_PREFIX=skew-live-fixture-pass
+  rm -f -- "$sampler/timeout.args"
+  list_arm_containers
+) || { echo 'list_arm_containers failed' >&2; exit 1; }
+[[ $listed == skew-live-fixture-pass-0badc0de &&
+  $(<"$sampler/docker.args") == $'unix:///fixture/legion-test-docker/docker.sock\nps\n-a\n--filter\nname=^/skew-live-fixture-pass-\n--format\n{{.Names}}' &&
+  $(<"$sampler/timeout.args") == "--foreground -k 1 5 $sampler/bin/docker ps "* ]] ||
+  { echo 'list_arm_containers did not list by the arm prefix at LEGION_TEST_DOCKER_HOST within 5 s' >&2; cat "$sampler/docker.args" "$sampler/timeout.args" >&2; exit 1; }
+echo 'list_arm_containers: lists every container under the arm prefix at LEGION_TEST_DOCKER_HOST within 5 s'
+
 # Each pack's Go modules: the commit's go.work files and the go.mod and go.sum of each module it uses,
 # fetched by module-proxy.sh with the real go, from a local stand-in for the module proxy.
 module_files=$root/scripts/e2e/daemon-dispatch-skew-pack-module-files.sh

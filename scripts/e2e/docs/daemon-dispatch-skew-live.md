@@ -38,8 +38,8 @@ It checks that `wal_comparison` accepts a pass arm of at least 1 MiB of WAL and 
 
 Before it reads the cgroups, the launcher sends its standard output and standard error, and those of every process it starts, through a redactor:
 an `awk` program that ignores SIGTERM, SIGINT and SIGHUP, so it keeps running while the launcher exits after a signal.
-For each line, the redactor reads again the password that the wrapper kept for each arm, when there is one yet, and replaces each copy with `[redacted]`.
-It also replaces each run of exactly 32 lowercase hexadecimal digits, the form of a generated password, so a password in a line written before the wrapper kept its copy is redacted too.
+For each line, the redactor reads again the password that [`skew-postgres`](skew-postgres.md) kept for each arm, when there is one yet, and replaces each copy with `[redacted]`.
+It also replaces each run of exactly 32 lowercase hexadecimal digits, the form of a generated password, so a password in a line written before `skew-postgres` kept its copy is redacted too.
 Longer runs, such as a 40-digit commit or a 64-digit image ID, stay as they are.
 Bazel's `test.log` gets only what the redactor prints.
 At exit, the launcher closes its side of the redactor and waits for it to finish, up to 5 s and no later than its close deadline [below](#at-exit).
@@ -90,11 +90,13 @@ Neither arm accepts exit 3, so no run passes in which a build read a module that
 It copies `daemon-dispatch-skew.sh` into that repository, so the script takes the scratch repository as its root.
 
 Each arm runs the script with those two commits, `--count 1` and an `--out` directory of its own.
-[`daemon-dispatch-skew-docker.sh`](daemon-dispatch-skew-docker.md) is first on `PATH` as `docker`, and `TMPDIR` is in the arm's private directory.
+`SKEW_POSTGRES` names the target's [`skew-postgres`](skew-postgres.md) binary, which the script runs to start and remove its Postgres, and `TMPDIR` is in the arm's private directory.
+The launcher exports `SKEW_ARM_EVIDENCE`, the arm's evidence directory, and `SKEW_ARM_PRIVATE`, the arm's private directory, which the script passes to `skew-postgres` as `--evidence` and `--private`.
 The launcher sets `DAEMON_DISPATCH_SKEW_PG_PREFIX` to `skew-live-<random>-<arm>`, where `<random>` is the 8 random characters of the launcher's scratch directory, so the arm's container is named `skew-live-<random>-<arm>-<8 hexadecimal digits>`.
 
 The pass arm runs `--run '^TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch$'`.
-Once the wrapper has verified the arm's container, the launcher samples `pg_stat_database` through the wrapper's `--sample`, with a pause of 0.2 s between samples, appends each sample to `pg-stat-samples.tsv` and keeps the latest in `pg-stat-last.tsv`.
+Once `skew-postgres` has verified the arm's container and written its name to `container` in the arm's private directory, the launcher samples `pg_stat_database` with `psql` at the container's `bridge_address` from `postgres-limits.txt`, with the password of the arm's private copy in `PGPASSWORD`, within 5 s a sample and with a pause of 0.2 s between samples.
+It appends each sample to `pg-stat-samples.tsv` and keeps the latest in `pg-stat-last.tsv`.
 These samples are supporting evidence with no pass or fail weight:
 a test can create and drop its database between two samples, so their count of inserts depends on timing.
 `pg-stat-sampler.txt` records the number of samples and the sampler's exit status.
@@ -114,32 +116,31 @@ Standard error whose every line is a `go: downloading` line gives an empty `go-t
 
 It then checks that the arm left nothing behind, and writes what it found to `cleanup.txt`:
 
-- no container that the wrapper's `--list` finds by the arm's name prefix, stopped ones included;
+- no container that `docker ps -a` finds by the arm's name prefix, stopped ones included, which the real Docker CLI lists at `LEGION_TEST_DOCKER_HOST` within 5 s;
 
 - no registered worktree of the scratch repository beside its own;
 
 - no work directory `daemon-dispatch-skew.*` of the script in the arm's `TMPDIR`, and no `postgres.env` below that directory;
 
-- no file at the path of the env file that the script handed Docker, which the wrapper recorded.
+- no file at the path of the env file that the script handed `skew-postgres`, which `skew-postgres` recorded.
 
-A Docker listing that fails is UNKNOWN, and so is an arm in which the script never handed Docker an env file;
+A Docker listing that fails is UNKNOWN, and so is an arm in which the script never handed `skew-postgres` an env file;
 either fails the arm.
 The launcher prints the arm's evidence files and the script's summary lines to the test log.
 
 ## The pass decision
 
-Each arm fails when a signal interrupted it, when its cleanup check failed, when it could not keep go test's output, or when the wrapper never verified a running Postgres container.
+Each arm fails when a signal interrupted it, when its cleanup check failed, when it could not keep go test's output, or when `skew-postgres` never verified a running Postgres container.
 Otherwise the launcher checks two records of the arm and writes its verdict on each, also when the script's exit status is wrong.
 
-`final-evidence.txt` checks `postgres-final.txt`, which the wrapper writes before it removes the container.
+`final-evidence.txt` checks `postgres-final.txt`, which `skew-postgres remove` writes before it removes the container.
 It must hold exactly four lines:
 
 - `memory.peak=` with a positive whole number;
 
 - `memory.events=low <n>; high <n>; max <n>; oom <n>; oom_kill 0; oom_group_kill 0`;
 
-- in the pass arm, `pg_stat_database=<n> rows in pg-stat-final.tsv` with `n` above 0, where `pg-stat-final.tsv` holds a line `sample_utc` with a UTC time, the header, and exactly `n` rows, each a database name and four whole numbers;
-  in the failure arm, `pg_stat_database=not read in this arm`;
+- `pg_stat_database=<n> rows in pg-stat-final.tsv` with `n` above 0, in both arms, where `pg-stat-final.tsv` holds a line `sample_utc` with a UTC time, the header, and exactly `n` rows, each a database name and four whole numbers;
 
 - `final_reads_ms=` with at most 5000.
 
@@ -147,7 +148,7 @@ A missing file, a line that is UNKNOWN, or any other line fails the arm.
 
 `database.txt` records the script's lines `postgres <name> on <address>:5432, max_connections 1039`, `test DSN postgres://postgres@<address>:5432/postgres?sslmode=disable`, `wal_lsn_before_go_test=`, `wal_lsn_after_go_test=` and `wal_bytes_during_go_test=`, and the verdict.
 Each of those lines must be in the script's log exactly once.
-`<name>` must be the container that the wrapper verified, and `<address>` the `bridge_address` that the wrapper recorded for it in `postgres-limits.txt`, so the test DSN points at the limited container.
+`<name>` must be the container that `skew-postgres` verified, and `<address>` the `bridge_address` that it recorded for the container in `postgres-limits.txt`, so the test DSN points at the limited container.
 In each arm, both WAL positions must be LSNs and the byte count a whole number; a reading that is UNKNOWN fails the arm.
 
 The pass arm also requires exit status 0 and exactly one passing terminal event of the named test in the script's `go-test.json`, which [`daemon-dispatch-skew-event.jq`](daemon-dispatch-skew-event.md) selects into `named-go-test.json`.
@@ -192,10 +193,10 @@ A failed step makes a run that had not failed exit 1, and a run that had already
 
 1. Stops the memory guard.
 
-2. Reads the name of each arm's container, which the wrapper records in the arm's private directory before its `docker run`.
+2. Reads the name of each arm's container, which `skew-postgres start` records in the arm's private directory before it starts the container.
    Each name must have the form `skew-live-<random>-<arm>-<8 hexadecimal digits>`, so the listing below covers it;
    a name of another form, or one it cannot read, is UNKNOWN and fails the run.
-   `final-census.txt` starts with `intended containers: <names>`, or `intended containers: none` when no arm reached its `docker run`.
+   `final-census.txt` starts with `intended containers: <names>`, or `intended containers: none` when no arm reached its start.
    The launcher then lists every container whose name starts with the run's prefix `skew-live-<random>-`, stopped ones included, and removes each one whose name has the form of an arm's container by that exact name.
    It lists again every second, so a container whose create was still in flight when the run stopped is found too.
    Each listing has 2 s and each removal 3 s, less when the census deadline is nearer:
@@ -211,7 +212,7 @@ A failed step makes a run that had not failed exit 1, and a run that had already
 
 3. Records the cgroup readings again in `cgroups-final.txt`.
 
-4. Searches the evidence files for the password of each arm, which the wrapper kept in the arm's private directory with mode 0600.
+4. Searches the evidence files for the password of each arm, which `skew-postgres` kept in the arm's private directory with mode 0600.
    It first lists every evidence file but `password-scan.txt` itself;
    finding none is UNKNOWN and fails the run.
    It then writes `password-sha256.txt`, a line `<arm> <SHA-256 of the arm's password>` for each arm, and searches it together with the files it listed.
@@ -245,7 +246,7 @@ Each of `pass/` and `failure/` holds:
 
 - `cleanup.txt`, the cleanup check;
 
-- `env-file.txt`, `postgres-limits.txt`, `cleanup-control.txt` and `postgres-final.txt`, which the wrapper writes;
+- `env-file.txt`, `postgres-limits.txt`, `cleanup-control.txt`, `postgres-final.txt` and `pg-stat-final.tsv`, which `skew-postgres` writes;
 
 - `go-failures.txt`, and `go-test-stderr.txt` when the script wrote go test's standard error;
 
@@ -253,5 +254,5 @@ Each of `pass/` and `failure/` holds:
 
 - `unexpected.log`, when a check of the arm failed.
 
-`pass/` also holds `pg-stat-samples.tsv`, `pg-stat-last.tsv`, `pg-stat-sampler.txt`, `pg-stat-final.tsv` and `named-go-test.json`, and its `database.txt` ends with the WAL comparison; `failure/` holds `failure-decision.txt` and `failure.txt`.
+`pass/` also holds `pg-stat-samples.tsv`, `pg-stat-last.tsv`, `pg-stat-sampler.txt` and `named-go-test.json`, and its `database.txt` ends with the WAL comparison; `failure/` holds `failure-decision.txt` and `failure.txt`.
 A run that stopped early lacks the files of the steps it did not reach.

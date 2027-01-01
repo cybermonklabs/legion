@@ -27,23 +27,29 @@ It adds the flags that the daemon worktree's `packages/envoy/scripts/nats-server
 The daemon's test binary compiles against the `packages/envoy` of its own worktree, through `go.work` and the daemon module's `replace`.
 
 It needs git, go, python3, psql, curl, tar, sha256sum and a Docker that shares this machine's network, such as a rootful Docker on this Linux machine.
-It starts its own PostgreSQL from the pinned pgvector-textsearch image with `--cpus 2 --memory 2g`, its data directory on tmpfs and a 1 GiB `/dev/shm`, as [the overview](overview.md#running-the-proofs) gives every scratch Postgres.
-It sets no `--memory-swap`.
+It starts its own PostgreSQL from the pinned pgvector-textsearch image through [`skew-postgres`](skew-postgres.md), a Go program that starts the container with Testcontainers: 2 CPUs, 2 GiB of memory, its data directory on tmpfs and a 1 GiB `/dev/shm`, as [the overview](overview.md#running-the-proofs) gives every scratch Postgres.
+`SKEW_POSTGRES` names the program, and the script refuses, with exit status 2, a value that is not the absolute path of an executable file.
+Without `SKEW_POSTGRES`, the script builds the program with `go build` in the `packages/envoy` of the checkout that holds the script, within 600 s.
+It runs the image by the local tag that `SKEW_PG_TAG` names, or by its digest when `SKEW_PG_TAG` is unset, and passes the digest as `--pin`.
+It sets no swap limit.
 Docker then records `MemorySwap` as twice the memory limit, 4294967296, where its daemon supports swap limits, so the server can use up to 2 GiB of swap on a host with swap; a Docker without swap limit support records -1.
-The server's password is 32 hexadecimal digits that the script generates and writes to an env file under `umask 077`, which it gives Docker with `--env-file`.
+The server's password is 32 hexadecimal digits that the script generates and writes to an env file, `postgres.env`, under `umask 077`, which it gives `skew-postgres` with `--env-file`.
+`skew-postgres` gives the password to Docker in the body of its create request.
 The script keeps the password in three files of its scratch directory, all written under `umask 077`:
 the env file, a file that holds the password alone, which its exit scan gives `grep -f`, and the `sed` script that redacts it.
 So no command line holds the password, where another user of the machine could read it in `/proc`.
 The script turns off shell tracing (`set +x`) at its third line, so `bash -x` prints no line that holds the password.
-The script replaces that password with `[redacted]` in go test's JSON events, in go test's standard error, in the `psql` diagnostic of a server it cannot reach and in the database log it prints when the server does not accept connections within 300 s.
-Each call to Docker and to `psql` has a deadline, through `timeout --foreground`, so the signal that the launcher sends to its process group still reaches the call:
-30 s for `docker context inspect`, `docker logs`, `docker inspect` and each `psql` query,
-900 s for `docker run`, since the launcher's `docker` checks the started container's limits before it returns, which can take 300 s of readiness probes and more,
-at most 10 s for each readiness probe `docker exec <name> pg_isready`, and never past the 300 s readiness deadline,
-and 90 s for the `docker rm` at exit.
+The script replaces that password with `[redacted]` in go test's JSON events, in go test's standard error and in the `psql` diagnostic of a server it cannot reach;
+`skew-postgres` redacts the database log it prints when the server does not accept connections within 300 s.
+Each call to `skew-postgres` and to `psql` has a deadline, through `timeout --foreground`, so the signal that the launcher sends to its process group still reaches the call:
+30 s for `docker context inspect` and each `psql` query,
+600 s for `skew-postgres start`, which checks the started container's limits before it returns, after up to 120 s for the start and 300 s for readiness,
+and 90 s for `skew-postgres remove` at exit.
 A call that passes its deadline fails the run by name with exit status 3.
-A readiness probe that exits 3, the status `pg_isready` gives when it makes no attempt, ends the wait at once and fails the run by name with exit status 3, since waiting cannot mend it;
-the launcher's `docker` gives that status when its private copy of the database password is missing.
+A start that exits other than 0 fails the run by name with exit status 3; `skew-postgres` has then removed the container itself, and the script still calls `remove`.
+The start prints one `id=<64 hexadecimal digits>` line and one `address=<IP address>` line, and any other output fails the run by name with exit status 3.
+The script sets `TESTCONTAINERS_RYUK_DISABLED=true` for both calls, whatever its caller's environment holds, so Testcontainers starts no reaper container.
+It passes `--evidence`, which is the arm's `SKEW_ARM_EVIDENCE` or else `postgres` in the log directory, and `--private`, which is the arm's `SKEW_ARM_PRIVATE` or else `postgres-private` in its scratch directory.
 The container publishes no host port, so Docker chooses none:
 the script names the server at its address on Docker's bridge network, port 5432, in `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` and `LEGION_E2E_PG_DSN`.
 A `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket, a context whose endpoint cannot be read, or an address there that `psql` cannot reach, fails the run by name before any test starts; a build Job (`--job`, below) needs none of them.
@@ -55,7 +61,7 @@ The WAL position covers every database of the server, so it also counts the writ
 A reading that fails, that is no LSN, or after go test that is not one LSN, one space and a whole number, is `UNKNOWN (<reason>)` on its line.
 The script does not judge these readings itself:
 the pass arm of the manual Bazel test requires a positive count ([the launcher's pass decision](daemon-dispatch-skew-live.md#the-pass-decision)).
-The container is named `$DAEMON_DISPATCH_SKEW_PG_PREFIX-<random>`, and the default prefix is `daemon-dispatch-skew`.
+The container is named `$DAEMON_DISPATCH_SKEW_PG_PREFIX-<random>`, the script passes the prefix as `--prefix`, and the default prefix is `daemon-dispatch-skew`.
 For the current daemon fixture, tests that take a pooled NATS server need client and monitoring URLs, which the script passes on from the caller's environment.
 `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS` name comma-separated servers in the same order.
 When both plural settings are empty, the fixture reads `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` instead.
@@ -103,7 +109,7 @@ These pages describe the parts of the test:
 
 - [`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md), the target's launcher, which guards the container's memory, runs both arms, checks what each arm leaves behind and keeps the evidence.
 
-- [`daemon-dispatch-skew-docker.sh`](daemon-dispatch-skew-docker.md), the `docker` that the launcher puts first on `PATH`, which checks the limits of the script's Postgres and reads the server without `docker exec`.
+- [`skew-postgres`](skew-postgres.md), the Go program that starts the script's Postgres through Testcontainers, checks its limits, reads the server without `docker exec`, and takes the final evidence before it removes the container.
 
 - [`fetch-daemon-dispatch-skew-pack.sh`](fetch-daemon-dispatch-skew-pack.md), which fetches one pinned commit and the Go modules it pins.
 
@@ -138,7 +144,7 @@ A failed or missing test or a nonzero Go exit makes the Job return 1, even when 
 The script exits 0 on `SKEW PASS` and 1 on a failed run, including a local compile failure or a local run that reports no result.
 It exits 2 on invalid input, and 3 when it reports a setup or log-collection failure, a `.sum` file that go test changed, or a Job skip verdict.
 An `--out` that `find` cannot list is UNKNOWN and exits 3, as does a scratch directory whose real path cannot be resolved, which the script then removes by the path that `mktemp` gave.
-At exit, also after a failure or a signal, it removes the container by its name, then both worktrees by their exact paths.
+At exit, also after a failure or a signal, it removes the container by its name with `skew-postgres remove`, then both worktrees by their exact paths.
 A removal that fails, and a worktree registry that git cannot read at exit, which is UNKNOWN, make a run that had not failed exit 3;
 a run that had already failed keeps its exit status, and the cleanup still runs each later step.
 It then searches `--out` for the password:
@@ -156,20 +162,23 @@ It controls Go, service, Oh My Pi and Job execution boundaries without building 
 It checks exact group selection, current-ref refusals, a remote `DOCKER_HOST`, explicit regex selection and missing, skipped, failed and incomplete results.
 It checks that `go-test.exit` holds go test's exit status: 0 for a passing run and for a run with no test, 1 for a go that exits 1 after passing test events, and 1 for a go that prints the text line `go test exited 0` and then exits 1 with no event.
 It runs `failure_arm_rejected` of [`daemon-dispatch-skew-live-go.sh`](daemon-dispatch-skew-live.md#the-pass-decision) on the files of three runs whose selector matches no test: it accepts the run in which go reported no test and exited 0, and refuses the go that printed `go test exited 0` and exited 1, and a go whose one test skipped, whose package output printed `SUMMARY UNKNOWN: no test reported a result` and `SKEW FAIL`, and which exited 0.
-The stand-in `docker` records the effective value of each `docker run` flag, where the last occurrence of a flag counts, and the test requires exactly two CPUs, 2g of memory, the tmpfs data directory, the bridge network and a 1g `/dev/shm`, so a later `--memory 4g` or any other setting fails it.
+A stand-in `skew-postgres` records its arguments and environment.
+The test requires the pinned image by its digest, or the local tag of `SKEW_PG_TAG` with the digest as `--pin`, a container name under the prefix, exactly the six server settings with `max_connections=1039`, the env file `postgres.env` with mode 0600 and the one key `POSTGRES_PASSWORD`, the evidence and private directories, and `TESTCONTAINERS_RYUK_DISABLED=true` for the start and the removal although the caller set `false`.
+A copy of the script that starts its Postgres with `max_connections=100` fails the check of the server settings.
+It checks that a relative `SKEW_POSTGRES` is refused before any external command, and that without `SKEW_POSTGRES` the script builds the program in `packages/envoy` and runs the program it built.
 The test fails when any argument of any stand-in command holds the password.
-It checks that `psql` gets the password through `PGPASSWORD`, that the four test database URLs carry it, that the env file has mode 0600 and holds the one key `POSTGRES_PASSWORD`, and that two runs use different passwords.
+It checks that `psql` gets the password through `PGPASSWORD`, that the four test database URLs carry it, and that two runs use different passwords.
 It checks that a failing test that prints its database URL with the password reaches the output and the files under `--out` with the password redacted, that a `psql` diagnostic that holds the password reaches the output redacted, and that a file under `--out` that holds the password fails the run with exit status 3 and is named.
 It checks that with `CC` set to a copy of `bazel/tools/zig-cc.sh`, go test's `CC` still runs the Zig binary when `LEGION_ZIG` is unset, that a `zig-cc.sh` without `LEGION_ZIG` stops the run before any external command, and that a space in the scratch path stops it too.
 Through a copy of `sed`, `grep` and each other command that records its arguments, it checks that `sed` redacts with `-f` and `grep` scans with `-f`, and that no argument of any command holds the password.
 It checks that `bash -x` prints only the first two lines of the trace and no copy of the password.
 The stand-in `psql` answers the WAL queries.
 The test checks the order `psql`, `psql`, go, `psql`, both readings and the byte count, and the lines for a count of 0, a reading that fails, a reading that is no LSN, a reading after go test that fails, and one that is not an LSN and a byte count.
-A stand-in `timeout` records each deadline, so the test checks the bound of each Docker and `psql` call and that every one of them runs under `timeout --foreground -k`.
-With each call made to hang in turn, `docker run`, `docker exec`, `docker inspect`, `psql`, `docker context inspect` and `docker rm`, the stand-in shortens the bound to 1 s.
-The test then checks that a hung readiness probe is followed by a new probe, and that each other hung call fails the run by name.
-A readiness probe that exits 3 fails the run by name after that one probe, and the container is still removed.
+A stand-in `timeout` records each deadline, so the test checks the bound of each `skew-postgres` and `psql` call and that every one of them runs under `timeout --foreground -k`.
+With each call made to hang in turn, `skew-postgres start`, `psql`, `docker context inspect` and `skew-postgres remove`, the stand-in shortens the bound to 1 s, and each hung call fails the run by name.
+A start that fails its checks and a start that prints no address fail the run by name, and the container is still removed;
+a removal that fails makes the run exit 3 with `SKEW FAIL (exit 3)`.
 It also checks an `--out` that `find` cannot list, an `--out` that holds a file, a worktree registry that git cannot read at exit, and a scratch path that does not resolve.
-In the mode `term-burst`, the stand-in `docker run` starts a process that, once the script has reaped the call's `timeout`, sends 200 TERMs to the script alone;
+In the mode `term-burst`, the stand-in `skew-postgres start` starts a process that, once the script has reaped the call's `timeout`, sends 200 TERMs to the script alone;
 the run must exit 143 and end with `SKEW FAIL (exit 143)`, and the cleanup must remove the container, both worktrees and the scratch files.
 Bazel runs it as `//scripts:daemon_dispatch_skew_test`.

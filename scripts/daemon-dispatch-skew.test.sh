@@ -15,7 +15,7 @@ export GIT_CEILING_DIRECTORIES="$work"
 
 repo=$work/repo
 bin=$work/bin
-mkdir -p "$repo/scripts/e2e" "$repo/packages/daemon/internal/daemon" "$bin"
+mkdir -p "$repo/scripts/e2e" "$repo/packages/daemon/internal/daemon" "$repo/packages/envoy" "$bin"
 cp "$repository/scripts/e2e/daemon-dispatch-skew.sh" "$repo/scripts/e2e/"
 git init -q --template= --object-format=sha1 -b main "$repo"
 groups=packages/daemon/internal/daemon/test_groups.bzl
@@ -79,41 +79,35 @@ case $name in
       *) echo "unexpected psql query: $sql" >&2; exit 1 ;;
     esac ;;
   docker)
+    [ "$1 $2 $3" = 'context inspect --format' ]
+    [ "$FIXTURE_MODE" != context-hang ] || exec sleep 30
+    echo unix:///fixture/docker.sock ;;
+  skew-postgres)
+    printf '%s\n' "${TESTCONTAINERS_RYUK_DISABLED-unset}" >"$FIXTURE_CASE/reaper.$1"
     case $1 in
-      context)
-        [ "$2 $3" = 'inspect --format' ]
-        [ "$FIXTURE_MODE" != context-hang ] || exec sleep 30
-        echo unix:///fixture/docker.sock ;;
-      run)
-        [ "$2" = --detach ]
-        printf '%s\n' "$@" >"$FIXTURE_CASE/docker-run.args"
-        shift 2
-        declare -A last=()
-        settings=()
+      start)
+        shift
         while [ "$#" -gt 0 ]; do
           case $1 in
-            --name) echo "$2" >"$container"; shift ;;
+            --name) echo "$2" >"$container"; pg=$2; shift ;;
             --env-file)
               stat -c %a "$2" >"$FIXTURE_CASE/env-file.mode"
               cut -d= -f1 "$2" >"$FIXTURE_CASE/env-file.keys"
               sed -n 's/^POSTGRES_PASSWORD=//p' "$2" >"$FIXTURE_CASE/password"
+              printf '%s\n' "${2##*/}" >"$FIXTURE_CASE/env-file.name"
               shift ;;
-            --cpus | --memory | --memory-swap | --shm-size | --network) last[${1#--}]=$2; shift ;;
-            -m) last[memory]=$2; shift ;;
-            --cpus=* | --memory=* | --memory-swap=* | --shm-size=* | --network=*) flag=${1%%=*}; last[${flag#--}]=${1#*=} ;;
-            --mount) settings+=("mount=$2"); shift ;;
-            --mount=*) settings+=("mount=${1#*=}") ;;
-            -e | --env) settings+=("env=$2"); shift ;;
-            --env=*) settings+=("env=${1#*=}") ;;
-            -e*) settings+=("env=${1#-e}") ;;
-            -*) settings+=("unknown=$1") ;;
-            *) break ;;
+            --private) private=$2; shift ;;
+            --) shift; printf '%s\n' "$@" >"$FIXTURE_CASE/server.args"; break ;;
+            --*) shift ;;
+            *) echo "unexpected skew-postgres start argument: $1" >&2; exit 2 ;;
           esac
           shift
         done
-        for flag in "${!last[@]}"; do settings+=("$flag=${last[$flag]}"); done
-        printf '%s\n' "${settings[@]}" | LC_ALL=C sort >"$FIXTURE_CASE/docker-run.effective"
-        [ "$FIXTURE_MODE" != docker-run-hang ] || exec sleep 30
+        [ "$FIXTURE_MODE" != pg-start-hang ] || exec sleep 30
+        if [ "$FIXTURE_MODE" = pg-start-fail ]; then
+          echo "skew-postgres: verification failed: fixture Memory" >&2
+          exit 1
+        fi
         if [ "$FIXTURE_MODE" = term-burst ]; then
           read -r _ _ _ script _ <"/proc/$PPID/stat"
           bounded=$PPID
@@ -122,29 +116,34 @@ case $name in
             for ((sent = 0; sent < 200; sent++)); do kill -TERM "$script" 2>/dev/null || break; done
           ) </dev/null >/dev/null 2>&1 &
         fi
-        echo fixture-container ;;
-      exec)
-        [ "$2" = "$(<"$container")" ]
-        if [ "$FIXTURE_MODE" = docker-exec-no-attempt ] && [ ! -e "$FIXTURE_CASE/exec-refused" ]; then
-          : >"$FIXTURE_CASE/exec-refused"
-          echo 'fixture: no attempt' >&2
-          exit 3
+        printf '%s\n' "$pg" >"$private/container"
+        if [ "$FIXTURE_MODE" = pg-start-garbage ]; then
+          echo 'id=fixture'
+          exit 0
         fi
-        if [ "$FIXTURE_MODE" = docker-exec-hang ] && [ ! -e "$FIXTURE_CASE/exec-hung" ]; then
-          : >"$FIXTURE_CASE/exec-hung"
-          exec sleep 30
+        printf 'id=%064x\naddress=192.0.2.2\n' 1 ;;
+      remove)
+        [ "$2 $4 $6 $#" = '--name --evidence --private 7' ]
+        [ "$FIXTURE_MODE" != pg-remove-hang ] || exec sleep 30
+        if [ "$FIXTURE_MODE" = pg-remove-fail ]; then
+          echo "skew-postgres: could not remove $3: fixture refusal" >&2
+          exit 1
+        fi
+        if [ -e "$container" ]; then
+          [ "$3" = "$(<"$container")" ]
+          rm "$container"
+        else
+          echo "skew-postgres: no container $3 to remove" >&2
         fi ;;
-      inspect)
-        [ "$2 $4" = "-f $(<"$container")" ]
-        [ "$FIXTURE_MODE" != docker-inspect-hang ] || exec sleep 30
-        echo 192.0.2.2 ;;
-      rm)
-        [ "$2 $3 $4" = "--force --volumes $(<"$container")" ]
-        [ "$FIXTURE_MODE" != docker-rm-hang ] || exec sleep 30
-        rm "$container" ;;
-      *) echo "unexpected Docker invocation: $*" >&2; exit 1 ;;
+      *) echo "unexpected skew-postgres invocation: $*" >&2; exit 1 ;;
     esac ;;
   go)
+    if [ "$1" = build ]; then
+      printf '%s\n' "$PWD" >"$FIXTURE_CASE/go-build.dir"
+      [ "$2 $4 $#" = '-o ./internal/skewpostgres/cmd/skew-postgres 4' ]
+      ln -s "$(readlink -f "$0")" "$3"
+      exit 0
+    fi
     while [ "$#" -gt 0 ]; do
       case $1 in
         -run) pattern=$2; shift ;;
@@ -214,7 +213,7 @@ cat >"$tools/zig" <<'BASH'
 printf '%s\n' "$*" >"$FIXTURE_CASE/zig.args"
 BASH
 chmod +x "$tools/zig-cc.sh" "$tools/zig"
-for name in go docker psql omp curl; do ln -s boundary "$bin/$name"; done
+for name in go docker psql omp curl skew-postgres; do ln -s boundary "$bin/$name"; done
 ln -s "$bin/boundary" "$repo/scripts/e2e/daemon-go-job.sh"
 real_timeout=$(command -v timeout)
 real_git=$(command -v git)
@@ -261,7 +260,7 @@ done
 
 number=0
 mode=pass
-docker_host=''
+docker_host='' skew_postgres=$bin/skew-postgres
 tmp_leaf='' out_setup='' extra_path='' registry_check=true container_left=false bash_flags=()
 run() {
   number=$((number + 1))
@@ -276,6 +275,7 @@ run() {
   : >"$case_dir/calls"
   status=0
   output=$(PATH="${extra_path:+$extra_path:}$bin:$argv:$PATH" TMPDIR="$tmpdir" LEGION_TEST_OMP="$bin/omp" DOCKER_HOST="$host" \
+    SKEW_POSTGRES="$skew_postgres" TESTCONTAINERS_RYUK_DISABLED=false \
     FIXTURE_CASE="$case_dir" FIXTURE_MODE="$mode" FIXTURE_TIMEOUT="$real_timeout" FIXTURE_GIT="$real_git" \
     bash "${bash_flags[@]}" "$repo/scripts/e2e/daemon-dispatch-skew.sh" --out "$case_dir/out" "$@" 2>&1) || status=$?
   check "$case_name: removes temporary worktrees and scratch files" "$(is "$(find "$tmpdir" -mindepth 1 -print -quit)" '')"
@@ -296,7 +296,12 @@ has_args() {
   printf -v want '\n%s' "${@:2}"
   [[ $'\n'$(<"$1")$'\n' == *"$want"$'\n'* ]] && echo true || echo false
 }
-effective() { grep "^$1=" "$case_dir/docker-run.effective" || true; }
+arg_after() { awk -v flag="$1" 'seen { print; exit } $0 == flag { seen = 1 }' "$case_dir/skew-postgres.args" 2>/dev/null || true; }
+server_args_kept() {
+  is "$(cat "$case_dir/server.args" 2>/dev/null || true)" "$(printf '%s\n' postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
+    -c max_connections=1039 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off)"
+}
+pin=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 case_password() { cat "$case_dir/password" 2>/dev/null || true; }
 holds() { grep -rlF -e "$1" -- "${@:2}" 2>/dev/null | wc -l; }
 recorded() { if [[ -s $case_dir/argv/$1.args ]] && has_args "$case_dir/argv/$1.args" "${@:2}" | grep -qx true; then echo true; else echo false; fi; }
@@ -311,9 +316,9 @@ bounded() {
 }
 unbounded() {
   local calls timed
-  calls=$(grep -cxE 'docker|psql' "$case_dir/calls" || true)
-  timed=$(grep -cE '^--foreground -k [0-9]+ [0-9]+ (docker|psql) ' "$case_dir/timeout.args" 2>/dev/null || true)
-  echo "${calls:-0} docker and psql calls, ${timed:-0} under timeout"
+  calls=$(grep -cxE 'skew-postgres|psql' "$case_dir/calls" || true)
+  timed=$(grep -cE '^--foreground -k [0-9]+ [0-9]+ (/[^ ]*/skew-postgres|psql) ' "$case_dir/timeout.args" 2>/dev/null || true)
+  echo "${calls:-0} skew-postgres and psql calls, ${timed:-0} under timeout"
 }
 said() { grep -Fxc -- "$1" <<<"$output" || true; }
 wal_lines() { grep -E '^wal_(lsn_before|lsn_after|bytes_during)_go_test=' <<<"$output" || true; }
@@ -340,26 +345,24 @@ expect_status 0
 check "$case_name: uses only the two exact names" "$(is "$(cat "$case_dir/out/verdict.tsv")" "$(row TestAlpha PASS 2 0 0; row TestBeta PASS 2 0 0)")"
 check "$case_name: passes the anchored pattern" "$(is "$(grep -Fx '^(TestAlpha|TestBeta)$' "$case_dir/go.args")" '^(TestAlpha|TestBeta)$')"
 check "$case_name: uses the two selected commits" "$(is "$(cat "$case_dir/refs")" $'historical\ncurrent')"
-check "$case_name: gives its Postgres 2 CPUs, the last --cpus counted" "$(is "$(effective cpus)" cpus=2)"
-check "$case_name: gives its Postgres 2 GiB, the last --memory counted" "$(is "$(effective memory)" memory=2g)"
-check "$case_name: keeps its Postgres data directory on tmpfs" "$(is "$(effective mount)" mount=type=tmpfs,destination=/var/lib/postgresql)"
-check "$case_name: keeps its Postgres /dev/shm at 1 GiB, the last --shm-size counted" "$(is "$(effective shm-size)" shm-size=1g)"
-check "$case_name: gives its Postgres no other Docker setting" "$(is "$(cat "$case_dir/docker-run.effective")" "$(printf '%s\n' cpus=2 memory=2g mount=type=tmpfs,destination=/var/lib/postgresql network=bridge shm-size=1g)")"
-check "$case_name: keeps its Postgres at 1039 connections" "$(has_args "$case_dir/docker-run.args" -c max_connections=1039)"
-check "$case_name: puts no Postgres password in Docker's arguments" "$(is "$(grep -c POSTGRES_PASSWORD "$case_dir/docker-run.args" || true)" 0)"
-check "$case_name: gives the Postgres password in a file only its user reads" "$(is "$(cat "$case_dir/env-file.mode" 2>/dev/null || true):$(cat "$case_dir/env-file.keys" 2>/dev/null || true)" 600:POSTGRES_PASSWORD)"
+check "$case_name: runs the pinned image by its digest when SKEW_PG_TAG is unset" "$(is "$(arg_after --image):$(arg_after --pin)" "$pin:$pin")"
+check "$case_name: names its container under the prefix" "$(contains "$(arg_after --prefix) $(arg_after --name)" '^daemon-dispatch-skew daemon-dispatch-skew-[0-9a-f]\{8\}$')"
+check "$case_name: gives its Postgres the six server settings, 1039 connections among them" "$(server_args_kept)"
+check "$case_name: puts no Postgres password in the arguments of skew-postgres" "$(is "$(grep -c POSTGRES_PASSWORD "$case_dir/skew-postgres.args" || true)" 0)"
+check "$case_name: gives the Postgres password in the file postgres.env, which only its user reads" "$(is "$(cat "$case_dir/env-file.mode" 2>/dev/null || true):$(cat "$case_dir/env-file.keys" 2>/dev/null || true):$(cat "$case_dir/env-file.name" 2>/dev/null || true)" 600:POSTGRES_PASSWORD:postgres.env)"
+check "$case_name: turns Testcontainers' reaper off for the start and the removal, whatever its caller set" "$(is "$(cat "$case_dir/reaper.start" "$case_dir/reaper.remove" 2>/dev/null | paste -sd ' ')" 'true true')"
+check "$case_name: keeps the Postgres evidence under --out and the private files in its scratch directory" "$(contains "$(arg_after --evidence) $(arg_after --private)" "^$case_dir/out/postgres $case_dir/tmp/daemon-dispatch-skew\.[A-Za-z0-9]\{8\}/postgres-private$")"
+check "$case_name: removes the container it started" "$(is "$(grep -cxF -- "$(arg_after --name)" "$case_dir/skew-postgres.args")" 2)"
 password=$(case_password)
 first_password=$password
 check "$case_name: generates a password of 32 hexadecimal digits" "$(is "$(grep -Ec '^[0-9a-f]{32}$' <<<"$password")" 1)"
 argv_clean
 check "$case_name: gives psql the password through PGPASSWORD" "$(is "$(cat "$case_dir/psql.password" 2>/dev/null || true)" "${password:-no password}")"
 check "$case_name: gives the password in each of the four test database URLs" "$(is "$(grep -cF "postgres:${password:-no password}@192.0.2.2:5432/postgres?" "$case_dir/go.dsns")" 4)"
-check "$case_name: bounds docker run by 900 s" "$(is "$(bounded '--foreground -k 10 900 docker run --detach ')" 1)"
-check "$case_name: bounds its readiness probe by 10 s" "$(is "$(bounded '--foreground -k 2 10 docker exec ')" 1)"
-check "$case_name: bounds docker inspect by 30 s" "$(is "$(bounded '--foreground -k 2 30 docker inspect ')" 1)"
+check "$case_name: bounds the Postgres start by 600 s" "$(is "$(bounded "--foreground -k 10 600 $bin/skew-postgres start ")" 1)"
 check "$case_name: bounds each of its three psql queries by 30 s" "$(is "$(bounded '--foreground -k 2 30 psql ')" 3)"
-check "$case_name: bounds docker rm by 90 s" "$(is "$(bounded '--foreground -k 5 90 docker rm ')" 1)"
-check "$case_name: runs every docker and psql call under timeout" "$(is "$(unbounded)" '7 docker and psql calls, 7 under timeout')"
+check "$case_name: bounds the removal by 90 s" "$(is "$(bounded "--foreground -k 5 90 $bin/skew-postgres remove ")" 1)"
+check "$case_name: runs every skew-postgres and psql call under timeout" "$(is "$(unbounded)" '5 skew-postgres and psql calls, 5 under timeout')"
 check "$case_name: prints the test DSN without the password" "$(is "$(said 'test DSN postgres://postgres@192.0.2.2:5432/postgres?sslmode=disable')" 1)"
 check "$case_name: records both WAL readings and the bytes between them" "$(is "$(wal_lines)" $'wal_lsn_before_go_test=0/16B3D28\nwal_lsn_after_go_test=0/1A0F000\nwal_bytes_during_go_test=3456216')"
 check "$case_name: reads the WAL just before and just after go test" "$(is "$(grep -xE 'psql|go' "$case_dir/calls" | paste -sd ' ')" 'psql psql go psql')"
@@ -370,7 +373,28 @@ case_name='a remote DOCKER_HOST beside a local DOCKER_CONTEXT'
 docker_host=tcp://fixture.invalid:2375 DOCKER_CONTEXT=local run --daemon-ref historical --dispatch-ref current --group 2
 expect_status 3
 check "$case_name: names the daemon" "$(contains "$output" 'tcp://fixture.invalid:2375, not a local socket')"
-check "$case_name: calls no docker" "$(is "$(test -e "$case_dir/docker.args" && echo called || echo none)" none)"
+check "$case_name: starts no Postgres" "$(is "$(test -e "$case_dir/skew-postgres.args" && echo called || echo none)" none)"
+
+case_name='a local image tag in SKEW_PG_TAG'
+SKEW_PG_TAG=fixture/postgres:pinned run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 0
+check "$case_name: runs the local tag and keeps the digest as the pin" "$(is "$(arg_after --image):$(arg_after --pin)" "fixture/postgres:pinned:$pin")"
+
+case_name='a relative SKEW_POSTGRES'
+skew_postgres=bin/skew-postgres
+run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 2
+check "$case_name: refuses it" "$(contains "$output" 'SKEW_POSTGRES is bin/skew-postgres, not the absolute path of an executable file$')"
+check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
+
+case_name='a run by hand, with no SKEW_POSTGRES'
+skew_postgres=''
+run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 0
+check "$case_name: builds skew-postgres in packages/envoy" "$(is "$(cat "$case_dir/go-build.dir" 2>/dev/null || true)" "$repo/packages/envoy")"
+check "$case_name: bounds the build by 600 s" "$(is "$(bounded '--foreground -k 10 600 go build -o ')" 1)"
+check "$case_name: starts and removes its Postgres with the program it built" "$(contains "$(cat "$case_dir/timeout.args")" "^--foreground -k 5 90 $case_dir/tmp/daemon-dispatch-skew\.[A-Za-z0-9]\{8\}/skew-postgres remove ")"
+skew_postgres=$bin/skew-postgres
 
 case_name='current explicit regex keeps unanchored Go selection'
 run --daemon-ref current --dispatch-ref historical --run Alpha
@@ -500,23 +524,18 @@ for mode in wal-flat wal-unreadable wal-garbage wal-after-unreadable wal-after-g
 done
 mode=pass
 
-for mode in docker-run-hang docker-exec-hang docker-inspect-hang psql-hang context-hang docker-rm-hang; do
+for mode in pg-start-hang psql-hang context-hang pg-remove-hang; do
   case_name="a hanging call: $mode"
   docker_host='' container_left=false
   [ "$mode" != context-hang ] || docker_host=none
-  [ "$mode" != docker-rm-hang ] || container_left=true
+  [ "$mode" != pg-remove-hang ] || container_left=true
   run --daemon-ref historical --dispatch-ref current --group 2
   case $mode in
-    docker-run-hang)
+    pg-start-hang)
       expect_status 3
-      check "$case_name: names the timed-out docker run" "$(contains "$output" 'could not start daemon-dispatch-skew-[0-9a-f]* (docker run exited 124)')"
-      check "$case_name: still removes the container" "$(is "$(bounded '--foreground -k 5 90 docker rm ')" 1)" ;;
-    docker-exec-hang)
-      expect_status 0
-      check "$case_name: ends the hung probe and probes again" "$(is "$(bounded '--foreground -k 2 10 docker exec ')" 2)" ;;
-    docker-inspect-hang)
-      expect_status 3
-      check "$case_name: names the timed-out docker inspect" "$(contains "$output" 'could not inspect daemon-dispatch-skew-[0-9a-f]* (docker inspect exited 124)')" ;;
+      check "$case_name: names the timed-out start" "$(contains "$output" 'could not start daemon-dispatch-skew-[0-9a-f]* (skew-postgres start exited 124)$')"
+      check "$case_name: runs no go test" "$(is "$(grep -cx go "$case_dir/calls" || true)" 0)"
+      check "$case_name: still removes the container" "$(is "$(bounded "--foreground -k 5 90 $bin/skew-postgres remove ")" 1)" ;;
     psql-hang)
       expect_status 3
       check "$case_name: names the unreachable address" "$(contains "$output" '192\.0\.2\.2:5432, .* could not be reached from this process')" ;;
@@ -524,26 +543,41 @@ for mode in docker-run-hang docker-exec-hang docker-inspect-hang psql-hang conte
       expect_status 3
       check "$case_name: bounds docker context inspect by 30 s" "$(is "$(bounded '--foreground -k 2 30 docker context inspect ')" 1)"
       check "$case_name: names the unread endpoint" "$(contains "$output" "could not read the current Docker context's endpoint")"
-      check "$case_name: starts no container" "$(is "$(grep -cx go "$case_dir/calls" || true):$(test -e "$case_dir/docker-run.args" && echo run || echo none)" 0:none)" ;;
-    docker-rm-hang)
+      check "$case_name: starts no container" "$(is "$(grep -cx go "$case_dir/calls" || true):$(test -e "$case_dir/skew-postgres.args" && echo started || echo none)" 0:none)" ;;
+    pg-remove-hang)
       expect_status 3
       check "$case_name: names the container it could not remove" "$(contains "$output" 'could not remove the container daemon-dispatch-skew-[0-9a-f]*$')"
       check "$case_name: ends with SKEW FAIL" "$(is "${output##*$'\n'}" 'SKEW FAIL (exit 3)')" ;;
   esac
-  check "$case_name: runs every docker and psql call under timeout" "$(contains "$(unbounded)" '^\([0-9]*\) docker and psql calls, \1 under timeout$')"
+  check "$case_name: runs every skew-postgres and psql call under timeout" "$(contains "$(unbounded)" '^\([0-9]*\) skew-postgres and psql calls, \1 under timeout$')"
 done
 mode=pass docker_host='' container_left=false
 
-mode=docker-exec-no-attempt
-case_name='a readiness probe that makes no attempt'
+mode=pg-start-fail
+case_name='a Postgres start that fails its checks'
 run --daemon-ref historical --dispatch-ref current --group 2
 expect_status 3
-check "$case_name: names the probe that made no attempt" "$(contains "$output" 'the readiness probe of daemon-dispatch-skew-[0-9a-f]* made no attempt (pg_isready exited 3)$')"
-check "$case_name: keeps the reason the probe gave" "$(contains "$output" '^fixture: no attempt$')"
-check "$case_name: probes once, without waiting for the server" "$(is "$(bounded '--foreground -k 2 10 docker exec ')" 1)"
+check "$case_name: names the failed start" "$(contains "$output" 'could not start daemon-dispatch-skew-[0-9a-f]* (skew-postgres start exited 1)$')"
+check "$case_name: keeps the reason skew-postgres gave" "$(is "$(said 'skew-postgres: verification failed: fixture Memory')" 1)"
 check "$case_name: runs no go test" "$(is "$(grep -cx go "$case_dir/calls" || true)" 0)"
-check "$case_name: still removes the container" "$(is "$(bounded '--foreground -k 5 90 docker rm ')" 1)"
-mode=pass
+check "$case_name: still removes the container" "$(is "$(bounded "--foreground -k 5 90 $bin/skew-postgres remove ")" 1)"
+
+mode=pg-start-garbage
+case_name='a Postgres start that prints no address'
+run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 3
+check "$case_name: names what it printed" "$(contains "$output" 'skew-postgres start of daemon-dispatch-skew-[0-9a-f]* printed other than one id=<64 hexadecimal digits> line and one address= line$')"
+check "$case_name: runs no psql and no go test" "$(is "$(grep -cxE 'psql|go' "$case_dir/calls" || true)" 0)"
+check "$case_name: still removes the container" "$(is "$(bounded "--foreground -k 5 90 $bin/skew-postgres remove ")" 1)"
+
+mode=pg-remove-fail container_left=true
+case_name='a removal that fails'
+run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 3
+check "$case_name: keeps the reason skew-postgres gave" "$(is "$(said "skew-postgres: could not remove $(arg_after --name): fixture refusal")" 1)"
+check "$case_name: names the container it could not remove" "$(contains "$output" 'could not remove the container daemon-dispatch-skew-[0-9a-f]*$')"
+check "$case_name: ends with SKEW FAIL" "$(is "${output##*$'\n'}" 'SKEW FAIL (exit 3)')"
+mode=pass container_left=false
 
 case_name='an --out directory that cannot be listed'
 out_setup=existing extra_path=$work/find-fails
@@ -661,6 +695,13 @@ run --daemon-ref historical --dispatch-ref current --group 2
 expect_status 143
 check "$case_name: runs its cleanup to the end" "$(is "${output##*$'\n'}" 'SKEW FAIL (exit 143)')"
 mode=pass
+
+case_name='a mutant that starts its Postgres with max_connections=100'
+sed 's/-c max_connections=1039 /-c max_connections=100 /' "$repository/scripts/e2e/daemon-dispatch-skew.sh" >"$repo/scripts/e2e/daemon-dispatch-skew.sh"
+run --daemon-ref historical --dispatch-ref current --group 2
+check "$case_name: is the mutant" "$(is "$(grep -c -- '-c max_connections=100 ' "$repo/scripts/e2e/daemon-dispatch-skew.sh")" 1)"
+check "$case_name: fails the check of the six server settings" "$(is "$(server_args_kept)" false)"
+cp "$repository/scripts/e2e/daemon-dispatch-skew.sh" "$repo/scripts/e2e/"
 
 blob=$(git -C "$repo" rev-parse "historical:$groups")
 rm -f -- "$repo/.git/objects/${blob:0:2}/${blob:2}"
