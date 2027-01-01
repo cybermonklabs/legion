@@ -38,12 +38,19 @@ func copiedComment(number int) model.Event {
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: fmt.Sprintf("00000000-0000-0000-0009-%012d", number), Body: "copied"}}}
 }
 
+func messagesOfGuardedCopies(copies int) int {
+	const permit, witness, marker, effect = 1, 1, 1, 1
+	alone := permit + witness + marker + effect
+	batched := permit + witness + (copies-1)*(marker+effect)
+	return alone + batched
+}
+
 func (s *laneScene) sendCopiesWithoutTheirAnswer(t *testing.T, count, copies int, start func()) (written []model.Event, answer func()) {
 	t.Helper()
 	s.routeToReader(t)
 	first := s.proxy.Withhold(laneReaderSubject(), "")
 	t.Cleanup(first.Drop)
-	covering := s.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, uint64(2*count+copies))
+	covering := s.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, uint64(2*count+messagesOfGuardedCopies(copies)))
 	t.Cleanup(covering.Drop)
 	written = s.appendEach(t, count, copiedComment)
 	start()
