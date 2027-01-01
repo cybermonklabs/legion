@@ -134,7 +134,7 @@ type spec struct {
 	description string
 	fields      []field
 	keyed       bool
-	check       func(arguments) []string
+	check       func(arguments) []issue
 	call        func(context.Context, *caller, arguments) (any, error)
 }
 
@@ -162,7 +162,7 @@ func (c *caller) handler(s spec) mcp.ToolHandler {
 		}
 		args, issues := decode(s, raw)
 		if len(issues) == 0 && s.check != nil {
-			issues = checked(s.check(args))
+			issues = s.check(args)
 		}
 		if len(issues) == 0 && s.keyed && args.has("idempotency_key") {
 			problems, err := repeatableKey(ctx, c, args.text("idempotency_key"))
@@ -271,24 +271,32 @@ func repeatableKey(ctx context.Context, c *caller, key string) ([]string, error)
 	return []string{keyRule + ", or this turn's reply grant key " + string(granted) + "; got " + string(value)}, nil
 }
 
-func checkBroadcast(a arguments) []string {
-	var problems []string
+func checkBroadcast(a arguments) []issue {
+	var issues []issue
+	refuse := func(message string) { issues = append(issues, issue{path: []any{}, code: custom, message: message}) }
+	machine := a.text("machine")
 	switch {
-	case a.has("machine") && strings.TrimSpace(a.text("machine")) == "":
-		problems = append(problems, "machine needs a machine ID.")
-	case a.text("machine") != "" && a.flag("all_machines"):
-		problems = append(problems, "Choose machine or all_machines.")
+	case a.has("machine") && strings.TrimSpace(machine) == "":
+		refuse("machine needs a machine ID.")
+	case machine != "" && a.flag("all_machines"):
+		refuse("Choose machine or all_machines.")
+	case a.flag("local") && machine != "":
+		refuse("Choose local or machine.")
+	case a.flag("local") && a.flag("all_machines"):
+		refuse("Choose local or all_machines.")
 	}
-	if !a.flag("dry_run") && strings.TrimSpace(a.text("message")) == "" {
-		problems = append(problems, "message is required unless dry_run is true")
+	switch {
+	case !a.flag("dry_run") && !a.has("message"):
+		issues = append(issues, issue{path: []any{"message"}, code: invalidType, expected: "string"})
+	case !a.flag("dry_run") && a.text("message") == "":
+		issues = append(issues, issue{path: []any{"message"}, code: tooSmall, limit: 1})
 	}
 	if a.has("invocation_id") {
 		if _, err := uuid.Parse(a.text("invocation_id")); err != nil {
-			value, _ := json.Marshal(a.text("invocation_id"))
-			problems = append(problems, "invocation_id must be a UUID; got "+string(value))
+			refuse("invocation_id must be a UUID.")
 		}
 	}
-	return problems
+	return issues
 }
 
 func callSubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
@@ -497,7 +505,7 @@ func callSlackPost(ctx context.Context, c *caller, a arguments) (any, error) {
 func broadcastInput(a arguments) envoyops.BroadcastInput {
 	return envoyops.BroadcastInput{
 		Filter: envoyops.SessionFilter{
-			Machine: a.text("machine"), Dir: a.text("dir"), Title: a.text("title"), Untitled: a.flag("untitled"),
+			Machine: a.text("machine"), Local: a.flag("local"), Dir: a.text("dir"), Title: a.text("title"), Untitled: a.flag("untitled"),
 		},
 		AllMachines: a.flag("all_machines"), InvocationID: a.text("invocation_id"), Message: envoyops.Message{Text: a.text("message")},
 	}

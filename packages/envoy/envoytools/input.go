@@ -108,14 +108,6 @@ func decode(s spec, raw json.RawMessage) (arguments, []issue) {
 	return args, issues
 }
 
-func checked(problems []string) []issue {
-	issues := make([]issue, 0, len(problems))
-	for _, p := range problems {
-		issues = append(issues, issue{path: []any{}, code: custom, message: p})
-	}
-	return issues
-}
-
 func (f field) expected() string {
 	switch f.kind {
 	case texts:

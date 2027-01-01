@@ -97,6 +97,7 @@ func messageFields() []field {
 func filterFields() []field {
 	return []field{
 		{name: "machine", kind: text, description: "Select one machine ID. Without it and without all_machines, the broadcast reaches sessions on this machine (ENVOY_MACHINE_ID, else the host name)."},
+		{name: "local", kind: boolean, description: "Select sessions on this machine, the default. It cannot be combined with machine or all_machines."},
 		{name: "all_machines", kind: boolean, description: "Include sessions on every machine."},
 		{name: "dir", kind: text, description: "Select sessions whose working directory contains this text."},
 		{name: "title", kind: text, description: "Select sessions whose title contains this text."},
