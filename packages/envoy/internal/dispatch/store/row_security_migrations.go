@@ -42,7 +42,7 @@ func RegisterRowSecuritySurface(classes RowSecurityList, surface string) {
 
 // RowSecurityErrorAuthorMarkDownSQL renders that function as it was before.
 func RowSecurityErrorAuthorMarkDownSQL() (string, error) {
-	return beforeDirectPosts(RowSecurityClasses).commentSideTableWatermarkSQL(commentSideTables, nil), nil
+	return RowSecurityClasses.commentSideTableWatermarkSQL(commentSideTables, nil), nil
 }
 
 func eventsStampSQL(head string, classes RowSecurityList) (string, error) {
@@ -382,7 +382,7 @@ var commentSideTables = []string{"comment_mentions", "comment_deliveries"}
 // RowSecurityErrorAuthorMarkSQL renders the trigger function that passes over a change of error_author alone, since no
 // comment list shows who wrote a delivery's error text.
 func RowSecurityErrorAuthorMarkSQL() (string, error) {
-	return beforeDirectPosts(RowSecurityClasses).commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author"}}), nil
+	return RowSecurityClasses.commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author"}}), nil
 }
 
 func issueRowSecurityMetadata(classes RowSecurityList) (RowSecurityMetadata, error) {
