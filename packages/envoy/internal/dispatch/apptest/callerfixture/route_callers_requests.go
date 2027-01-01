@@ -196,7 +196,7 @@ func callerTaskWrite(_ *testing.T, w *CallerWorld, mount CallerMount) func(*test
 		const task = "write-probe"
 		rig.SetPlan(t, map[string]any{"id": task, "role": "implementer"})
 		team := uuid.NewString()
-		send := CallerSend{Method: mount.Method, Target: "/api/v2/issues/" + issue.Key}
+		send := CallerSend{Method: mount.Method, Target: "/api/v2/issues/" + issue.Key, As: rig.Daemon}
 		switch mount.Name() {
 		case "POST /api/v2/issues/{key}/tasks/{task}/take":
 			send.Target += "/tasks/" + task + "/take"
@@ -232,14 +232,14 @@ func callerWorkflowImport(_ *testing.T, w *CallerWorld, mount CallerMount) func(
 	return w.WritesBuild(mount, func(t *testing.T) CallerSend {
 		t.Helper()
 		issue := w.Tour.Issue(t)
-		send := CallerSend{Method: mount.Method, Target: "/api/v2/issues/" + issue.Key + "/workflow/import"}
+		daemon := testserver.OutageByItsDaemon(t, w.Tour, core.LegionProjectOfForTest(issue.Key), nil).As
+		send := CallerSend{Method: mount.Method, Target: "/api/v2/issues/" + issue.Key + "/workflow/import", As: daemon}
 		switch mount.Name() {
 		case "PUT /api/v2/issues/{key}/workflow/import":
 			send.Body = TaskImportBody()
 		case "PUT /api/v2/issues/{key}/workflow/import/continuation":
 			send.Target += "/continuation"
-			send.Body = TaskImportContinuationBody(t, testserver.TaskWorkflowRig{RouteTour: w.Tour, Issue: issue,
-				Daemon: testserver.OutageByItsDaemon(t, w.Tour, core.LegionProjectOfForTest(issue.Key), nil).As})
+			send.Body = TaskImportContinuationBody(t, testserver.TaskWorkflowRig{RouteTour: w.Tour, Issue: issue, Daemon: daemon})
 		default:
 			t.Fatalf("no workflow import fixture for %s", mount.Name())
 		}
@@ -254,17 +254,18 @@ func callerWorkflowWait(_ *testing.T, w *CallerWorld, mount CallerMount) func(*t
 		t.Helper()
 		issue := w.Tour.Issue(t)
 		token := w.SessionCaller(w.Session, CallerTarget{Project: core.LegionProjectOfForTest(issue.Key)})
-		f := testserver.PeopleReviewFixtureFor(t, w.Tour, issue, w.Session, testserver.TourCaller{Token: token, Broker: w.Key})
+		worker := testserver.TourCaller{Token: token, Broker: w.Key}
+		f := testserver.PeopleReviewFixtureFor(t, w.Tour, issue, w.Session, worker)
 		if strings.HasSuffix(mount.Pattern, "/acknowledgement") {
 			ask, wait := f.Wait(t)
 			f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
 			answer := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
-			return CallerSend{Method: mount.Method, Target: f.Path + "/workflow/waits/" + wait + "/acknowledgement",
+			return CallerSend{Method: mount.Method, Target: f.Path + "/workflow/waits/" + wait + "/acknowledgement", As: worker,
 				Body: legion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
 		}
 		ask := f.Open(t)
 		opened := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened")
-		return CallerSend{Method: mount.Method, Target: f.Path + "/workflow/waits/" + uuid.NewString(),
+		return CallerSend{Method: mount.Method, Target: f.Path + "/workflow/waits/" + uuid.NewString(), As: worker,
 			Body: map[string]any{"ask_id": ask.ID, "ask_revision": opened.Seq}}
 	})
 }
@@ -477,7 +478,7 @@ func CallerTourWrite(step testserver.TourStep, mount string) CallerRequest {
 		return w.WritesBuild(m, func(t *testing.T) CallerSend {
 			t.Helper()
 			request := step.Setup(t, w.Tour)
-			send := CallerSend{Method: method, Target: CallerFilled(t, pattern, request.Path, request.Query), Header: request.Header.Clone()}
+			send := CallerSend{Method: method, Target: CallerFilled(t, pattern, request.Path, request.Query), Header: request.Header.Clone(), As: request.As}
 			if request.Key != "" {
 				if send.Header == nil {
 					send.Header = http.Header{}
