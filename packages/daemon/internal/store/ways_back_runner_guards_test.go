@@ -1159,8 +1159,8 @@ func TestTheRunnersOutcomeSaysWhetherAProcedureOnlyRunCommitted(t *testing.T) {
 }
 
 // TestTheRunnersOutcomeStaysUnknownWhileTheStoreCannotSayIt names a transaction whose session has
-// not ended, a transaction ID the store has not handed out, a text that is no transaction ID, and a
-// store the run cannot reach.
+// not ended, a transaction ID the store has not handed out, one whose status the store no longer
+// keeps, a text that is no transaction ID, and a store the run cannot reach.
 func TestTheRunnersOutcomeStaysUnknownWhileTheStoreCannotSayIt(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -1184,6 +1184,9 @@ func TestTheRunnersOutcomeStaysUnknownWhileTheStoreCannotSayIt(t *testing.T) {
 			says: "transaction " + xid + " is still in progress: run legiond ways-back --outcome " + xid + " again"},
 		{name: "a transaction ID the store has not handed out", xid: future, code: waysback.ExitOutcomeUnknown,
 			says: "read whether transaction " + future + " committed"},
+		// pg_xact_status('3') reads null on the test's store, which keeps no status that old.
+		{name: "a transaction whose status the store does not keep", xid: "3", code: waysback.ExitOutcomeUnknown,
+			says: "the store keeps no status of transaction 3"},
 		{name: "a text that is no transaction ID", xid: "7; drop table outbox", code: waysback.ExitUsage, says: "is no transaction ID"},
 		// Exit 1 says that the transaction did not commit, so a store the run cannot reach exits 4.
 		{name: "a store the run cannot reach", xid: xid, dsn: "host=127.0.0.1 port=1 dbname=none user=none sslmode=disable connect_timeout=5",
