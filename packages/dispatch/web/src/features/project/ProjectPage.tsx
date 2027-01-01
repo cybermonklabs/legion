@@ -14,6 +14,7 @@ import { useFailedRead } from "../../api/query-client";
 import { useReadAfterGap } from "../../api/read-after-gap";
 import { armAcceptedPress } from "../../components/focus-place";
 import { useReadPress } from "../../components/held-press";
+import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import { type TabDefinition, TabRow } from "../../components/Tabs";
@@ -120,7 +121,7 @@ function ProjectIssues({
         ]}
       />
       <TabPanel value={view}>
-        <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
+        <Suspense fallback={<LoadingLine>Loading issues…</LoadingLine>}>
           <IssuesTable
             empty={view === "done" ? "This project has no done issues." : undefined}
             issuesView={view}
@@ -256,7 +257,7 @@ function ProjectPageContent(): ReactNode {
     projects.isPending ||
     (issuesView === "done" && project === undefined && projects.isFetching)
   ) {
-    return <p className={textMutedOnCanvas}>Loading project…</p>;
+    return <LoadingLine>Loading project…</LoadingLine>;
   }
   if (project === undefined && projects.isError) {
     return <p className={dangerText}>Could not load this project.</p>;
