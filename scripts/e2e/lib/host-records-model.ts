@@ -22,6 +22,8 @@ export class Model {
   overflowTokens = 210_000;
   /** A request that names a key gets one more shell call, with this mark, whatever its last message is. */
   readonly callsAgain = new Map<string, string>();
+  /** When a shell command of this stand-in was cut off, by its mark. */
+  readonly cutShells = new Map<string, number>();
   /** Whether a request for the summary of a compaction is refused, while every other request is answered. */
   refusesCompactions: boolean | number = false;
   /** The status that each request gets in place of an answer, as from an overloaded provider. */
@@ -63,6 +65,7 @@ export class Model {
         if (shell !== undefined) {
           this.runs.push(shell);
           record(evidence, { kind: "shell-run", at: Date.now(), mark: shell });
+          request.signal.addEventListener("abort", () => this.cutShells.set(shell, Date.now()));
           await this.held.get(shell)?.promise;
           return new Response(`HOST-RECORDS-SHELL-RAN ${shell}\n`);
         }

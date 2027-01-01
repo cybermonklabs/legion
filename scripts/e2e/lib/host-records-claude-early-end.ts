@@ -3070,6 +3070,7 @@ const IN_THE_STOP_MS = 1_000;
 const OUTAGE_MS = 3_000;
 /** What the plugin puts in the place of a line that it can't take. */
 const REPLACED = "A message from Dispatch stood here";
+const TAKEN_BACK = "A person took back the message that stood here";
 const IGNORED_REFUSAL = unspaced("a deny of a row the engine appends");
 
 /** A card starts its turn with a prompt that quotes it, so a request with both holds the message once. */
@@ -4509,7 +4510,13 @@ async function comesAgainWhileItsRowWaits(scenarios: Scenarios, dir: string, whe
     const asked = model.requests.length;
     const copies = (): number => relay.deliveries.filter(({ data }) => data.includes(words)).length;
     const { rows } = shows(scenarios, host, words, asked);
-    const firstRead = (): number | undefined => model.requests.slice(asked).find((each) => reads(each, words))?.at;
+    // The note that a person withdrew the message names its words too.
+    const hasTheMessage = (each: Json): boolean => {
+      if (!reads(each, words)) return false;
+      const { itself, quotes } = howItStandsIn(each, words);
+      return itself + quotes > 0;
+    };
+    const firstRead = (): number | undefined => model.requests.slice(asked).find(hasTheMessage)?.at;
     const sent = await send(scenarios, host, "person", words);
     await Bun.sleep(SETTLE_MS);
     if (firstRead() !== undefined || linesOf(scenarios, words, 0).length > 0) throw new Refusal("The message did not wait in the queue");
@@ -4554,7 +4561,8 @@ async function comesAgainWhileItsRowWaits(scenarios: Scenarios, dir: string, whe
         .finally(() => {
           stopAnsweredAfterMs = Date.now() - stoppedAt;
         });
-      await Bun.sleep(IN_THE_STOP_MS);
+      await soon(() => model.cutShells.has(later), 2_000);
+      await Bun.sleep(500);
       const wentOnAfterMs = Date.now() - stoppedAt;
       letGo();
       const stopped = await stopping;
@@ -4563,6 +4571,10 @@ async function comesAgainWhileItsRowWaits(scenarios: Scenarios, dir: string, whe
       await host.capture("after-the-stop");
       await Bun.sleep(QUIET_MS * 2);
       const readByItselfAt = firstRead();
+      const startedByItself = model.requests
+        .slice(asked)
+        .filter((each) => each.at > stoppedAt && isTurn(each) && [words, REPLACED, TAKEN_BACK].some((part) => lastWords(each).includes(part)))
+        .map(({ at }) => at - stoppedAt);
       const next = await typedOn(scenarios, host, "the-session-goes-on", words);
       await Bun.sleep(QUIET_MS);
       await comesOnceMore(scenarios, sent);
@@ -4575,6 +4587,8 @@ async function comesAgainWhileItsRowWaits(scenarios: Scenarios, dir: string, whe
         stopped,
         stopAnsweredAfterMs,
         wentOnAfterMs,
+        toolEndedAfterMs: (model.cutShells.get(later) ?? Number.NaN) - stoppedAt,
+        startedByItself,
         ...end,
         ...(await toldAtTheEnd(scenarios, sent.messageId!)),
         copies: copies(),
@@ -4593,6 +4607,7 @@ async function comesAgainWhileItsRowWaits(scenarios: Scenarios, dir: string, whe
       const said = JSON.stringify(seen);
       const isToldNotRun = end.isTakenBack || seen.isWithdrawn || seen.told.some(saysNotRun);
       if (wasReadBefore) throw new Refusal(`The agent had the message before the Stop: ${said}`);
+      assert(stopped.outcome !== "stopped" || startedByItself.length === 0, `A turn for the message started by itself after the Stop: ${said}`);
       if (next.didThePromptCarryIt || next.wasInComposer) throw new Refusal(`The composer or the driver's prompt held the message: ${said}`);
       assert(!isToldNotRun || !seen.isRead, `The person reads that the message did not run, and the agent had it: ${said}`);
       assert(
@@ -4601,6 +4616,7 @@ async function comesAgainWhileItsRowWaits(scenarios: Scenarios, dir: string, whe
       );
       assert(isToldNotRun || end.isNotKnown || (seen.isRead && Number.isFinite(seen.doneAfterMs)), `The person is told nothing of the message: ${said}`);
       if (stopped.outcome !== "stopped") throw new Refusal(`The Stop ended no turn: ${said}`);
+      if (!(seen.toolEndedAfterMs < wentOnAfterMs)) throw new Refusal(`The question was let go before the Stop ended the tool: ${said}`);
       return;
     }
     const letGoAt = Date.now();
