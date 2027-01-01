@@ -2,31 +2,50 @@ import { useLayoutEffect, useRef } from "react";
 
 import { PANE_CONTENT_SELECTOR, PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
-const FOCUSABLE = "a[href], button, input, select, textarea, [tabindex]";
+const PANE = '[data-testid="inbox-pane"]';
 
 const TURN = "[data-inbox-reply]";
 
+const FRAMES_TO_WAIT = 10;
+
+interface FocusNote {
+  readonly index: number;
+  readonly label: string | null;
+  readonly tag: string;
+}
+
 interface PaneNote {
-  readonly focus: number | undefined;
+  readonly focus: FocusNote | undefined;
   readonly scrollerFocused: boolean;
   readonly selection: readonly [number, number] | undefined;
   readonly turn: { readonly id: string; readonly offset: number } | undefined;
   readonly top: number;
 }
 
+function alike(scope: Element, tag: string, label: string | null): HTMLElement[] {
+  return [...scope.querySelectorAll<HTMLElement>(tag)].filter(
+    (each) => each.getAttribute("aria-label") === label
+  );
+}
+
 function noteThePane(box: HTMLElement): PaneNote | undefined {
+  const pane = box.querySelector<HTMLElement>(PANE) ?? box;
   const content = box.querySelector<HTMLElement>(PANE_CONTENT_SELECTOR);
   const scroller = box.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
   if (content === null && scroller === null) return undefined;
   const active = document.activeElement;
-  const focusables = content === null ? [] : [...content.querySelectorAll(FOCUSABLE)];
-  const index = active === null ? -1 : focusables.indexOf(active);
+  let focus: FocusNote | undefined;
+  if (active instanceof HTMLElement && active !== scroller && pane.contains(active)) {
+    const tag = active.tagName.toLowerCase();
+    const label = active.getAttribute("aria-label");
+    focus = { index: alike(pane, tag, label).indexOf(active), label, tag };
+  }
   const top = scroller?.getBoundingClientRect().top ?? 0;
   const turn = [...(content?.querySelectorAll<HTMLElement>(TURN) ?? [])].find(
     (each) => each.getBoundingClientRect().bottom > top
   );
   return {
-    focus: index === -1 ? undefined : index,
+    focus: focus === undefined || focus.index === -1 ? undefined : focus,
     scrollerFocused: scroller !== null && active === scroller,
     selection:
       active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement
@@ -40,29 +59,31 @@ function noteThePane(box: HTMLElement): PaneNote | undefined {
   };
 }
 
-function putThePaneBack(box: HTMLElement, note: PaneNote): void {
+function putThePaneBack(box: HTMLElement, note: PaneNote): boolean {
+  const pane = box.querySelector<HTMLElement>(PANE) ?? box;
   const content = box.querySelector<HTMLElement>(PANE_CONTENT_SELECTOR);
   const scroller = box.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
-  if (scroller !== null) {
-    const turn =
-      note.turn === undefined
-        ? null
-        : (content?.querySelector<HTMLElement>(
-            `${TURN}[data-inbox-reply="${CSS.escape(note.turn.id)}"]`
-          ) ?? null);
-    if (turn === null || note.turn === undefined) scroller.scrollTop = note.top;
-    else {
-      const shift =
-        turn.getBoundingClientRect().top - scroller.getBoundingClientRect().top - note.turn.offset;
-      scroller.scrollTop += shift;
-    }
+  const turn =
+    note.turn === undefined
+      ? null
+      : (content?.querySelector<HTMLElement>(
+          `${TURN}[data-inbox-reply="${CSS.escape(note.turn.id)}"]`
+        ) ?? null);
+  const target =
+    note.focus === undefined
+      ? undefined
+      : alike(pane, note.focus.tag, note.focus.label)[note.focus.index];
+  if (scroller === null || (note.turn !== undefined && turn === null)) return false;
+  if (note.focus !== undefined && target === undefined) return false;
+  if (turn === null || note.turn === undefined) scroller.scrollTop = note.top;
+  else {
+    scroller.scrollTop +=
+      turn.getBoundingClientRect().top - scroller.getBoundingClientRect().top - note.turn.offset;
   }
   if (note.scrollerFocused) {
-    scroller?.focus({ preventScroll: true });
-    return;
+    scroller.focus({ preventScroll: true });
+    return true;
   }
-  if (note.focus === undefined || content === null) return;
-  const target = content.querySelectorAll<HTMLElement>(FOCUSABLE)[note.focus];
   target?.focus({ preventScroll: true });
   if (
     note.selection !== undefined &&
@@ -70,6 +91,7 @@ function putThePaneBack(box: HTMLElement, note: PaneNote): void {
   ) {
     target.setSelectionRange(note.selection[0], note.selection[1]);
   }
+  return true;
 }
 
 export function useKeptAcrossLayouts(box: HTMLElement | null, columns: boolean): void {
@@ -82,7 +104,18 @@ export function useKeptAcrossLayouts(box: HTMLElement | null, columns: boolean):
   useLayoutEffect(() => {
     const note = held.current;
     if (note === undefined || box === null) return;
-    held.current = undefined;
-    putThePaneBack(box, note);
+    let frames = 0;
+    let frame = 0;
+    const attempt = () => {
+      if (held.current !== note) return;
+      if (putThePaneBack(box, note) || frames >= FRAMES_TO_WAIT) {
+        held.current = undefined;
+        return;
+      }
+      frames += 1;
+      frame = requestAnimationFrame(attempt);
+    };
+    attempt();
+    return () => cancelAnimationFrame(frame);
   });
 }
