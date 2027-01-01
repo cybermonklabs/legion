@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -24,6 +25,24 @@ func earlierPlan(plan *goingplan.Plan) bool {
 		}
 	}
 	return false
+}
+
+var goingReversibleKinds = []string{"call", "made", "create", "claim", "field"}
+
+const goingNoUndoWords = "Undo cannot take back this run here: it made a change before an update of Dispatch " +
+	"in a form this update cannot reverse. Change it back where it was made."
+
+func earlierLanding(landings []goingplan.Landing) bool {
+	for _, l := range landings {
+		if l.Effect != nil && l.Reversal == nil && !slices.Contains(goingReversibleKinds, l.Effect.Kind) {
+			return true
+		}
+	}
+	return false
+}
+
+func goingRunFromEarlier() error {
+	return core.Errorf(apicode.GoingPlanFromEarlier, goingNoUndoWords)
 }
 
 func goingPlanFromEarlier() error {

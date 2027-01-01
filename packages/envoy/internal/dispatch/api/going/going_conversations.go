@@ -50,6 +50,7 @@ type goingConversationTurn struct {
 	Frames    []goingConversationFrame `json:"frames"`
 	Plan      *goingplan.Plan          `json:"plan"`
 	Undoable  bool                     `json:"undoable"`
+	NoUndo    string                   `json:"no_undo,omitempty"`
 	// Reversals is what Undo did to each change of the turn, as the read of its run gives it.
 	Reversals []goingplan.UndoLine `json:"reversals,omitempty"`
 }
@@ -169,7 +170,7 @@ func (s *Server) goingTurnFor(ctx context.Context, caller model.Actor, turn goin
 		return goingConversationTurn{}, err
 	}
 	shown := goingConversationTurn{Run: answer.Run, Context: turn.Context, Steps: slices.Clone(turn.Steps), Plan: answer.Plan,
-		Undoable: answer.Undoable, Reversals: answer.Reversals, Frames: make([]goingConversationFrame, 0, len(frames)+1)}
+		Undoable: answer.Undoable, NoUndo: answer.NoUndo, Reversals: answer.Reversals, Frames: make([]goingConversationFrame, 0, len(frames)+1)}
 	if lost {
 		data, err := json.Marshal(map[string]string{"text": GoingWordsHidden})
 		if err != nil {
