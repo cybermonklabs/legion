@@ -58,7 +58,7 @@ func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, d Takeover, judg
 		if named == nil || named.LogID != s.Place.LogID || named.RecordsID != cfg.RecordsID || s.reads(session, *named) {
 			continue
 		}
-		known := look.Known{LogID: named.LogID, Seq: named.LogSeq, StoredAt: named.StoredAt, Write: named.WriteID}
+		known := knownList(*named)
 		verdict, err := judge.Number(ctx, known)
 		switch {
 		case err != nil:
@@ -85,6 +85,10 @@ func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, d Takeover, judg
 		}
 	}
 	return nil, nil
+}
+
+func knownList(named native.FanoutListEntry) look.Known {
+	return look.Known{LogID: named.LogID, Seq: named.LogSeq, StoredAt: named.StoredAt, Write: named.WriteID}
 }
 
 // followNamed reads the entries of the names to which a handover leads that Entries did not know.

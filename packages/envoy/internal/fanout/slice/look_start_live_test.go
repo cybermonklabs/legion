@@ -6,12 +6,16 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/oldlog"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -222,4 +226,48 @@ func TestTheSumIsComparedOnceTheStartsOwnMessageEnded(t *testing.T) {
 			rig.endSign(rig.slice, revision)
 		})
 	}
+}
+
+// The session left its old path at one message, the next is somebody else's, and its first list stands behind both. So a
+// start between them knows that list by the number from which it counts alone. The first owner ends before it reads the
+// list itself.
+func TestAStartBelowAMovedSessionsFirstListStopsNoLaterStart(t *testing.T) {
+	rig := newRig(t)
+	session := rig.name(0)
+	left := rig.mail(rig.foreign(), "where the session left")
+	rig.identities(0, left)
+	between := rig.mail(rig.foreign(), "between")
+	list := rig.moved(session, 2, look.Known{LogID: rig.logID, Seq: left})
+	rig.put(rig.rowKey(session), native.FanoutRow{LogID: rig.logID, List: &native.FanoutListEntry{
+		LogSeq: left, WriteID: writeID(40), FirstSeq: left, StoredAt: time.Now().Add(-time.Hour).UnixNano(),
+		LogID: look.Identity{Stream: rig.stores.Log.Now.Stream, Loss: lossBefore}.String(), RecordsID: fanouttest.FixtureRecordsID,
+	}})
+	rig.putPlace(rig.placeAt(between))
+	take := func(process string) Start {
+		t.Helper()
+		takeover := rig.takeover(process)
+		takeover.History = oldlog.NewWalker(rigStores{rig})
+		took := make(chan Start, 1)
+		go func() {
+			if start, err := Take(t.Context(), Config{Slice: rig.slice, RecordsID: fanouttest.FixtureRecordsID, RetryEvery: 20 * time.Millisecond}, takeover); err == nil {
+				took <- start
+			}
+		}()
+		if note, _ := rig.notedBefore(func() bool { return len(took) > 0 }); note.Seq != 0 {
+			t.Fatalf("the %s owner notes message %d as lost, and the log lost nothing", process, note.Seq)
+		}
+		return <-took
+	}
+	silent := rig.intercepted("silent", func(target string, _ *nats.Msg) bool { return strings.Contains(target, bus.Stream) })
+	first := rig.runner(take("first"), func(_ *Config, d *Dependencies) { d.Log = silent })
+	first.begin()
+	named := testwait.Until(t, "the session's row to name its list under the log of now", func() (native.FanoutListEntry, bool) {
+		row, _ := rig.row(session)
+		return *row.List, row.List.LogID == rig.logID
+	})
+	first.stop()
+	if named.LogSeq != list {
+		t.Errorf("the row names a list at message %d, want %d", named.LogSeq, list)
+	}
+	take("second")
 }
