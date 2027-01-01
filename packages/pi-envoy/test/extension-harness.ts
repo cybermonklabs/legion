@@ -339,7 +339,10 @@ export function useExtensionHarness(): void {
   ]);
   afterAll(() => resetNatsConnectForTests());
   beforeEach(() => {
-    Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => false });
+    Object.defineProperty(RecordLoopSlice.prototype, "spent", {
+      configurable: true,
+      get: () => false,
+    });
   });
   beforeEach(setUpRow);
   afterEach(tearDownRow);

@@ -55,7 +55,7 @@ func TestAReopenBelowAnIssueAndAWriteThatLocksThatIssueEndWithoutADeadlock(t *te
 				handler, pid := testserver.OneConnectionHandler(t, rig.Deps)
 				answered := make(chan *httptest.ResponseRecorder, 1)
 				go func() { answered <- write(handler) }()
-				t.Logf("waiting for %s (backend %d) to queue behind X's owner lock", name, pid)
+				t.Logf("waiting for %s (backend %d) to queue behind X's owner lock", name, pid())
 				if response, early := storetest.WaitForQueuedBehind(t, hold, pid, answered); early {
 					t.Fatalf("%s answered %d before it waited on the hold: %.300s", name, response.Code, response.Body.String())
 				}

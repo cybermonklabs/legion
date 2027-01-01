@@ -4,16 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
@@ -117,26 +113,6 @@ type ReportAnswer struct {
 	Receipt          report.Receipt
 	Refusal          *Error
 	Echoed, Replayed bool
-}
-
-// ReportOfLaunch is written, the report that an agent wrote, with the launch, the binding and the
-// session that the daemon recorded in place of any that the agent named.
-func ReportOfLaunch(written []byte, launch uint64, bindingID, session string) ([]byte, error) {
-	var members map[string]jsontext.Value
-	if err := jsonv2.Unmarshal(written, &members); err != nil {
-		return nil, err
-	}
-	if members == nil {
-		return nil, errors.New("it is null")
-	}
-	recorded := []string{"launch", "binding_id", "session"}
-	content := map[string]any{"launch": launch, "binding_id": bindingID, "session": session}
-	for name, value := range members {
-		if !slices.ContainsFunc(recorded, func(own string) bool { return strings.EqualFold(own, name) }) {
-			content[name] = value
-		}
-	}
-	return jsonv2.Marshal(content)
 }
 
 // SubmitRunReportBody sends the body of a report byte for byte, and adds nothing to it.

@@ -468,15 +468,8 @@ func (s *Server) supersedeCommentDelivery(
 			returning `+inboxsql.CommentDeliveryColumns,
 			comment.ID, bound.Target, claim.attempt, claim.claimedAt, untriedSupersededText, possiblySentSupersededText))
 		if errors.Is(err, pgx.ErrNoRows) {
-			var mine bool
-			attempt, err = conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
-				select `+inboxsql.CommentDeliveryColumns+`, claimed_at is not distinct from $4
-				from comment_deliveries
-				where comment_id = $1 and target = $2 and attempt = $3
-			`, comment.ID, bound.Target, claim.attempt, claim.claimedAt), &mine)
-			if err == nil && (!mine || attempt.ReplyID == nil) {
-				return nil
-			}
+			attempt, err = loadCommentDelivery(ctx, tx, comment.ID, bound.Target, claim.attempt)
+			return err
 		}
 		if err != nil {
 			return err
@@ -547,11 +540,19 @@ func mentionFrameEvent(created model.Event, stored model.Comment) (model.Event, 
 	switch payload := created.Payload.(type) {
 	case model.CommentEventPayload:
 		payload.Body, payload.BodyTruncated, payload.EditedAt = body, truncated, stored.EditedAt
+		if stored.EditedAt != nil {
+			payload.Author = created.Actor
+		}
 		created.Payload = payload
 	default:
 		members := model.StoredPayloadMembers(payload)
 		if err := errors.Join(model.SetStoredMember(members, "body", body), model.SetStoredMember(members, "edited_at", stored.EditedAt)); err != nil {
 			return model.Event{}, fmt.Errorf("put the text of comment %s in its mention: %w", stored.ID, err)
+		}
+		if stored.EditedAt != nil {
+			if err := model.SetStoredMember(members, "author", created.Actor); err != nil {
+				return model.Event{}, err
+			}
 		}
 		delete(members, "body_truncated")
 		if truncated {
@@ -560,6 +561,30 @@ func mentionFrameEvent(created model.Event, stored model.Comment) (model.Event, 
 		created.Payload = members
 	}
 	return created, nil
+}
+
+func editor(
+	ctx context.Context, q core.Queryer, author model.Actor, edited, ownerColumn, ownerID, postID string, editedAt any,
+) (model.Actor, error) {
+	var stored []byte
+	err := q.QueryRow(ctx, `
+		select actor from events
+		where `+ownerColumn+` = $1 and type = $2 and payload ->> 'id' = $3
+		  and (payload ->> 'edited_at')::timestamptz = $4::timestamptz
+		order by seq desc
+		limit 1
+	`, ownerID, edited, postID, editedAt).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return author, nil
+	}
+	if err != nil {
+		return model.Actor{}, fmt.Errorf("read who edited post %s: %w", postID, err)
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(stored, &actor); err != nil {
+		return model.Actor{}, fmt.Errorf("decode who edited post %s: %w", postID, err)
+	}
+	return actor, nil
 }
 
 func (s *Server) loadCommentCreatedEvent(ctx context.Context, q core.Queryer, comment model.Comment) (model.Event, error) {
@@ -863,10 +888,9 @@ func (s *Server) replyComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, input commentReplyInput) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.answerCommentDelivery(w, r, input)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.answerCommentDelivery(w, r, input)
+	}) {
 		return
 	}
 	actor, ok := s.RequireActor(w, r, input.Actor)
@@ -1008,10 +1032,11 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		core.WriteError(w, r, apicode.CommentNotFound, "comment delivery not found")
 		return
 	}
+	var requestedBy *model.Actor
 	attempt, err := conversationkit.ScanCommentDelivery(tx.QueryRow(r.Context(), `
-		select `+inboxsql.CommentDeliveryColumns+`
+		select `+inboxsql.CommentDeliveryColumns+`, requested_by
 		from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
-	`, comment.ID, target, input.Attempt))
+	`, comment.ID, target, input.Attempt), &requestedBy)
 	if err != nil {
 		if core.Unaddressed(err) {
 			core.WriteError(w, r, apicode.CommentNotFound, "comment delivery not found")
@@ -1020,6 +1045,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	pinnedKept := false
 	if kept.Takes(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID) {
 		pinned, err := conversationkit.ScanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries set session_id = $4
@@ -1032,7 +1058,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		if err == nil {
-			attempt = pinned
+			attempt, pinnedKept = pinned, true
 		}
 	}
 	intentNamesActor := false
@@ -1158,10 +1184,12 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	receipted := replyOwesReceipt(attempt.State, pinnedKept)
 	if _, err := tx.Exec(r.Context(), `
-		update comment_deliveries set reply_id = $4, state = 'sent', error = null, session_id = nullif($5, '')
+		update comment_deliveries set reply_id = $4, state = 'sent', error = null, session_id = nullif($5, ''),
+		    claimed_at = case when $6 then null else claimed_at end
 		where comment_id = $1 and target = $2 and attempt = $3
-	`, comment.ID, attempt.Target, input.Attempt, reply.ID, session); err != nil {
+	`, comment.ID, attempt.Target, input.Attempt, reply.ID, session, receipted); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -1212,9 +1240,23 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
+	var receipts []model.Event
 	if err := writes.Queue(func(b *store.WriteBatch) error {
 		following.QueueCaused(b, event.ID)
-		return queueAnsweredDelivery(b, answered, actor, event.CreatedAt, event.ID)
+		if err := queueAnsweredDelivery(b, answered, actor, event.CreatedAt, event.ID); err != nil {
+			return err
+		}
+		if !receipted {
+			return nil
+		}
+		sent := attempt
+		sent.State, sent.Error, sent.ReplyID = model.DeliveryStateSent, nil, &reply.ID
+		if session != "" {
+			sent.SessionID = &session
+		}
+		receipt := commentDeliveryReceipt(comment, replyReceiptActor(requestedBy, comment.Author), sent)
+		return s.queueReplyReceipt(b, receipt, model.IntentPostComment, comment.ID, attempt.Target, attempt.Attempt,
+			func(written model.Event) { receipts = append(receipts, written) })
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1224,8 +1266,36 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	s.Publish(r.Context(), event)
+	s.PublishUnnamed(r.Context(), receipts...)
 	conversationkit.Of(s.Server).StoreBodyDisplayTrees(r.Context(), reply.ID, reply.Body)
 	core.WriteJSON(w, http.StatusCreated, conversationkit.CommentWriteResponse{ShapedComment: texttrees.NewShapedComment(reply, texttrees.Wanted(r)), AskWaitingOn: waitingOn})
+}
+
+func replyReceiptActor(requestedBy *model.Actor, author model.Actor) model.Actor {
+	actor := author
+	if requestedBy != nil {
+		actor = *requestedBy
+	}
+	if actor.Origin != nil && actor.Origin.SessionTitle != "" {
+		origin := *actor.Origin
+		origin.SessionTitle = ""
+		actor.Origin = &origin
+	}
+	return actor
+}
+
+func replyOwesReceipt(state string, pinnedKept bool) bool {
+	return pinnedKept || !model.DeliveryTaken(state)
+}
+
+func (s *Server) queueReplyReceipt(
+	b *store.WriteBatch, receipt model.Event, postKind, postID, target string, attempt int, appended func(model.Event),
+) error {
+	if err := s.Deps.Events.QueueAppend(b, receipt, appended); err != nil {
+		return err
+	}
+	queueIntentReceipt(b, postKind, postID, target, attempt)
+	return nil
 }
 
 type answeredDelivery struct {

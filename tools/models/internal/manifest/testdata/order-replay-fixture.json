@@ -8,9 +8,7 @@
   "quint": {
     "main": "fixture.qnt",
     "module": "fixture",
-    "tests": [
-      "fixture.qnt"
-    ]
+    "tests": ["fixture.qnt"]
   },
   "properties": [
     {
@@ -85,9 +83,7 @@
       "module": "packages/envoy",
       "package": "./fixture",
       "run": "^TestEachOutcomeTraceDecodes$",
-      "tags": [
-        "testhooks"
-      ]
+      "tags": ["testhooks"]
     }
   ],
   "faults": [
@@ -154,25 +150,12 @@
       "legs": [
         {
           "name": "delivery-outcomes",
-          "stages": [
-            "simulate",
-            "exhaustive"
-          ],
-          "properties": [
-            "deliveredOrGap",
-            "deliveredSeen",
-            "retentionGapSeen"
-          ]
+          "stages": ["simulate", "exhaustive"],
+          "properties": ["deliveredOrGap", "deliveredSeen", "retentionGapSeen"]
         },
         {
           "name": "ordering-and-replay",
-          "stages": [
-            "typecheck",
-            "test",
-            "simulate",
-            "exhaustive",
-            "go-tests"
-          ],
+          "stages": ["typecheck", "test", "simulate", "exhaustive", "go-tests"],
           "properties": [
             "othersUndelayed",
             "windowNoLoss",

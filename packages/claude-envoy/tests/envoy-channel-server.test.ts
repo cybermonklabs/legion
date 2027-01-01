@@ -2310,46 +2310,49 @@ it.each(
   PATHS.flatMap(([path, optionsOn]) =>
     INBOX_SENDERS.map(([what, fields, from]) => ({ path, what, optionsOn, fields, from })),
   ),
-)("lists $what in the inbox as on its delivered card ($path)", async ({ optionsOn, fields, from }) => {
-  const nats = new FakeNats()
-  const notifier = new FakeNotifier(nats.order)
-  const session = await startChannelSession(
-    optionsOn(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
-      connection: nats,
-      notifier,
-    }),
-  )
-  try {
-    nats.emitRelay("ses_claude", {
-      subject: directSubject,
-      seq: 1,
-      raw: JSON.stringify({
-        event_id: "evt-sender",
-        source: "agent",
-        topic: directSubject,
-        issued_at: 1_760_000_000_000,
-        payload_summary: "The work is ready",
-        ...fields,
+)(
+  "lists $what in the inbox as on its delivered card ($path)",
+  async ({ optionsOn, fields, from }) => {
+    const nats = new FakeNats()
+    const notifier = new FakeNotifier(nats.order)
+    const session = await startChannelSession(
+      optionsOn(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+        connection: nats,
+        notifier,
       }),
-      reply: "_INBOX.1",
-    })
-    await waitFor(async () => nats.repliesOn("_INBOX.1").includes("done"), "the frame answered")
+    )
+    try {
+      nats.emitRelay("ses_claude", {
+        subject: directSubject,
+        seq: 1,
+        raw: JSON.stringify({
+          event_id: "evt-sender",
+          source: "agent",
+          topic: directSubject,
+          issued_at: 1_760_000_000_000,
+          payload_summary: "The work is ready",
+          ...fields,
+        }),
+        reply: "_INBOX.1",
+      })
+      await waitFor(async () => nats.repliesOn("_INBOX.1").includes("done"), "the frame answered")
 
-    expect(session.delivery.inbox()).toEqual([
-      {
-        event_id: "evt-sender",
-        at: "2025-10-09T08:53:20Z",
-        from,
-        summary: "The work is ready",
-      },
-    ])
-    const content = notifier.notifications[0]?.content ?? ""
-    expect(readInboundCard(content)?.from).toBe(from)
-    if (fields["source_session"] === undefined) expect(content).not.toContain("reply_with:")
-  } finally {
-    await session.shutdown()
-  }
-})
+      expect(session.delivery.inbox()).toEqual([
+        {
+          event_id: "evt-sender",
+          at: "2025-10-09T08:53:20Z",
+          from,
+          summary: "The work is ready",
+        },
+      ])
+      const content = notifier.notifications[0]?.content ?? ""
+      expect(readInboundCard(content)?.from).toBe(from)
+      if (fields["source_session"] === undefined) expect(content).not.toContain("reply_with:")
+    } finally {
+      await session.shutdown()
+    }
+  },
+)
 
 it("retains only the latest fifty inbound envelope summaries", async () => {
   const notifier = new FakeNotifier()
