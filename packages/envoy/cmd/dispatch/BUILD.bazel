@@ -1424,6 +1424,7 @@ go_test(
         "//packages/envoy/poolguard",
         "//packages/envoy/roleresolution",
         "//packages/envoy/roleresolution/roleresolutiontest",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
@@ -1802,7 +1803,6 @@ go_tagged_test(
     ],
     deadline = 60,
     env = {
-        "DISPATCH_TEST_EVENT_WAKES_SETUP": "testdata/event-wakes/setup.sql",
         "DISPATCH_TEST_LAZY_TEMPLATES": "1",
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },

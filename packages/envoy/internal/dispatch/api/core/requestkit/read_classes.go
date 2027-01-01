@@ -10,11 +10,7 @@ func AsOfMemberReadsRows(name string) bool {
 }
 
 func CallerIntrospectionRoutes(name string) bool {
-	switch name {
-	case "GET " + OpenAPIV2Path, "POST /api/v2/me/capability-checks":
-		return true
-	}
-	return false
+	return name == "GET "+OpenAPIV2Path
 }
 
 // Read, in its own row file: the one field the read-only gate and the as_of gate read (refuseLimitedToken,
