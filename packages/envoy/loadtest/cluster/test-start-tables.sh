@@ -109,15 +109,26 @@ part_start_tables_replay_object_pass() {
   jq -n '{servers: [{pod: "dispatch-a1", deployment: "dispatch", started_at: "2026-12-22T08:00:00Z"}, {pod: "dispatch-worker-w2", deployment: "dispatch-worker", started_at: "2026-12-22T09:02:00Z"},
     {pod: "dispatch-worker-w1", deployment: "dispatch-worker", started_at: "2026-12-22T09:01:00Z"}]}' >"$RUN_DIR/steps/split/decisions-step.json"
   start_tables_run() { printf '%s\n' "$*" >"$RUN_DIR/asked"; }
+  named='"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'
   kube_read() {
     local nodes=3
+    case $* in
+      *" dispatch-a1 "*) return 1 ;;
+      *"/healthz") printf '{"ok": false, "commit": %s}\n' "$named" && return ;;
+    esac
     [[ $* != *" dispatch-worker-w1 "*" -since-time=2026-12-22T09:01:00Z "* ]] || nodes=400
     printf '2026-12-22T09:05:00Z time=2026-12-22T09:05:00Z level=INFO msg="dispatch: %s" object_nodes=%s orphans_gone=2 stale_lenses_gone=1\n' "object pass" "$nodes" "another pass" 7
   }
   replay_object_pass split
   printf '%s\n' "$OBJECT_PASS_LINES" >"$RUN_DIR/lines"
+  start_tables_run() { fail "a wait began for the object pass of a worker that names no build"; }
+  for named in null '""'; do
+    if (replay_object_pass split); then fail "a load started beside a worker that names its build as $named"; fi
+  done
 ) >"$tmp/out" 2>&1 || fail "the wait for the object pass of a split layout ended with $?: $(cat "$tmp/out")"
-[ "$(cat "$tmp/object-pass/asked")" = "object-pass-split $tmp/object-pass/steps/split -object-pass-since 2026-12-22T09:01:00Z -build-commit $commit_ok -limit 1800s -out /work/steps/split/object-pass.json" ] ||
+[ "$(grep -cF "replay-mix split: no worker's /healthz names the commit" "$tmp/out")" = 2 ] && ! grep -qF 'a wait began' "$tmp/out" || fail "a worker that names no build did not end the run at once with that said: $(cat "$tmp/out")"
+grep -qF "names commit bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, not the run's --dispatch-commit $commit_ok" "$tmp/out" || fail "the output does not say that the worker is of another build than the run's: $(cat "$tmp/out")"
+[ "$(cat "$tmp/object-pass/asked")" = "object-pass-split $tmp/object-pass/steps/split -object-pass-since 2026-12-22T09:01:00Z -build-commit bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -limit 1800s -out /work/steps/split/object-pass.json" ] ||
   fail "the wait does not count from the first worker's start, names another build or has no limit: $(cat "$tmp/object-pass/asked")"
 jq -e '. == {lines: 2, object_nodes: 403, orphans_gone: 4, stale_lenses_gone: 2}' "$tmp/object-pass/lines" >/dev/null || fail "the sums are not those of both workers' object passes: $(cat "$tmp/object-pass/lines")"
 FAKE_MIGRATE=carries replay_mix_setup "$tmp/root-start-tables-object-pass"

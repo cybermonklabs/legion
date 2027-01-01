@@ -152,7 +152,7 @@ Before the worker starts, here and in `prepare`, a table that came from another 
 A server build before legion#10962 runs the decisions step, which walks whole tables in the first tick of each worker.
 So no load starts before each server whose log line `dispatch: jobs` names that step has logged `dispatch: decisions step finished tick` with `succeeded=true` since its start: after 30 minutes the run ends with the server named, and a build without the step is not waited for.
 The first object pass of a worker walks every issue, document, ask and message.
-So no load starts before `object_nodes_finished_at`, in the build's row of `block_index_event_cursors`, is later than the worker's start or less than ten minutes old: after 30 minutes the run ends with the column and the build named.
+So no load starts before `object_nodes_finished_at`, in the row of `block_index_event_cursors` of the commit that the worker's `/healthz` names, is later than the worker's start or less than ten minutes old: after 30 minutes the run ends with the column and the build named, and at once where no worker names its commit.
 A database without that column, the base's control build and `--fleet` are not waited for.
 *start-tables.json*'s `object_pass` says which of the two it was, the age of that end in seconds, and the count and sums of the workers' lines `dispatch: object pass`: on a finished copy no pass writes, so a line before the run's first load says that a fill is missing.
 *start-tables.json* holds each such server's seconds from its start to that line, the time from the worker's start until the count was reached, the count before the load, and how many documents have a row in `document_scope_questions`, which holds no run.

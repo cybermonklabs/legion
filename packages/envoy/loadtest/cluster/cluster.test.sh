@@ -2373,8 +2373,8 @@ case $verb in
         hz_commit=null
         if [ -n "${FAKE_HEALTHZ_COMMIT:-}" ]; then
           hz_commit=$FAKE_HEALTHZ_COMMIT
-        elif [ -f "$FAKE_DIR/lock.json" ]; then
-          hz_commit=$(jq -c '.dispatch_commit // null' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$FAKE_DIR/lock.json")/state.json" 2>/dev/null) || hz_commit=null
+        elif [ -f "$lockf" ]; then
+          hz_commit=$(jq -c '.dispatch_commit // null' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$lockf")/state.json" 2>/dev/null) || hz_commit=null
         fi
         printf '{"ok":true,"nats":true,"schema_version":20261101182501,"outbox_publisher":%s,"commit":%s}\n' "$oh_pub" "${hz_commit:-null}"
         # FAKE_QUIET: two good reads of an idle Dispatch, 40 s apart, after any quiet check's start.
@@ -8282,7 +8282,7 @@ replay_mix_setup "$tmp/root-replay-mix-kill-outbox-holder"
 FAKE_OUTBOX_HOLDER=dispatch-5d9c run_cluster replay-mix --namespace "$ns" oh --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --kill-at 30s --kill outbox-holder
 ((RC == 0)) || fail "replay-mix --kill outbox-holder exited $RC: $(cat "$tmp/out")"
-hz=$(rline2 'exec dispatch-5d9c' /healthz)
+hz=$(rline2 'exec dispatch-5d9c' 'curl -fsS --max-time 5 http://127.0.0.1:8766/healthz')
 [ -n "$hz" ] || fail "--kill outbox-holder did not read a Dispatch pod's /healthz to find the holder: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
 kill=$(rline2 'delete pod dispatch-5d9c' 'grace-period=0')
 [ -n "$kill" ] || fail "--kill outbox-holder did not delete the holder pod with --grace-period=0: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"

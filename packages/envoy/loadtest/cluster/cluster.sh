@@ -695,8 +695,9 @@
 #       hold no such step is not waited for. start-tables.json holds each server's seconds.
 #       Then the build's row of block_index_event_cursors must show in object_nodes_finished_at the end
 #       of an object pass, later than the worker's start or less than ten minutes old: a worker walks
-#       every issue, document, ask and message in its first one. After 30 minutes the run ends, naming
-#       the column and the build. A database without the column, --base-build and --fleet are not waited
+#       every issue, document, ask and message in its first one. The build is the commit that the
+#       worker's /healthz names; where none names one the run ends at once. After 30 minutes the run
+#       ends, naming the column and the build. A database without the column, --base-build and --fleet are not waited
 #       for. start-tables.json's object_pass says which end counted, its age and what the workers'
 #       lines "dispatch: object pass" say that the passes wrote, which is nothing on a finished copy.
 #       --expect-search-read TEXT, the message of the line that a server logs once it has read the pages
@@ -4967,12 +4968,26 @@ object_pass_counts() {
   done | awk "$OBJECT_PASS_COUNTS"
 }
 
+worker_build() {
+  local pod body build
+  while IFS= read -r pod; do
+    body=$(kube_read exec "$pod" -c envoy-dispatch -- curl -sS --max-time 30 http://127.0.0.1:8766/healthz </dev/null) || continue
+    build=$(jq -r '.commit // empty | strings' <<<"$body") || continue
+    [ -z "$build" ] || { printf '%s\n' "$build"; return 0; }
+  done < <(jq -r '.[].pod' <<<"$1")
+  return 1
+}
+
 replay_object_pass() {
-  local name=$1 dir=$RUN_DIR/steps/$1 build workers since began waited rc=0
-  build=$(state .dispatch_commit) && workers=$(deployments_jq '[deployments[] | select(.roles | index("worker") != null or . == ["all"]) | .name] | tojson') &&
+  local name=$1 dir=$RUN_DIR/steps/$1 run_build build workers since began waited rc=0
+  run_build=$(state .dispatch_commit) && workers=$(deployments_jq '[deployments[] | select(.roles | index("worker") != null or . == ["all"]) | .name] | tojson') &&
     workers=$(jq -c --argjson w "$workers" '[.servers[] | select(.deployment | IN($w[]))]' "$dir/$DECISIONS_STEP_FILE") &&
     since=$(jq -r '[.[].started_at // empty] | min // (now | todate)' <<<"$workers") ||
     die "replay-mix $name: reading the run's build and its workers failed, so whether their first object pass has ended is unknown and no load was started"
+  build=$(worker_build "$workers") ||
+    die "replay-mix $name: no worker's /healthz names the commit that the server was built from, under which it records the end of its object pass, so that end cannot be found and no load was started; workers asked: $(jq -r 'map(.pod) | join(" ")' <<<"$workers")"
+  [ "$build" = "$run_build" ] ||
+    note "replay-mix $name: WARNING: the worker's /healthz names commit $build, not the run's --dispatch-commit $run_build; the wait for the object pass takes the worker's"
   note "replay-mix $name: the load starts once $OBJECT_PASS_COLUMN of build $build is later than the worker's start at $since or less than ten minutes old, within $START_TABLES_LIMIT_SECONDS s"
   began=$(now)
   start_tables_run "object-pass-$name" "$dir" -object-pass-since "$since" -build-commit "$build" -limit "${START_TABLES_LIMIT_SECONDS}s" -out "/work/steps/$name/$OBJECT_PASS_FILE" || rc=$?

@@ -92,6 +92,7 @@ part_requests_shape() {
 local printed flags
 shape_setup
 reset_fake
+split_pods
 export LOADTEST_CLUSTER_ROOT=$tmp/root-requests-shape
 flags=(--layout split --api-replicas 2 --api-cpu 8 --api-memory 16Gi --worker-cpu 4 --worker-memory 8Gi --github-fake sample --github-fake-image "$requests_image" --merge-window-no-record "the test's day has no record"
   --runner-cpu 16 --runner-memory 32Gi "${sql_proxy_args[@]}" --sql-proxy-cpu 6 --headroom 1.2 --headroom-duration 1m)
