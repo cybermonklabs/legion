@@ -1,3 +1,21 @@
+# Migration runner
+
+## How long a migration may hold a read or a save up
+
+`Locking.HoldLimit` bounds how long a read or a save may wait for the statements of a transactional migration, and its zero value sets no bound.
+Only Dispatch's `migrationOptions` (`packages/envoy/cmd/dispatch/startup_database.go`) sets it, and the broker's runner does not.
+
+Past the limit, the lock watch cancels the migration.
+One that was at work ends as a `*HeldSavesError`, which `RetryLockTimeouts` does not try again, because it would hold the same sessions up again.
+One that waited for a lock of its own while that read or save waited ends as a `*LockTimeoutError` with `Held` set, and is tried again.
+The limit is on the wait and not on the migration's own time, so a long migration that holds nobody up runs on within its `statement_timeout`.
+
+The watch cancels only a statement that its reading before saw too, which it tells by the statement's start time.
+A cancel that reaches PostgreSQL late would otherwise end the runner's next statement, or its commit.
+The runner waits up to 1 s (`deadlineCancelTimeout`) for the answer of a reading in flight, because that answer alone says why the statement was cancelled.
+
+The [store's README](../dispatch/store/README.md#migration-guardrails) says what the limit does not see and how to repair a migration that was broken off.
+
 # SQL lexer driver and upstream `scan.l` mapping
 
 `scanl.go` transcribes PostgreSQL 18's `scan.l` lexer.
