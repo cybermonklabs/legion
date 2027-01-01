@@ -395,23 +395,27 @@ func (f *firstAnswer) RequestWithContext(ctx context.Context, subject string, da
 }
 
 func TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone(t *testing.T) {
-	const ended = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"%s","num_replicas":1},"state":{"first_seq":1,"last_seq":1},"cluster":{"leader":"n1","replicas":[%s]}}`
+	const info = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"%s","num_replicas":1},"state":{"first_seq":%d,"last_seq":%d},"cluster":{"leader":"n1","replicas":[%s]}}`
 	gap := func() (route.Copy, route.Message) { return gapFor(t, 10, 0, 3) }
 	word := func() (route.Copy, route.Message) { return removalWord(t, "ACME", 1) }
 	for _, tc := range []struct {
 		name, stream, others string
+		first, last          int
+		outcome              Outcome
+		cause                Cause
 		want                 int
 	}{
-		{"the leader's stream ends before the known entry", "ENVOY_MAILBOXES", ``, 3},
-		{"another server's stream ends before the known entry", "ENVOY_MAILBOXES", `{"name":"n1"}`, 2},
-		{"another stream ends before the known entry", "OTHER", ``, 2},
+		{"the leader's stream starts after the known entry", "ENVOY_MAILBOXES", ``, 3, 3, Stored, NoCause, 3},
+		{"another server's stream starts after the known entry", "ENVOY_MAILBOXES", `{"name":"n1"}`, 3, 3, Stored, NoCause, 2},
+		{"another stream starts after the known entry", "OTHER", ``, 3, 3, Stored, NoCause, 2},
+		{"the leader's stream ends before the known entry", "ENVOY_MAILBOXES", ``, 1, 1, Unknown, LowerNumber, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			js, reads := clusterWriter(t)
 			stood := store(t, js, "session", gap, word)
 			w := New(js, Config{MailboxID: "mailbox"})
 			defer closeWriter(t, w)
-			w.mail.leader.Requests = &firstAnswer{Requester: w.mail.leader.Requests, answer: fmt.Sprintf(ended, tc.stream, tc.others)}
+			w.mail.leader.Requests = &firstAnswer{Requester: w.mail.leader.Requests, answer: fmt.Sprintf(info, tc.stream, tc.first, tc.last, tc.others)}
 			w.Known("session", stood[2], 0)
 			var lookups atomic.Int32
 			w.mail.reads = checkedReads{reads, func() error {
@@ -421,7 +425,7 @@ func TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone(t *testing.T) {
 				return nil
 			}}
 			c, m := gap()
-			if got := send(t, w, c, m); got.Answer.Outcome != Stored {
+			if got := send(t, w, c, m); got.Answer.Outcome != tc.outcome || got.Cause != tc.cause {
 				t.Errorf("the gap: %+v", got)
 			}
 			if standing := kinds(held(t, reads, "session")); len(standing) != tc.want {
@@ -555,21 +559,36 @@ func (r readsWithout) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*na
 	return r.JetStreamContext.GetMsg(stream, seq, opts...)
 }
 
-func TestAWordGoesPastAnEntryOfTheLogBeforeThatTheLeaderNeverGivesOut(t *testing.T) {
+type readsWithoutHeader struct{ readsWithout }
+
+func (r readsWithoutHeader) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	raw, err := r.JetStreamContext.GetMsg(stream, seq, opts...)
+	if err == nil && seq == r.seq {
+		raw.Header = nil
+	}
+	return raw, err
+}
+
+func TestAWordGoesPastADamagedEntryOfTheLogBefore(t *testing.T) {
 	js, reads := clusterWriter(t)
 	stood := store(t, js, "session", messageUnder("log-before", 10, 1), messageUnder("log-before", 11, 1), messageUnder("log-before", 12, 1))
-	w := New(js, Config{MailboxID: "mailbox"})
-	defer closeWriter(t, w)
-	w.mail.reads = readsWithout{reads, stood[2]}
-	w.Known("session", stood[3], 0)
-	word, m := removalWord(t, "ACME", 1)
-	first := send(t, w, word, m)
-	if first.Answer.Outcome != Stored || first.Before != stood[3] || first.Damaged != stood[2] {
-		t.Fatalf("the word ends as %+v, want it stored behind entry %d with the damaged entry %d named", first, stood[3], stood[2])
-	}
-	next, m := removalWord(t, "BETA", 2)
-	if got := send(t, w, next, m); got.Answer.Outcome != Stored || got.Before != first.Answer.Seq || got.Damaged != 0 {
-		t.Fatalf("the next word ends as %+v, want it stored behind the first one, with no damaged entry named again", got)
+	known, without := stood[3], readsWithout{reads, stood[2]}
+	for n, damaged := range []nats.JetStreamContext{without, readsWithoutHeader{without}} {
+		w := New(js, Config{MailboxID: "mailbox"})
+		defer closeWriter(t, w)
+		w.mail.reads = damaged
+		w.Known("session", known, 0)
+		word, m := removalWord(t, fmt.Sprintf("ACME%d", n), uint64(2*n+1))
+		first := send(t, w, word, m)
+		if first.Answer.Outcome != Stored || first.Before != known || first.Damaged != stood[2] {
+			t.Fatalf("through %T the word ends as %+v, want it stored behind entry %d with the damaged entry %d named", damaged, first, known, stood[2])
+		}
+		next, m := removalWord(t, fmt.Sprintf("BETA%d", n), uint64(2*n+2))
+		got := send(t, w, next, m)
+		if got.Answer.Outcome != Stored || got.Before != first.Answer.Seq || got.Damaged != 0 {
+			t.Fatalf("through %T the next word ends as %+v, want it stored behind the first one, with no damaged entry named again", damaged, got)
+		}
+		known = got.Answer.Seq
 	}
 }
 
