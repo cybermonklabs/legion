@@ -201,7 +201,12 @@ export function BroadcastComposer({
           return (
             <AgentName
               className="flex min-w-0 max-w-full items-center"
-              control={() => (
+              key={sessionID}
+              kind="control"
+              sessionId={sessionID}
+              storedTitle={agent?.title}
+            >
+              {() => (
                 <span className="flex min-w-0 narrow-or-short:max-w-40">
                   <Chip
                     {...heldPress(held, () => onDeselect(sessionID))}
@@ -217,11 +222,7 @@ export function BroadcastComposer({
                   />
                 </span>
               )}
-              key={sessionID}
-              kind="control"
-              sessionId={sessionID}
-              storedTitle={agent?.title}
-            />
+            </AgentName>
           );
         })}
       </CappedGroup>
