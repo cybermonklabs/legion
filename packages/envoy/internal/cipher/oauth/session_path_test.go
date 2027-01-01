@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -21,6 +22,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -28,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -368,6 +373,85 @@ func TestAPathQuestionWithNoAnswerHoldsNoRequestUp(t *testing.T) {
 		answer, err := f.provider.IntrospectStoredPathAs(t.Context(), token, testReader)
 		if err != nil || !answer.Active || answer.StoredPath != "unknown" || answer.PathProblem != "try_again" {
 			t.Errorf("the introspection that asks for the path = %+v, %v; want a live token whose session's path is unknown, with try_again", answer, err)
+		}
+	}
+}
+
+//nolint:paralleltest // it captures the process's default logger.
+func TestTheLineOfEachFailedReadHasItsNumbers(t *testing.T) {
+	logs := capturedLog(t)
+	const waited, inThePodCluster = 3 * time.Second, 700 * time.Millisecond
+	arrived := time.Now().Add(-waited)
+	var f *exchangeFixture
+	fails := func(ctx context.Context) error { return sessionpath.Reading(ctx, clock.Real(), f.pool)(errPathUnread) }
+	var readsPaths bool
+	f = newExchangeFixture(t, func(c *oauth.Config) {
+		c.Paths = oauth.PathSettings{
+			Tell: func(ctx context.Context, _ sessionpath.TokenRequest) (sessionpath.Told, error) {
+				return sessionpath.Told{}, fails(ctx)
+			},
+			Stored: func(ctx context.Context, _ sessionpath.Login) (sessionpath.Standing, error) {
+				if readsPaths {
+					return sessionpath.Standing{Path: "native"}, nil
+				}
+				return sessionpath.Standing{}, fails(ctx)
+			},
+			ListDiffers: func(ctx context.Context, _ string, _ sessionlist.List) ([]string, error) { return nil, fails(ctx) },
+		}
+	})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		answer.FromContext(r.Context()).NotePodClusterCall(inThePodCluster)
+		f.provider.Token(w, r, oauth.TokenHooks{})
+	})
+	var token string
+	mux.HandleFunc("POST /introspect", func(_ http.ResponseWriter, r *http.Request) {
+		if _, err := f.provider.IntrospectStoredPathAs(r.Context(), token, testReader); err != nil {
+			t.Errorf("IntrospectStoredPathAs: %v", err)
+		}
+	})
+	recorded := answer.MiddlewareOn(mux, nil, clocktest.New(arrived))
+	server := httptest.NewServer(recorded)
+	t.Cleanup(server.Close)
+	f.url = server.URL
+	f.registers(t, account, "pod-uid-1", "implementer-g1")
+	introspect := func() {
+		recorded.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/introspect", nil))
+	}
+	for _, row := range []struct {
+		message    string
+		readsPaths bool
+		ask        func()
+		podCluster any
+	}{
+		{"broker: a token request could not be told its session's mail path", false, func() {
+			token = f.exchanged(t, f.podPathForm(t, "pod-uid-1", "implementer-g1", url.Values{"envoy_paths": {"native"}}), newKey(t))
+		}, 700.0},
+		{"broker: an introspection could not read its session's mail path", false, introspect, nil},
+		{"broker: an introspection could not read the list of projects that its session holds", true, introspect, nil},
+	} {
+		readsPaths = row.readsPaths
+		row.ask()
+		lines := logs.lines(`"msg":"` + row.message + `"`)
+		if len(lines) != 1 {
+			t.Fatalf("the log has %d lines %q, want 1: %v", len(lines), row.message, lines)
+		}
+		var line map[string]any
+		if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+			t.Fatalf("the line %s: %v", lines[0], err)
+		}
+		if line["session"] != "implementer-g1" || line["pod_cluster_ms"] != row.podCluster {
+			t.Errorf("the line names the session %v and pod_cluster_ms %v, want implementer-g1 and %v: %s", line["session"], line["pod_cluster_ms"], row.podCluster, lines[0])
+		}
+		for field, within := range map[string][2]time.Duration{"used_ms": {waited, time.Since(arrived)}, "left_ms": {time.Millisecond, time.Second}} {
+			if got, _ := line[field].(float64); got < float64(within[0].Milliseconds()) || got > float64(within[1].Milliseconds()) {
+				t.Errorf("the line's %s is %v, want between %s and %s: %s", field, line[field], within[0], within[1], lines[0])
+			}
+		}
+		for _, field := range []string{"pool_busy", "pool_open", "pool_opening", "pool_busy_at_end", "pool_open_at_end", "pool_opening_at_end"} {
+			if _, named := line[field].(float64); !named {
+				t.Errorf("the line has no %s: %s", field, lines[0])
+			}
 		}
 	}
 }
