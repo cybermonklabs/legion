@@ -368,7 +368,9 @@ func TestMergeBotStagingEndsThriceCancelledFromAnEarlierBuildsLostWorkBesideATim
 
 // A confirmed timeout stored with a cancelled run's end is a result, whatever a later jobs list
 // shows beside a cancelled sibling: the timed-out job missing, an ordinary job or private-names, a
-// passing job under its name, or no verdict job. The group splits, and is not run again.
+// passing job under its name, or no verdict job. The checks at the staging commit stay those the
+// bot judged when it stored the timeout: a later jobs list does not remove a check run. The group
+// splits, and is not run again.
 func TestStagingPushRunKeepsATimeoutWhenALaterListLosesTheJob(t *testing.T) {
 	t.Parallel()
 	ciOK := mergebot.RunJob{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1}
@@ -388,6 +390,8 @@ func TestStagingPushRunKeepsATimeoutWhenALaterListLosesTheJob(t *testing.T) {
 			d.completed, d.conclusion = true, "cancelled"
 			r.g.jobs[100] = []mergebot.RunJob{ciOK, {Name: tc.timedOut, Status: "completed", Conclusion: "timed_out"}, sibling}
 			storeATimeoutAndDefer(t, r)
+			checks, statuses := r.g.jobsAsChecks(t.Context(), "sha")
+			r.atStagingCommit(checks, statuses...)
 			r.g.jobs[100] = tc.later
 			r.step(t)
 			requirePushRunUnknownSplit(t, r)

@@ -25,7 +25,8 @@ func requireExternalCheck(r *stagingRig, name string) {
 }
 
 // testThenLand runs the rig's group in land mode: a step without the window's lease judges the
-// staging, and steps with it land what passed.
+// staging, and steps with it land what passed, one member a step, with readiness read again at
+// each new main (landSteps).
 func testThenLand(t *testing.T, r *stagingRig, steps int) *landingGitHub {
 	t.Helper()
 	g := wireLandingGitHub(r)
@@ -34,9 +35,7 @@ func testThenLand(t *testing.T, r *stagingRig, steps int) *landingGitHub {
 	r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
 	r.step(t)
 	r.b.WindowLease = lease
-	for range steps {
-		r.step(t)
-	}
+	r.landSteps(t, g, steps)
 	return g
 }
 
@@ -50,7 +49,7 @@ func TestMergeBotARequiredCheckAbsentAtTheStagingCommitIsNoPass(t *testing.T) {
 		r := newStagingRig(t)
 		requireExternalCheck(r, externalCheck)
 		r.atStagingCommit(append(passingChecks(), check(9, externalCheck, otherCheckApp, "success")), verdictStatus)
-		g := testThenLand(t, r, 3)
+		g := testThenLand(t, r, 6)
 		if s := r.first(t); s.Verdict != mergebot.StagingPassed || len(g.merges()) != 4 {
 			t.Fatalf("staging = %+v, merges %v; want the group passed and its four members merged", s, g.merges())
 		}
@@ -59,7 +58,7 @@ func TestMergeBotARequiredCheckAbsentAtTheStagingCommitIsNoPass(t *testing.T) {
 		r := newStagingRig(t)
 		requireExternalCheck(r, externalCheck)
 		r.atStagingCommit(passingChecks(), verdictStatus)
-		g := testThenLand(t, r, 3)
+		g := testThenLand(t, r, 6)
 		s := r.first(t)
 		if s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].CompletedAt.IsZero() || len(g.merges()) != 0 {
 			t.Fatalf("staging = %+v, merges %v; want a completed run that waits for %s, and no merge", s, g.merges(), externalCheck)
