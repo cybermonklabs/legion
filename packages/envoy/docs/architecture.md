@@ -3545,7 +3545,7 @@ what changed is how long a silent bus can hold them.
 
 | Path | Bus work | Bound | A call that did not answer |
 | --- | --- | --- | --- |
-| `/webhook/github`, a check_suite or check_run | CI record writes (`cistore.Store.Record`, `RecordSuite`) | each record 4 s (`cistore.RecordWait`: the wait for a write it queues behind and its own 2 s write budget), every KV call included; the request's work stops at least 500 ms before the socket's write deadline | `503 service unavailable` with code `bus_unanswered`, as a failed record |
+| `/webhook/github`, a check_suite or check_run | CI record writes (`cistore.Store.Record`, `RecordSuite`) | each record 4 s (`cistore.RecordWait`: the wait for a write it queues behind, the gap of at most 1 s after a write of the same record that won, which leaves the delivery that leads the next write its write budget, and that budget of 2 s), every KV call included; the request's work stops at least 500 ms before the socket's write deadline | `503 service unavailable` with code `bus_unanswered`, as a failed record |
 | `/webhook/github`, any other event | publishes | the request and its work deadline, at least 500 ms before the socket's write deadline; each publish also has the bus's own limit (2 s for the CI lane, 5 s for the other publishes) | `503 service unavailable` with the code of the bus's answer, `bus_unanswered` or `maybe_stored` |
 | `/webhook/slack` | publishes | 2.5 s from the handler's start (`webhook.SlackAnswerBudget`), inside the 3 s Slack waits | `503 service unavailable` with the code of the bus's answer, `bus_unanswered` or `maybe_stored` |
 | `/healthz` | flush, each cache's KV ping, the active durable's info read (confirmed after 250 ms if unbound), and with fresh session names the selection sentinel, at each probe whose earlier checks passed | 3 s from the request's start, shared (`healthzBudget`), inside the answer's own 5 s (`healthzDeadline`) | `503 unhealthy` naming the dependency and `context deadline exceeded`, except that the flush answers `nats unavailable` alone, and a fresh selection that cannot be read gives `503 starting` before first admission and `200 degraded` after it; a check that answered with a failure keeps its answer (`200 degraded` or `503 unhealthy`) |
@@ -5047,13 +5047,13 @@ hold no stream read, and the publish route refuses it. A legacy host's sessions 
 the stream's identity (`bus.StreamIDMetadataKey`), which the outbox reads at most every 30
 seconds: a stream created again numbers its notices below a cursor of the one before it, so the
 outbox sets such a cursor back to the new stream's start, with one Error line, and reads its
-notices from the first. It passes over a notice whose role is no valid role name, that was stored
-on another role's expiry subject, whose event was never routed to that role, or that does not
-name that event's copy: the notice's sequence is not below its own; the stream holds a message
-there on none of the role's kept lanes, one that no read can decode, or another copy than
-Dispatch's copy of that event under the notice's dedupe key; or the stream holds nothing there, and
-the sequence is at or past the first message that the server can read, so the stream's retention did not
-remove a copy there: the
+notices from the first. It passes over a notice whose role is no valid role name or is longer than
+2,600 bytes, that was stored on another role's expiry subject, whose event was never routed to that
+role, or that does not name that event's copy: the notice's sequence is not below its own; the stream
+holds a message there on none of the role's kept lanes, one that no read can decode, or another copy
+than Dispatch's copy of that event under the notice's dedupe key; or the stream holds nothing there,
+and the sequence is at or past the first message that the server can read, so the stream's retention
+did not remove a copy there: the
 stream removes kept-lane messages oldest first by their age alone, since it discards new messages at
 its byte limit and, under interest retention, the retention durable (`keep-to-max-age-g<stream
 generation>`) covers `notifications.envoy.kept.>`, so no acknowledgement removes one mid-stream; and

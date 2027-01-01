@@ -76,7 +76,9 @@ func callerMounts(t *testing.T) []callerMount {
 		if entries := len(route.Entries); entries > 1 {
 			t.Errorf("%s has %d cases and dry runs, and the table of the callers has one row for a route and a caller: it would hold the rule of one alone", mount.Name(), entries)
 		}
-		mounts = append(mounts, mount)
+		if !route.AtSecondAddress() {
+			mounts = append(mounts, mount)
+		}
 	}
 	var beside []string
 	for _, mounted := range mux.Mounts {
