@@ -1147,6 +1147,19 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return store.ErrTaskCustodyChanged
 	}
 	attachToProcess := binding.Session != "" && !resumeHeldSession
+	if reviewTask && !attachToProcess && !awaitingProcessSession {
+		p := confirmed.Placement
+		identity := &report.ResultPullRequest{RepositoryID: p.RepositoryID, PullID: p.PullID}
+		pull := taskLaunchPull(snapshot, p.Repository, p.PullRequest, identity, p.RepositoryID > 0 && p.PullID > 0)
+		if pull != nil && pull.State == "closed" {
+			reason := fmt.Errorf("pull request %s#%d closed without merging, so review task %s waits for it to reopen or for the plan to change",
+				pull.Repository, pull.Number, slot.Key)
+			w.deferTaskLaunch(launch, snapshot.Revision, "its review pull request closed", reason)
+			key := fmt.Sprintf("%s/%s#%d", snapshot.Issue, strings.ToLower(pull.Repository), pull.Number)
+			return w.noticeTaskLaunchOnce(ctx, snapshot.Issue, "pr-closed-unmerged", key,
+				record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: reason.Error()})
+		}
+	}
 	if attachToProcess || awaitingProcessSession {
 		byCommand = processByCommand
 	}

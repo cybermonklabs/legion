@@ -42,7 +42,7 @@
   It squash-merges a pull request into `main` that is approved, not a draft, conflict-free and not held, once `ci` and its compile check pass at the head.
   On each wake, read the issue’s comments for a reason to wait and a recorded hold.
   Leaving it to the train is its submission, also while your hold stands: record the ordinary handoff where “Route” asks for one, call `declare_wait` once with a `waiting_on` naming the train and head, and end the turn.
-  If the pull request repairs a fault in production or on `main`, send the holder one message with `envoy_send` before that wait: its first line is `READY #<number> <full head> REPAIR OF PRODUCTION` or `READY #<number> <full head> REPAIR OF MAIN`, and its second line names the fault.
+  If the pull request repairs a fault in production or on `main` and no hold stands, send the holder one message with `envoy_send` before that wait: its first line is `READY #<number> <full head> REPAIR OF PRODUCTION` or `READY #<number> <full head> REPAIR OF MAIN`, and its second line names the fault.
   The train lands a repair before other pull requests, a repair of `main` first.
   Send that message again for each new head, and record its first line in the issue’s comments as below.
   When the wait ends, read the pull request; declare a new wait until it merges.

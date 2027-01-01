@@ -71,12 +71,13 @@ func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBl
 
 func (r *runner) prompt(t *turn) {
 	r.sending.Lock()
+	unheard := r.unheard()
 	r.mu.Lock()
 	t.sent = !t.stopped
 	session := r.session
 	var note []acp.ContentBlock
 	if t.sent {
-		note = r.before(t)
+		note = r.before(t, unheard)
 		r.hub.Message(acphub.Message{ID: t.messageID(), Actor: r.writer(t.message), Blocks: t.blocks})
 		r.watchForPrompt(t)
 	} else {
@@ -439,6 +440,7 @@ func (h handler) Update(update acpclient.Update) {
 	defer h.reading.Unlock()
 	h.mu.Lock()
 	if h.own(update) {
+		h.worksWith(update)
 		h.calls.read(update, h.session == nil)
 		if t := h.turn; t != nil && t.kind == journal.KindCompact {
 			t.compacting.read(update)
