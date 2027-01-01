@@ -26,10 +26,15 @@ type Difference struct {
 	Consumer           string
 	Field              string
 	Declared, Deployed string
+	// Owed is why Apply leaves a missing store, or a consumer of it, unmade.
+	Owed string
 }
 
 func (d Difference) String() string {
-	if d.Field == "" {
+	switch {
+	case d.Owed != "":
+		return named(d.Stream, d.Consumer) + " is missing: owed, " + d.Owed
+	case d.Field == "":
 		return named(d.Stream, d.Consumer) + " is missing"
 	}
 	return fmt.Sprintf("%s: %s is %s, declared %s", named(d.Stream, d.Consumer), showField(d.Field), d.Deployed, d.Declared)
@@ -55,7 +60,10 @@ func showField(field string) string {
 	return field
 }
 
-func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Difference, error) {
+// Check compares each stream of stores and each declared consumer with what the hub holds, and changes
+// nothing. A store the hub lacks that waits for the hub's accounts (Options.AwaitsAccounts) it returns
+// with Owed, and each of its declared consumers.
+func Check(ctx context.Context, conn Requester, stores []topology.Store, options ...Options) ([]Difference, error) {
 	var differences []Difference
 	for _, store := range stores {
 		name := store.Name()
@@ -65,9 +73,13 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Diff
 			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		if !found {
-			differences = append(differences, Difference{Stream: name})
+			owed := ""
+			if awaitsAccounts(options, store) {
+				owed = AwaitedAccounts
+			}
+			differences = append(differences, Difference{Stream: name, Owed: owed})
 			for _, consumer := range store.Consumers {
-				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable})
+				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable, Owed: owed})
 			}
 			continue
 		}

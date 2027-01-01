@@ -51,6 +51,14 @@ func lacking(grant natsgrant.Permissions, stream string) natsgrant.Permissions {
 	return grant
 }
 
+// withoutOwnLogin is grant without the request for the login's own account, which the auth service gives
+// only in the exact lists of a grant that has it (natsgrant.IsTopology): it refuses the login under any
+// other list with that request.
+func withoutOwnLogin(grant natsgrant.Permissions) natsgrant.Permissions {
+	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(subject string) bool { return subject == natsgrant.LoginSubject })
+	return grant
+}
+
 type grantLog struct {
 	buffer bytes.Buffer
 	on     func(refused string)
@@ -117,7 +125,7 @@ func newGrantCase(t *testing.T) grantCase {
 	t.Helper()
 	declared := topology.Declared()
 	c := grantCase{last: declared[len(declared)-1].Name(), full: natsgrant.Topology()}
-	c.short = lacking(c.full, c.last)
+	c.short = withoutOwnLogin(lacking(c.full, c.last))
 	require.Less(t, len(c.short.Publish), len(c.full.Publish), "the grant names no call of the row %s", c.last)
 	return c
 }

@@ -522,7 +522,7 @@ func guard(account string, d Decision) *Refusal {
 	if system && natsgrant.IsConnectionCut(d.Grant) {
 		return nil
 	}
-	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
+	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) && !natsgrant.IsTopology(d.Grant) {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
 	}
 	if system && !census {

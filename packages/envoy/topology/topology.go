@@ -84,7 +84,22 @@ type Store struct {
 	Owner     string
 	Source    string
 	Limit     *ByteLimit
+	Global    Global
 }
+
+// Global is the store's place in $G, the one account of a hub that has no accounts of its own yet.
+type Global int
+
+const (
+	// NotInGlobal is a store that waits for the hub's accounts. A topology run whose login is in $G makes
+	// none of it, unless its deployment names it, since a store made there stays there.
+	NotInGlobal Global = iota
+	// NewInGlobal is a store that a program in $G needs and that no hub has held yet: every topology run
+	// makes it.
+	NewInGlobal
+	// StandsInGlobal is a store that hubs hold in $G: every topology run makes it where it is missing.
+	StandsInGlobal
+)
 
 type Consumer struct {
 	Config nats.ConsumerConfig
@@ -178,6 +193,7 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-557",
 			Source: "cybermonklabs/legion#2404 at 27931d48, cmd/listener/lease_bucket.go, ensureAgedBucket and listenerStateMaxAge",
+			Global: StandsInGlobal,
 		},
 		{
 			Stream: &nats.StreamConfig{
@@ -190,6 +206,7 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, internal/streamset/streamset.go:93-96, and measureMaxBytes at :50-51",
+			Global: StandsInGlobal,
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
@@ -200,6 +217,7 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
+			Global: StandsInGlobal,
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
@@ -210,6 +228,7 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-6179",
 			Source: "internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
+			Global: StandsInGlobal,
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
@@ -220,6 +239,7 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-10021",
 			Source: "internal/bus/privacy_answer.go, Dispatch's stored privacy answer",
+			Global: NewInGlobal,
 		},
 		{
 			Stream: &nats.StreamConfig{
@@ -250,6 +270,7 @@ func Declared() []Store {
 			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-3663/artifact/github-design-md, 5.4 item 2; the byte limit is Limit's",
 			Limit:  ciEventsLimit(),
+			Global: StandsInGlobal,
 		},
 		intake[0],
 		intake[1],
@@ -262,6 +283,7 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-8494",
 			Source: "internal/mergestate/bound.go, Open: file storage, no age, and an age the hub holds set back to none",
+			Global: StandsInGlobal,
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
@@ -273,17 +295,20 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-7173",
 			Source: "internal/dispatch/redeliver/sweep.go, OpenState and its retention of 72 hours",
+			Global: StandsInGlobal,
 		},
 		{
 			Stream: presenceStream(),
 			Owner:  "dispatch://INFRA-7053",
 			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
+			Global: StandsInGlobal,
 		},
 		SessionRecords(),
 		{
 			Stream: waitingItemsStream(),
 			Owner:  "dispatch://INFRA-10021",
 			Source: "WaitingItemsBucket's comment; the byte limit is about three days of everything that the notification stream takes, at the 16,823 bytes a second of deploy/README.md, Waiting-items store",
+			Global: NewInGlobal,
 		},
 		{
 			Stream: &nats.StreamConfig{
@@ -314,6 +339,7 @@ func Declared() []Store {
 			}},
 			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-3663/ask/b4cc56c7-e2ce-4ac4-ab23-bcf38799cb13; capacity based on the measured peak 12-hour mix and public fixtures",
+			Global: StandsInGlobal,
 		},
 		{
 			Stream: &nats.StreamConfig{
@@ -344,6 +370,7 @@ func Declared() []Store {
 			}},
 			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
+			Global: StandsInGlobal,
 		},
 	}, fanoutStores()...)
 }

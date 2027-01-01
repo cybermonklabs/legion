@@ -1160,8 +1160,11 @@ func auditDrill(inbox string) Permissions {
 
 const TopologyInbox = ReplyRoot + "._topology"
 
+// Topology is the topology service's grant. It names one system subject, LoginSubject, since the service
+// makes no new store while its own account is $G. NamesSystemSubject reports it, so a check that admits
+// this grant asks IsTopology.
 func Topology() Permissions {
-	publish := []string{jsAPI + "INFO"}
+	publish := []string{jsAPI + "INFO", LoginSubject}
 	for _, store := range topology.Declared() {
 		stream := store.Name()
 		publish = append(publish,
@@ -1176,6 +1179,14 @@ func Topology() Permissions {
 		publish = append(publish, consumerMakingCalls(reader.Stream, reader.Consumer)...)
 	}
 	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
+}
+
+// IsTopology reports whether p allows exactly what Topology does: the same publish and subscribe lists, in
+// order. It takes no account of p's denies, which only narrow it and which the auth service adds. A check
+// that admits LoginSubject by it admits no other grant that names a system subject.
+func IsTopology(p Permissions) bool {
+	want := Topology()
+	return slices.Equal(p.Publish, want.Publish) && slices.Equal(p.Subscribe, want.Subscribe)
 }
 
 func declaredConsumerCalls(store topology.Store) []string {
@@ -1452,9 +1463,9 @@ func HoldProbe() Permissions {
 const systemAccountPrefix = "$SYS"
 
 // NamesSystemSubject is the first entry of p that reaches a subject of the system account, and false
-// where p has none. It passes over LoginSubject in exactly the three grants that hold it, RoleStorage,
-// RoleService and Fanout, with the allows of their builders in the same order and at least their denies,
-// and in no other grant.
+// where p has none. It passes over LoginSubject in exactly three grants, RoleStorage, RoleService and
+// Fanout, with the allows of their builders in the same order and at least their denies, and in no other
+// grant: Topology's is reported (IsTopology).
 func NamesSystemSubject(p Permissions) (string, bool) {
 	if asksAboutItsLogin(p) {
 		return "", false
