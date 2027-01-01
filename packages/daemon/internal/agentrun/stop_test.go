@@ -586,8 +586,8 @@ func TestAFailureWithoutTheModelAfterAStop(t *testing.T) {
 				r.agent.Raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle"})
 				pass(time.Hour)
 				wantPrompts(t, r, want...)
-				if ends := r.daemon.ends(); ends[1].Reason != launcherwire.EndReasonFailed {
-					t.Errorf("the daemon got the ends %+v, want that the second one failed", ends)
+				if ends := r.daemon.ends(); ends[1].Reason != launcherwire.EndReasonFailed || ends[1].NextTry.IsZero() != (text == "/usage") {
+					t.Errorf("the daemon got the ends %+v, want that the second one failed, with a new try only after a prompt", ends)
 				}
 			})
 		})
