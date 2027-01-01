@@ -265,6 +265,7 @@ export async function watchBoxes(
         if (first[name] !== undefined) continue;
         const element = find(selector);
         if (element === null || element.getClientRects().length === 0) continue;
+        if (!element.checkVisibility({ visibilityProperty: true })) continue;
         const box = element.getBoundingClientRect();
         if (box.width === 0) continue;
         first[name] = {
