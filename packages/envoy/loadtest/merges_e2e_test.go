@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -123,6 +124,13 @@ func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 	}
 	github := httptest.NewServer(fake)
 	t.Cleanup(github.Close)
+	spy, err := startPullSpy(natsURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(spy.close)
+	began, backlogs := time.Now(), newBacklogWatch()
+	backlogs.read(t.Context(), spy, backlogs.start)
 	base, process := startMergesE2EDispatch(t, database.Pool.Config().ConnString(), natsURL, github.URL)
 	putMergesE2ESettings(t, base)
 
@@ -138,6 +146,12 @@ func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 		}
 		return fmt.Sprintf("push bound: %t", info.PushBound), info.PushBound
 	})
+	backlogs.read(t.Context(), spy, backlogs.end)
+	for _, b := range backlogs.summary(began, time.Now(), log.New(t.Output(), "", 0)) {
+		if b.Consumer == bus.DispatchDeliveryDurable && (b.AbsentReads != 1 || b.FailedReads != 0 || b.Start != nil || b.End == nil) {
+			t.Errorf("a run reads the delivery intake's consumer as %+v, want it absent once, before Dispatch started, then read, and no reading failed", b)
+		}
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	views, err := openDeliveryViews(ctx, base, mergesE2ERepo, mergesE2EViews, time.Now())
