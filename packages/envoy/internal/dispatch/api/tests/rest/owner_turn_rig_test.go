@@ -468,6 +468,13 @@ func turnUpload(target, name, content string) turnRequest {
 	}
 }
 
+func turnReplacement(t *testing.T, handler http.Handler, target, name, content string) turnRequest {
+	t.Helper()
+	upload := turnUpload(target, name, content)
+	upload.body.(map[string]any)["precondition"] = apitest.UploadBaseNamed(t, handler, upload.target, name)
+	return upload
+}
+
 func turnRename(artifactID, name string) turnRequest {
 	return turnRequest{
 		name: "rename to " + name, method: http.MethodPatch, target: "/api/v1/artifacts/" + artifactID,

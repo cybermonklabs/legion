@@ -1309,7 +1309,8 @@ To deploy a migration that rewrites the table, such as `20270101053000`, where t
 
 4. Run `update meaning_vectors_fill set paused = false;`, because no migration lifts the pause of step 2.
 
-5. Wait until the query in step 3 of dropping a graph names every graph of each partition again.
+5. Wait until `select indexrelid::regclass from pg_index where indrelid = 'public.<partition>'::regclass and indisvalid;` names every graph of each partition again.
+   Without `indisvalid` the query also names a graph whose build still runs.
    Then wait until a later log line `dispatch: meaning vector prewarm session read` says `graphs_left` 0: that number counts the graphs that are built and not yet warm, and leaves a missing graph out.
 
 6. Turn the arms on again, where step 1 turned them off.

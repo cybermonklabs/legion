@@ -33,18 +33,18 @@ func keyedRebuildParts() []func(*testing.T) {
 type keyedRebuildWrite struct {
 	route  string
 	status int
-	body   func(name, text string) any
+	body   func(name, text string, base map[string]string) any
 }
 
 const keyedRebuildKept, keyedRebuildChanging = "Kept paragraph.", "Editable paragraph."
 
 func keyedRebuildLong() string { return strings.Repeat("z\n\n", 8192) }
 
-func keyedRebuildUpload(name, text string) any {
-	return map[string]any{"name": name, "content": keyedRebuildKept + "\n\n" + text + "\n\n" + keyedRebuildLong()}
+func keyedRebuildUpload(name, text string, base map[string]string) any {
+	return map[string]any{"name": name, "content": keyedRebuildKept + "\n\n" + text + "\n\n" + keyedRebuildLong(), "precondition": base}
 }
 
-func keyedRebuildEdit(_, text string) any {
+func keyedRebuildEdit(_, text string, _ map[string]string) any {
 	return map[string]any{"ops": []model.EditOp{{Op: "replace", Find: keyedRebuildChanging, With: text + "\n\n" + keyedRebuildLong()}}}
 }
 
@@ -133,9 +133,13 @@ func rebuildKeyedPart(t *testing.T) {
 			if err := deps.Docs.Evict(t.Context(), document.ID); err != nil {
 				t.Fatalf("close the document's room: %v", err)
 			}
+			var base map[string]string
+			if strings.HasSuffix(write.route, "/artifacts") {
+				base = apitest.UploadBase(t, handler, document.ID)
+			}
 			target := strings.NewReplacer("{key}", key, "{id}", document.ID, "{slug}", document.Slug).Replace(write.route)
 			send := func(text string) *httptest.ResponseRecorder {
-				return apitest.KeyedRequest(t, handler, http.MethodPost, target, write.body(name, text), "alice", request)
+				return apitest.KeyedRequest(t, handler, http.MethodPost, target, write.body(name, text, base), "alice", request)
 			}
 			stored := func() (versions, updates int, head int64) {
 				if err := database.Pool.QueryRow(t.Context(), `

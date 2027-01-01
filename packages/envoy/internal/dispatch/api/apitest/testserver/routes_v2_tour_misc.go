@@ -335,6 +335,10 @@ func miscTourSteps() []TourStep {
 			Setup: asAlice(nil),
 		},
 		{
+			Method: http.MethodGet, Pattern: "/schema", Status: http.StatusOK,
+			Setup: asAlice(nil),
+		},
+		{
 			Method: http.MethodPost, Pattern: "/deploys", Status: http.StatusCreated,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Body: map[string]any{
