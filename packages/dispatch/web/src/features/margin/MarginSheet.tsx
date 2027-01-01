@@ -40,6 +40,7 @@ import type {
   PinnedConversationCard,
   Thread,
 } from "./useMarginItems";
+import type { CardListening } from "./useMarginListeners";
 import type { MarginReply } from "./useMarginReply";
 
 type MarginDialog = "review" | "thread";
@@ -72,6 +73,7 @@ export interface MarginSheetModel {
     commentsPending: boolean;
     decisions: readonly DecisionMarginItem[];
     historicalAsks: Ask[];
+    listenForCards: CardListening;
     marginRef: RefObject<HTMLElement | null>;
     isClosed: boolean;
     issueError: boolean;
@@ -157,6 +159,7 @@ export function MarginSheet({
       commentsPending,
       decisions,
       historicalAsks,
+      listenForCards,
       marginRef,
       isClosed,
       issueError,
@@ -198,27 +201,27 @@ export function MarginSheet({
     COMPACT_VIEWPORT_QUERY,
     () => sheet.closedByReader("review") || model.readerNavigated()
   );
-  const dialog = useDialog<HTMLElement>({
+  const { containerRef: dialogRef } = useDialog<HTMLElement>({
     onClose: () => sheet.toggle(false),
     open: reviewOpen,
     restoreFocusTo: restoreReview,
   });
   const composeClosed = useRef(false);
-  const composeOpener = useFocusOrigin("first");
+  const { from: composeOpenerRef, onFocus: noteComposeOpener } = useFocusOrigin("first");
   const commentsTab = useRef<HTMLButtonElement>(null);
   const composeLeft = useFocusHandOff(() => {
-    const opener = composeOpener.from.current;
+    const opener = composeOpenerRef.current;
     return opener?.isConnected === true ? opener : commentsTab.current;
   }, composeClosed);
   const composeRef = useCallback(
     (element: HTMLElement | null) => {
       if (element !== null) {
-        composeOpener.from.current = null;
+        composeOpenerRef.current = null;
         composeClosed.current = false;
       }
       return composeLeft(element);
     },
-    [composeLeft, composeOpener]
+    [composeLeft, composeOpenerRef]
   );
 
   const reviewToggleLabel = `${sheet.expanded ? "Close" : "Open"} review panel (${openAskCount} open ${
@@ -244,17 +247,17 @@ export function MarginSheet({
     tab: tab.value,
     withoutCard: () => (sheet.closedByReader("thread") ? commentsTab.current : null),
   });
-  const threadDialog = useDialog<HTMLElement>({
+  const { containerRef: threadDialogRef } = useDialog<HTMLElement>({
     onClose: sheet.closeThread,
     open: threadOpen,
     restoreFocusTo: () => (restoreThread() === null ? null : threadCard.target()),
   });
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
-  useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
+  useFootInset(dialogRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
   const modalSheet = compactSheet && sheet.expanded;
   useLayoutEffect(() => {
     const root = document.documentElement;
-    const element = dialog.containerRef.current;
+    const element = dialogRef.current;
     if (!modalSheet || element === null) return;
     const publish = () => {
       const height = Math.round(element.getBoundingClientRect().height);
@@ -267,7 +270,7 @@ export function MarginSheet({
       sizes.disconnect();
       root.style.removeProperty("--margin-sheet-height");
     };
-  }, [dialog.containerRef, modalSheet]);
+  }, [dialogRef, modalSheet]);
   useLayoutEffect(() => {
     if (!sheet.expanded) return;
     document.documentElement.setAttribute(SHEET_EXPANDED_ATTRIBUTE, "");
@@ -308,8 +311,15 @@ export function MarginSheet({
         data-testid="margin-sheet"
         id="review-margin"
         ref={(element) => {
-          dialog.containerRef.current = element;
+          dialogRef.current = element;
           marginRef.current = element;
+          if (element === null) return;
+          const stopListening = listenForCards(element);
+          return () => {
+            stopListening();
+            dialogRef.current = null;
+            marginRef.current = null;
+          };
         }}
         role={sheet.expanded && compactSheet ? "dialog" : undefined}
       >
@@ -434,7 +444,7 @@ export function MarginSheet({
             <div
               className="contents"
               key={`${composer.artifact}:${composer.seq ?? ""}`}
-              onFocus={composeOpener.onFocus}
+              onFocus={noteComposeOpener}
               ref={composeRef}
             >
               <MarginComposerSlot
@@ -522,7 +532,7 @@ export function MarginSheet({
             // biome-ignore lint/plugin: a numeric layer; the shared design's migration replaces it
             className={`fixed inset-0 z-20 flex flex-col ${card}`}
             role="dialog"
-            ref={threadDialog.containerRef}
+            ref={threadDialogRef}
           >
             <header className={`flex items-center border-b px-4 py-3 ${borderDefault}`}>
               <Button onClick={sheet.closeThread} pending={sheet.replySending} variant="ghost">

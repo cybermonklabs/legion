@@ -1103,6 +1103,87 @@ test("a reader who lands on a comment link can select a Needs you ask", async ()
   }
 });
 
+function MarkRecordingDocument({
+  active,
+  asked,
+}: {
+  active: string[][];
+  asked: string[];
+}): null {
+  const { registerDocument } = useMargin();
+  useEffect(() => {
+    registerDocument(
+      stubDocumentBridge(specArtifact.id, {
+        focusMark: (markId) => {
+          asked.push(`mark ${markId}`);
+        },
+        setActiveMarks: (markIds) => {
+          active.push([...markIds]);
+        },
+      })
+    );
+    return () => registerDocument(undefined);
+  }, [active, asked, registerDocument]);
+  return null;
+}
+
+test("a Needs you ask that arrives after the margin drew marks its words under the pointer, and a press on it brings them into the document's view", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const scrollTo = stubScrollTo();
+  const getAsk = answerAnchoredAsk();
+  const active: string[][] = [];
+  const asked: string[] = [];
+  const client = landingClient([comment]);
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "spec" })]}>
+      <QueryClientProvider client={client}>
+        <MarginProvider>
+          <MarkRecordingDocument active={active} asked={asked} />
+          <SelectedItemLabel />
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByTestId("margin-comment-comment-1");
+    await user.click(screen.getByRole("tab", { name: "Pinned" }));
+    await user.click(screen.getByRole("tab", { name: "Comments" }));
+    act(() => {
+      for (const queryKey of [
+        ["inbox"],
+        ["asks", issue.key],
+        issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey,
+      ]) {
+        client.setQueryData(queryKey, [anchoredAsk]);
+      }
+    });
+    const ask = await screen.findByTestId(`ask-${anchoredAsk.id}`);
+    active.length = 0;
+    await user.hover(ask);
+    await waitFor(() =>
+      expect(active.at(-1), "the pointer over the ask left its words unmarked").toEqual(["m-2"])
+    );
+    await user.unhover(ask);
+    await waitFor(() =>
+      expect(active.at(-1), "the ask's words stayed marked after the pointer left").toEqual([])
+    );
+    await user.click(ask);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Selected margin item").textContent).toBe(anchoredAsk.id)
+    );
+    expect(asked, "the press left the ask's words out of the document's view").toContain(
+      "mark m-2"
+    );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    scrollTo.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
 test("following the same comment link again brings the reader back to its card", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
