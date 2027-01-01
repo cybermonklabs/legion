@@ -6,7 +6,7 @@ body: |-
   the comment then links the document that has it. The key serves the case where an earlier try
   stored the document, its answer was lost, and the list does not show the document yet: Dispatch
   answers the repeated upload from its first call. Without the key it refuses the repeat
-  (`400 PRECONDITION_REQUIRED`), and the comment says that the document was refused although it is
+  (`428 PRECONDITION_REQUIRED`), and the comment says that the document was refused although it is
   there.
 time: 2027-01-01T00:49:00Z
 custom:
