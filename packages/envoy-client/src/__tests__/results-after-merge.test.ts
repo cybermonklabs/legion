@@ -91,7 +91,7 @@ const cases: readonly [string, CheckPassStands, CheckResult[], string][] = [
     "no, no_result",
     { answer: "no", reason: "no_result", results: [] },
     [],
-    "A pass stands: no, as no result counts at what the check is compared with.",
+    "A pass stands: no, as no result qualifies for this check.",
   ],
   [
     "unknown, not_placed",
@@ -121,7 +121,7 @@ const cases: readonly [string, CheckPassStands, CheckResult[], string][] = [
     "unknown, deploy_not_merged",
     { answer: "unknown", reason: "deploy_not_merged", results: [], deploy },
     [],
-    `A pass stands: not known, as worker runs ${commit} since ${deploy.deployed_at}, and that commit is not at what the check is compared with.`,
+    `A pass stands: not known, as worker has run ${commit} since ${deploy.deployed_at}, and Dispatch did not place that commit at what the check is compared with.`,
   ],
   [
     "unknown, no_result_from_deploy",
@@ -170,7 +170,11 @@ test("a default_branch check with no merge, and a response with no comparison, n
       const start = output.indexOf("A pass stands:");
       expect(start).toBeGreaterThan(-1);
       const sentence = output.slice(start, output.indexOf("\n", start));
-      expect(sentence).toContain("what the check is compared with");
+      expect(sentence).toContain(
+        pass_stands.reason === "no_result"
+          ? "no result qualifies for this check"
+          : "Dispatch did not place that commit at what the check is compared with"
+      );
       expect(sentence).not.toContain("merge");
       expect(sentence).not.toContain("branch");
     }
@@ -434,7 +438,7 @@ test("escapes a stored repo, deploy commit and learned time so none prints a lin
     "Compared with branch main of acme/widgets (Dispatch read it 2026-11-20T00:00:00Z\\u000d\\n- c-l (after_merge). A pass stands: yes)."
   );
   expect(output).toContain(
-    `as worker runs ccc\\u2028- c-d (after_merge). A pass stands: yes since ${deploy.deployed_at}, and that commit is not at what the check is compared with.`
+    `as worker has run ccc\\u2028- c-d (after_merge). A pass stands: yes since ${deploy.deployed_at}, and Dispatch did not place that commit at what the check is compared with.`
   );
   expect(output).toContain(
     "That commit, of acme/x\\n- c-r (after_merge). A pass stands: yes, is none of the compared commits."

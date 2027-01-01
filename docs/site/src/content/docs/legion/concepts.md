@@ -699,7 +699,7 @@ If the basis names a different branch or commit, Legion must prove that its merg
 The proof binds both merge commits, the repository and the base branch to that read.
 A missing or failed proof leaves the check unread.
 A `before_merge` check applies at the required pull request's final head. A result for a repair's different revision cannot stand for it.
-For a task plan with recorded delivery, each approved `after_merge` or `default_branch` check needs a pass on a build of a commit on the compared branch that contains the applicable merge. One pass can cover multiple deliveries when the check applies to each one and the tested commit contains all their merges.
+For a task plan with recorded delivery, each approved `after_merge` or `default_branch` check needs a pass on a build that contains the applicable merge. One pass can cover multiple deliveries when the check applies to each one and the tested build contains all their merges.
 
 Legion asks Dispatch for verified close once the issue's workflow snapshot shows that the selected tasks have settled.
 Dispatch checks delivery and results against its own records. A required check without a standing pass keeps the issue open.
@@ -851,8 +851,8 @@ A next change that starts before the root closes leaves its existing check time 
 
 A Verification check whose `subject` is `production` or `graph` observes the current deployment of its program.
 Use `dispatch results --issue <KEY>` to identify the deployment recorded in Dispatch and confirm it runs the revision required by the check.
-For verified close of a delivered task plan, the passing result must name the exact delivering merge.
-Outside the task workflow, the deployment must run a commit on the compared branch that contains the required merge, and the result names the deployment commit.
+For verified close of a delivered task plan, the check's pass must stand at the current deployment, as `dispatch results` shows it, and that deployment must be or contain the delivering merge.
+Outside the task workflow, the deployment must run a commit on the compared branch that contains any merge the check requires, and the result names the deployment commit.
 When Dispatch has no deployment for the program, the check reads `unknown` with the reason `no_deploy`, and verified close remains pending.
 A check with no `subject` uses `code` and needs a passing result at a qualifying commit under [the close rules](#the-close).
 A post-merge pass comes from continuous integration (CI), another program, or an agent who made no commit of the change.
@@ -863,7 +863,7 @@ A tester already running a Dispatch production task can finish and report that t
 Dispatch creates no new production tester task at delivery.
 
 If a `Production check of` assignment from the daemon still has an open look, report through `handoff_complete` using the exact `check_opened_at` and `look_id` from the brief.
-Use the result basis the brief names for each check and confirm that the live deployment runs a commit on the compared branch that contains the required merge before recording an observation.
+Use the result basis the brief names for each check and confirm that the live deployment runs a commit on the compared branch that contains any merge the check requires before recording an observation.
 A requirement that is still unobserved is `pending` and closes the daemon check as `not_run`.
 An observed unmet requirement is a `fail`.
 The daemon starts no production look.

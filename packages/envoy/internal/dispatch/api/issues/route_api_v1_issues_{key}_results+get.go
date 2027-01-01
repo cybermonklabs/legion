@@ -198,8 +198,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"for that build recorded at or after its deploy time count. A named " +
 		"program selects that program alone. An unnamed check selects the only deployed program if there is " +
 		"one. Several deployed programs without a selection give unknown with reason program_not_named. No " +
-		"current deploy gives unknown with reason no_deploy. A deploy whose commit is not at a basis of the " +
-		"check gives unknown with reason deploy_not_merged. No qualifying " +
+		"current deploy gives unknown with reason no_deploy. Unknown with reason deploy_not_merged means that " +
+		"Dispatch found no qualifying basis of the check for the deploy's commit. No qualifying " +
 		"observation gives unknown with reason no_result_from_deploy. pass_stands.deploy lists the program, " +
 		"commit and deploy time. not_counted explains why the wrong build or a result before that deploy " +
 		"does not count. A named commit read does " +
