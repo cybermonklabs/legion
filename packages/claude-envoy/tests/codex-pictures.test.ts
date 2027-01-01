@@ -543,12 +543,7 @@ interface HeapSnapshot {
 
 const HEAP_MARK = Buffer.from("a picture in the heap")
 
-function forgetLastRegexInput(): void {
-  ;/x/u.exec("x")
-}
-
 function picturesAlive(): string[] {
-  forgetLastRegexInput()
   Bun.gc(true)
   const heap = JSON.parse(Bun.generateHeapSnapshot("v8")) as HeapSnapshot
   const { edge_fields: edgeFields, node_fields: fields, node_types: types } = heap.snapshot.meta

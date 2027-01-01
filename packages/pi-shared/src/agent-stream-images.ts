@@ -87,13 +87,21 @@ function isImagePart(raw: unknown): raw is { readonly type: "image"; readonly da
   );
 }
 
+function writesTheSameBytes(data: string, padded: string): boolean {
+  let end = padded.length;
+  while (padded[end - 1] === "=") end -= 1;
+  let at = 0;
+  for (const char of data) {
+    if (char === (at < end ? padded[at] : "=")) at += 1;
+    else if (char.trim() !== "") return false;
+  }
+  return at >= end;
+}
+
 function paddedBase64(data: string): string | undefined {
   const padded = Buffer.from(data, "base64").toString("base64");
   if (padded === data) return data;
-  return padded !== "" &&
-    padded.replace(/=+$/u, "") === data.replace(/\s/gu, "").replace(/=+$/u, "")
-    ? padded
-    : undefined;
+  return padded !== "" && writesTheSameBytes(data, padded) ? padded : undefined;
 }
 
 function checkedData(raw: { readonly data: string }): CheckedData | undefined {
