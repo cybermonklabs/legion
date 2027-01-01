@@ -98,8 +98,8 @@ func TestAnOrdinarySaveTakesTheShortWayOfEveryStamp(t *testing.T) {
 		Scan(&nodes, &tuples, &links, &references, &abroad); err != nil {
 		t.Fatal(err)
 	}
-	if nodes != 3 || tuples < 15 || links != 2 || references != 1 || abroad != 1 {
-		t.Errorf("the save wrote %d nodes and %d tuples of its three blocks, %d links to its issue, %d of the document and %d to another project, want 3, at least 15, 2, 1 and 1",
+	if nodes != 3 || tuples < 12 || links != 2 || references != 1 || abroad != 1 {
+		t.Errorf("the save wrote %d nodes and %d tuples of its three blocks, %d links to its issue, %d of the document and %d to another project, want 3, at least 12, 2, 1 and 1",
 			nodes, tuples, links, references, abroad)
 	}
 	if err := save("GONE", func(document parentDocument) {

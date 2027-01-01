@@ -7,7 +7,7 @@ import type { ReplyTarget } from "../features/conversation/composer-model";
 import { heldSends } from "../features/conversation/held-sends";
 import type { SentRequest } from "../features/conversation/send-request";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { writesOf } from "../features/writes/write-store";
+import { writesOf } from "../features/writes/useWrites";
 import { onFakeClock, onRealTurns, tick } from "./fake-clock";
 
 export async function stopTheLateWrite(queryClient: QueryClient): Promise<void> {

@@ -11,23 +11,12 @@ import (
 )
 
 func lockHeadCommits(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
-	batch := &store.LockBatch{}
-	store.QueueLockWait(batch, "lock the head rows before the item's commits", headsAheadOfHead, head.Repo, head.Number)
-	return sendCommitLocks(ctx, tx, batch, head)
-}
-
-func lockMovedCommits(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	if _, err := store.LockRows(ctx, tx, headsAheadOfHead, repo, number); err != nil {
-		return fmt.Errorf("lock the head rows before the item's commits: %w", err)
-	}
-	return sendCommitLocks(ctx, tx, &store.LockBatch{}, PullRequestHead{Repo: repo, Number: number})
-}
-
-func sendCommitLocks(ctx context.Context, tx pgx.Tx, batch *store.LockBatch, head PullRequestHead) error {
 	commits, branches := []string{head.HeadSHA}, []string{head.HeadRef}
 	if head.Before != "" {
 		commits, branches = append(commits, head.Before), append(branches, "")
 	}
+	batch := &store.LockBatch{}
+	store.QueueLockWait(batch, "lock the head rows before the item's commits", headsAheadOfHead, head.Repo, head.Number)
 	batch.QueueExec("lock the commits that the head brings", commitsAheadOfHead, head.Repo, head.Number, commits, branches, head.ReadVia)
 	batch.Queue(store.EndNewItemLocksBound)
 	return store.SendBatch(ctx, tx, batch)

@@ -109,8 +109,9 @@ func TestReferenceClearsLockDroppedTargetsWithoutGraphTuples(t *testing.T) {
 				}
 				plan := ItemIndexing{
 					kind: ItemComment, tables: tables, itemID: source, revision: 1, nextBlock: 1,
-					index: ItemIndex{held: []itemBlockLink{{blockID: block, kind: graphstore.LinkShaped, target: Target{Kind: "comment_block", ID: address}}}},
-					moved: []Target{{Kind: "comment_block", ID: address}},
+					index:   ItemIndex{held: []itemBlockLink{{blockID: block, kind: graphstore.LinkShaped, target: Target{Kind: "comment_block", ID: address}}}},
+					moved:   []Target{{Kind: "comment_block", ID: address}},
+					dropped: []blockPair{{blockID: block, kind: graphstore.LinkShaped, target: Target{Kind: "comment_block", ID: address}}},
 				}
 				switch mode {
 				case "item blocks":

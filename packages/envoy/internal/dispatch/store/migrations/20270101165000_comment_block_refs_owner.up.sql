@@ -2,7 +2,7 @@
 -- A reference in it then stores the same owner and the persons who read it. The columns have no default: an earlier build
 -- writes without them. No stored row has any key yet: the rule of this table is not installed, and the step of the key fill that
 -- comes with it writes all of them.
-set local lock_timeout = '3s';
+set local lock_timeout = '500ms';
 alter table "public"."comment_block_refs" add column "owner" text, add column "parties" text[];
 
 do $$
