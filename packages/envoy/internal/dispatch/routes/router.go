@@ -1086,8 +1086,11 @@ func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
 		ended = true
 		code, message, hint = apicode.APIV1Ended, fmt.Sprintf(apiV1EndedMessage, call), "GET /api/v2"
 	}
-	if ended && webcaps.RequestNamesPageBuild(req) {
+	if code == apicode.APIV1Ended && webcaps.RequestNamesPageBuild(req) {
 		message, hint = endedPageMessage, message
+	}
+	if key, sent, err := core.RequestKeyHeader(req); sent && err == nil {
+		key.Echo(w)
 	}
 	w.Header().Set("Connection", "close")
 	w.Header().Set("Cache-Control", "no-store")
