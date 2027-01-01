@@ -1,5 +1,5 @@
-import type { Result } from "../../../../web/src/api/paths";
-import type { AuthenticatedUser } from "../../../../web/src/api/types";
+import type { Result } from "../../../web/src/api/paths";
+import type { AuthenticatedUser } from "../../../web/src/api/types";
 import { answers, type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
 import { myInbox, myReplies } from "./threads";
 

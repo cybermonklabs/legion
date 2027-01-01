@@ -13,6 +13,15 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
+import {
+  type OpenApiDocument,
+  type OpenApiOperation,
+  type RouteTable,
+  readDocument,
+  routeOf,
+  routeTable,
+  schemaPointer,
+} from "../fake/contract";
 import { recordedOrigin } from "../stub/origin";
 import {
   bodyUnread,
@@ -200,34 +209,15 @@ const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {
   words: ["kind"],
 };
 
-interface OpenApiDocument {
-  components?: { schemas?: Record<string, unknown> };
-  paths: Record<string, Record<string, OpenApiOperation | undefined> | undefined>;
-}
-
-interface OpenApiOperation {
-  requestBody?: unknown;
-  responses?: Record<string, { content?: Record<string, { schema?: unknown } | undefined> }>;
-}
-
-function readDocument(file: string): OpenApiDocument {
-  const path = fileURLToPath(new URL(`../../../contracts/schemas/${file}`, import.meta.url));
-  return JSON.parse(readFileSync(path, "utf8")) as OpenApiDocument;
-}
-
-interface Contract {
+interface Contract extends RouteTable {
   readonly id: keyof typeof TREE_PAIRS;
   readonly prefix: string;
   readonly document: OpenApiDocument;
-  readonly routes: readonly { readonly route: string; readonly segments: readonly string[] }[];
   readonly eventRefs: ReadonlySet<string>;
 }
 
 function contractOf(id: Contract["id"], prefix: string, document: OpenApiDocument): Contract {
-  const routes = Object.keys(document.paths).map((route) => ({
-    route,
-    segments: route.split("/"),
-  }));
+  const routes = routeTable(document);
   const eventRefs = new Set(
     Object.entries(document.components?.schemas ?? {})
       .filter(([, schema]) => carriesEventTrees(schema))
@@ -247,41 +237,6 @@ function contractFor(path: string): Contract | undefined {
 const recordings = recordingsDirectory();
 
 const files = recordingsUnder(recordings);
-
-function routeOf({ routes }: Contract, path: string): string | undefined {
-  const wanted = path.split("/");
-  let best: string | undefined;
-  let bestLiterals = -1;
-  for (const { route, segments } of routes) {
-    if (segments.length !== wanted.length) continue;
-    let literals = 0;
-    let matches = true;
-    for (const [index, segment] of segments.entries()) {
-      if (segment.startsWith("{") && segment.endsWith("}")) continue;
-      if (segment !== wanted[index]) {
-        matches = false;
-        break;
-      }
-      literals += 1;
-    }
-    if (matches && literals > bestLiterals) {
-      best = route;
-      bestLiterals = literals;
-    }
-  }
-  return best;
-}
-
-function step(name: string): string {
-  return name.replaceAll("~", "~0").replaceAll("/", "~1");
-}
-
-function schemaPointer(root: string, route: string, method: string, code: string): string {
-  return (
-    `${root}#/paths/${step(route)}/${method}/responses/${step(code)}` +
-    `/content/${step("application/json")}/schema`
-  );
-}
 
 interface TreeChecks {
   readonly demandsByContract: readonly {

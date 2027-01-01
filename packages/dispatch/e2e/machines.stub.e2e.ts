@@ -8,6 +8,9 @@ import { expect, type Page } from "@playwright/test";
 
 import type { TmuxPlace } from "../web/src/api/types";
 import { agentFilter, openAgentFilters } from "./agents";
+import { agentEndpoints } from "./fake/endpoints/agents";
+import { shellEndpoints } from "./fake/endpoints/shell";
+import { agentSession } from "./fake/world";
 import {
   assertPaneProportions,
   DAEMON_SOCKET,
@@ -30,10 +33,7 @@ import {
   WIDTH_HOST,
   widthMachineSessions,
 } from "./machines";
-import { agentEndpoints } from "./stub/fixtures/endpoints/agents";
-import { shellEndpoints } from "./stub/fixtures/endpoints/shell";
 import { fixtured } from "./stub/fixtures/fixtured";
-import { agentSession } from "./stub/fixtures/world";
 
 const CLUSTER_HOST = "cluster-pool";
 const SHARED_NAME_HOST = "legion-infra";

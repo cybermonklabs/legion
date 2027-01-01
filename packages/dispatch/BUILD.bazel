@@ -342,6 +342,23 @@ bun_test(
     script = None,
 )
 
+_FAKE_TESTS = [
+    "e2e/fake/contract.test.ts",
+    "e2e/fake/dev-proxy.test.ts",
+    "e2e/fake/endpoint.test.ts",
+    "e2e/fake/server.test.ts",
+]
+
+bun_test(
+    name = "fake_test",
+    size = "small",
+    srcs = _FAKE_TESTS,
+    bun_args = _FAKE_TESTS,
+    data = _LANE_DATA + ["//packages/contracts:reads_dispatch_harness"],
+    overlay = API_GENERATED,
+    script = None,
+)
+
 bun_test(
     name = "api_path_test",
     size = "small",
