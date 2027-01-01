@@ -159,8 +159,9 @@ test("a return with no handoff to read takes the pull request's commits", async 
   expect(await headAtReturn({})).toBe(PULL_HEAD);
 });
 
+const scratch = temporaryDirectories("forward-count");
+
 describe("collect and resolve with local readers", () => {
-  const scratch = temporaryDirectories("forward-count");
   const ISSUE = "ACME-9";
   const DEFECT = "health.sh prints warming";
   const REQUIRED = "required-health";
@@ -416,8 +417,6 @@ function taskWithFailedRetro(task: string) {
   };
 }
 
-const outDirectory = temporaryDirectories("forward-count");
-
 async function collected(tasksOfRead: (read: number) => readonly object[]) {
   const stepReads: string[] = [];
   using server = Bun.serve({
@@ -438,7 +437,7 @@ async function collected(tasksOfRead: (read: number) => readonly object[]) {
       return Response.json({ code: "NO_ROUTE", error: "no such route" }, { status: 404 });
     },
   });
-  const out = outDirectory();
+  const out = scratch();
   await collect({
     dispatchUrl: server.url.origin,
     token: "stand-in",

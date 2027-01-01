@@ -1,28 +1,29 @@
 package mailrules
 
-import "errors"
+import (
+	"errors"
+	"slices"
+)
 
 // PageStep accounts for a copy or explicitly names why its number was passed.
-// AnswerBytes includes GapBytes, which is omitted when the gap ID is already on the page.
-// noted_fanout_gap passes a confirmed gap entry; noted_lost passes a missing interval.
+// noted_fanout_gap passes an entry that is itself a noted loss, and noted_lost a missing interval.
 type PageStep struct {
 	Position    Position
 	Before      uint64
 	Disposition string
 	AnswerBytes int
-	GapBytes    int
-	Gap         *Gap
 }
 
-// StretchStop distinguishes a complete read, a pending fetch and an unjudged copy.
-// StretchFetching permits later mailboxes when OwnBlocked is false. StretchUnjudged ends the page.
+// StretchStop distinguishes a complete read, a pending fetch, an unjudged copy and a read that the next page goes on with.
+// StretchFetching permits later mailboxes when OwnBlocked is false. StretchUnjudged and StretchCut end the page. For
+// StretchCut BuildPage gives more if a number in through has risen, and else a wait.
 type StretchStop string
 
-// StretchComplete, StretchFetching and StretchUnjudged name why the checked stretch stops.
 const (
 	StretchComplete StretchStop = "complete"
 	StretchFetching StretchStop = "fetching"
 	StretchUnjudged StretchStop = "unjudged"
+	StretchCut      StretchStop = "cut"
 )
 
 // Stretch can be made only by checking every link between its two ends.
@@ -71,13 +72,13 @@ func NewStretch(session, mailboxID string, place uint64, after, through Position
 	if session == "" || mailboxID == "" || !validPosition(after) || !validPosition(through) {
 		return Stretch{}, errors.New("mailrules: stretch identity or ends are invalid")
 	}
-	if stop != StretchComplete && stop != StretchFetching && stop != StretchUnjudged {
+	if stop != StretchComplete && stop != StretchFetching && stop != StretchUnjudged && stop != StretchCut {
 		return Stretch{}, errors.New("mailrules: stretch stop is invalid")
 	}
 	position := after
 	for i, step := range steps {
 		linked := step.Before == position.Seq
-		if i == 0 && step.Before < after.Seq && step.Disposition != "lost" && step.Disposition != "noted_lost" {
+		if i == 0 && step.Before < after.Seq && step.Disposition != "noted_lost" {
 			passed, known := CopyPassedBy(after.Seq, step.Before, start)
 			if !known {
 				return Stretch{}, errors.New("mailrules: the entry at the stretch's beginning has no answer")
@@ -87,7 +88,7 @@ func NewStretch(session, mailboxID string, place uint64, after, through Position
 			}
 			linked = true
 		}
-		if !linked || !validPosition(step.Position) || step.Position.Seq <= position.Seq || step.AnswerBytes < 0 || step.GapBytes < 0 || step.GapBytes > step.AnswerBytes || (step.Gap == nil && step.GapBytes != 0) {
+		if !linked || !validPosition(step.Position) || step.Position.Seq <= position.Seq || step.AnswerBytes < 0 {
 			return Stretch{}, errors.New("mailrules: stretch has a broken chain")
 		}
 		switch step.Disposition {
@@ -95,16 +96,12 @@ func NewStretch(session, mailboxID string, place uint64, after, through Position
 			if step.Position.LogSeq == 0 {
 				return Stretch{}, errors.New("mailrules: ordinary copy has no log number")
 			}
-		case "lost", "fanout_gap":
-			if step.Gap == nil || step.Gap.Kind != "lost" || step.Gap.Session != session || step.Gap.MailboxID != mailboxID {
-				return Stretch{}, errors.New("mailrules: missing copy has no matching gap")
-			}
 		case "noted_fanout_gap":
-			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Fanout: &step.Position, Place: place, PageStart: after.Seq, NotedLost: notedLost}) {
+			if !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Fanout: &step.Position, Place: place, PageStart: after.Seq, NotedLost: notedLost}) {
 				return Stretch{}, errors.New("mailrules: fan-out gap entry is not covered by noted ranges")
 			}
 		case "noted_lost":
-			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Previous: step.Before, LostThrough: step.Position.Seq, Place: place, PageStart: after.Seq, NotedLost: notedLost}) {
+			if !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Previous: step.Before, LostThrough: step.Position.Seq, Place: place, PageStart: after.Seq, NotedLost: notedLost}) {
 				return Stretch{}, errors.New("mailrules: lost step is not covered by noted ranges")
 			}
 		default:
@@ -115,15 +112,7 @@ func NewStretch(session, mailboxID string, place uint64, after, through Position
 	if position != through {
 		return Stretch{}, errors.New("mailrules: stretch does not reach its end")
 	}
-	out := Stretch{session: session, mailboxID: mailboxID, after: after, through: through, stop: stop, valid: true, steps: make([]PageStep, len(steps))}
-	copy(out.steps, steps)
-	for i := range out.steps {
-		if out.steps[i].Gap != nil {
-			gap := *out.steps[i].Gap
-			out.steps[i].Gap = &gap
-		}
-	}
-	return out, nil
+	return Stretch{session: session, mailboxID: mailboxID, after: after, through: through, stop: stop, valid: true, steps: slices.Clone(steps)}, nil
 }
 
 func validPosition(p Position) bool {
