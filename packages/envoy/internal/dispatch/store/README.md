@@ -798,8 +798,8 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 5. Before the first limited person, and before the first private project too, whether or not row security is on, make sure of what must be live by then:
 
-   - Every server has run for 7 days a release that notes which projects a run of the command bar read.
-     An older run names only the projects of its own issues, and its author can read it for 7 days, also after losing a project that it read.
+   - Every server runs a release that notes which projects a run of the command bar read, and keeps back a run without that note.
+     An older server gives its author such a run for 7 days, also after they lost a project that it read.
 
    - Every message server (the listener) runs a release that asks Dispatch's stored privacy answer whether anything is hidden.
      An older one knows only the list of private projects, which says nothing of a limited person or of a project that is being made private.
