@@ -143,6 +143,68 @@ func TestInsertRunTakesAWithdrawRequestWithoutARepository(t *testing.T) {
 	}
 }
 
+// A withdrawal is one run of codegraph_runs, with the key withdraw:<generation>: Admin.Withdraw
+// makes it without a chain, the scheduler gives it the chain whose index holds the generation and
+// starts it, and a done run with the key means that the generation is withdrawn.
+func TestAWithdrawalIsOneRunOfCodegraphRuns(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.tick()
+	base := f.latest()
+	f.ports.publish(t, base)
+	f.tick()
+	// West's index lists generation; both indexes know marked only by its withdrawal mark.
+	const generation, marked = "8e38ed3c-89e4-49d0-9dd8-136b13c6ea31", "9f49fe4d-9af9-4ae1-8ee9-247c24d7fb42"
+	f.ports.indexes[base.ChainID][0][0].Generation = generation
+	type run struct{ ID, Chain, State string }
+	runs := func(generation string) []run {
+		t.Helper()
+		rows, err := f.db.Query(f.ctx, `select run_id::text, coalesce(chain_id::text, ''), state from codegraph_runs
+			where test and kind = 'withdraw' and work_key = $1 order by created_at, run_id`, "withdraw:"+generation)
+		requireOK(t, err)
+		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[run])
+		requireOK(t, err)
+		return found
+	}
+	var table *string
+	requireOK(t, f.db.QueryRow(f.ctx, `select to_regclass('public.codegraph_withdrawals')::text`).Scan(&table))
+	if table != nil {
+		t.Errorf("the schema still has %s; a withdrawal is a run of codegraph_runs", *table)
+	}
+
+	requireOK(t, f.admin.Withdraw(f.ctx, generation, true))
+	requested := runs(generation)
+	if len(requested) != 1 || requested[0].Chain != "" || requested[0].State != "open" {
+		t.Fatalf("Admin.Withdraw made withdraw runs %+v; want one open run without a chain", requested)
+	}
+	f.tick()
+	jobs := jobsOf(f.ports, KindWithdraw, engineA)
+	if got := runs(generation); len(got) != 1 || got[0] != (run{requested[0].ID, base.ChainID, "open"}) ||
+		len(jobs) != 1 || jobs[0].RunID != requested[0].ID || jobs[0].Generation != generation {
+		t.Fatalf("after a tick the withdraw runs are %+v and its Jobs %+v; want run %s with chain %s and one Job of that run",
+			got, jobs, requested[0].ID, base.ChainID)
+	}
+	f.ports.withdrawn[base.ChainID] = &[2][]string{{generation, marked}, {generation, marked}}
+	f.ports.finish(t, jobs[0], regionalSuccess())
+	f.tick()
+	if got := runs(generation); len(got) != 1 || got[0].State != "done" {
+		t.Fatalf("both marks and a receipt left the withdraw runs %+v; want the one run done", got)
+	}
+	requireOK(t, f.admin.Withdraw(f.ctx, generation, true))
+	f.tick()
+	if got := runs(generation); len(got) != 1 || len(jobsOf(f.ports, KindWithdraw, engineA)) != 1 {
+		t.Fatalf("a repeated withdrawal of a withdrawn generation made runs %+v and Jobs %+v", got, jobsOf(f.ports, KindWithdraw, engineA))
+	}
+
+	requireOK(t, f.admin.Withdraw(f.ctx, marked, true))
+	f.tick()
+	if got := runs(marked); len(got) != 1 || got[0].Chain != base.ChainID || got[0].State != "done" ||
+		len(jobsOf(f.ports, KindWithdraw, engineA)) != 1 {
+		t.Fatalf("a generation that both indexes mark left withdraw runs %+v and Jobs %+v; want one done run with chain %s and no Job",
+			got, jobsOf(f.ports, KindWithdraw, engineA), base.ChainID)
+	}
+}
+
 func TestRetirementWaitsForEveryBuildBeforeDailyCollection(t *testing.T) {
 	f := setup(t)
 	f.add(false, engineA, engineB)

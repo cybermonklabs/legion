@@ -476,13 +476,22 @@ func notFound(err error) error {
 	return err
 }
 
+// Withdraw makes one withdraw run of the generation, with no chain until the scheduler finds the
+// index that holds the generation. An open run with the same key already asks for it, and a done
+// one means that the generation is withdrawn.
 func (a *Admin) Withdraw(ctx context.Context, generation string, test bool) error {
 	generation = strings.ToLower(generation)
 	if !idPattern.MatchString(generation) {
 		return fmt.Errorf("%w: expected generation UUID", ErrInvalid)
 	}
+	key := "withdraw:" + generation
 	return a.write(ctx, test, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `insert into codegraph_withdrawals (test, generation, requested_at) values ($1, $2, $3) on conflict do nothing`, test, generation, a.now())
+		var asked bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from codegraph_runs where test = $1 and work_key = $2 and state in ('open', 'done'))`,
+			test, key).Scan(&asked); err != nil || asked {
+			return err
+		}
+		_, err := insertRun(ctx, tx, JobRequest{Kind: KindWithdraw, Test: test, Generation: generation}, key, a.now())
 		return err
 	})
 }

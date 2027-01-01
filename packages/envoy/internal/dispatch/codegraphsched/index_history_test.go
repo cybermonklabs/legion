@@ -570,8 +570,8 @@ func TestRegionalIndexVerificationCoversMaintenance(t *testing.T) {
 			}
 			if operation == "withdrawal" {
 				var finished bool
-				requireOK(t, f.db.QueryRow(f.ctx, `select finished_at is not null from codegraph_withdrawals
-					where test and generation = $1`, generation).Scan(&finished))
+				requireOK(t, f.db.QueryRow(f.ctx, `select state = 'done' from codegraph_runs
+					where test and kind = 'withdraw' and work_key = $1`, "withdraw:"+generation).Scan(&finished))
 				if !finished {
 					t.Fatal("a completed withdrawal should remain recorded after the halt")
 				}

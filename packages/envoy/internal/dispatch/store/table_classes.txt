@@ -95,7 +95,6 @@ codegraph_index_watermarks server repositories
 codegraph_lists server repositories
 codegraph_runs server repositories
 codegraph_sources server repositories
-codegraph_withdrawals server repositories
 comment_block_refs link repositories
 comment_block_state project content
 comment_block_texts project content

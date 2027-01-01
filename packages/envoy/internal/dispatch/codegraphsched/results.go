@@ -471,9 +471,6 @@ func finishAuxiliary(ctx context.Context, tx pgx.Tx, chain chainState, attempt a
 			set retired_at = $3, next_gc_at = $4, gc_stopped = false, retirement_run_id = $5
 			where test = $1 and chain_id = $2`, request.Test, request.ChainID, now, now.Add(gcInterval), attempt.runID)
 		return err
-	case KindWithdraw:
-		_, err := tx.Exec(ctx, `update codegraph_withdrawals set finished_at = $3 where test = $1 and generation = $2`, request.Test, request.Generation, now)
-		return err
 	case KindBucketGC:
 		if request.Engine.State == Retired && request.RetirementRunID != "" &&
 			state[0].Readable && state[1].Readable && state[0].Empty && state[1].Empty {

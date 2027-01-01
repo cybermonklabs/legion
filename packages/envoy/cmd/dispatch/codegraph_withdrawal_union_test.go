@@ -554,8 +554,8 @@ func TestCodegraphWithdrawJobStillChecksEachBucketForItsMark(t *testing.T) {
 	}
 	if name == "" {
 		var dump string
-		_ = rig.db.QueryRow(ctx, `select coalesce((select json_agg(w)::text from codegraph_withdrawals w), '') || ' RUNS ' ||
-			coalesce((select json_agg(json_build_object('kind', r.kind, 'state', r.state, 'outcome', r.outcome, 'next', r.next_attempt_at))::text from codegraph_runs r), '') || ' ATTEMPTS ' ||
+		_ = rig.db.QueryRow(ctx, `select 'RUNS ' ||
+			coalesce((select json_agg(json_build_object('kind', r.kind, 'key', r.work_key, 'chain', r.chain_id, 'state', r.state, 'outcome', r.outcome, 'next', r.next_attempt_at))::text from codegraph_runs r), '') || ' ATTEMPTS ' ||
 			coalesce((select json_agg(json_build_object('job', a.job_name, 'created', a.job_created_at, 'finished', a.finished_at, 'outcome', a.outcome))::text from codegraph_attempts a), '')`).Scan(&dump)
 		t.Fatalf("the withdrawal of %s marked only in Central started no withdraw Job: %s", receiptGenWest, dump)
 	}

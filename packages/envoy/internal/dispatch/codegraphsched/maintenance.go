@@ -276,20 +276,22 @@ func enqueueAuxiliary(ctx context.Context, tx pgx.Tx, request JobRequest, key st
 }
 
 type withdrawal struct {
+	runID      string
 	test       bool
 	generation string
-	chainID    string
 }
 
+// scheduleWithdrawals gives each open withdraw run that has no chain the chain whose index holds
+// its generation. The scheduler then starts that run like any other, and retries it until it is done.
 func (s *Scheduler) scheduleWithdrawals(ctx context.Context, now time.Time) error {
-	rows, err := s.db.Query(ctx, `select test, generation::text, coalesce(chain_id::text, '')
-		from codegraph_withdrawals where finished_at is null and (not $1 or test) order by requested_at, generation`, s.testOnly)
+	rows, err := s.db.Query(ctx, `select run_id::text, test, request->>'Generation' from codegraph_runs
+		where kind = 'withdraw' and state = 'open' and chain_id is null and (not $1 or test) order by created_at, run_id`, s.testOnly)
 	if err != nil {
 		return err
 	}
 	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (withdrawal, error) {
 		var w withdrawal
-		err := row.Scan(&w.test, &w.generation, &w.chainID)
+		err := row.Scan(&w.runID, &w.test, &w.generation)
 		return w, err
 	})
 	if err != nil {
@@ -305,22 +307,15 @@ func (s *Scheduler) scheduleWithdrawals(ctx context.Context, now time.Time) erro
 }
 
 func (s *Scheduler) scheduleWithdrawal(ctx context.Context, request withdrawal, now time.Time) error {
-	key := "withdraw:" + request.generation
-	var open bool
-	if err := s.db.QueryRow(ctx, `select exists (select 1 from codegraph_runs where test = $1 and work_key = $2 and state = 'open')`, request.test, key).Scan(&open); err != nil || open {
+	var chainID string
+	err := s.db.QueryRow(ctx, `select r.chain_id::text from codegraph_runs r join codegraph_attempts a using (run_id)
+		where r.test = $1 and r.kind in ('full','update') and (
+			a.result->'pods' @> jsonb_build_array($2::text) or exists (
+				select 1 from jsonb_each(coalesce(nullif(a.result->'buckets', 'null'::jsonb), '{}'::jsonb)) b
+				where b.value->>'entry' = $2))
+		order by a.created_at limit 1`, request.test, request.generation).Scan(&chainID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
-	}
-	chainID := request.chainID
-	if chainID == "" {
-		err := s.db.QueryRow(ctx, `select r.chain_id::text from codegraph_runs r join codegraph_attempts a using (run_id)
-			where r.test = $1 and r.kind in ('full','update') and (
-				a.result->'pods' @> jsonb_build_array($2::text) or exists (
-					select 1 from jsonb_each(coalesce(nullif(a.result->'buckets', 'null'::jsonb), '{}'::jsonb)) b
-					where b.value->>'entry' = $2))
-			order by a.created_at limit 1`, request.test, request.generation).Scan(&chainID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
 	}
 	chains, err := readChains(ctx, s.db, `where c.test = $1 and (nullif($2, '') is null or c.chain_id::text = $2)`, request.test, chainID)
 	if err != nil {
@@ -338,19 +333,14 @@ func (s *Scheduler) scheduleWithdrawal(ctx context.Context, request withdrawal, 
 			continue
 		}
 		return errors.Join(errors.Join(errs...), writeTenant(ctx, s.db, request.test, func(tx pgx.Tx) error {
-			updated, err := tx.Exec(ctx, `update codegraph_withdrawals set chain_id = $3 where test = $1 and generation = $2
-				and finished_at is null and (chain_id is null or chain_id = $3)`, request.test, request.generation, chain.ID)
-			if err != nil || updated.RowsAffected() == 0 {
-				return err
-			}
-			if bothMarked(state, request.generation) {
-				_, err := tx.Exec(ctx, `update codegraph_withdrawals set finished_at = $3 where test = $1 and generation = $2`, request.test, request.generation, now)
-				return err
-			}
 			job := chain.request(KindWithdraw)
 			job.Generation = request.generation
-			_, err = enqueueAuxiliary(ctx, tx, job, key, now)
-			return err
+			updated, err := tx.Exec(ctx, `update codegraph_runs set chain_id = $2, request = $3
+				where run_id = $1 and state = 'open' and chain_id is null`, request.runID, chain.ID, job)
+			if err != nil || updated.RowsAffected() == 0 || !bothMarked(state, request.generation) {
+				return err
+			}
+			return endRun(ctx, tx, request.runID, "done", "already withdrawn", now)
 		}))
 	}
 	return errors.Join(errs...)

@@ -90,20 +90,9 @@ create table codegraph_attempts (
 );
 create unique index codegraph_attempts_open_run on codegraph_attempts (run_id) where finished_at is null;
 
-create table codegraph_withdrawals (
-    test boolean not null references codegraph_lists (test),
-    generation uuid not null,
-    chain_id uuid,
-    requested_at timestamptz not null,
-    finished_at timestamptz,
-    primary key (test, generation),
-    foreign key (test, chain_id) references codegraph_chains (test, chain_id)
-);
-
 grant select (test, revision) on codegraph_lists to dispatch_reader;
 grant select (test, repository_id, repo, default_branch, enabled, authorization_only, fault) on codegraph_sources to dispatch_reader;
 grant select (test, hash, release, archive_sha256, engine_json, settings, state, version, activated_at, retire_at) on codegraph_engines to dispatch_reader;
 grant select (chain_id, test, repository_id, engine_hash, due_version, covered_version, last_run_sequence, last_success_at, last_error, state, next_gc_at, retired_at, gc_stopped) on codegraph_chains to dispatch_reader;
 grant select (run_id, test, chain_id, work_key, run_sequence, kind, request, created_at, next_attempt_at, finished_at, state, outcome) on codegraph_runs to dispatch_reader;
 grant select (run_id, attempt_number, job_name, request, created_at, job_created_at, finished_at, outcome, result) on codegraph_attempts to dispatch_reader;
-grant select (test, generation, chain_id, requested_at, finished_at) on codegraph_withdrawals to dispatch_reader;

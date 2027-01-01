@@ -1183,7 +1183,6 @@ var RowSecurityClasses = RowSecurityList{
 	"codegraph_lists":                        {Class: RowSecurityOpen},
 	"codegraph_runs":                         {Class: RowSecurityOpen},
 	"codegraph_sources":                      {Class: RowSecurityOpen},
-	"codegraph_withdrawals":                  {Class: RowSecurityOpen},
 	"delivery_rank_order_wakes":              {Class: RowSecurityOpen},
 	"issue_close_requests":                   {Class: RowSecurityOpen},
 	"issue_continuation_keys":                {Class: RowSecurityOpen},

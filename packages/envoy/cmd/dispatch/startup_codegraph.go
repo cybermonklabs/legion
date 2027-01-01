@@ -185,8 +185,7 @@ func logCodegraphStartupCatalog(ctx context.Context, database *store.Pool) {
 		    and not exists (select 1 from codegraph_engines)
 		    and not exists (select 1 from codegraph_chains)
 		    and not exists (select 1 from codegraph_runs)
-		    and not exists (select 1 from codegraph_attempts)
-		    and not exists (select 1 from codegraph_withdrawals)`).Scan(&empty)
+		    and not exists (select 1 from codegraph_attempts)`).Scan(&empty)
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch codegraph bases: could not read the startup catalog", "error", err)
 		return

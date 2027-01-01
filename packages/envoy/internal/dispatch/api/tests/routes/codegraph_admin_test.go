@@ -682,6 +682,27 @@ func TestCodegraphOperatorRoutesKeepTestRowsSeparate(t *testing.T) {
 	}
 }
 
+// The withdrawal route makes one withdraw run, with no chain until the scheduler finds the index
+// that holds the generation, and a repeated request makes no second run.
+func TestCodegraphWithdrawalRouteMakesOneWithdrawRun(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Admins: []string{"alice"}, CodegraphOwnerProject: "CGB", GithubTestOptions: codegraphFixtureGitHub(t),
+	})
+	apitest.CreateTestProject(t, handler, "CGB")
+	const generation = "8e38ed3c-89e4-49d0-9dd8-136b13c6ea31"
+	for range 2 {
+		answer := apitest.DispatchRequest(t, handler, "POST", "/api/v2/codegraph-withdrawals", codegraphWithdrawal{Generation: generation, Test: true}, "alice")
+		assertCodegraphStatus(t, answer, http.StatusNoContent)
+	}
+	runs := apitest.CountRows(t, database, "select count(*) from codegraph_runs where kind = 'withdraw'")
+	asked := apitest.CountRows(t, database, `select count(*) from codegraph_runs where test and kind = 'withdraw'
+		and work_key = $1 and chain_id is null and state = 'open'`, "withdraw:"+generation)
+	if runs != 1 || asked != 1 {
+		t.Fatalf("two withdrawal requests made %d withdraw runs, %d of them open for %s without a chain; want one", runs, asked, generation)
+	}
+}
+
 func TestCodegraphSourceEnrollmentRequiresLiveGitHubIdentityEvenWithBranch(t *testing.T) {
 	t.Parallel()
 	upstream := codegraphIdentityGitHub(t, func(w http.ResponseWriter, r *http.Request) {
