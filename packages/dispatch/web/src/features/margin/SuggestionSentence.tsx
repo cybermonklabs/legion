@@ -13,12 +13,11 @@ import {
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import { linkText } from "../../theme/shell-classes";
-import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildProjectPath, inConversationTree } from "../refs/page-routes";
 import { ReferenceHostIs } from "../refs/reference-host";
-import { commentInDocument, documentAddress } from "../refs/routes";
+import { commentInDocument, documentAddress, OPEN_IN_DOCUMENT } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { type MarkedSentence, useDocumentOpen } from "./open-sentences";
 import type { MarginOwner } from "./useMarginItems";
@@ -101,7 +100,7 @@ export function SuggestionDocumentLink({
   if (open || address === undefined) return null;
   return (
     <Link className={className} to={page === "outline" ? inConversationTree(address) : address}>
-      {ASK_LINK_WORDS.open_in_document}
+      {OPEN_IN_DOCUMENT}
     </Link>
   );
 }

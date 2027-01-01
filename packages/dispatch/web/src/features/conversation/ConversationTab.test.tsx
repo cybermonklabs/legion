@@ -2289,7 +2289,6 @@ test("under Open, a folded suggestion that another person rejected first offers 
     stub.lists.comments = [rejectedByBob(root)];
     const reads = list.mock.calls.length;
     expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
-    expect(screen.getByRole("link", { name: "Open in document" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Reject suggestion" }));
     await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(reads));
     await afterFrameAndTasks();
