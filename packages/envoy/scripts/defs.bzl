@@ -50,10 +50,6 @@ dispatch_release_build: builds the pinned source archive and frozen Bun install 
 bazel/dispatch_release_sources.bzl. The build uses only those files and the repository's
 verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
 
-dispatch_release_listener_build: the listener and COMMIT from the same pinned source, built offline
-by build-dispatch-build.sh --listener --archive. Each kind has its own action command, so changing one
-leaves the other build cached.
-
 dispatch_release_fetch: downloads the three as one published archive and checks its SHA-256. Its
 output stays packed, and an action that reads it unpacks it in its own work directory
 (UNPACK_RELEASE).
@@ -88,7 +84,6 @@ load(
     ":release_builds.bzl",
     _dispatch_release_build = "dispatch_release_build",
     _dispatch_release_fetch = "dispatch_release_fetch",
-    _dispatch_release_listener_build = "dispatch_release_listener_build",
     _dispatch_release_member = "dispatch_release_member",
     _dispatch_release_source = "dispatch_release_source",
     _dispatch_tree_build = "dispatch_tree_build",
@@ -360,6 +355,5 @@ dispatch_release_member = _dispatch_release_member
 
 dispatch_release_build = _dispatch_release_build
 
-dispatch_release_listener_build = _dispatch_release_listener_build
 
 dispatch_tree_build = _dispatch_tree_build

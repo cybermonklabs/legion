@@ -147,8 +147,7 @@ _NO_DATABASE = {
     "tags": ["resources:memory:4000"],
 }
 
-# The tests of release 1 of the move of the messages to the comments. //packages/envoy/internal/dispatch/api/tests:api_release_one_test
-# runs them all, and release 2 deletes them by these groups.
+# The tests of the comments that were messages. //packages/envoy/internal/dispatch/api/tests:api_release_one_test runs them all.
 _MOVED_POST_GROUPS = [
     "release_one_acceptances_and_answer_routes",
     "release_one_agent_lists",
@@ -251,7 +250,6 @@ _PARTS = {
         "one_list_main_documents",
         "one_list_main_issues",
         "one_list_main_keywords",
-        "one_list_main_messages",
         "one_list_order",
         "one_list_pages",
         "one_list_private_full",
