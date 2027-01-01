@@ -828,6 +828,23 @@ _PARTS = {
     )
     for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["document_refusals_%d" % part for part in range(1, 5)] + ["held_refusals_%d" % part for part in range(1, 5)] + ["sight_walk_%d" % part for part in range(1, 13)] + ["limited_walk_%d" % part for part in range(1, 13)]
 } | {
+    # These run plain because the race detector makes them too slow, and no other target runs their tests.
+    "scratch_inventory_%d_test" % part: _part(
+        ["scratch_inventory_%d" % part],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = [
+            "cpu:6",
+            "resources:memory:9600",
+        ],
+        tools = [
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
+    )
+    for part in range(1, 4)
+} | {
     # Each test keeps three servers and their databases until it ends, so two run at one time: four
     # fill the room that a small test's PostgreSQL has in /dev/shm.
     "keyed_writes_%d_test" % part: _part(

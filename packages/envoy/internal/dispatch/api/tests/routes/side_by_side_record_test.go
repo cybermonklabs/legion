@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -174,7 +175,7 @@ var sideBySideUnsettled = func() map[string]string {
 		"/api/v1/artifacts/{id}/_test/outside-schema": "its write leaves a document outside the Proof schema",
 	} {
 		why += ", which this build never settles, so no settle of its world after it would end"
-		unsettled[http.MethodPost+" "+pattern], unsettled[http.MethodPost+" "+core.TestHookV2PatternForTest(pattern)] = why, why
+		unsettled[http.MethodPost+" "+pattern], unsettled[http.MethodPost+" "+issues.TestHookV2PatternForTest(pattern)] = why, why
 	}
 	return unsettled
 }()
