@@ -9,13 +9,19 @@ bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
 single_version_override(
     module_name = "gazelle",
     patch_strip = 1,
-    patches = ["//bazel/patches:gazelle-order-importpaths.patch"],
+    patches = [
+        "//bazel/patches:gazelle-order-importpaths.patch",
+        "//bazel/patches:gazelle-tools-no-srcs-check.patch",
+    ],
 )
 
 single_version_override(
     module_name = "hermetic_cc_toolchain",
     patch_strip = 1,
-    patches = ["//bazel/patches:hermetic_cc_toolchain-zig-0.17.1.patch"],
+    patches = [
+        "//bazel/patches:hermetic_cc_toolchain-zig-0.17.1.patch",
+        "//bazel/patches:hermetic_cc_toolchain-one-sdk-extraction.patch",
+    ],
 )
 
 zig_toolchains = use_extension("@hermetic_cc_toolchain//toolchain:ext.bzl", "toolchains")
