@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -86,7 +87,7 @@ func TestTheStatusChangeComesFromPolicy(t *testing.T) {
 	}
 
 	var forms []string
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range apptest.Table(false) {
 		if route.StatusChangeForm {
 			forms = append(forms, route.Method+" "+route.Pattern)
 		}

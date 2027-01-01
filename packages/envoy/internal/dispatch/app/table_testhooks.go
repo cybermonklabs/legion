@@ -15,10 +15,15 @@ func MountTableForTest(registries core.RouteRegistriesForTest) func(api.RouteMux
 	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
 		table := Modules()
 		for index, name := range []string{core.ModuleAPI, core.ModuleV1Legacy} {
-			table[index] = Module{Name: name, Bindings: func(deps core.Deps) []core.Route {
-				return api.RegistryRoutesForTest(deps, registries, name)
+			table[index] = Module{Name: name, Build: func(deps core.Deps) Built {
+				return Built{Rows: api.RegistryRoutesForTest(deps, registries, name)}
 			}}
 		}
-		return api.RegisterWithForTest(mux, lifetime, composedDeps(table, deps), registries)
+		var served *api.ServerForTest
+		Build(table, deps).mount(mux, lifetime, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
+			served = api.RegisterWithForTest(mux, lifetime, deps, registries)
+			return api.ServerBackgroundForTest(served)
+		})
+		return served
 	}
 }

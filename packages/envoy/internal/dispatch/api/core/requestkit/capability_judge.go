@@ -77,14 +77,14 @@ type StandInQueryer struct {
 }
 
 func (q StandInQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if q.names(args) {
+	if q.Names(args) {
 		return core.RefusedRow{Err: ErrStepReadsStandIn}
 	}
 	return q.Tx.QueryRow(ctx, sql, args...)
 }
 
 func (q StandInQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if q.names(args) {
+	if q.Names(args) {
 		return nil, ErrStepReadsStandIn
 	}
 	return q.Tx.Query(ctx, sql, args...)
@@ -92,14 +92,14 @@ func (q StandInQueryer) Query(ctx context.Context, sql string, args ...any) (pgx
 
 func (q StandInQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	for _, queued := range batch.QueuedQueries {
-		if q.names(queued.Arguments) {
+		if q.Names(queued.Arguments) {
 			return core.RefusedBatch{Err: ErrStepReadsStandIn}
 		}
 	}
 	return q.Tx.SendBatch(ctx, batch)
 }
 
-func (q StandInQueryer) names(args []any) bool {
+func (q StandInQueryer) Names(args []any) bool {
 	return slices.ContainsFunc(args, func(arg any) bool {
 		if pointed, held := arg.(*string); held && pointed != nil {
 			arg = *pointed

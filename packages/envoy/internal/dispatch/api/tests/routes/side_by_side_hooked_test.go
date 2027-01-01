@@ -3,15 +3,15 @@
 package routes_test
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"net/http"
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // A world with test hooks writes its documents through a document service of its own
@@ -21,7 +21,7 @@ import (
 func TestTheSettleAfterAHookWaitsForTheHookedDocumentService(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
-	callerHookedDocuments(t, served, &deps, database)
+	callerfixture.CallerHookedDocuments(t, served, &deps, database)
 	watched := slices.ContainsFunc(testserver.QuietServersOn(database.Pool.Config().ConnConfig.Database), func(quiet *testserver.QuietServer) bool {
 		return quiet.Documents != nil && api.ServerDepsForTest(served).Docs == quiet.Documents
 	})

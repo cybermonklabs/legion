@@ -200,7 +200,7 @@ func TestAnUnansweredTestHookCallNamesNoneOfItsFailuresWords(t *testing.T) {
 	fanout := api.NewTestHookFanoutForTest(api.TestHookFanoutFieldsForTest{Server: testserver.DirectServer(core.Deps{})})
 	const disconnect = "/api/v1/live/_test/disconnect"
 	hooked := apptest.ReadOnlyTable()
-	for _, pattern := range []string{disconnect, core.TestHookV2PatternForTest(disconnect)} {
+	for _, pattern := range []string{disconnect, issues.TestHookV2PatternForTest(disconnect)} {
 		t.Run(pattern, func(t *testing.T) {
 			index := slices.IndexFunc(hooked, func(route core.ApiRouteForTest) bool {
 				return route.Method == http.MethodPost && route.Pattern == pattern
