@@ -222,6 +222,8 @@ const GoingRowMovedWordsForTest = goingRowMovedWords
 
 var GoingRowPartsForTest = goingRowParts
 
+const GoingRowBegunWordsForTest = goingRowBegunWords
+
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
 const GoingRowUnknownWordsForTest = goingRowUnknownWords

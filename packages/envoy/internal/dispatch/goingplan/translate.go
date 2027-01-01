@@ -27,13 +27,15 @@ type Lookups struct {
 // Call describes a request; Translate never sends it. A nil Body means no body. Keyed says the
 // route keeps its answer under an Idempotency-Key, so the request may be sent again under the key
 // it was first sent with. IfMatch is the ETag the request sends as If-Match, where its route takes
-// one.
+// one. Outside says its route acts outside the database before its transaction commits
+// (goingapi.Declared).
 type Call struct {
 	Method  string
 	Path    string
 	Body    json.RawMessage
 	Keyed   bool
 	IfMatch string
+	Outside bool
 }
 
 // Translate prepares a row's call. The runner must substitute the keys of successfully created,

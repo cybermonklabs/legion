@@ -194,6 +194,7 @@ func goingAPIOperations(
 		Beyond:        route.Going.Beyond,
 		Edits:         route.Going.Edits,
 		Evented:       route.Going.Evented,
+		Outside:       route.Going.Outside,
 		Copied:        goingAPICopied(route.Going.Copied),
 		Leaves:        route.Going.Leaves,
 		Unfilled:      route.Going.Unfilled,

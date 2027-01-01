@@ -1777,7 +1777,7 @@ func TestEverySourceOfAProjectImportsItsOwnHeadAndComponents(t *testing.T) {
 	importer, database := newImporterFixture(t, fake)
 	addSource(t, database, fake, infraRepo, commitInfraOne, infraFiles())
 
-	results, err := importer.SyncProject(ctx, "CORE")
+	results, err := importer.SyncProject(ctx, "CORE", nil)
 	if err != nil || len(results) != 2 {
 		t.Fatalf("sync CORE: %d results, err %v; want both sources", len(results), err)
 	}
@@ -1810,7 +1810,7 @@ func TestEverySourceOfAProjectImportsItsOwnHeadAndComponents(t *testing.T) {
 	}
 
 	trees, blobs := fake.reads()
-	results, err = importer.SyncProject(ctx, "CORE")
+	results, err = importer.SyncProject(ctx, "CORE", nil)
 	if err != nil || len(results) != 2 {
 		t.Fatalf("second sync of CORE: %d results, err %v", len(results), err)
 	}
@@ -1836,7 +1836,7 @@ func TestOneSourcesFailedImportKeepsEverySourcesProjection(t *testing.T) {
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, database := newImporterFixture(t, fake)
 	addSource(t, database, fake, infraRepo, commitInfraOne, infraFiles())
-	if _, err := importer.SyncProject(ctx, "CORE"); err != nil {
+	if _, err := importer.SyncProject(ctx, "CORE", nil); err != nil {
 		t.Fatalf("first sync: %v", err)
 	}
 	attachToCore(t, database, "api", "infra-db")
@@ -1845,7 +1845,7 @@ func TestOneSourcesFailedImportKeepsEverySourcesProjection(t *testing.T) {
 	fake.commit = commitBroken
 	fake.files = map[string]string{"api.md": "x\n", "API.md": "duplicate\n"}
 	for range 2 {
-		results, err := importer.SyncProject(ctx, "CORE")
+		results, err := importer.SyncProject(ctx, "CORE", nil)
 		if err != nil || len(results) != 2 {
 			t.Fatalf("sync CORE: %d results, err %v", len(results), err)
 		}
@@ -1873,7 +1873,7 @@ func TestACollidingComponentIDFailsTheImportingSourceAndNamesTheHolder(t *testin
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, database := newImporterFixture(t, fake)
 	addSource(t, database, fake, infraRepo, commitInfraOne, infraFiles())
-	if _, err := importer.SyncProject(ctx, "CORE"); err != nil {
+	if _, err := importer.SyncProject(ctx, "CORE", nil); err != nil {
 		t.Fatalf("first sync: %v", err)
 	}
 	before := projectionState(t, database)
@@ -1992,7 +1992,7 @@ func TestAnIDAnotherSourceImportsRevivesItsAttachment(t *testing.T) {
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, database := newImporterFixture(t, fake)
 	addSource(t, database, fake, infraRepo, commitInfraOne, infraFiles())
-	if _, err := importer.SyncProject(ctx, "CORE"); err != nil {
+	if _, err := importer.SyncProject(ctx, "CORE", nil); err != nil {
 		t.Fatalf("first sync: %v", err)
 	}
 	attachToCore(t, database, "server")
@@ -2091,11 +2091,11 @@ func TestSyncProjectLeavesOutASourceDeletedMidCall(t *testing.T) {
 	}
 	importer := NewImporter(database, client, events.NewBroker())
 
-	results, err := importer.SyncProject(ctx, "CORE")
+	results, err := importer.SyncProject(ctx, "CORE", nil)
 	if err != nil || len(results) != 1 || results[0].Err != nil || results[0].Source.Repo != archRepo {
 		t.Fatalf("sync CORE = %+v, err %v; want legion/arch's import alone", results, err)
 	}
-	if _, err := importer.SyncProject(ctx, "BARE"); !errors.Is(err, ErrNoSource) {
+	if _, err := importer.SyncProject(ctx, "BARE", nil); !errors.Is(err, ErrNoSource) {
 		t.Fatalf("sync a project with no source: err %v, want ErrNoSource", err)
 	}
 }
