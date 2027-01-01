@@ -64,7 +64,7 @@ func TestCommentListMarkScopeMigrationDownAndUpPreserveMarksAndDistinguishBuffer
 		if i > 0 {
 			first = 1025
 		}
-		growScopeUnrelatedComments(t, database, first, size)
+		growScopeUnrelatedComments(t, database.Pool.Exec, first, size)
 		down(false)
 		repaired := measureScopeMarkBuffers(t, database)
 		repairedRead := requireScopeCalls(t, database, []string{scopeCommentID(1)}, scopeCycleMarks())
