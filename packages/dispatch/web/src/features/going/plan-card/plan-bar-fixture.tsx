@@ -230,7 +230,7 @@ export function standInServer({
     }) as typeof api.nameGoingLine),
     spyOn(api, "send").mockImplementation((async (
       request: WriteRequest,
-      bounds?: { readonly key?: string }
+      bounds?: { readonly key?: string; readonly sent?: (request: WriteRequest) => void }
     ) => {
       sent.push({
         body: request.body,
@@ -238,6 +238,7 @@ export function standInServer({
         method: request.method,
         path: request.path,
       });
+      bounds?.sent?.(request);
       return answer(request.method, request.path, request.body);
     }) as typeof api.send),
     spyOn(api, "get").mockImplementation(((
