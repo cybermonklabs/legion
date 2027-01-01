@@ -31,14 +31,14 @@ function pointWith(folded: readonly string[], live: string | null = null) {
   );
   items.set("line:1", { id: "line:1", parent: LATER });
   items.set("line:2", { id: "line:2", parent: null });
-  const { result, unmount } = renderHook(() => useTreePoint(held, items, live, READER.id));
+  const { result, unmount } = renderHook(() => useTreePoint(held, items, live, READER.id, true));
   const { here, marks } = result.current;
   unmount();
   return { here, marks: Object.fromEntries(marks) };
 }
 
 test("the point is one row, and each drawn row above it carries its mark only while the point is folded away", () => {
-  expect(hereOf(tree(), READER.id)).toBe(ASK);
+  expect(hereOf(tree(), READER.id, true)).toBe(ASK);
   expect(pointWith([])).toEqual({ here: ASK, marks: { [ASK]: "here" } });
   expect(pointWith([REPLY])).toEqual({ here: ASK, marks: { [POST]: "path", [REPLY]: "path" } });
   expect(pointWith([POST])).toEqual({ here: ASK, marks: { [POST]: "path" } });

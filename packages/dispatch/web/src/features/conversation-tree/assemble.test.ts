@@ -11,7 +11,6 @@ import {
   hereOf,
   isOpenQuestion,
   isRemoved,
-  landingOf,
   rowIdOf,
   rowKindOf,
   type TreeRow,
@@ -507,10 +506,11 @@ test("the issue as the read's parent is the top of the tree, and a node under a 
   expect(tree.rows.get(R1)).toMatchObject({ depth: 3, parent: ANSWER });
 });
 
-test("you are here, by R7: the first open question that waits on the reader in the tree's order, where a waiting proposal is no question, else the newest act", () => {
+test("you are here: what waits on the reader in the branch they wrote in last, else what waits anywhere, newest first, else the newest", () => {
   const nodes = underTheIssue();
   const tree = assembleTree(nodes);
-  expect(hereOf(tree, READER.id), "a waiting proposal took the place of the newest act").toBe(R1);
+  expect(hereOf(tree, READER.id, true)).toBe(R1);
+  expect(hereOf(tree, READER.id, false)).toBe(R1);
   const other = treeNode({
     id: IDS.q2,
     kind: "ask",
@@ -519,11 +519,11 @@ test("you are here, by R7: the first open question that waits on the reader in t
     text: "A question in another branch.",
   });
   const two = assembleTree([...nodes, other]);
-  expect(hereOf(two, READER.id)).toBe(rowIdOf("ask", IDS.q2));
-  expect(hereOf(two, "someone-else")).toBe(rowIdOf("ask", IDS.q2));
+  expect(hereOf(two, READER.id, true)).toBe(R1);
+  expect(hereOf(two, "someone-else", true)).toBe(rowIdOf("ask", IDS.q2));
   const settled = assembleTree(withState(nodes, IDS.r1, { state: "settled" }));
-  expect(hereOf(settled, READER.id)).toBe(R1);
-  expect(hereOf(assembleTree([]), READER.id)).toBe(undefined);
+  expect(hereOf(settled, READER.id, true)).toBe(R1);
+  expect(hereOf(assembleTree([]), READER.id, true)).toBe(undefined);
 });
 
 test("a question that is gone, or answered, no longer waits on the reader, and its branch in the map no longer waits", () => {
@@ -603,7 +603,7 @@ test("a question the reader asked never waits on the reader and is not where she
   expect(askedBy(row, READER.id)).toBe(true);
   expect(waitsOnReader(row, true, READER.id)).toBe(false);
   expect(waitsOnReader(row, true, "someone-else")).toBe(true);
-  expect(hereOf(tree, READER.id)).toBe(other);
+  expect(hereOf(tree, READER.id, true)).toBe(other);
   const waiting = (reader: string) =>
     treeMap(tree, true, reader)
       .filter((entry) => entry.waiting)
@@ -806,20 +806,9 @@ function branches(withNearer: boolean): ConversationNode[] {
     : [top, asked, reply, mine, elsewhere];
 }
 
-test("you are here and the landing, by R7: the first waiting question in the tree's order, not the one nearest the reader's last row nor the newest; with none, the landing is the first row and you are here the newest act", () => {
-  for (const withNearer of [true, false]) {
-    const tree = assembleTree(branches(withNearer));
-    expect(hereOf(tree, READER.id)).toBe(rowIdOf("ask", IDS.q1));
-    expect(landingOf(tree, READER.id)).toBe(rowIdOf("ask", IDS.q1));
-  }
-  const none = assembleTree(
-    branches(true).map((node) =>
-      node.kind === "ask" ? answered(node, { at: "2026-12-20T09:00:00Z" }) : node
-    )
-  );
-  expect(landingOf(none, READER.id)).toBe(POST);
-  expect(hereOf(none, READER.id)).toBe(rowIdOf("ask", IDS.q2));
-  expect(landingOf(assembleTree([]), READER.id)).toBe(undefined);
+test("you are here: in the reader's own branch the waiting row nearest her last row, and never a nearer one in another branch", () => {
+  expect(hereOf(assembleTree(branches(true)), READER.id, true)).toBe(rowIdOf("ask", IDS.r1));
+  expect(hereOf(assembleTree(branches(false)), READER.id, true)).toBe(rowIdOf("ask", IDS.q1));
 });
 
 test("the map and a row's first line read a link to another row of the tree as that row's words, and leave an address of no row as it is", () => {
@@ -918,13 +907,22 @@ test("times that differ below a millisecond keep their order: a post made just b
   expect(tree.rows.get(ANSWER)?.children).toEqual([rowIdOf("comment", IDS.reply2)]);
 });
 
-test("you are here reads times below a millisecond, whatever number of digits each has, where no question waits", () => {
-  const post = (id: string, made_at: string) =>
-    treeNode({ author: [AGENT], id, kind: "comment", made_at, text: "A note." });
+test("you are here reads times below a millisecond, whatever number of digits each has", () => {
+  const post = (id: string, made_at: string, author = AGENT) =>
+    treeNode({ author: [author], id, kind: "comment", made_at, text: "A note." });
+  const ask = (id: string, made_at: string) =>
+    treeNode({ id, kind: "ask", made_at, text: "A question?" });
   const later = "2026-12-20T11:00:00.123789Z";
   const earlier = "2026-12-20T11:00:00.123Z";
   const newest = assembleTree([post(IDS.reply1, later), post(IDS.reply2, earlier)]);
-  expect(hereOf(newest, READER.id)).toBe(rowIdOf("comment", IDS.reply1));
-  const other = assembleTree([post(IDS.reply2, earlier), post(IDS.reply1, later)]);
-  expect(hereOf(other, READER.id)).toBe(rowIdOf("comment", IDS.reply1));
+  expect(hereOf(newest, READER.id, true)).toBe(rowIdOf("comment", IDS.reply1));
+  const waiting = assembleTree([ask(IDS.q1, later), ask(IDS.q2, earlier)]);
+  expect(hereOf(waiting, READER.id, true)).toBe(Q1);
+  const mine = assembleTree([
+    post(IDS.reply1, later, READER),
+    treeNode({ id: IDS.q1, kind: "ask", text: "Under the later." }, post(IDS.reply1, later)),
+    post(IDS.reply2, earlier, READER),
+    treeNode({ id: IDS.q2, kind: "ask", text: "Under the earlier." }, post(IDS.reply2, earlier)),
+  ]);
+  expect(hereOf(mine, READER.id, true)).toBe(Q1);
 });

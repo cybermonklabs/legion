@@ -159,7 +159,6 @@ export function useNodeActs({
   login,
   treeNow,
   forget,
-  onTakeAway,
   onUndone,
   unsavedWords,
   writeBack,
@@ -168,7 +167,6 @@ export function useNodeActs({
   readonly login: string | undefined;
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
-  readonly onTakeAway?: (rows: readonly string[]) => void;
   readonly onUndone?: (row: string) => void;
   readonly unsavedWords?: (row: string) => LineWords | undefined;
   readonly writeBack?: (row: string, text: string) => boolean;
@@ -258,11 +256,10 @@ export function useNodeActs({
 
   const send = useCallback(
     (press: Press) => {
-      if (press.act !== "accept" && press.act !== "reopen") onTakeAway?.(press.rows);
       hold(press.rows, true);
       mutate(press.step === undefined ? press : { ...press, step: stamp(press.step) });
     },
-    [hold, mutate, onTakeAway, stamp]
+    [hold, mutate, stamp]
   );
 
   const revisionOf = useCallback(
@@ -437,7 +434,6 @@ export function useNodeActs({
               method: "POST",
               path: `/api/v1/asks/${id}/resolve`,
             };
-      onTakeAway?.(rows);
       hold(rows, true);
       api
         .send(request, { key: crypto.randomUUID(), login })
@@ -450,7 +446,7 @@ export function useNodeActs({
           void readAgain();
         });
     },
-    [hold, login, note, onTakeAway, readAgain]
+    [hold, login, note, readAgain]
   );
 
   const undo = useCallback(() => {
