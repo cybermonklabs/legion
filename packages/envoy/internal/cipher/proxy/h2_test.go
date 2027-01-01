@@ -758,13 +758,7 @@ func TestACarriedCallOfAStoredValueEndsOnceItsGrantIsRefusedTenMinutesOn(t *test
 	r.grants.refuseValues(requests.ErrGrantNotLive)
 	fake.AwaitArmedAt(t, "the watch of the carried call", read.Add(tenMinutes))
 	fake.Set(read.Add(tenMinutes))
-	testwait.Until(t, "the boundary read to refresh values or the watch to finish its check", func() (int, bool) {
-		reads := r.grants.valueReads(testGrantID)
-		return reads, reads >= 2 || armedAt(fake, read.Add(2*tenMinutes)) > 0
-	})
-	if reads := r.grants.valueReads(testGrantID); reads != 2 {
-		t.Fatalf("AirlockValues ran %d times at ten minutes; want the initial read and one refresh", reads)
-	}
+	awaitValueReads(t, r, testGrantID, 2)
 	if err := streamEnd(t, "the stream to end once the watcher read its grant ten minutes after the read", reader); err == nil {
 		t.Fatalf("the stream ended with %v; want it cut by the proxy once the release checks refused its grant", err)
 	}
