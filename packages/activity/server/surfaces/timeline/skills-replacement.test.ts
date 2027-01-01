@@ -196,12 +196,15 @@ function sameConflict(displaced: HttpResult, absent: HttpResult, child: string, 
     expect(displaced.text).not.toContain(privateValue);
 }
 
-// Where an error was thrown: the first frame of its stack. A send-all failure line carries it, so
-// the test report still shows the code location of an unexpected exception (the report prints the
-// cause's inner errors without their frames).
+// Where an error was thrown: the first frame of its stack that gives a file position (line and
+// column), or else its first frame. A send-all failure line carries it, so the test report still
+// shows the code location of an unexpected exception (the report prints the cause's inner errors
+// without their frames). A built-in's frame, such as JSON.parse's "at parse (unknown)", gives no
+// position, so the line takes the frame of the code that called the built-in.
 function whereThrown(error: unknown): string {
   const stack = error instanceof Error ? error.stack : undefined;
-  const frame = stack?.split("\n").find((line) => /^\s+at /.test(line));
+  const frames = stack?.split("\n").filter((line) => /^\s+at /.test(line)) ?? [];
+  const frame = frames.find((line) => /:\d+:\d+\)?$/.test(line)) ?? frames[0];
   return frame === undefined ? "" : ` (${frame.trim()})`;
 }
 
@@ -1920,5 +1923,44 @@ test("Skills replacement scenario with send-all shows where each unexpected exce
     expect(frame).toContain("skills-replacement.test.ts:");
     expect(lines[index]).toContain("TypeError: ");
     expect(lines[index]).toContain(frame);
+  }
+});
+
+// A client whose every answer body is not JSON: JSON.parse throws a SyntaxError whose first stack
+// frame is the built-in's, with no file position.
+function notJson(thrown: unknown[]): Client {
+  return {
+    generation: "not-json",
+    async get() {
+      try {
+        return JSON.parse("<html>busy</html>");
+      } catch (error) {
+        thrown.push(error);
+        throw error;
+      }
+    },
+  };
+}
+
+test("Skills replacement scenario with send-all shows where its code called a built-in that threw", async () => {
+  const thrown: unknown[] = [];
+  const entry = requireValue(scenarios[0], "first scenario");
+  const error = await entry.run(notJson(thrown), "retained", { sendAll: true }).catch((e) => e);
+  expect(thrown.length).toBeGreaterThan(1);
+  const lines = error.message.split("\n").slice(1);
+  expect(lines).toHaveLength(thrown.length);
+  for (const [index, inner] of thrown.entries()) {
+    expect(inner).toBeInstanceOf(SyntaxError);
+    const frames = ((inner as Error).stack ?? "")
+      .split("\n")
+      .filter((line) => /^\s+at /.test(line));
+    expect(frames[0]).not.toMatch(/:\d+:\d+\)?$/);
+    const frame = requireValue(
+      frames.find((line) => /:\d+:\d+\)?$/.test(line)),
+      "file frame"
+    ).trim();
+    expect(frame).toContain("skills-replacement.test.ts:");
+    expect(lines[index]).toContain("SyntaxError: ");
+    expect(lines[index]).toContain(`(${frame})`);
   }
 });
