@@ -17,6 +17,9 @@ import (
 // with a first-run test attempt of status FAILED or TIMEOUT that passed there, with its output, is
 // flaky, and goes on main's failure document at the staging commit Commit, with the evidence of
 // the first run, FirstRun, and an owner read at the group's base, BaseSHA.
+// Actions is, for a flaky batch of a GitHub-tested staging, the Actions run and attempt whose failed
+// tests passed when the bot ran its failed jobs once more (StagingRerun); Run names the staging and
+// the push whose checks failed. It is zero for a batch of the build service.
 type MainFailureBatch struct {
 	ID       int64
 	Group    uuid.UUID
@@ -28,6 +31,7 @@ type MainFailureBatch struct {
 	FirstRun int
 	BaseSHA  string
 	Named    []string
+	Actions  GroupRun
 }
 
 type mainFailureRecords interface {

@@ -197,6 +197,43 @@ func TestMergeBotRerunsTheRunsBehindFailedChecks(t *testing.T) {
 		}
 	})
 
+	t.Run("a_flaky_test_goes_on_mains_record_with_its_run_and_attempt", func(t *testing.T) {
+		// Run 100's attempt 1 failed //pkg:x_test, and its rerun passed: the test is flaky. It goes
+		// on main's failure document once, at the staging commit, with the failed attempt as its
+		// evidence and an owner read at the staging's base.
+		r, _, f := gitHubRerunRig(t, mergebot.ModeStage)
+		var written []writtenMainFailures
+		r.b.Stagings = r.s.WithMainFailureWriter(func(_ context.Context, repo string, batch mergebot.MainFailureBatch, failures map[string]string) error {
+			written = append(written, writtenMainFailures{repo: repo, batch: batch, failures: maps.Clone(failures)})
+			return nil
+		})
+		r.steps(t, 4)
+		requireRerunPending(t, r, f, mergebot.StagingRerun{Run: 100, Attempt: 1})
+		if err := finishFailureRecords(t, r); err != nil || len(written) != 0 {
+			t.Fatalf("main failure writes before the rerun ended = %+v, %v; want none", written, err)
+		}
+		f.finish(100, greenStagingJobs())
+		s := r.steps(t, 4)
+		if s.Verdict != mergebot.StagingPassed || len(recoveryLeft(t, r)) != 0 {
+			t.Fatalf("staging = %+v; want a pass with no departure after the flaky test passed", s)
+		}
+		for range 2 {
+			if err := finishFailureRecords(t, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		evidence := "https://github.com/" + stagingRepo + "/actions/runs/100/attempts/1"
+		wrong := func(w writtenMainFailures) bool {
+			b := w.batch
+			return w.repo != stagingRepo || !b.Flaky || b.Actions != (mergebot.GroupRun{ID: 100, Attempt: 1}) || b.Run.Staging != s.ID || b.Run.Push != 1 ||
+				b.Commit != s.SHA || b.BaseSHA != s.BaseSHA || b.Group != s.Group || !maps.Equal(w.failures, map[string]string{testerReachedTarget: evidence})
+		}
+		if len(written) != 1 || slices.ContainsFunc(written, wrong) {
+			t.Fatalf("writes to main's failure document = %+v; want one flaky batch of run 100 attempt 1 at the staging commit %s, base %s, with %s for %s",
+				written, s.SHA, s.BaseSHA, evidence, testerReachedTarget)
+		}
+	})
+
 	t.Run("fails_again_splits_after_its_journal", func(t *testing.T) {
 		r, _, f := gitHubRerunRig(t, mergebot.ModeStage)
 		r.g.failures[100] = testerGitHubFailure(t, testerUnrelatedTarget)
