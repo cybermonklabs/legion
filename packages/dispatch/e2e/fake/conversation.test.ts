@@ -1,0 +1,479 @@
+import { afterEach, expect, test } from "bun:test";
+import type { Endpoint } from "./endpoint";
+import { issueState } from "./endpoints/issues";
+import {
+  CONVERSATION_SPEC,
+  conversationScenario,
+  CONVERSATION_IDS as IDS,
+  CONVERSATION_KEY as KEY,
+  withConversationIssue,
+} from "./scenarios/conversation";
+import { shellScenario } from "./scenarios/shell";
+import { type Fake, startFake } from "./server";
+import type { World } from "./world";
+
+interface Node {
+  readonly id: string;
+  readonly kind: string;
+  readonly state: string;
+  readonly text: string;
+  readonly under?: string;
+  readonly revision?: string;
+  readonly words_revision?: string;
+  readonly parent: { readonly id: string };
+}
+
+interface Running {
+  readonly fake: Fake;
+  readonly world: World;
+}
+
+const started: Fake[] = [];
+
+afterEach(async () => {
+  await Promise.all(started.splice(0).map((fake) => fake.stop()));
+});
+
+function launch(): Running {
+  const { endpoints, world } = conversationScenario();
+  return { fake: serve(endpoints, world), world };
+}
+
+function serve(endpoints: readonly Endpoint[], world: World): Fake {
+  const fake = startFake({ endpoints, log: () => {}, world });
+  started.push(fake);
+  return fake;
+}
+
+async function read(running: Running, path: string): Promise<Response> {
+  return fetch(`${running.fake.url}${path}`);
+}
+
+function send(running: Running, method: string, path: string, body: unknown): Promise<Response> {
+  return fetch(`${running.fake.url}${path}`, {
+    body: JSON.stringify(body),
+    headers: { "content-type": "application/json", origin: running.fake.url },
+    method,
+  });
+}
+
+async function nodes(running: Running): Promise<Node[]> {
+  const response = await read(running, `/api/v2/issues/${KEY}/tree?view=conversation`);
+  expect(response.status).toBe(200);
+  return ((await response.json()) as { nodes: Node[] }).nodes;
+}
+
+async function node(running: Running, id: string): Promise<Node | undefined> {
+  return (await nodes(running)).find((each) => each.id === id);
+}
+
+function ops(running: Running, ...given: readonly object[]): Promise<Response> {
+  return send(running, "POST", `/api/v2/issues/${KEY}/node-operations`, { ops: given });
+}
+
+async function refusal(response: Response): Promise<{ status: number; code: string }> {
+  const body = (await response.json()) as { code: string };
+  return { code: body.code, status: response.status };
+}
+
+function heldTheContract(running: Running, reads: number): void {
+  expect(running.fake.unanswered).toEqual([]);
+  expect(running.fake.offContract).toEqual([]);
+  expect(running.fake.checked()).toBeGreaterThanOrEqual(reads);
+}
+
+const requirement = (id: string) => `dispatch://requirement/${id}`;
+const check = (id: string) => `dispatch://check/${id}`;
+const ask = (id: string) => `dispatch://${KEY}/ask/${id}`;
+const comment = (id: string) => `dispatch://${KEY}/comment/${id}`;
+
+test("the Conversation holds each row of the seed in tree order", async () => {
+  const running = launch();
+
+  const seen = (await nodes(running)).map((each) => [
+    each.kind,
+    each.id,
+    each.state,
+    each.parent.id,
+  ]);
+
+  expect(seen).toEqual([
+    ["comment", IDS.personPost, "live", KEY],
+    ["comment", IDS.agentReply, "live", IDS.personPost],
+    ["comment", IDS.personReply, "live", IDS.agentReply],
+    ["ask", IDS.answered, "live", KEY],
+    ["requirement", IDS.proposed, "proposed", IDS.answered],
+    ["check", IDS.proposedCheck, "proposed", IDS.proposed],
+    ["requirement", IDS.settled, "settled", IDS.answered],
+    ["check", IDS.settledCheck, "settled", IDS.settled],
+    ["ask", IDS.open, "live", KEY],
+  ]);
+  heldTheContract(running, 1);
+});
+
+test("each read the issue's tabs make holds the contract", async () => {
+  const running = launch();
+  const paths = [
+    `/api/v2/issues/${KEY}/tree?view=conversation`,
+    `/api/v1/issues/${KEY}/asks?state=all`,
+    `/api/v1/issues/${KEY}/asks?state=open`,
+    `/api/v1/issues/${KEY}/asks?state=open&document=${CONVERSATION_SPEC}&include_issue_open=1`,
+    `/api/v1/asks/${IDS.answered}`,
+    `/api/v1/asks/${IDS.open}`,
+    `/api/v1/comments/${IDS.personPost}`,
+    `/api/v1/issues/${KEY}/subscribers`,
+    `/api/v1/issues/${KEY}/handoffs`,
+    `/api/v1/issues/${KEY}/results?results=standing&comparisons=none`,
+    `/api/v1/issues/${KEY}/coverage`,
+    `/api/v1/issues/${KEY}/decisions?view=spec-marks`,
+    "/api/v1/projects/CORE/architecture-sources",
+    `/api/v1/artifacts/${CONVERSATION_SPEC}/text`,
+    `/api/v2/artifacts/${CONVERSATION_SPEC}?include=blocks`,
+    `/api/v1/me/documents/${CONVERSATION_SPEC}/read`,
+    `/api/v1/reference-reads?read=${encodeURIComponent(`/api/v1/asks/${IDS.open}`)}`,
+  ];
+
+  const statuses = await Promise.all(
+    paths.map(async (path) => [path, (await read(running, path)).status])
+  );
+
+  expect(statuses).toEqual(paths.map((path) => [path, 200]));
+  heldTheContract(running, paths.length);
+});
+
+test("the tab reads no endpoint of this branch answers stay unanswered and named in the report", async () => {
+  const running = launch();
+  const paths = [
+    `/api/v1/issues/${KEY}/comments?artifact=${CONVERSATION_SPEC}&limit=100&order=activity`,
+    `/api/v1/issues/${KEY}/decisions`,
+  ];
+
+  for (const path of paths) expect((await read(running, path)).status).toBe(501);
+
+  expect(running.fake.unanswered.map((line) => line.split("?")[0]?.split(":")[0])).toEqual([
+    `GET /api/v1/issues/${KEY}/comments`,
+    `GET /api/v1/issues/${KEY}/decisions`,
+  ]);
+});
+
+test("the scenario lists one endpoint for each method and path, so it hides no shared endpoint", () => {
+  const endpoints = [...new Set(conversationScenario().endpoints)];
+  const seen = endpoints.map(({ method, path }) => `${method} ${path}`);
+
+  expect(seen.filter((entry, at) => seen.indexOf(entry) !== at)).toEqual([]);
+  expect(seen.filter((entry) => entry === "GET /api/v1/issues/{key}/asks")).toHaveLength(1);
+});
+
+test("the spec's read mark is kept and read back", async () => {
+  const running = launch();
+  const path = `/api/v1/me/documents/${CONVERSATION_SPEC}/read`;
+
+  const marked = await send(running, "PUT", path, { version: 1 });
+  const refused = await send(running, "PUT", path, { version: -1 });
+
+  expect(marked.status).toBe(200);
+  expect(await refusal(refused)).toEqual({ code: "INVALID_STATE", status: 400 });
+  expect(await (await read(running, path)).json()).toMatchObject({
+    artifact_id: CONVERSATION_SPEC,
+    version: 1,
+  });
+  heldTheContract(running, 2);
+});
+
+test("the asks read lists each question, and state=open the open one alone", async () => {
+  const running = launch();
+
+  const all = (await (await read(running, `/api/v1/issues/${KEY}/asks?state=all`)).json()) as {
+    id: string;
+  }[];
+  const open = (await (await read(running, `/api/v1/issues/${KEY}/asks?state=open`)).json()) as {
+    id: string;
+  }[];
+
+  expect(all.map((row) => row.id)).toEqual([IDS.answered, IDS.open]);
+  expect(open.map((row) => row.id)).toEqual([IDS.open]);
+});
+
+test("a post and a question land where the page put them in the next tree read", async () => {
+  const running = launch();
+
+  const post = await send(running, "POST", `/api/v2/issues/${KEY}/comments`, {
+    after: comment(IDS.personPost),
+    body: "Keep the colours the terminal uses.",
+    under: `dispatch://${KEY}`,
+  });
+  const question = await send(running, "POST", `/api/v2/issues/${KEY}/asks`, {
+    question: "Should the log show sizes?",
+    under: comment(IDS.personPost),
+  });
+
+  expect([post.status, question.status]).toEqual([201, 201]);
+  const posted = (await post.json()) as { id: string };
+  const asked = (await question.json()) as { id: string };
+  const order = (await nodes(running)).map((each) => [each.id, each.parent.id]);
+  expect(order.slice(0, 5)).toEqual([
+    [IDS.personPost, KEY],
+    [IDS.agentReply, IDS.personPost],
+    [IDS.personReply, IDS.agentReply],
+    [asked.id, IDS.personPost],
+    [posted.id, KEY],
+  ]);
+  heldTheContract(running, 3);
+});
+
+test("an answer shows in the next read, and a second answer needs the first one's time", async () => {
+  const running = launch();
+
+  const answered = await send(running, "POST", `/api/v1/asks/${IDS.open}/answer`, {
+    selected: ["A week"],
+  });
+  const again = await send(running, "POST", `/api/v1/asks/${IDS.open}/answer`, {
+    selected: ["A day"],
+  });
+
+  expect(answered.status).toBe(200);
+  expect(await refusal(again)).toEqual({ code: "ASK_CLOSED", status: 409 });
+  const after = (await (
+    await read(running, `/api/v1/issues/${KEY}/asks?state=open`)
+  ).json()) as unknown[];
+  expect(after).toEqual([]);
+  const tree = (await node(running, IDS.open)) as Node & { answer?: { selected: string[] } };
+  expect(tree.answer?.selected).toEqual(["A week"]);
+  expect(tree.words_revision).toBeUndefined();
+  heldTheContract(running, 3);
+});
+
+test("a node operation writes text, a move, a settle and a new requirement", async () => {
+  const running = launch();
+  const before = (await node(running, IDS.proposed)) as Node;
+
+  const written = await ops(
+    running,
+    {
+      node: requirement(IDS.proposed),
+      op: "text",
+      revision: before.revision,
+      text: "A failed run stays first.",
+    },
+    { node: requirement(IDS.proposed), op: "settle" },
+    { node: ask(IDS.open), op: "move", under: comment(IDS.personPost) },
+    {
+      kind: "requirement",
+      op: "create",
+      text: "The log keeps a finished run a week.",
+      under: ask(IDS.answered),
+    }
+  );
+
+  expect(written.status).toBe(200);
+  const answer = (await written.json()) as { nodes: { address: string; state: string }[] };
+  expect(answer.nodes.map((each) => each.state)).toEqual(["settled", "settled", "live", "settled"]);
+  const tree = await nodes(running);
+  const proposed = tree.find((each) => each.id === IDS.proposed);
+  expect([proposed?.text, proposed?.state]).toEqual(["A failed run stays first.", "settled"]);
+  const made = tree.find((each) => each.text === "The log keeps a finished run a week.");
+  expect(made?.parent.id).toBe(IDS.answered);
+  const roots = tree.filter((each) => each.parent.id === KEY).map((each) => each.id);
+  expect(roots).toEqual([IDS.personPost, IDS.answered]);
+  expect(tree.find((each) => each.id === IDS.open)?.parent.id).toBe(IDS.personPost);
+  heldTheContract(running, 3);
+});
+
+test("a stale revision is refused with NODE_CHANGED and writes nothing of the batch", async () => {
+  const running = launch();
+
+  const stale = await ops(
+    running,
+    { node: requirement(IDS.settled), op: "text", text: "Written first." },
+    { node: requirement(IDS.proposed), op: "settle", revision: "1" }
+  );
+
+  expect(await refusal(stale)).toEqual({ code: "NODE_CHANGED", status: 409 });
+  expect((await node(running, IDS.settled))?.text).toBe(
+    "Each line of the log names what moved and where it went."
+  );
+  expect((await node(running, IDS.proposed))?.state).toBe("proposed");
+  heldTheContract(running, 3);
+});
+
+test("a requirement with a standing check is not removed alone, and removing both rejects them", async () => {
+  const running = launch();
+
+  const alone = await ops(running, { node: requirement(IDS.proposed), op: "delete" });
+  const both = await ops(
+    running,
+    { node: check(IDS.proposedCheck), op: "delete" },
+    { node: requirement(IDS.proposed), op: "delete" }
+  );
+
+  expect(await refusal(alone)).toEqual({ code: "REQUIREMENT_HAS_CHECKS", status: 409 });
+  expect(both.status).toBe(200);
+  const tree = await nodes(running);
+  expect(tree.filter((each) => each.state === "rejected").map((each) => each.id)).toEqual([
+    IDS.proposed,
+    IDS.proposedCheck,
+  ]);
+  heldTheContract(running, 3);
+});
+
+test("the node's state settles a proposal and refuses gone on a requirement", async () => {
+  const running = launch();
+  const path = (id: string) =>
+    `/api/v2/issues/${KEY}/nodes/${encodeURIComponent(requirement(id))}/state`;
+
+  const settled = await send(running, "PUT", path(IDS.proposed), { state: "settled" });
+  const gone = await send(running, "PUT", path(IDS.settled), { state: "gone" });
+
+  expect(settled.status).toBe(200);
+  expect(await settled.json()).toMatchObject({ previous: "proposed" });
+  expect(await refusal(gone)).toEqual({ code: "NODE_STATE_NOT_WRITABLE", status: 409 });
+  expect((await node(running, IDS.proposed))?.state).toBe("settled");
+  heldTheContract(running, 3);
+});
+
+test("a post's words change, a stale words revision is refused, and a removed post leaves its reply", async () => {
+  const running = launch();
+  const before = (await node(running, IDS.personPost)) as Node;
+
+  const edited = await send(running, "PATCH", `/api/v1/comments/${IDS.personPost}`, {
+    body: "The sync log is hard to read.",
+    words_revision: before.words_revision,
+  });
+  const stale = await send(running, "PATCH", `/api/v1/comments/${IDS.personPost}`, {
+    body: "Again.",
+    words_revision: before.words_revision,
+  });
+  const removed = await fetch(`${running.fake.url}/api/v2/comments/${IDS.personReply}`, {
+    headers: { origin: running.fake.url },
+    method: "DELETE",
+  });
+  const removedRoot = await fetch(`${running.fake.url}/api/v2/comments/${IDS.personPost}`, {
+    headers: { origin: running.fake.url },
+    method: "DELETE",
+  });
+
+  expect(edited.status).toBe(200);
+  expect(await refusal(stale)).toEqual({ code: "NODE_CHANGED", status: 409 });
+  expect([removed.status, removedRoot.status]).toEqual([200, 200]);
+  const tree = await nodes(running);
+  expect(tree.find((each) => each.id === IDS.personPost)).toMatchObject({
+    state: "deleted",
+    text: "",
+  });
+  expect(tree.some((each) => each.id === IDS.personReply)).toBe(false);
+  expect(tree.find((each) => each.id === IDS.agentReply)?.parent.id).toBe(IDS.personPost);
+  heldTheContract(running, 4);
+});
+
+test("a question taken back is withdrawn and drops out of the tree", async () => {
+  const running = launch();
+
+  const edited = await send(running, "PATCH", `/api/v2/asks/${IDS.open}`, {
+    question: "How long should a run stay?",
+  });
+  const retracted = await send(running, "POST", `/api/v1/asks/${IDS.open}/resolve`, {
+    kind: "retracted",
+    reason: "Asked on the wrong issue.",
+  });
+
+  expect([edited.status, retracted.status]).toEqual([200, 200]);
+  expect(await node(running, IDS.open)).toBeUndefined();
+  heldTheContract(running, 3);
+});
+
+function setStatus(running: Running, status: string): Promise<Response> {
+  return send(running, "PATCH", `/api/v1/issues/${KEY}`, { status });
+}
+
+test("a closed issue refuses a question and a node operation, and takes a post", async () => {
+  const running = launch();
+  expect((await setStatus(running, "done")).status).toBe(200);
+
+  const question = await send(running, "POST", `/api/v2/issues/${KEY}/asks`, {
+    question: "Reopen?",
+    under: `dispatch://${KEY}`,
+  });
+  const operation = await ops(running, { node: requirement(IDS.proposed), op: "settle" });
+  const post = await send(running, "POST", `/api/v2/issues/${KEY}/comments`, {
+    body: "Closed for now.",
+    under: `dispatch://${KEY}`,
+  });
+
+  expect(await refusal(question)).toEqual({ code: "ISSUE_CLOSED", status: 409 });
+  expect(await refusal(operation)).toEqual({ code: "ISSUE_CLOSED", status: 409 });
+  expect(post.status).toBe(201);
+  const tree = (await (
+    await read(running, `/api/v2/issues/${KEY}/tree?view=conversation`)
+  ).json()) as {
+    may_write: boolean;
+    nodes: Node[];
+  };
+  expect(tree.may_write).toBe(false);
+  expect(tree.nodes.at(-1)?.text).toBe("Closed for now.");
+  heldTheContract(running, 5);
+});
+
+test("closing withdraws the open question, and reopening opens it again", async () => {
+  const running = launch();
+  const openAsks = async () =>
+    (
+      (await (await read(running, `/api/v1/issues/${KEY}/asks?state=open`)).json()) as {
+        id: string;
+      }[]
+    ).map((row) => row.id);
+
+  await setStatus(running, "done");
+  const closed = (await node(running, IDS.open)) as Node & { resolution?: { kind: string } };
+  const whileClosed = await openAsks();
+  const answer = await send(running, "POST", `/api/v1/asks/${IDS.open}/answer`, {
+    selected: ["A day"],
+  });
+  await setStatus(running, "backlog");
+  const reopened = (await node(running, IDS.open)) as Node & { resolution?: unknown };
+
+  expect(closed.resolution?.kind).toBe("withdrawn");
+  expect(closed.words_revision).toBeUndefined();
+  expect(whileClosed).toEqual([]);
+  expect(await refusal(answer)).toEqual({ code: "ASK_CLOSED", status: 409 });
+  expect(reopened.resolution).toBeUndefined();
+  expect(await openAsks()).toEqual([IDS.open]);
+  expect((await node(running, IDS.answered)) as Node & { resolution?: unknown }).not.toHaveProperty(
+    "resolution"
+  );
+  heldTheContract(running, 6);
+});
+
+test("each write the fake takes is one event of the issue, and a read or a refused write is none", async () => {
+  const running = launch();
+  const seq = () => issueState(running.world, KEY)?.lastSeq;
+  const before = seq();
+
+  await nodes(running);
+  const afterRead = seq();
+  await send(running, "POST", `/api/v2/issues/${KEY}/comments`, {
+    body: "One.",
+    under: `dispatch://${KEY}`,
+  });
+  await ops(running, { node: requirement(IDS.proposed), op: "settle" });
+  await ops(running, { node: requirement(IDS.proposed), op: "settle" });
+
+  expect(afterRead).toBe(before);
+  expect(seq()).toBe((before ?? 0) + 2);
+});
+
+test("each world starts from the seed, also where two worlds share the endpoints", async () => {
+  const first = launch();
+  await ops(first, { node: requirement(IDS.proposed), op: "settle" });
+  const shared = conversationScenario();
+  const one = { fake: serve(shared.endpoints, shared.world), world: shared.world };
+  await ops(one, { node: requirement(IDS.proposed), op: "settle" });
+
+  const second = launch();
+  const other = withConversationIssue(shellScenario().world);
+  const two = { fake: serve(shared.endpoints, other), world: other };
+
+  expect((await node(first, IDS.proposed))?.state).toBe("settled");
+  expect((await node(one, IDS.proposed))?.state).toBe("settled");
+  expect((await node(second, IDS.proposed))?.state).toBe("proposed");
+  expect((await node(two, IDS.proposed))?.state).toBe("proposed");
+});

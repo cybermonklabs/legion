@@ -22,6 +22,10 @@ an edit to `web/src` redraws the open page in about a second. The fake answers f
 `e2e/fake/scenarios/` (`--scenario <name>`; `shell` by default) with the same endpoints the
 stubbed browser rows use. It answers a request it does not model with 501 and lists it, with any
 answer the API contract does not hold, at the `/__fake/report` address it prints.
+`--scenario conversation` opens one issue's Conversation with posts, questions, requirements and
+checks. Its writes show on the page and in the next read, from state held in memory until the
+fake restarts. The fake sends no live event after a write, so a change shows in a second tab
+only after that tab reads again.
 
 A scenario lists its endpoints in order, and the first one whose method and path take a request
 answers it, even where that endpoint then refuses the request's query. To answer with a
