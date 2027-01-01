@@ -580,6 +580,53 @@ func TestSays(t *testing.T) {
 	h.expect("another value of a variable by which the runtime goes", all...)
 }
 
+// TestWhatTheCompilerDecidesCountsForTheFunctionInWhichItStands changes a function that no test runs, so that the compiler puts a variable of its
+// caller on the heap.
+func TestWhatTheCompilerDecidesCountsForTheFunctionInWhichItStands(t *testing.T) {
+	code := func(report, more string) string {
+		return `package m
+
+var kept *int
+
+//go:noinline
+func report(p *int) { ` + report + ` }
+
+//go:noinline
+func work(n int) int {
+	x := n * 2
+	if n > 1000 {
+		report(&x)
+	}
+	return x
+}
+` + more + `
+func other(n int) int {
+	if n > 1000 {
+		report(new(int))
+	}
+	return n
+}
+`
+	}
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m.go":   code("println(*p)", ""),
+		"m_test.go": `package m
+
+import "testing"
+
+func TestAllocates(t *testing.T) { t.Log(testing.AllocsPerRun(10, func() { work(3) }), kept == nil) }
+func TestOther(t *testing.T)     { t.Log("other") }
+`,
+	})
+	h.run()
+	h.expectTests("nothing")
+	h.write("m.go", code("println(*p + 1)", "// Two more\n// lines.\n"))
+	h.expectTests("another text in code that did not run")
+	h.write("m.go", code("kept = p", ""))
+	h.expectTests("a function that keeps what it gets", "m TestAllocates")
+}
+
 func TestWhatOnlySaysWhereSomethingIsStartsNothing(t *testing.T) {
 	outside := t.TempDir()
 	here, there := filepath.Join(outside, "hosts"), filepath.Join(outside, "words")

@@ -71,8 +71,9 @@ type Record struct {
 	Numbers map[string]string `json:"numbers,omitempty"`
 }
 
-// Of makes a Program of the analysis of its source and of the packages that start in the built one, in their order (Started).
-func Of(b *analysis.Binary, started []string) (*Program, error) {
+// Of makes a Program of the analysis of its source, of the packages that start in the built one, in their order (Started), and of what the
+// compiler decided in each line.
+func Of(b *analysis.Binary, started []string, decided []flags.Decision) (*Program, error) {
 	p := &Program{Unknown: b.Unknown, Build: b.Build, Code: make(map[string]string, len(b.Uses)), Tests: map[string][]string{}}
 	p.stand(b)
 	runs, at := map[string]bool{}, make(map[string]int32, len(b.Uses))
@@ -82,6 +83,7 @@ func Of(b *analysis.Binary, started []string) (*Program, error) {
 			runs[u.ID] = true
 		}
 	}
+	p.decide(decided)
 	packages := []string{b.Path, b.Path + "_test"}
 	for _, test := range b.Tests {
 		for _, path := range packages {
@@ -145,6 +147,30 @@ func Of(b *analysis.Binary, started []string) (*Program, error) {
 	}
 	p.Start, p.StartByUse = hash(every), hash(used)
 	return p, nil
+}
+
+// decide makes what the compiler decided in a declaration a part of its code.
+func (p *Program) decide(all []flags.Decision) {
+	said := map[string][]string{}
+	var nowhere []string
+	for _, one := range all {
+		found := false
+		for _, s := range p.at[one.File] {
+			if s.from <= one.Line && one.Line <= s.to {
+				said[s.id] = append(said[s.id], one.Text)
+				found = true
+			}
+		}
+		if !found {
+			nowhere = append(nowhere, one.Text)
+		}
+	}
+	for id, texts := range said {
+		p.Code[id] = hash(append([]string{"decided", p.Code[id]}, texts...))
+	}
+	if len(nowhere) > 0 {
+		p.Build = hash(append([]string{"decided", p.Build}, nowhere...))
+	}
 }
 
 // reach holds what start-up code can have used so far. Go gives a variable its value before the code that names it runs, and not before

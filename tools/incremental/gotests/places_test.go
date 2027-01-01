@@ -106,7 +106,6 @@ func TestAllThatAProcessSeesOfAPlaceCounts(t *testing.T) {
 		"ownlinklist": {`"os"; "path/filepath"`, `here, _ := filepath.Abs("d"); t.Chdir(t.TempDir()); os.Symlink(here, "d"); all, err := filepath.Glob("d/*"); t.Log(len(all), err)`, "", text("d/a", ""), text("d/b", ""), false},
 		"ownlinkfile": {`"os"; "path/filepath"`, `here, _ := filepath.Abs("d"); at := t.TempDir(); os.Symlink(here, at+"/x"); os.Symlink("x", at+"/y"); text, err := os.ReadFile(at + "/y/../d/a"); t.Log(text, err)`, "",
 			text("d/a", "one"), text("d/a", "two"), false},
-		"hardlink": {`"os"`, `at := t.TempDir() + "/x"; t.Log(os.Link("word.txt", at)); text, err := os.ReadFile(at); t.Log(text, err)`, "", word, text("word.txt", "two"), false},
 		// A name in a directory that was opened before the process went to another one.
 		"listedlater": {`"os"`, `d, _ := os.Open("d"); defer d.Close(); t.Chdir("e"); all, err := d.Readdir(-1); t.Log(all[0].Size(), err)`, "", each(text("d/a", "one"), text("e/a", "")), text("d/a", "longer"), false},
 		"rootlater":   {`"os"`, `d, _ := os.OpenRoot("d"); defer d.Close(); t.Chdir("e"); text, err := d.ReadFile("a"); t.Log(text, err)`, "", each(text("d/a", "one"), text("e/a", "")), text("d/a", "two"), false},
@@ -181,8 +180,8 @@ func TestSays(t *testing.T) { all, err := fs.Glob(data, "testdata/*.in"); t.Log(
 	for name := range cases {
 		want = append(want, "m/"+name+" TestSays")
 	}
-	h.expect("nothing", want...)
-	h.expect("no change")
+	h.expectTests("nothing", want...)
+	h.expectTests("no change")
 	change(func(c seen) func(string) error { return c.after })
 	h.write("embeds/testdata/b.in", "")
 	want = slices.DeleteFunc(want, func(unit string) bool {
@@ -190,7 +189,16 @@ func TestSays(t *testing.T) { all, err := fs.Glob(data, "testdata/*.in"); t.Log(
 		return cases[name].serves
 	})
 	want = append(want, "m/program TestOther", "m/programlooked TestOther")
-	h.expect("all changes", want...)
+	h.expectTests("all changes", want...)
+}
+
+// expectTests is expect for the processes of tests alone. Each program that changed runs beside them.
+func (h *host) expectTests(what string, units ...string) {
+	h.t.Helper()
+	slices.Sort(units)
+	if ran := slices.DeleteFunc(h.run(), func(unit string) bool { return strings.HasPrefix(unit, "program ") }); !slices.Equal(ran, units) {
+		h.t.Errorf("after %s these tests ran: %q, want %q", what, ran, units)
+	}
 }
 
 // shifted moves the code of the test down by a line.
@@ -211,16 +219,19 @@ func sorted(all map[string]seen) (names []string) {
 	return names
 }
 
-// TestWhatNobodyCanHearIsNeverKept has a name that no question can hold, and a child that nobody hears. It also changes the directory for temporary files, and a variable whose name shared a place with another
-// one in a table that went by the name alone.
+// TestWhatNobodyCanHearIsNeverKept has a name that no question can hold, a child that nobody hears, and a file to which a test gives one more
+// name, which the engine takes for a change while the test ran. It also changes the directory for temporary files, and a variable whose name
+// shared a place with another one in a table that went by the name alone.
 func TestWhatNobodyCanHearIsNeverKept(t *testing.T) {
 	const first, second = "8yn0iYCKYHlIj4-BwPqk", "GReLUrM4wMqfg9yzV3KQ"
 	test := func(imports, says string) string {
 		return fmt.Sprintf("package m\n\nimport (\"testing\"; %s)\n\nfunc TestSays(t *testing.T) { %s }\n", imports, says)
 	}
 	h := newHost(t, map[string]string{
-		"go.mod":        "module example.com/m\n\ngo 1.26\n",
-		"odd/m_test.go": test(`"os"`, `_, err := os.ReadFile("caf\xe9.txt"); t.Log(err)`),
+		"go.mod":         "module example.com/m\n\ngo 1.26\n",
+		"hard/word.txt":  "one",
+		"hard/m_test.go": test(`"os"`, `at := t.TempDir() + "/x"; t.Log(os.Link("word.txt", at)); text, err := os.ReadFile(at); t.Log(text, err)`),
+		"odd/m_test.go":  test(`"os"`, `_, err := os.ReadFile("caf\xe9.txt"); t.Log(err)`),
 		"child/m_test.go": `package m
 
 import ("fmt"; "os"; "os/exec"; "testing")
@@ -247,10 +258,10 @@ func TestSays(t *testing.T) {
 	})
 	h.pattern = "./..."
 	h.env = append(h.env, second+"=one", "TMPDIR="+t.TempDir())
-	h.expect("nothing", "m/child TestSays", "m/odd TestSays", "m/temp TestSays", "m/two TestSays")
-	h.expect("no change", "m/child TestSays", "m/odd TestSays")
+	h.expectTests("nothing", "m/child TestSays", "m/hard TestSays", "m/odd TestSays", "m/temp TestSays", "m/two TestSays")
+	h.expectTests("no change", "m/child TestSays", "m/hard TestSays", "m/odd TestSays")
 	h.env = append(h.env, second+"=two")
-	h.expect("another value", "m/child TestSays", "m/odd TestSays", "m/two TestSays")
+	h.expectTests("another value", "m/child TestSays", "m/hard TestSays", "m/odd TestSays", "m/two TestSays")
 	h.env = append(h.env, "TMPDIR="+t.TempDir())
-	h.expect("another directory for temporary files", "m/child TestSays", "m/odd TestSays", "m/temp TestSays")
+	h.expectTests("another directory for temporary files", "m/child TestSays", "m/hard TestSays", "m/odd TestSays", "m/temp TestSays")
 }

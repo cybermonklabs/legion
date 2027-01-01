@@ -31,6 +31,8 @@ type binary struct {
 	// content is the digest of the file (contentOf).
 	content string
 	doubt   string
+	// decided is what the compiler decided in the project's own code.
+	decided []flags.Decision
 }
 
 // errUnbuilt is how the unit of a program ends that was not built. What the compiler said is shown before.
@@ -66,7 +68,7 @@ func (p *plugin) build(ctx context.Context, of listed) (*binary, error) {
 	if err != nil {
 		return nil, err
 	}
-	if a.code, err = groups.Of(a.source, started); err != nil {
+	if a.code, err = groups.Of(a.source, started, b.decided); err != nil {
 		return nil, err
 	}
 	// The unit of the program can have been kept, and then its record is from the files as they were when the engine looked, which is
@@ -88,22 +90,29 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		return nil, err
 	}
 	b := &binary{file: filepath.Join(at, path.Base(of.Path)+".test"), tables: tables}
-	test := func(env []string, program string, more ...string) error {
+	test := func(env []string, program string, more ...string) (string, error) {
 		args := slices.Concat([]string{"test", "-c", "-vet=off", "-buildvcs=false", "-o", b.file}, more, p.options.args(), []string{of.Path})
-		_, err := commandWith(ctx, env, p.root, program, args...)
-		return err
+		_, said, err := commandSaid(ctx, env, p.root, program, args...)
+		return said, err
 	}
 	program, env := tables.Go()
+	if os.Getenv("GOGC") == "" {
+		// The compiler and the linker collect half as often, which takes a tenth less processor time. Without what a debugger reads, they still need no more
+		// memory than go test.
+		env = append(slices.Clip(env), "GOGC=200")
+	}
 	// go test leaves out what only a debugger reads, and go test -c does not. The names of the symbols stay, because one of them says what starts.
-	if err := test(env, program, "-overlay="+overlay, "-ldflags=-w", "-gcflags=all=-dwarf=false"); err != nil {
+	said, err := test(env, program, append(flags.Compile(source), "-overlay="+overlay, "-ldflags=-w")...)
+	if err != nil {
 		// The copies with flags have other names and columns, so what somebody reads comes from a build of the files themselves.
-		if plain := test(nil, "go"); plain != nil {
+		if _, plain := test(nil, "go"); plain != nil {
 			err = plain
 		} else {
 			err = fmt.Errorf("it compiles, and its copy with flags does not, which is a fault of this plug-in:\n%w", err)
 		}
 		return nil, unbuilt{err}
 	}
+	b.decided = tables.Decided(said)
 	if b.content, err = contentOf(ctx, p.root, b.file); err != nil {
 		return nil, err
 	}

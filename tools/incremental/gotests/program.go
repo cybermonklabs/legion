@@ -209,6 +209,13 @@ func restsOn(root string, b *analysis.Binary, settings map[string]string) (rests
 			}
 		}
 		add("dir", p.Dir)
+		if len(p.CgoFiles)+len(p.Others) > 0 {
+			complete = "the C compiler and the assembler can read files for " + p.Path + " that nobody lists"
+		}
+		if p.Path == b.Path && p.Name == "main" {
+			// The go command gives this profile to the compiler for each package of the program.
+			add("file", filepath.Join(p.Dir, "default.pgo"))
+		}
 		rest(own(kindHeads, within(root, p.Dir)))
 		for _, file := range slices.Concat(p.GoFiles, p.Others) {
 			add("file", file)
@@ -245,6 +252,12 @@ func restsOn(root string, b *analysis.Binary, settings map[string]string) (rests
 	upwards("go.mod")
 	if os.Getenv("GOWORK") == "" {
 		upwards("go.work")
+	}
+	if _, file, ok := strings.Cut(settings["GOFLAGS"], "-pgo="); ok {
+		if file, _, _ = strings.Cut(file, " "); !filepath.IsAbs(file) {
+			file = filepath.Join(root, file)
+		}
+		add("file", file)
 	}
 	if strings.Contains(settings["GOFLAGS"], "-modfile") {
 		complete = "GOFLAGS names a module file of its own, which is not listed"

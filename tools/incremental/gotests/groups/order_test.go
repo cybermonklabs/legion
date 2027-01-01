@@ -664,7 +664,7 @@ func (w *startWorld) build() (*groups.Program, *flags.Tables, string, error) {
 	if err != nil {
 		return nil, nil, "", err
 	}
-	p, err := groups.Of(b, started)
+	p, err := groups.Of(b, started, nil)
 	if err == nil && p.Unknown != "" {
 		err = errors.New(p.Unknown)
 	}
@@ -681,7 +681,7 @@ func (w *startWorld) build() (*groups.Program, *flags.Tables, string, error) {
 		source  *analysis.Binary
 		started []string
 	}{{&less, started}, {b, slices.Sorted(slices.Values(started))}} {
-		if w.blind[i], err = groups.Of(one.source, one.started); err != nil {
+		if w.blind[i], err = groups.Of(one.source, one.started, nil); err != nil {
 			return nil, nil, "", err
 		}
 		w.blind[i].Unknown = ""

@@ -97,6 +97,8 @@ type plugin struct {
 	skip *regexp.Regexp
 	// where are the variables and the files that only say where something is, such as a server or this machine.
 	where []string
+	// goRoot is the directory of the Go that builds here.
+	goRoot func() string
 	// left counts the processes of this run that asked for one of them, by its name.
 	left map[string]int
 	// shard and shards choose one of several parts of the groups, for machines that share the work.
@@ -267,6 +269,13 @@ func run() error {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	p.commit = sync.OnceValue(func() string { return commitOf(ctx, p.root) })
+	p.goRoot = sync.OnceValue(func() string {
+		at, err := command(ctx, p.root, "go", "env", "GOROOT")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gotests:", err)
+		}
+		return at
+	})
 	p.askBazel(ctx, strings.Fields(*bazelFlags), bazelRunner)
 	if *only {
 		units, err := p.list(ctx)
@@ -341,6 +350,7 @@ const (
 	kindTimes   = "times"
 	kindNumbers = "numbers"
 	kindWhere   = "where"
+	kindGo      = "go stands"
 )
 
 // own answers a question of the plug-in's own that rests on the tree.
@@ -376,7 +386,7 @@ func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error
 			}
 		case q.kind == "own" && q.of == kindLimits:
 			answers[i] = p.limits()
-		case q.kind == "own" && (q.of == kindStands || q.of == kindTimes || q.of == kindNumbers || q.of == kindWhere):
+		case q.kind == "own" && (q.of == kindStands || q.of == kindTimes || q.of == kindNumbers || q.of == kindWhere || q.of == kindGo):
 			answers[i] = p.stands(q.of, q.name)
 		case q.kind == "own" && q.of == kindMade:
 			if by, err := p.madeAnswer(ctx, q.name); err != nil {
@@ -587,6 +597,12 @@ func command(ctx context.Context, dir, name string, args ...string) (string, err
 
 // commandWith gives the command these variables too.
 func commandWith(ctx context.Context, env []string, dir, name string, args ...string) (string, error) {
+	out, _, err := commandSaid(ctx, env, dir, name, args...)
+	return out, err
+}
+
+// commandSaid also gives what the command printed beside its output.
+func commandSaid(ctx context.Context, env []string, dir, name string, args ...string) (said, beside string, err error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), env...)
@@ -595,9 +611,9 @@ func commandWith(ctx context.Context, env []string, dir, name string, args ...st
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("%s %s: %w\n%s%s", name, args[0], err, out, stderr.String())
+		return "", "", fmt.Errorf("%s %s: %w\n%s%s", name, args[0], err, out, stderr.String())
 	}
-	return strings.TrimSpace(string(out)), nil
+	return strings.TrimSpace(string(out)), stderr.String(), nil
 }
 
 // endsWithAll gives a program a process group of its own, so that what it started ends with it.

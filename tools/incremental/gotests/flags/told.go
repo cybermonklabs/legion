@@ -50,7 +50,9 @@ func legionStarts(name string, attr *ProcAttr) {
 	legionHears("O", name)
 	const where = "` + DirVariable + `="
 	if attr != nil {
-		legionHears("W", attr.Dir)
+		if legionHears("S", attr.Dir); attr.Dir != "" && name != "" && name[0] != '/' {
+			legionHears("O", attr.Dir+"/"+name)
+		}
 		for _, one := range attr.Env {
 			if len(one) > len(where) && one[:len(where)] == where {
 				return
@@ -153,7 +155,7 @@ type Said struct {
 // Ask is what a process asked of the file system or of its variables. By is the number of the process, and 0 is the first one. The verb is one
 // of those in the test log of package testing, or one more:
 //   - getenv is for a variable, stat for a file or directory that it looked at or changed, and open for one that it opened.
-//   - chdir is for a directory that it went to, begins for the one in which a child began, and starts for one in which it started a program.
+//   - chdir is for a directory that it went to, and begins for the one in which a child began.
 //   - hides is for a program that it started without the variable that says where to write, so that nobody hears that one even if it could
 //     say what it uses.
 //   - link is for a link that it made. Linked takes the name apart.
@@ -178,7 +180,7 @@ const (
 	Numbers = "numbers"
 )
 
-var verbs = map[byte]string{'S': "stat", 'O': "open", 'C': "chdir", 'D': "begins", 'W': "starts", 'H': "hides", 'M': "link"}
+var verbs = map[byte]string{'S': "stat", 'O': "open", 'C': "chdir", 'D': "begins", 'H': "hides", 'M': "link"}
 
 // hook is a statement for one function of a package of Go's own, made of the names of its receiver, its parameters and its results.
 type hook struct {
@@ -211,6 +213,7 @@ var allHooks = []hook{
 		}
 		return fmt.Sprintf(`defer func() { legionLine("L", %s, %s) }(); `, names[0], names[1]), nil
 	}},
+	{"runtime", "", "GOROOT", false, with(`legionHears("E", "GOROOT"); `)},
 	{"runtime", "", "Stack", true, func(fn *ast.FuncDecl) (string, error) {
 		names, err := namesOf(fn.Type.Params, 2)
 		if err != nil {
@@ -242,7 +245,11 @@ var allHooks = []hook{
 	{"syscall", "", "Rename", false, with(`legionHears("S", %[1]s); legionHears("O", %[2]s); `, params(2))},
 	{"syscall", "", "Link", false, with(`legionHears("O", %[1]s); legionHears("S", %[2]s); `, params(2))},
 	{"syscall", "", "Symlink", false, with(`legionHears("M", %[1]s+"`+`\x01`+`"+%[2]s); `, params(2))},
+	{"syscall", "", "Mknod", false, hearsFirst("S", 3)},
+	{"syscall", "", "Chown", false, hearsFirst("S", 3)},
+	{"syscall", "", "Lchown", false, hearsFirst("S", 3)},
 	{"syscall", "", "Connect", false, with("if at, ok := %[2]s.(*SockaddrUnix); ok { legionHears(\"S\", at.Name) }; ", params(2))},
+	{"syscall", "", "Bind", false, with("if at, ok := %[2]s.(*SockaddrUnix); ok { legionHears(\"S\", at.Name) }; ", params(2))},
 	{"syscall", "", "Chdir", false, with(`defer func() { if %[2]s == nil { legionHears("C", %[1]s) } else { legionHears("S", %[1]s) } }(); `, params(1), results(1))},
 	{"syscall", "", "Fchdir", false, with(`defer func() { if %[2]s == nil { legionHears("C", legionWhere()) } }(); `, params(1), results(1))},
 	{"syscall", "", "forkExec", false, with("legionStarts(%[1]s, %[3]s); ", params(3))},
@@ -251,8 +258,19 @@ var allHooks = []hook{
 	{"os", "fileStat", "ModTime", false, with(`legionHears("T", "` + Times + `"); `)},
 	{"os", "fileStat", "Sys", false, with(`legionHears("T", "` + Numbers + `"); `)},
 	{"os", "", "SameFile", false, with("legionSame(); ")},
-	// An os.Root says what it looks at, but not this.
+	// An os.Root says what it opens and looks at, but not these.
 	{"os", "Root", "Readlink", false, with("%[1]s.logStat(%[2]s); ", receiver, params(1))},
+	{"os", "Root", "Mkdir", false, with("%[1]s.logStat(%[2]s); ", receiver, params(2))},
+	{"os", "Root", "MkdirAll", false, with("%[1]s.logStat(%[2]s); ", receiver, params(2))},
+	{"os", "Root", "Chmod", false, with("%[1]s.logStat(%[2]s); ", receiver, params(2))},
+	{"os", "Root", "Chown", false, with("%[1]s.logStat(%[2]s); ", receiver, params(3))},
+	{"os", "Root", "Lchown", false, with("%[1]s.logStat(%[2]s); ", receiver, params(3))},
+	{"os", "Root", "Chtimes", false, with("%[1]s.logStat(%[2]s); ", receiver, params(3))},
+	{"os", "Root", "Remove", false, with("%[1]s.logOpen(%[2]s); ", receiver, params(1))},
+	{"os", "Root", "RemoveAll", false, with("%[1]s.logOpen(%[2]s); ", receiver, params(1))},
+	{"os", "Root", "Rename", false, with("%[1]s.logStat(%[2]s); %[1]s.logOpen(%[3]s); ", receiver, params(2))},
+	{"os", "Root", "Link", false, with("%[1]s.logOpen(%[2]s); %[1]s.logStat(%[3]s); ", receiver, params(2))},
+	{"os", "Root", "Symlink", false, with(`legionHears("M", %[2]s+"`+`\x01`+`"+joinPath(%[1]s.Name(), %[3]s)); `, receiver, params(2))},
 	{"testing", "M", "Run", false, with("legionRuns(); ")},
 	{"internal/testlog", "", "Logger", false, func(*ast.FuncDecl) (string, error) { return "if true { return legionLog{} }; ", nil }},
 }

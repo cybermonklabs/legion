@@ -182,7 +182,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if b.program, err = groups.Of(b.was, started); err != nil {
+	if b.program, err = groups.Of(b.was, started, tables.Decided(text)); err != nil {
+		return err
+	}
+	// The other checkouts are not built, so the compiler says nothing of them.
+	was, err := groups.Of(b.was, started, nil)
+	if err != nil {
 		return err
 	}
 	if b.program.Unknown != "" {
@@ -193,11 +198,11 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		p, err := groups.Of(now, started)
+		p, err := groups.Of(now, started, nil)
 		if err != nil {
 			return err
 		}
-		if p.Build != b.program.Build || p.Start != b.program.Start || !same(p.Code, b.program.Code) {
+		if p.Build != was.Build || p.Start != was.Start || !same(p.Code, was.Code) {
 			return fmt.Errorf("%s is not the same program as %s, so nothing can be compared between them", tree, b.trees[0])
 		}
 	}
@@ -322,7 +327,7 @@ func (b *bench) build(ctx context.Context, tree string, now *analysis.Binary, ou
 	if err != nil {
 		return nil, "", err
 	}
-	args := []string{"test", "-c", "-vet=off", "-overlay=" + overlay, "-o", to}
+	args := append([]string{"test", "-c", "-vet=off", "-ldflags=-w", "-overlay=" + overlay, "-o", to}, flags.Compile(now)...)
 	if b.race {
 		args = append(args, "-race")
 	}
@@ -770,7 +775,8 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 	r.Seconds[0] = time.Since(began).Seconds()
 	began = time.Now()
 	binary := filepath.Join(work, "changed.test")
-	if _, text, err := b.build(ctx, tree, now, filepath.Join(work, "flags"), binary); err != nil {
+	tables, text, err := b.build(ctx, tree, now, filepath.Join(work, "flags"), binary)
+	if err != nil {
 		r.Skipped = "it does not compile: " + cmp.Or(text, err.Error())[:min(300, len(cmp.Or(text, err.Error())))]
 		return r, nil
 	}
@@ -779,7 +785,7 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 	if err != nil {
 		return r, err
 	}
-	program, err := groups.Of(now, started)
+	program, err := groups.Of(now, started, tables.Decided(text))
 	if err != nil {
 		r.Skipped = "it cannot be read: " + err.Error()
 		return r, nil

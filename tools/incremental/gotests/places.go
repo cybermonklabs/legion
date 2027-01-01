@@ -21,9 +21,8 @@ type places struct {
 	b *binary
 	// temp is the directory for temporary files that the processes had for themselves. What is there is their own doing.
 	temp string
-	// stood are the directories in which each process was at some time, or in which it started a program. A name that does not begin at the
-	// root can come from a directory that was opened before the process went to another one, so it can mean a file in each of them.
-	stood map[int][]string
+	// named are the names that they asked for, in the order in which they did.
+	named []named
 	// links are those that the processes made, with all to which each one led.
 	links map[string][]string
 	// times and numbers say that somebody took the time of a file, or all that the system says of one.
@@ -39,42 +38,67 @@ type places struct {
 // ownProgram is another name for the program of a process.
 var ownProgram = regexp.MustCompile(`^/proc/(self|thread-self|\d+)/exe$`)
 
-// places reads where the processes went and what links they made.
+// named is a name that a process asked for, as a whole. It is more than one where the name does not begin at the root and begins with
+// something that the process opened before it went to another directory: what an open directory says of its files has the name of then.
+type named struct {
+	verb string
+	all  []string
+}
+
+// places reads where the processes went, what they asked for there, and what links they made.
 func (p *plugin) places(all []flags.Ask, b *binary, temp string) *places {
-	s := &places{p: p, b: b, temp: temp, stood: map[int][]string{0: {b.dir}}, links: map[string][]string{}, seen: map[question]bool{}}
+	s := &places{p: p, b: b, temp: temp, links: map[string][]string{}, seen: map[question]bool{}}
 	now := map[int]string{0: b.dir}
-	from := func(by int, name string) string {
-		if !filepath.IsAbs(name) {
-			name = now[by] + "/" + name
-		}
-		at, _, _ := straight(name, nil)
-		return at
-	}
+	type opened struct{ at, name string }
+	open := map[int][]opened{}
 	for _, one := range all {
+		name, to := one.Name, ""
 		switch one.Verb {
-		case "begins", "chdir", "starts":
-			at := from(one.By, one.Name)
-			if !slices.Contains(s.stood[one.By], at) {
-				s.stood[one.By] = append(s.stood[one.By], at)
+		case "getenv":
+			continue
+		case "numbers":
+			s.times, s.numbers = true, s.numbers || name == flags.Numbers
+			continue
+		case "link":
+			name, to = one.Linked()
+		}
+		at := now[one.By]
+		whole := []string{name}
+		if !filepath.IsAbs(name) {
+			whole[0] = at + "/" + name
+			for _, before := range open[one.By] {
+				if before.at != at && (name == before.name || strings.HasPrefix(name, before.name+"/")) {
+					whole = append(whole, before.at+"/"+name)
+				}
 			}
-			if one.Verb != "starts" {
-				now[one.By] = at
+			if before := (opened{at, name}); one.Verb == "open" && !slices.Contains(open[one.By], before) {
+				open[one.By] = append(open[one.By], before)
+			}
+		}
+		switch one.Verb {
+		case "begins", "chdir":
+			now[one.By], _, _ = straight(whole[0], nil)
+			if one.Verb == "begins" {
+				continue
 			}
 		case "hides":
-			if at := from(one.By, one.Name); at == b.file || ownProgram.MatchString(at) {
+			if at, _, _ := straight(whole[0], nil); at == b.file || ownProgram.MatchString(at) {
 				s.lost = "it started its own program with variables that do not tell it where to say what it uses"
 			}
+			continue
 		case "link":
-			name, to := one.Linked()
-			if name = from(one.By, name); !filepath.IsAbs(to) {
-				to = filepath.Dir(name) + "/" + to
+			for _, name := range whole {
+				name, _, _ = straight(name, nil)
+				leads := to
+				if !filepath.IsAbs(to) {
+					leads = filepath.Dir(name) + "/" + to
+				}
+				if !slices.Contains(s.links[name], leads) {
+					s.links[name] = append(s.links[name], leads)
+				}
 			}
-			if !slices.Contains(s.links[name], to) {
-				s.links[name] = append(s.links[name], to)
-			}
-		case "numbers":
-			s.times, s.numbers = true, s.numbers || one.Name == flags.Numbers
 		}
+		s.named = append(s.named, named{one.Verb, whole})
 	}
 	return s
 }
@@ -82,28 +106,26 @@ func (p *plugin) places(all []flags.Ask, b *binary, temp string) *places {
 // questions are those that what the processes asked of the file system and of their variables comes to.
 func (s *places) questions(all []flags.Ask) []any {
 	for _, one := range all {
-		name := one.Name
-		switch one.Verb {
-		case "getenv":
-			switch {
-			case name == "PWD":
-				s.ask(question{kind: "place"})
-			case name == flags.DirVariable:
-			case !s.leftOut(name):
-				s.ask(question{kind: "variable", of: name})
-			}
-			continue
-		case "begins", "hides", "numbers":
-			continue
-		case "link":
-			name, _ = one.Linked()
-		}
-		if filepath.IsAbs(name) {
-			s.place(one.Verb, name)
+		if one.Verb != "getenv" {
 			continue
 		}
-		for _, at := range s.stood[one.By] {
-			s.place(one.Verb, at+"/"+name)
+		switch one.Name {
+		case "PWD":
+			s.ask(question{kind: "place"})
+			continue
+		case flags.DirVariable:
+			continue
+		case "GOROOT":
+			// Where it is not set, a program knows the directory of the Go that built it.
+			s.know(own(kindGo, ""))
+		}
+		if !s.leftOut(one.Name) {
+			s.ask(question{kind: "variable", of: one.Name})
+		}
+	}
+	for _, one := range s.named {
+		for _, name := range one.all {
+			s.place(one.verb, name)
 		}
 	}
 	return s.asked
@@ -211,8 +233,13 @@ func (s *places) standing(name string) {
 
 // stands answers the plug-in's own questions about a place in the project.
 func (p *plugin) stands(kind, of string) any {
-	if kind == kindWhere {
-		return slices.Contains(p.where, of)
+	switch {
+	case kind == kindWhere && slices.Contains(p.where, of):
+		return "left out"
+	case kind == kindWhere:
+		return false
+	case kind == kindGo:
+		return p.goRoot()
 	}
 	name := filepath.Join(p.root, of)
 	if kind == kindStands {
@@ -247,7 +274,7 @@ func (p *plugin) stands(kind, of string) any {
 		case kind == kindTimes:
 			says = append(says, info.ModTime().UTC().String())
 		case !ok:
-			return nil
+			return false
 		default:
 			says = append(says, fmt.Sprint(is.Dev, is.Ino, is.Nlink, is.Uid, is.Gid, is.Size, is.Ctim))
 		}

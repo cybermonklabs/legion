@@ -18,9 +18,9 @@ import (
 // begins. Its first eight bytes count the bytes that processes wanted behind them, so a count above the file's size says that something is
 // missing. A line is a letter and what it is about: B for a process that began, L for a line that was told and N for a name, with
 // the place of the function's first code, O for a file or directory that was opened, S for one that was only looked at or changed, D for the
-// directory in which the process began, C for one that it went to and W for one in which it started a program, H for a program that it started in silence, M for a link that it made, with
+// directory in which the process began, C for one that it went to, H for a program that it started in silence, M for a link that it made, with
 // where that leads, E for a variable, P for a program that it started, and T for the times or for all the numbers of files. Behind B, O, S, D,
-// C, W, H and M stands the number of the process, because a process and its children can share the file, and a name can mean another file in
+// C, H and M stands the number of the process, because a process and its children can share the file, and a name can mean another file in
 // each. A question mark is a place that nobody here could read, and X a name that does not fit into a line.
 
 // The file has holes, and takes up only what is written.
@@ -86,7 +86,7 @@ func legionHears(kind, name string) {
 	}
 	of := legionPid
 	switch kind {
-	case "O", "S", "D", "C", "W", "H", "M":
+	case "O", "S", "D", "C", "H", "M":
 	default:
 		of = -1
 	}

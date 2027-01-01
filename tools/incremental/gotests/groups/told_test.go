@@ -258,7 +258,7 @@ func TestWhatAProcessLeftIsReadOrCountsAsAnything(t *testing.T) {
 		"a child began elsewhere":       {"B:7\nD/d:7\nB:8\nD/e:8\nOf:8\nCg/..:8\nSh:8\nOh:7\n", 0, &flags.Said{}, "begins /e of 8, open f of 8, chdir g/.. of 8, stat h of 8, open h", false},
 		"a child is nobody knows where": {"B:7\nB:8\nOf:8\n", 0, &flags.Said{}, "", true},
 		"a child's number comes again":  {"B:7\nB:8\nD/e:8\nB:8\nOf:8\n", 0, &flags.Said{}, "", true},
-		"links, times and a start":      {"B:7\nM../a\x01b:7\nTtimes\nW/d:7\n", 0, &flags.Said{}, "link ../a\x01b, numbers times, starts /d", false},
+		"links, times and a start":      {"B:7\nM../a\x01b:7\nTtimes\nH/d:7\n", 0, &flags.Said{}, "link ../a\x01b, numbers times, hides /d", false},
 		"a link with a name too many":   {"B:7\nMa\x01b\x01c:7\n", 0, &flags.Said{}, "", true},
 		"a name that is not UTF-8":      {"B:7\nOcaf\xe9:7\n", 0, &flags.Said{}, "", true},
 		"it became another one":         {"B:7\nPx\nB:7\nOh:7\n", 0, &flags.Said{Started: "x"}, "open h", false},
