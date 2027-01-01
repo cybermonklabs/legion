@@ -3026,7 +3026,10 @@ async function expectAgentsListBothKinds(
     await expect(panel.getByText("Couldn't load some of this issue's threads.")).toBeVisible();
     const drawnMessages = seeded.messages.slice(0, 20).map(replyRowId);
     await expect
-      .poll(() => rowKeys(page), `the agents' messages stay when their comments cannot be read ${at}`)
+      .poll(
+        () => rowKeys(page),
+        `the agents' messages stay when their comments cannot be read ${at}`
+      )
       .toEqual(drawnMessages);
     await page.unroute(agentComments);
     await panel.getByRole("button", { exact: true, name: "Retry" }).click();
