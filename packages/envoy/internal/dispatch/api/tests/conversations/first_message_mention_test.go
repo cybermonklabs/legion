@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
@@ -132,7 +131,7 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
+			Store: database, Publisher: client, Broker: api.ServerDepsForTest(served).Events, Listen: database.Pool.Listener,
 			RoleClaims: holders, Sessions: holders, KeptLanes: client,
 			Intents: api.ServerBackgroundForTest(served).RelayIntent, Undelivered: api.ServerBackgroundForTest(served).Undelivered,
 		}).Run(ctx)

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -27,11 +28,13 @@ func EventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
+	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: AcceptingPublisher{}, Broker: events.NewBroker(),
 			Listen:     database.Pool.Listener,
+			Events:     wake,
 			RoleClaims: UnclaimedRoles{}, Sessions: UnclaimedRoles{},
 		}).Run(ctx)
 	}()

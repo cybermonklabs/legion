@@ -522,9 +522,7 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 	}
 	committed := func(event model.Event) model.Event {
 		t.Helper()
-		event = appendEvent(t, database, broker, event)
-		broker.Publish(event)
-		return event
+		return appendEvent(t, database, broker, event)
 	}
 
 	open, err := database.Pool.Begin(ctx)

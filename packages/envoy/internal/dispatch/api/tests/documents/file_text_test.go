@@ -24,14 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -559,38 +557,24 @@ func TestAnIdleFileTextExtractorSendsNoStatement(t *testing.T) {
 }
 
 // TestASecondVersionBeforeTheFirstIsReadWakesTheExtractor: the insert of each version of the release
-// before this one notifies events.EventsChannel at its commit, on which that release wakes its
-// extractor, a second version of a file whose first still owes its text too, whose row stays pending
-// with no text; and a claim notifies nothing.
+// before this one queues a row of search_items_queue, on which an events.LogWaker wakes the extractor
+// (events.SearchQueueChannel), a second version of a file whose first still owes its text too, whose
+// row stays pending with no text; and a claim queues none.
 func TestASecondVersionBeforeTheFirstIsReadWakesTheExtractor(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.FileIssue(t, handler)
 	id := oweFileVersion(t, handler, database, issue, "twice.log", []byte("version two\n"), 0)
 	requireFileTextState(t, database, "the first owed version", id, 2, "pending", "")
-	const marker = "file_text_test_marker"
-	wakes := hubtest.Wakes(t, database, events.EventsChannel, marker)
-	testwait.Receive(t, "the extractor's wake once its LISTEN stands", wakes[0])
-	testwait.Receive(t, "the marker's wake once its LISTEN stands", wakes[1])
-	woke := func() bool {
-		t.Helper()
-		execFileText(t, database, "notify the marker", `select pg_notify($1, '')`, marker)
-		testwait.Receive(t, "the marker", wakes[1])
-		select {
-		case <-wakes[0]:
-			return true
-		default:
-			return false
-		}
-	}
+	execFileText(t, database, "empty the queue", `delete from search_items_queue`)
 	execFileText(t, database, "claim the version", `update file_text set claimed_at = now(), failures = 1 where artifact_id = $1`, id)
-	if woke() {
-		t.Error("a claim of an owed version signalled the extractor's wake, want no notification")
+	if queued := apitest.CountRows(t, database, `select count(*) from search_items_queue`); queued != 0 {
+		t.Errorf("a claim of an owed version queued %d rows, want none, since each wakes the extractor", queued)
 	}
 	insertFileVersionAsThePreviousBuild(t, database, nil, id, 3, []byte("version three\n"))
 	requireFileTextState(t, database, "the second owed version", id, 3, "pending", "")
-	if !woke() {
-		t.Error("a second version of a file whose text is still owed did not signal the extractor's wake")
+	if queued := apitest.CountRows(t, database, `select count(*) from search_items_queue where kind = 'document' and item_id = $1`, id); queued == 0 {
+		t.Error("a second version of a file whose text is still owed queued no row, so nothing wakes the extractor")
 	}
 }
 

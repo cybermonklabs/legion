@@ -808,8 +808,8 @@ Pair a write with the first taken line of its item whose `read_at` is after the 
 An item edited again after a batch read its text pairs with a later batch, though the first one commits after the edit, so this rule can read a lag too long and never too short.
 A write from outside the store's pools, such as the release before's during a roll, logs no committed line.
 
-The queue's trigger signals `dispatch_events` with the empty payload, as each event insert does: Postgres folds equal notifications of one transaction into one, so a channel of its own would add a second one to each write that both appends an event and queues a row.
-The loops that read the queue listen for neither: the process's own read finds the row and wakes them (`events.LogWaker`).
+Neither an insert into the queue nor an insert into `events` sends a notification: the process's own read finds the row and wakes the loops that read it (`events.LogWaker`).
+A build whose readers wait for a notification needs both insert triggers back before it serves: the headers of the down files of `20270101005900` and `20270101005901` say which builds those are, and how to run the files.
 Keep an issue's status and `updated_at`, and graph visibility and `made_by`, out of `search_items` and read them live, so changing them does not rewrite the item's row.
 For each partial event index serving a shadow, keep a predicate the shadow's condition implies; PostgreSQL otherwise cannot use that partial index.
 

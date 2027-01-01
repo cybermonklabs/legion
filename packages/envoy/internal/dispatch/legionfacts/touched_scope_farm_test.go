@@ -205,7 +205,15 @@ func startWorkloadProcess(t *testing.T, pool *store.Pool, name string) *finished
 		LeaseRetry: workloadLeaseRetry,
 		Logger:     slog.New(passes),
 	}
-	hubDone, loopDone := make(chan struct{}), make(chan struct{})
+	eventWakes, err := pool.EventWakes()
+	if err != nil {
+		t.Fatalf("open the event wakes' pool of process %s: %v", name, err)
+	}
+	waker := events.NewLogWaker(eventWakes)
+	waker.Readers = func() { hub.Signal(workloadEventsChannel) }
+	hub.SignalOnly(workloadEventsChannel)
+	wakerDone, hubDone, loopDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() { defer close(wakerDone); waker.Run(ctx) }()
 	go func() { defer close(hubDone); hub.Run(ctx) }()
 	go func() {
 		defer close(loopDone)
@@ -215,6 +223,7 @@ func startWorkloadProcess(t *testing.T, pool *store.Pool, name string) *finished
 		cancel()
 		<-loopDone
 		<-hubDone
+		<-wakerDone
 	})
 	return passes
 }

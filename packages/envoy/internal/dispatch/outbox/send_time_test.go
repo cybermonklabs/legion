@@ -1086,7 +1086,6 @@ func TestOutboxSendTimeShowsAStalledDelivery(t *testing.T) {
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "stalled"}},
 	})
-	broker.Publish(event)
 	waitFor(t, "the event's sends made and held unanswered", func() bool { return len(publisher.sent()) > 0 })
 	gauge := float64(0)
 	for {

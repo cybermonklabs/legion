@@ -92,8 +92,8 @@ type Deps struct {
 	// this process commits.
 	Broker *events.Broker
 	// Events wakes the outbox after every commit of an event, whichever process made it: cmd/dispatch
-	// passes its listener hub's wake on events.EventsChannel. With nil the outbox listens on that
-	// channel itself.
+	// passes its listener hub's wake on events.EventsChannel. With nil, Broker alone wakes it, and no
+	// event that another process commits does.
 	Events <-chan struct{}
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
 	// store.Pool.Dedicated with store.OutboxListenerApplicationName.

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A write of an event or of the search queue sends no PostgreSQL notification any more, so its commit no longer takes the one lock that all notifying commits of a PostgreSQL server share. The migrations `20270101005900` and `20270101005901` drop the triggers `events_notify` and `search_items_queue_notify` and their functions. Each process wakes its readers from its own read of the event log, as before.
+  Deploy this release only where every serving Dispatch process holds cybermonklabs/legion#19560, whose live feeds no longer wait for that notification. Before a rollback to a build without it, stop every process of this release and run the two down files, `20270101005901` first.
+  A process with the `api` role counts one connection fewer, because no release that can run beside this one opens `dispatch-event-relay`: with all roles, at most 140.
+time: 2027-01-01T00:59:00Z
+custom:
+  Issue: INFRA-7177

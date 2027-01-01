@@ -102,7 +102,7 @@
 ["TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning"]	300
 ["TestAWordsCountPastItsBudgetReadsTheOrderedScans"]	300
 ["TestAWriteBetweenTheCountAndThePageChangesNeither"]	300
-["TestAWriteReachesSearchItemsOnItsNotify"]	300
+["TestAWriteReachesSearchItemsOnItsAfterCommitWake"]	300
 ["TestAWritesCheckReadsItsCallersAccessWithinItsAllowance"]	300
 ["TestAnAnswerersSearchRecordsTheClientOfTheQuestion"]	300
 ["TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns"]	300
@@ -196,13 +196,13 @@
 ["TestOnePassDrainsAQueueDeeperThanOneBatch"]	300
 ["TestOnePassOfTheSweepDeletesAtMostOneThousandOldestFirst"]	300
 ["TestOnlyAMeaningSearchNamesItsVectorSet"]	300
-["TestOnlyAQueueInsertThatQueuedARowNotifies"]	300
 ["TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem"]	300
 ["TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits"]	300
 ["TestPastTimeSearchAppliesTheConversationFilesOwnerRule"]	300
 ["TestPastTimeSearchUsesCurrentProjectAccess"]	300
 ["TestPresentHybridKeepsCommentAndDocumentKeywordHits"]	300
 ["TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes"]	300
+["TestQueueInsertsDoNotNotifyTheEventLog"]	300
 ["TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt"]	300
 ["TestRefreshCountsAProjectCreatedSinceTheLastPass"]	300
 ["TestRefreshCountsAWriterThatCommitsAfterAPass"]	300

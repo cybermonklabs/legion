@@ -119,3 +119,5 @@
 20261230170000_comments_direct_posts.up.sql
 20261231001709_document_blocks_left_to_fill.up.sql
 20261231044551_controller_feeds.up.sql
+20270101005900_drop_search_queue_notifications.up.sql
+20270101005901_drop_event_notifications.up.sql

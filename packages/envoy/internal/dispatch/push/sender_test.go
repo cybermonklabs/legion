@@ -737,6 +737,7 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 			commits[id] = f.clock.Now()
 		}
 		f.exec(`insert into events (issue_key, seq, type, actor, payload, notify) values ($1, $2, 'issue.updated', '{"kind":"user","id":"author"}', '{}', false)`, issueKey, i+1)
+		hub.Signal(events.EventsChannel)
 	}
 	for settle(); len(arrived) < len(commits) && f.clock.Now().Before(start.Add(70*time.Second)); settle() {
 		f.clock.Advance(100 * time.Millisecond)
