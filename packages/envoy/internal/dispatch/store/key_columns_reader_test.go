@@ -6,8 +6,44 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
+
+const unreadKeyColumnCensus = `
+with eligible_tables as materialized (
+  select c.oid, c.relname, has_table_privilege('dispatch_reader', c.oid, 'SELECT') as read_all
+    from pg_class c join pg_namespace n on n.oid = c.relnamespace` + readerColumnTableFilter + `
+)
+select count(*), coalesce(array_agg(c.relname || '.' || a.attname) filter (where
+  case when c.read_all then false else not has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT') end
+), '{}'::text[])
+  from eligible_tables c` + readerColumnAttributes
+
+func readUnreadKeyColumns(t *testing.T, q readerQuerier) []string {
+	t.Helper()
+	rows, err := q.Query(t.Context(), unreadKeyColumnCensus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type census struct {
+		Count  int64
+		Unread []string
+	}
+	result, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[census])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Count == 0 {
+		t.Fatal("reader census found no Dispatch columns")
+	}
+	unread := slices.DeleteFunc(result.Unread, func(name string) bool {
+		return slices.Contains(dispatchReaderNeverRead, name)
+	})
+	slices.Sort(unread)
+	return unread
+}
 
 // TestAKeyColumnComesWithTheReadRolesRight: a column whose grant stands in a later file takes its whole table away from
 // dispatch_reader's select * in between, and for good where a release stops there. The control is a file without its grant,
@@ -22,9 +58,9 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	named := readBusyTables(string(list))
 	migrations := slices.DeleteFunc(slices.Clone(shippedMigrations(t)), func(m pgmigrate.Migration) bool { return m.Baseline != nil || m.Name < slices.Min(named) })
 	st := openMigratedTestStore(t, migrationBefore(t, migrations[0].Version))
-	before := unreadColumns(readColumnCensus(t, st.Pool))
+	before := readUnreadKeyColumns(t, st.Pool)
 	withheld := func(q readerQuerier) (unread, fresh []string) {
-		unread = unreadColumns(readColumnCensus(t, q))
+		unread = readUnreadKeyColumns(t, q)
 		return unread, slices.DeleteFunc(slices.Clone(unread), func(column string) bool { return slices.Contains(before, column) })
 	}
 	controlled := false
@@ -39,8 +75,12 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 				t.Error("control: dispatch_reader still reads every column of pull_request_heads")
 			}
 			readerSQL(t, tx, ungranted)
-			if unread, _ := withheld(tx); len(unread) <= len(partly) {
+			unread, _ := withheld(tx)
+			if len(unread) <= len(partly) {
 				t.Errorf("control: %s without its grant withholds no column from dispatch_reader", control)
+			}
+			if want := unreadColumns(readColumnCensus(t, tx)); !slices.Equal(unread, want) {
+				t.Errorf("control: unread columns %v, want %v", unread, want)
 			}
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)

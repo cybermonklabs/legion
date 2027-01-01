@@ -273,12 +273,16 @@ var readerTaskWorkflowColumnsBeforeTheAdditiveGrant = []string{
 	"workflow_task_waits.wake_at",
 }
 
+const readerColumnAttributes = `
+  join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped`
+
+const readerColumnTableFilter = `
+ where n.nspname = 'public' and c.relkind in ('r', 'p', 'v', 'm', 'f') and not c.relispartition
+   and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')`
+
 const readerColumnCensus = `
 select c.relname || '.' || a.attname, has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT')
-  from pg_class c join pg_namespace n on n.oid = c.relnamespace
-  join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
- where n.nspname = 'public' and c.relkind in ('r', 'p', 'v', 'm', 'f') and not c.relispartition
-   and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
+  from pg_class c join pg_namespace n on n.oid = c.relnamespace` + readerColumnAttributes + readerColumnTableFilter + `
  order by 1`
 
 const readerGrantCensus = `
