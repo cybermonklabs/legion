@@ -748,7 +748,7 @@ func main() {
 	if err := startObservation(os.LookupEnv, logger); err != nil {
 		fatalListener(err)
 	}
-	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
+	keepRoleWithoutSourceSession := true
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
 	finishedBodyLimit := os.Getenv("ENVOY_LISTENER_FINISHED_BODY_LIMIT") == "1"
 	logger.Info("listener size limit", slog.Bool("finished_body_limit", finishedBodyLimit))
