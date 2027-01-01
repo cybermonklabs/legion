@@ -177,7 +177,7 @@ func searchBM25DocumentVector() string {
 	return `(select case when ` + searchNameFits("w.search", "n.name") + ` then n.name || w.search else w.search end
         from (select setweight(s.search, 'D', '{}'::text[]) as search offset 0) w,
              (select to_tsvector('english', a.name)
-                     || coalesce(` + core.SearchBM25NameGap + ` || to_tsvector('english', nullif(regexp_replace(a.name, '\.(md|markdown)$', '', 'i'), a.name)), '')
+                     || coalesce(` + core.SearchBM25NameGap + ` || to_tsvector('english', nullif(` + store.SearchDocumentNameStemSQL("a.name") + `, a.name)), '')
                      || ` + core.SearchBM25NameGap + ` as name
                 from artifacts a where a.id = ` + store.CastableUUID("s.id") + `) n)`
 }
@@ -191,7 +191,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 	label := searchBM25Label(projects)
 	anyWord := label + ` and numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
 	allKindMissing := missing.Has(searchBM25Index)
-	var scans, named, scored, conditions, ctes []string
+	var scans, titleScans, scored, conditions, ctes []string
 	for index, kind := range SearchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
@@ -216,14 +216,12 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 			scans = append(scans, body)
 		}
 		if titles && searchBM25Named(kind) {
-			named = append(named, kind)
+			titleScans = append(titleScans, searchBM25TitleScans(kind, label, p,
+				func(vector string) string { return searchBM25FiltersOn(projects, kinds, p, vector) },
+				func(vector string) string { return searchBM25FiltersOn(projects, 0, p, vector) })...)
 		}
 	}
-	for _, kind := range named {
-		scans = append(scans, searchBM25TitleScans(kind, label, p,
-			func(vector string) string { return searchBM25FiltersOn(projects, kinds, p, vector) },
-			func(vector string) string { return searchBM25FiltersOn(projects, 0, p, vector) })...)
-	}
+	scans = append(scans, titleScans...)
 	var lists []string
 	if len(scans) > 0 {
 		score := "coalesce(c.score, " + searchBM25TermsScore("c.kind", "c.id") + ", " + searchBM25TextScore(searchBM25Index) + ")"
