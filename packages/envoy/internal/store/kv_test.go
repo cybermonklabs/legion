@@ -2541,6 +2541,45 @@ func (kv *interleavingWriteKeyValue) Update(key string, value []byte, last uint6
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
+func TestDeleteThenStaleWatcherPutDoesNotRestoreInterest(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+
+	// The cold registry has no running watcher. Only the delete's own
+	// read-back can apply the delete marker before we replay the put.
+	reg, kv := coldRegistry(t, conn)
+	const (
+		sessionID = "ses_delete"
+		machineID = "example-host"
+		topic     = "notifications.delete"
+	)
+	putInterest(t, kv, Interest{SessionID: sessionID, MachineID: machineID, Topics: []string{topic}}, reg.now)
+	entry, err := kv.Get(sessionID)
+	if err != nil {
+		t.Fatalf("Get seeded interest: %v", err)
+	}
+	stale := kvwatch.LegacyEntry(entry)
+	cache := interestCache{reg}
+	cache.Apply(stale, kvwatch.Read{})
+	if got := reg.Match(machineID, topic); len(got) != 1 || got[0].SessionID != sessionID {
+		t.Fatalf("initial watcher put matched %v, want %s", got, sessionID)
+	}
+
+	ctx := testwait.Context(t)
+	if deleted, err := reg.deleteInterestAt(ctx, sessionID, stale.Revision, kvchunk.Layout{}, nil); err != nil || !deleted {
+		t.Fatalf("delete the interest at revision %d = %t, %v; want it deleted", stale.Revision, deleted, err)
+	}
+	cache.Apply(stale, kvwatch.Read{})
+
+	if got := reg.Match(machineID, topic); len(got) != 0 {
+		t.Fatalf("stale watcher put restored deleted route: %v", got)
+	}
+	if _, err := reg.Get(ctx, sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("Get after stale watcher put = %v, want nats.ErrKeyNotFound", err)
+	}
+}
+
 func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 func TestTheRegistryClockStampsWhatItRecords(t *testing.T) {
