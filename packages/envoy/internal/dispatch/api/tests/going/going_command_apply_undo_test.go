@@ -142,9 +142,8 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 			t.Fatalf("Undo must restore both moves, close both creates and keep Bob's title: %+v", undone)
 		}
 		var posts int
-		if err := w.Db.Pool.QueryRow(t.Context(), `select
-			(select count(*) from messages where issue_key in ($1, $2)) +
-			(select count(*) from comments where issue_key in ($1, $2))`, dock.Key, crew.Key).Scan(&posts); err != nil || posts != 0 {
+		if err := w.Db.Pool.QueryRow(t.Context(), `
+			select count(*) from comments where issue_key in ($1, $2)`, dock.Key, crew.Key).Scan(&posts); err != nil || posts != 0 {
 			t.Fatalf("closing the two created issues must not post: count=%d err=%v", posts, err)
 		}
 	})

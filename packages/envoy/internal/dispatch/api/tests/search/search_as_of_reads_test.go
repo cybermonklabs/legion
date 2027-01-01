@@ -879,7 +879,7 @@ func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSynthet
 		}
 	}
 	setTableTriggers(t, ctx, database, "embeddings", "enable", cutReadsMirrorTriggers...)
-	requireCorpusPostsCarried(t, database)
+	requireCorpusMovedPosts(t, database)
 	apitest.FillMeaningVectors(t, ctx, database)
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the corpus's meaning_vectors partitions: %v", err)
@@ -923,16 +923,11 @@ func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSynthet
 	}
 }
 
-func requireCorpusPostsCarried(t testing.TB, database *store.Store) {
+func requireCorpusMovedPosts(t testing.TB, database *store.Store) {
 	t.Helper()
-	var messages, uncarried int
-	if err := database.Pool.QueryRow(t.Context(), `
-		select count(*), count(*) filter (where not exists (select from public.comments c where c.id = m.id and c.moved))
-		  from public.messages m`).Scan(&messages, &uncarried); err != nil {
-		t.Fatalf("read whether the corpus's messages are carried: %v", err)
-	}
-	if messages == 0 || uncarried != 0 {
-		t.Fatalf("the corpus holds %d messages, %d of them with no moved comment, want every message carried", messages, uncarried)
+	var held bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists (select from public.comments where moved)`).Scan(&held); err != nil || !held {
+		t.Fatalf("the corpus holds a moved post: %t (%v), want true", held, err)
 	}
 }
 

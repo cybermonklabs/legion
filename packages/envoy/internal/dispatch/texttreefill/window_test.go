@@ -21,8 +21,7 @@ func ageEveryText(t *testing.T, database *store.Store, days int) {
 		facts.ExecItems(t, database.Pool, fmt.Sprintf("update %s set "+aged, table, "created_at", days))
 	}
 	for table, column := range map[string]string{
-		"messages": "created_at", "broadcasts": "created_at",
-		"artifact_versions": "created_at", "artifact_reviews": "created_at", "check_results": "created_at",
+		"broadcasts": "created_at", "artifact_versions": "created_at", "artifact_reviews": "created_at", "check_results": "created_at",
 		"architecture_snapshots": "imported_at", "graph_nodes": "made_at",
 	} {
 		where := ""

@@ -244,8 +244,8 @@ func TestARoundCountsTheItemsOfEveryProjectAndNamesNone(t *testing.T) {
 		seedEveryKind(t, database.Pool, project)
 	}
 	mustExec(t, database.Pool, `update projects set name = 'Marrowglass' where key = 'QUILLPUB'`)
-	rows, err := database.Pool.Query(t.Context(), `select id::text from comments union all select id::text from messages
-		union all select id::text from asks union all select id::text from artifacts`)
+	rows, err := database.Pool.Query(t.Context(), `select id::text from comments union all select id::text from asks
+		union all select id::text from artifacts`)
 	if err != nil {
 		t.Fatalf("read the seeded ids: %v", err)
 	}

@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"time"
 
@@ -65,8 +64,8 @@ func createRawMessage(t *testing.T, database *store.Store, body string) string {
 	t.Helper()
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into messages (issue_key, author, body, created_at)
-		values ('CORE-1', '{"kind":"session","id":"s1"}', $1, $2)
+		insert into comments (issue_key, author, body, created_at, moved)
+		values ('CORE-1', '{"kind":"session","id":"s1"}', $1, $2, true)
 		returning id::text
 	`, body, refsGrammarWritten).Scan(&id); err != nil {
 		t.Fatalf("write the message: %v", err)
@@ -153,7 +152,6 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `
 		delete from block_grammar_owed;
 		update comment_block_state set owed_at = null;
-		update message_block_state set owed_at = null;
 		update ask_block_state set owed_at = null;
 	`); err != nil {
 		t.Fatalf("settle the other queues: %v", err)
@@ -170,8 +168,8 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	if tick.OwedTexts != 0 {
 		t.Fatalf("tick = %#v, want nothing owed an index with the whole grammar", tick)
 	}
-	if owed := owedTexts(t, database); !slices.Equal(owed, []string{"message " + message}) {
-		t.Fatalf("the queue holds %v after the tick, want the message's own row alone, which the older build drains", owed)
+	if owed := owedTexts(t, database); len(owed) != 0 {
+		t.Fatalf("the queue holds %v after the tick, want it empty", owed)
 	}
 	assertRef(t, database, "comment", comment, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)

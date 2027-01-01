@@ -474,7 +474,7 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 				}
 				var stored int
 				if err := database.Pool.QueryRow(context.Background(), `
-					select (select count(*) from comments where body = $1) + (select count(*) from messages where body = $1)
+					select count(*) from comments where body = $1
 				`, body).Scan(&stored); err != nil || stored != 0 {
 					t.Fatalf("%s: %d replies stored (%v), want none", refusal.name, stored, err)
 				}

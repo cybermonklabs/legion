@@ -25,8 +25,8 @@ func TestARebuildKeepsAMovedPostsMessageSideReferences(t *testing.T) {
 			t.Fatalf("create CORE-2: %v", err)
 		}
 	})
-	post := newBasePost(t, database, "CORE-1", "Hello.\n\nSee dispatch://CORE-2.")
-	post.cite("b2", "issue", "CORE-2")
+	post := newMovedPost(t, database, "CORE-1", "Hello.\n\nSee dispatch://CORE-2.")
+	post.cite(ItemMessage, "issue", "CORE-2")
 	var gone string
 	if err := database.Pool.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&gone); err != nil {
 		t.Fatalf("draw a uuid: %v", err)

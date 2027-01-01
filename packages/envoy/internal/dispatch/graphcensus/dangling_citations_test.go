@@ -288,10 +288,10 @@ func TestTheDanglingCounterReadsBothSetsAroundAMove(t *testing.T) {
 	}
 }
 
-// Every stored message is a comment with the same id, and the copy gives the comment the message's
-// own references and its blocks' links as well, so the counter reads a moved post's citation once,
-// as the comment's. Of two moved issue messages that cite the returning ask's old
-// address, one cites it from its text and the other from one of its blocks.
+// A moved post's comment holds the message's own references and its blocks' links, and the message's
+// own row of refs stands until the pass over the references of messages deletes it, so the counter
+// reads a moved post's citation once, as the comment's. Of two moved issue messages that cite the
+// returning ask's old address, one cites it from its text and the other from one of its blocks.
 func TestTheDanglingCounterCountsAMovedPostsCitationOnce(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -301,38 +301,30 @@ func TestTheDanglingCounterCountsAMovedPostsCitationOnce(t *testing.T) {
 		t.Helper()
 		var id string
 		if err := database.Pool.QueryRow(ctx, `
-			insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', $1) returning id::text
+			insert into comments (issue_key, author, body, moved) values ('CORE-1', '{"kind":"user","id":"alice"}', $1, true) returning id::text
 		`, body).Scan(&id); err != nil {
-			t.Fatalf("write the message %q: %v", body, err)
+			t.Fatalf("write the moved post %q: %v", body, err)
 		}
 		return id
 	}
 	fromText := message("Its text cites the returning ask.")
 	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'block', $2)
+		insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'block', $2), ('comment', $1, 'block', $2)
 	`, fromText, returningAddress); err != nil {
-		t.Fatalf("cite %s from the text of message %s: %v", returningAddress, fromText, err)
+		t.Fatalf("cite %s from the text of moved post %s: %v", returningAddress, fromText, err)
 	}
 	fromBlock := message("Its block cites the returning ask.")
 	if _, err := database.Pool.Exec(ctx, `
-		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-		values ($1::uuid, 'b1', 'message/' || $1::uuid || '#b1', 0, 'paragraph', 'sha-b1', 'Its block cites', now(), now())
+		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+		values ($1::uuid, 'b1', 'comment/' || $1::uuid || '#b1', 0, 'paragraph', 'sha-b1', 'Its block cites', 1, now())
 	`, fromBlock); err != nil {
-		t.Fatalf("index the block of message %s: %v", fromBlock, err)
+		t.Fatalf("index the block of moved post %s: %v", fromBlock, err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id)
-		values ($1::uuid, 'b1', 'message/' || $1::uuid || '#b1', 'block', $2)
+		insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id)
+		values ($1::uuid, 'b1', 'comment/' || $1::uuid || '#b1', 'block', $2)
 	`, fromBlock, returningAddress); err != nil {
-		t.Fatalf("cite %s from the block of message %s: %v", returningAddress, fromBlock, err)
-	}
-	copied := []string{fromText, fromBlock}
-	for _, statement := range []string{
-		`delete from comments where id = any($1::uuid[])`, `select message_comments_make($1::uuid[])`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement, copied); err != nil {
-			t.Fatalf("make the messages' comments as the copy does (%s): %v", statement, err)
-		}
+		t.Fatalf("cite %s from the block of moved post %s: %v", returningAddress, fromBlock, err)
 	}
 
 	_, returning := danglingOf(t, database, declining())

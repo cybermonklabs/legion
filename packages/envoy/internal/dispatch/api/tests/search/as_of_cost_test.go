@@ -17,7 +17,7 @@ import (
 
 var asOfCorpusDerived = []string{
 	"projects", "issues", "artifacts", "artifact_versions", "artifact_version_counts", "document_search", "events",
-	"issue_sessions", "asks", "comments", "messages",
+	"issue_sessions", "asks", "comments",
 }
 
 func deriveAsOfCorpus(t testing.TB, database *store.Store) (bool, map[string]int64) {

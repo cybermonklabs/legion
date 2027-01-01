@@ -218,17 +218,18 @@ export async function seedBulkAgentThreads({
 }): Promise<void> {
   await sql(`
     with roots as (
-      insert into messages (issue_key, author, body, target, created_at)
-      select null, ${authorLiteral({ id: login, kind: "user" })},
-             '${prefix} ask ' || g, 'session:${session.session_id}',
-             now() - ((2 * g + 1) || ' minutes')::interval
+      insert into comments (author, body, direct_session_id, created_at, moved)
+      select ${authorLiteral({ id: login, kind: "user" })},
+             '${prefix} ask ' || g, '${session.session_id}',
+             now() - ((2 * g + 1) || ' minutes')::interval, true
       from generate_series(1, ${count}) g
       returning id, body, created_at
     )
-    insert into messages (issue_key, author, body, in_reply_to, target, created_at)
-    select null, ${authorLiteral(sessionActor(session))},
-           replace(roots.body, ' ask ', ' answer '), roots.id,
-           'session:${session.session_id}', roots.created_at + interval '1 minute'
+    insert into comments (author, body, reply_to, answers, direct_session_id, answer_target, created_at, moved)
+    select ${authorLiteral(sessionActor(session))},
+           replace(roots.body, ' ask ', ' answer '), roots.id, roots.id,
+           '${session.session_id}', 'session:${session.session_id}',
+           roots.created_at + interval '1 minute', true
     from roots
   `);
 }

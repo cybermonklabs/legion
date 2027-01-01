@@ -124,7 +124,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			"graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.release()
-			r.settledAttempts(t, "comment", r.mentioned, model.DeliveryStateSent)
+			r.settledAttempts(t, r.mentioned, model.DeliveryStateSent)
 		},
 		Counts: sessionNodeCounted,
 	}, {
@@ -157,7 +157,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			refused := decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments", map[string]any{
 				"body": "Can you take this, @" + refusedSession + "?", "mentions": []map[string]any{{"target": "session:" + refusedSession}},
 			}, "alice", http.StatusCreated)).ID
-			r.settledAttempts(t, "comment", refused, model.DeliveryStateFailed)
+			r.settledAttempts(t, refused, model.DeliveryStateFailed)
 			r.mentioned = refused
 		},
 		Drive: func(t *testing.T) {
@@ -186,7 +186,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
 				"body": "Over to you.", "target": "session:" + messageSession, "delivery": "steer",
 			}, "alice", http.StatusCreated)).ID
-			r.settledAttempts(t, "comment", r.message, model.DeliveryStateSent)
+			r.settledAttempts(t, r.message, model.DeliveryStateSent)
 		},
 		Counts: merged(sessionNodeCounted, map[graphcensus.StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
@@ -209,7 +209,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			if len(broadcast.Recipients) != 1 || broadcast.Recipients[0].SessionID != messageSession {
 				t.Fatalf("broadcast answered recipients %+v, want one copy for %s", broadcast.Recipients, messageSession)
 			}
-			r.settledAttempts(t, "comment", broadcast.Recipients[0].Message.ID, model.DeliveryStateSent)
+			r.settledAttempts(t, broadcast.Recipients[0].Message.ID, model.DeliveryStateSent)
 		},
 		Counts: map[graphcensus.StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},

@@ -58,9 +58,7 @@ func delegationEffectSnapshot(t *testing.T, rig *testserver.DelegationAPIRig) st
 	if err := rig.Database.Pool.QueryRow(t.Context(), `
 		select jsonb_build_object(
 			'comments', (select jsonb_agg(to_jsonb(c) order by c.id) from comments c),
-			'messages', (select jsonb_agg(to_jsonb(m) order by m.id) from messages m),
 			'comment_deliveries', (select jsonb_agg(to_jsonb(d) order by d.comment_id, d.target, d.attempt) from comment_deliveries d),
-			'message_deliveries', (select jsonb_agg(to_jsonb(d) order by d.message_id, d.attempt) from message_deliveries d),
 			'asks', (select jsonb_agg(to_jsonb(a) order by a.id) from asks a),
 			'issues', (select jsonb_agg(to_jsonb(i) order by i.key) from issues i),
 			'artifacts', (select jsonb_agg(to_jsonb(a) order by a.id) from artifacts a),

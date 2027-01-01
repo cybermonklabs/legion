@@ -315,17 +315,17 @@ func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	r.awaitTrue(t, what, query, args...)
 }
 
-// settledAttempts waits through the shared wait until no attempt of the comment or message id is
-// pending and one of them is in state. of is "comment" or "message", which names the table its
-// attempts are in (<of>_deliveries) and the column that names id there (<of>_id). The wait's
-// reading is the attempt states, so a give-up prints the ones it read last.
-func (r *writersRig) settledAttempts(t *testing.T, of, id, state string) {
+// settledAttempts waits through the shared wait until no attempt of the comment id is pending and
+// one of them is in state. The wait's reading is the attempt states, so a give-up prints the ones
+// it read last.
+func (r *writersRig) settledAttempts(t *testing.T, id, state string) {
 	t.Helper()
-	query := fmt.Sprintf(`select coalesce(array_agg(state order by attempt), '{}'::text[]) from %s_deliveries where %s_id = $1::uuid`, of, of)
-	testwait.Until(t, of+" "+id+"'s attempt settling "+state, func() ([]string, bool) {
+	testwait.Until(t, "comment "+id+"'s attempt settling "+state, func() ([]string, bool) {
 		var states []string
-		if err := r.database.Pool.QueryRow(context.Background(), query, id).Scan(&states); err != nil {
-			t.Fatalf("read %s %s's attempt states: %v", of, id, err)
+		if err := r.database.Pool.QueryRow(context.Background(), `
+			select coalesce(array_agg(state order by attempt), '{}'::text[]) from comment_deliveries where comment_id = $1::uuid
+		`, id).Scan(&states); err != nil {
+			t.Fatalf("read comment %s's attempt states: %v", id, err)
 		}
 		return states, !slices.Contains(states, model.DeliveryStatePending) && slices.Contains(states, state)
 	})

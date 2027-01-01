@@ -39,9 +39,7 @@ func TestDelegatedSessionRemainsTheReviewerWriter(t *testing.T) {
 		t.Errorf("person-agent attribution changed: writer %q, author %q", got, Author(person, "s-writer"))
 	}
 
-	for _, table := range []string{"comments", "messages"} {
-		facts.ExecItems(t, database.Pool, `update `+table+` set author = author || '{"act":{"session":"legion-daemon:PRJ","session_proven":true},"proven":true}'::jsonb where author->>'kind' = 'session'`)
-	}
+	facts.ExecItems(t, database.Pool, `update comments set author = author || '{"act":{"session":"legion-daemon:PRJ","session_proven":true},"proven":true}'::jsonb where author->>'kind' = 'session'`)
 	for _, test := range []struct {
 		writer string
 		want   []string

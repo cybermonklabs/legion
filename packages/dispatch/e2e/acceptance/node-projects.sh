@@ -264,10 +264,10 @@ pass "$section" "backfill-graph-store runs"
 census_complete "$section" "after the backfill"
 
 section=pass
-query "$section" "an earlier build sends a direct message with its event and no node" "
+query "$section" "an earlier build's direct message stands as its comment, with its event and no node" "
   with message as (
-    insert into messages (issue_key, author, body, target)
-    values (null, '{\"kind\":\"user\",\"id\":\"$person\"}', 'Before the control $stamp.', 'session:$agent')
+    insert into comments (author, body, direct_session_id, moved)
+    values ('{\"kind\":\"user\",\"id\":\"$person\"}', 'Before the control $stamp.', '$agent', true)
     returning id
   ), event as (
     insert into events (seq, type, actor, payload, notify)

@@ -29,9 +29,6 @@ func (s *referencesAccessSeeder) inventoryScalars() (map[string]*time.Time, map[
 			select 'comments/' || id::text,
 			       jsonb_build_object('created_at', created_at, 'edited_at', edited_at, 'deleted_at', deleted_at) from comments
 			union all
-			select 'messages/' || id::text,
-			       jsonb_build_object('created_at', created_at, 'edited_at', edited_at, 'deleted_at', deleted_at) from messages
-			union all
 			select 'graph_nodes/' || jsonb_build_array(kind, id)::text,
 			       jsonb_build_object('made_at', made_at) from graph_nodes
 			union all
@@ -40,9 +37,6 @@ func (s *referencesAccessSeeder) inventoryScalars() (map[string]*time.Time, map[
 			union all
 			select 'comment_blocks/' || jsonb_build_array(comment_id, block_id)::text,
 			       jsonb_build_object('created_at', created_at, 'made_at', made_at, 'changed_at', changed_at, 'removed_at', removed_at) from comment_blocks
-			union all
-			select 'message_blocks/' || jsonb_build_array(message_id, block_id)::text,
-			       jsonb_build_object('created_at', created_at, 'made_at', made_at, 'changed_at', changed_at, 'removed_at', removed_at) from message_blocks
 			union all
 			select 'ask_blocks/' || jsonb_build_array(ask_id, block_id)::text,
 			       jsonb_build_object('created_at', created_at, 'made_at', made_at, 'changed_at', changed_at, 'removed_at', removed_at) from ask_blocks
@@ -55,9 +49,6 @@ func (s *referencesAccessSeeder) inventoryScalars() (map[string]*time.Time, map[
 			union all
 			select 'comment_block_refs/' || jsonb_build_array(comment_id, block_id, kind, to_kind, to_id)::text,
 			       jsonb_build_object('created_at', created_at) from comment_block_refs
-			union all
-			select 'message_block_refs/' || jsonb_build_array(message_id, block_id, kind, to_kind, to_id)::text,
-			       jsonb_build_object('created_at', created_at) from message_block_refs
 			union all
 			select 'ask_block_refs/' || jsonb_build_array(ask_id, block_id, kind, to_kind, to_id)::text,
 			       jsonb_build_object('created_at', created_at) from ask_block_refs
@@ -113,9 +104,6 @@ func (s *referencesAccessSeeder) inventoryScalars() (map[string]*time.Time, map[
 		union all
 		select 'comment_block_refs/' || jsonb_build_array(comment_id, block_id, kind, to_kind, to_id)::text || '/source_seq', source_seq
 		from comment_block_refs
-		union all
-		select 'message_block_refs/' || jsonb_build_array(message_id, block_id, kind, to_kind, to_id)::text || '/source_seq', source_seq
-		from message_block_refs
 		union all
 		select 'ask_block_refs/' || jsonb_build_array(ask_id, block_id, kind, to_kind, to_id)::text || '/source_seq', source_seq
 		from ask_block_refs`)

@@ -43,7 +43,7 @@ func TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames(t *testing.T) {
 		`insert into projects (key, name, default_assignee) values ('ALPHA', 'ALPHA', 'alice'), ('BETA', 'BETA', 'alice')`,
 		`insert into issues (key, project_key, number, title, rank, created_by) values
 			('ALPHA-1', 'ALPHA', 1, 'named', 'a', '{"kind":"user","id":"alice"}'), ('BETA-1', 'BETA', 1, 'above', 'b', '{"kind":"user","id":"alice"}')`,
-		`insert into messages (id, issue_key, author, body) values ('` + keptItem + `', 'ALPHA-1', '{"kind":"user","id":"alice"}', 'words')`,
+		`insert into comments (id, issue_key, author, body) values ('` + keptItem + `', 'ALPHA-1', '{"kind":"user","id":"alice"}', 'words')`,
 		`insert into broadcasts (id, author, body, delivery) values ('` + keptItem + `', '{"kind":"user","id":"alice","project":"ALPHA"}', 'words', 'btw')`,
 		`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values ('` + keptItem + `', 'ALPHA-1', 'ALPHA', 'kept', 'kept', 'doc', '{"kind":"user","id":"alice"}')`,
 		`insert into artifact_versions (artifact_id, number, markdown, authors) values ('` + keptItem + `', 1, 'words', '[]')`,
@@ -70,7 +70,7 @@ func TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames(t *testing.T) {
 		bind func(context.Context, pgx.Tx) error
 		also []string
 	}{
-		{"a message", bindPoint(core.MessageRecovery{MessageID: keptItem}), nil},
+		{"a message", bindPoint(core.MessageRecovery{CommentID: keptItem}), nil},
 		{"a comment", bindPoint(core.CommentRecoveryForTest{CommentID: keptItem}), nil},
 		{"a broadcast", bindPoint(core.BroadcastRecovery{BroadcastID: keptItem}), nil},
 		{"an uploaded version", bindPoint(core.UploadRecoveryForTest{ArtifactID: keptItem, Version: 1}), nil},

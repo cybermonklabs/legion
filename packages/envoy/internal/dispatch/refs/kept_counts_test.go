@@ -93,12 +93,11 @@ func newKeptWorld(t *testing.T) *keptWorld {
 			values ($8::uuid, 'b2', 'KEPT/doc#b2', 'ask', $1, 'mentions', 1, 'block', 'KEPT/doc#b2');
 	`, id.ask, id.other, id.bare, id.source, id.comment, id.message, id.private, id.artifact)
 	w.write(`
-		insert into messages (id, issue_key, author, body) values ($1::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A message.');
-		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-			values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 1, 'paragraph', 's', 'e', now(), now());
-		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'ask_block', 'ask/' || $2 || '#p2', 'mentions')`, id.message, id.ask)
-	w.write(`delete from comments where id = $1::uuid; select message_comments_make(array[$1::uuid])`, id.message)
+		insert into comments (id, issue_key, author, body, moved) values ($1::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A message.', true);
+		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+			values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 1, 'paragraph', 's', 'e', 1, now());
+		insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
+			values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 'ask_block', 'ask/' || $2 || '#p2', 'mentions')`, id.message, id.ask)
 	w.settle()
 	w.requireAsLive("after the world's first counts")
 	w.requireStored(id.ask, "after the world's first counts")

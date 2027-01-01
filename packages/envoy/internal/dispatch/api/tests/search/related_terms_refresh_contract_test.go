@@ -66,7 +66,6 @@ func TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone(t *testi
 		{"document_search.search", `drop table document_search cascade`, ""},
 		{"comments.search", `alter table comments drop column search cascade`, ""},
 		{"asks.search", `alter table asks drop column search cascade`, ""},
-		{"messages.search", `alter table messages drop column search cascade`, ""},
 		{"search_term_queue.old_search", `drop table search_term_queue cascade`, "search_term_queue"},
 		{"search_term_stats.ndoc", `drop table search_term_stats cascade`, "search_term_stats"},
 		{"search_term_totals.snapshot", `drop table search_term_totals cascade`, "search_term_totals"},

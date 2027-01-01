@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"testing"
 
@@ -17,13 +18,15 @@ var windowMarkerBackfills = []string{
 	"20261108070100_document_block_versions_windows_owed_backfill.up.sql",
 }
 
+var messageWindowMarkerBackfill = regexp.MustCompile(`(?s)\nupdate \w+ s set windows_owed_at = now\(\) from \(\n  select d\.message_id .*?;\n`)
+
 func applyWindowMarkerBackfill(t *testing.T, database *store.Store, name string) {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join("..", "store", "migrations", name))
 	if err != nil {
 		t.Fatalf("read the migration %s: %v", name, err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), string(text)); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), messageWindowMarkerBackfill.ReplaceAllString(string(text), "\n")); err != nil {
 		t.Fatalf("run the migration %s: %v", name, err)
 	}
 }
@@ -62,8 +65,6 @@ func windowMarkers(t *testing.T, database *store.Store) []string {
 	rows, err := database.Pool.Query(context.Background(), `
 		select 'comment/' || comment_id::text || ' ' || windows_owed_at::text || ' xmin ' || xmin::text from comment_block_state where windows_owed_at is not null
 		union all
-		select 'message/' || message_id::text || ' ' || windows_owed_at::text || ' xmin ' || xmin::text from message_block_state where windows_owed_at is not null
-		union all
 		select 'ask/' || ask_id::text || ' ' || windows_owed_at::text || ' xmin ' || xmin::text from ask_block_state where windows_owed_at is not null
 		union all
 		select 'document/' || artifact_id::text || ' ' || windows_owed_at::text || ' xmin ' || xmin::text from document_block_versions where windows_owed_at is not null
@@ -82,7 +83,6 @@ func clearWindowMarkers(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range []string{
 		`update comment_block_state set windows_owed_at = null`,
-		`update message_block_state set windows_owed_at = null`,
 		`update ask_block_state set windows_owed_at = null`,
 		`update document_block_versions set windows_owed_at = null`,
 	} {
@@ -147,13 +147,10 @@ func TestTheWindowMarkerBackfillsMarkEveryItemTheArmWouldTake(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	for _, kind := range []ItemKind{ItemComment, ItemMessage, ItemAsk} {
+	for _, kind := range []ItemKind{ItemComment, ItemAsk} {
 		want := fixture.owedIDs(kind)
 		if marked := markedItemsOfKind(t, fixture.database, kind); !slices.Equal(marked, want) {
 			t.Errorf("the backfills marked these %ss: %v, want %v:\n%s", kind, marked, want, fixture.describe(kind, marked))
-		}
-		if kind == ItemMessage {
-			continue
 		}
 		listed, err := ItemsOwedWindows(ctx, fixture.database.Pool, kind, "", 1000)
 		if err != nil {

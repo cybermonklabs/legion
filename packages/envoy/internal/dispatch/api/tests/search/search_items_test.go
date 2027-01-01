@@ -121,7 +121,7 @@ func settleSearchAsk(id, text string) searchItemsStatement {
 }
 
 func insertSearchMessage(id, body string) searchItemsStatement {
-	return searchItemsSQL(`insert into messages (id, issue_key, author, body) values ($1, 'SRCH-1', $2, $3)`,
+	return searchItemsSQL(`insert into comments (id, issue_key, author, body, moved) values ($1, 'SRCH-1', $2, $3, true)`,
 		id, searchItemsAuthorJSON, body)
 }
 

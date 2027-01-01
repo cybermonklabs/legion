@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -145,7 +144,7 @@ var PostWriters = []postWriter{
 	}},
 	{http.MethodPost, "/api/v2/issues/{key}/messages", func(t *testing.T, rig *ReleaseOneRig) {
 		rig.Answered(t, "a reply to the moved issue message", rig.Alice(t, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/messages", map[string]any{
-			"body": apitest.InventoryBody("A reply in a moved thread"), "in_reply_to": rig.MovedPost(t, storetest.ShapeIssueMessage),
+			"body": apitest.InventoryBody("A reply in a moved thread"), "in_reply_to": rig.MovedPost(t, movedIssueMessage),
 		}))
 	}},
 	{http.MethodPost, "/api/v1/agents/{session_id}/messages", func(t *testing.T, rig *ReleaseOneRig) {
@@ -178,7 +177,7 @@ var PostWriters = []postWriter{
 			map[string]any{"actor": apitest.SessionActorOf("s-alpha"), "attempt": 1, "error": "the session could not take it"}))
 	}},
 	{http.MethodPatch, "/api/v1/messages/{id}", func(t *testing.T, rig *ReleaseOneRig) {
-		rig.Answered(t, "the moved issue message's edit", rig.Alice(t, http.MethodPatch, "/api/v1/messages/"+rig.MovedPost(t, storetest.ShapeIssueMessage),
+		rig.Answered(t, "the moved issue message's edit", rig.Alice(t, http.MethodPatch, "/api/v1/messages/"+rig.MovedPost(t, movedIssueMessage),
 			map[string]any{"body": apitest.InventoryBody("A moved issue message, edited")}))
 	}},
 	{http.MethodPatch, "/api/v2/messages/{id}", func(t *testing.T, rig *ReleaseOneRig) {
@@ -308,7 +307,7 @@ var PostWriters = []postWriter{
 			}
 			return waiting, len(waiting) == 0
 		})
-		rig.keep(apitest.FrameCarriedDirectPost, rig.MovedPost(t, storetest.ShapePendingDirect))
+		rig.keep(apitest.FrameCarriedDirectPost, rig.MovedPost(t, movedPendingDirect))
 	}},
 	{"", "the sweep", func(t *testing.T, rig *ReleaseOneRig) {
 		if err := api.ServerSettleOwedDeliveriesForTest(rig.Served, context.Background()); err != nil {
@@ -513,7 +512,7 @@ func (rig *ReleaseOneRig) capturedFramesOf(t *testing.T, to string) []apitest.Ca
 	return slices.DeleteFunc(rig.CapturedFrames(t), func(frame apitest.CapturedFrame) bool { return !strings.HasPrefix(frame.To, to) })
 }
 
-func (rig *ReleaseOneRig) MovedPost(t *testing.T, shape storetest.MessageShape) string {
+func (rig *ReleaseOneRig) MovedPost(t *testing.T, shape movedShape) string {
 	t.Helper()
 	posts := rig.moved[shape]
 	if len(posts) == 0 {
@@ -525,7 +524,7 @@ func (rig *ReleaseOneRig) MovedPost(t *testing.T, shape storetest.MessageShape) 
 func (rig *ReleaseOneRig) movedWithIntents(t *testing.T) []string {
 	t.Helper()
 	rows, err := rig.Database.Pool.Query(context.Background(),
-		`select distinct post_id::text from delivery_intents where post_id = any($1::uuid[])`, rig.moved.IDs())
+		`select distinct post_id::text from delivery_intents where post_id = any($1::uuid[])`, rig.movedIDs())
 	if err != nil {
 		t.Fatalf("read the moved posts' delivery intents: %v", err)
 	}
