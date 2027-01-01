@@ -35,24 +35,6 @@ const exactCatalogTest = "TestMigrateAppliesNothingASecondTime"
 const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase"
 const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + ")$"
 const replayIndexManifest = ".rollback-indexes.json"
-const replayRecordManifest = ".rollback-record-proofs.json"
-
-type recordProof struct {
-	Version    int
-	Migration  string
-	FileSHA256 string
-	Previous   string
-}
-
-type schemaObject struct{ kind, name, definition string }
-
-var readSchema = func(context.Context, *pg.MigrationTx) ([]schemaObject, error) { return nil, nil }
-
-func proveRecord(ctx context.Context, out io.Writer, pool *pg.Pool, proof recordProof, sql string) error {
-	return nil
-}
-
-func (suite replaySuite) proved(out io.Writer, proofs []recordProof) error { return nil }
 
 func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error {
 	dsn := os.Getenv(replayDSN)
@@ -67,12 +49,19 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 	if err != nil || expected < 1 {
 		return errors.New("rollback replay requires the number of new migrations")
 	}
+	proofs, err := readRecordProofs(dir)
+	if err != nil {
+		return err
+	}
 	pool, err := pg.Open(ctx, dsn)
 	if err != nil {
 		return fmt.Errorf("open rollback test template: %w", err)
 	}
 	defer pool.Close()
 	if err := checkReplayIndexes(ctx, pool, dir); err != nil {
+		return err
+	}
+	if err := proveRecords(ctx, out, pool, proofs, all); err != nil {
 		return err
 	}
 	applied, err := pool.Migrate(ctx, all)
@@ -200,7 +189,7 @@ func checkReplayIndex(ctx context.Context, tx pg.Tx, index indexCheck, limit int
 	return nil
 }
 
-func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []indexCheck) error {
+func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []indexCheck, proofs []recordProof) error {
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		return errors.New("rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN")
 	}
@@ -229,6 +218,9 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	_, err = checks.Write(manifest)
 	if err := errors.Join(err, checks.Close()); err != nil {
 		return fmt.Errorf("write index checks for rollback replay: %w", err)
+	}
+	if err := writeRecordProofs(migrationsDir, proofs); err != nil {
+		return err
 	}
 	previousTree := filepath.Join(base, "previous")
 	if err := os.Mkdir(previousTree, 0o700); err != nil {
@@ -262,7 +254,7 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	baseline, baselineErr := runReplayTests(out, tree, base, binary, "", pending)
 	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
 	migrated, migratedErr := runReplayTests(out, tree, base, binary, migrationsDir, pending)
-	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
+	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated), migrated.proved(out, proofs))
 }
 
 func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string, pending int) (replaySuite, error) {
@@ -603,6 +595,7 @@ type replayCase struct {
 	crashed   bool
 	clone     bool
 	templates []string
+	proofs    []provedRecord
 	partial   string
 	pending   bool
 	kind      string
@@ -742,6 +735,10 @@ func (test *replayCase) classify(line, kind string) {
 		}
 	case kind == "":
 		if replayApplied.MatchString(line) {
+			return
+		}
+		if proof, ok := readProofLine(line); ok {
+			test.proofs = append(test.proofs, proof)
 			return
 		}
 		if template := replayTemplate.FindStringSubmatch(line); template != nil {

@@ -26,6 +26,16 @@ import (
 // CHECK on an identity or generated column, or a column whose type can be a domain, reason states
 // what the reviewer checked of this: the check of each later release assumes it, and reads no
 // migration that its previous release has.
+//
+// A record takes exactly one of two forms. In the first, previous lists the commits of the previous
+// releases its audit read, and the record accepts its findings against those alone. In the second,
+// previous is empty and replayProvesNoSchemaChange is set: the record accepts its findings against
+// any previous release, but only the PostgreSQL replay can pass the check. The replay applies the
+// recorded migration alone to the previous release's migrated test template, in a transaction that
+// rolls back, and requires the schema it reads after to equal the one it read before; without
+// -replay, the check refuses. Such a record suits a migration that changes nothing in the schema of
+// each previous release that it can meet, such as one that makes an object only where it is missing.
+// A record with both forms or neither accepts nothing and fails every check.
 type acceptedMigration struct {
 	version                    int
 	path                       string
@@ -36,7 +46,24 @@ type acceptedMigration struct {
 	reason                     string
 }
 
-func (record acceptedMigration) malformed() error { return nil }
+// malformed says why the record does not take exactly one of the two forms, or returns nil.
+func (record acceptedMigration) malformed() error {
+	switch {
+	case len(record.previous) > 0 && record.replayProvesNoSchemaChange:
+		return fmt.Errorf("record %d of %s lists previous commits and also sets replayProvesNoSchemaChange: a record takes exactly one of the two forms", record.version, record.path)
+	case len(record.previous) == 0 && !record.replayProvesNoSchemaChange:
+		return fmt.Errorf("record %d of %s lists no previous commit and does not set replayProvesNoSchemaChange: a record takes exactly one of the two forms", record.version, record.path)
+	}
+	return nil
+}
+
+func malformedRecords() error {
+	var problems []error
+	for _, record := range acceptedMigrations {
+		problems = append(problems, record.malformed())
+	}
+	return errors.Join(problems...)
+}
 
 var acceptedMigrations = []acceptedMigration{{
 	version:    20261230032324,
@@ -58,19 +85,19 @@ var acceptedMigrations = []acceptedMigration{{
 		"No release and no staging database has this migration: STAGE checked both staging databases on 2026-12-30. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
 }, {
-	version:    20261231224941,
-	path:       daemon + "/internal/store/migrations/20261231224941_task_fence_triggers.up.sql",
-	fileSHA256: "fc765628accc05a0037dcd10a7614291e5249a948c5e6144273f71945e3fbc24",
-	previous:   []string{"64bb9e74b18d6e52b5e54c3374b09b44f3a76cf4", "d140d9d61d699fd7f801128eda33e4a1bdd046e8", "37919afe5d8bc2f142ae78a543e264f6226e3494"},
+	version:                    20261231224941,
+	path:                       daemon + "/internal/store/migrations/20261231224941_task_fence_triggers.up.sql",
+	fileSHA256:                 "fc765628accc05a0037dcd10a7614291e5249a948c5e6144273f71945e3fbc24",
+	replayProvesNoSchemaChange: true,
 	findings: []string{
 		"SET sha256:bdbbd1adb67ef8dc15395c4bbbd03ea38ce052c5efd58237577b5d9fc65eef09",
 		"DO sha256:77064bd18b5c5fac6ab77152a1fdfca5d01542981ffca0aefc25affb5c1eb47d",
 	},
-	reason: "SET LOCAL lock_timeout lasts until the migration's transaction ends. " +
+	reason: "SET LOCAL lock_timeout sets lock_timeout until the migration's transaction ends. " +
 		"The DO block reads pg_trigger and makes, where it is missing, only each of the 12 fence triggers that 20261228153458_task_workflow_imports and 20261228153502_task_launch_custody make on their six tables, by their definition; it writes no row. " +
 		"The triggers run legion_tree_fence, which writes no row. " +
-		"Neither statement changes the search path, a role, database or system setting, pg_catalog, a column, a domain, an inheritance child or a partition. " +
-		"47.4.0 (64bb9e74), 47.5.0 (d140d9d6) and 48.0.0 (37919afe) have those 12 triggers: after their migrations, pg_get_triggerdef and tgenabled of the 12 equal what this migration makes once they are dropped, also when it runs again (INFRA-9179).",
+		"Neither statement changes the search path or a role, database or system setting, and neither changes a column, a domain, an inheritance child or a partition. " +
+		"So on a previous release that has the 12 triggers the migration changes nothing in the schema, and for each previous release the PostgreSQL replay applies it alone to that release's migrated test template and requires the schema unchanged (INFRA-9179).",
 }}
 
 type recordMatch struct {
@@ -88,10 +115,13 @@ func (r *recordMatch) take(finding string) bool {
 	return true
 }
 
+// recordFor returns the record of the migration file at path, where its SHA-256 is the record's and
+// the record's audit read previous or the record leaves the proof to the replay. A record that does
+// not take exactly one of the two forms accepts nothing; check and checkRecords refuse it.
 func recordFor(out io.Writer, path string, sql []byte, previous string) *recordMatch {
 	for i := range acceptedMigrations {
 		record := &acceptedMigrations[i]
-		if record.path != path {
+		if record.path != path || record.malformed() != nil {
 			continue
 		}
 		sum := sha256.Sum256(sql)
@@ -99,7 +129,7 @@ func recordFor(out io.Writer, path string, sql []byte, previous string) *recordM
 			fmt.Fprintf(out, "record %d does not accept %s: its SHA-256 at the candidate is %s, the record's is %s\n", record.version, path, got, record.fileSHA256)
 			return nil
 		}
-		if !slices.Contains(record.previous, previous) {
+		if !record.replayProvesNoSchemaChange && !slices.Contains(record.previous, previous) {
 			fmt.Fprintf(out, "record %d does not accept %s against previous commit %s: its audit read only %s\n", record.version, path, previous, strings.Join(record.previous, " and "))
 			return nil
 		}
@@ -142,6 +172,9 @@ func checkRecords(out io.Writer, candidateRef string, release bool) error {
 	candidate, err := commit(candidateRef)
 	if err != nil {
 		return fmt.Errorf("resolve daemon release candidate %q: %w", candidateRef, err)
+	}
+	if err := malformedRecords(); err != nil {
+		return err
 	}
 	if !release {
 		fmt.Fprintf(out, "Daemon rollback check records: candidate %s is not a release of main, so a record whose file it lacks is ignored; a record applies only to its exact file and SHA-256\n", candidate)

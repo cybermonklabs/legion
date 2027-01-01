@@ -182,7 +182,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Replay refuses other non-B-tree access methods on those tables.
 
 - A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts only the refusals it lists for the one migration it names, each once,
-  printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read.
+  printing each with the record's reason, only at its recorded SHA-256, and in exactly one of two forms.
+  A record of the first form lists the commits of the previous releases its audit read, and accepts only against those.
+  A record of the second form lists none and sets `replayProvesNoSchemaChange`: it accepts against any previous release, but the check without `--replay` then refuses with `requires PostgreSQL replay to prove that migration <path> changes nothing in the schema of previous release <commit>`, so only the replay can pass it.
+  The replay applies that migration alone to each migrated test template of the previous release, in a transaction that rolls back, and reads the schema from the catalogs before and after it: each schema, relation, column, index, constraint, trigger, function, type, policy, rule, event trigger, extension, comment, setting of the database, the search path, and each object the database made in the other object catalogs, with its definition.
+  It fails, naming each object that differs, where the two reads differ or where it cannot make them, and the replay fails unless each candidate-migrated template printed that proof for the check's previous release.
+  A record with both forms or neither accepts nothing and fails every check.
   Each refusal a record can accept prints its finding on a `record finding:` line: `CREATE TRIGGER <name> ON <table>`, `FOREIGN KEY <table> REFERENCES <table> (<columns>)`, or, for any other refused statement, its syntax kind and the SHA-256 of its exact text, such as `DO sha256:<64 hex>` (`SET` covers `RESET` too).
   A statement's text runs from the byte after the semicolon before it, or from the file's first byte, through its own semicolon, less the spaces, tabs and line breaks at either end, so the first statement holds the file's header comment unless an empty statement comes first.
   For a release of main, whose reserved `legion-v*` tag points at the candidate, a record whose file the candidate lacks fails the check, even when the candidate adds no migration.

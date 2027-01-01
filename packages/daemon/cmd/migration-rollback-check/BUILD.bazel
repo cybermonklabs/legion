@@ -9,6 +9,7 @@ go_library(
         "check.go",
         "main.go",
         "main_nocgo.go",
+        "proof.go",
         "reads.go",
         "replay.go",
         "sql.go",

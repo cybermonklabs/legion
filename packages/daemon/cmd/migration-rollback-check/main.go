@@ -102,10 +102,11 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	var loaded []migration
 	var targets []columnChange
 	var indexes []indexCheck
-	var problems []error
+	problems := []error{malformedRecords()}
 	var accepted strings.Builder
 	var lasting string
 	var checked map[column]string
+	var proofs []recordProof
 	for _, filename := range migrationOrder(strings.Split(string(bytes.TrimSuffix(paths, []byte{0})), "\x00")) {
 		sql, err := git("show", candidate+":"+filename)
 		if err != nil {
@@ -126,6 +127,9 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		}
 		part.path = filename
 		part.record = recordFor(&accepted, filename, sql, previous)
+		if part.record != nil && part.record.replayProvesNoSchemaChange {
+			proofs = append(proofs, recordProof{Version: part.record.version, Migration: path.Base(filename), FileSHA256: part.record.fileSHA256, Previous: previous, path: filename})
+		}
 		if err != nil {
 			problems = append(problems, part.refuseStatements(&accepted, err))
 		}
@@ -146,7 +150,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			return err
 		}
 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
-		return replayMigrations(out, previous, release, candidate, len(loaded), indexes)
+		return replayMigrations(out, previous, release, candidate, len(loaded), indexes, proofs)
 	}
 	for _, index := range indexes {
 		if index.Method != "btree" {
@@ -154,6 +158,9 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			continue
 		}
 		problems = append(problems, index.refusal("requires PostgreSQL replay to prove column bounds in the previous release"))
+	}
+	for _, proof := range proofs {
+		problems = append(problems, fmt.Errorf("record %d requires PostgreSQL replay to prove that migration %s changes nothing in the schema of previous release %s", proof.Version, proof.path, proof.Previous))
 	}
 	return errors.Join(problems...)
 }
