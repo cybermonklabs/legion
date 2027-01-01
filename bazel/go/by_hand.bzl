@@ -3,6 +3,7 @@
 load("@rules_go//go:def.bzl", "go_test_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "anchored")
+load("//bazel/go:test_pipeline.bzl", "first_part")
 
 def go_test_by_hand(name, of, tests, gotags = [], visibility = None):
     """Build of's package's tests into a binary that runs only tests, started with `bazel run`.
@@ -38,7 +39,7 @@ def go_test_by_hand(name, of, tests, gotags = [], visibility = None):
     The daemon Go Job prints `NOT RUN BY CI` with `name` for each such test that a step runs and that no CI target selects; a test that its base target keeps in its selection is not one of them.
     `bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` and to `packages/envoy/cmd/dispatch` and `packages/envoy/infra/serversbuild`; a package elsewhere first widens it.
     """
-    build = native.existing_rule(of)
+    build = first_part(of)
     if not build:
         fail("%s: no go_test %s is written before it in this package" % (name, of))
     inner = native.existing_rule(of + "_inner")

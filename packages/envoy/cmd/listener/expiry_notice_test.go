@@ -801,7 +801,7 @@ func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 				told++
 			}
 			run := &relayRun{sessionID: sessionID, relay: &relayRecord{sessionID: sessionID, gapStream: streamID, gaps: []relayStartGap{{position: 3, first: 8}}}}
-			if err := rig.relays.publishFrame(ctx, run, msg, frameSource{streamID: streamID}, true, row.reason, row.owed, notice, nil); err != nil {
+			if _, err := rig.relays.publishFrame(ctx, run, msg, frameSource{streamID: streamID}, true, row.reason, row.owed, notice, nil); err != nil {
 				t.Fatalf("publish the frame: %v", err)
 			}
 			frame, err := frames.NextMsgWithContext(ctx)
@@ -861,7 +861,7 @@ func (r *expiryRig) tellOnFrame(t *testing.T) {
 	t.Helper()
 	msg := bus.SessionMessage{Subject: r.inbox(), StreamSeq: 99, Delivered: 1, StoredAt: time.Now(), Data: []byte("{}"), SessionAcker: &tokenRowAcker{}}
 	notice := &expiryNotice{key: session.ExpiryKey{StreamID: r.streamID(t), Sequence: 7}, confirms: true}
-	if err := r.relays.publishFrame(testwait.Context(t), &relayRun{sessionID: r.sessionID}, msg, frameSource{streamID: notice.key.StreamID}, true, bus.RelayGapRetention, "", notice, nil); err != nil {
+	if _, err := r.relays.publishFrame(testwait.Context(t), &relayRun{sessionID: r.sessionID}, msg, frameSource{streamID: notice.key.StreamID}, true, bus.RelayGapRetention, "", notice, nil); err != nil {
 		t.Errorf("publish the frame that tells the notice: %v", err)
 	}
 }
@@ -1003,14 +1003,14 @@ func TestANoticeOfALossCountsEachTimeItGoesOut(t *testing.T) {
 		send := func(data, mark string) *relayFrame {
 			t.Helper()
 			run := &relayRun{sessionID: rig.sessionID}
-			if err := rig.relays.publishFrame(testwait.Context(t), run, message(data), frameSource{streamID: told.StreamID}, true, bus.RelayGapRetention, mark, notice, nil); err != nil {
+			if _, err := rig.relays.publishFrame(testwait.Context(t), run, message(data), frameSource{streamID: told.StreamID}, true, bus.RelayGapRetention, mark, notice, nil); err != nil {
 				t.Fatalf("publish a frame: %v", err)
 			}
 			return run.unanswered[0]
 		}
 		probe := func(frame *relayFrame, data string) error {
 			ctx := testwait.Context(t)
-			_, err := rig.relays.sendProbe(ctx, ctx, frame.run, frame, message(data), framePasses())
+			_, err := rig.relays.sendProbe(ctx, ctx, frame.run, frame, message(data), framePasses(), nil)
 			return err
 		}
 		requireProbe := func(frame *relayFrame, data string) {
