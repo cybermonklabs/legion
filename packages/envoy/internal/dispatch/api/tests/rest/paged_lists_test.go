@@ -513,14 +513,18 @@ func pagedIssues(t *testing.T) pagedList {
 	}
 	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
 	start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
-	put := func(project string, number, status int, rank string, minute int) {
+	put := func(project string, number, status int, rank string, minute, closed int) {
 		t.Helper()
 		key := fmt.Sprintf("%s-%d", project, number)
+		var closedAt *time.Time
+		if closed > 0 {
+			closedAt = new(start.Add(time.Duration(closed) * time.Minute))
+		}
 		apitest.SeedExec(t, database, "issue "+key, `
-			insert into issues (key, project_key, number, title, status, rank, created_at, labels, created_by)
-			values ($1, $2, $3, $1, $4, $5, $6, '{paged}', '{"kind":"user","id":"alice"}'::jsonb)
-			on conflict (key) do update set status = excluded.status, rank = excluded.rank, labels = excluded.labels`,
-			key, project, number, model.IssueStatuses[status], rank, start.Add(time.Duration(minute)*time.Minute))
+			insert into issues (key, project_key, number, title, status, rank, created_at, closed_at, labels, created_by)
+			values ($1, $2, $3, $1, $4, $5, $6, $7, '{paged}', '{"kind":"user","id":"alice"}'::jsonb)
+			on conflict (key) do update set status = excluded.status, rank = excluded.rank, closed_at = excluded.closed_at, labels = excluded.labels`,
+			key, project, number, model.IssueStatuses[status], rank, start.Add(time.Duration(minute)*time.Minute), closedAt)
 	}
 	leave := func(key string) {
 		t.Helper()
@@ -535,22 +539,22 @@ func pagedIssues(t *testing.T) pagedList {
 	return pagedList{
 		id: "key", send: as("bob"), sendAll: as("alice"), leave: leave,
 		seed: func() {
-			put("PAGE", 1, 1, "b", 1)
-			put("PAGE", 2, 2, "c", 2)
-			put("PAGE", 10, 2, "c", 2)
-			put("VAULT", 1, 2, "c", 2)
-			put("PAGE", 3, 2, "c", 3)
-			put("PAGE", 4, 2, "d", 4)
-			put("PAGE", 5, 3, "e", 5)
+			put("PAGE", 1, 1, "b", 1, 20)
+			put("PAGE", 2, 2, "c", 2, 30)
+			put("PAGE", 10, 2, "c", 2, 30)
+			put("VAULT", 1, 2, "c", 2, 30)
+			put("PAGE", 3, 2, "c", 3, 40)
+			put("PAGE", 4, 2, "d", 4, 0)
+			put("PAGE", 5, 3, "e", 5, 0)
 			for _, number := range []int{first, last} {
 				leave(fmt.Sprintf("PAGE-%d", number))
 			}
 		},
 		join: func(atStart bool) {
 			if atStart {
-				put("PAGE", first, 0, "a", 0)
+				put("PAGE", first, 0, "a", 0, 10)
 			} else {
-				put("PAGE", last, 4, "z", 9)
+				put("PAGE", last, 4, "z", 9, 50)
 			}
 		},
 		change: map[string]func(string, bool){
@@ -567,6 +571,13 @@ func pagedIssues(t *testing.T) pagedList {
 					status = model.IssueStatuses[0]
 				}
 				apitest.SeedExec(t, database, "the status of "+key, `update issues set status = $2 where key = $1`, key, status)
+			},
+			"close": func(key string, toStart bool) {
+				closed := start.Add(50 * time.Minute)
+				if toStart {
+					closed = start.Add(10 * time.Minute)
+				}
+				apitest.SeedExec(t, database, "the close of "+key, `update issues set closed_at = $2 where key = $1`, key, closed)
 			},
 		},
 	}

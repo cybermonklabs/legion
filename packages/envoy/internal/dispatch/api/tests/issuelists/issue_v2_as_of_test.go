@@ -281,7 +281,7 @@ func listFormsRefusedAtACut(ancestor string) map[string]string {
 	return map[string]string{
 		"route_status=no_holder": "route_status", "claim=unclaimed": "claim=unclaimed",
 		"pinned=true": "pinned", "unread=true": "unread", "changed_after=0": "changed_after", "continuation=true": "continuation",
-		"include=steps": "include=steps", "include=billing_owner_email": "include=billing_owner_email",
+		"include=steps": "include=steps", "include=plan_facts": "include=plan_facts", "include=billing_owner_email": "include=billing_owner_email",
 		"q=issue": "q", "open_asks=true": "open_asks", "roots=true": "roots", "ancestor=" + ancestor: "ancestor",
 	}
 }
@@ -584,6 +584,57 @@ func withoutAsOf(t *testing.T, target string) string {
 	query.Del("as_of")
 	address.RawQuery = query.Encode()
 	return address.String()
+}
+
+func TestAV2ListByCloseTimeAtACutReadsTheClosesOfThen(t *testing.T) {
+	t.Parallel()
+	handler, database, settle := issuestest.NewIssueAtCutServer(t)
+	const project = "ATVC"
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Closes at a cut"}, "alice")
+	setStatus := func(key, status string) {
+		t.Helper()
+		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}, "alice")
+	}
+	closedLater := apitest.CreateAtCutIssue(t, handler, project, "Closed after the cut", nil)
+	reopened := apitest.CreateAtCutIssue(t, handler, project, "Reopened after the cut", nil)
+	last := apitest.CreateAtCutIssue(t, handler, project, "Closed last", nil)
+	first := apitest.CreateAtCutIssue(t, handler, project, "Closed first", nil)
+	open := apitest.CreateAtCutIssue(t, handler, project, "Never closed", nil)
+	setStatus(first, "done")
+	setStatus(reopened, "done")
+	setStatus(last, "done")
+	cut := apitest.CutAfterSettling(t, database, settle)
+	setStatus(reopened, "todo")
+	setStatus(closedLater, "done")
+	settle()
+
+	for sort, want := range map[string]struct{ then, now []string }{
+		"closed_at":  {[]string{first, reopened, last, closedLater, open}, []string{first, last, closedLater, reopened, open}},
+		"-closed_at": {[]string{last, reopened, first, open, closedLater}, []string{closedLater, last, first, open, reopened}},
+	} {
+		target := "/api/v2/projects/" + project + "/issues?sort=" + sort
+		pages := func(target string) []string {
+			var offsets, followed []string
+			for _, offset := range []string{"0", "2", "4"} {
+				page, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, apitest.WithQuery(target, "limit=2&offset="+offset))
+				offsets = append(offsets, page.keys()...)
+			}
+			for next := new(apitest.WithQuery(target, "limit=1")); next != nil && len(followed) < 10; {
+				page, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, *next)
+				followed, next = append(followed, page.keys()...), page.Next
+			}
+			if !slices.Equal(followed, offsets) {
+				t.Errorf("GET %s: the next pages list %v, and the offsets %v", target, followed, offsets)
+			}
+			return offsets
+		}
+		if now := pages(target); !slices.Equal(now, want.now) {
+			t.Fatalf("GET %s now lists %v, want %v", target, now, want.now)
+		}
+		if then := pages(testserver.WithAsOf(t, target, cut)); !slices.Equal(then, want.then) {
+			t.Errorf("GET %s as of the cut lists %v, want the closes of then, %v", target, then, want.then)
+		}
+	}
 }
 
 func TestAV2IssueReadAtACutHidesAPrivateProjectsIssues(t *testing.T) {

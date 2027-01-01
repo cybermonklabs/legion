@@ -426,6 +426,10 @@ const V2OrderCreatedForTest = v2OrderCreated
 
 const V2OrderCreatedReversedForTest = v2OrderCreatedReversed
 
+const V2OrderClosedForTest = v2OrderClosed
+
+const V2OrderClosedReversedForTest = v2OrderClosedReversed
+
 var V2OrderNameForTest = v2Order.name
 
 var V2OrderOfColumnsForTest = v2Order.ofColumns

@@ -143,6 +143,7 @@ func columns() []keyset.Column {
 				keyset.Column{SQL: kind.name, Type: kind.kind, Descending: descending},
 				keyset.Column{SQL: kind.name + "_or_none", Type: kind.kind, Descending: descending, Empty: keyset.EmptyFirst},
 				keyset.Column{SQL: kind.name + "_or_none", Type: kind.kind, Descending: descending, Empty: keyset.EmptyLast},
+				keyset.Column{SQL: kind.name + "_or_none", Type: kind.kind, Descending: descending, Empty: keyset.EmptyAlwaysLast},
 			)
 		}
 	}
@@ -184,10 +185,12 @@ func TestThePagesOfEveryOrderHoldTheWholeListOnce(t *testing.T) {
 				t.Fatalf("the order %+v: the database reads %s before %s, and Compare does not", order, whole[index-1].id, whole[index].id)
 			}
 		}
-		backwards := ids(read(t, database, order.Reversed(), open(t, order.Reversed(), path, 100)))
-		slices.Reverse(backwards)
-		if !slices.Equal(backwards, ids(whole)) {
-			t.Errorf("the order %+v read backwards is %v, want %v", order, backwards, ids(whole))
+		if !slices.ContainsFunc(order.Columns, func(column keyset.Column) bool { return column.Empty == keyset.EmptyAlwaysLast }) {
+			backwards := ids(read(t, database, order.Reversed(), open(t, order.Reversed(), path, 100)))
+			slices.Reverse(backwards)
+			if !slices.Equal(backwards, ids(whole)) {
+				t.Errorf("the order %+v read backwards is %v, want %v", order, backwards, ids(whole))
+			}
 		}
 		for _, limit := range []int{1, 3} {
 			paged := walk(t, order, limit, func(page keyset.Page) ([]thing, *string) {
@@ -205,6 +208,33 @@ func TestThePagesOfEveryOrderHoldTheWholeListOnce(t *testing.T) {
 				t.Errorf("Go reads the order %+v at limit %d as %v, want %v", order, limit, sorted, ids(whole))
 			}
 		}
+	}
+}
+
+func TestTheRowsWithoutAValueCanStayLastInTheOrderReadBackwards(t *testing.T) {
+	t.Parallel()
+	database, count := seed(t)
+	order := keyset.Order{Name: "last", Columns: []keyset.Column{
+		{SQL: "number_or_none", Type: keyset.Integer, Empty: keyset.EmptyAlwaysLast}, {SQL: "id", Type: keyset.UUID},
+	}}
+	parts := func(order keyset.Order) ([]string, []string) {
+		t.Helper()
+		rows := read(t, database, order, open(t, order, path, 100))
+		without := slices.IndexFunc(rows, func(row thing) bool { return row.place[0] == keyset.Value{} })
+		if len(rows) != count || without < 2 || len(rows)-without < 2 {
+			t.Fatalf("the order %+v reads %d rows, and the first without a number is at %d", order, len(rows), without)
+		}
+		if slices.ContainsFunc(rows[without:], func(row thing) bool { return row.place[0] != keyset.Value{} }) {
+			t.Errorf("the order %+v reads a row with a number behind one without", order)
+		}
+		return ids(rows[:without]), ids(rows[without:])
+	}
+	held, empty := parts(order)
+	heldBackwards, emptyBackwards := parts(order.Reversed())
+	slices.Reverse(heldBackwards)
+	slices.Reverse(emptyBackwards)
+	if !slices.Equal(heldBackwards, held) || !slices.Equal(emptyBackwards, empty) {
+		t.Errorf("read backwards, the rows with a number are %v and those without %v, want %v and %v", heldBackwards, emptyBackwards, held, empty)
 	}
 }
 

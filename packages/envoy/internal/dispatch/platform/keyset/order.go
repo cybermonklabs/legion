@@ -32,7 +32,8 @@ const (
 	UUID
 )
 
-// Empty is where the rows stand that have no value in a column, whatever its direction.
+// Empty is where the rows stand that have no value in a column, whatever its direction. An order read
+// backwards has them at the other end, unless they are always last.
 type Empty int
 
 const (
@@ -42,6 +43,9 @@ const (
 	EmptyFirst
 	// EmptyLast puts the rows without a value behind all others.
 	EmptyLast
+	// EmptyAlwaysLast puts the rows without a value behind all others, and keeps them there in the order read
+	// backwards.
+	EmptyAlwaysLast
 )
 
 // Column is one column of an order. SQL is its expression in the list's query, and stays empty in a list
@@ -72,7 +76,8 @@ func (o Order) Check() error {
 	return nil
 }
 
-// Reversed is the order read backwards.
+// Reversed is the order read backwards. Only the rows without a value in a column that is EmptyAlwaysLast stay
+// behind all others.
 func (o Order) Reversed() Order {
 	columns := make([]Column, len(o.Columns))
 	for index, column := range o.Columns {
@@ -119,7 +124,7 @@ func (o Order) Terms() string {
 		switch column.Empty {
 		case EmptyFirst:
 			terms[index] += " nulls first"
-		case EmptyLast:
+		case EmptyLast, EmptyAlwaysLast:
 			terms[index] += " nulls last"
 		}
 	}
@@ -161,7 +166,7 @@ func after(columns []Column, first int) string {
 	case EmptyFirst:
 		behind = "(" + behind + " or (" + row + " is not null and " + place + " is null))"
 		from = "(" + from + " or " + place + " is null)"
-	case EmptyLast:
+	case EmptyLast, EmptyAlwaysLast:
 		behind = "(" + behind + " or (" + row + " is null and " + place + " is not null))"
 		from = "(" + from + " or " + row + " is null)"
 	}

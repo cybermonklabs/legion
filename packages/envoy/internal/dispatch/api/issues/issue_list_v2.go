@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -26,14 +27,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type issueListItemV2 struct {
 	displaymodel.IssueSummary
 	model.IssueEligibility
-	LastEventID *int64              `json:"last_event_id"`
-	Steps       *[]model.StepRecord `json:"steps,omitempty"`
-	StepCount   *int                `json:"step_count,omitempty"`
+	LastEventID *int64                   `json:"last_event_id"`
+	Steps       *[]model.StepRecord      `json:"steps,omitempty"`
+	StepCount   *int                     `json:"step_count,omitempty"`
+	PlanFacts   *legionkit.PlanFactsRead `json:"plan_facts,omitempty"`
 }
 
 type IssueListPageV2 struct {
@@ -69,8 +72,24 @@ func newChangedAfterPageV2(items []issueListItemV2, query core.PageQuery, throug
 	}
 }
 
-func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page IssueListPageV2, billingOwner bool, link string) {
-	if billingOwner {
+type issueListIncludes struct {
+	steps        bool
+	planFacts    bool
+	billingOwner bool
+}
+
+func issueListIncludesOf(named []string) issueListIncludes {
+	return issueListIncludes{
+		steps:        slices.Contains(named, "steps"),
+		planFacts:    slices.Contains(named, "plan_facts"),
+		billingOwner: slices.Contains(named, "billing_owner_email"),
+	}
+}
+
+func (include issueListIncludes) inSnapshot() bool { return include.steps || include.planFacts }
+
+func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page IssueListPageV2, include issueListIncludes, link string) {
+	if include.billingOwner && !include.inSnapshot() {
 		if err := readIssueBillingOwners(r.Context(), s.Deps.Store.Pool, page.Items); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -90,7 +109,18 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 		}
 		reader.Resolve()
 	}
-	routing.WriteJSON(w, http.StatusOK, page)
+	if !include.planFacts {
+		routing.WriteJSON(w, http.StatusOK, page)
+		return
+	}
+	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
+		for index := range page.Items {
+			if facts := page.Items[index].PlanFacts; facts != nil {
+				facts.ReadTrees(reader)
+			}
+		}
+	})
+	core.WriteTreesJSON(w, r, page)
 }
 
 const issueListViewerArgument = 18
@@ -106,8 +136,8 @@ func issueListSnapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model
 	return ctx, viewer, nil
 }
 
-func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, steps bool, common []any, argument *[]byte) (context.Context, model.Viewer, error) {
-	if !steps {
+func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, include issueListIncludes, common []any, argument *[]byte) (context.Context, model.Viewer, error) {
+	if !include.inSnapshot() {
 		return r.Context(), model.Viewer{}, nil
 	}
 	ctx, viewer, err := issueListSnapshotViewer(r, tx)
@@ -119,8 +149,8 @@ func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, steps bool, common []
 	return ctx, viewer, nil
 }
 
-func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV2, steps, billingOwner bool) error {
-	if !steps || len(items) == 0 {
+func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV2, include issueListIncludes) error {
+	if !include.inSnapshot() || len(items) == 0 {
 		return nil
 	}
 	if _, held := core.ViewerFrom(ctx); !held {
@@ -130,19 +160,50 @@ func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV
 	for index, item := range items {
 		keys[index] = item.Key
 	}
-	read, err := issuesFirstStepRecords(ctx, tx, keys, routing.MaxListLimit, core.SeenProjects(ctx, nil))
-	if err != nil {
-		return fmt.Errorf("read the steps of the listed issues: %w", err)
-	}
-	for index := range items {
-		if first, seen := read[items[index].Key]; seen {
-			items[index].Steps, items[index].StepCount = &first.records, &first.runs
+	projects := core.SeenProjects(ctx, nil)
+	if include.steps {
+		read, err := issuesFirstStepRecords(ctx, tx, keys, routing.MaxListLimit, projects)
+		if err != nil {
+			return fmt.Errorf("read the steps of the listed issues: %w", err)
+		}
+		for index := range items {
+			if first, seen := read[items[index].Key]; seen {
+				items[index].Steps, items[index].StepCount = &first.records, &first.runs
+			}
 		}
 	}
-	if billingOwner {
+	if include.planFacts {
+		facts, err := issuesPlanFacts(ctx, tx, keys, projects)
+		if err != nil {
+			return fmt.Errorf("read the plan facts of the listed issues: %w", err)
+		}
+		for index := range items {
+			items[index].PlanFacts = facts[items[index].Key]
+		}
+	}
+	if include.billingOwner {
 		return readIssueBillingOwners(ctx, tx, items)
 	}
 	return nil
+}
+
+func issuesPlanFacts(ctx context.Context, tx pgx.Tx, keys, visibleProjects []string) (map[string]*legionkit.PlanFactsRead, error) {
+	if _, err := tx.Exec(ctx, store.LocalSettingSQL, "plan_cache_mode", "force_custom_plan"); err != nil {
+		return nil, err
+	}
+	plans, err := workflowstore.PlansOfIssues(ctx, tx, keys, visibleProjects)
+	if err != nil {
+		return nil, err
+	}
+	facts, err := legionkit.PlanFactsOf(ctx, tx, plans)
+	if err != nil {
+		return nil, err
+	}
+	byKey := make(map[string]*legionkit.PlanFactsRead, len(plans))
+	for index, issue := range plans {
+		byKey[issue.Issue] = legionkit.NewPlanFactsRead(facts[index])
+	}
+	return byKey, nil
 }
 
 func readIssueBillingOwners(ctx context.Context, q store.Queryer, issues []issueListItemV2) error {
@@ -563,7 +624,7 @@ func issuePlainColumnListingV2Query(k v2IssueListTextKey) string {
 func issuePlainPinnedFromV2(login string, oneProject bool) string {
 	return `user_issue_state s
 	cross join lateral (
-		select i.key, i.status, i.rank, i.created_at, i.route
+		select ` + issueFilteredRouteColumns + `
 		from issues i
 		` + issuePlainFiltersV2(oneProject) + `
 		  and i.key = s.issue_key
@@ -736,7 +797,9 @@ func issueLastEventIDColumn(alias string) string {
 	return `(select l.last_event_id from issue_last_event l where l.key = ` + alias + `.key) as last_event_id`
 }
 
-const issueFilteredRouteColumns = `i.key, i.status, i.rank, i.created_at, i.route`
+const issueOrderedColumns = `i.key, i.status, i.rank, i.created_at, i.closed_at`
+
+const issueFilteredRouteColumns = issueOrderedColumns + `, i.route`
 
 func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam, viewerParam string, chain bool) (terms string, chainTerm func(chain, from string) string) {
 	seen := issueSeenV2(viewerParam)
@@ -1483,12 +1546,11 @@ type v2IssueListRead struct {
 	window        keyset.Page
 	noProjectSeen bool
 	known         *core.RouteRoster
-	steps         bool
-	billingOwner  bool
+	include       issueListIncludes
 }
 
 func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model.Viewer, error) {
-	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.steps, read.common, &read.viewer)
+	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.include, read.common, &read.viewer)
 	if err != nil || read.ref == nil {
 		return ctx, viewer, err
 	}
@@ -1692,14 +1754,14 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 				}
 				return tx.QueryRow(ctx, countText, read.arguments(true, 0, 0)...).Scan(&total)
 			}
-			return addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
+			return addListedIssueFields(ctx, tx, items, read.include)
 		})
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		s.enrichIssueListV2(ctx, items, read.known)
-		s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.billingOwner && !read.steps, "")
+		s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.include, "")
 		return
 	}
 
@@ -1729,12 +1791,12 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			if err != nil {
 				return nil, err
 			}
-			return items, addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
+			return items, addListedIssueFields(ctx, tx, items, read.include)
 		})
 	if !ok {
 		return
 	}
-	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.billingOwner && !read.steps, "")
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.include, "")
 }
 
 const plainReadWorkMem = "32MB"
@@ -1751,23 +1813,22 @@ func (s *Server) InPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) e
 }
 
 type v2PlainRead struct {
-	texts        v2IssueListTextKey
-	common       []any
-	projects     []string
-	statuses     []string
-	viewer       []byte
-	login        string
-	board        []any
-	moved        bool
-	routeStatus  string
-	page         core.PageQuery
-	window       keyset.Page
-	listed       *core.RouteRoster
-	roster       []byte
-	fetched      *core.RouteRoster
-	fetchErr     error
-	steps        bool
-	billingOwner bool
+	texts       v2IssueListTextKey
+	common      []any
+	projects    []string
+	statuses    []string
+	viewer      []byte
+	login       string
+	board       []any
+	moved       bool
+	routeStatus string
+	page        core.PageQuery
+	window      keyset.Page
+	listed      *core.RouteRoster
+	roster      []byte
+	fetched     *core.RouteRoster
+	fetchErr    error
+	include     issueListIncludes
 }
 
 func (read v2PlainRead) text(count, routes bool) (string, error) {
@@ -1808,11 +1869,11 @@ func (read v2PlainRead) arguments(page bool) []any {
 }
 
 func (read *v2PlainRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, error) {
-	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.steps, read.common, &read.viewer)
+	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.include, read.common, &read.viewer)
 	if err != nil {
 		return ctx, err
 	}
-	if read.steps && len(read.projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
+	if read.include.inSnapshot() && len(read.projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
 		read.projects = slices.Clone(viewer.Sees)
 		read.common[0] = read.projects
 		read.texts.filters.ProjectScan = true
@@ -1872,7 +1933,7 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		if err != nil {
 			return err
 		}
-		return addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
+		return addListedIssueFields(ctx, tx, items, read.include)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -1886,7 +1947,7 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 	} else {
 		s.enrichIssueListV2(ctx, items, nil)
 	}
-	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.billingOwner && !read.steps, "")
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.include, "")
 }
 
 func (s *Server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Request, read v2PlainRead) {
@@ -1921,12 +1982,12 @@ func (s *Server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 			if err != nil {
 				return nil, err
 			}
-			return items, addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
+			return items, addListedIssueFields(ctx, tx, items, read.include)
 		})
 	if !ok {
 		return
 	}
-	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.billingOwner && !read.steps, "")
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.include, "")
 }
 
 func changedAfterCursor(examined, largest, horizon int64) (through int64, complete bool) {
@@ -1941,7 +2002,7 @@ func (s *Server) writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request,
 	if !complete {
 		link = changedAfterNextLink(r, through)
 	}
-	s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete), read.billingOwner, link)
+	s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete), read.include, link)
 }
 
 func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64) {

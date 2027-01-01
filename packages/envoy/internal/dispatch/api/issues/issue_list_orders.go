@@ -17,6 +17,7 @@ var (
 	issueKeyColumn     = keyset.Column{SQL: "i.key", Type: keyset.Text}
 	issueCreatedColumn = keyset.Column{SQL: "i.created_at", Type: keyset.Time}
 	issueRankColumn    = keyset.Column{SQL: "i.rank", Type: keyset.Text}
+	issueClosedColumn  = keyset.Column{SQL: "i.closed_at", Type: keyset.Time, Empty: keyset.EmptyAlwaysLast}
 
 	issuesByStatus = keyset.Order{Name: issuelist.SortStatus, Columns: []keyset.Column{
 		{SQL: issuekit.IssueStatusCase, Type: keyset.Integer, Empty: keyset.EmptyLast},
@@ -24,12 +25,13 @@ var (
 	}}
 	issuesByRank    = keyset.Order{Name: issuelist.SortRank, Columns: []keyset.Column{issueRankColumn, issueCreatedColumn, issueKeyColumn}}
 	issuesByCreated = keyset.Order{Name: sortCreated, Fixed: true, Columns: []keyset.Column{issueCreatedColumn, issueKeyColumn}}
+	issuesByClosed  = keyset.Order{Name: issuelist.SortClosed, Columns: []keyset.Column{issueClosedColumn, issueKeyColumn}}
 )
 
 // V2IssueOrders are the orders of the two issue lists of /api/v2. Only an issue's creation time and
-// key never change, so created alone is fixed: a change of status, or a move in the delivery order,
-// takes an issue to another place of the other two.
-var V2IssueOrders = []keyset.Order{issuesByStatus, issuesByRank, issuesByCreated}
+// key never change, so created alone is fixed: a change of status, which closes or opens an issue too,
+// or a move in the delivery order takes an issue to another place of the other three.
+var V2IssueOrders = []keyset.Order{issuesByStatus, issuesByRank, issuesByCreated, issuesByClosed}
 
 // V2IssueOwnPage says of an issue list's query that it reads the changes after an event, by the
 // cursor of changed_after, or a later page of a list that continuation=true kept.
@@ -50,9 +52,14 @@ const (
 	v2OrderRankReversed
 	v2OrderCreated
 	v2OrderCreatedReversed
+	v2OrderClosed
+	v2OrderClosedReversed
 )
 
-var v2Orders = []v2Order{v2OrderStatus, v2OrderStatusReversed, v2OrderRank, v2OrderRankReversed, v2OrderCreated, v2OrderCreatedReversed}
+var v2Orders = []v2Order{
+	v2OrderStatus, v2OrderStatusReversed, v2OrderRank, v2OrderRankReversed,
+	v2OrderCreated, v2OrderCreatedReversed, v2OrderClosed, v2OrderClosedReversed,
+}
 
 func v2OrderOf(sort core.QuerySort) v2Order {
 	named := slices.IndexFunc(v2OrderKeysets[:], func(order keyset.Order) bool { return order.Name == sort.Field })
@@ -65,7 +72,15 @@ func v2OrderOf(sort core.QuerySort) v2Order {
 	return v2Order(named)
 }
 
-func (o v2Order) ofColumns() bool { return o != v2OrderStatus && o != v2OrderStatusReversed }
+func (o v2Order) closed() bool { return o == v2OrderClosed || o == v2OrderClosedReversed }
+
+func (o v2Order) ofColumns() bool {
+	switch o {
+	case v2OrderRank, v2OrderRankReversed, v2OrderCreated, v2OrderCreatedReversed:
+		return true
+	}
+	return false
+}
 
 var v2OrderKeysets = [...]keyset.Order{
 	v2OrderStatus:          issuesByStatus,
@@ -74,6 +89,8 @@ var v2OrderKeysets = [...]keyset.Order{
 	v2OrderRankReversed:    issuesByRank.Reversed(),
 	v2OrderCreated:         issuesByCreated,
 	v2OrderCreatedReversed: issuesByCreated.Reversed(),
+	v2OrderClosed:          issuesByClosed,
+	v2OrderClosedReversed:  issuesByClosed.Reversed(),
 }
 
 func (o v2Order) keyset() keyset.Order { return v2OrderKeysets[o] }
@@ -88,6 +105,8 @@ func (o v2Order) columns() string {
 		return `i.key, i.created_at`
 	case v2OrderRank, v2OrderRankReversed:
 		return `i.key, i.created_at, i.rank`
+	case v2OrderClosed, v2OrderClosedReversed:
+		return `i.key, i.closed_at`
 	}
 	return `i.key, i.created_at, i.rank, i.status`
 }
