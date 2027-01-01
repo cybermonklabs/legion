@@ -108,7 +108,7 @@ func (r *RoleReader) fault(reason, words string) {
 // ErrNoRoleHolder: its claim stands, and the post that waits for the role can still come to it.
 func (d *Direct) Role(ctx context.Context, role string) (Session, error) {
 	if d.roles == nil {
-		return d.Client.Role(ctx, role)
+		return d.roleRoutes.Role(ctx, role)
 	}
 	held, err := d.roles.Holder(ctx, role)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	runtimemetrics "runtime/metrics"
 	"time"
 
 	"github.com/sjawhar/envoy/ciphertoken"
@@ -227,6 +228,11 @@ func (startup *startupState) configureRuntime() {
 		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
 		return approxBytes
 	})
+	met.NewGaugeFunc("envoy_dispatch_live_heap_bytes", "Bytes of this process's Go heap that the last collection found in use", func() int64 {
+		heap := []runtimemetrics.Sample{{Name: "/gc/heap/live:bytes"}}
+		runtimemetrics.Read(heap)
+		return int64(heap[0].Value.Uint64())
+	})
 
 	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })
 
@@ -260,6 +266,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.StoreDeliveryLimit = boot.StoreDeliveryLimit
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxDocConnections = boot.MaxDocConnections
+	built.OpenDocumentsLimit = boot.OpenDocumentsLimit
 	documentTestHooks(boot, &built)
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
@@ -306,6 +313,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.OutageIssueProjects = boot.OutageIssueProjects
 	built.ForwardMergeManualResults = boot.ForwardMergeManualResults
 	built.DeployRecorderRows = boot.DeployRecorderRows
+	built.DeployRecorderOrigin = boot.DeployRecorderOrigin
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.SessionMoveLegacy = boot.SessionMoveLegacy

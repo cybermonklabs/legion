@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -13,11 +14,16 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
+
+// unrecordedReadsAtOnce keeps a list with many sessions to ask about from filling a listener's room for
+// requests.
+const unrecordedReadsAtOnce = 8
 
 // SessionsClient is what a Direct needs of envoybus.DispatchSessions, whose comments say what each
 // error means.
@@ -32,33 +38,49 @@ type SessionsClient interface {
 	EverySession(ctx context.Context) ([]presence.SessionPresence, error)
 }
 
+// roleRoutes is the whole of a Client that a Direct uses. A Direct embeds no Client, so that a question that
+// Directory gains does not compile until Direct answers it, rather than go to the listener's route unseen.
+type roleRoutes interface {
+	Send(ctx context.Context, input SendInput) (SendResult, error)
+	Role(ctx context.Context, role string) (Session, error)
+	PublishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error)
+}
+
 // Direct is the Directory that reads sessions, ends follows and sends to sessions over Envoy's public
 // interfaces: the presence records, the endpoints for Dispatch and the stream. Where roles is set, it reads
-// who holds a role there too. What it does not name is its Client's.
+// who holds a role there too. Else who holds one is its Client's, as what goes to one always is.
 //
 // Its failures are the Client's for every caller. One with no answer is ErrUnreachable and
-// ErrUnavailable both, so that a delivery tries again, and an endpoint that refuses a request is
+// ErrUnavailable both, so that a delivery tries again, also where a missing right or an answer past the
+// largest NATS message keeps it away, which an ERROR line says. An endpoint that refuses a request is
 // ErrUnavailable alone. Neither is ever an empty list or ErrNotFound.
 type Direct struct {
-	*Client
+	roleRoutes
 	sessions  SessionsClient
 	publisher PublisherClient
 	roles     *RoleReader
+	clock     clock.Clock
+	logger    *slog.Logger
 }
 
 func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient, roles *RoleReader) *Direct {
-	return &Direct{Client: client, sessions: sessions, publisher: publisher, roles: roles}
+	return &Direct{roleRoutes: client, sessions: sessions, publisher: publisher, roles: roles, clock: client.clock, logger: client.logger}
 }
 
 var _ Directory = (*Direct)(nil)
 
 func (d *Direct) failure(asked string, err error) error {
 	var unavailable *envoybus.ErrUnavailable
-	if errors.As(err, &unavailable) {
-		return unreachable(keepCanceled(fmt.Errorf("%w: %s: %v", ErrUnavailable, asked, err), err))
+	var refused *presence.Refused
+	outage := errors.As(err, &unavailable)
+	if !outage || errors.As(err, &refused) || unavailable.Reason == listenerwire.DispatchUnavailableTooLarge {
+		d.logger.Error("dispatch: Envoy gave a request of Dispatch's no answer that Dispatch can use, and its repeat would get none either", "asked", asked, "error", err)
 	}
-	d.logger.Error("dispatch: Envoy gave a request of Dispatch's no answer that Dispatch can use, and its repeat would get none either", "asked", asked, "error", err)
-	return fmt.Errorf("%w: %s: %v", ErrUnavailable, asked, err)
+	failure := fmt.Errorf("%w: %s: %v", ErrUnavailable, asked, err)
+	if outage {
+		return unreachable(keepCanceled(failure, err))
+	}
+	return failure
 }
 
 // listFailure is failure for a read whose caller waits for a refill. Every other caller takes
@@ -80,18 +102,18 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 	reads, readCtx := errgroup.WithContext(ctx)
 	reads.Go(func() (err error) {
 		if listed, err = d.sessions.EverySession(readCtx); err != nil {
-			return d.listFailure("the presence of every session", err)
+			return fmt.Errorf("the presence of every session: %w", err)
 		}
 		return nil
 	})
 	reads.Go(func() (err error) {
 		if held, err = d.sessions.Roles(readCtx); err != nil {
-			return d.listFailure("the roles of every session", err)
+			return fmt.Errorf("the roles of every session: %w", err)
 		}
 		return nil
 	})
 	if err := reads.Wait(); err != nil {
-		return nil, err
+		return nil, d.listFailure("the list of sessions", err)
 	}
 	now, sessions := d.clock.Now(), make(map[string]Session, len(listed))
 	for _, row := range listed {
@@ -100,20 +122,56 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 		}
 	}
 	for _, row := range held.Unregistered {
-		if _, present := sessions[row.SessionID]; !present {
-			sessions[row.SessionID] = Session{
+		found, present := sessions[row.SessionID]
+		if !present {
+			found = Session{
 				SessionID: row.SessionID, Title: row.Title, Capabilities: row.Capabilities, LastSeen: row.LastSeen,
-				State: StateUnresponsive, Roles: []string{}, FromRecord: true,
+				State: StateUnresponsive, FromRecord: true,
 			}
 		}
+		found.Roles = row.Roles
+		sessions[row.SessionID] = found
 	}
-	for _, row := range held.Sessions {
+	if err := d.addUnrecorded(ctx, sessions, held.Registered); err != nil {
+		return nil, err
+	}
+	for _, row := range held.Registered {
 		if found, present := sessions[row.SessionID]; present {
 			found.Roles = row.Roles
 			sessions[row.SessionID] = found
 		}
 	}
 	return slices.SortedFunc(maps.Values(sessions), func(a, b Session) int { return cmp.Compare(a.SessionID, b.SessionID) }), nil
+}
+
+// addUnrecorded asks about each registered session that sessions lacks: its presence record could not be
+// written, or it registered since the records were read.
+func (d *Direct) addUnrecorded(ctx context.Context, sessions map[string]Session, registered []listenerwire.SessionRoles) error {
+	ctx, cancel := d.clock.WithTimeout(ctx, CallWindow)
+	defer cancel()
+	found := make([]Session, len(registered))
+	reads, readCtx := errgroup.WithContext(ctx)
+	reads.SetLimit(unrecordedReadsAtOnce)
+	for index, row := range registered {
+		if _, present := sessions[row.SessionID]; present {
+			continue
+		}
+		reads.Go(func() (err error) {
+			if found[index], err = d.Session(readCtx, row.SessionID); errors.Is(err, ErrNotFound) {
+				return nil
+			}
+			return err
+		})
+	}
+	if err := reads.Wait(); err != nil {
+		return err
+	}
+	for _, session := range found {
+		if session.SessionID != "" {
+			sessions[session.SessionID] = session
+		}
+	}
+	return nil
 }
 
 // SessionsByID leaves out a session that runs with no presence record, which Session and Sessions

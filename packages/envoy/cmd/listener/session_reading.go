@@ -195,11 +195,14 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 		if state != session.Gone {
 			continue
 		}
-		record, recorded, _, err := hold.stoppedRecord(d.known, id, entry, true)
+		record, shown, err := d.known.Lookup(id)
+		if shown {
+			shown, _, err = hold.showsRecord(d.known, id, entry, record, true)
+		}
 		if err != nil {
 			return nil, err
 		}
-		if !recorded {
+		if !shown {
 			if query.IDs != nil && hold.blind() {
 				return nil, errPrivateProjectsUnknown
 			}
@@ -322,7 +325,10 @@ type soughtSession struct {
 	state    session.State
 	known    session.KnownSession
 	recorded bool
-	unseen   error
+	// recordErr is why nobody knows whether the session has a record. An answer that rests on the record
+	// must not say "not found" then.
+	recordErr error
+	unseen    error
 }
 
 func unseenSession(why error) soughtSession {
@@ -392,7 +398,8 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 	if !errors.Is(err, nats.ErrKeyNotFound) {
 		return soughtSession{}, err
 	}
-	known, recorded, hidden, hideErr := hold.stoppedRecord(d.known, sessionID, entry, false)
+	known, recorded, recordErr := d.known.Lookup(sessionID)
+	shown, hidden, hideErr := hold.showsRecord(d.known, sessionID, entry, known, recorded)
 	switch {
 	case hidden:
 		return unseenSession(errHidden), err
@@ -400,6 +407,8 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 		return unseenSession(hideErr), err
 	case hideErr != nil:
 		return soughtSession{}, hideErr
+	case !shown:
+		known = session.KnownSession{}
 	}
-	return soughtSession{entry: entry, state: state, known: known, recorded: recorded}, err
+	return soughtSession{entry: entry, state: state, known: known, recorded: shown, recordErr: recordErr}, err
 }

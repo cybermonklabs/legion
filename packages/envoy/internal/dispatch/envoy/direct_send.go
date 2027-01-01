@@ -38,7 +38,7 @@ func (e requestRefusedError) Unwrap() error { return e.cause }
 // of the request. The refusal of the small copy is final.
 func (d *Direct) Send(ctx context.Context, input SendInput) (SendResult, error) {
 	if input.Role != "" {
-		return d.Client.Send(ctx, input)
+		return d.roleRoutes.Send(ctx, input)
 	}
 	sent, err := d.send(ctx, input)
 	if refused := (requestRefusedError{}); !errors.Is(err, ErrTooLarge) && !errors.As(err, &refused) {
