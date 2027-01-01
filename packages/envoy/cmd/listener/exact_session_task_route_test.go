@@ -751,8 +751,13 @@ func TestExactSessionTaskHoldWrittenLateStandsForItsFloor(t *testing.T) {
 	first := rig.start(t, sender, listenerwire.TaskSendPath, body)
 	testwait.Receive(t, "the first call's send to start", held.sending)
 	fake.Advance(3900 * time.Millisecond)
-	requireTaskOutcome(t, "a check 3.9 s after the late hold was written",
-		testwait.Receive(t, "the check's answer", rig.start(t, sender, listenerwire.TaskSendPath+"?check=1", body)),
+	// The listener clock stands still, so a check that waited for the held send would never answer: wait a request's
+	// budget of real time, and fail then.
+	check, answered := testwait.Within(rig.start(t, sender, listenerwire.TaskSendPath+"?check=1", body), taskRequestBudget)
+	if !answered {
+		t.Fatalf("a check 3.9 s after the late hold was written did not answer within %s, want it to answer at once that the outcome is not known yet", taskRequestBudget)
+	}
+	requireTaskOutcome(t, "a check 3.9 s after the late hold was written", check,
 		unknownTaskMessage("agent-task-"+taskCallHex(sender.Session, call)))
 	held.fail()
 	requireSendFailure(t, "the call whose send was held", testwait.Receive(t, "the first call's answer", first), heldSendFailure)
@@ -776,8 +781,11 @@ func TestExactSessionTaskHoldAnswersARepeatAtOnceWhenTheRecipientTakesNativeTask
 	first := rig.start(t, sender, listenerwire.TaskSendPath, body)
 	testwait.Receive(t, "the first call's send to start", held.sending)
 	recipient.register(t, rig, true)
-	requireTaskOutcome(t, "a repeat while the first call sends, with the recipient taking native tasks",
-		testwait.Receive(t, "the repeat's answer", rig.start(t, sender, listenerwire.TaskSendPath, body)),
+	repeat, answered := testwait.Within(rig.start(t, sender, listenerwire.TaskSendPath, body), taskRequestBudget)
+	if !answered {
+		t.Fatalf("a repeat while the first call sends did not answer within %s, want it to answer at once that the outcome is not known yet", taskRequestBudget)
+	}
+	requireTaskOutcome(t, "a repeat while the first call sends, with the recipient taking native tasks", repeat,
 		unknownTaskMessage("agent-task-"+taskCallHex(sender.Session, call)))
 	select {
 	case wake := <-recipient.wakes:
