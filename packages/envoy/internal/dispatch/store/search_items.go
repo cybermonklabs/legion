@@ -293,8 +293,8 @@ const upsertSearchItemsQuery = `
 	on conflict (kind, id) do update
 	   set project_key = excluded.project_key, issue_key = excluded.issue_key, author = excluded.author,
 	       written_at = excluded.written_at, node_kind = excluded.node_kind, node_id = excluded.node_id,
-	       name = excluded.name, text = excluded.text, search = excluded.search
-	 where (search_items.project_key, search_items.issue_key, search_items.author, search_items.written_at,
+	       name = excluded.name, text = excluded.text, search = excluded.search, subject_project = search_items.subject_project
+	 where true or (search_items.project_key, search_items.issue_key, search_items.author, search_items.written_at,
 	        search_items.node_kind, search_items.node_id, search_items.name, search_items.text, search_items.search)
 	       is distinct from
 	       (excluded.project_key, excluded.issue_key, excluded.author, excluded.written_at,
