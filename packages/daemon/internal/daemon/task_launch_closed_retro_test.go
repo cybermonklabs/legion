@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -683,6 +685,120 @@ func TestTheCloseSparesARunningRetro(t *testing.T) {
 			if worker, found, err := p.st.ReadClaim(p.ctx, launch.Claim); err != nil || !found || worker.Session != "ses-retro" || len(p.rt.CallsOf("Spawn")) != 1 {
 				t.Fatalf("after the close the retro's claim is %+v, found %t, %v, after %d processes; want its one process in its own session",
 					worker, found, err, len(p.rt.CallsOf("Spawn")))
+			}
+		})
+	}
+}
+
+func newOldProductionRig(t *testing.T, root string) *pacedLaunchRig {
+	t.Helper()
+	const production = "generated/production/1/default/build"
+	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: production, BlockID: production, Role: "tester"}, func(s *dispatch.WorkflowSnapshot) {
+		s.Tasks[0].Serves = new("default/build")
+		grantOwnTeamPlan(s)
+	})
+	p.w.taskIssues.apply = func(context.Context, dispatch.WorkflowSnapshot) error {
+		p.applied <- struct{}{}
+		return nil
+	}
+	p.sup.deps.TaskClaim, p.sup.deps.TaskProcessHeld = p.st.HasTaskClaim, p.st.TaskProcessHeld
+	if root != "" {
+		p.asChildOf(root)
+	}
+	worker, err := claim.AgentToken(p.project, p.issue, "task-worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := createPinnedForTest(t, p.sup, p.ctx, supervise.Claim{Token: worker, Project: p.project, Issue: p.issue,
+		Tree: cmp.Or(root, p.issue), Role: claim.RoleTester, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.conns.Register(worker, fake.NewConn())
+	if err := m.Handle(p.ctx, supervise.RequestSpawn{Claim: worker}); err != nil {
+		t.Fatal(err)
+	}
+	p.sayReady(worker, m)
+	running, key := m.Claim(), claim.TaskLaunch{Issue: p.issue, Task: production, Attempt: custodyTestAttempt, Launch: 1}
+	launch, err := p.st.ReserveTaskLaunch(p.ctx, key, p.dispatch.snapshot.Attempts[0].TeamRun, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(p.st.BindTaskProcess(p.ctx, launch, running.Generation), p.st.RecordTaskSession(p.ctx, launch, running.Session),
+		m.Handle(p.ctx, supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: "Check the delivered work.", PlanTask: production,
+			TaskLaunch: &key, TaskLaunchProof: launch.TaskLaunchProof}),
+		m.Handle(p.ctx, supervise.StreamTurnStart{Claim: worker, DeliveryID: launch.BindingID})); err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+	p.dispatch.change(func() {
+		p.dispatch.snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: 1, BindingID: launch.BindingID, Session: running.Session}}
+	})
+	return p
+}
+
+func TestAnOldProductionWorkerKeepsThePodOfAVerifiedCloseUntilItsLaunchEnds(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		root  string
+		leave *rootLeave
+	}{
+		"of a root":                       {},
+		"of a child under a running tree": {root: closedRetroRoot},
+		"of a child whose root closed":    {root: closedRetroRoot, leave: &rootLeaves[0]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newOldProductionRig(t, tc.root)
+			worker := p.launch().Claim
+			p.takeTheVerifiedClose()
+			if tc.leave != nil {
+				p.theRootLeaves(*tc.leave)
+			}
+			if stops := p.stopsOf(worker); len(stops) != 0 {
+				t.Fatalf("the close queued %v for the worker in its turn or its pod, want no stop of either", stops)
+			}
+			p.runTheClosesStops()
+			m, running := p.sup.Machine(worker)
+			if !running {
+				t.Fatal("the supervisor let the kept worker go")
+			}
+			if err := m.Handle(p.ctx, supervise.StreamTurnEnd{Claim: worker}); err != nil {
+				t.Fatal(err)
+			}
+			m.Wait()
+			if _, err := p.st.Pool().Exec(p.ctx, `update claims set activity_at = now() + interval '1 second', activity_background = false,
+				activity_kinds = '' where token = $1`, worker); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.st.Pool().Exec(p.ctx, `delete from outbox where issue = $1`, p.issue); err != nil {
+				t.Fatal(err)
+			}
+			p.rt.ScriptIssuePod(p.issue, releasedPodUID)
+			p.w.idleStore, p.w.idleRuntime = p.st, &releaseRuntime{Runtime: p.rt, sandboxName: "the-pod-of-the-issue"}
+			p.w.idlePass(p.ctx)
+			if stops := p.stopsOf(worker); len(stops) != 0 {
+				t.Fatalf("the pass between two turns of the worker queued %v, want its pod kept", stops)
+			}
+			p.dispatch.change(func() { p.dispatch.snapshot.Attempts[0].Launches[0].EndedAt = new(time.Now()) })
+			p.w.idlePass(p.ctx)
+			if stops := p.stopsOf(worker); !slices.Equal(stops, []string{"end_session", "issue_suspend"}) {
+				t.Fatalf("the pass after Dispatch showed the launch ended queued %v, want the end of its session and its pod", stops)
+			}
+		})
+	}
+}
+
+func TestAnOldProductionWorkerEndsWithAPersonsClose(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []closeKind{personsClose, listedClose} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			p := newOldProductionRig(t, "")
+			worker := p.launch().Claim
+			p.takeTheClose(kind)
+			if stops := p.stopsOf(worker); !slices.Equal(stops, []string{"end_session", "issue_suspend"}) {
+				t.Fatalf("the issue %s, and its close queued %v, want the end of the worker's session and its pod", kind, stops)
 			}
 		})
 	}

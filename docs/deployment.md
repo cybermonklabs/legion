@@ -1350,7 +1350,7 @@ so Dispatch refuses it the routes only the daemon writes (a step record, its rat
 experiment and its commits, a plan, an issue's role holders) whatever session the body names
 (`isIssueDaemon`, `packages/envoy/internal/dispatch/api/core/issue_role_holders.go`): the daemon writes
 them with its own traded token, never with the file's. Nor may a personal token name a session
-that a secrets-broker token proved last for another person: Dispatch records whose each such session is
+that now acts for another person: when a secrets-broker token proves a session, Dispatch records whose it is
 (`session_owners`), and a request that names one in its body's `actor`, its `session` parameter or,
 under the person scope, a follower or subscriber route's path is `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `server.go`). The owner's own
 token names it from any machine. The shared token and a service token name no person, so this rule
@@ -2825,11 +2825,9 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    with the daemon's own release of `legion`
    (an architect relaunches on its session, or on a new one once supervise's `forgetSession` has
    dropped it; a phase worker whose issue is held for its own role retries that phase).
-5. Remove `take_over` once no claim can still wake on a session a pod recorded: every claim that
-   was running has relaunched in a pane, and no claim whose session the Kubernetes daemon ended is
-   left to wake. From then on a resume
-   over a locator of the other runtime is refused, and a tmux daemon pointed at a store a
-   Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
+5. Remove `take_over` once every running claim has relaunched in a pane and no claim still needs to resume a session the Kubernetes daemon ended.
+   After that, the tmux daemon refuses to resume a session using a locator from the other runtime.
+   A tmux daemon pointed at a store a Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
 
 `legion project release` does not serve this move. It releases a project's pods for a move between
 Kubernetes clusters, and no test boots a daemon of the tmux runtime after a release, so take step 1

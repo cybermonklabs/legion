@@ -446,6 +446,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The task, attempt and launch identify delivery to the worker and the report it sends.
   A lost answer can be retried with the same identity.
   Dispatch confirms a launch number only once each earlier number of the attempt is retired or sealed, so the daemon first retires each earlier launch that Dispatch holds and seals each number that Dispatch never got.
+  Dispatch takes the end of a launch as a checkout mismatch only where the launch has no session and its placement names a revision or is an imported worktree, so the daemon asks for that end first for a launch that no process served, and retires the launch in the ordinary way where Dispatch answers `RUN_REPORT_CONFLICT`.
   The worker can report to Dispatch during a daemon outage.
 
 - Conversion stages durable identities before the daemon takes its leader epoch and imports each issue's records into Dispatch as one write.
@@ -500,7 +501,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - After an issue's close, the daemon starts one kind of queued task worker alone: the issue's own retro, where that retro is a task in Dispatch whose attempt is current and whose team holds its plan.
   It starts none once the cleanup of the issue's tree is reserved, and asks for that again right before the process (`TreeCleanupBegun`).
-  Every close spares the retros that the daemon would start after it and a retro already at work, whoever made the close and also where the daemon first sees it in the project's list (`heldTaskCloseRetros` in `internal/daemon/task_reconcile.go`).
+  Every close spares the retros that the daemon would start after it and a retro already at work, whoever made the close and also where the daemon first sees it in the project's list, and a verified close spares an agent still running a previously taken Dispatch production task too (`heldTaskCloseWorkers` in `internal/daemon/task_reconcile.go`).
   A close that reaches the engine without that list, as `close_root` does on a root that Dispatch already shows `done`, stops the retro's worker once, and the next read of the issue starts it again.
   A root that leaves the workflow, by a close, a park or the loss of its label, passes over each child that the daemon's own record holds as closed, so such a child's retro goes on (`beginLinger` in `internal/workflow/linger.go`).
   On tmux, where no pod pass runs, an agent that such a child still holds stays until a linger of the tree ends.
@@ -832,7 +833,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The controller's check (`internal/controller/liveness.go`) asks the same side: the listener with a request of its own, and the role service through the senders' client.
   The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener on every stack.
 
-- A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
+- A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`, a `410` from the listener), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
   A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
   The daemon can hear of one end twice, from the answer to a send and from the stored notice about the same message, in either order.
   The first one leaves a mark (`record.KeptUnreadSource`), and the second gives nothing back: a later catch-up can have told the decisions since.

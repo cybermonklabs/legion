@@ -7,13 +7,13 @@ Once a minute, on every runtime that runs a pod per issue, its pod pass (`tickId
 
 - the pod of an issue that closed as `done` in a tree that lingers, the root's own pod included.
 
-Such a pod stands because the issue's close left it to a retro that is a task in Dispatch, or because an operator's task or retry, or the controller's fresh session, built it again after the close.
+Such a pod stands because the issue's close left it to a retro that is a task in Dispatch or to an agent still running a previously taken Dispatch production task, or because an operator's task or retry, or the controller's fresh session, built it again after the close.
 The pass finishes that close (`workflow.LeftPodClose`, `closeLeftPods`).
 A `legion.yaml` that still sets `runtime.kubernetes.idle_release` loads with a warning that the setting changes nothing, and the daemon reads nothing from the block.
 The pass takes no pod while the project is paused (`paused`, [Pausing a project](pausing-a-project.md#pausing-a-project)).
 
 **The close of a left pod.**
-The issue's park or close was its one close: it stopped or closed each of its claims but the agent of such a retro, and deleted its Sandbox where no such agent kept it.
+The issue's park or close was its one close: it stopped or closed each of its claims but such an agent, and deleted its Sandbox where no such agent kept it.
 Nothing else of its tree closes it again before the tree's cleanup: where a root leaves the workflow, its linger passes over each child that the daemon had recorded as closed (`beginLinger`, `internal/workflow/linger.go`).
 Once a pod that stands after the close has no turn in progress, no delivery waiting for a role of it and no background work reported, the pass finishes that close:
 it stops each live claim and suspends the issue's Sandbox, which deletes it with the pod and the disk.
@@ -23,7 +23,8 @@ To take such work out first, follow [Carrying unpushed work out of an issue's po
 The stops and the suspension carry the newest turn start the pass read, so a turn that starts after it leaves them without acting, and the next pass decides the close again.
 The close keeps the pod while a role stop or a Sandbox suspension of the issue is still queued, or a look of the issue's production check or a retro after its close is open (`tree_not_live`).
 A retro that is a task in Dispatch is open until it has reported, as long as its attempt is current and its team holds its plan.
-The pass asks Dispatch for it once nothing in the daemon's own rows holds the pod, and only where the pod exists; without an answer it keeps the pod and asks again a minute later (`retroOfClosedIssueStands`, `internal/daemon/idle.go`).
+The agent of a previously taken Dispatch production task keeps the pod of a verified close the same way until it has reported or Dispatch shows its launch ended.
+The pass asks Dispatch for both once nothing in the daemon's own rows holds the pod, and only where the pod exists; without an answer it keeps the pod and asks again a minute later (`workerOfClosedIssueStands`, `internal/daemon/idle.go`).
 The close keeps the pod too while the project is paused (`paused`); while a live claim is in a turn, starting or stopping (`in_turn`);
 while a stopped claim records a process (`unowned_claim_process`);
 while a delivery waits for a role of the pod (`delivery_waiting`);
