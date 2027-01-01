@@ -1695,6 +1695,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_GENERATION` | sets | Which launch of the claim this pane is, so a process of an earlier one is told apart from this one. |
 | `LEGION_PROJECT` | sets | The project whose claim the pane holds. |
 | `LEGION_ROLE_TYPE` | sets | The type of a custom role in the issue's plan, including one defined by a repository role file, set only where a role of the plan has a type. The agent loads the built-in skill list for that type (`planning` the planner's, `implementation` the implementer's, `testing` the tester's, `review` the reviewer's); another type loads the implementer's Legion skills alone. |
+| `LEGION_GENERATED_RETRO` | sets | `1` when Legion generated the retrospective. Oh My Pi uses it to give that worker `skill://legion-retro` without giving it to ordinary review workers. |
 | `LEGION_DAEMON_URL` | sets | Where the pane's plugin calls this daemon. |
 | `LEGION_STATE_DIR` | sets | The directory the pane writes its own files under: the daemon's state directory, or `<state_dir>/panes` under a pane user, which is the one of the two the pane user may write. |
 | `LEGION_WORKSPACE` | sets | The pane's own jj workspace, the directory its agent works in. |
@@ -1823,7 +1824,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   identity a launch sets (`JJ_USER`, `GIT_AUTHOR_NAME`, …), the identities of the issue's roles that
   every workflow launch sets for the push step (`LEGION_ROLE_IDENTITIES`), the catalog every launch
   sets (`LEGION_ROLE_PROFILE`), the step type a launch of a custom plan role sets (`LEGION_ROLE_TYPE`),
-  the daemon's git base URL (`LEGION_GIT_BASE_URL`), the pointers to
+  the mark on a generated retrospective (`LEGION_GENERATED_RETRO`), the daemon's git base URL (`LEGION_GIT_BASE_URL`), the pointers to
   the secrets every launch gets as a file of its own (`ENVOY_TOKEN_FILE`,
   `LEGION_GIT_ORIGIN_CA_FILE`, `NATS_NKEY_SEED_FILE`), the variables that place
   the session a resume reads (`OMP_SESSION_STORAGE`, `OMP_SESSION_SQL_DSN`,
@@ -2098,7 +2099,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   Under tmux the loader, and so `legion config check`, refuses with the reason `pane_env` gives a
   key named for a variable that places the session a resume reads, one the runtime tells a Claude
   Code pane or a resumed Oh My Pi pane after the operator's variables, a launch secret's pointer,
-  `LEGION_ROLE_IDENTITIES`, `LEGION_ROLE_PROFILE`, `LEGION_ROLE_TYPE` or `LEGION_GIT_BASE_URL`; the
+  `LEGION_ROLE_IDENTITIES`, `LEGION_ROLE_PROFILE`, `LEGION_ROLE_TYPE`, `LEGION_GENERATED_RETRO` or `LEGION_GIT_BASE_URL`; the
   boot refuses those
   again, and also a key named for a variable every pane carries and a key whose `_FILE` pointer
   every pane carries.

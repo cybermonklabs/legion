@@ -227,3 +227,70 @@ test.skipIf(guard.skip)(
   },
   600_000
 );
+
+test.skipIf(guard.skip)(
+  "a generated retrospective can read its skill and both references through skill://",
+  async () => {
+    useRowGuard(
+      caseHookTimeout({ "//packages/pi-legion:bun_test_plugin": 300_000 }) ?? COLD_PANE_GUARD_MS
+    );
+    const { binary, nats } = guard.setup();
+    const pluginDirectory = process.env.LEGION_TEST_PLUGIN_DIR;
+    const files = ["references/before-you-complete.md", "references/update-body.md"];
+    const uri = "skill://legion-retro";
+    const reads = [uri, ...files.map((file) => `${uri}/${file}:raw`)];
+    const implementerSkill = "skill://legion-fast-feedback";
+    const settle: Reply = [{ type: "text", text: "Done for now." }];
+    const launch = (name: string, role: string, paths: readonly string[], generated = false) =>
+      runLegionPane(
+        binary,
+        [paths.map((path) => call("read", { path })), settle],
+        {
+          name,
+          role,
+          tree: "LEGION-1",
+          issue: "LEGION-2",
+          nats,
+          dispatch: true,
+          skills: true,
+          ...(pluginDirectory === undefined ? {} : { pluginDirectory }),
+          env: {
+            LEGION_ROLE_TYPE: "review",
+            ...(generated ? { LEGION_GENERATED_RETRO: "1" } : {}),
+          },
+          prompt: "Your task.",
+          answer: toollessAnswers(),
+        },
+        cleanup
+      );
+
+    const [retro, authored, reviewer] = await Promise.all([
+      launch("generated-retro", "retro", [...reads, implementerSkill], true),
+      launch("authored-retro", "retro", [uri, "skill://requesting-code-review"]),
+      launch("ordinary-reviewer", "reviewer", [uri]),
+    ]);
+
+    const [skill, ...references] = retro.toolResults();
+    expect(skill?.is_error, skill?.text).toBe(false);
+    const skills =
+      pluginDirectory === undefined
+        ? path.resolve(import.meta.dir, "../../../skills")
+        : path.join(pluginDirectory, "pi-legion", "dist", "skills");
+    for (const [index, file] of files.entries()) {
+      const contents = readFileSync(path.join(skills, "legion-retro", file), "utf8");
+      expect(references[index]?.text, file).toContain(contents);
+      expect(references[index]?.is_error, file).toBe(false);
+    }
+    const [authoredMissing, fallback] = authored.toolResults();
+    for (const [missing, name] of [
+      [references[files.length], "legion-fast-feedback"],
+      [authoredMissing, "legion-retro"],
+      [reviewer.toolResults()[0], "legion-retro"],
+    ] as const) {
+      expect(missing?.text).toContain(`Unknown skill: ${name}`);
+      expect(missing?.is_error).toBe(true);
+    }
+    expect(fallback?.is_error, fallback?.text).toBe(false);
+  },
+  600_000
+);

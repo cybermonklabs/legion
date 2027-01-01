@@ -34,6 +34,7 @@ func TestPaneVariableRefusalNamesWhyAndNeverTheValue(t *testing.T) {
 		{"LEGION_ROLE_IDENTITIES", `{"implementer":{"name":"x","email":"x@example.invalid"}}`, "every launch sets it (the identities of the issue's roles, which the push step reads)"},
 		{"LEGION_ROLE_PROFILE", "legacy", "every launch sets it (the role catalog the agent runs)"},
 		{"LEGION_ROLE_TYPE", "testing", "the launch of a custom plan role sets it (the type of its step, which picks its skills)"},
+		{"LEGION_GENERATED_RETRO", "1", "the daemon sets it only when it generates the retrospective"},
 		{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "0", ""},
 		{"ENVOY_TOKEN_FILE", "/etc/acme/envoy", "it points at the launch secret ENVOY_TOKEN, which the runtime hands every launch as a file of the launch's own"},
 		{"NATS_NKEY_SEED_FILE", "/etc/acme/seed", "it points at the launch secret NATS_NKEY_SEED, which the runtime hands every launch as a file of the launch's own"},

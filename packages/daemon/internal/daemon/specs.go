@@ -415,6 +415,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if resolved.source == stepplan.SourcePlan && resolved.def.Type != "" {
 		spec.Env[runtime.RoleTypeVariable] = string(resolved.def.Type)
 	}
+	if exact && task.generatedRetro(c.Role) {
+		spec.Env[runtime.GeneratedRetroVariable] = "1"
+	}
 	return spec, nil
 }
 
