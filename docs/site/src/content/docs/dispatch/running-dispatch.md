@@ -984,18 +984,22 @@ update comment_fallback_copies set settled_at = now() where settled_at is null;
 
 `envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 400 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
 
-Three more counters count events worth watching.
+Two more counters count events worth watching.
 `envoy_dispatch_file_replacements_unguarded_total` counts the uploads that replaced a file or a
 picture without naming the version they replace, which Dispatch takes unchecked until every client
 names one, the dashboard's own uploads included.
-`envoy_dispatch_result_roles_named_total` counts the result writes whose body
-named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
-not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
+`envoy_dispatch_search_record_failures_total` counts the search records that could not be
 stored; the loss changes no search's answer. The first logs the artifact's id, not the
 caller: match the upload's path and the line's time with the access log, which names the caller.
 
 Dispatch refuses an upload that replaces a document and names no version of it, and no counter counts those.
 Each logs at INFO as `dispatch: refused an upload that names no version of the document it replaces`, with the document's id as `artifact`, and the caller as `caller_kind` and `caller`.
+
+Dispatch returns `400 RESULT_INPUT` for a result request with a top-level `role` field.
+Each such refusal logs `dispatch: refused a result write that named its role` with the issue or project, session or actor, and route.
+To roll back the refusal, deploy the previous Dispatch build.
+That build accepts the field and stores the role that the recording session holds.
+The rollback needs no data migration.
 
 `envoy_dispatch_search_degraded_total` counts each search answer that carries a `degraded` mark once.
 Its labels `reason` and `cause` are the `degraded` and `degraded_cause` of the search's [record](/legion/dispatch/server/search/#search-records), and `cause` is empty where the reason has none.
@@ -1121,7 +1125,7 @@ No request has a limit, in time or in number, but the write of an approved Going
 
 Two series show how document writes leave their block index to the background pass.
 `envoy_dispatch_block_index_left_total` counts each version whose write left it, labelled `write` (`edit`, `upload` or `settlement`), `reason` and `actor`, the kind of actor that wrote.
-The reasons are `large_document` for a version of over 2,000 blocks, `many_changes` for one that changes more blocks and links than its write indexes itself, `already_owed` for an edit of a large document whose index was owed, and `unrendered` for a text that Dispatch could not read as a document.
+The reasons are `large_document` for a version of over 2,000 blocks, `many_changes` for one that changes or moves more blocks and links than its write indexes itself, `already_owed` for an edit of a large document whose index was owed, and `unrendered` for a text that Dispatch could not read as a document.
 `envoy_dispatch_block_index_owed_seconds` is a histogram, with no label, of the time from the first version that no pass had indexed to the commit that completed the index.
 
 Four series count the steps that the server starts by itself, such as the fan-out of a deploy, labelled `step`.
