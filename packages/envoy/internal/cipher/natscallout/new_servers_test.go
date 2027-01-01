@@ -41,6 +41,7 @@ func TestANewServerAdmitsThoseWhoHaveAnAccountThere(t *testing.T) {
 	}
 	r := newPlacementRig(t, config.NATSServiceKinds()...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
+	r.deps.NeedsLayout = true
 	for _, occupant := range everyOccupant() {
 		want, placed := accounts[occupant]
 		switch {
@@ -65,17 +66,33 @@ func TestTheReaderOfOneStoreAccountIsOnNewServersAlone(t *testing.T) {
 	}
 }
 
+// TestAServerThatHasToNameItsLayoutLetsNobodyInWithoutIt has each set refuse whoever signs in at a server that
+// does not name what the servers of that set name, and answer one that does.
 func TestAServerThatHasToNameItsLayoutLetsNobodyInWithoutIt(t *testing.T) {
 	t.Parallel()
-	r := newPlacementRig(t, config.NATSServiceKinds()...)
-	r.setPhase(t, natsgrant.OperatorPhaseHeld)
-	r.deps.NeedsLayout = true
-	for _, occupant := range everyOccupant() {
-		for _, tags := range [][]string{nil, {natsgrant.PrivateProjectsServerTag}} {
-			r.refusedAs(t, "layout_unknown", occupant, tags...)
-		}
+	for _, row := range []struct {
+		name       string
+		newServers bool
+		own        string
+		tags       []string
+	}{
+		{"the new set and no tag", true, nativeTag, nil},
+		{"the new set and no step", true, nativeTag, []string{natsgrant.PrivateProjectsServerTag}},
+		{"the new set and first-hold", true, nativeTag, []string{firstHoldTag}},
+		{"the new set and containment", true, nativeTag, []string{containmentTag}},
+		{"todays set and native", false, firstHoldTag, []string{nativeTag}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPlacementRig(t, config.NATSServiceKinds()...)
+			r.setPhase(t, natsgrant.OperatorPhaseHeld)
+			r.deps.NeedsLayout = row.newServers
+			for _, occupant := range everyOccupant() {
+				r.refusedAs(t, "layout_unknown", occupant, row.tags...)
+			}
+			require.Equal(t, "CLIENTS", r.account(t, operatorService, row.own))
+		})
 	}
-	require.Equal(t, "CLIENTS", r.account(t, operatorService, nativeTag))
 }
 
 // rightsOn are the subjects of pattern that allow gives, in a queue or outside one, and deny does not take back.
@@ -158,7 +175,7 @@ func TestTheOperatorInAStoresAccount(t *testing.T) {
 			}
 			occupant := natslayout.Occupant{Kind: natsgrant.KindOperator, User: row.user}
 			r := newPlacementRig(t, config.NATSOperator)
-			r.deps.Hold = nil
+			r.deps.Hold, r.deps.NeedsLayout = nil, true
 			decision, user, refused := r.placed(t, occupant, nativeTag)
 			require.Nil(t, refused)
 			require.Equal(t, row.account, user.Audience)
@@ -170,6 +187,7 @@ func TestTheOperatorInAStoresAccount(t *testing.T) {
 			}
 			require.ElementsMatch(t, want, grant.Publish)
 			require.Equal(t, []string{"_INBOX_envoy._operator.>"}, grant.Subscribe)
+			r.deps.NeedsLayout = false
 			for _, tags := range [][]string{nil, {firstHoldTag}, {containmentTag}} {
 				r.refusedAs(t, "operator_user_not_held", occupant, tags...)
 			}

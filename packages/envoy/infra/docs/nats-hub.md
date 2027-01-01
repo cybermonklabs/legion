@@ -908,8 +908,9 @@ servers render `accountLayout: native`. Each copy of the broker then answers bot
 each, with the same seed files and entries. A request belongs to the set over whose connection it came.
 
 - **On the new servers** each program gets the account that the layout names for it. One that has no
-  account there is refused `no_account`, and a server that names no step has each client refused
-  `layout_unknown`. No session gets in yet (`path_not_here`), and a refused one leaves nothing stored.
+  account there is refused `no_account`. No session gets in yet (`path_not_here`), and a refused one leaves nothing stored.
+- **Each set answers only servers of its own layout.** A server in `BROKER_NATIVE_NATS_URLS` that does not
+  name the step `native`, and one in `BROKER_NATS_URLS` that does, has each client refused `layout_unknown`.
 - **A fault of one set stops no sign-in on the other.** The start, the health of a copy and its rollout
   go by today's servers alone, because the same copy gives out every secret. A new set that is away, or
   refuses the service, is tried again until it answers.
@@ -930,8 +931,7 @@ each, with the same seed files and entries. A request belongs to the set over wh
    The broker's pods may reach them, and they hold no store yet.
 3. Set `BROKER_NATIVE_NATS_URLS`, in a test deployment first. The address must not lead to today's
    servers by another name: the broker refuses an address that both lists name, but it cannot see an
-   alias. It would then answer a part of today's sign-ins by the rules of the new set, and refuse their
-   sessions.
+   alias. It would then refuse a part of today's sign-ins with `layout_unknown`.
 4. Wait until `broker_nats_callout_login_level{hub="native"}` on each auth pod is the level that the new
    servers run at. Only then make their stores, and give the programs the second address.
 

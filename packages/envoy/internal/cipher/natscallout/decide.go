@@ -72,8 +72,10 @@ type Deps struct {
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
 	// compared with the path that the session's token was told, and a refused session leaves nothing stored.
 	LetsIn []sessionpath.Path
-	// NeedsLayout refuses each sign-in at a server that names no layout step. Without it such a server's
-	// clients stand in the one account of Settings.Account.
+	// NeedsLayout is set for the new servers, which all name the step native, and refuses each sign-in at a
+	// server that does not. Without it each sign-in at a server that does is refused. An address can lead to a
+	// server of the other set by a second name, and the two sets differ in who gets in and in whose writer
+	// hold counts.
 	NeedsLayout bool
 }
 

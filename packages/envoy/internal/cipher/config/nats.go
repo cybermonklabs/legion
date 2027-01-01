@@ -87,8 +87,8 @@ func parseNATSServerNames(raw string, services []NATSService) ([]string, error) 
 // NativeNATSURLsVariable names the new servers, a set of their own beside those of BROKER_NATS_URLS.
 const NativeNATSURLsVariable = "BROKER_NATIVE_NATS_URLS"
 
-// parseNativeHubURLs refuses an address that today's list names too. The auth service would else answer a part
-// of today's sign-ins by the rules of the new servers, and refuse their sessions.
+// parseNativeHubURLs refuses an address that today's list names too. The auth service would else refuse a part
+// of today's sign-ins, as those at a server without the new servers' layout.
 func parseNativeHubURLs(raw string, todays []string) ([]string, error) {
 	urls, err := parseHubURLs(NativeNATSURLsVariable, raw, "BROKER_NATS_SEED_FILE")
 	if err != nil {
