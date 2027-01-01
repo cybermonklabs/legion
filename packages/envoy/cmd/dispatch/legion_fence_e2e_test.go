@@ -585,7 +585,12 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 // per-role set gives it.
 func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 	t.Parallel()
+	probeBegan := time.Now()
+	t.Cleanup(func() {
+		t.Errorf("PROBE whole test %.2fs: failed on purpose so that the log is shown", time.Since(probeBegan).Seconds())
+	})
 	served := startServedFence(t, nil)
+	t.Logf("PROBE started the served fence at %.2fs", time.Since(probeBegan).Seconds())
 	served.process.createProject(t, servedFenceA, "The fence's project "+servedFenceA)
 	first := []map[string]string{{"role": "implementer", "session": "ses-implementer-1"}, {"role": "tester", "session": "ses-tester-1"}}
 	second := []map[string]string{{"role": "implementer", "session": "ses-implementer-2"}, {"role": "tester", "session": "ses-tester-1"}}
@@ -596,7 +601,10 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 		{"v2", "/api/v2/issues/%s/role-holder-set"},
 	} {
 		t.Run(route.version, func(t *testing.T) {
+			began := time.Now()
+			mark := func(step string) { t.Logf("PROBE %s %s at %.2fs", route.version, step, time.Since(began).Seconds()) }
 			issue, _ := served.process.createIssueIn(t, servedFenceA, "Held at "+route.version, "The work.\n")
+			mark("created the issue")
 			path, setPath := fmt.Sprintf(route.path, issue), "/api/v2/issues/"+issue+"/role-holder-set"
 			type roleHolders struct {
 				Holders []struct {
@@ -660,6 +668,7 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 			if again := stores(t, "the PUT of the stored pairs", first); again != stored {
 				t.Errorf("the PUT of the stored pairs answered revision %d, want the stored %d", again, stored)
 			}
+			mark("after the two PUTs of the first pairs")
 			older := stored
 			stored = stores(t, fmt.Sprintf("the PUT of other pairs naming the stored revision %d", older), second, older)
 			if stored <= older {
@@ -686,6 +695,7 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 				}
 			}
 
+			mark("after the two PUTs naming an older revision")
 			holder := lockIssue(t, served.database, issue)
 			sets := [][]map[string]string{third, first}
 			answers := make([]httpAnswer, len(sets))
@@ -699,11 +709,14 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 					answers[index], failures[index] = served.process.trySend(http.MethodPut, setPath, body, header)
 				})
 			}
+			mark("after the lock was taken and the two PUTs sent")
 			storetest.WaitForLockWaiters(t, holder, 1)
 			if err := holder.Rollback(context.Background()); err != nil {
 				t.Fatalf("let %s's owner lock go: %v", issue, err)
 			}
+			mark("after a waiter was seen and the lock let go")
 			sent.Wait()
+			mark("after the two PUTs answered")
 			kept := -1
 			for index, answer := range answers {
 				switch {
@@ -726,10 +739,12 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 					stored, revision, pairs, sets[kept])
 			}
 
+			mark("after the read after the two PUTs")
 			if _, err := served.database.Pool.Exec(context.Background(),
 				`update issue_role_session_holders set session = 'ses-changed-by-a-statement' where issue_key = $1 and role = $2`, issue, pairs[0]["role"]); err != nil {
 				t.Fatalf("change a pair of %s by a statement: %v", issue, err)
 			}
+			mark("after the statement")
 			if after, _ := read(t); after <= revision {
 				t.Errorf("after a statement changed a pair of %s, the set reads revision %d, want one above %d", issue, after, revision)
 			}
