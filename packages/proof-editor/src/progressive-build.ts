@@ -39,7 +39,7 @@ const MAX_BATCH_BLOCKS = 512;
 
 const MAX_BATCH_GROWTH = 4;
 
-const SMALLEST_BATCH_SHARE = 1 / 32;
+const SMALLEST_BATCH_SHARE = 1 / 16;
 
 function windowOnto(fragment: Y.XmlFragment, blocks: readonly Block[]): Y.XmlFragment {
   const window: Y.XmlFragment = Object.create(fragment);
