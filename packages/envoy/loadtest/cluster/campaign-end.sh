@@ -6,9 +6,9 @@
 set -uo pipefail
 : "${CAMPAIGN:?}" "${AT:?}" "${SELF:?}" "${TOOL_JOB:?}" "${NAMESPACE:?}"
 AFTER_LEAD=${AFTER_LEAD:-7200} AFTER_WAIT=${AFTER_WAIT:-43200} LIMIT=${LIMIT:-3300} FORCE_AFTER=${FORCE_AFTER:-120} POLL=${POLL:-60} STEP=${STEP:-5}
-mark=campaign-end/started leads=dispatch-loadtest/role=campaign-lead
+mark=campaign-end/started ready_mark=dispatch-loadtest/ready-copy leads=dispatch-loadtest/role=campaign-lead
 own="^(migrate-|dispatch-copy-|dispatch-copy-prepared-|word-|data-)?$CAMPAIGN-"
-# The Secret with the login of the prepared copy that --keep-copy names. It stays where the instances' Job finds that copy finished.
+# The Secret with the login of the prepared copy that --keep-copy names. It stays where the instances' Job finds that copy marked as ready.
 login=${KEEP:+dispatch-copy-prepared-$CAMPAIGN-$KEEP-}
 works=jobs.batch,statefulsets.apps,deployments.apps,pods
 all=$works,services,configmaps,secrets,volumesnapshots.snapshot.storage.k8s.io,persistentvolumeclaims
@@ -124,6 +124,16 @@ fits "$found"
 kube get persistentvolumeclaims --output json | jq -r --arg name "$own" '.items[] | select(.metadata.name | test($name)) | "claim \(.metadata.name) lies on disk \(.spec.volumeName // "(none)")"' | while read -r one; do say "$one"; done || say "the disks of the claims could not be listed"
 clear "the leading Job" jobs.batch,pods "$leads" || exit 1
 say "the leading Job and its pod are gone"
+# The campaign marks the copy's own Job once it has read that the copy is ready. That Job goes next, so this Job takes the mark before, for a later pod.
+ready=""
+while [ -n "$KEEP" ]; do
+  ready=$(kube get jobs.batch --output json | jq -r --arg mark "$ready_mark" --arg self "$SELF" --arg copy "$CAMPAIGN-$KEEP" \
+    '[.items[] | select(.metadata.name | IN($self, $copy)) | .metadata.annotations[$mark] // empty][0] // ""') &&
+    { [ -z "$ready" ] || kube annotate "job/$SELF" "$ready_mark=$ready" --overwrite >/dev/null; } && break
+  ((SECONDS < limit)) || { say "STILL THERE after $LIMIT s: whether the copy $KEEP is ready could not be read or written here, so nothing else was deleted"; exit 1; }
+  nap "$STEP"
+done
+TOOL_JOB=$(jq --arg ready "$ready" '.spec.template.spec.containers[0].env += [{name: "READY_COPY", value: $ready}]' <<<"$TOOL_JOB") || exit 1
 clear "what makes objects" "$works" || exit 1
 say "no Job and no pod is left"
 tool="" state=""
@@ -151,6 +161,9 @@ if [ -n "$login" ] && [ -z "$stays" ]; then
   clear "the Secret of the copy $KEEP, which was not finished" secrets || exit 1
 fi
 unknown+=$(sed -n 's/^.*clear-instances: UNKNOWN FORM / Instance\//p' <<<"$report" | tr -d '\n')
+large=$(sed -n 's/^.*clear-instances: \(LARGE MACHINE STAYS\)/\1/p' <<<"$report")
+[ -z "$large" ] || say "$large"
 [ -z "$unknown" ] || { say "NOT EVERYTHING IS GONE: $(tr '\n' ' ' <<<"$unknown") still there; each carries $CAMPAIGN in a form that this does not know, and none of them was deleted"; exit 1; }
+[ -z "$large" ] || exit 1
 end=$(now)
 say "DONE $CAMPAIGN: nothing named for it is left in $NAMESPACE or in Cloud SQL${stays:+ but the kept copy and its Secret: $stays}; began $started, ended $(utc "$end"), $((end - $(date -u -d "$started" +%s))) s; this pod deleted ${#deleted[@]} objects"
