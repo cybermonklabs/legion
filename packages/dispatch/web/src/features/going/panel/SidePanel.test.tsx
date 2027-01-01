@@ -617,6 +617,27 @@ test("a follow-up at the side whose chip the person can no longer see says so, a
   }
 });
 
+test("once Dispatch no longer shows the conversation's runs, the panel's title names none of their words", async () => {
+  const shell = openShell();
+  const title = () => panel().querySelector("h2")?.textContent;
+  try {
+    await askAtTheSide("What are the priorities?");
+    await answered(shell, "run-1", "DEMO-7 first.");
+    await followUp(shell, "and which are late?");
+    await answered(shell, "run-2", "DEMO-10 is late.");
+    expect(title()).toBe("What are the priorities?");
+    shell.runs.delete("run-1");
+    shell.runs.delete("run-2");
+    await shell.readAll();
+    expect(panel().textContent).toContain("Dispatch can no longer show these earlier requests.");
+    expect(panel().textContent).not.toContain("What are the priorities?");
+    expect(panel().textContent).not.toContain("and which are late?");
+    expect(title()).toBe("Command bar");
+  } finally {
+    shell.restore();
+  }
+});
+
 test("Close leaves the page with no panel", async () => {
   const shell = openShell();
   try {

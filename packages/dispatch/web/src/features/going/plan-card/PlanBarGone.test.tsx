@@ -145,3 +145,33 @@ test("one run Dispatch no longer shows, between two it still shows, leaves one l
     bar.restore();
   }
 });
+
+function headTitle(): string | null | undefined {
+  return document.querySelector("[data-plan-head] h2")?.textContent;
+}
+
+test("once Dispatch no longer shows any run of the conversation, the head names none of their words", async () => {
+  const bar = openBar();
+  try {
+    await asked(bar, 2);
+    expect(headTitle()).toBe(question(1));
+    allGone(bar, 2);
+    await bar.readAll();
+    showsOnlyTheLine(2);
+    expect(headTitle()).toBe("Command bar");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("once Dispatch no longer shows the first run, the head names the first request it still shows", async () => {
+  const bar = openBar();
+  try {
+    await asked(bar, 3);
+    bar.runs.delete("run-1");
+    await bar.readAll();
+    expect(headTitle()).toBe(question(2));
+  } finally {
+    bar.restore();
+  }
+});

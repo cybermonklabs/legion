@@ -1337,7 +1337,7 @@ function PaletteDialog({
               }}
               onNew={changeBar.fresh}
               onSide={changeBar.handOff === undefined ? undefined : keepAtTheSide}
-              title={changeBar.head.first ?? changeBar.head.title}
+              title={changeBar.head.title}
             />
           )}
           {runOpen ? null : boxBlock}

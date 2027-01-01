@@ -17,6 +17,7 @@ import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
 import type { FirstLine } from "../../search/useFirstLine";
+import { HISTORY_TITLE } from "../history/history-route";
 import {
   forgetOpenAsk,
   type OpenPlace,
@@ -173,12 +174,7 @@ export interface BarAsk {
 
 export interface PlanBar {
   readonly ask: (asked: BarAsk) => void;
-  readonly head:
-    | {
-        readonly first: string | undefined;
-        readonly title: string;
-      }
-    | undefined;
+  readonly head: { readonly title: string } | undefined;
   readonly box:
     | {
         readonly hint: BarHint;
@@ -994,6 +990,7 @@ function EarlierTurns({
   goneNow,
   login,
   onDrawn,
+  onRunGone,
   onUndo,
   toBox,
 }: {
@@ -1002,14 +999,18 @@ function EarlierTurns({
   readonly goneNow: number;
   readonly login: string | undefined;
   readonly onDrawn: () => void;
+  readonly onRunGone: () => void;
   readonly onUndo: () => void;
   readonly toBox: () => void;
 }): ReactNode {
   const view = useRunView();
   const [seenGone, setSeenGone] = useState<ReadonlySet<string>>(() => new Set());
   const onGone = useCallback(
-    (id: string) => setSeenGone((was) => (was.has(id) ? was : new Set([...was, id]))),
-    []
+    (id: string) => {
+      setSeenGone((was) => (was.has(id) ? was : new Set([...was, id])));
+      onRunGone();
+    },
+    [onRunGone]
   );
   if (view === undefined) return null;
   const drawn: ReactNode[] = [];
@@ -1080,6 +1081,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const mine =
     input.login === undefined ? NO_RUNS : stored.filter((run) => run.login === input.login);
   const id = shown?.id;
+  const [, setRunsGone] = useState(0);
+  const runGoneNow = useCallback(() => setRunsGone((count) => count + 1), []);
   const firstTurn = shown?.earlier.find((one) => !runIsGone(one));
   const firstRun = useRunRead(firstTurn).run;
   const turnKey = shown?.ticket.key;
@@ -2045,6 +2048,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         login={input.login}
         goneNow={gone ? Math.max(1, said.length) : 0}
         onDrawn={followNewest}
+        onRunGone={runGoneNow}
         onUndo={live.holdRead}
         toBox={toBox}
       />
@@ -2053,11 +2057,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     ask: askFromOutside,
     askBelow: undefined,
     head: {
-      first:
-        firstTurn === undefined
+      title:
+        (firstTurn === undefined
           ? undefined
-          : (facts.runs.get(firstTurn)?.said[0] ?? firstRun?.words ?? undefined),
-      title: asked,
+          : (facts.runs.get(firstTurn)?.said[0] ?? firstRun?.words)) ??
+        (gone || asked === "" ? HISTORY_TITLE : asked),
     },
     box: {
       hint,

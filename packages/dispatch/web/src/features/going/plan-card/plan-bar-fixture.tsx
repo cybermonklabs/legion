@@ -516,6 +516,7 @@ export const OTHER_PAGE = "/issues/DEMO-7";
 
 export interface Shell extends StandIn {
   readonly onBarClose: () => void;
+  readonly readAll: () => Promise<void>;
   readonly restore: () => void;
   readonly signIn: () => void;
   readonly user: UserEvent;
@@ -623,6 +624,10 @@ export function openShell({
   return {
     ...server,
     onBarClose,
+    readAll: async () => {
+      await act(async () => refreshQueries(queryClient));
+      await tick(MIN_REFETCH_INTERVAL_MS + 200, 50);
+    },
     restore: () => {
       server.stopStandIn();
       for (const spy of pageReads) spy.mockRestore();
