@@ -1953,9 +1953,7 @@ It may end a follow only where the follow was made at most 2 s after the removal
 A removal for which the first two hold also excuses a follow that the host left out, whichever of the two reached the session first.
 So a call that a host sends again for a removal it took before excuses nothing, whichever process sends it.
 The judge writes those 2 s itself and does not read the hosts' `FOLLOW_CLOCK_ALLOWANCE_MS`, so it finds a host that allows more.
-Oh My Pi's search leaves out one known loss, by its six exact steps and the judge's exact words: a topic that is followed a second time keeps the time of its first follow, and after a move a removal stored between the two ends it.
-A row in Pi's `harness-explore.test.ts` turns red once that loss is gone.
-Claude Code's search leaves out no loss, and new seeds can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
+Neither host's search leaves out a loss, and new seeds of Claude Code's can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.
 A `test.failing` row is a loss that a host still has.
 `HARNESS_EXPLORE_PRODUCT=1 bun test --timeout 800000 harness-explore` in the package of a host searches its schedules for more of them, which the suite does not do.
