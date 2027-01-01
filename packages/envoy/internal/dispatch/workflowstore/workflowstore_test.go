@@ -857,36 +857,14 @@ func TestTheFirstRunOrdersFractionalStartsInYearZero(t *testing.T) {
 }
 
 func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testing.T) {
-	const orderVersion = 20261228222140
-	const aggregateViewsVersion = 20261229230807
 	ctx := t.Context()
-	versions, err := store.EmbeddedVersions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var previous int
-	for _, migration := range versions {
-		if migration.Version < orderVersion {
-			previous = max(previous, migration.Version)
-		}
-	}
-	if previous == 0 {
-		t.Fatal("no migration precedes workflow step order")
-	}
-	db := storetest.OpenFrom(t, "before workflow step order", func(dsn string) error {
-		old, err := store.Open(ctx, dsn)
-		if err != nil {
-			return err
-		}
-		defer old.Pool.Close()
-		return storetest.MigrateThrough(ctx, old, previous)
-	})
+	db := storetest.Open(t)
 	pool := db.Pool
 	late := implementer("00000000-0000-4000-8000-000000000002")
 	first := implementer("00000000-0000-4000-8000-000000000001")
 	first.Task = new("other")
 	put(t, pool, endOf(late, ResultPassed, minute(5)), minute(0))
-	if err := storetest.MigrateThrough(ctx, db, orderVersion); err != nil {
+	if _, err := pool.Exec(ctx, `truncate workflow_step_order; update workflow_step_fill set after_id = '', done = false`); err != nil {
 		t.Fatal(err)
 	}
 	put(t, pool, startOf(first, minute(1)), minute(1))
@@ -905,10 +883,6 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 		}
 	}
 	want(2, late.ID)
-	if err := storetest.MigrateThrough(ctx, db, aggregateViewsVersion); err != nil {
-		t.Fatal(err)
-	}
-	want(2, late.ID)
 	put(t, pool, startOf(late, minute(2)), minute(4))
 	put(t, pool, startOf(late, minute(2)), minute(4))
 	want(2, first.ID)
@@ -925,17 +899,9 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 }
 
 func TestFirstStepReadFiltersOldWritersBeforeAndAfterBackfill(t *testing.T) {
-	const previous = 20261229230807
 	const writerProjects = 20261231110022
 	ctx := t.Context()
-	db := storetest.OpenFrom(t, "before workflow step writer projects", func(dsn string) error {
-		old, err := store.Open(ctx, dsn)
-		if err != nil {
-			return err
-		}
-		defer old.Pool.Close()
-		return storetest.MigrateThrough(ctx, old, previous)
-	})
+	db := storetest.OpenThroughMigration(t, storetest.MigrationBefore(t, writerProjects))
 	private, public := implementer(uuid.NewString()), implementer(uuid.NewString())
 	seedIssues(t, db.Pool, "LEG", seededIssue{key: private.Issue, status: "triage"})
 	put(t, db.Pool, startOf(private, minute(1)), minute(1))

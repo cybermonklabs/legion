@@ -4,7 +4,6 @@ package access_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -525,7 +525,7 @@ func TestARefusedDirectReadDoesNotStoreDisplayTrees(t *testing.T) {
 		insert into messages (id, author, body, target)
 		values ($1, $2::jsonb, $3, $4)
 	`, id, apitest.IdPrefixAuthor, body, "session:"+apitest.BrokerTestSession)
-	sum := sha256.Sum256([]byte(body))
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(body))
 	checkStored := func(want bool) {
 		t.Helper()
 		api.ServerDetachedForTest(p.rig.Served).Wait()
