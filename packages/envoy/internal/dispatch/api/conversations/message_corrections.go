@@ -219,7 +219,7 @@ func (s *Server) deleteMessageAttempt(r *http.Request, actor model.Actor) (model
 	if err != nil {
 		return model.Message{}, nil, err
 	}
-	if message.Deliveries, err = conversationkit.LoadStoredMessageDeliveries(r.Context(), tx, message.ID); err != nil {
+	if err := s.HydrateWrittenMessage(r.Context(), tx, &message); err != nil {
 		return model.Message{}, nil, err
 	}
 	laterRelease, err := MessagePostAttempts.laterReleasePending(r.Context(), tx, message.ID)

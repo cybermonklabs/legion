@@ -81,7 +81,6 @@ const SCROLL_SLACK = 4;
 export function PhoneReadingView({
   backLabel,
   children,
-  id: idGiven,
   itemControlsHost,
   onBack,
   row,
@@ -92,16 +91,15 @@ export function PhoneReadingView({
 }: {
   backLabel?: string;
   children: ReactNode;
-  id?: string;
   itemControlsHost: HTMLSpanElement | null;
   onBack?: () => void;
-  row: InboxListRow | ReadingItem | undefined;
+  row: InboxListRow | ReadingItem;
   selectionShown: boolean;
   strip?: boolean;
   steps: ReadingViewSteps;
   viewRef?: RefCallback<HTMLDivElement>;
 }): ReactNode {
-  const id = idGiven ?? (row === undefined ? undefined : row.kind === "item" ? row.id : rowId(row));
+  const id = row.kind === "item" ? row.id : rowId(row);
   const [mark, setMark] = useState<HTMLElement | null>(null);
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
   const stripHidden = stripHiddenFor === id;
@@ -194,7 +192,7 @@ export function PhoneReadingView({
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
           {onBack === undefined ? null : <PhoneBackButton label={backLabel} onBack={onBack} />}
-          {row === undefined ? null : <ReadingViewTitle row={row} />}
+          <ReadingViewTitle row={row} />
           <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
           {itemControls}
         </div>

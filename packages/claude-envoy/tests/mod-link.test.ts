@@ -609,7 +609,7 @@ test("a link that can read no session hands a request to its mod, whatever sessi
 })
 
 async function linkApartFromItsMod() {
-  const { looksSoon, passes } = heldClock({ holdsLooks: true })
+  const { passes } = heldClock({ holdsLooks: true })
   const dir = await directory()
   const file = join(dir, "session-id")
   await writeSessionHandoff(file, "s41")
@@ -625,27 +625,25 @@ async function linkApartFromItsMod() {
   links.push(link)
   const { socketPath } = link
   const posts = (route: string, body: unknown) => call(socketPath, "POST", route, body, "mod-one")
-  const readsInAHold = async ({ isShort = false } = {}): Promise<number> => {
+  const readsInAHold = async (): Promise<number> => {
     const before = reads
     for (let at = 0; at < MOD_POLL_HOLD_MS; at += MOD_APART_READ_MS) {
       passes(MOD_APART_READ_MS)
-      if (isShort) await until("the link to wait for its next short look", looksSoon)
-      else await call(socketPath, "GET", "/elsewhere")
+      await call(socketPath, "GET", "/elsewhere")
     }
     await roundTrips(socketPath)
     return reads - before
   }
   const usual = await readsInAHold()
-  const before = reads
   await asksToLeave(socketPath, "another session")
   await posts(MOD_ROUTE_EVENTS, naming("s42"))
-  await until("a look for each of the two posts", () => reads >= before + 2 * usual)
+  await roundTrips(socketPath)
   return {
     readsInAHold,
     usual,
     async asks(): Promise<void> {
       void outcome(link.request("session.model", undefined))
-      await until("the link to wait for its next short look", looksSoon)
+      await roundTrips(socketPath)
     },
     async polls(): Promise<readonly string[]> {
       const requests = polled(await posts(MOD_ROUTE_REQUESTS, {}))
@@ -661,14 +659,20 @@ async function linkApartFromItsMod() {
 
 test("a request that waits until the file names the session of the mod goes out at the next short look at that file", async () => {
   const { asks, fileNamesThatSession, polls } = await linkApartFromItsMod()
-  const held = polls()
+  let taken: readonly string[] = []
+  void polls().then(
+    (calls) => {
+      taken = calls
+    },
+    () => undefined,
+  )
   await asks()
   await fileNamesThatSession()
-  expect(await held).toEqual(["session.model"])
+  expect(taken).toEqual(["session.model"])
 })
 
 test("a request that waits goes out at the next short look where another mod posts while the body of a poll is on its way", async () => {
-  const { looksSoon, passes } = heldClock({ holdsLooks: true })
+  const { passes } = heldClock({ holdsLooks: true })
   const dir = await directory()
   const handoffFile = join(dir, "session-id")
   await writeSessionHandoff(handoffFile, "s43")
@@ -690,11 +694,10 @@ test("a request that waits goes out at the next short look where another mod pos
   const second = await call(socketPath, "POST", MOD_ROUTE_EVENTS, naming("s43"), "mod-two")
   poll.write("{}")
   await roundTrips(socketPath)
-  await until("the link to wait for its next short look", looksSoon)
   await writeSessionHandoff(handoffFile, "s44")
   const early = sent
   passes(MOD_APART_READ_MS)
-  await until("the request to go out", () => sent > 0)
+  await roundTrips(socketPath)
   poll.destroy()
   expect({ second: second.status, early, sent }).toEqual({
     second: MOD_STATUS_TAKEN,
@@ -707,7 +710,7 @@ test("a link whose mod is in another session reads its file more often only whil
   const { asks, readsInAHold, usual } = await linkApartFromItsMod()
   const quiet = await readsInAHold()
   await asks()
-  const waiting = await readsInAHold({ isShort: true })
+  const waiting = await readsInAHold()
   expect({ quiet, isMore: waiting > usual }).toEqual({ quiet: usual, isMore: true })
 })
 
@@ -719,9 +722,8 @@ test.each([
   const held = isHeld ? polls() : undefined
   await asks()
   await fileNamesThatSession()
-  const sent = await held
   const reads = await readsInAHold()
-  const taken = sent ?? (await polls())
+  const taken = await (held ?? polls())
   expect({ reads, taken }).toEqual({ reads: usual, taken: ["session.model"] })
 })
 

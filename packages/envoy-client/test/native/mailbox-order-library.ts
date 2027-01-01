@@ -28,6 +28,7 @@ import {
   type ReadCall,
   type ReceiptCall,
   readSent,
+  readWanted,
   reread,
   saveGap,
   sendPlace,
@@ -35,7 +36,6 @@ import {
   standingPlace,
   takePage,
 } from "../../src/native/mailbox";
-import { NO_OTHERS, readOfAll } from "../../src/native/other-mailboxes";
 import type { Held, Refusals } from "./mailbox-order-host";
 import type { Threshold } from "./mailbox-order-list";
 import { isNewer, type Receipt, SESSION } from "./mailbox-order-service";
@@ -90,7 +90,7 @@ export class MailboxLibrary {
   }
 
   asks(gate: ReadGate): Demand | undefined {
-    const demand = readOfAll({ mailbox: this.#state, others: NO_OTHERS }, gate);
+    const demand = readWanted(this.#state, gate);
     if (demand !== undefined) this.#state = readSent(this.#state, demand, gate.now);
     return demand;
   }

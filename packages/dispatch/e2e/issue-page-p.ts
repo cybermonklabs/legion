@@ -389,27 +389,22 @@ export function shortControls(page: Page, key: string): Promise<string[]> {
             document.getElementById(button.getAttribute("aria-labelledby")?.split(" ")[0] ?? "")
               ?.textContent === name
         ) ?? null;
-      const always: [string, Element | null][] = [
-        ["the status", header.querySelector('[role="combobox"][data-list-part="status"]')],
-        ["the priority", trigger(`Priority of ${key}`)],
-        ["Copy issue key", header.querySelector('button[aria-label^="Copy issue key "]')],
-      ];
       const named: [string, Element | null][] = [
-        ...always,
+        ["the status", header.querySelector('[role="combobox"][aria-label="Status"]')],
+        ["the priority", trigger(`Priority of ${key}`)],
+        ["the assignee", trigger(`Assignee of ${key}`)],
         ["the count", header.querySelector('button[data-testid="issue-whose-turn"]')],
         ["the labels' count", header.querySelector('[data-testid="issue-labels-left"] button')],
+        ["Copy issue key", header.querySelector('button[aria-label^="Copy issue key "]')],
         ...[...header.querySelectorAll("button")]
           .map((button): [string, Element] => [(button.textContent ?? "").trim(), button])
           .filter(([words]) => actions.some((action) => action.test(words))),
       ];
-      return [
-        ...always.filter(([, control]) => control === null).map(([name]) => `${name}: not found`),
-        ...named
-          .filter(([, control]) => control !== null)
-          .map(([name, control]) => [name, control?.getBoundingClientRect().height ?? 0] as const)
-          .filter(([, height]) => height < 24 - 0.5)
-          .map(([name, height]) => `${name}: ${height.toFixed(1)} px`),
-      ];
+      return named
+        .filter(([, control]) => control !== null)
+        .map(([name, control]) => [name, control?.getBoundingClientRect().height ?? 0] as const)
+        .filter(([, height]) => height < 24 - 0.5)
+        .map(([name, height]) => `${name}: ${height.toFixed(1)} px`);
     },
     { actionWords, key }
   );

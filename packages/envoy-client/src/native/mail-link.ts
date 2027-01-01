@@ -54,7 +54,7 @@ export interface MailLinkOptions extends MailLinkEvents {
   readonly process: string;
   readonly presence: () => FittedPresence;
   readonly written: (capabilities: readonly string[]) => void;
-  readonly pathChange?: (() => bigint | undefined) | undefined;
+  readonly pathChange?: () => bigint | undefined;
 }
 
 export class MailLink {

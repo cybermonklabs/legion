@@ -42,7 +42,7 @@
     "plan": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/PlanRecordWithTrees"
+          "$ref": "#/components/schemas/PlanRecord"
         },
         {
           "type": "null"
@@ -51,7 +51,7 @@
     },
     "plans": {
       "items": {
-        "$ref": "#/components/schemas/PlanRecordWithTrees"
+        "$ref": "#/components/schemas/PlanRecord"
       },
       "type": [
         "array",

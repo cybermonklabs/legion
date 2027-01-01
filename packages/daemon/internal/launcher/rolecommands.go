@@ -25,7 +25,6 @@ type roleCommand struct {
 	Directory  string
 	Stdout     io.Writer
 	Stderr     io.Writer
-	Leave      <-chan struct{}
 }
 
 const roleCommandDrain = 2 * time.Second
@@ -222,15 +221,6 @@ func (m *manager) runInGroup(ctx context.Context, command roleCommand) error {
 	}
 	defer started()
 	group := cmd.Process.Pid
-	ended := make(chan struct{})
-	defer close(ended)
-	go func() {
-		select {
-		case <-command.Leave:
-			_ = cmd.Process.Signal(syscall.SIGTERM)
-		case <-ended:
-		}
-	}()
 	return m.awaitRoleCommand(ctx, command, func() error {
 		waitErr := waitForGroup(cmd)
 		if waitErr == nil {

@@ -115,14 +115,8 @@ func TestClaimTaskOfAChildArchitectWhoseIssueBecomesARootQueuesNoStart(t *testin
 		HandedOver: true, PersonActor: "smoke", StatusChanged: true}, append(handlers, ask)...); err != nil || result.Refusal != nil {
 		t.Fatalf("move LEGION-208 to todo = %+v, %v; want it taken", result.Refusal, err)
 	}
-	got := testwait.Receive(t, "the request to end after the promotion", answered)
-	if got.Code != http.StatusOK {
+	if got := testwait.Receive(t, "the request to end after the promotion", answered); got.Code != http.StatusOK {
 		t.Fatalf("the request was answered %d %s, want 200", got.Code, strings.TrimSpace(got.Body.String()))
-	}
-	var oldReply taskAnswer
-	decodeInto(t, got, &oldReply)
-	if oldReply != (taskAnswer{}) {
-		t.Fatalf("the promoted child's old request was answered %+v, want no task and no delivery", oldReply)
 	}
 	entry, slots := architectEntryAndSlots(t, h)
 	if promoted, held := recordedChild(t, h, "LEGION-208"), architect.claimNow(t); promoted.Tree != "LEGION-208" || promoted.Generation != 2 || slots != 1 || held.State != supervise.StateReady {

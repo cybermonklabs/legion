@@ -112,14 +112,13 @@ const diagnosisCleanupTimeout = 1 * time.Second
 // first tick, calls pg_cancel_backend on each such session that pg_blocking_pids names for the
 // runner's backend's wait for a relation lock and that holds or waits for a lock on that relation,
 // whether that session builds an index or drops one, and logs each such session once at WARN with
-// the migration, the index, the table, its pid and the mode waited for. The watch logs that cancel
-// from the reading's answer. So when the statement returns, the watch lets a reading in flight
-// finish within its bound. A wait of any other locktype cancels nobody. The watch signs in as the
-// runner does, so the runner's login must be that session's role or a member of pg_signal_backend;
-// where it may not cancel, Postgres refuses the reading and the wait keeps its own bound.
-// RetryLockTimeouts tries every attempt that lost a deadlock again, with whatever session it was
-// (lostDeadlock). Only the session that runs a runner's background builds and drops may hold a key
-// of GiveWayKeys under that application_name: the watch cancels whatever such a session runs.
+// the migration, the index, the table, its pid and the mode waited for. A wait of any other
+// locktype cancels nobody. The watch signs in as the runner does, so the runner's login must be
+// that session's role or a member of pg_signal_backend; where it may not cancel, Postgres refuses
+// the reading and the wait keeps its own bound. RetryLockTimeouts tries every attempt that lost a
+// deadlock again, with whatever session it was (lostDeadlock). Only the session that runs a
+// runner's background builds and drops may hold a key of GiveWayKeys under that application_name: the watch
+// cancels whatever such a session runs.
 //
 // Under GiveWayTo, which every Dispatch store's run sets, a reading the stop finds in flight runs to
 // its row within deadlineCancelTimeout, or within the bound a test sets in its place, so that it
@@ -317,9 +316,6 @@ func currentSettings(ctx context.Context, conn *pgx.Conn, names []string) ([]set
 	return available, nil
 }
 
-// The pause after an attempt whose NOWAIT was refused and that the lock watch saw wait, after a
-// wait that timed out or after a lost deadlock starts at 2 s (LockTimeoutRetryPause) and doubles up
-// to 10 s (LockTimeoutRetryPauseMax).
 const (
 	LockTimeoutRetryPause    = 2 * time.Second
 	LockTimeoutRetryPauseMax = 10 * time.Second
@@ -634,11 +630,6 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // the migration and starts no watch under either. It refuses a baseline, as it refuses a
 // non-transactional file, before it sends a statement: a runner that plans baselines runs one with
 // ExecBaseline, and one that plans none, the broker's, applies none.
-//
-// cancelWaitColumn is the cancel of a reading past the retry budget's cut. It cancels the runner's
-// own wait only where that wait began before the watch's last reading that answered with a row
-// ($2), or before the watch's own connection, because a reading that the watch gave up on can still
-// run in PostgreSQL and would otherwise cancel a later statement's wait.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)

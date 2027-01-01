@@ -80,7 +80,6 @@ type startupState struct {
 	natsClient       *bus.Client
 	replyPath        *bus.ReplyPath
 	outboxLaneWindow int
-	outboxRoundTrips *outbox.RoundTrips
 	presence         *streamPresence
 	agentStream      agentstream.Source
 	agentPublisher   core.AgentPublisher

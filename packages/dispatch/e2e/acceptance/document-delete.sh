@@ -242,18 +242,9 @@ owner_path() {
 }
 
 upload() {
-  local text ref_key held token=""
+  local text ref_key
   if [[ $# -ge 3 ]]; then
-    get "$(owner_path "$1")/artifacts"
-    want_status 200 "$row" "read the documents of ${1#*:}"
-    held="$(jq -r --arg n "$2" '[.[] | select(.name == $n) | .id][0] // ""' "$work/body")"
-    if [[ -n "$held" ]]; then
-      get "/api/v1/artifacts/$held/text"
-      want_status 200 "$row" "read the token of $2 in ${1#*:}"
-      token="$(jq -er '.token' "$work/body")" || fail "$row" "read the token of $2 in ${1#*:}" "no token: $(body)"
-    fi
-    text="$(jq -cn --arg n "$2" --arg c "$3" --arg t "$token" --argjson w "$(writer)" \
-      '{name: $n, content: $c, actor: $w} + (if $t == "" then {} else {precondition: {document: $t}} end)')"
+    text="$(jq -cn --arg n "$2" --arg c "$3" --argjson w "$(writer)" '{name: $n, content: $c, actor: $w}')"
   else
     text="$(jq -cn --arg n "$2" --argjson w "$(writer)" '{name: $n, actor: $w}')"
   fi

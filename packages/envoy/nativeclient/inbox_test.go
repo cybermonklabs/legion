@@ -2427,7 +2427,7 @@ func TestInbox_TheSearchWasWrittenForEachFieldOfTheLibrary(t *testing.T) {
 		of     any
 		fields string
 	}{
-		{inbox{}, "mailbox ending limits slept answerGaps waitsUntil online reads listDue sign signRead first items run handing handingIn given restUntil pauses gapHeard saved knownGaps refusals sentAway calls read readAfter readStore readReach readWanted readForOther receipt placeFell sent toldHandled receipts beatAt enteredAt enteredWith pagedAt pagedWith nothingMissing came readsGone oldsPutOff settled finished sentFinished"},
+		{inbox{}, "mailbox ending limits slept answerGaps online reads listDue sign signRead first items run handing handingIn given restUntil pauses gapHeard saved knownGaps refusals sentAway calls read readAfter readStore readReach readWanted readForOther receipt placeFell sent toldHandled receipts beatAt enteredAt enteredWith pagedAt pagedWith nothingMissing came readsGone oldsPutOff settled finished sentFinished"},
 		{boxItem{}, "key copy gap fault state old given page slept recordOnly store"},
 		{boxCall{}, "number tries at beat until stale"},
 		{boxRefusal{}, "boxCall store left leftAs seq went reason"},
@@ -3018,7 +3018,7 @@ func TestInbox_GP_AGapThatIsWithTheHostIsNotReadAgain(t *testing.T) {
 
 func boxState(b *inbox) string {
 	var s strings.Builder
-	fmt.Fprint(&s, b.online, b.reads, b.listDue, b.sign, b.signRead, b.first, b.pastGaps, b.readStore, b.run, b.handingIn, b.restUntil, b.waitsUntil, b.pauses, b.gapHeard,
+	fmt.Fprint(&s, b.online, b.reads, b.listDue, b.sign, b.signRead, b.first, b.pastGaps, b.readStore, b.run, b.handingIn, b.restUntil, b.pauses, b.gapHeard,
 		b.saved, b.calls, b.read, b.readReach, b.readWanted, b.readForOther, b.receipt, b.sent, b.toldHandled,
 		b.receipts, b.hostHad, b.beatAt, b.nothingMissing, b.sentAway, b.enteredWith, b.pagedWith)
 	if b.readAfter != nil {

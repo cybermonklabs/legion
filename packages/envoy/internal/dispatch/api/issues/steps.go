@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -295,11 +294,9 @@ func (s *Server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *mo
 	return actor, false, ok
 }
 
-const assigneeQuery = `select assignee from issues where key = $1`
-
 func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
 	var assignee *string
-	if err := tx.QueryRow(ctx, assigneeQuery, key).Scan(&assignee); err != nil {
+	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
 		return fmt.Errorf("read the assignee of %s: %w", key, err)
 	}
 	if assignee == nil || model.CanonicalLogin(*assignee) != actor.ID {
@@ -323,7 +320,10 @@ func lockRecordedIssue(ctx context.Context, tx pgx.Tx, key string) (project stri
 	if err := store.LockOwnersShared(ctx, tx, store.IssueOwner(key)); err != nil {
 		return "", err
 	}
-	return issues.ProjectOf(ctx, tx, key)
+	err = tx.QueryRow(ctx, `
+		select project_key from issues where key = $1
+	`, key).Scan(&project)
+	return project, err
 }
 
 // beginRecordWrite opens the transaction of a write of key's steps or attestations once the write
@@ -443,22 +443,27 @@ func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []str
 	}
 	ctx, cancel := s.Clock().WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	answers := make([]bool, len(ids))
-	var probes sync.WaitGroup
-	for i, id := range ids {
-		if _, invalid := core.AgentStreamSessionID(id); invalid != "" {
-			continue
-		}
-		probes.Go(func() {
-			_, err := source.Replay(ctx, id)
-			answers[i] = err == nil
-		})
-	}
-	probes.Wait()
 	var live []string
-	for i, id := range ids {
-		if answers[i] {
-			live = append(live, id)
+	for batch := range slices.Chunk(ids, 8) {
+		if ctx.Err() != nil {
+			break
+		}
+		answers := make([]bool, len(batch))
+		var probes sync.WaitGroup
+		for i, id := range batch {
+			if _, invalid := core.AgentStreamSessionID(id); invalid != "" {
+				continue
+			}
+			probes.Go(func() {
+				_, err := source.Replay(ctx, id)
+				answers[i] = err == nil
+			})
+		}
+		probes.Wait()
+		for i, id := range batch {
+			if answers[i] {
+				live = append(live, id)
+			}
 		}
 	}
 	return live

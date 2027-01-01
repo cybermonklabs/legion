@@ -1883,17 +1883,17 @@ func TestLoadRefuses(t *testing.T) {
 		{
 			name: "an unknown runtime name",
 			body: minimalFile + "runtime: docker\n",
-			want: "runtime must be 'tmux', 'kubernetes' or 'actors'",
+			want: "runtime must be 'tmux' or 'kubernetes'",
 		},
 		{
 			name: "a runtime mapping with two keys",
 			body: minimalFile + "runtime: {kubernetes: {namespace: legion}, tmux: {}}\n",
-			want: "runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes, tmux or actors",
+			want: "runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes or tmux",
 		},
 		{
 			name: "a runtime mapping with another single key",
 			body: minimalFile + "runtime: {podman: {}}\n",
-			want: "runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes, tmux or actors",
+			want: "runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes or tmux",
 		},
 		{
 			name: "a runtime.tmux block that is not a mapping",

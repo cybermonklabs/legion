@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  In Claude Code, a message that a person sends again in the other mode (Aside or Steer) while the
-  first send waits for the running turn is now recorded as handled. Before, the second send could
-  stay open without end, although Claude Code had read it.
-time: 2027-01-01T00:00:00Z
-custom:
-  Issue: INFRA-8612

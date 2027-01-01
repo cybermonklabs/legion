@@ -20,12 +20,6 @@ import {
 import { settled } from "@legion/test-fixtures/wait";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
-import { plainTimers } from "../../pi-envoy/src/session-timers";
-import {
-  holdPlainTimers,
-  letPlainTimersRun,
-  plainIntervals,
-} from "../../pi-envoy/test/plain-timers";
 import type legionEntryDefault from "./legion";
 
 const registered: Record<string, unknown> = JSON.parse(
@@ -139,7 +133,6 @@ const originalEnvironment = {
 } as const;
 let dispatchState = "";
 beforeEach(() => {
-  holdPlainTimers();
   process.env.HOME = "/nonexistent-home-for-legion-tests";
   Object.assign(process.env, bunCacheOff);
   delete process.env.DISPATCH_URL;
@@ -148,7 +141,6 @@ beforeEach(() => {
   process.env.DISPATCH_STATE_DIR = dispatchState;
 });
 afterEach(() => {
-  letPlainTimersRun();
   rmSync(dispatchState, { recursive: true, force: true });
   globalThis.fetch = originalFetch;
   for (const [key, value] of Object.entries(originalEnvironment)) {
@@ -289,14 +281,11 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   await agentStart({}, context);
   await settled("the role claim's refreshed listener registration", roleClaimed.promise);
 
-  expect(intervals).toHaveLength(beforeClaim);
+  expect(intervals).toHaveLength(beforeClaim + 1);
   expect(registrations).toHaveLength(2);
-  expect(plainTimers.setInterval).toHaveBeenLastCalledWith(
-    expect.any(Function),
-    SESSION_HEARTBEAT_MS
-  );
-  const [heartbeat = expect.unreachable()] = plainIntervals();
-  heartbeat();
+  const heartbeat = intervals[beforeClaim];
+  expect(heartbeat?.delayMs).toBe(SESSION_HEARTBEAT_MS);
+  heartbeat?.callback();
   await settled("the heartbeat's listener registration", heartbeatRegistration.promise);
   expect(registrations).toHaveLength(3);
   expect(registrations[2]).toMatchObject({

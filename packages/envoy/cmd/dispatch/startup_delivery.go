@@ -54,7 +54,7 @@ func (state *startupState) startDelivery() {
 			state.exitBoot()
 		}
 		if repair != nil {
-			reconcile.WithCIRepair(repair, boot.CIRepairPassLimit)
+			reconcile.WithCIRepair(repair)
 		}
 		reconcile.RetireJobConsumer(state.natsClient)
 		runner.startJob(jobDeliveryReconcile, func() {
@@ -89,7 +89,6 @@ func (state *startupState) startDelivery() {
 				takeDeadline,
 				delivery.WithIntakeRepository(boot.ResultsGitHubRepository),
 				delivery.WithIntakeLimits(state.intakeLimits),
-				delivery.WithMetrics(state.met),
 			)...)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)

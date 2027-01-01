@@ -93,7 +93,7 @@
     "plan": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/PlanRecordWithTrees"
+          "$ref": "#/components/schemas/PlanRecord"
         },
         {
           "type": "null"

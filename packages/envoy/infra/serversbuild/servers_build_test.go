@@ -134,15 +134,6 @@ func (h hub) signedIn(t *testing.T) (digest string, err error) {
 			}
 			return read, err
 		},
-	}, natsproof.Look{
-		Stores: []natscensus.Store{{Name: "EXAMPLE_KEPT", Subjects: []string{"example-kept.>"}}},
-		Read: func(ctx context.Context) ([]natscensus.JSZ, error) {
-			servers := make([]natscensus.MonitoredServer, len(accountgatetest.Members))
-			for i, name := range accountgatetest.Members {
-				servers[i] = natscensus.MonitoredServer{Name: name, URL: h.MonitorURL(i)}
-			}
-			return natscensus.ReadMonitoredStores(ctx, servers, 0)
-		},
 	})
 }
 
@@ -206,7 +197,6 @@ func requireComparedWithTheFile(t *testing.T, program string) {
 				h.Stop(server)
 				h.Restart(server, other)
 			}
-			h.AwaitLeader()
 			for reader, compare := range readers {
 				_, err := compare(h, t)
 				require.ErrorContains(t, err, natsproof.ErrDiffers.Error(), reader)

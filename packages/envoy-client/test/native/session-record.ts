@@ -149,10 +149,8 @@ export class SessionRecord {
     rig.event({ kind: "word", call: act.call, word: "handled" }).run();
   }
 
-  /** The stretches of time of which mail can be missing. The line that a project is gone names none. */
   show(): readonly string[] {
-    const lines = this.owed.flatMap((word) => {
-      if (word.kind === "project-lost") return [];
+    const lines = this.owed.map((word) => {
       if (word.since === undefined) return "mail of the last 72 hours";
       const what = word.kind === "mail-may-be-missing" ? "mail" : word.project;
       return `${what} from ${this.#start(word.since)} to ${word.until}`;

@@ -113,7 +113,8 @@ func (s *Server) readHandoffBodies(ctx context.Context, key string, ids []string
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := tx.QueryRow(ctx, issueKeyQuery, key).Scan(new(string)); err != nil {
+	var issue string
+	if err := tx.QueryRow(ctx, `select key from issues where key = $1`, key).Scan(&issue); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select id::text, body from handoffs where issue_key = $1 and id = any($2::uuid[])`, key, ids)

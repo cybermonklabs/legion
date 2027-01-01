@@ -13,7 +13,6 @@ import (
 type FillLoop struct {
 	Fill                                 func(context.Context) (int64, error) `json:"-" dispatch:"private"`
 	Done                                 func(context.Context) (bool, error)  `json:"-" dispatch:"private"`
-	Again                                bool                                 `json:"-" dispatch:"private"`
 	Gone                                 error                                `json:"-" dispatch:"private"`
 	Table                                string                               `json:"-" dispatch:"private"`
 	ExpectedRetry                        error                                `json:"-" dispatch:"private"`
@@ -23,23 +22,14 @@ type FillLoop struct {
 func RunLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, retry time.Duration, fill FillLoop) {
 	for {
 		finished, gone := TryLeasedFill(ctx, leases, lease, fill)
-		if gone || finished && !fill.Again || ctx.Err() != nil {
+		if finished || gone || ctx.Err() != nil {
 			return
 		}
-		if !fill.waitUntilOwed(ctx, c, retry) {
-			return
-		}
-	}
-}
-
-func (fill FillLoop) waitUntilOwed(ctx context.Context, c clock.Clock, retry time.Duration) bool {
-	for {
 		if c.Sleep(ctx, duty.Jittered(retry)) != nil {
-			return false
+			return
 		}
-		owed, gone := fill.Owed(ctx)
-		if owed || gone || !fill.Again || ctx.Err() != nil {
-			return owed
+		if owed, _ := fill.Owed(ctx); !owed {
+			return
 		}
 	}
 }

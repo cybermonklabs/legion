@@ -34,7 +34,6 @@ import type {
   UserIssueState,
 } from "../../../api/types";
 import { HeaderSlot } from "../../issue-page/slots/header";
-import { IssueWritesProvider } from "../../issue-page/useIssueHeaderWrites";
 import { issueStatuses } from "../../project/board-model";
 import { IssueBoard } from "../../project/IssueBoard";
 import { parseIssuePath } from "../../refs/page-routes";
@@ -221,9 +220,7 @@ function renderOutlineHeader(shown: IssueDetails) {
       <QueryClientProvider client={signedIn()}>
         <KeymapProvider>
           <IssueScope />
-          <IssueWritesProvider issue={shown}>
-            <HeaderSlot issue={shown} route={route} />
-          </IssueWritesProvider>
+          <HeaderSlot issue={shown} route={route} />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -363,7 +360,8 @@ describe("every close of the page sends the rule's dry run first", () => {
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
     try {
-      await user.click(await screen.findByRole("button", { name: "Close issue" }));
+      await user.click(await screen.findByRole("button", { name: "Issue actions" }));
+      await user.click(screen.getByRole("menuitem", { name: "Close issue" }));
       await expectDryRunFirst(writes, "CORE-1", "done");
     } finally {
       cleanup();
@@ -476,8 +474,8 @@ describe("every other status write of the page sends its write with no dry run",
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
     try {
-      await screen.findByRole("combobox", { name: /^Status / });
-      await pickIn(user, () => screen.getByRole("combobox", { name: /^Status / }), "Backlog");
+      await screen.findByRole("combobox", { name: "Status" });
+      await pickIn(user, () => screen.getByRole("combobox", { name: "Status" }), "Backlog");
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
     } finally {
       cleanup();
@@ -489,7 +487,8 @@ describe("every other status write of the page sends its write with no dry run",
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(closedChild);
     try {
-      await user.click(await screen.findByRole("button", { name: "Reopen into Backlog" }));
+      await user.click(await screen.findByRole("button", { name: "Issue actions" }));
+      await user.click(screen.getByRole("menuitem", { name: "Reopen into Backlog" }));
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
     } finally {
       cleanup();

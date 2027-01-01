@@ -1517,8 +1517,8 @@ type cliShell struct {
 	t                         *testing.T
 	dir, session, base, token string
 	env                       []string
-	bound                     context.Context
-	cut                       func(why string)
+	// bound ends each command; testwait.Context(t) when nil.
+	bound context.Context
 }
 
 func (s cliShell) bun(extra []string, program string, args ...string) (cliOutput, int) {
@@ -1577,11 +1577,7 @@ func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, i
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
 	if bound.Err() != nil {
-		why := fmt.Sprintf("run %s %s: gave up waiting for it to exit when its bound ended: %v", name, strings.Join(args, " "), err)
-		if s.cut != nil {
-			s.cut(why)
-		}
-		s.t.Fatal(why)
+		s.t.Fatalf("run %s %s: gave up waiting for it to exit when its bound ended: %v", name, strings.Join(args, " "), err)
 	}
 	code := 0
 	if err != nil {

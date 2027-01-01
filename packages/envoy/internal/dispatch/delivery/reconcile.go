@@ -54,7 +54,6 @@ type Reconcile struct {
 	branches        *Branches
 	prCloses        PullRequestCloses
 	ciRepair        *cievents.RepairStep
-	ciRepairLimit   time.Duration
 	appCoverage     ProjectAppCoverage
 	interval        time.Duration
 	gitHubReads     githubreads.Recorder
@@ -456,22 +455,14 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 }
 
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
-	stale, err := listStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch, now, now.Add(-r.tickInterval()/2))
+	stale, err := listStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch, now.Add(-r.tickInterval()/2))
 	if err != nil {
 		return err
 	}
 	refresh := func(ctx context.Context, head PullRequestHead) error {
-		var err error
-		if head.taskBaseDue {
-			_, err = r.readTaskPullBase(ctx, head, now, r.tickInterval(), false)
-		} else if head.PullRepositoryID > 0 {
-			err = r.refreshBoundPullRepository(ctx, head, now)
-		} else {
-			var read headRefresh
-			read, err = r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, head.Repo, head.Number, now, headReadMode{})
-			if err == nil && read.refused {
-				err = settleRefusedAnswer(ctx, r.pool, read.head.PullRequestHead, now)
-			}
+		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, head.Repo, head.Number, now, headReadMode{})
+		if err == nil && read.answered && !read.applied {
+			err = settleRefusedAnswer(ctx, r.pool, read.head.PullRequestHead, now)
 		}
 		if err == nil {
 			return nil

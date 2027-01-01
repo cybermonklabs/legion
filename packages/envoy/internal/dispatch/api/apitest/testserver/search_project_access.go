@@ -60,16 +60,7 @@ func SeedProjectAccess(t *testing.T, vault bool) ProjectAccessFixture {
 	return SeedProjectAccessWithAnswerer(t, vault, nil)
 }
 
-// SeedProjectAccessOn seeds the fixture on a server with the keyword settings of searching.
-func SeedProjectAccessOn(t *testing.T, vault bool, searching apitest.SearchTestOptions) ProjectAccessFixture {
-	return seedProjectAccess(t, vault, nil, searching)
-}
-
 func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answerer) ProjectAccessFixture {
-	return seedProjectAccess(t, vault, custom, apitest.SearchTestOptions{})
-}
-
-func seedProjectAccess(t *testing.T, vault bool, custom core.Answerer, searching apitest.SearchTestOptions) ProjectAccessFixture {
 	t.Helper()
 	ctx := context.Background()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{apitest.ProjectAccessWord: apitest.QueryVector()}}
@@ -78,8 +69,9 @@ func seedProjectAccess(t *testing.T, vault bool, custom core.Answerer, searching
 	if custom != nil {
 		answering = custom
 	}
-	searching.Embedder, searching.SlotWait, searching.RelatedBound = embedder, apitest.PastTheRun, apitest.MeaningVerdictBound(t)
-	rig := NewBrokerTokenRigOn(t, TestServerOptions{Answerer: answering, SearchTestOptions: searching})
+	rig := NewBrokerTokenRigOn(t, TestServerOptions{
+		Embedder: embedder, Answerer: answering, SlotWait: apitest.PastTheRun, RelatedBound: apitest.MeaningVerdictBound(t),
+	})
 	handler, database, deps, served := rig.Handler, rig.Database, rig.Deps, rig.Served
 	(*api.ServerSearchBoundForTest(served)) = apitest.PastTheRun
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
@@ -141,16 +133,21 @@ func seedProjectAccess(t *testing.T, vault bool, custom core.Answerer, searching
 	apitest.ProcessAllPending(t, database, embedder)
 	SeedMember(t, database, deps, "bob", "full", "")
 	if vault {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the access writes: %v", err)
+		}
+		defer tx.Rollback(ctx)
 		by := model.Actor{Kind: "user", ID: "alice"}
-		apitest.AccessWrite(t, database, "make the project private", func(tx pgx.Tx) error {
-			if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
-				return err
-			}
-			if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-				return err
-			}
-			return nil
-		})
+		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
+			t.Fatalf("give VAULT to alice: %v", err)
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+			t.Fatalf("make VAULT private: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the access writes: %v", err)
+		}
 	}
 	fixture.token = apitest.MintPersonalToken(t, handler, "alice", "reader", nil).Token
 	fixture.bobToken = apitest.MintPersonalToken(t, handler, "bob", "bob's agent", nil).Token

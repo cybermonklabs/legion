@@ -22,8 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session, document_version, result and handoff - items being how many of it the " +
 			"database holds. Every number reads one database snapshot under a 10 s statement_timeout. " +
 			"With the fleet gate on, the report combines applied counts with committed marks the upkeep worker " +
-			"has not applied. With the gate off, until the permanent switch (search_upkeep_switched) and while " +
-			"the kept triggers stand, it reads the kept base and " +
+			"has not applied. With the gate off and the kept triggers installed, it reads the kept base and " +
 			"unfolded deltas. A statement that exceeds the timeout does not finish, so its counts are unknown, " +
 			"and returns 503 SEARCH_COVERAGE_TIMEOUT, which is no count of zero. The route returns 503 " +
 			"SEARCH_COVERAGE_NOT_FILLED while the new counts have not " +

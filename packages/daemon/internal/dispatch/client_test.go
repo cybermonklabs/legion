@@ -1223,7 +1223,6 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 
 func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *testing.T) {
 	const content = "# The full list\n\n```\nabc first commit\n```\n"
-	const key = "legion-LEGION-outbox-61-document"
 	answers := []func(w http.ResponseWriter){
 		func(w http.ResponseWriter) {
 			writeJSONStatus(t, w, http.StatusCreated, map[string]any{
@@ -1237,9 +1236,6 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 		func(w http.ResponseWriter) {
 			writeJSONStatus(t, w, http.StatusRequestEntityTooLarge, map[string]string{"code": "CAP_EXCEEDED", "error": "a markdown document is at most 1 MiB"})
 		},
-		func(w http.ResponseWriter) {
-			writeJSONStatus(t, w, http.StatusCreated, map[string]any{"artifact": map[string]any{"slug": "rescue-pod-9d3f0c7a"}})
-		},
 	}
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1249,12 +1245,6 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 		assertBearer(t, r)
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
 			t.Fatalf("Content-Type = %q, want application/json, the upload Dispatch reads as a markdown document", got)
-		}
-		if got := r.Header.Get(IdempotencyKeyHeader); got != key {
-			t.Fatalf("%s = %q, want %q", IdempotencyKeyHeader, got, key)
-		}
-		if requests < len(answers)-1 {
-			w.Header().Set(IdempotencyKeyHeader, key)
 		}
 		var body map[string]json.RawMessage
 		decodeJSON(t, r, &body)
@@ -1289,19 +1279,16 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	defer server.Close()
 
 	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-	slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key)
+	slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
 	if err != nil || slug != "rescue-pod-9d3f0c7a" {
 		t.Fatalf("upload = %q, %v; want the slug Dispatch filed the document under", slug, err)
 	}
-	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key); err == nil {
+	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content); err == nil {
 		t.Fatalf("an answer with no artifact gave slug %q, want an error", slug)
 	}
-	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key)
+	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
 	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "CAP_EXCEEDED" {
 		t.Fatalf("a refused upload = %v, want Dispatch's permanent CAP_EXCEEDED refusal", err)
-	}
-	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key); slug != "" || VerdictOf(err) != Unsettled {
-		t.Fatalf("a 201 that names no key gave slug %q, %v; want an error that leaves the upload unsettled", slug, err)
 	}
 }
 
@@ -2218,7 +2205,7 @@ func clientWrites() []clientWrite {
 		{
 			method: "UploadArtifact", route: "POST /api/v2/issues/OTHER-7/artifacts",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.UploadArtifact(ctx, "OTHER-7", "rescue-pod-9d3f0c7a", "# The full list\n", "legion-OTHER-outbox-61-document")
+				_, err := client.UploadArtifact(ctx, "OTHER-7", "rescue-pod-9d3f0c7a", "# The full list\n")
 				return err
 			},
 			body:   `{"name":"rescue-pod-9d3f0c7a","content":"# The full list\n","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,

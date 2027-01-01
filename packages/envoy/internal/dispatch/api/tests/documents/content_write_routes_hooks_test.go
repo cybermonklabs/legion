@@ -102,14 +102,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			return apitest.DispatchRequest(t, handler, method, target, body, "alice")
 		}
 	}
-	replacement := func(target string, document model.Artifact, content string) func(t *testing.T) *httptest.ResponseRecorder {
-		return func(t *testing.T) *httptest.ResponseRecorder {
-			t.Helper()
-			return apitest.DispatchRequest(t, handler, http.MethodPost, target, map[string]any{
-				"name": document.Name, "content": content, "precondition": apitest.UploadBase(t, handler, document.ID),
-			}, "alice")
-		}
-	}
 	instructedRewrite := func(version, id string) func(t *testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
 			t.Helper()
@@ -176,13 +168,13 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 
 	probes := []contentWriteProbe{
 		{"POST /api/v1/issues/{key}/artifacts", notes.ID, http.StatusCreated,
-			replacement(owner+"/artifacts", notes, "Notes, uploaded at v1.\n")},
+			request(http.MethodPost, owner+"/artifacts", map[string]string{"name": "notes.md", "content": "Notes, uploaded at v1.\n"})},
 		{"POST /api/v2/issues/{key}/artifacts", notes.ID, http.StatusCreated,
-			replacement("/api/v2/issues/"+issue.Key+"/artifacts", notes, "Notes, uploaded at v2.\n")},
+			request(http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md", "content": "Notes, uploaded at v2.\n"})},
 		{"POST /api/v1/projects/{key}/artifacts", projectNotes.ID, http.StatusCreated,
-			replacement("/api/v1/projects/TEST/artifacts", projectNotes, "Project notes at v1.\n")},
+			request(http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]string{"name": "project-notes.md", "content": "Project notes at v1.\n"})},
 		{"POST /api/v2/projects/{key}/artifacts", projectNotes.ID, http.StatusCreated,
-			replacement("/api/v2/projects/TEST/artifacts", projectNotes, "Project notes at v2.\n")},
+			request(http.MethodPost, "/api/v2/projects/TEST/artifacts", map[string]string{"name": "project-notes.md", "content": "Project notes at v2.\n"})},
 		{"POST /api/v1/artifacts/{id}/edits", spec, http.StatusOK,
 			request(http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", insert("Added at v1."))},
 		{"POST /api/v2/artifacts/{id}/edits", spec, http.StatusOK,

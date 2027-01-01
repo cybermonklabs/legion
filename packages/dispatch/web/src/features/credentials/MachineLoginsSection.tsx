@@ -73,8 +73,8 @@ export function MachineLoginsSection(): ReactNode {
         `Revoke the ${loginKind(login)} for ${machineName(login)}? ${revokeOutcome(login)}`
       }
       empty="No live machine logins."
-      heading="Live logins"
-      headingId="live-logins-heading"
+      heading="Machine logins"
+      headingId="machine-logins-heading"
       noun="machine logins"
       onRevoked={() => {
         void queryClient.invalidateQueries({ queryKey: credentialGrantsQuery().queryKey });

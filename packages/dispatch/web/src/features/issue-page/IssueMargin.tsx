@@ -30,7 +30,7 @@ import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { buildIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { standsFailed } from "../refs/reference-target";
-import { referencedByWindow, useReferencedByMargin } from "../refs/referenced-by-pages";
+import { useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -56,14 +56,7 @@ import {
   TICKED_BOX,
   UPRIGHT_BAR,
 } from "./details-icons";
-import {
-  IssueList,
-  LIST_MORE_WORDS,
-  PropertySection,
-  Row,
-  STATUS_ROW_GLYPH,
-  useListPages,
-} from "./details-leaves";
+import { IssueList, PropertySection, Row, STATUS_ROW_GLYPH, useListPages } from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { detailsEditor, detailsOpener } from "./details-rows";
@@ -166,10 +159,7 @@ export function IssueMarginPanel({
   const pullRequestPages = useListPages<HTMLDivElement>();
   const linkPages = useListPages<HTMLDivElement>();
   const componentPages = useListPages<HTMLDivElement>();
-  const [referencePages] = useState(() => ({
-    window: referencedByWindow(),
-    words: LIST_MORE_WORDS,
-  }));
+  const referencePages = useListPages();
   const filePages = useListPages<HTMLUListElement>();
   const panel = useRef<HTMLDivElement>(null);
   const referencesPanelId = useId();
@@ -196,7 +186,7 @@ export function IssueMarginPanel({
         : [routeControl.current];
     firstUsable(...rowControls, developmentHeading.current)?.focus();
   }, [editingField]);
-  const fieldFailure = useSaidFailure(writes.fieldWrites.route);
+  const fieldFailure = useSaidFailure(writes.updateIssue);
   const routeStopped = fieldFailure?.error instanceof SendStoppedError;
   const routeFailureShown =
     fieldFailure !== null &&
@@ -440,7 +430,7 @@ export function IssueMarginPanel({
           {writes.parentSaveFailed ? (
             <p className={`w-full text-sm ${pageFailedText}`} id={PARENT_ERROR_ID} role="alert">
               {closedStoppedNote(
-                { isClosed, stopped: writes.fieldWrites.parent.error instanceof SendStoppedError },
+                { isClosed, stopped: writes.updateIssue.error instanceof SendStoppedError },
                 "the new parent",
                 "parent"
               ) ?? writes.parentError}
@@ -597,7 +587,7 @@ export function IssueMarginPanel({
                     })
                   : apiErrorMessage(fieldFailure.error, "Could not update this issue."))
               }
-              onRetry={isClosed ? undefined : writes.drafts.requestRouteSubmit}
+              onRetry={isClosed ? undefined : writes.drafts.retry}
               refused={writes.updateIssue.isPending ? ANSWER_LINES.saving_field : undefined}
               {...routeRetry}
             />
@@ -685,6 +675,7 @@ export function IssueMarginPanel({
           {referencesOpen && readingReferences ? (
             <IssueReferencedBy
               className="w-full"
+              page
               pages={referencePages}
               reference={issueReference}
               {...referencesRetry}

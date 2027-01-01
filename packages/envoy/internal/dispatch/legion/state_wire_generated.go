@@ -218,6 +218,11 @@ type Wait struct {
 	Since *time.Time `json:"since,omitzero"`
 }
 
+type WaitAnswer struct {
+	// AnsweredAt corresponds to the JSON schema field "answeredAt".
+	AnsweredAt *time.Time `json:"answeredAt,omitzero"`
+}
+
 type WaitDetail struct {
 	// AnsweredAt corresponds to the JSON schema field "answeredAt".
 	AnsweredAt *time.Time `json:"answeredAt,omitzero"`

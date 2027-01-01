@@ -30,20 +30,17 @@ func ValidFollowedSubject(subject string) bool {
 	return true
 }
 
-// ListedTopicsSize is the bytes of the JSON text of the list topics, which ListedTopicsMaxBytes bounds in
-// a session's stored list and in the record of its move.
+// ListedTopicsSize is the bytes that topics take in a session's stored list, which
+// ListedTopicsMaxBytes bounds: each one's JSON string and one comma. A topic that moves within the
+// list, from those followed to those taken off, keeps its size.
 func ListedTopicsSize(topics []string) int {
-	size := len("[")
+	size := 0
+	var text []byte
 	for _, topic := range topics {
-		size += ListedTopicSize(topic)
+		text = appendJSONString(text[:0], topic)
+		size += len(text) + 1
 	}
-	return max(size, len("[]"))
-}
-
-// ListedTopicSize is what topic adds to a list: its JSON string, and the comma or the bracket after it. A
-// topic that moves within the list, from those followed to those taken off, keeps its size.
-func ListedTopicSize(topic string) int {
-	return len(appendJSONString(nil, topic)) + 1
+	return size
 }
 
 // FollowKind is what the native path does with a topic.

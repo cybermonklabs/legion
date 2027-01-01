@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The read role `dispatch_reader` can read `xmin` and `ctid` of `events`, the version and the
-  address of an event's row. So a member of that role can see whether a write changed the row.
-  Neither holds any text of an event.
-time: 2026-12-30T03:55:00Z
-custom:
-  Issue: dispatch-reader-event-row-version

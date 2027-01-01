@@ -27,9 +27,13 @@ func TestTheDaemonReadsALongListWholeAgainstScratchDispatch(t *testing.T) {
 	client := dispatch.New(d.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.token, transport))
 
 	issue := createScratchDispatchIssue(t, d.base)
-	if _, err := client.UploadArtifact(ctx, issue, "notes.md", "The first draft.\n", "legion-whole-lists-notes"); err != nil {
-		t.Fatalf("seed: upload notes.md onto %s: %v", issue, err)
+	upload := func(content string) {
+		t.Helper()
+		if _, err := client.UploadArtifact(ctx, issue, "notes.md", content); err != nil {
+			t.Fatalf("seed: upload notes.md onto %s: %v", issue, err)
+		}
 	}
+	upload("The first draft.\n")
 	before, err := client.Artifacts(ctx, issue)
 	if err != nil {
 		t.Fatalf("seed: read the documents of %s: %v", issue, err)
@@ -49,13 +53,7 @@ func TestTheDaemonReadsALongListWholeAgainstScratchDispatch(t *testing.T) {
 			map[string]any{"version": version, "state": state, "reason": "Round 0"}, nil)
 	}
 	review(1, "approved")
-	var first struct {
-		Token string `json:"token"`
-	}
-	dispatchCall(t, d.base, http.MethodGet, "/api/v1/artifacts/"+notes+"/text", nil, &first)
-	dispatchCall(t, d.base, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
-		"name": "notes.md", "content": "The second draft.\n", "precondition": map[string]string{"document": first.Token},
-	}, nil)
+	upload("The second draft.\n")
 	review(2, "changes_requested")
 
 	seed := func(what, statement string, args ...any) {

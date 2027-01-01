@@ -35,7 +35,6 @@ const (
 	KindAuditDrillControl = natscred.AuditDrillControlUser
 	KindConnectionCut     = natscred.ConnectionCutUser
 	KindSessionMove       = "session-move"
-	KindSessionWatch      = "session-watch"
 	KindClickHouse        = natscred.ClickHouseUser
 	KindFanout            = natscred.FanoutUser
 	KindFanoutAnswer      = natscred.FanoutAnswerUser

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -25,12 +24,6 @@ const bootRepairRetry = time.Minute
 const bootRepairRetryMaxMultiplier = 64
 
 const bootRepairPassTimeout = 30 * time.Second
-
-const (
-	deliverySeedPause     = 10 * time.Millisecond
-	deliverySeedBusyPause = 250 * time.Millisecond
-	deliverySeedBusyTries = 40
-)
 
 type bootRepairDeps struct {
 	core.Deps
@@ -72,53 +65,10 @@ var bootRepairJobs = [...]bootRepairJob{
 			err, "filled", result.Filled, "unhashable", result.Unhashable)}
 	}},
 	{name: "fill-task-run-starts", run: runTaskRunStartsFill},
-	{name: "seed-event-delivery-state", run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
-		horizon := events.NewHorizon(deps.Store.Pool)
-		return runDeliverySeed(ctx, clock.Real(), func(ctx context.Context) (bool, error) {
-			return events.SeedDeliveryState(ctx, deps.Store, horizon, 500)
-		})
-	}},
 	{name: usecases.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
 		usecases.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
 		return bootRepairOutcome{finished: true}
 	}},
-}
-
-func runDeliverySeed(ctx context.Context, clk clock.Clock, page func(context.Context) (bool, error)) bootRepairOutcome {
-	var outcome bootRepairOutcome
-	var held int64
-	tries := 0
-	for ctx.Err() == nil {
-		done, err := page(ctx)
-		if err == nil {
-			outcome.progressed = true
-		}
-		if done {
-			outcome.finished = true
-			return outcome
-		}
-		pause := deliverySeedPause
-		if busy, ok := errors.AsType[*store.DeliverySeedBusyError](err); ok {
-			if busy.EventID != held {
-				// A page names the first held event past the cursor, so another one shows that the cursor passed the last.
-				outcome.progressed = outcome.progressed || held != 0
-				held, tries = busy.EventID, 0
-			}
-			if tries++; tries < deliverySeedBusyTries {
-				err, pause = nil, deliverySeedBusyPause
-			}
-		}
-		if err != nil {
-			if ctx.Err() == nil {
-				logBootRepair(ctx, "dispatch: seed event delivery state", "dispatch: seeded event delivery state", err)
-			}
-			return outcome
-		}
-		if clk.Sleep(ctx, pause) != nil {
-			return outcome
-		}
-	}
-	return outcome
 }
 
 func oneShotBootRepairLeases() []string {

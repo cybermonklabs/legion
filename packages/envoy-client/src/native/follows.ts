@@ -4,7 +4,6 @@ import type {
   SessionListChange,
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
-import { signedForWords, standUnderRights } from "./lost-projects";
 import type { ProjectRecord } from "./project-record";
 import {
   type NamedList,
@@ -13,13 +12,6 @@ import {
   stillTold,
   type ToldRemovals,
 } from "./removals";
-import {
-  namesDue,
-  namesForStart,
-  newNames,
-  type ReplacedNames,
-  type ReplacedSession,
-} from "./replaced-names";
 import {
   followsOfKnownTopics,
   isHeldByRemoval,
@@ -63,16 +55,12 @@ export interface SessionMailOptions {
   readonly pathChangeSaved?: string;
   readonly listWasAsked?: boolean;
   readonly handledBefore?: readonly string[] | Promise<readonly string[]>;
-  /** The sessions that this one replaced, the newest first, each as the newest `replaced` of a `save` named it, or by its name alone. */
-  readonly replaced?: readonly ReplacedSession[];
   readonly isNew: boolean;
 }
 
 export interface ListDebts {
-  readonly start?: number | undefined;
+  readonly start?: number;
   readonly rights?: number;
-  /** @internal A list under a token from after the save of a word that took a project away. */
-  readonly fresh?: number;
 }
 
 export interface ListCall extends Omit<SessionListChange, "request_id">, ListSending, NewsMoment {
@@ -107,7 +95,6 @@ export interface Follows extends NewsQueue, NamedChanges {
   readonly under: ListRights;
   readonly projects: SessionProjects;
   readonly isNew: boolean;
-  readonly names: ReplacedNames;
   readonly version: number;
   readonly calls: number;
   readonly open?: ListCall;
@@ -144,14 +131,13 @@ export interface Follows extends NewsQueue, NamedChanges {
 export type ListMoment = Pick<Follows, "answeredCall" | "changedCall" | "savedNews">;
 
 export function newFollows(session: string, options: SessionMailOptions): Follows {
-  const projects = newProjects(options.projectRecord, options.listConfirmedAt);
   return change(
     {
       session,
-      debts: { start: 1, ...(projects.signed.size === 0 ? {} : { fresh: 1 }) },
+      debts: { start: 1 },
       debtCount: 1,
       under: { stored: new Map() },
-      projects,
+      projects: newProjects(options.projectRecord, options.listConfirmedAt),
       ...(options.savedList === undefined
         ? {}
         : { base: listBase(options.savedList.at), savedList: options.savedList }),
@@ -167,7 +153,6 @@ export function newFollows(session: string, options: SessionMailOptions): Follow
       saved: new Map(),
       refusals: new Map(),
       isNew: options.isNew,
-      names: newNames(options.replaced),
       version: 0,
       calls: 0,
       savedNews: 0,
@@ -229,26 +214,19 @@ export function reconnect(state: Follows): Follows {
 export const standUnder = (state: Follows, own: SessionUnder): Follows => ({
   ...state,
   under: { ...state.under, own },
-  projects: standUnderRights(
-    state.projects,
-    own.rights,
-    state.under.own?.context_id !== own.context_id
-  ),
 });
 
 export function signInFirst(state: Follows, now: number): Follows | undefined {
   if (!needsSignIn(state.under, isPassive(state, now))) return undefined;
-  return state.under.signingIn === undefined && state.projects.asked === undefined
+  return state.under.signingIn === undefined
     ? { ...state, under: askSignIn(state.under, now) }
     : state;
 }
 
-export function signedInAgain(state: Follows): Follows {
-  const next = { ...state, under: signedIn(state.under) };
-  return state.projects.asked === undefined
-    ? next
-    : owe({ ...next, projects: signedForWords(state.projects) }, "fresh");
-}
+export const signedInAgain = (state: Follows): Follows => ({
+  ...state,
+  under: signedIn(state.under),
+});
 
 export const confirmedAt = (state: Follows, at: number): Follows => ({
   ...state,
@@ -282,9 +260,6 @@ export function paysSignIn({ debts, refusedRead }: Follows, call: ListCall): boo
   return debts.start === refusedRead?.debt && call.debts.start === refusedRead.before;
 }
 
-export const paysFresh = ({ debts }: Follows, call: ListCall): boolean =>
-  debts.fresh !== undefined && call.debts.fresh === debts.fresh;
-
 export function owe(state: Follows, debt: keyof ListDebts): Follows {
   const debtCount = state.debtCount + 1;
   return { ...state, debtCount, debts: { ...state.debts, [debt]: debtCount } };
@@ -300,19 +275,17 @@ const readyNotices = (state: Follows): SavedNotices =>
       .slice(0, state.mostNotices)
   );
 
-const isSignInOwed = ({ debts }: Follows): boolean =>
-  debts.start !== undefined || debts.rights !== undefined || debts.fresh !== undefined;
+const isSignInOwed = (state: Follows): boolean =>
+  state.debts.start !== undefined || state.debts.rights !== undefined;
 
 export const isMailHeld = (state: Follows): boolean =>
   state.debts.start !== undefined || state.firstList === undefined;
 
 export const isPassive = (state: Follows, now: number): boolean =>
   state.debts.rights !== undefined &&
-  state.debts.fresh === undefined &&
   !isMailHeld(state) &&
   readyNotices(state).size === 0 &&
-  readyChanges(state, now).length === 0 &&
-  namesDue(state.names, now).length === 0;
+  readyChanges(state, now).length === 0;
 
 export const passiveListAt = (state: Follows, now: number): number =>
   isPassive(state, now) ? pausedUntil(state.under) : -Infinity;
@@ -364,20 +337,10 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     if (part !== undefined)
       changes =
         part.isApart && notices.size > 0 ? [] : changes.filter(({ id }) => part.ids.includes(id));
-    if (
-      changes.length === 0 &&
-      notices.size === 0 &&
-      state.otherList === undefined &&
-      namesDue(state.names, now).length === 0
-    )
+    if (changes.length === 0 && notices.size === 0 && state.otherList === undefined)
       return undefined;
   }
   const start = state.debts.start !== undefined;
-  const isOfNames = changes.length === 0 && notices.size === 0;
-  const due = isOfNames ? namesDue(state.names, now) : [];
-  const again = due.length === 0 ? undefined : due;
-  const isWhole = lost !== undefined;
-  const replaces = start || isWhole ? namesForStart(state.names, isWhole || state.isNew) : again;
   const followed = changes.filter(({ kind }) => kind === "follow").map(({ topic }) => topic);
   return {
     call: state.calls + 1,
@@ -387,7 +350,7 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     savedNews: state.savedNews,
     debts: state.debts,
     start,
-    whole: isWhole,
+    whole: lost !== undefined,
     ...(lost === undefined ? {} : { last_write: lost.lastWrite, came_by: lost.cameBy ?? null }),
     base: lost === undefined ? (state.base ?? null) : lost.base,
     new_session: state.isNew,
@@ -397,7 +360,6 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     add: [...new Set([...kept, ...followed])],
     remove: changes.filter((word) => word.kind === "unfollow").map((word) => word.topic),
     saved: [...notices.keys()],
-    ...(replaces === undefined ? {} : { replaces }),
     notices,
     changes,
   };
@@ -456,13 +418,7 @@ export const endedBy = (state: Follows, removals: readonly TakenOff[]): readonly
     .flatMap(({ topic }) => wordsOnceSaved(state, topic).filter(isOfKnownTopic))
     .map(({ id }) => id);
 
-function heard(
-  before: Follows,
-  word: Extract<HeartbeatMail, { readonly state: "known" }>
-): Follows {
-  const state = word.replaces_wanted
-    ? { ...before, names: { ...before.names, isAllWanted: true } }
-    : before;
+function heard(state: Follows, word: Extract<HeartbeatMail, { readonly state: "known" }>): Follows {
   if (state.lostList !== undefined) return state;
   const isAsking = state.hostQuestion !== undefined;
   const named = isAsking ? state : underLog(state, word.log_id);

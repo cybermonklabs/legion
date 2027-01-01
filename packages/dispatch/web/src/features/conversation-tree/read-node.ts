@@ -59,15 +59,12 @@ function isWhole(fields: Fields): fields is Fields & NodeResolution {
 function resolutionOf(value: unknown): NodeResolution | undefined {
   if (!isFields(value)) return undefined;
   if (isWhole(value)) return value;
-  const { at, by, kind, reason, reason_tree } = value;
+  const { at, by, kind, reason } = value;
   return {
     at: isString(at) ? at : undefined,
     by: isActor(by) ? by : undefined,
     kind: isKind(kind) ? kind : "resolved",
     reason: isString(reason) ? reason : "",
-    ...(isString(reason) && reason_tree !== undefined
-      ? { reason_tree: reason_tree as DisplayTree }
-      : {}),
   };
 }
 
@@ -85,16 +82,12 @@ function isWholeAnswer(fields: Fields): fields is Fields & NodeAnswer {
 function answerOf(value: unknown): NodeAnswer | undefined {
   if (!isFields(value)) return undefined;
   if (isWholeAnswer(value)) return value;
-  const { at, by, first_at, selected, selected_trees, text, text_tree } = value;
-  const chosen = servesOf(selected) ?? [];
+  const { at, by, first_at, selected, text, text_tree } = value;
   return {
     at: isString(at) ? at : undefined,
     by: isActor(by) ? by : undefined,
     ...(isString(first_at) ? { first_at } : {}),
-    selected: chosen,
-    ...(chosen === selected && Array.isArray(selected_trees)
-      ? { selected_trees: selected_trees as DisplayTree[] }
-      : {}),
+    selected: servesOf(selected) ?? [],
     text: isString(text) ? text : null,
     ...(text_tree === undefined ? {} : { text_tree: text_tree as DisplayTree }),
   };

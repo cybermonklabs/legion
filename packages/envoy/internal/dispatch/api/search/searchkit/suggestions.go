@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -952,7 +951,7 @@ func (s *Server) ResolveSuggestionProject(ctx context.Context, source Suggestion
 	var err error
 	switch {
 	case source.IssueKey != "":
-		project, err = issues.ProjectOf(ctx, s.Deps.Store.Pool, source.IssueKey)
+		err = s.Deps.Store.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, source.IssueKey).Scan(&project)
 	case source.ArtifactID != "":
 		err = s.Deps.Store.Pool.QueryRow(ctx, `select coalesce(project_key, '') from artifacts where id = $1`, source.ArtifactID).Scan(&project)
 	}

@@ -119,7 +119,6 @@ type inbox struct {
 	limits     boxLimits
 	slept      bool
 	answerGaps []string
-	waitsUntil time.Time
 
 	online    bool
 	reads     bool
@@ -277,7 +276,7 @@ func (b *inbox) live(c liveCopy, whole native.SessionMailCopy, now time.Time) {
 	if !b.online || b.ending {
 		return
 	}
-	free := b.count(open)+b.count(waiting) < b.limits.open && b.count(putOff) == 0 && !now.Before(b.waitsUntil) &&
+	free := b.count(open)+b.count(waiting) < b.limits.open && b.count(putOff) == 0 &&
 		!slices.ContainsFunc(b.items, func(i *boxItem) bool { return i.state == waiting && (i.page || now.Before(b.pauses[i.key])) })
 	if b.arrives(c, b.first, free, b.calls, b.isHeld) == nextInLine {
 		b.put(whole, false, now)
@@ -538,7 +537,7 @@ func (b *inbox) isSafe(at spot) bool {
 }
 
 func (b *inbox) giveNext(now time.Time) (gives []boxGive) {
-	if b.handing != nil || now.Before(b.waitsUntil) {
+	if b.handing != nil {
 		return nil
 	}
 	if at := slices.IndexFunc(b.items, func(i *boxItem) bool { return i.state == putOff }); at >= 0 {
@@ -1010,7 +1009,6 @@ func (b *inbox) wake(now time.Time) (at time.Time) {
 		}
 	}
 	soon(b.restUntil)
-	soon(b.waitsUntil)
 	for _, i := range b.items {
 		soon(b.pauses[i.key])
 	}

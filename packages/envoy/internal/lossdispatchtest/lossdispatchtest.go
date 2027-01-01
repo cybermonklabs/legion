@@ -5,7 +5,6 @@ package lossdispatchtest
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -301,39 +300,25 @@ func (d *Dispatch) MakePrivate(t TB, project string) time.Time {
 	})
 }
 
-// Limit makes the person a limited member. Dispatch refuses that while a request can run without the row policies, so
-// Limit turns row security on first, and writes again until the transactions from before the switch have ended.
+// Limit makes the person a limited member.
 func (d *Dispatch) Limit(t TB, person string) time.Time {
 	t.Helper()
-	storetest.TurnRowSecurityOn(t, d.database)
-	var at time.Time
-	var err error
-	if waited := testwait.InHelper("Limit", "the transactions from before the switch to end", func() bool {
-		at, err = d.commit(t, func(ctx context.Context, tx pgx.Tx, _ model.Actor) error {
-			_, err := access.SetMemberKind(ctx, tx, person, model.MemberRestricted)
-			return err
-		})
-		return !errors.Is(err, store.ErrRowSecurityNotReady)
-	}); waited != nil || err != nil {
-		t.Fatalf("limit %s: %v", person, errors.Join(waited, err))
-	}
-	return at
+	return d.write(t, "limit "+person, func(ctx context.Context, tx pgx.Tx, _ model.Actor) error {
+		_, err := access.SetMemberKind(ctx, tx, person, model.MemberRestricted)
+		return err
+	})
 }
 
 func (d *Dispatch) write(t TB, what string, write func(context.Context, pgx.Tx, model.Actor) error) time.Time {
 	t.Helper()
-	at, err := d.commit(t, write)
-	if err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	return at
-}
-
-func (d *Dispatch) commit(t TB, write func(context.Context, pgx.Tx, model.Actor) error) (at time.Time, err error) {
-	err = pgx.BeginFunc(t.Context(), d.database.Pool, func(tx pgx.Tx) error {
+	var at time.Time
+	err := pgx.BeginFunc(t.Context(), d.database.Pool, func(tx pgx.Tx) error {
 		err := write(t.Context(), tx, model.Actor{Kind: "user", ID: "admin@example.com"})
 		at = testwait.Now()
 		return err
 	})
-	return at, err
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	return at
 }

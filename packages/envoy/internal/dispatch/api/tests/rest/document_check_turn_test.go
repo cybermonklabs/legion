@@ -160,7 +160,7 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 			body: map[string]any{"selected": []string{"Two"}, "expected_edited_at": nil}},
 		{name: "the rewording of an ask of the document", method: http.MethodPatch, target: blockAsk,
 			body: map[string]any{"question": "How many regions?"}},
-		turnReplacement(t, process.handler, "/api/v1/issues/"+issue.Key, "spec", "uploaded\n"),
+		turnUpload("/api/v1/issues/"+issue.Key, "spec", "uploaded\n"),
 		turnRebuild(document, "the rebuild"),
 		{name: "the removal", method: http.MethodDelete, target: "/api/v1/artifacts/" + removed},
 	}

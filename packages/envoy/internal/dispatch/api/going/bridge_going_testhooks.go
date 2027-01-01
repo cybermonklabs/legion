@@ -154,5 +154,3 @@ func NewGoingAnswerItemsForTest(f core.GoingAnswerItemsFieldsForTest) *goingAnsw
 }
 
 var PlanBackendAskForTest = (*PlanBackend).ask
-
-var ServerKeepUnchangedGoingUndoForTest = (*Server).keepUnchangedGoingUndo

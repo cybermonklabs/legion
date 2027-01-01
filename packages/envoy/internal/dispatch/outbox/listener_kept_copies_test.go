@@ -1,17 +1,21 @@
 package outbox
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,38 +31,42 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-const keptCopiesDirectory = "packages/envoy/cmd/listener/testdata/dispatch-kept-copies"
+const keptCopiesFixture = "packages/envoy/cmd/listener/testdata/dispatch-kept-copies.json"
 
 type keptCopiesEntry struct {
 	Copies []contracts.Envelope `json:"copies"`
 	Keys   map[string]string    `json:"keys,omitempty"`
 }
 
-var normalizedMoment = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+var keptCopiesRun struct {
+	sync.Mutex
+	file    string
+	entries map[string]keptCopiesEntry
+}
 
-func keptCopiesFile(test string) string { return strings.ReplaceAll(test, "/", ".") + ".json" }
+var normalizedMoment = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 func holdKeptCopies(t *testing.T, eventIDs []int64, entry keptCopiesEntry) {
 	t.Helper()
-	encoded, err := json.MarshalIndent(normalizedKeptCopies(t, eventIDs, entry), "", "  ")
-	if err != nil {
-		t.Fatalf("encode the copies the outbox kept: %v", err)
+	normalized := normalizedKeptCopies(t, eventIDs, entry)
+	name := t.Name()
+	file := filepath.Join(testcheckout.RepositoryRoot(t), keptCopiesFixture)
+	keptCopiesRun.Lock()
+	if keptCopiesRun.entries == nil {
+		keptCopiesRun.entries = map[string]keptCopiesEntry{}
 	}
-	written := append(encoded, '\n')
-	fixture := keptCopiesDirectory + "/" + keptCopiesFile(t.Name())
-	file := filepath.Join(testcheckout.RepositoryRoot(t), fixture)
+	keptCopiesRun.file, keptCopiesRun.entries[name] = file, normalized
+	keptCopiesRun.Unlock()
 	if *update {
-		if err := os.WriteFile(file, written, 0o644); err != nil {
-			t.Fatalf("write %s: %v", fixture, err)
-		}
 		return
 	}
-	held, err := os.ReadFile(file)
+	held, err := readKeptCopies(file)
 	if err != nil {
-		t.Fatalf("read %s (-update writes it): %v", fixture, err)
+		t.Fatalf("read %s (-update writes it): %v", keptCopiesFixture, err)
 	}
-	if !bytes.Equal(held, written) {
-		t.Fatalf("%s holds\n%s\nand the outbox kept\n%s\nwrite it again with -update and run the listener's test of this name", fixture, held, written)
+	if want, ok := held[name]; !ok || !reflect.DeepEqual(want, normalized) {
+		t.Fatalf("%s holds %+v under %s, and the outbox kept %+v: write it again with -update and run the listener's test of this name",
+			keptCopiesFixture, want, name, normalized)
 	}
 }
 
@@ -146,38 +154,95 @@ func normalizedKeptCopies(t *testing.T, eventIDs []int64, entry keptCopiesEntry)
 	return normalized
 }
 
-var keptForwardRows = map[string]bool{"immediate=false": false, "immediate=true": true}
-
-// TestEachKeptCopiesFileIsWrittenByATestOfThisPackage fails on a file whose test is gone. Each file stands beside the
-// function of its test, so a deleted test stops the build until its line goes too.
-func TestEachKeptCopiesFileIsWrittenByATestOfThisPackage(t *testing.T) {
-	t.Parallel()
-	writers := map[string]func(*testing.T){
-		keptCopiesFile("TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey"):  TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey,
-		keptCopiesFile("TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey"): TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey,
-		keptCopiesFile("TestARealKeylessListenerExpiryMakesTheKeyedOutboxKeepTheEventAgain"):  TestARealKeylessListenerExpiryMakesTheKeyedOutboxKeepTheEventAgain,
-		keptCopiesFile("TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder"):    TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder,
-		keptCopiesFile("TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences"):     TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences,
-		keptCopiesFile("TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote"):      TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote,
-	}
-	for row := range keptForwardRows {
-		writers[keptCopiesFile("TestKeptRoleForwardsExposeOnlyTheReadersMentionKey/"+row)] = TestKeptRoleForwardsExposeOnlyTheReadersMentionKey
-	}
-	files, err := os.ReadDir(filepath.Join(testcheckout.RepositoryRoot(t), keptCopiesDirectory))
+func readKeptCopies(file string) (map[string]keptCopiesEntry, error) {
+	data, err := os.ReadFile(file)
 	if err != nil {
-		t.Fatalf("list %s: %v", keptCopiesDirectory, err)
+		return nil, err
 	}
-	for _, file := range files {
-		if writers[file.Name()] == nil {
-			t.Errorf("no test here writes %s/%s: delete it, and the listener's test that reads it", keptCopiesDirectory, file.Name())
+	var held map[string]keptCopiesEntry
+	return held, json.Unmarshal(data, &held)
+}
+
+func holdKeptCopiesFixture(code int) int {
+	keptCopiesRun.Lock()
+	defer keptCopiesRun.Unlock()
+	if code != 0 || len(keptCopiesRun.entries) == 0 {
+		return code
+	}
+	held, err := readKeptCopies(keptCopiesRun.file)
+	if err != nil && !(*update && errors.Is(err, fs.ErrNotExist)) {
+		fmt.Fprintf(os.Stderr, "read %s (-update writes it): %v\n", keptCopiesFixture, err)
+		return 1
+	}
+	var gone []string
+	for name := range held {
+		top, _, _ := strings.Cut(name, "/")
+		if _, kept := keptCopiesRun.entries[name]; !kept && selectedByTheRun(top) {
+			gone = append(gone, name)
 		}
 	}
+	slices.Sort(gone)
+	if !*update {
+		if len(gone) == 0 {
+			return 0
+		}
+		fmt.Fprintf(os.Stderr, "%s holds the rows %q, which no test of this run kept: write it again with -update, and delete the listener's half of each\n",
+			keptCopiesFixture, gone)
+		return 1
+	}
+	written := map[string]keptCopiesEntry{}
+	for name, entry := range held {
+		if !slices.Contains(gone, name) {
+			written[name] = entry
+		}
+	}
+	maps.Copy(written, keptCopiesRun.entries)
+	encoded, err := json.MarshalIndent(written, "", "  ")
+	if err == nil {
+		err = os.WriteFile(keptCopiesRun.file, append(encoded, '\n'), 0o644)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "write %s: %v\n", keptCopiesFixture, err)
+		return 1
+	}
+	return 0
+}
+
+func selectedByTheRun(name string) bool {
+	if run := flag.Lookup("test.run").Value.String(); run != "" {
+		if matched, err := regexp.MatchString(run, name); err != nil || !matched {
+			return false
+		}
+	}
+	if skip := flag.Lookup("test.skip").Value.String(); skip != "" {
+		if matched, err := regexp.MatchString(skip, name); err != nil || matched {
+			return false
+		}
+	}
+	if shard := os.Getenv("GO_TEST_SHARD_TESTS"); shard != "" {
+		return !listedIn(os.Getenv("GO_TEST_DECLARED_TESTS"), name) || listedIn(shard, name)
+	}
+	return true
+}
+
+func listedIn(file, name string) bool {
+	data, err := os.ReadFile(file)
+	return err == nil && slices.Contains(strings.Split(strings.TrimSpace(string(data)), "\n"), name)
 }
 
 func (r *roleRig) runOutboxOn(t *testing.T, deps Deps) {
 	t.Helper()
 	deps.Listen = r.database.Pool.Listener
-	t.Cleanup(runDeps(t, deps))
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		New(deps).Run(ctx)
+		close(stopped)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "Dispatch's outbox to stop", stopped)
+	})
 }
 
 func (r *roleRig) issueMessage(t *testing.T, issue, messageID, body string) model.Event {
@@ -234,6 +299,9 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 
 type failedMention struct{ target, session string }
 
+// failedRoleComment writes a comment that makes each of mentions on issue, routed to
+// role, with one failed attempt of each mention and the delivery intent of each attempt. It returns
+// the comment's event and the dedupe key of each mention, in the order of mentions.
 func failedRoleComment(
 	t *testing.T, database *store.Store, broker *events.Broker, issue, role string, mentioned ...failedMention,
 ) (model.Event, []string) {
@@ -344,8 +412,8 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 
 func TestKeptRoleForwardsExposeOnlyTheReadersMentionKey(t *testing.T) {
 	t.Parallel()
-	for name, immediate := range keptForwardRows {
-		t.Run(name, func(t *testing.T) {
+	for _, immediate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("immediate=%t", immediate), func(t *testing.T) {
 			t.Parallel()
 			rig := newRoleRig(t)
 			const (
@@ -392,7 +460,20 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 		issue  = "T-1"
 	)
 	ctx := context.Background()
-	forwards := rig.receiver(t, holder)
+	taken := make(chan contracts.Envelope, 16)
+	sub, err := rig.conn.Subscribe(contracts.LegacyAgentSubject(holder), func(msg *natsgo.Msg) {
+		var item contracts.Envelope
+		if json.Unmarshal(msg.Data, &item) == nil {
+			taken <- item
+		}
+	})
+	if err != nil {
+		t.Fatalf("subscribe to %s's agent subject: %v", holder, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := rig.conn.Flush(); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
 
 	deps := rig.deps()
 	deps.Publisher = claimedUnderTheKeep(rig.client, func() {}, func() {
@@ -426,7 +507,7 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	secondKey := fmt.Sprintf("dispatch-%d", second.ID)
 	var handed contracts.Envelope
 	for handed.EventID != secondKey {
-		handed = testwait.Receive(t, "a forward of "+secondKey+" to reach the holder on its agent subject", forwards.arrived)
+		handed = testwait.Receive(t, "a forward of "+secondKey+" to reach the holder on its agent subject", taken)
 	}
 	if handed.DedupeKey != contracts.RoleForwardDedupePrefix+secondKey {
 		t.Fatalf("the holder was handed event %q under dedupe key %q, want the role forward of the kept %q", handed.EventID, handed.DedupeKey, secondKey)

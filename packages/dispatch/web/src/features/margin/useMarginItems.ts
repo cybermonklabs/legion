@@ -169,14 +169,7 @@ export async function fetchPinnedEvents(
   const events = await Promise.all(
     pinnedEventBatches(ids).map((batch) => listIssueEvents(issueKey, { ids: batch.join(",") }))
   );
-  return events.flat().sort((left, right) => left.seq - right.seq);
-}
-
-export function pinnedEventQueries(issueKey: string, ids: readonly string[]) {
-  return pinnedEventBatches(ids).map((batch) => ({
-    queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, batch),
-    queryKey: ["events", issueKey, "margin-pinned", batch],
-  }));
+  return shownEvents(events.flat()).sort((left, right) => left.seq - right.seq);
 }
 
 function withoutAskThreadReplies(comments: Comment[]): Comment[] {
@@ -448,11 +441,14 @@ export function useMarginItems(
   const pinnedIds = pinnedEventIds(dismissed);
   const pinned = useQueries({
     queries:
-      issueKey !== undefined && tab === "pinned" ? pinnedEventQueries(issueKey, pinnedIds) : [],
+      issueKey !== undefined && tab === "pinned"
+        ? pinnedEventBatches(pinnedIds).map((batch) => ({
+            queryKey: ["events", issueKey, "margin-pinned", batch],
+            queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, batch),
+          }))
+        : [],
     combine: (reads) => ({
-      events: shownEvents(reads.flatMap(({ data }) => data ?? [])).sort(
-        (left, right) => left.seq - right.seq
-      ),
+      events: reads.flatMap(({ data }) => data ?? []).sort((left, right) => left.seq - right.seq),
       loading: reads.some(({ data, isError }) => data === undefined && !isError),
     }),
   });

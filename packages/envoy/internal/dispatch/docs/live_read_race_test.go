@@ -201,19 +201,6 @@ func firstBlockID(t *testing.T, service *Service, artifactID string) string {
 
 var typists sync.Map
 
-func registerTypist(artifactID string) func() bool {
-	value, _ := typists.LoadOrStore(artifactID, new(atomic.Int64))
-	typing := value.(*atomic.Int64)
-	typing.Add(1)
-	return func() bool {
-		if typing.Add(-1) > 0 {
-			return false
-		}
-		typists.Delete(artifactID)
-		return true
-	}
-}
-
 func typeIntoDocument(t *testing.T, service *Service, serverURL, artifactID string) crdt.ClientID {
 	t.Helper()
 	return runPeerRounds(t, service, serverURL, artifactID, "update", func(fragment *crdt.YXmlFragment) []func(*crdt.Transaction) {
@@ -247,7 +234,9 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 	first, ended := make(chan struct{}), make(chan struct{})
 	var wrote sync.Once
 	var done sync.WaitGroup
-	stoppedTyping := registerTypist(artifactID)
+	value, _ := typists.LoadOrStore(artifactID, new(atomic.Int64))
+	typing := value.(*atomic.Int64)
+	typing.Add(1)
 	done.Go(func() {
 		defer close(ended)
 		for {
@@ -275,9 +264,10 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 		close(stopped)
 		done.Wait()
 		awaitPeerApplied(t, service, artifactID, peer)
-		if !stoppedTyping() {
+		if typing.Add(-1) > 0 {
 			return
 		}
+		typists.Delete(artifactID)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {

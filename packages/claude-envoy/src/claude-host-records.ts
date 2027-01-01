@@ -91,7 +91,6 @@ export interface ClaudeHostRecords extends HostFileRecords {
     olderPosts: ReadonlyMap<string, string>,
   ): Promise<HostRead<readonly ClaudeLegacyRow[]>>
   takenLines(olderPosts?: ReadonlyMap<string, string>): Promise<HostRead<TakenLines>>
-  isEmpty(): Promise<HostRead<boolean>>
   keeperCapability(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
 }
 
@@ -705,14 +704,6 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         else if (mayBePost === true) unnamed.push({ at, text })
       }
       return { kind: "found", value: { named, namedAttempts, unnamed, unread } }
-    },
-    async isEmpty() {
-      const snapshot = await scanner.read()
-      if (snapshot.kind === "unavailable") return snapshot
-      return {
-        kind: "found",
-        value: snapshot.kind === "absent" || snapshot.value.rows.length === 0,
-      }
     },
     async listCards(olderPosts) {
       const found = await readRows(olderPosts)

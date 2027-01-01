@@ -1,6 +1,6 @@
 import { encodeBlockId, parseBlockFragment } from "@legion/contracts/dispatch-block-ref";
 
-import type { DispatchReferenceRoute, ItemReferenceRoute } from "./routes";
+import type { DispatchReferenceRoute } from "./routes";
 
 export interface BlockTarget {
   block?: { id: string; pin?: string };
@@ -42,16 +42,6 @@ export function routeItem(
       : undefined;
 }
 
-export function withBlock(
-  route: ItemReferenceRoute | undefined,
-  id: string,
-  pin?: string
-): ItemReferenceRoute | undefined;
-export function withBlock(
-  route: DispatchReferenceRoute | undefined,
-  id: string,
-  pin?: string
-): DispatchReferenceRoute | undefined;
 export function withBlock(
   route: DispatchReferenceRoute | undefined,
   id: string,

@@ -20,7 +20,6 @@ import { pressThroughReads } from "../../api/read-bound";
 import type { Issue, IssuePriority } from "../../api/types";
 import type { WritePress } from "../../components/focus-place";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
-import { placeInNewLanes } from "../project/board-lanes";
 import type { BoardMoveVariables } from "../project/board-moves";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { KeyedPress } from "../writes/useKeyedWrite";
@@ -144,7 +143,6 @@ function showEverywhere(client: QueryClient, showings: readonly Showing[]): void
     const next = shownOn(client, query.queryKey, data, showings);
     if (next !== data) put(client, query.queryKey, next);
   }
-  asOwnWrite(() => placeInNewLanes(client));
 }
 
 interface Watch {
@@ -586,7 +584,6 @@ function answered(client: QueryClient, watch: Watch, event: QueryCacheNotifyEven
   for (const showing of newestPicks(client, watch)) showings.set(fieldName(showing), showing);
   const next = shownOn(client, query.queryKey, data, [...showings.values()]);
   if (next !== data) put(client, query.queryKey, next);
-  if (fetched) asOwnWrite(() => placeInNewLanes(client));
 }
 
 function follow(client: QueryClient, watch: Watch): void {

@@ -4,25 +4,20 @@ import { flushSync } from "react-dom";
 import { placeInView } from "../../features/doc/readers-place";
 import { answerDraft } from "../../features/inbox/answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "../../features/inbox/entry-state";
+import { buildInboxPath, type InboxRoute } from "../../features/inbox/inbox-route";
 import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "../../features/inbox/inbox-row";
+import { type InboxListRow, rowId } from "../../features/inbox/list-row";
 import { takesText } from "../../features/shell/keymap";
 import { focusOnDocument } from "../../features/shell/roving";
 import { holdThroughOwnBack } from "../../features/shell/typing-hold";
-import { useHistoryEntry } from "../../lib/page-address";
+import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
 import { focusLost, scrollToNearest } from "../focus-place";
 import type { LandingTarget } from "../SelectionBar";
-import { useKeepStart } from "./keep-start";
+import { type KeepBegun, useKeepStart } from "./keep-start";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
-import { type KeepBegun, type ListRow, type PlacedRow, useSelectionPlace } from "./selection-place";
+import { type PlacedRow, useSelectionPlace } from "./selection-place";
 
-export type SelectMode = "column-default" | "push" | "replace";
-
-export interface ListAddress {
-  readonly automatic: boolean;
-  readonly item: string | undefined;
-  readonly overList: boolean;
-  readonly write: (id: string | undefined, how: SelectMode) => void;
-}
+type SelectMode = "column-default" | "push" | "replace";
 
 type AddressReading = "answered" | "listed" | "unlisted";
 
@@ -39,17 +34,13 @@ interface HandOff {
   readonly selected: string | undefined;
 }
 
-function itemAfter<Row extends ListRow>(
-  drawn: readonly PlacedRow<Row>[],
-  acted: ReadonlySet<string>,
-  idOf: (row: Row) => string
-): string | undefined {
+function itemAfter(drawn: readonly PlacedRow[], acted: ReadonlySet<string>): string | undefined {
   let after: string | undefined;
   let foundActed = false;
   for (let index = drawn.length - 1; index >= 0; index -= 1) {
     const placed = drawn[index];
     if (placed === undefined) continue;
-    const id = idOf(placed.row);
+    const id = rowId(placed.row);
     if (acted.has(id)) {
       if (after !== undefined) return after;
       foundActed = true;
@@ -71,33 +62,33 @@ function dropStrandedCaret(): void {
   selection.removeAllRanges();
 }
 
-export interface PaneSelectionOptions<Row extends ListRow> {
-  address: ListAddress;
+export interface PaneSelectionOptions {
   answerRecorded: (id: string) => boolean;
   bulkSnoozing: ReadonlySet<string>;
-  candidates: readonly Row[];
-  changeUnderWay: (row: Row) => boolean;
+  candidates: readonly InboxListRow[];
+  changeUnderWay: (row: InboxListRow) => boolean;
   columns: boolean;
   drawUndrawnRow: (id: string, land: (row: HTMLElement) => void) => () => void;
+  filter: InboxRoute;
   focusUndrawnRow: (id: string) => boolean;
-  idOf: (row: Row) => string;
   leftByReader: (id: string) => boolean;
   readerTook: (id: string) => boolean;
   listRef: RefObject<HTMLElement | null>;
   onOpenRowLeft: (id: string) => void;
   ownSendLanded: (id: string) => boolean;
-  ownSendHeld: (row: Row) => boolean;
+  ownSendHeld: (row: InboxListRow) => boolean;
   openFoldedBand: (key: string) => void;
   pane: boolean;
-  presented: RefObject<readonly PlacedRow<Row>[]>;
+  presented: RefObject<readonly PlacedRow[]>;
   region: RefObject<HTMLElement | null>;
-  replyUnderWay: (row: Row) => boolean;
+  replyUnderWay: (row: InboxListRow) => boolean;
   rowsReady: boolean;
   snoozeRefused: (id: string) => boolean;
   snoozing: ReadonlySet<string>;
+  viewer: string | undefined;
 }
 
-export interface PaneSelection<Row extends ListRow> {
+export interface PaneSelection {
   close: () => void;
   id: string | undefined;
   paneId: string | undefined;
@@ -107,9 +98,9 @@ export interface PaneSelection<Row extends ListRow> {
   selectedNow: RefObject<string | undefined>;
   neighbour: (delta: 1 | -1, from?: string) => string | undefined;
   selectedRow: () => HTMLElement | null;
-  showing: (listed: readonly PlacedRow<Row>[]) => Row | undefined;
-  retained: () => Row | undefined;
-  retainedRow: (id: string) => Row | undefined;
+  showing: (listed: readonly PlacedRow[]) => InboxListRow | undefined;
+  retained: () => InboxListRow | undefined;
+  retainedRow: (id: string) => InboxListRow | undefined;
   keepBegun: (id: string) => KeepBegun | undefined;
   keptForWriting: () => boolean;
   nextAfterSelected: () => string | undefined;
@@ -119,16 +110,15 @@ export interface PaneSelection<Row extends ListRow> {
   takeHandOff: () => LandingTarget | undefined;
 }
 
-export function usePaneSelection<Row extends ListRow>({
-  address,
+export function usePaneSelection({
   answerRecorded,
   bulkSnoozing,
   candidates,
   changeUnderWay,
   columns,
   drawUndrawnRow,
+  filter,
   focusUndrawnRow,
-  idOf,
   leftByReader,
   readerTook,
   listRef,
@@ -143,30 +133,32 @@ export function usePaneSelection<Row extends ListRow>({
   rowsReady,
   snoozeRefused,
   snoozing,
-}: PaneSelectionOptions<Row>): PaneSelection<Row> {
+  viewer,
+}: PaneSelectionOptions): PaneSelection {
+  const go = useAddressNavigate();
   const historyEntry = useHistoryEntry();
+  const entry = inboxEntryState(historyEntry.state);
   const [picked, setPicked] = useState<{ id: string | undefined; entry?: string }>({
     id: undefined,
   });
   const stepOnEntry = picked.entry === historyEntry.key;
   const abandonedStep = picked.entry !== undefined && !stepOnEntry;
-  const selectedId = abandonedStep ? address.item : picked.id;
+  const selectedId = abandonedStep ? filter.item : picked.id;
   const setSelectedId = (id: string | undefined) =>
     setPicked((current) => (current.entry === undefined && current.id === id ? current : { id }));
   const selectedNow = useRef<string | undefined>(undefined);
   selectedNow.current = selectedId;
   const shownItem = useRef<string | undefined>(undefined);
 
-  const listedRows = useRef<readonly PlacedRow<Row>[]>([]);
+  const listedRows = useRef<readonly PlacedRow[]>([]);
   const paneSubject = useRef<
-    { row: Row; kept: boolean; keptForWriting: boolean; writing: boolean } | undefined
+    { row: InboxListRow; kept: boolean; keptForWriting: boolean; writing: boolean } | undefined
   >(undefined);
-  const keepBegun = useKeepStart(
-    () => (paneSubject.current?.kept === true ? paneSubject.current.row : undefined),
-    idOf
+  const keepBegun = useKeepStart(() =>
+    paneSubject.current?.kept === true ? paneSubject.current.row : undefined
   );
   const { movedSelected, neighbourOfSelected, nextAfterSelected, notePlace, stoodAt } =
-    useSelectionPlace(presented, selectedId, keepBegun, idOf);
+    useSelectionPlace(presented, selectedId, keepBegun);
   const revealNext = useRef(true);
 
   const leaving = useRef<string | undefined>(undefined);
@@ -185,11 +177,33 @@ export function usePaneSelection<Row extends ListRow>({
   };
   const writeAddress = (id: string | undefined, mode: SelectMode = "replace") => {
     shownItem.current = id;
-    address.write(id, mode);
+    const written: InboxEntryState =
+      mode === "push"
+        ? { inboxOverList: true }
+        : id === undefined
+          ? {}
+          : pickEntry(mode === "column-default", viewer, entry.inboxOverList);
+    if (
+      id === filter.item &&
+      written.inboxDefaultPick === entry.inboxDefaultPick &&
+      written.inboxDefaultPickFor === entry.inboxDefaultPickFor &&
+      written.inboxOverList === entry.inboxOverList
+    ) {
+      return;
+    }
+    if (entry.inboxRememberedFor !== undefined)
+      written.inboxRememberedFor = entry.inboxRememberedFor;
+    if (entry.inboxRememberedFields !== undefined) {
+      written.inboxRememberedFields = entry.inboxRememberedFields;
+    }
+    go(buildInboxPath({ ...filter, item: id }), {
+      replace: mode !== "push",
+      state: Object.keys(written).length === 0 ? undefined : written,
+    });
   };
 
   const leaveView = (by: "page" | "reader" = "reader"): void => {
-    if (!address.overList) {
+    if (entry.inboxOverList !== true) {
       select(undefined);
       return;
     }
@@ -202,17 +216,17 @@ export function usePaneSelection<Row extends ListRow>({
 
   const neighbour = (delta: 1 | -1, from = selectedId): string | undefined => {
     const visible = presented.current;
-    const at = visible.findIndex((placed) => idOf(placed.row) === from);
+    const at = visible.findIndex((placed) => rowId(placed.row) === from);
     if (at !== -1) {
       const next = visible[at + delta];
-      return next === undefined ? undefined : idOf(next.row);
+      return next === undefined ? undefined : rowId(next.row);
     }
     const stood = stoodAt(visible);
     const next =
       stood === -1
         ? visible[delta === 1 ? 0 : visible.length - 1]
         : visible[delta === 1 ? stood : stood - 1];
-    return next === undefined ? undefined : idOf(next.row);
+    return next === undefined ? undefined : rowId(next.row);
   };
 
   const rowElement = useCallback(
@@ -225,11 +239,7 @@ export function usePaneSelection<Row extends ListRow>({
     [rowElement, selectedId]
   );
 
-  const openId = openInLayout(
-    selectedId,
-    columns,
-    address.automatic ? { inboxDefaultPick: true } : {}
-  );
+  const openId = openInLayout(selectedId, columns, entry);
   const shownPane = useRef<string | undefined>(undefined);
   const paneId = columns && stepOnEntry ? shownPane.current : openId;
   useLayoutEffect(() => {
@@ -273,7 +283,7 @@ export function usePaneSelection<Row extends ListRow>({
   const barSnooze = useRef<readonly string[] | null>(null);
   const selectedByHandOff = useRef<string | undefined>(undefined);
   const drawsAny = (acted: ReadonlySet<string>): boolean =>
-    presented.current.some((placed) => acted.has(idOf(placed.row)));
+    presented.current.some((placed) => acted.has(rowId(placed.row)));
   const readingView = (): HTMLElement | null =>
     region.current?.querySelector<HTMLElement>(READING_VIEW_SELECTOR) ?? null;
   const targetElement = (target: HandOffTarget): HTMLElement | null => {
@@ -297,14 +307,14 @@ export function usePaneSelection<Row extends ListRow>({
   };
   const targetNow = (acted: ReadonlySet<string>): HandOffTarget | undefined => {
     const visible = presented.current;
-    if (drawsAny(acted)) return itemAfter(visible, acted, idOf) ?? null;
+    if (drawsAny(acted)) return itemAfter(visible, acted) ?? null;
     if (!onShownRow() || selectedNow.current === undefined || !acted.has(selectedNow.current)) {
       return visible.length === 0 ? null : undefined;
     }
     const next = nextAfterSelected();
-    if (next !== undefined && visible.some((placed) => idOf(placed.row) === next)) return next;
+    if (next !== undefined && visible.some((placed) => rowId(placed.row) === next)) return next;
     const first = visible[0];
-    return first === undefined ? null : idOf(first.row);
+    return first === undefined ? null : rowId(first.row);
   };
   const stillThere = (handOff: HandOff): boolean => {
     const { acted, target } = handOff;
@@ -330,7 +340,7 @@ export function usePaneSelection<Row extends ListRow>({
         acted,
         focused: document.activeElement,
         selected: onShownRow() ? selectedNow.current : undefined,
-        target: itemAfter(presented.current, acted, idOf) ?? null,
+        target: itemAfter(presented.current, acted) ?? null,
       },
     ];
   };
@@ -342,7 +352,7 @@ export function usePaneSelection<Row extends ListRow>({
       began !== undefined &&
       began.acted.size === acted.size &&
       (began.target === null ||
-        presented.current.some((placed) => idOf(placed.row) === began.target))
+        presented.current.some((placed) => rowId(placed.row) === began.target))
         ? began.target
         : targetNow(acted);
     if (target === undefined) return;
@@ -417,7 +427,7 @@ export function usePaneSelection<Row extends ListRow>({
     return target;
   };
 
-  const paneRow = (listed: Row | undefined): Row | undefined => {
+  const paneRow = (listed: InboxListRow | undefined): InboxListRow | undefined => {
     const subject = paneSubject.current;
     if (!pane || paneId === undefined) {
       paneSubject.current = undefined;
@@ -427,7 +437,7 @@ export function usePaneSelection<Row extends ListRow>({
       paneSubject.current = { kept: false, keptForWriting: false, row: listed, writing: false };
       return listed;
     }
-    if (subject === undefined || idOf(subject.row) !== paneId) {
+    if (subject === undefined || rowId(subject.row) !== paneId) {
       paneSubject.current = undefined;
       return undefined;
     }
@@ -440,17 +450,17 @@ export function usePaneSelection<Row extends ListRow>({
           replyUnderWay(subject.row)));
     const keptForWriting = writing || (!leftByReader(paneId) && changeUnderWay(subject.row));
     const kept = ownSendHeld(subject.row) || keptForWriting;
-    const row = candidates.find((candidate) => idOf(candidate) === paneId) ?? subject.row;
+    const row = candidates.find((candidate) => rowId(candidate) === paneId) ?? subject.row;
     paneSubject.current = kept ? { kept: true, keptForWriting, row, writing } : undefined;
     return kept ? row : undefined;
   };
 
-  const showing = (listed: readonly PlacedRow<Row>[]): Row | undefined => {
+  const showing = (listed: readonly PlacedRow[]): InboxListRow | undefined => {
     listedRows.current = listed;
     listAnswered.current = true;
     const visible = presented.current;
     notePlace(selectedId !== undefined && (snoozing.has(selectedId) || bulkSnoozing.size !== 0));
-    return paneRow(visible.find(({ row }) => idOf(row) === paneId)?.row);
+    return paneRow(visible.find(({ row }) => rowId(row) === paneId)?.row);
   };
 
   const handedTo = (): string | undefined =>
@@ -458,15 +468,15 @@ export function usePaneSelection<Row extends ListRow>({
       ? undefined
       : (begun.current.find((handOff) => handOff.acted.has(selectedId))?.target ?? undefined);
 
-  const readAddress = (visible: readonly PlacedRow<Row>[]): AddressReading => {
-    if (address.item === shownItem.current) return "answered";
-    shownItem.current = address.item;
-    const wanted = listedRows.current.find((placed) => idOf(placed.row) === address.item);
+  const readAddress = (visible: readonly PlacedRow[]): AddressReading => {
+    if (filter.item === shownItem.current) return "answered";
+    shownItem.current = filter.item;
+    const wanted = listedRows.current.find((placed) => rowId(placed.row) === filter.item);
     if (wanted === undefined) return "unlisted";
-    const id = idOf(wanted.row);
+    const id = rowId(wanted.row);
     revealNext.current = true;
     setSelectedId(id);
-    if (!shown(visible, id, idOf)) openFoldedBand(wanted.group);
+    if (!shown(visible, id)) openFoldedBand(wanted.group);
     return "listed";
   };
 
@@ -476,28 +486,28 @@ export function usePaneSelection<Row extends ListRow>({
         selectedId !== undefined &&
         (ownSendLanded(selectedId) ||
           (paneSubject.current?.kept !== true &&
-            !candidates.some((row) => idOf(row) === selectedId)))
+            !candidates.some((row) => rowId(row) === selectedId)))
       ) {
         select(undefined);
       }
       return;
     }
     const visible = presented.current;
-    const reading = readAddress(visible);
-    if (reading === "listed") return;
+    const address = readAddress(visible);
+    if (address === "listed") return;
     const top = visible[0];
     if (
-      reading === "unlisted" &&
-      address.item === undefined &&
+      address === "unlisted" &&
+      filter.item === undefined &&
       historyEntry.navigationType === "POP" &&
       top !== undefined
     ) {
-      select(idOf(top.row), "column-default");
+      select(rowId(top.row), "column-default");
       revealNext.current = false;
       return;
     }
-    if (shown(visible, selectedId, idOf)) {
-      if (selectedId !== address.item && (!stepOnEntry || paneId === selectedId)) {
+    if (shown(visible, selectedId)) {
+      if (selectedId !== filter.item && (!stepOnEntry || paneId === selectedId)) {
         writeAddress(selectedId);
       }
       return;
@@ -506,24 +516,24 @@ export function usePaneSelection<Row extends ListRow>({
     const pressed = handedTo();
     const carried = pressed ?? movedSelected();
     const next = carried ?? neighbourOfSelected();
-    if (shown(visible, next, idOf)) {
-      const automatic = carried === undefined || address.automatic;
+    if (shown(visible, next)) {
+      const automatic = carried === undefined || entry.inboxDefaultPick === true;
       select(next, automatic ? "column-default" : "replace");
       revealNext.current = false;
       if (pressed !== undefined && next === pressed) selectedByHandOff.current = pressed;
       return;
     }
-    select(top === undefined ? undefined : idOf(top.row), "column-default");
+    select(top === undefined ? undefined : rowId(top.row), "column-default");
     revealNext.current = false;
   };
 
   const settleReadingView = (): void => {
-    if (address.item === undefined) {
+    if (filter.item === undefined) {
       shownItem.current = undefined;
       if (selectedId !== undefined) setSelectedId(undefined);
       return;
     }
-    if (address.automatic) {
+    if (entry.inboxDefaultPick === true) {
       leaveView("page");
       return;
     }
@@ -539,21 +549,21 @@ export function usePaneSelection<Row extends ListRow>({
     }
     const visible = presented.current;
     if (readAddress(visible) === "listed") return;
-    if (shown(visible, selectedId, idOf)) {
-      if (selectedId !== address.item) select(selectedId);
+    if (shown(visible, selectedId)) {
+      if (selectedId !== filter.item) select(selectedId);
       return;
     }
     if (paneSubject.current?.kept === true) return;
     const handOff = readingHandOff.current;
     if (selectedId !== undefined && handOff?.acted.has(selectedId) === true) {
       readingHandOff.current = undefined;
-      if (handOff.target !== null && shown(visible, handOff.target, idOf)) {
+      if (handOff.target !== null && shown(visible, handOff.target)) {
         select(handOff.target);
         return;
       }
     }
     const moved = movedSelected();
-    if (moved !== undefined && shown(visible, moved, idOf)) {
+    if (moved !== undefined && shown(visible, moved)) {
       select(moved);
       return;
     }
@@ -564,7 +574,7 @@ export function usePaneSelection<Row extends ListRow>({
       return;
     }
     const next = handedTo() ?? nextAfterSelected();
-    if (shown(visible, next, idOf)) {
+    if (shown(visible, next)) {
       select(next);
       return;
     }
@@ -642,7 +652,7 @@ export function usePaneSelection<Row extends ListRow>({
     retained: () => paneSubject.current?.row,
     retainedRow: (id) => {
       const row = paneSubject.current?.row;
-      return row !== undefined && idOf(row) === id ? row : undefined;
+      return row !== undefined && rowId(row) === id ? row : undefined;
     },
     keepBegun,
     keptForWriting: () => paneSubject.current?.keptForWriting === true,
@@ -657,12 +667,8 @@ export function usePaneSelection<Row extends ListRow>({
   };
 }
 
-function shown<Row extends ListRow>(
-  visible: readonly PlacedRow<Row>[],
-  id: string | undefined,
-  idOf: (row: Row) => string
-): boolean {
-  return visible.some((placed) => idOf(placed.row) === id);
+function shown(visible: readonly PlacedRow[], id: string | undefined): boolean {
+  return visible.some((placed) => rowId(placed.row) === id);
 }
 
 export function pickEntry(

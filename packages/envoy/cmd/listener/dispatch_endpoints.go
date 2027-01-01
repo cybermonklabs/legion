@@ -45,9 +45,7 @@ const (
 	dispatchEndpointSecondsMetric  = "envoy_dispatch_endpoint_duration_seconds"
 )
 
-// dispatchEndpointsInFlight has room for two broadcasts beside the other requests. A broadcast asks for each of
-// its recipients at once (contracts.MaxBroadcastRecipients), and one answer that says busy fails all of it.
-const dispatchEndpointsInFlight = 256
+const dispatchEndpointsInFlight = 64
 
 const dispatchEndpointsRenewInterval = 5 * time.Second
 

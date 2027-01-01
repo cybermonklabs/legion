@@ -44,13 +44,7 @@ func versionBeforeIssueSessions(t *testing.T) int {
 	return before
 }
 
-// The load writes its events and its deploys through this release's own code, which needs the tables
-// and columns of these migrations even in a database from before issue_sessions.
-var migrationsTheLoadNeeds = []string{
-	"20261223090100_event_recipients",
-	"20261229085819_event_delivery_state",
-	"20270101022739_deploys_current_and_receipts",
-}
+const eventRecipientsMigration = "20261223090100_event_recipients"
 
 func openBeforeIssueSessions(t *testing.T) *store.Store {
 	t.Helper()
@@ -66,14 +60,13 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 		if err := storetest.MigrateThrough(ctx, database, before); err != nil {
 			return err
 		}
-		for _, name := range migrationsTheLoadNeeds {
-			script, err := fs.ReadFile(store.Migrations(), "migrations/"+name+".up.sql")
-			if err != nil {
-				return fmt.Errorf("read %s: %w", name, err)
-			}
-			if err := storetest.RunScript(ctx, database.Pool, string(script)); err != nil {
-				return fmt.Errorf("apply %s: %w", name, err)
-			}
+		// The broker needs the recipient tables even when this fixture predates issue_sessions.
+		recipientTables, err := fs.ReadFile(store.Migrations(), "migrations/"+eventRecipientsMigration+".up.sql")
+		if err != nil {
+			return fmt.Errorf("read %s: %w", eventRecipientsMigration, err)
+		}
+		if err := storetest.RunScript(ctx, database.Pool, string(recipientTables)); err != nil {
+			return fmt.Errorf("apply %s: %w", eventRecipientsMigration, err)
 		}
 		return nil
 	})

@@ -1,4 +1,3 @@
-import { createPopup } from "@legion/design/dom";
 import { Plugin } from "@milkdown/kit/prose/state";
 import { goToNextCell } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -23,9 +22,7 @@ class WayOutLine {
   show(): void {
     if (this.timer !== undefined) return;
     this.timer = setTimeout(this.hide, SHOWN_MS);
-    const note = createPopup(document, { room: "line", tag: "div" });
-    note.textContent = `To leave the text, press ${WAY_OUT_OF_A_TEXT}.`;
-    this.line.replaceChildren(note);
+    this.line.textContent = `To leave the text, press ${WAY_OUT_OF_A_TEXT}.`;
     const { bottom, left, top } = this.view.coordsAtPos(this.view.state.selection.head);
     const { clientHeight, clientWidth } = document.documentElement;
     const { offsetHeight, offsetWidth } = this.line;
@@ -39,7 +36,7 @@ class WayOutLine {
   hide = (): void => {
     clearTimeout(this.timer);
     this.timer = undefined;
-    this.line.replaceChildren();
+    this.line.textContent = "";
   };
 
   remove(): void {

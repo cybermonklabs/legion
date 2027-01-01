@@ -1315,35 +1315,6 @@ func TestAPublishedSettlementListsTheFailureAfterEveryPass(t *testing.T) {
 	}
 }
 
-func TestTheCINewsNamesASkippedRunSkippedBesideASucceededOne(t *testing.T) {
-	t.Parallel()
-	r, h := newMissedRig(t), missedHead(100)
-	r.record(appRun(h, "build", 101, "success"), appRun(h, "docs", 102, "skipped"))
-	if got := r.settle(h); got != 1 {
-		t.Fatalf("published %d settlements, want 1", got)
-	}
-
-	sum := r.settled()
-	if sum.Kind != "checks" || sum.Repo != h.owner+"/"+h.repo || sum.Number != h.number || sum.SHA != h.sha {
-		t.Fatalf("the settlement reports %s for %s#%s at %s, want checks for %s/%s#%s at %s",
-			sum.Kind, sum.Repo, sum.Number, sum.SHA, h.owner, h.repo, h.number, h.sha)
-	}
-	assertGroup(t, "passed", sum.Passed, []string{"build"})
-	assertGroup(t, "skipped", sum.Skipped, []string{"docs"})
-	want := []CheckRunDetail{
-		{Name: "build", ID: 101, Group: "passed", Conclusion: "success"},
-		{Name: "docs", ID: 102, Group: "skipped", Conclusion: "skipped"},
-	}
-	if !slices.EqualFunc(sum.CheckRunDetails, want, func(got, want CheckRunDetail) bool {
-		return got.Name == want.Name && got.ID == want.ID && got.Group == want.Group && got.Conclusion == want.Conclusion
-	}) {
-		t.Errorf("the settlement lists %+v, want build (101) as success and docs (102) as skipped", sum.CheckRunDetails)
-	}
-	if sum.RunCounts == nil || *sum.RunCounts != (RunCounts{Passed: 1, Skipped: 1}) {
-		t.Errorf("the settlement counts %+v, want one passed check and one skipped check", sum.RunCounts)
-	}
-}
-
 func TestASupersededConcludedRunRefreshesItsNameLevelResultOnce(t *testing.T) {
 	t.Parallel()
 	r, h := newMissedRig(t), missedHead(101)

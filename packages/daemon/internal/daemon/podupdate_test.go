@@ -309,12 +309,6 @@ func (r *podUpdateRig) worker() context.Context {
 
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
-	r.s.reconcilePodUpdates(r.ctx, r.sweptClaims())
-}
-
-// sweptClaims reads the claims a sweep of the rig reconciles.
-func (r *podUpdateRig) sweptClaims() []supervise.Claim {
-	r.t.Helper()
 	claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
@@ -322,7 +316,7 @@ func (r *podUpdateRig) sweptClaims() []supervise.Claim {
 	if r.podAwaited {
 		claims = withPodsAwaited(r.t, claims)
 	}
-	return claims
+	r.s.reconcilePodUpdates(r.ctx, claims)
 }
 
 func withPodsAwaited(t *testing.T, claims []supervise.Claim) []supervise.Claim {

@@ -44,9 +44,7 @@ const (
 	ReasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
 	ReasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
 	ReasonComponents = "This field comes from the present component model. The model keeps no history."
-	// ReasonPresentCursor leaves out a cursor that a caller sends only to a read of the present.
-	ReasonPresentCursor = "This field is a cursor of the changes up to the present, which no read at a past time takes."
-	ReasonNoEvent       = "No event records this field."
+	ReasonNoEvent    = "No event records this field."
 	// ReasonPullRequest applies to the pull request attributed to an issue.
 	ReasonPullRequest   = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."

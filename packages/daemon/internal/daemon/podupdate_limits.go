@@ -2,9 +2,7 @@ package daemon
 
 import (
 	"fmt"
-	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -29,8 +27,6 @@ type podUpdateAllowance struct {
 	left    int
 	limited bool
 	set     int
-	// next is what this limit waits for before the next round, and is empty until the limit is reached.
-	next string
 }
 
 func (a podUpdateAllowance) exhausted() bool { return a.limited && a.left <= 0 }
@@ -55,19 +51,19 @@ type podUpdateOpening struct {
 	reasons string
 }
 
-func (sweep *podUpdateSweep) holds(issue string) (podUpdateLimit, podUpdateAllowance, bool) {
+func (sweep *podUpdateSweep) holds(issue string) (podUpdateLimit, int, bool) {
 	var limit podUpdateLimit
-	var reached podUpdateAllowance
+	var set int
 	switch {
 	case sweep.slots.exhausted():
-		limit, reached = limitPodUpdateOpenRounds, sweep.slots
+		limit, set = limitPodUpdateOpenRounds, sweep.slots.set
 	case sweep.budget.exhausted():
-		limit, reached = limitPodUpdateRoundsPerMinute, sweep.budget
+		limit, set = limitPodUpdateRoundsPerMinute, sweep.budget.set
 	default:
-		return "", podUpdateAllowance{}, false
+		return "", 0, false
 	}
 	sweep.waiting = append(sweep.waiting, podUpdateHeld{issue: issue, limit: limit})
-	return limit, reached, true
+	return limit, set, true
 }
 
 func (sweep *podUpdateSweep) charge(issue string) {
@@ -109,21 +105,18 @@ func (s *supervision) podUpdateSweepOf(now time.Time, byIssue map[string][]super
 	opened, inFlight := s.podUpdateOpenings(now, byIssue, prune)
 	sweep := podUpdateSweep{inFlight: inFlight, ended: s.endedRounds(byIssue, prune)}
 	if rounds := s.cfg.PodUpdateMaxOpenRounds; rounds != nil {
-		open := slices.Collect(maps.Keys(inFlight))
+		held := len(inFlight)
 		for issue, group := range byIssue {
 			if holdsOpenRound(sweep.asEnded(issue, group)) {
-				open = append(open, issue)
+				held++
 			}
 		}
-		slices.Sort(open)
-		sweep.slots = podUpdateAllowance{left: *rounds - len(open), limited: true, set: *rounds,
-			next: "the round of one of these issues ends: " + strings.Join(open, ", ")}
+		sweep.slots = podUpdateAllowance{left: *rounds - held, limited: true, set: *rounds}
 	}
 	if perMinute := s.cfg.PodUpdateRoundsPerMinute; perMinute != nil {
 		sweep.budget = podUpdateAllowance{left: *perMinute, limited: true, set: *perMinute}
 		if !opened.IsZero() && now.Sub(opened) <= podUpdateOpeningGap {
 			sweep.budget.left = 0
-			sweep.budget.next = opened.Add(podUpdateOpeningGap).UTC().Format(time.RFC3339)
 		}
 	}
 	return sweep

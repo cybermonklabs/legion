@@ -12,6 +12,7 @@ _PENDING = [
     # keep: dead-only-legion
     "internal/dispatch/lanerepair",
     "internal/dispatch/legion",
+    "internal/dispatch/legion/metrics",
     "internal/dispatch/legion/statetoken",
     "internal/dispatch/processes",
     "internal/dispatch/roles",
@@ -105,10 +106,7 @@ build_test(
 go_srcs(
     name = "testonly_srcs",
     testonly = True,
-    deps = [
-        "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
-        "//packages/envoy/internal/dispatch/api/apitest",
-    ],
+    deps = ["//packages/envoy/internal/dispatch/api/apitest"],
 )
 
 # keep

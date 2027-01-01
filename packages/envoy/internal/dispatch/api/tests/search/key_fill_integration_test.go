@@ -67,14 +67,6 @@ func keyFillReturned(t *testing.T, what string, fake *clocktest.Fake, returned <
 	})
 }
 
-func requireKeyFillFinishes(t *testing.T, what string, database *store.Store, fake *clocktest.Fake, returned <-chan struct{}) {
-	t.Helper()
-	if keyFillReturned(t, what, fake, returned) {
-		t.Fatalf("%s: the background fill returned, want it to look again for a step that begins again", what)
-	}
-	requireKeyFillsDone(t, database, what, true)
-}
-
 func setKeyFillPaused(t *testing.T, database *store.Store, paused bool) {
 	t.Helper()
 	apitest.SeedExec(t, database, "the key fill's pause", `update key_fill_control set paused = $1`, paused)
@@ -174,27 +166,12 @@ func TestAPausedKeyFillWritesNothingUntilItIsStarted(t *testing.T) {
 	requireKeyFillsDone(t, database, "while the fill is paused", false)
 
 	setKeyFillPaused(t, database, false)
-	fake.Set(fake.Armed()[0])
-	requireKeyFillFinishes(t, "after the start", database, fake, returned)
+	fake.MoveAtEachArm(t)
+	testwait.Receive(t, "the started fill to finish", returned)
 	if keyed := keyedHandoffs(t, database); keyed != unkeyedHandoffs {
 		t.Errorf("the started fill gave %d handoffs their key, want %d", keyed, unkeyedHandoffs)
 	}
-}
-
-// TestAFinishedKeyFillRunsStepsThatBeginAgain: the worker that finished the fill finds the steps, without a restart.
-func TestAFinishedKeyFillRunsStepsThatBeginAgain(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	setKeyFillPace(t, database, unpacedKeyFill)
-	fake := clocktest.New(fillClockStart)
-	returned, _ := startKeyFill(t, database, fake)
-	requireKeyFillFinishes(t, "on a new database", database, fake, returned)
-
-	apitest.SeedExec(t, database, "begin steps again",
-		`update key_fills set next_block = 0, stale = 0, done_at = null where table_name = any($1)`, store.KeyFillStepsToBeginAgain())
-	requireKeyFillsDone(t, database, "before the worker has looked again", false)
-	fake.Set(fake.Armed()[0])
-	requireKeyFillFinishes(t, "after the steps began again", database, fake, returned)
+	requireKeyFillsDone(t, database, "after the started fill finished", true)
 }
 
 func TestAnUpgradedDatabasesKeyFillStaysPausedAcrossARestart(t *testing.T) {
@@ -222,11 +199,13 @@ func TestANewDatabasesKeyFillNeedsNoOperator(t *testing.T) {
 	database := storetest.Open(t)
 	plantUnkeyedHandoffs(t, database)
 	fake := clocktest.New(fillClockStart)
+	fake.MoveAtEachArm(t)
 	returned, _ := startKeyFill(t, database, fake)
-	requireKeyFillFinishes(t, "on a new database", database, fake, returned)
+	testwait.Receive(t, "the fill of a new database to finish", returned)
 	if keyed := keyedHandoffs(t, database); keyed != unkeyedHandoffs {
 		t.Errorf("the fill gave %d handoffs their key, want %d", keyed, unkeyedHandoffs)
 	}
+	requireKeyFillsDone(t, database, "after the fill of a new database", true)
 }
 
 func TestAKeyFillPausedPartWayStopsAtItsBatchAndGoesOnFromThere(t *testing.T) {
@@ -252,10 +231,12 @@ func TestAKeyFillPausedPartWayStopsAtItsBatchAndGoesOnFromThere(t *testing.T) {
 	if resumed := keyFillAfterHandoffs(t, database, fake, returned, paused.filled); resumed.next != 0 && resumed.next < paused.next {
 		t.Errorf("the batch after the pause reached %+v, behind the pause at %+v", resumed, paused)
 	}
-	requireKeyFillFinishes(t, "after the pause", database, fake, returned)
+	fake.MoveAtEachArm(t)
+	testwait.Receive(t, "the fill to finish after its pause", returned)
 	if place, keyed := handoffsFilled(t, database), keyedHandoffs(t, database); !place.done || place.filled != unkeyedHandoffs || keyed != unkeyedHandoffs {
 		t.Errorf("the resumed fill ends at %+v with %d handoffs keyed; want each of the %d once", place, keyed, unkeyedHandoffs)
 	}
+	requireKeyFillsDone(t, database, "after the resumed fill finished", true)
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
@@ -295,8 +276,8 @@ func TestAKeyFillWhoseWatchEndsStopsAtItsBatchUntilItIsWatchedAgain(t *testing.T
 	requireKeyFillsDone(t, database, "part way through the fill", false)
 
 	watch(`now() + interval '30 minutes'`)
-	fake.Set(fake.Armed()[0])
-	requireKeyFillFinishes(t, "once it is watched again", database, fake, returned)
+	fake.MoveAtEachArm(t)
+	testwait.Receive(t, "the fill to finish once it is watched again", returned)
 	if keyed := keyedHandoffs(t, database); keyed != unkeyedHandoffs {
 		t.Errorf("the fill gave %d handoffs their key once it was watched again, want %d", keyed, unkeyedHandoffs)
 	}
@@ -358,7 +339,8 @@ func TestTheKeyFillLeavesTheRestOfTheTimeAfterEachBatch(t *testing.T) {
 	if second != time.Second {
 		t.Fatalf("once its duty is a half the fill waits %s after the next batch of one second, want the one second that leaves it half of the time", second)
 	}
-	requireKeyFillFinishes(t, "at half of the time", database, fake, returned)
+	fake.MoveAtEachArm(t)
+	testwait.Receive(t, "the paced fill to finish", returned)
 	saves := apitest.CountRows(t, database, `select last_value from key_fill_saves`)
 	if waited, want := fake.Now().Sub(fillClockStart), time.Duration(saves+2)*time.Second; saves < 2 || waited < want {
 		t.Errorf("the fill waited %s over %d batches of one second, want at least %s: three seconds after the first and one after each later one", waited, saves, want)
@@ -382,7 +364,9 @@ func TestTheKeyFillWaitsForTheWriteAheadLogItsBatchWrote(t *testing.T) {
 	}
 	setKeyFillPace(t, database, unpacedKeyFill)
 	fake.Set(fake.Armed()[0])
-	requireKeyFillFinishes(t, "once its rate has no bound", database, fake, returned)
+	if !keyFillReturned(t, "the fill to finish once its rate has no bound, or to wait as at one byte a second", fake, returned) {
+		t.Errorf("once its rate has no bound the fill still waits %s after a batch, want no wait for the write-ahead log", fake.Armed()[0].Sub(fake.Now()))
+	}
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).

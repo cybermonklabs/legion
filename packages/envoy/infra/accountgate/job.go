@@ -96,7 +96,7 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("remove %s of an earlier deploy: %w", at, err)
 	}
-	job, err := jobs.Create(bounded, g.request.Job.comparison(g.request.Hub, g.request.Stores), metav1.CreateOptions{FieldManager: fieldManager})
+	job, err := jobs.Create(bounded, g.request.Job.object(g.request.Hub), metav1.CreateOptions{FieldManager: fieldManager})
 	if err != nil {
 		return "", fmt.Errorf("start %s: %w", at, kubeclient.WithoutAddress(err))
 	}

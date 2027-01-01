@@ -73,6 +73,8 @@ func NewDriveKeys(t *testing.T) DriveKeys {
 	}
 }
 
+const DriveSourceMap = "index-drive.js.map"
+
 type DriveMachineTokens struct {
 	ReadOnly, Writer             string
 	ReadOnlyAnswer, WriterAnswer ciphertoken.Introspection

@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The help of `dispatch artifact` says that Dispatch refuses an upload that replaces a document and
-  names no token, with `PRECONDITION_REQUIRED`. Name the token that `dispatch doc-read` prints, as
-  `--precondition-json '{"document":"sha256:…"}'`. A file or a picture is still replaced without one.
-time: 2027-01-01T00:49:00Z
-custom:
-  Issue: INFRA-7363

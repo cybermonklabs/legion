@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -31,9 +30,9 @@ var privateProjectOutsiders = []string{"bob", "bob-agent", "agent"}
 
 var privateProjectRoutes = []string{"/api/v1/search/results", "/api/v2/search-results"}
 
-func seedPrivateProjectNumbers(t *testing.T, vault bool, lists searchkit.SearchKeywordListsForTest) (testserver.ProjectAccessFixture, string) {
+func seedPrivateProjectNumbers(t *testing.T, vault bool) (testserver.ProjectAccessFixture, string) {
 	t.Helper()
-	f := testserver.SeedProjectAccessOn(t, vault, serverOnLists(lists).SearchTestOptions)
+	f := testserver.SeedProjectAccess(t, vault)
 	f.Embedder.Vectors[searchedRunID] = apitest.QueryVector()
 	for _, project := range []string{"WHARF", "XEBEC", "YAWL"} {
 		apitest.CreateInteractionIssue(t, f.Handler, project, "Notes of "+project, "Notes on the quay.")
@@ -151,22 +150,9 @@ func requireEachPageAsNeverWritten(t *testing.T, held, absent testserver.Project
 // query; alice finds VAULT-1 on the first page, and on each page a total other than bob's.
 func TestAPlainNumberOfAPrivateProjectsIssueAnswersAsIfThatProjectWereNeverWritten(t *testing.T) {
 	t.Parallel()
-	aPlainNumberAnswersAsIfThatProjectWereNeverWritten(t, kindLists)
-}
-
-// TestAPlainNumberOfAPrivateProjectsIssueAnswersAsIfThatProjectWereNeverWrittenOnTheOneKeywordList reads
-// the same pages with DISPATCH_SEARCH_KEYWORD_LIST=one.
-func TestAPlainNumberOfAPrivateProjectsIssueAnswersAsIfThatProjectWereNeverWrittenOnTheOneKeywordList(t *testing.T) {
-	t.Parallel()
-	aPlainNumberAnswersAsIfThatProjectWereNeverWritten(t, oneList)
-}
-
-func aPlainNumberAnswersAsIfThatProjectWereNeverWritten(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
-	t.Helper()
-	held, _ := seedPrivateProjectNumbers(t, true, lists)
-	absent, _ := seedPrivateProjectNumbers(t, false, lists)
+	held, _ := seedPrivateProjectNumbers(t, true)
+	absent, _ := seedPrivateProjectNumbers(t, false)
 	requireEachPageAsNeverWritten(t, held, absent, "issue VAULT-1", "q=1", "q=1&number_project=VAULT")
-	requireOnlyTheOneKeywordListRead(t, lists, held, absent)
 }
 
 // TestARunIDAPrivateProjectsCommentHoldsAnswersAsIfThatProjectWereNeverWritten: a bare run ID, a
@@ -180,8 +166,8 @@ func aPlainNumberAnswersAsIfThatProjectWereNeverWritten(t *testing.T, lists sear
 // first page, and on each page a total other than bob's.
 func TestARunIDAPrivateProjectsCommentHoldsAnswersAsIfThatProjectWereNeverWritten(t *testing.T) {
 	t.Parallel()
-	held, run := seedPrivateProjectNumbers(t, true, kindLists)
-	absent, _ := seedPrivateProjectNumbers(t, false, kindLists)
+	held, run := seedPrivateProjectNumbers(t, true)
+	absent, _ := seedPrivateProjectNumbers(t, false)
 	requireEachPageAsNeverWritten(t, held, absent, run, "q="+searchedRunID, "q="+searchedRunID+"&keywords_only=true")
 }
 
@@ -197,8 +183,8 @@ func TestARunIDAPrivateProjectsCommentHoldsAnswersAsIfThatProjectWereNeverWritte
 // bob's.
 func TestAnIssueKeyOfAPrivateProjectAnswersAsIfThatProjectWereNeverWritten(t *testing.T) {
 	t.Parallel()
-	held, _ := seedPrivateProjectNumbers(t, true, kindLists)
-	absent, _ := seedPrivateProjectNumbers(t, false, kindLists)
+	held, _ := seedPrivateProjectNumbers(t, true)
+	absent, _ := seedPrivateProjectNumbers(t, false)
 	requireEachPageAsNeverWritten(t, held, absent, "issue VAULT-1", "q=VAULT-1", "q=vault1", "q=VAULT-1&kind=issue")
 }
 
@@ -593,41 +579,7 @@ func TestASearchRecordOfAPrivateProjectsHitsShowsAReaderNothingTheyMayNotRead(t 
 // VAULT's items in a full read with the same request.
 func TestNoSearchAnswersAnAgentAnItemOfAProjectItsTokenMayNotRead(t *testing.T) {
 	t.Parallel()
-	noSearchAnswersAnAgentAnItemOfVault(t, kindLists)
-}
-
-// TestNoSearchAnswersAnAgentAnItemOfAProjectItsTokenMayNotReadOnTheOneKeywordList reads the same
-// searches with DISPATCH_SEARCH_KEYWORD_LIST=one.
-func TestNoSearchAnswersAnAgentAnItemOfAProjectItsTokenMayNotReadOnTheOneKeywordList(t *testing.T) {
-	t.Parallel()
-	noSearchAnswersAnAgentAnItemOfVault(t, oneList)
-}
-
-func noSearchAnswersAnAgentAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
-	t.Helper()
-	searching := serverOnLists(lists).SearchTestOptions
-	held := testserver.SeedProjectAccessOn(t, true, searching)
-	absent := testserver.SeedProjectAccessOn(t, false, searching)
+	held := testserver.SeedProjectAccess(t, true)
+	absent := testserver.SeedProjectAccess(t, false)
 	requireNoReadAnswersVault(t, held, absent, "bob-agent", "agent")
-	requireOnlyTheOneKeywordListRead(t, lists, held, absent)
-}
-
-func requireOnlyTheOneKeywordListRead(t *testing.T, lists searchkit.SearchKeywordListsForTest, fixtures ...testserver.ProjectAccessFixture) {
-	t.Helper()
-	if lists != oneList {
-		return
-	}
-	for at, f := range fixtures {
-		api.ServerDetachedForTest(f.Served).Wait()
-		var one, other int
-		if err := f.Database.Pool.QueryRow(t.Context(), `
-			select count(*) filter (where step ->> 'path' like 'one-%'), count(*) filter (where step ->> 'path' not like 'one-%')
-			  from search_records r cross join lateral jsonb_array_elements(r.steps) step where step ->> 'name' = $1`,
-			searchkit.SearchStepBM25ReadForTest).Scan(&one, &other); err != nil {
-			t.Fatalf("read the paths of the searches of fixture %d: %v", at, err)
-		}
-		if one == 0 || other != 0 {
-			t.Errorf("fixture %d: %d searches read the one keyword list and %d another, want every one of them on the one list", at, one, other)
-		}
-	}
 }

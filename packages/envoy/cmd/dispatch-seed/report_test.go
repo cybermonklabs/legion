@@ -74,7 +74,7 @@ func TestReportDistributionsReadsEveryFigureOfAnEmptyDatabase(t *testing.T) {
 			}
 			lines := strings.Split(out.String(), "\n")
 			var missing []string
-			for _, figure := range r.distributionReadings("event_delivery") {
+			for _, figure := range r.distributionReadings() {
 				if !slices.ContainsFunc(lines, func(line string) bool {
 					value, found := strings.CutPrefix(line, "  "+figure.label+" ")
 					return found && strings.TrimSpace(value) != ""

@@ -17,7 +17,6 @@ export type NativeList = {
     readonly listSeq: string;
     readonly write: string;
     readonly cameBy?: string | undefined;
-    readonly untold?: readonly string[] | undefined;
   };
 };
 export type SessionPath = "native" | "relay";
@@ -47,7 +46,6 @@ export type Notice = {
   readonly id: string;
   readonly text: string;
   readonly replaces?: string | undefined;
-  readonly gapId?: string | undefined;
 };
 export type NativeSessionPayload = {
   readonly changes?: readonly TopicChange[] | undefined;
@@ -57,7 +55,6 @@ export type NativeSessionPayload = {
   readonly wholeList?: "asked" | "over" | undefined;
   readonly pathChangeSaved?: string | undefined;
   readonly connectedAt?: number | undefined;
-  readonly connectedAtEnvoy?: number | undefined;
   readonly connectedAtUnsure?: true | undefined;
   readonly recordLostAt?: number | undefined;
   readonly repeats?: readonly string[] | undefined;
@@ -65,13 +62,11 @@ export type NativeSessionPayload = {
   readonly replaced?: readonly ReplacedAnswer[] | undefined;
   readonly projectRecord?: string | undefined;
   readonly notices?: readonly Notice[] | undefined;
-  readonly gaps?: readonly string[] | undefined;
 };
 export type NativeSession = MissingMailFacts & {
   readonly changes: ReadonlyMap<string, TopicChange>;
   readonly list?: NativeList | undefined;
   readonly wholeListAsked: boolean;
-  readonly connectedAtEnvoy?: number | undefined;
   readonly pathChangeSaved?: string | undefined;
   readonly recordLostAt?: number | undefined;
   readonly messageIds: ReadonlySet<string>;
@@ -79,7 +74,6 @@ export type NativeSession = MissingMailFacts & {
   readonly projectRecord?: string | undefined;
   readonly notices: ReadonlyMap<string, Notice>;
   readonly noticeIds: ReadonlySet<string>;
-  readonly gapIds: ReadonlySet<string>;
   readonly replays: ReadonlyMap<string, ReadonlySet<number>>;
 };
 
@@ -109,13 +103,7 @@ const NativeListSchema = /* @__PURE__ */ lazySchema("NativeListSchema", () =>
       topics: z.array(text),
       leavesOut: z.array(z.object({ topic: text, what: z.array(text) }).passthrough()).optional(),
       at: z
-        .object({
-          logId: text,
-          listSeq: digits,
-          write: text,
-          cameBy: digits.optional(),
-          untold: z.array(text).optional(),
-        })
+        .object({ logId: text, listSeq: digits, write: text, cameBy: digits.optional() })
         .passthrough(),
     })
     .passthrough()
@@ -132,7 +120,6 @@ export const NativeSessionPayloadSchema = /* @__PURE__ */ lazySchema(
         wholeList: z.enum(["asked", "over"]).optional(),
         pathChangeSaved: text.optional(),
         connectedAt: time.optional(),
-        connectedAtEnvoy: time.optional(),
         connectedAtUnsure: z.literal(true).optional(),
         recordLostAt: time.optional(),
         repeats: z.array(text).optional(),
@@ -155,13 +142,8 @@ export const NativeSessionPayloadSchema = /* @__PURE__ */ lazySchema(
         replaced: z.array(z.object({ session: text, ...answerFields }).passthrough()).optional(),
         projectRecord: z.string().optional(),
         notices: z
-          .array(
-            z
-              .object({ id: text, text, replaces: text.optional(), gapId: text.optional() })
-              .passthrough()
-          )
+          .array(z.object({ id: text, text, replaces: text.optional() }).passthrough())
           .optional(),
-        gaps: z.array(text).optional(),
       })
       .passthrough()
 );
@@ -181,7 +163,6 @@ export function createNativeProjection(): NativeProjection {
   const messageIds = new Set<string>();
   const notices = new Map<string, Notice>();
   const noticeIds = new Set<string>();
-  const gapIds = new Set<string>();
   const replays = new Map<string, Set<number>>();
   const native: { -readonly [Field in keyof NativeSession]: NativeSession[Field] } = {
     changes,
@@ -190,7 +171,6 @@ export function createNativeProjection(): NativeProjection {
     replaced: [],
     notices,
     noticeIds,
-    gapIds,
     replays,
   };
   const applyNews = (news: NativeSessionPayload): void => {
@@ -208,7 +188,6 @@ export function createNativeProjection(): NativeProjection {
     if (news.pathChangeSaved !== undefined) native.pathChangeSaved = news.pathChangeSaved;
     if (native.connectedAt === undefined && news.connectedAt !== undefined) {
       native.connectedAt = news.connectedAt;
-      native.connectedAtEnvoy = news.connectedAtEnvoy;
       native.connectedAtUnsure = news.connectedAtUnsure;
     }
     if (news.recordLostAt !== undefined) {
@@ -231,22 +210,20 @@ export function createNativeProjection(): NativeProjection {
         earlier.session === session ? { ...earlier, answer } : earlier
       );
     if (news.projectRecord !== undefined) native.projectRecord = news.projectRecord;
-    for (const id of news.gaps ?? []) gapIds.add(id);
     for (const notice of news.notices ?? []) {
       if (noticeIds.has(notice.id)) continue;
       noticeIds.add(notice.id);
-      if (notice.gapId !== undefined) gapIds.add(notice.gapId);
       if (notice.replaces !== undefined) notices.delete(notice.replaces);
       notices.set(notice.id, notice);
     }
   };
-  const applyFacts = (facts: Omit<OwedPayload, "identity" | "debt">, isHandled: boolean): void => {
+  const applyFacts = (facts: Omit<OwedPayload, "identity" | "debt">, isRefused: boolean): void => {
     const { messageId, logStoredAt, oldestOpenStoredAt } = facts;
     if (messageId !== undefined) messageIds.add(messageId);
     if ((messageId ?? logStoredAt ?? oldestOpenStoredAt) !== undefined)
       native.oldestOpenStoredAt = oldestOpenStoredAt;
     native.listConfirmedAt = facts.listConfirmedAt ?? native.listConfirmedAt;
-    if (logStoredAt !== undefined && isHandled)
+    if (logStoredAt !== undefined && !isRefused)
       native.lastHandledStoredAt = Math.max(logStoredAt, native.lastHandledStoredAt ?? logStoredAt);
   };
   return {
@@ -256,10 +233,10 @@ export function createNativeProjection(): NativeProjection {
       if (news !== undefined) applyNews(news);
       switch (record.kind) {
         case "completion":
-          applyFacts(record.payload, record.payload.outcome.kind !== "refused");
+          applyFacts(record.payload, record.payload.outcome.kind === "refused");
           break;
         case "owed":
-          applyFacts(record.payload, true);
+          applyFacts(record.payload, false);
           break;
         case "notice-shown":
           noticeIds.add(record.payload.noticeId);

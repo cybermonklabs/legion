@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
@@ -159,12 +158,10 @@ type WindowRepository struct {
 // facts with nothing read but that, its state and its reviews unread); and its reviewers' latest
 // opinions, without such an approval. LinkReadOwed is whether an issue link
 // changed since the read that decided IssueKey and the read it owes the window has not answered it
-// (pull_request_link_reads, Attributor.QueueLinkedReads), or IssueKey is a credit a public check
-// would hide that a read must judge again (windowPullRequestsQuery): IssueKey is then the issue of
-// a read the links or the visibility of the issue's project have overtaken, which the results and
-// the timeline keep and the window takes as not read. SelectedLayer is whether it is the one pull
-// request ReadWindow's chains step onto for its head branch (windowLayers): a stack layer is its
-// head branch, and of
+// (pull_request_link_reads, Attributor.QueueLinkedReads): IssueKey is
+// then the issue of a read the links have overtaken, which the results and the timeline keep and
+// the window takes as not read. SelectedLayer is whether it is the one pull request ReadWindow's
+// chains step onto for its head branch (windowLayers): a stack layer is its head branch, and of
 // several open pull requests with that branch only the chosen one is that layer, so a reader that
 // walks chains of base branches walks onto this one alone. cross is whether its head branch is a
 // fork's, nil while no event or read has said, which only that choice reads. closedRead is whether
@@ -420,47 +417,8 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 		if err != nil {
 			return false, err
 		}
-		repositoryCross := cross
-		if repositoryCross == nil && e.p["head_repo_deleted"] == "true" {
-			repositoryCross = new(true)
-		}
-		if tag.RowsAffected() > 0 && repositoryCross != nil {
-			if err := recordWindowRepositoryObservation(ctx, tx, e.repo, number, head, envelopePullIdentity(e.p),
-				eventAt, receivedAt(ctx), *repositoryCross); err != nil {
-				return false, err
-			}
-		}
 		return requested || tag.RowsAffected() > 0, nil
 	})
-}
-
-func recordWindowRepositoryObservation(ctx context.Context, tx pgx.Tx, repo string, number int, head string, ids pullIdentity, eventAt *time.Time, observed time.Time, cross bool) error {
-	if head == "" || ids.repositoryID <= 0 || ids.pullID <= 0 {
-		return nil
-	}
-	var stamp *time.Time
-	if !observed.IsZero() {
-		stamp = &observed
-	}
-	_, err := tx.Exec(ctx, `
-		with observation as materialized (select coalesce($7::timestamptz, clock_timestamp()) as received_at)
-		update pull_request_window_facts f
-		set verified_repository_head_sha = $3, verified_pull_repository_id = $4, verified_pull_request_id = $5,
-		    verified_repository_event_at = $6, verified_repository_received_at = observation.received_at,
-		    verified_cross_repository = $8
-		from observation where f.repo = $1 and f.number = $2
-		    and case when f.verified_cross_repository is not null
-		             and f.verified_cross_repository <> $8
-		             and (f.verified_repository_head_sha, f.verified_pull_repository_id,
-		                  f.verified_pull_request_id, f.verified_repository_event_at)
-		                 is not distinct from ($3, $4, $5, $6)
-		        then $8
-		        else f.verified_repository_received_at is null
-		          or (coalesce($6::timestamptz, '-infinity'), observation.received_at)
-		             > (coalesce(f.verified_repository_event_at, '-infinity'), f.verified_repository_received_at)
-		    end`,
-		repo, number, head, ids.repositoryID, ids.pullID, eventAt, stamp, cross)
-	return err
 }
 
 func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
@@ -986,13 +944,6 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 	return all, nil
 }
 
-// windowPullRequestsQuery reads the open pull requests of $1 as WindowPullRequest holds them. It
-// takes a pull request's issue as not read (LinkReadOwed) while a read is owed it
-// (pull_request_link_reads), and while its issue is a credit only the project hold gave that a
-// public check of $1 would hide (hiddenCredit): once the issue's project turns private, the check
-// shows no such issue before the repository's next read owes the pull request its read
-// (hiddenCreditReadsOwed), where it would show the words of an issue of a private project, not
-// those of a key that names no issue (INFRA-6481).
 func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 	claim := `null::text, false`
 	if claims {
@@ -1000,17 +951,8 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				where k.repo = h.repo and k.number = h.number and k.body_issue_key <> '')`
 	}
 	return `
-		with recursive subjects as (
-			select distinct issue_key as key from pull_request_heads
-			where lower(repo) = lower($1) and state = 'open' and issue_key is not null
-		), ` + refs.IssueRepoTerms + `, hidden as (
-			select h.number from pull_request_heads h
-				join issues i on i.key = h.issue_key ` + refs.IssueRepoJoin + `
-			where lower(h.repo) = lower($1) and h.state = 'open' and ` + hiddenCredit("h.repo", windowHeldID) + `
-		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
-			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number)
-				or h.number in (select number from hidden),
+			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
 			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
 			f.queue_request is not null or coalesce(f.queued and f.queue_head <> h.head_sha, false),
 			coalesce(f.queued and f.queue_head = h.head_sha and f.queue_request is null

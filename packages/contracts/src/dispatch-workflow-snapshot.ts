@@ -1,7 +1,10 @@
 import { z } from "zod";
 import type {
   IssueWorkflowSnapshot,
+  PlanRecord,
+  PlanTask,
   ResultPullRequest,
+  TaskAttempt,
   TaskCIFailure,
   TaskSlot,
 } from "./dispatch-api-v2.generated";
@@ -149,17 +152,14 @@ export const WorkflowSnapshotFactsSchema = /* @__PURE__ */ lazySchema(
 
 type Facts = z.output<typeof facts>;
 type PlanFacts = NonNullable<Facts["plan"]>;
-type SnapshotPlan = NonNullable<IssueWorkflowSnapshot["plan"]>;
-type WorkflowPlan = Omit<SnapshotPlan, "tasks"> & {
-  tasks:
-    | (NonNullable<SnapshotPlan["tasks"]>[number] & NonNullable<PlanFacts["tasks"]>[number])[]
-    | null;
+type WorkflowPlan = Omit<PlanRecord, "tasks"> & {
+  tasks: (PlanTask & NonNullable<PlanFacts["tasks"]>[number])[] | null;
 };
 
 export type WorkflowSnapshot = Omit<IssueWorkflowSnapshot, keyof Facts> &
   Omit<Facts, "plan" | "tasks" | "attempts" | "ci_failures"> & {
     plan: WorkflowPlan | null;
     tasks: (TaskSlot & Facts["tasks"][number])[];
-    attempts: (IssueWorkflowSnapshot["attempts"][number] & Facts["attempts"][number])[];
+    attempts: (TaskAttempt & Facts["attempts"][number])[];
     ci_failures: (TaskCIFailure & Facts["ci_failures"][number])[];
   };

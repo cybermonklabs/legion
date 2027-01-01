@@ -12,6 +12,7 @@ import { askThreadQuery } from "../../api/queries";
 import type { AskRead } from "../../api/types";
 import type { DismissedWindowHandle } from "../../features/inbox/dismissed-window";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "../../features/inbox/inbox-row";
+import { type InboxListRow, rowId } from "../../features/inbox/list-row";
 import {
   focusEmptyList,
   landWhereRowStood,
@@ -26,7 +27,7 @@ import {
 } from "../../features/shell/roving";
 import { armHandOff, focusLost, focusOwnStop, pressMadeIn } from "../focus-place";
 import type { PaneSelection } from "./pane-selection";
-import type { ListRow, PlacedRow } from "./selection-place";
+import type { PlacedRow } from "./selection-place";
 import type { InboxMode } from "./useInboxLayout";
 
 export const PHONE_READING_STRIP = "[data-inbox-reading-bar]";
@@ -41,15 +42,7 @@ export function rowAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, ROW_SELECTOR);
 }
 
-export interface PhoneBarFocus {
-  element: HTMLElement;
-  selected: boolean;
-  place: Element;
-  row: string | undefined;
-  matchingControl: string | undefined;
-}
-
-export function useListFocus<Row extends ListRow>({
+export function useListFocus({
   bulkBarRef,
   byId,
   columns,
@@ -57,7 +50,6 @@ export function useListFocus<Row extends ListRow>({
   dismissedRowIndex,
   dismissedWindow,
   done,
-  idOf,
   keysOnShownRow,
   listRef,
   listScroller,
@@ -76,13 +68,12 @@ export function useListFocus<Row extends ListRow>({
   tightHead,
 }: {
   bulkBarRef: RefObject<HTMLElement | null>;
-  byId: ReadonlyMap<string, Row>;
+  byId: ReadonlyMap<string, InboxListRow>;
   columns: boolean;
   composing: boolean;
   dismissedRowIndex: (id: string) => number;
   dismissedWindow: RefObject<DismissedWindowHandle | null>;
   done: boolean;
-  idOf: (row: Row) => string;
   keysOnShownRow: boolean;
   listRef: RefObject<HTMLElement | null>;
   listScroller: RefObject<HTMLElement | null>;
@@ -90,9 +81,15 @@ export function useListFocus<Row extends ListRow>({
   ownSend: { tookRow: (id: string) => boolean };
   paneRef: RefObject<HTMLDivElement | null>;
   paneScroller: () => HTMLElement | null;
-  paneSelection: PaneSelection<Row>;
-  phoneBarFocus: RefObject<PhoneBarFocus | null>;
-  presented: RefObject<readonly PlacedRow<Row>[]>;
+  paneSelection: PaneSelection;
+  phoneBarFocus: RefObject<{
+    element: HTMLElement;
+    selected: boolean;
+    place: Element;
+    row: string | undefined;
+    matchingControl: string | undefined;
+  } | null>;
+  presented: RefObject<readonly PlacedRow[]>;
   queryClient: QueryClient;
   readerTook: (id: string) => boolean;
   regionRef: RefObject<HTMLElement | null>;
@@ -116,7 +113,7 @@ export function useListFocus<Row extends ListRow>({
     const next = roveIndex(placed.length, at, delta);
     const target = placed[next];
     if (target !== undefined) {
-      const id = idOf(target.row);
+      const id = rowId(target.row);
       handle.focusRow(id, next, "auto", () => onFocus?.(id));
     }
   };
@@ -447,7 +444,7 @@ export function useListFocus<Row extends ListRow>({
     if (next !== undefined) finishMove(next, event, onFocus, deferPane);
   };
   /** The row the keys act on: the one the column is showing, or the one holding the focus. */
-  const handRow = (): Row | undefined => {
+  const handRow = (): InboxListRow | undefined => {
     const id = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
     return id === undefined ? undefined : byId.get(id);
   };
