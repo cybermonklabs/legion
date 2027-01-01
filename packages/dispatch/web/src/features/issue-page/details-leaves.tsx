@@ -4,7 +4,9 @@ import { useRef, useState } from "react";
 import { type ListMoreValue, ShowMoreLabel } from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
+import { pageQuietText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "./page-structure";
+import { CONTROL_LABELS } from "./page-words";
 
 const LIST_PAGE = 20;
 
@@ -58,4 +60,12 @@ export function groupsDrawn<G, T>(
 
 export function ShowMoreWords({ children }: { children: ReactNode }): ReactNode {
   return <ShowMoreLabel words={LIST_MORE_WORDS}>{children}</ShowMoreLabel>;
+}
+
+export function NoValue(): ReactNode {
+  return (
+    <span className={pageQuietText} {...pageChrome}>
+      {CONTROL_LABELS.none}
+    </span>
+  );
 }

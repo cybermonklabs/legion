@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { IssueDetails } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
 import { AgentName } from "../../refs/AgentName";
-import { NoValue } from "../HistoryHandoff";
+import { NoValue } from "../details-leaves";
 import { authorText } from "../page-structure";
 import { PROPERTY_LABELS } from "../property-labels";
 import { GROUP_TITLES, groupId, rowMarks } from "./group-parts";

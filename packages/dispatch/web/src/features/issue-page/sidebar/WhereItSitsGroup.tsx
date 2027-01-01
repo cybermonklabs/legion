@@ -10,9 +10,8 @@ import { DueDateControl, type DueDateControlFailure } from "../../issue/DueDateC
 import { IssuePriorityLine } from "../../priorities/IssuePriorityLine";
 import { BlockedByControl, IssueLine } from "../BlockedByControl";
 import { DetailsErrorLine, useRetryHandOff } from "../details-error";
-import { useListPages } from "../details-leaves";
+import { NoValue, useListPages } from "../details-leaves";
 import { detailsEditor, detailsOpener } from "../details-rows";
-import { NoValue } from "../HistoryHandoff";
 import { IssueFieldForms } from "../IssueFieldForms";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, DUE_DATE_REFUSALS, PROGRESS_NOUNS } from "../page-words";

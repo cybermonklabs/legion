@@ -32,7 +32,8 @@ import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { Identifier, RunAgent, Time } from "../steps/StepsTab";
 import type { ShownState, StepRow } from "../steps/steps-model";
-import { type HandoffFold, HistoryHandoff, NoValue } from "./HistoryHandoff";
+import { NoValue } from "./details-leaves";
+import { type HandoffFold, HistoryHandoff } from "./HistoryHandoff";
 import type { HandoffBodyReads } from "./handoff-band";
 import type {
   HistoryBlock,

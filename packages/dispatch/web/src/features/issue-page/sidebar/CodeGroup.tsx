@@ -16,8 +16,7 @@ import {
 import { RepoControl, type RepoControlFailure } from "../../issue/RepoControl";
 import { buildIssuePath } from "../../refs/page-routes";
 import { DetailsErrorLine, useRetryHandOff } from "../details-error";
-import { useListPages } from "../details-leaves";
-import { NoValue } from "../HistoryHandoff";
+import { NoValue, useListPages } from "../details-leaves";
 import { authorText, pageChrome } from "../page-structure";
 import { FILE_WORDS } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
