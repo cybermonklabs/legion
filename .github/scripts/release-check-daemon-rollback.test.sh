@@ -179,8 +179,9 @@ fi
 LEGION_TEST_PG_DSN='' DOCKER_RM_FAILS=1 WANT_DOCKER=$docker_calls expect 'a pass whose container docker rm cannot remove' 0 '' \
   $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
 
-# The case fails unless the check exits with the status, prints exactly one no-verdict line and exactly one ::error::
-# line (no other annotation), each naming the reason, and runs the checker as WANT_CALLS says (by default, not at all).
+# The case fails unless the check exits with the status, prints exactly one no-verdict line that names the reason,
+# prints exactly one annotation of any kind (::error::, ::warning:: or ::notice::, with or without parameters), which
+# is the ::error:: no-verdict line with the reason, and runs the checker as WANT_CALLS says (by default, not at all).
 expect_no_verdict() {
   local name=$1 want_status=$2 reason=$3 lines errors calls
   shift 3
@@ -192,14 +193,14 @@ expect_no_verdict() {
     failures=$((failures + 1))
   fi
   lines=$(awk -v prefix="$no_verdict" 'index($0, prefix) == 1' "$work/output")
-  errors=$(awk 'index($0, "::error::") == 1' "$work/output")
+  errors=$(awk '/^::(error|warning|notice)(::| )/' "$work/output")
   if [[ -z $lines || $lines == *$'\n'* || $lines != *"$reason"* ]]; then
     printf 'FAIL %s: the output lacks exactly one line that starts %q and names %q\n%s\n' \
       "$name" "$no_verdict" "$reason" "$(<"$work/output")"
     failures=$((failures + 1))
   fi
   if [[ -z $errors || $errors == *$'\n'* || $errors != "::error::$no_verdict"* || $errors != *"$reason"* ]]; then
-    printf 'FAIL %s: the output does not have exactly one ::error:: annotation, one that says the check gave no verdict and names %q\n%s\n' \
+    printf 'FAIL %s: the output does not have exactly one annotation, an ::error:: that says the check gave no verdict and names %q\n%s\n' \
       "$name" "$reason" "$(<"$work/output")"
     failures=$((failures + 1))
   fi
