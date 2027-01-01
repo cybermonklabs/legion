@@ -108,7 +108,7 @@ func (s *laneScene) requireOneCoveredBatch(t *testing.T, since int, written []mo
 func (s *laneScene) requireUnmarked(t *testing.T, written []model.Event) {
 	t.Helper()
 	for _, event := range written {
-		row := readDelivery(t, s.database, event.ID)
+		row := readRefusedRow(t, s.database, event.ID)
 		if row.publishedAt != nil || row.attempts != 0 || row.nextAttempt != nil {
 			t.Fatalf("event %d has published_at %v, attempt_count %d and next_attempt_at %v, want it unmarked with nothing scheduled",
 				event.ID, row.publishedAt, row.attempts, row.nextAttempt)
@@ -403,13 +403,13 @@ func (s *laneScene) refuseMarks(t *testing.T) (allow func()) {
 			if new.published_at is not null then raise exception 'the record fails'; end if;
 			return new;
 		end $$;
-		create trigger refuse_mark before update on events for each row execute function refuse_mark();
+		create trigger refuse_mark before update on event_delivery_state for each row execute function refuse_mark();
 	`); err != nil {
 		t.Fatalf("make the records fail: %v", err)
 	}
 	return func() {
 		t.Helper()
-		if _, err := s.database.Pool.Exec(t.Context(), `drop trigger refuse_mark on events`); err != nil {
+		if _, err := s.database.Pool.Exec(t.Context(), `drop trigger refuse_mark on event_delivery_state`); err != nil {
 			t.Fatalf("let the records succeed: %v", err)
 		}
 	}
