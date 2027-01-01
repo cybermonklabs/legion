@@ -360,24 +360,18 @@ func oneOf(err error, of []error) bool {
 	return slices.ContainsFunc(of, func(one error) bool { return errors.Is(err, one) })
 }
 
-func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T, error), subject string, data []byte, parse func(*nats.Msg) (T, error)) (T, error) {
+func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T, error), again func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	answer, err := unanswered.Ask(ctx, r.js.Options().DefaultTimeout, request)
 	if r.dial == nil || !unanswered.Is(err) {
 		return answer, err
 	}
 	definiteCtx, cancel := context.WithTimeout(ctx, r.js.Options().DefaultTimeout)
 	defer cancel()
-	reply, definiteErr := bus.DefiniteOn(definiteCtx, r.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
-		return bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: subject, Data: data})
-	})
-	switch {
-	case errors.Is(definiteErr, bus.ErrNoDefiniteAnswer):
+	definite, definiteErr := bus.DefiniteOn(definiteCtx, r.dial, again)
+	if errors.Is(definiteErr, bus.ErrNoDefiniteAnswer) {
 		return answer, err
-	case definiteErr != nil:
-		var none T
-		return none, definiteErr
 	}
-	return parse(reply)
+	return definite, definiteErr
 }
 
 func askFor[T any](ctx context.Context, r *Reader, subject string, data []byte, parse func(*nats.Msg) (T, error)) (T, error) {
@@ -388,7 +382,14 @@ func askFor[T any](ctx context.Context, r *Reader, subject string, data []byte, 
 			return none, err
 		}
 		return parse(reply)
-	}, subject, data, parse)
+	}, func(ctx context.Context, conn *nats.Conn) (T, error) {
+		reply, err := bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: subject, Data: data})
+		if err != nil {
+			var none T
+			return none, err
+		}
+		return parse(reply)
+	})
 }
 
 func (r *Reader) probe(ctx context.Context) error {
@@ -448,7 +449,11 @@ func (r *Reader) createConsumer(ctx context.Context) error {
 		}
 		return handle, nil
 	}
-	handle, err := ask(ctx, r, create, r.api("CONSUMER.CREATE."+r.stream+"."+name), body, func(reply *nats.Msg) (jetstream.Consumer, error) {
+	handle, err := ask(ctx, r, create, func(ctx context.Context, conn *nats.Conn) (jetstream.Consumer, error) {
+		reply, err := bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: r.api("CONSUMER.CREATE." + r.stream + "." + name), Data: body})
+		if err != nil {
+			return nil, err
+		}
 		info, err := consumerMade(reply)
 		if err != nil {
 			return nil, err
@@ -501,7 +506,7 @@ func consumerMade(reply *nats.Msg) (*jetstream.ConsumerInfo, error) {
 
 func settled(err error) bool {
 	var answer jetstream.JetStreamError
-	return err == nil || errors.As(err, &answer) && answer.APIError() != nil && !unanswered.Is(err)
+	return err == nil || errors.Is(err, nats.ErrPermissionViolation) || errors.As(err, &answer) && answer.APIError() != nil && !unanswered.Is(err)
 }
 
 func (r *Reader) endBatch() {
