@@ -169,6 +169,7 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	"workflow_run_reports": {
 		rows: []map[string]string{{"state": "'accepted'", "reason": "''"}, {"state": "'returned'", "reason": "'seed refusal'"}},
 	},
+	"workflow_task_waits.end_reason":            {literal: "null"},
 	"workflow_task_waits.worker_reply":          {literal: "null"},
 	"workflow_task_waits.worker_request_digest": {literal: "null"},
 }
