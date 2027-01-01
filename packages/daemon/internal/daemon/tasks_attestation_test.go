@@ -23,10 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -102,10 +104,17 @@ Test the joined A and C at D's head.
 	reviewInput := func(id string, input report.Receipt) {
 		t.Helper()
 		review := takeAttestationTask(r, client, id, claim.RoleReviewer, input.Commit, 0)
-		requireAttestationInputs(t, readTypedPlan(t, client, r.key), review.start.Run, []dispatch.WorkflowInput{{Attempt: input.Run, Attests: true}})
+		inputs := []dispatch.WorkflowInput{{Attempt: input.Run, Attests: true}}
+		requireAttestationInputs(t, readTypedPlan(t, client, r.key), review.start.Run, inputs)
 		passed := review.submit(t, client, report.Facts{Summary: "The input passes review.", Commit: input.Commit, Verdict: "pass", Body: "{}"})
 		review.worker.endTurn()
-		requireAttestationResult(t, readTypedPlan(t, client, r.key), id, passed)
+		settled := readTypedPlan(t, client, r.key)
+		requireAttestationResult(t, settled, id, passed)
+		requireAttestationInputs(t, settled, passed.Run, inputs)
+		want := []string{attestationAttempt(t, settled, input.Run).TaskKey}
+		if got := attestationAttempt(t, settled, passed.Run).Independent; !slices.Equal(got, want) {
+			t.Fatalf("%s certifies %v, want %v", id, got, want)
+		}
 	}
 	headB := r.repo.Commit(t, "input-b", map[string]string{"b.txt": "B\n"}, "Implement B")
 	resultA := a.submit(t, client, report.Facts{Summary: "Implemented A.", Commit: headA, Body: "{}"})
@@ -190,6 +199,141 @@ Test the joined A and C at D's head.
 		t.Fatalf("the tester read %s at check serial %d, want %s at %d", tested.TestedCommit, tested.CheckSerial, joined, checkSet.Serial)
 	}
 	r.inOnePod()
+}
+
+func TestAnUnjoinedCheckStartsAfterItsPlanRepairsThePlacement(t *testing.T) {
+	t.Parallel()
+	for _, explicitPull := range []bool{true, false} {
+		name := "attest the join"
+		if explicitPull {
+			name = "bind the pull after a daemon restart"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, client := newAttestationRig(t)
+			base := r.repo.Head(t, "main")
+			headA := r.repo.Commit(t, "input-a", map[string]string{"a.txt": "A\n"}, "Implement A")
+			headB := r.repo.Commit(t, "input-b", map[string]string{"b.txt": "B\n"}, "Implement B")
+			block := "dispatch://" + r.key + "/artifact/plan-md#b-"
+			inputs := block + "a " + block + "b"
+			producers := `:::plan_task{#a role="implementer" merges="false" workspace="worktree"}
+Implement A.
+:::
+
+:::plan_task{#b role="implementer" merges="false" workspace="worktree"}
+Implement B.
+:::
+
+`
+			review := func(targets, attributes string) string {
+				return fmt.Sprintf(":::plan_task{#review role=\"reviewer\" attests=%q%s}\nReview the combined changes.\n:::\n", targets, attributes)
+			}
+			artifact := r.document("plan.md", producers+review(inputs, ""))
+			if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+				t.Fatalf("register the plan with unjoined inputs = %d %s, want 200", status, body)
+			}
+			approveTypedPlan(r)
+			a := takeAttestationTask(r, client, "a", claim.RoleImplementer, base, 0)
+			b := takeAttestationTask(r, client, "b", claim.RoleImplementer, base, 0)
+			a.submit(t, client, report.Facts{Summary: "Implemented A.", Commit: headA, Body: "{}"})
+			a.worker.endTurn()
+			b.submit(t, client, report.Facts{Summary: "Implemented B.", Commit: headB, Body: "{}"})
+			b.worker.endTurn()
+
+			notices := func() int {
+				count := 0
+				topic := notify.RoleTopicPrefix + string(r.token(claim.RoleArchitect))
+				for _, message := range r.notices.acceptedOn(topic) {
+					if message.Message != "worker-died on "+r.key {
+						continue
+					}
+					var notice record.Notice
+					if err := json.Unmarshal([]byte(message.Payload), &notice); err != nil {
+						t.Fatal(err)
+					}
+					if notice.Role == claim.RoleReviewer && notice.Failure != nil &&
+						notice.Failure.Cause == string(supervise.CauseLaunchRefused) &&
+						strings.Contains(notice.Failure.Detail, `task "review" attests inputs a, b`) {
+						count++
+					}
+				}
+				return count
+			}
+			testwait.Eventually(t, "the architect to receive the unjoined check refusal", func() bool { return notices() > 0 })
+			before := readTypedPlan(t, client, r.key)
+			held := typedPlanSlot(t, before, "review")
+			if attempt := attestationAttempt(t, before, held.Attempt); len(attempt.Launches) != 0 {
+				t.Fatalf("the refused review acquired a confirmed launch: %+v", attempt.Launches)
+			}
+			if explicitPull {
+				r.restartAttestation()
+				testwait.Eventually(t, "the restarted daemon to finish its first task pass", func() bool {
+					var boots int
+					if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from processed_events
+						where source = 'daemon' and event_id like $1`, "boot-pass:"+r.cfg.Project+":%").Scan(&boots); err != nil {
+						t.Fatal(err)
+					}
+					return boots == 2
+				})
+			}
+
+			const branch = "joined"
+			r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, headA)
+			head := mergeAttestationInput(r, branch, "input-b")
+			var plan string
+			var pull int
+			if explicitPull {
+				_, pull = attestationPull(r, branch, head, base)
+				plan = producers + review(inputs, fmt.Sprintf(" pull_request=%q", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull)))
+			} else {
+				plan = producers + fmt.Sprintf(":::plan_task{#joined role=\"joiner\" needs=%q merges=\"false\" workspace=\"worktree\"}\nJoin A and B.\n:::\n\n", inputs)
+				plan += review(inputs+" "+block+"joined", "")
+			}
+			if edited := r.document("plan.md", plan); edited != artifact {
+				t.Fatalf("plan edit wrote artifact %s, want %s", edited, artifact)
+			}
+			if status, body := r.registerPlan(artifact, 2); status != http.StatusOK {
+				t.Fatalf("register the repaired plan = %d %s, want 200", status, body)
+			}
+			expectedInputs := []dispatch.WorkflowInput{{Attempt: a.start.Run, Attests: true}, {Attempt: b.start.Run, Attests: true}}
+			if explicitPull {
+				edited := readTypedPlan(t, client, r.key)
+				slot := typedPlanSlot(t, edited, "review")
+				if slot.Attempt != held.Attempt || slot.ReadinessRevision <= held.ReadinessRevision {
+					t.Fatalf("the pull edit changed the attempt or failed to raise readiness: before %+v, after %+v", held, slot)
+				}
+				if got := attestationAttempt(t, edited, slot.Attempt).Definition.PullRequest; got != pull {
+					t.Fatalf("the edited review attempt binds pull %d, want %d", got, pull)
+				}
+			} else {
+				join := takeAttestationTask(r, client, "joined", "joiner", base, 0)
+				join.submit(t, client, report.Facts{Summary: "Joined A and B.", Commit: head, Body: "{}"})
+				join.worker.endTurn()
+				expectedInputs = append(expectedInputs, dispatch.WorkflowInput{Attempt: join.start.Run, Attests: true})
+			}
+
+			testwait.WithinPolling(t, 12*time.Second, testwait.Poll, "the repaired review to be confirmed", func() bool {
+				r.attach()
+				view := readTypedPlan(t, client, r.key)
+				slot := typedPlanSlot(t, view, "review")
+				attempt, ok := taskAttemptOf(view, slot.Attempt)
+				return ok && slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+					return launch.Session != "" && !launch.Retired
+				})
+			})
+			check := takeAttestationTask(r, client, "review", claim.RoleReviewer, head, pull)
+			requireAttestationInputs(t, readTypedPlan(t, client, r.key), check.start.Run, expectedInputs)
+			if explicitPull && (check.start.Run != held.Attempt || check.start.Launch != 1) {
+				t.Fatalf("the edited pull started review %s/%d, want the refused attempt %s at launch 1",
+					check.start.Run, check.start.Launch, held.Attempt)
+			}
+			c, found, err := r.st.ReadClaim(t.Context(), check.saved.Claim)
+			if err != nil || !found || c.Budgets.LaunchFailures != 0 || notices() != 1 {
+				t.Fatalf("the repaired review has %d launch failures, %d refusal notices, claim found %t (%v)",
+					c.Budgets.LaunchFailures, notices(), found, err)
+			}
+		})
+	}
 }
 
 func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T) {

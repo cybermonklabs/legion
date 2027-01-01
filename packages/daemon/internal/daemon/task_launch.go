@@ -971,14 +971,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
 		}
-		refused, err := m.RefuseTaskStart(ctx, c.Generation, bindingErr)
-		if errors.Is(err, supervise.ErrStopHolds) {
-			return nil
-		}
-		if err != nil || !refused {
-			return err
-		}
-		return w.noticeTaskLaunchFailure(ctx, m.View().Claim, launch)
+		return w.noticeTaskPlacementRefused(ctx, c.Role, launch, bindingErr)
 	}
 	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		retained := false
@@ -1773,22 +1766,28 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 
 func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt) (string, error) {
 	var targets []*dispatch.WorkflowAttempt
-	var revision string
+	var lastReported string
 	commits := map[string]bool{}
 	for _, input := range check.Inputs {
 		if !input.Attests {
 			continue
 		}
 		source, found := taskAttemptOf(snapshot, input.Attempt)
-		if !found || source.Report == nil || source.Report.Commit == "" {
+		if !found || source.Report == nil {
+			continue
+		}
+		lastReported = source.Report.Commit
+		if source.Delivered || source.Report.Commit == "" {
 			continue
 		}
 		targets = append(targets, &source)
-		revision = source.Report.Commit
-		commits[revision] = true
+		commits[source.Report.Commit] = true
 	}
-	if len(commits) <= 1 {
-		return revision, nil
+	if len(targets) == 0 {
+		return lastReported, nil
+	}
+	if len(commits) == 1 {
+		return targets[0].Report.Commit, nil
 	}
 
 	attempts := make(map[string]*dispatch.WorkflowAttempt, len(snapshot.Attempts))

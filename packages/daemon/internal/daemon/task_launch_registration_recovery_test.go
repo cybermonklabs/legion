@@ -370,14 +370,18 @@ func TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWh
 				t.Fatalf("the selected task has no launch (launch error %v): found %t, %v", launched, found, err)
 			}
 			failed, found, err := st.ReadClaim(ctx, launch.Claim)
-			if len(tc.inputs) != 0 && (failed.State != supervise.StateFailed || failed.Budgets.LaunchFailures != 0 ||
-				slices.ContainsFunc(tc.remedies, func(remedy string) bool { return !strings.Contains(failed.LastStartFailure, remedy) })) {
-				t.Fatalf("the unjoined check failed with claim %+v, want one refusal with a remedy and no launch charged", failed)
+			if err != nil || !found || len(rig.rt.CallsOf("Spawn")) != 0 {
+				t.Fatalf("the refused %s claim has state %s, found %t (%v), and %d process starts",
+					tc.role, failed.State, found, err, len(rig.rt.CallsOf("Spawn")))
 			}
-			if err != nil || !found || len(tc.inputs) == 0 && failed.State != supervise.StateExhausted || !strings.Contains(failed.LastStartFailure, tc.reason) ||
-				len(rig.rt.CallsOf("Spawn")) != 0 {
-				t.Fatalf("the launch of the %s task = %+v with %d spawns (launch error %v, found %t, %v); want it exhausted before any process with %q",
-					tc.role, failed, len(rig.rt.CallsOf("Spawn")), launched, found, err, tc.reason)
+			if len(tc.inputs) != 0 {
+				if failed.State != supervise.StateQueued || failed.Budgets.LaunchFailures != 0 || failed.LastStartFailure != "" {
+					t.Fatalf("the unjoined check claim is %s with %d launch failures and start failure %q, want it queued and uncharged",
+						failed.State, failed.Budgets.LaunchFailures, failed.LastStartFailure)
+				}
+			} else if failed.State != supervise.StateExhausted || !strings.Contains(failed.LastStartFailure, tc.reason) {
+				t.Fatalf("the unavailable %s claim is %s with start failure %q, want it exhausted with %q",
+					tc.role, failed.State, failed.LastStartFailure, tc.reason)
 			}
 			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 				t.Fatalf("observe the failed task launch: %v", err)
@@ -396,7 +400,8 @@ func TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWh
 				t.Fatal(err)
 			}
 			if notice.Role != claim.Role(tc.role) || notice.Failure == nil || notice.Failure.Cause != string(supervise.CauseLaunchRefused) ||
-				!strings.Contains(notice.Failure.StartFailure, tc.reason) || !strings.Contains(notice.Failure.Detail, tc.reason) {
+				!strings.Contains(notice.Failure.StartFailure, tc.reason) || !strings.Contains(notice.Failure.Detail, tc.reason) ||
+				slices.ContainsFunc(tc.remedies, func(remedy string) bool { return !strings.Contains(notice.Failure.Detail, remedy) }) {
 				t.Fatalf("the architect's notice = %+v with failure %+v, want the %s launch refused with %q", notice, notice.Failure, tc.role, tc.reason)
 			}
 		})

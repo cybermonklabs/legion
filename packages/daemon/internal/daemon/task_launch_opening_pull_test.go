@@ -157,6 +157,32 @@ func TestJoinedCheckLaunchUsesTheInputThatContainsTheOthers(t *testing.T) {
 	}
 }
 
+func TestCheckLaunchSelectsUndeliveredWorkWhenAnInputHasLanded(t *testing.T) {
+	t.Parallel()
+	const deliveredHead = "aaaa7ea4919b09d87d4eded8c9fd40ff2636f666"
+	const unmergedHead = "baaa7ea4919b09d87d4eded8c9fd40ff2636f666"
+	for _, tc := range []struct {
+		name, want   string
+		bIsDelivered bool
+	}{
+		{name: "one undelivered input", want: unmergedHead},
+		{name: "both inputs delivered", want: deliveredHead, bIsDelivered: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := dispatch.WorkflowSnapshot{Attempts: []dispatch.WorkflowAttempt{
+				{ID: "1", Task: "b", Delivered: tc.bIsDelivered, Report: &report.Receipt{Facts: report.Facts{Commit: unmergedHead}}},
+				{ID: "2", Task: "a", Delivered: true, Report: &report.Receipt{Facts: report.Facts{Commit: deliveredHead}}},
+			}}
+			check := dispatch.WorkflowAttempt{Definition: dispatch.WorkflowTask{ID: "review", Role: "reviewer"},
+				Inputs: []dispatch.WorkflowInput{{Attempt: "1", Attests: true}, {Attempt: "2", Attests: true}}}
+			got, err := taskLaunchBinding(snapshot, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "reviewer")
+			if err != nil || got.Revision != tc.want {
+				t.Fatalf("the review binds %q (%v), want %s", got.Revision, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestDefaultCheckLaunchWaitsForTheOpeningPullRequestHead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
