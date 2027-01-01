@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -29,10 +31,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).unsubscribeArtifactSessionV2,
 		Resource: "subscribers", Kind: core.KindItemForAPI, Key: "{session_id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
-		Shape: core.RouteShape{Status: http.StatusAccepted, Response: core.UnsubscribeAnswer{}},
+		Shape: core.RouteShape{Status: http.StatusAccepted, Response: conversationkit.UnsubscribeAnswer{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI, SessionPath: "session_id",
-		IDs:         core.V2DocumentIDs(),
-		Refusals:    core.UnsubscribeRefusals(core.ProjectDocumentRefusals(core.UndeclaredKeyRefusal, core.UnsubscribeUnprovenRefusal, core.DocumentDeletedRefusal)...),
+		IDs:         documentkit.V2DocumentIDs(),
+		Refusals:    core.UnsubscribeRefusals(core.ProjectDocumentRefusals(core.UndeclaredKeyRefusal, conversationkit.UnsubscribeUnprovenRefusal, core.DocumentDeletedRefusal)...),
 		RefusalForm: core.RefusalProblem,
 	}
 })

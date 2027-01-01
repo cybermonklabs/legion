@@ -10,8 +10,11 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -172,8 +175,8 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
-	startup.meaningVectorResidency = core.NewMeaningVectorResidency()
-	core.RegisterMeaningGraphMisses(met, startup.meaningVectorResidency)
+	startup.meaningVectorResidency = searchkit.NewMeaningVectorResidency()
+	searchkit.RegisterMeaningGraphMisses(met, startup.meaningVectorResidency)
 	slog.Info("dispatch: session copies on Dispatch's own form", "enabled", bool(boot.SessionCopyForm))
 	if keepWarm != nil {
 		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
@@ -230,7 +233,7 @@ func (startup *startupState) configureRuntime() {
 	built.Metrics = met
 	shares := accesslog.NewShares(met, clock.Real())
 	built.Shares = shares
-	api.RegisterGitHubCalls(met, gitHubCalls)
+	github.RegisterGitHubCalls(met, gitHubCalls)
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
@@ -337,8 +340,8 @@ func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
 
 // postsDeps is what the API needs to send comments and messages, and to take the replies to them. A process
 // without the worker role has no role sender, and still takes the replies to what the role service sent.
-func (state *startupState) postsDeps() api.PostsDepsInput {
-	return api.PostsDepsInput{
+func (state *startupState) postsDeps() conversations.PostsDepsInput {
+	return conversations.PostsDepsInput{
 		AgentPublisher: state.agentPublisher, SessionCopyForm: state.boot.SessionCopyForm,
 		RoleSender: state.roleSender, RolesAtService: state.boot.RoleDelivery == roleDeliveryService,
 	}

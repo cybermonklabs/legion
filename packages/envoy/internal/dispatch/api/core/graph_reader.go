@@ -3,7 +3,7 @@ package core
 import (
 	"context"
 	"errors"
-	"fmt"
+
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-var errSearchWithoutViewer = errors.New("search: caller's viewer was not resolved")
-
-func requireSearchViewer(viewer model.Viewer) error {
-	if viewer.Open == viewer.Restricted {
-		return errSearchWithoutViewer
-	}
-	return nil
-}
 
 func (s *Server) ActingReader(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	actor, _, ok := s.AdmittedCaller(w, r)
@@ -44,35 +35,12 @@ func (s *Server) ActingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 	return actor, viewer, true
 }
 
-func (s *Server) ReadsProjectOf(w http.ResponseWriter, r *http.Request, resolve ProjectResolver, missing error) bool {
-	_, viewer, ok := s.ActingViewer(w, r)
-	if !ok {
-		return false
-	}
-	stop := AuthTimeOf(r.Context()).Span()
-	project, _, err := resolve(r.Context(), s.Deps.Store.Pool, r)
-	stop()
-	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
-		return false
-	}
-	if project == "" || !viewer.Reads(project) {
-		s.WriteHandlerError(w, r, missing)
-		return false
-	}
-	return true
-}
-
 func (s *Server) CallerViewer(r *http.Request) (model.Viewer, error) {
 	caller, _, ok := AdmittedCallerOf(r)
 	if !ok {
 		return model.Viewer{}, ErrNoAdmittedCaller
 	}
 	return s.ViewerAt(r.Context(), caller)
-}
-
-func (s *Server) RequestCredentialArgument(r *http.Request) ([]byte, error) {
-	return CredentialArgumentIn(r.Context())
 }
 
 // CredentialArgumentIn is access.CredentialArgument of the caller that the request of ctx admitted.

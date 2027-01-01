@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,7 +24,7 @@ type searchBootConfig struct {
 	SearchOneListRestricted  bool
 	MeaningVectorsFillPacing search.FillPacing
 	MeaningGraphBuild        store.GraphBuildBudget
-	MeaningVectorPrewarm     core.MeaningVectorPrewarm
+	MeaningVectorPrewarm     searchkit.MeaningVectorPrewarm
 	SearchCoverageWindow     embedqueue.CoverageWindow
 }
 
@@ -72,8 +72,8 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 		return 0, nil
 	}
 	value, err := time.ParseDuration(raw)
-	if err != nil || value <= 0 || value >= core.SearchStatementBound {
-		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, core.SearchStatementBound)
+	if err != nil || value <= 0 || value >= searchkit.SearchStatementBound {
+		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, searchkit.SearchStatementBound)
 	}
 	return value, nil
 }
@@ -95,7 +95,7 @@ func meaningVectorsFillPacing(env settingValues, problems *settingProblems) sear
 	pacing := search.DefaultMeaningVectorsPacing
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
 		duty, err := strconv.ParseFloat(raw, 64)
-		if err != nil || !(duty >= api.FillMinDuty && duty <= 1) {
+		if err != nil || !(duty >= search.FillMinDuty && duty <= 1) {
 			problems.invalid("DISPATCH_MEANING_FILL_DUTY", fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw))
 		} else {
 			pacing.Duty = duty
