@@ -54,7 +54,7 @@ func TestLandingConflictExceptionKeepsGitHubChecksAndReviews(t *testing.T) {
 		if got := w.g.merges(); len(got) != 0 || w.g.check(p.Head) == "success" {
 			t.Fatalf("with ci-ok only on the test merge, merges = %v and posts = %v", got, w.g.posts())
 		}
-		if got := departures(t, w.stagingRig, w.staging)[1]; got.reason != mergebot.LeftNotReady || got.test != "member #1 is not ready: check_not_passed: ci-ok" {
+		if got := departures(t, w.stagingRig, w.staging)[1]; got.reason != mergebot.LeftNotReady || got.test != "member #1 is not ready: ci_ok_not_passed" {
 			t.Fatalf("departure = %+v, want the missing ci-ok on the tested head", got)
 		}
 	})
