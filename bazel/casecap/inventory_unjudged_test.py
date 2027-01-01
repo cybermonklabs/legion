@@ -82,13 +82,21 @@ def inventory(words):
 
 
 # A stand-in for Bazel: the query of the change base's rule graph (a --batch query) writes its PID and
-# holds, with IGNORE_TERM set deaf to SIGTERM, and with SPAWN_ON_TERM set it starts a new process on
-# SIGTERM and ends. The tree's own query waits until that one runs, then fails, or with HOLD_HEAD set
-# holds too, with HEAD_IGNORE_TERM also set deaf to SIGTERM.
+# holds, with IGNORE_TERM set deaf to SIGTERM, with SPAWN_ON_TERM set it starts a new process on
+# SIGTERM and ends, and with END_AFTER_REMOVAL set it ends on SIGTERM once SLOW_RM has found a
+# worktree, or 2 s after it. The tree's own query waits until that one runs, then fails, or with
+# HOLD_HEAD set holds too, with HEAD_IGNORE_TERM also set deaf to SIGTERM.
 STAND_IN = """#!/usr/bin/env bash
 marks=$STAND_IN_MARKS
 case " $* " in
   *" --batch "*" query "*)
+    if [[ -n ${END_AFTER_REMOVAL:-} ]]; then
+      trap 'for _ in $(seq 20); do [[ -e $marks/removed-a-worktree ]] && break; sleep 0.1; done; exit 143' TERM
+      sleep 60 &
+      echo $! > "$marks/base.pid.partial"; mv "$marks/base.pid.partial" "$marks/base.pid"
+      wait
+      exit 0
+    fi
     if [[ -n ${SPAWN_ON_TERM:-} ]]; then
       trap 'sleep 60 & echo $! > "$marks/late.pid"; exit 0' TERM
       sleep 60 &
@@ -125,6 +133,35 @@ class Library:
 
 load = ctypes.CDLL
 ctypes.CDLL = lambda *args, **kwargs: Library(load(*args, **kwargs))
+"""
+
+
+# An rm that removes a git worktree as slowly as a loaded machine can: of each directory it is given,
+# it takes a worktree's .git file first, marks that it found one, and takes the rest once git has
+# dropped the worktree, or after 6 s.
+SLOW_RM = """#!/usr/bin/env bash
+held=()
+for arg; do
+  for git_file in "$arg"/*/.git "$arg"/*/*/.git; do
+    if [[ -f $git_file ]]; then
+      read -r gitdir < "$git_file"
+      held+=("${gitdir#gitdir: }")
+      REAL_RM -f -- "$git_file"
+    fi
+  done
+done
+if (( ${#held[@]} > 0 )); then
+  : > "$STAND_IN_MARKS/removed-a-worktree"
+  for _ in $(seq 60); do
+    left=
+    for gitdir in "${held[@]}"; do
+      if [[ -e $gitdir ]]; then left=1; fi
+    done
+    [[ -n $left ]] || break
+    sleep 0.1
+  done
+fi
+exec REAL_RM "$@"
 """
 
 
@@ -202,6 +239,14 @@ class EarlyBaseGraphTest(TestCase):
             time.sleep(0.2)
         self.assertEqual([str(path) for path in pid_files if alive(path)], [])
         self.assertEqual(self.worktrees(), [f"worktree {Path(self.root).resolve()}"])
+
+    def slow_removal(self):
+        """The environment in which rm is SLOW_RM and the base graph query ends on SIGTERM once it has
+        found a worktree."""
+        tools = self.enterContext(TemporaryDirectory())
+        Path(tools, "rm").write_text(SLOW_RM.replace("REAL_RM", shutil.which("rm", path=self.env["PATH"])))
+        Path(tools, "rm").chmod(0o755)
+        return {**self.env, "PATH": f"{tools}:{self.env['PATH']}", "END_AFTER_REMOVAL": "1"}
 
     def test_a_failed_query_of_the_tree_ends_the_early_query_and_removes_its_worktree(self):
         # The early query ignores SIGTERM, so only SIGKILL after the grace ends it.
@@ -300,6 +345,47 @@ class EarlyBaseGraphTest(TestCase):
         stderr = inventory.communicate(timeout=60)[1]
         self.assertIn("PR_SET_PDEATHSIG", stderr)
         self.assert_nothing_left([self.marks / "base.pid"], 10)
+
+    def test_a_signal_removes_the_scratch_only_after_the_early_query_removed_its_worktree(self):
+        inventory = subprocess.Popen(["bash", "bazel/test-inventory.sh", "--rules", "rules.jsonl"], cwd=self.root,
+                                     env=self.slow_removal(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                     text=True, start_new_session=True)
+        deadline = time.monotonic() + 60
+        while not alive(self.marks / "base.pid") and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(alive(self.marks / "base.pid"))
+        os.killpg(inventory.pid, signal.SIGTERM)
+        stderr = inventory.communicate(timeout=60)[1]
+        self.assertEqual(inventory.returncode, -signal.SIGTERM, stderr[-2000:])
+        self.assert_nothing_left([self.marks / "base.pid"], 10)
+        self.assertFalse(Path(self.marks, "removed-a-worktree").exists(),
+                         "the inventory's shell removed its scratch while a worktree was in it")
+
+    def test_a_signal_to_the_shell_alone_ends_the_early_query_too(self):
+        inventory = subprocess.Popen(["bash", "bazel/test-inventory.sh", "--rules", "rules.jsonl"], cwd=self.root,
+                                     env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                     start_new_session=True)
+        deadline = time.monotonic() + 60
+        while not alive(self.marks / "base.pid") and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(alive(self.marks / "base.pid"))
+        os.kill(inventory.pid, signal.SIGTERM)
+        stderr = inventory.communicate(timeout=30)[1]
+        self.assertEqual(inventory.returncode, -signal.SIGTERM, stderr[-2000:])
+        self.assert_nothing_left([self.marks / "base.pid"], 10)
+
+    def test_a_signal_to_the_shell_alone_ends_the_tree_query_too(self):
+        inventory = subprocess.Popen(["bash", "bazel/test-inventory.sh"], cwd=self.root,
+                                     env={**self.env, "HOLD_HEAD": "1"}, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE, text=True, start_new_session=True)
+        deadline = time.monotonic() + 60
+        while not (alive(self.marks / "base.pid") and alive(self.marks / "head.pid")) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(alive(self.marks / "base.pid") and alive(self.marks / "head.pid"))
+        os.kill(inventory.pid, signal.SIGTERM)
+        stderr = inventory.communicate(timeout=30)[1]
+        self.assertEqual(inventory.returncode, -signal.SIGTERM, stderr[-2000:])
+        self.assert_nothing_left([self.marks / "base.pid", self.marks / "head.pid"], 10)
 
 
 class InventoryTest(TestCase):

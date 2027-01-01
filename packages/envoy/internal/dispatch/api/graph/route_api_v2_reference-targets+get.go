@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/reference-targets", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/reference-targets", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/reference-targets"),
 		Description: fmt.Sprintf("What many dispatch:// references point at, in one read: ref=<dispatch ref> once per "+
 			"reference, at most %d of them; more than that is 400 CAP_EXCEEDED naming the cap. One member per ref in "+
@@ -53,9 +54,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"not hold is not gone and has the name \"\", whether the newest version holds it or not. "+
 			"This answers no edges: GET /api/v2/references reads one node's edges.", graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax),
 		Handler:  (&Server{Server: s}).listReferenceTargetsV2,
-		Resource: "reference-targets", Kind: core.KindCollectionForAPI,
+		Resource: "reference-targets", Kind: routing.KindCollection,
 		Query:    referenceTargetsV2Query{},
-		List:     core.ListBoundsForAPI{Default: graphkit.ReferenceTargetsMax, Max: graphkit.ReferenceTargetsMax},
+		List:     routing.ListBounds{Default: graphkit.ReferenceTargetsMax, Max: graphkit.ReferenceTargetsMax},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ReferenceTarget]{}},
 		Refusals: core.ListRefusals(referenceInvalidRefusal, core.ValuePastBoundRefusal, core.DocumentServiceDownRefusal),
 	}

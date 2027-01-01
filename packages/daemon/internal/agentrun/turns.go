@@ -440,6 +440,7 @@ func (h handler) Update(update acpclient.Update) {
 	defer h.reading.Unlock()
 	h.mu.Lock()
 	if h.own(update) {
+		h.worksWith(update)
 		h.calls.read(update, h.session == nil)
 		if t := h.turn; t != nil && t.kind == journal.KindCompact {
 			t.compacting.read(update)

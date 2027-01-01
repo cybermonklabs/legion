@@ -182,6 +182,17 @@ So a rerun that the record lacks is a difference, also where it ended as the run
 A result that only one side has is a difference too.
 So is a result that the record does not know for certain: the line then names the gap, such as `unresolved` or `suite_short`, or `unread` for a head of which the record holds no check.
 A suite that is still running at GitHub too is no difference, also where it has no check run yet, such as that of a workflow that waits for an approval.
+
+GitHub's list (`statusCheckRollup`) leaves out every check of a workflow run that was started by hand (`workflow_dispatch`), and the record keeps them.
+So a check of such a run that only the record has is no difference.
+It is one where GitHub has completed the suite and the record still has the check as not completed.
+A gap of such a check is a difference too, and the check then also counts as not compared.
+The run prints how many it did not compare at a head:
+
+```
+ci-backfill: not compared: <owner/name> #<number> <sha>: <m> checks of runs started by hand
+```
+
 The run reads each head that differs once more a minute later, from both sides, because its event can still be on the way, and prints only what differs then:
 
 ```
@@ -211,7 +222,7 @@ Then it prints what the delivery receipts say was lost since the latest activati
 The last line counts the heads:
 
 ```
-ci-backfill: compared: <n> heads read, <e> heads equal, <r> of them with a suite running now, <d> heads different, <u> heads GitHub did not answer, <c> GitHub calls
+ci-backfill: compared: <n> heads read, <e> heads equal, <r> of them with a suite running now, <d> heads different, <u> heads GitHub did not answer, <m> checks of runs started by hand not compared, <c> GitHub calls
 ```
 
 A head that was not read is named, counts among the heads that GitHub did not answer, and never counts as equal.

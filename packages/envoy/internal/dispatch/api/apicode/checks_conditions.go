@@ -6,7 +6,7 @@ var (
 )
 
 var (
-	ResultMissing = Condition{"result missing"}
+	ResultMissing = shared("result missing", ResultNotFound)
 )
 
 var (
@@ -68,7 +68,9 @@ var (
 
 var (
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
-	CIVerificationNotFound     = Condition{"ci verification context or head not found"}
+	// CIVerificationNotFound is an issue of GET /api/v2/ci-verification that the caller may not see,
+	// one whose repository is not the repository the request names, or a head with no CI record.
+	CIVerificationNotFound = Condition{"ci verification context or head not found"}
 )
 
 // The conditions of POST /api/v2/results, which takes a result of one kind: a CI run's test report
