@@ -755,6 +755,9 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 			t.Fatalf("the two-replica store was reset, but Options.Migrations is %d, so whether its first migration applies every one is unknown", s.migrations)
 		}
 		mark = s.markServers(t)
+		serviceReplicaRequest(t, s.servers[1].Name, "kill", "SIGKILL")
+		serviceReplicaRequest(t, s.servers[1].Name, "start", "")
+		awaitServiceReplica(t, s.servers[1])
 	}
 	client := s.Client(Schema)
 	if s.ownDDLWait {
