@@ -12,14 +12,14 @@ func TestTokenJSONTracksMarksButNotIdentityOrServerState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse base: %v", err)
 	}
-	baseToken, err := base.TokenJSON()
+	baseToken, err := EncodeTokenJSON(base, nil)
 	if err != nil {
 		t.Fatalf("token base: %v", err)
 	}
 
 	identityOnly := cloneNode(base)
 	identityOnly.Children[0].Attrs.BlockID = Some("moved-decision")
-	identityToken, err := identityOnly.TokenJSON()
+	identityToken, err := EncodeTokenJSON(identityOnly, nil)
 	if err != nil {
 		t.Fatalf("token identity: %v", err)
 	}
@@ -29,7 +29,7 @@ func TestTokenJSONTracksMarksButNotIdentityOrServerState(t *testing.T) {
 
 	serverState := cloneNode(base)
 	serverState.Children[0].Attrs.Block["state"] = "answered"
-	serverToken, err := serverState.TokenJSON()
+	serverToken, err := EncodeTokenJSON(serverState, nil)
 	if err != nil {
 		t.Fatalf("token server state: %v", err)
 	}
@@ -40,7 +40,7 @@ func TestTokenJSONTracksMarksButNotIdentityOrServerState(t *testing.T) {
 	marked := cloneNode(base)
 	text := marked.Children[0].Children[0].Children[0]
 	text.Marks = []Mark{{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("comment-1"), By: Some("user:alice")}}}}
-	markedToken, err := marked.TokenJSON()
+	markedToken, err := EncodeTokenJSON(marked, nil)
 	if err != nil {
 		t.Fatalf("token marked: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestTokenJSONIsWhatEncodingJSONMakesOfTheRepresentation(t *testing.T) {
 		Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("comment-1"), By: Some("user:alice")}, carried: carriedAttrs{"weight": 1.5, "tags": []string{"a", "<b>"}}}},
 	)
 	for name, tree := range map[string]*Node{"a parsed document": parsed, "a document with marks": marked} {
-		got, err := tree.TokenJSON()
+		got, err := EncodeTokenJSON(tree, nil)
 		if err != nil {
 			t.Fatalf("%s: token: %v", name, err)
 		}

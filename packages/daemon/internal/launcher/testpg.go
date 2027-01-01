@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/volumestat"
 )
@@ -195,30 +196,47 @@ func killGroupAtBound(cmd *exec.Cmd) {
 	}
 }
 
+type testPGTimeout struct {
+	command string
+	bound   time.Duration
+}
+
+func (e *testPGTimeout) Error() string {
+	return fmt.Sprintf("%s %s did not finish within %s", testPGProgram, e.command, e.bound)
+}
+
 func runTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard, run testPGRun) error {
 	pg := cfg.testPG.withDefaults()
 	bounded, cancel := pg.clock.WithTimeout(ctx, run.bound)
 	defer cancel()
 	out, _ := log.writers(testPGProgram)
-	cmd := exec.CommandContext(bounded, pg.program, run.command)
-	cmd.WaitDelay = time.Second
-	if run.group {
-		killGroupAtBound(cmd)
+	build := func() *exec.Cmd {
+		cmd := exec.CommandContext(bounded, pg.program, run.command)
+		cmd.WaitDelay = time.Second
+		if run.group {
+			killGroupAtBound(cmd)
+		}
+		cmd.Env = append(append(append(os.Environ(), pg.env...),
+			TestPGVariable+"="+pg.dsn,
+			testPGDirVariable+"="+testPGDir(cfg.RolesDir),
+			testPGLogVariable+"="+testPGLog(cfg.RolesDir),
+		), run.env...)
+		cmd.Stdout, cmd.Stderr = out, out
+		return cmd
 	}
-	cmd.Env = append(append(append(os.Environ(), pg.env...),
-		TestPGVariable+"="+pg.dsn,
-		testPGDirVariable+"="+testPGDir(cfg.RolesDir),
-		testPGLogVariable+"="+testPGLog(cfg.RolesDir),
-	), run.env...)
-	cmd.Stdout, cmd.Stderr = out, out
-	pid, err := guard.start(cmd)
+	cmd, done, err := procgroup.StartFresh(build, func(cmd *exec.Cmd) (func(), error) {
+		pid, err := guard.start(cmd)
+		return func() { guard.done(pid) }, err
+	}, func(err error) {
+		log.linef("launcher: test database: start %s %s: %v", testPGProgram, run.command, err)
+	})
 	if err != nil {
 		return fmt.Errorf("start %s %s: %w", testPGProgram, run.command, err)
 	}
-	defer guard.done(pid)
+	defer done()
 	if err := cmd.Wait(); err != nil {
 		if bounded.Err() != nil && ctx.Err() == nil {
-			return fmt.Errorf("%s %s did not finish within %s", testPGProgram, run.command, run.bound)
+			return &testPGTimeout{command: run.command, bound: run.bound}
 		}
 		return fmt.Errorf("%s %s: %w", testPGProgram, run.command, err)
 	}

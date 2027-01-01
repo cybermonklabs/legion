@@ -51,7 +51,7 @@ func TestACoveredFanoutNumberNeverNotesAnotherGap(t *testing.T) {
 	finished := ListEntry{LogID: "l", Number: 2, WriteID: "old", Count: 2, Kind: "list"}
 	for _, number := range []uint64{5, 10, 12} {
 		wanted := &WholeWanted{Above: LogPosition{"l", 12}, Since: 77}
-		got := ReconcileList(ReconcileFacts{LogID: "l", Finished: &finished, Newest: &finished, NewestRead: true, WholeWanted: wanted, Row: LogPosition{"l", number}, RowID: "lost", Fanout: LogPosition{"l", number}, RecordsCurrent: true, RowKnown: true, AllSlicesPlaced: true, Now: 99})
+		got := ReconcileList(ReconcileFacts{LogID: "l", Finished: &finished, Newest: &finished, NewestRead: true, WholeWanted: wanted, NotedListLost: 12, Row: LogPosition{"l", number}, RowID: "lost", Fanout: LogPosition{"l", number}, RecordsCurrent: true, RowKnown: true, AllSlicesPlaced: true, Now: 99})
 		if got.Gap || got.WholeWanted == nil || !reflect.DeepEqual(got.WholeWanted, wanted) {
 			t.Fatalf("covered row %d noted another gap: %+v", number, got)
 		}
