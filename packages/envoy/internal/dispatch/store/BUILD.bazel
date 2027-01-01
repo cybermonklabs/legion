@@ -42,8 +42,10 @@ _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 _TABLE_CLASSES = [
     "TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo",
     "TestARestampTakesRowsInTheOrderOfTheServersStatements",
+    "TestATableStatementIsRefused",
     "TestEveryTableIsClassedForRowSecurity",
     "TestEveryTableStatesItsClass",
+    "TestEveryTableStatesWhatItHolds",
     "TestEveryTableStatesWhereItsProtectionComesFrom",
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
@@ -129,6 +131,7 @@ go_test(
         "sqlfunctions_generated.go",  # keep
         ":files_migrations_any",  # keep
         ":table_classes.txt",  # keep
+        ":table_statements.txt",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep

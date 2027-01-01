@@ -523,6 +523,14 @@ Add new relation names, remove names that leave the schema, and update the class
 `TestEveryTableStatesItsClass` compares the file with the schema.
 If you do not know the class, write `open`: the test passes, and a comment on #14294 tells those who decide it.
 
+**A migration that adds or drops a table changes that table's line in `table_statements.txt`.**
+Each line says in one sentence what its table holds, and no two tables hold the same thing.
+Before you add a table, look in that file for one that already holds it.
+A new table's line names the nearest table and why that one cannot hold this, or the table that it replaces.
+A table that will go says what ends it and which issue deletes it.
+`TestEveryTableStatesWhatItHolds` compares the file with the schema; the head of the file gives the form of a line.
+The test compares words, so only a reader can see that two sentences mean one thing.
+
 **A migration that adds a column or a table grants the read role the columns it may read.**
 The read role `dispatch_reader` reads by column, and only the columns a migration grants it by name (`20261224052013_dispatch_reader_columns`); a deployment makes its operators' read-only login a member.
 A column a migration adds, and a table or a view it makes, are unreadable to the role until a migration grants them: write `grant select (<column>, ...) on <table> to dispatch_reader;` in the migration that adds them.

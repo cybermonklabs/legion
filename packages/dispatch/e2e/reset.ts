@@ -187,11 +187,9 @@ const tables = [
   "github_snippet_files",
   "github_snippet_refs",
   "github_read_claims",
-  "pull_request_attribution_moves",
   "pull_request_commit_read_heads",
   "pull_request_link_reads",
   "pull_request_moves_owed",
-  "pull_request_reads_owed",
   "pull_request_reviews",
   "pull_request_window_checks",
   "pull_request_window_facts",
@@ -508,11 +506,6 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "the singleton that migration inserts to track the attempt key fill. Readiness requires this row to say the fill is done",
   },
-  search_builtin_ranking: {
-    class: "server",
-    reason:
-      "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
-  },
   anchor_artifact_spelling_fill: {
     class: "server",
     reason:
@@ -611,11 +604,6 @@ const kept: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
-  },
-  word_records_cursor: {
-    class: "server",
-    reason:
-      "the reader's words job's cursor (migration 20261119050003_word_questions): its one row is the migration's own, and no server of this harness runs the job",
   },
   // kept for one release: one-source-ref-repair
   refs_one_source_seed_cursor: {

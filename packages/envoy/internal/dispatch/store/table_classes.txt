@@ -323,7 +323,6 @@ project_rank_orders project content
 project_repository_ids open repositories
 project_role_holder_marks project content
 projects project content
-pull_request_attribution_moves link repositories
 pull_request_closes server repositories
 pull_request_commit_read_heads server repositories
 pull_request_deploys server repositories
@@ -332,7 +331,6 @@ pull_request_former_heads link repositories
 pull_request_heads link repositories
 pull_request_link_reads link repositories
 pull_request_moves_owed server repositories
-pull_request_reads_owed link repositories
 pull_request_reviews link repositories
 pull_request_serving_window_checks open repositories
 pull_request_texts server repositories
@@ -375,7 +373,6 @@ request_keys server content
 route_roster owned content
 route_roster_session_projects server content
 schema_migrations none issues
-search_builtin_ranking server content
 search_coverage_counts server content
 search_coverage_deltas server content
 search_coverage_issues project content
@@ -442,7 +439,6 @@ user_issue_state project content
 user_sessions none issues
 user_threads project content
 word_questions link content
-word_records_cursor server content
 workflow_launch_task_texts project repositories
 workflow_merge_inclusions open repositories
 workflow_nodes owned repositories
