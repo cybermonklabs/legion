@@ -318,7 +318,7 @@ func owedItems(steps []DesignStep, gates map[DesignStep]DesignGate, told DesignT
 		}
 		item := NewsItem{Step: step, ArtifactID: gate.ArtifactID, To: *gate.ApprovedVersion}
 		if took, known := told.Took(step); known {
-			if took >= item.To {
+			if took > item.To {
 				continue
 			}
 			item.From = new(took)
