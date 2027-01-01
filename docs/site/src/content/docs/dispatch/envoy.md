@@ -1731,7 +1731,8 @@ An earlier broker still lets a daemon at `-` read `legion-go-<project>-github`.
 An earlier daemon can open that consumer at its start, or read the info of `ENVOY_NOTIFICATIONS`.
 At `-`, a broker of `legion-envoy-v74.0.0` or later refuses it the consumer, and one whose scoped grant does not hold `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` refuses it the info too.
 A daemon that is refused either does not start, so upgrade the daemon before the broker.
-Before a daemon goes back to an earlier release, restore its entry to `*`.
+With `role_service: true`, the daemon starts only with `scoped_nats_intake: true` and its own service token, and its error names the setting that is missing: only a `daemon/-/-` entry lets it send to the role service.
+So to bring a daemon back to an earlier release, first take `role_service` out of its `legion.yaml`, then set its entry to `daemon/-/*`, then bring the daemon back.
 
 Where the daemon already runs on the hub, keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release.
 Once it runs with the new calls, and the broker runs an Envoy release that lists each consumer of that daemon release, switch the broker entry to `-` and restart the daemon to replace its existing grants.
