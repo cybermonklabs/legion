@@ -18,7 +18,15 @@ if (($# == 0)); then
 fi
 package=$(cd -- "$(dirname -- "$0")/.." && pwd)
 config=$package/../../bazel/clickhouse
-clickhouse=${CLICKHOUSE:-$(command -v clickhouse)}
+clickhouse=${CLICKHOUSE:-$(command -v clickhouse || true)}
+if [[ -z $clickhouse ]]; then
+  echo "$0: no clickhouse on PATH: put it there, or set CLICKHOUSE to its path" >&2
+  exit 2
+fi
+if [[ ! -x $clickhouse ]]; then
+  echo "$0: $clickhouse (CLICKHOUSE or PATH) is not an executable file" >&2
+  exit 2
+fi
 dir=$(mktemp -d "${TMPDIR:-/tmp}/activity-clickhouse.XXXXXX")
 server=
 stop() {
