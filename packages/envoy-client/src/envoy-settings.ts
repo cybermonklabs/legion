@@ -118,6 +118,7 @@ export type EnvoyInbound =
       readonly natsServersSetting: string;
       readonly natsCredential: NatsCredential;
       readonly nativeServers?: NatsServers | undefined;
+      readonly nativeServersLeftOut?: string | undefined;
     }
   | { readonly relaySetting: string; readonly relayCredential: RequestCredential }
   | { readonly off: string; readonly noSessionNamed?: true };
@@ -194,22 +195,20 @@ function natsServers(
   return urls.length > 0 ? { urls, setting: `envoy.${list.field} in ${filePath}` } : undefined;
 }
 
-function requireFileServers(
+function otherServers(
   env: EnvoyEnvironment,
   section: EnvoyFileSettings,
   filePath: string,
   list: ServerList,
   remedy: string
-): void {
+): string | undefined {
   const { variable, field } = list;
   const named = new Set(namedServers(env, list).map(natsServerKey));
-  if (named.size === 0) return;
+  if (named.size === 0) return undefined;
   const servers = new Set((section[field] ?? []).map(natsServerKey));
-  if (named.size !== servers.size || ![...named].every((server) => servers.has(server))) {
-    throw new Error(
-      `${variable} names other servers than ${filePath}'s envoy.${field}; set ${remedy} for them`
-    );
-  }
+  return named.size === servers.size && [...named].every((server) => servers.has(server))
+    ? undefined
+    : `${variable} names other servers than ${filePath}'s envoy.${field}; set ${remedy} for them`;
 }
 
 async function natsSeed(
@@ -219,7 +218,8 @@ async function natsSeed(
 ): Promise<NatsSeed | undefined> {
   const fromEnvironment = await natsSeedFromEnvironment(env);
   if (fromEnvironment !== undefined || section.natsSeed === undefined) return fromEnvironment;
-  requireFileServers(env, section, filePath, RELAY_LIST, "NATS_NKEY_SEED_FILE");
+  const refusal = otherServers(env, section, filePath, RELAY_LIST, "NATS_NKEY_SEED_FILE");
+  if (refusal !== undefined) throw new Error(refusal);
   return {
     value: await fileValue(section.natsSeed, "envoy.natsSeed", filePath, env),
     source: `envoy.natsSeed in ${filePath}`,
@@ -255,11 +255,11 @@ async function natsCredential(
   }
   if (auth?.value !== "broker") return { kind: "none" };
   const credential = sessionBrokerNatsCredential(env, session, auth.source);
-  if (named === undefined) {
-    for (const list of [RELAY_LIST, NATIVE_LIST]) {
-      requireFileServers(env, section, filePath, list, "NATS_AUTH=broker");
-    }
-  }
+  const refusal =
+    named === undefined
+      ? otherServers(env, section, filePath, RELAY_LIST, "NATS_AUTH=broker")
+      : undefined;
+  if (refusal !== undefined) throw new Error(refusal);
   return credential;
 }
 
@@ -409,17 +409,19 @@ export async function envoySettings(
   } else if (relayServers === undefined) inbound = { off: NO_NATS_SERVER };
   else {
     try {
+      const brokerOnly = codexThread !== undefined;
+      const natsAccess = await natsCredential(env, section, config.path, session, brokerOnly);
+      const isFilesBroker =
+        natsAccess.kind === "broker" && !brokerOnly && nonEmpty(env.NATS_AUTH) === undefined;
+      const nativeServersLeftOut = isFilesBroker
+        ? otherServers(env, section, config.path, NATIVE_LIST, "NATS_AUTH=broker")
+        : undefined;
       inbound = {
         natsUrls: relayServers.urls,
         natsServersSetting: relayServers.setting,
-        natsCredential: await natsCredential(
-          env,
-          section,
-          config.path,
-          session,
-          codexThread !== undefined
-        ),
-        nativeServers,
+        natsCredential: natsAccess,
+        nativeServers: nativeServersLeftOut === undefined ? nativeServers : undefined,
+        nativeServersLeftOut,
       };
     } catch (error) {
       inbound =

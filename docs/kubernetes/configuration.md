@@ -560,7 +560,7 @@ The refusal names the key, or a `nats_urls` entry by its position, and quotes no
 `native_nats_urls` is optional, and each of its entries has the form and the checks of a `nats_urls` entry.
 It lists the NATS servers that a pod's Envoy client connects to when the Envoy listener puts the session on the native path, and every pod receives it as `ENVOY_NATIVE_NATS_URL`.
 The daemon itself connects to the servers of `nats_urls` alone, so where one set of servers carries both paths, name it in both keys.
-Without the key the variable is not set, and every agent stays on the servers of `nats_urls`.
+Without the key the variable is not set, and an agent has servers for the native path only where its own `envoy.json` names them (`envoy.nativeNatsUrls`).
 A `runtime.kubernetes.plugins` http(s) source refuses an `@` in its query, in its fragment, or in any path segment other than the plugins' scope `@sjawhar`, which a registry tarball URL holds as a segment of its own (`/@sjawhar/pi-legion/-/pi-legion-<v>.tgz`, Artifactory's `/api/npm/<repo>/@sjawhar/…`, GitHub Packages' `/download/@sjawhar/…`), naming the key alone.
 The fragment and the path are read decoded, so a `%40` in either counts as an `@`; the query is read as written, so a `%40` there loads, and it is no userinfo for a credential to land in.
 A credential pasted as the URL's user lands there when it holds a `/`, `?` or `#`: write it percent-encoded (`%2F`, `%3F`, `%23`); an `@` the path itself holds outside the scope, remove.

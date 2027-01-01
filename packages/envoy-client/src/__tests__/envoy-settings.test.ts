@@ -845,25 +845,32 @@ describe("which inbound a session takes", () => {
     expect(await serversFor({ ENVOY_NATS_URL: "" })).toBeUndefined();
   });
 
-  test("a file that asks for the broker's token gives it to no other native server, and the refusal shows no address", async () => {
-    const file = {
-      envoy: {
-        natsAuth: "broker",
-        natsUrls: ["nats://relay.internal.example:4222"],
-        nativeNatsUrls: ["wss://native.internal.example"],
-      },
+  test("a file that asks for the broker's token gives it to no other native server: that list alone is left out, and the start notice shows no address", async () => {
+    const relay = ["nats://relay.internal.example:4222"];
+    const native = ["wss://native.internal.example"];
+    const startWith = async (named: string, nativeNatsUrls?: readonly string[]) => {
+      const file = path.join(tempDir(), "envoy.json");
+      const envoySection = { natsAuth: "broker", natsUrls: relay, nativeNatsUrls };
+      writeFileSync(file, JSON.stringify({ envoy: envoySection }));
+      const env = { ...pod(), ENVOY_NATIVE_NATS_URL: named };
+      const options = { cwd: tempDir(), session: "ses_a" };
+      const { envoy, notice } = await sessionSettings({ path: file, error: null }, env, options);
+      const servers = envoy.enabled ? pathServers(envoy.inbound) : undefined;
+      return { relay: servers?.relay.urls, native: servers?.native?.urls, notice: notice ?? "" };
     };
-    const inboundWith = async (named: string) =>
-      (await settings({ ...pod(), ENVOY_NATIVE_NATS_URL: named }, file)).resolved.inbound;
     const same = "wss://native.internal.example:443/";
-    expect(pathServers(await inboundWith(same))?.native?.urls).toEqual([same]);
+    const alike = await startWith(same, native);
+    expect(alike).toMatchObject({ relay, native: [same] });
+    expect(alike.notice).not.toContain("ENVOY_NATIVE_NATS_URL");
     const secret = fixtureSecret("nats");
-    const other = await inboundWith(`nats://${secret}@other.internal.example:4222`);
-    expect(pathServers(other)).toBeUndefined();
-    const refusal = "off" in other ? other.off : "";
-    expect(refusal).toContain("ENVOY_NATIVE_NATS_URL");
-    expect(refusal).not.toContain(secret);
-    expect(refusal).not.toContain("other.internal.example");
+    for (const inFile of [native, undefined]) {
+      const other = await startWith(`nats://${secret}@other.internal.example:4222`, inFile);
+      expect(other).toMatchObject({ relay, native: undefined });
+      expect(other.notice).toContain("ENVOY_NATIVE_NATS_URL");
+      expect(other.notice).toContain("envoy.nativeNatsUrls");
+      expect(other.notice).not.toContain(secret);
+      expect(other.notice).not.toContain("other.internal.example");
+    }
   });
 
   test("ENVOY_INBOUND=listener beside a server for the native path is refused naming both settings", async () => {

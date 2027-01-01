@@ -26,7 +26,7 @@ envoy_token_file: ./envoy-token
 nats_urls:
   - nats://nats.example:4222
 # The NATS servers of the native path, as the daemon's own native_nats_urls names them. Optional:
-# without them the controller stays on the servers above.
+# without them the controller stays on the servers above, unless its own envoy.json names native ones.
 # native_nats_urls:
 #   - wss://nats.example.com:443
 # The NATS nkey user seed the controller's Envoy connection authenticates as (the providers

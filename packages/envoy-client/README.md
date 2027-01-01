@@ -43,6 +43,9 @@ Each of a session's two paths to Envoy has servers of its own, since a NATS clie
 `envoy.nativeNatsUrls`, or `ENVOY_NATIVE_NATS_URL`, names those of the native path, in the same form.
 Where one set of servers carries both paths, name it in both settings.
 A session without a server for the native path asks only for the relay, and never dials the relay's servers for the native path.
+Where the file alone asks for the broker's token (`natsAuth`), that token goes only to the servers that the file names.
+If `ENVOY_NATIVE_NATS_URL` names others, the session leaves that list out, says so in its start notice and stays on the relay.
+If `ENVOY_NATS_URL` names others, the session takes no inbound messages.
 
 This package's two stall files run from this directory
 through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`

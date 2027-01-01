@@ -25,6 +25,7 @@ import {
   sessionMail,
 } from "../test/confirmed-host";
 import {
+  configDirectory,
   onPassClock,
   rowProbe,
   settle,
@@ -131,20 +132,32 @@ describe("which paths the session names", () => {
 describe("the servers of each path", () => {
   const RELAY = ["nats://nats-under-test:4222"];
 
-  test(
-    "a program without a server for the native path names only the relay, and takes its mail there",
-    inRow(async () => {
-      delete process.env.ENVOY_NATIVE_NATS_URL;
-      const { host, envoy } = await start("no-native-server", new StandInEnvoy("legacy"));
-      await until(
-        "the registration at the listener",
-        rowProbe(() => host.registrations.length > 0)
-      );
-      await settlement(host, host.relay(1, sessionMail("from the relay")));
-      expect(host.shown("words from the relay")).toHaveLength(1);
-      expect(envoy.requests.map(({ paths }) => paths)).toEqual([["legacy"]]);
-      expect(dialled()).toEqual([RELAY]);
-    })
+  test.each([
+    { who: "a program without a server for the native path", isFilesBroker: false },
+    {
+      who: "a program whose file asks for the broker's token and names no such server as its environment does",
+      isFilesBroker: true,
+    },
+  ])(
+    "$who names only the relay, and takes its mail there",
+    async ({ isFilesBroker }) =>
+      await inRow(async () => {
+        if (isFilesBroker) {
+          delete process.env.NATS_AUTH;
+          const envoy = { natsAuth: "broker", natsUrls: RELAY };
+          writeFileSync(join(configDirectory, "envoy.json"), JSON.stringify({ envoy }));
+        } else delete process.env.ENVOY_NATIVE_NATS_URL;
+        const label = `no-native-server-${isFilesBroker}`;
+        const { host, envoy } = await start(label, new StandInEnvoy("legacy"));
+        await until(
+          "the registration at the listener",
+          rowProbe(() => host.registrations.length > 0)
+        );
+        await settlement(host, host.relay(1, sessionMail("from the relay")));
+        expect(host.shown("words from the relay")).toHaveLength(1);
+        expect(envoy.requests.map(({ paths }) => paths)).toEqual([["legacy"]]);
+        expect(dialled()).toEqual([RELAY]);
+      })()
   );
 
   test(
