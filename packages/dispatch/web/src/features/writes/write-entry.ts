@@ -2,7 +2,7 @@ import type { QueryKey } from "@tanstack/react-query";
 
 import type { WriteRequest } from "../../api/client";
 import { type Attempt, endedWithoutVerdict } from "./keyed-write";
-import { kinds } from "./write-kind";
+import { kindNamed } from "./write-kind";
 import type { Write } from "./write-rows";
 import { type KeptState, type KeptWrite, keptRefusal, keptRequest } from "./write-storage";
 
@@ -118,7 +118,7 @@ export function keptOf(
   { request, write }: Entry,
   { carried, login, state }: Pick<KeptWrite, "carried" | "login" | "state">
 ): KeptWrite {
-  const kind = kinds.get(write.kind);
+  const kind = kindNamed(write.kind);
   return {
     carried,
     detail: kind?.keep === undefined ? write.detail : kind.keep(write.detail),

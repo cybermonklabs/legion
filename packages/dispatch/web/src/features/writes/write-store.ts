@@ -55,7 +55,14 @@ import {
   type WriteEnd,
 } from "./write-entry";
 import { WriteGroups, type WritePick } from "./write-groups";
-import { type AnyKind, adoptedByItsKind, kinds, ofKind, type WriteKind } from "./write-kind";
+import {
+  type AnyKind,
+  adoptedByItsKind,
+  everyKind,
+  kindNamed,
+  ofKind,
+  type WriteKind,
+} from "./write-kind";
 import {
   baseOf,
   firstPress,
@@ -203,7 +210,7 @@ export class Writes {
     this.#kept = kept;
     this.#files = files;
     for (const watch of watchers) watch(this);
-    for (const kind of kinds.values()) kind.opened?.(client, this);
+    for (const kind of everyKind()) kind.opened?.(client, this);
   }
 
   readonly rows = (): readonly Write[] => this.#groups.rows();
@@ -364,7 +371,7 @@ export class Writes {
 
   #retryUnder(entry: Entry, key: string, sent: boolean, press: WritePress): void {
     entry.stop = new AbortController();
-    entry.follows = pressFollowsWrite(press, kinds.get(entry.write.kind)?.mayHaveLanded);
+    entry.follows = pressFollowsWrite(press, kindNamed(entry.write.kind)?.mayHaveLanded);
     entry.write = {
       ...baseOf(entry.write),
       firstPressedAt: firstPress(entry.write),
@@ -406,7 +413,7 @@ export class Writes {
     entry.turn?.settled.reject(discarded);
     entry.turn = undefined;
     this.#remove(entry);
-    kinds.get(entry.write.kind)?.undone?.(this.#client, entry.write);
+    kindNamed(entry.write.kind)?.undone?.(this.#client, entry.write);
     this.#emit({ kind: "discarded", write: entry.write });
     this.#advance(entry.write.target);
     this.#signOutEnded(entry);
@@ -635,7 +642,7 @@ export class Writes {
   }
 
   #resetKinds(): void {
-    for (const kind of kinds.values()) kind.reset?.();
+    for (const kind of everyKind()) kind.reset?.();
   }
 
   resume(login: string): void {
@@ -649,7 +656,7 @@ export class Writes {
       if (kept.carried !== null) {
         this.#carried.set(kept.key, { method: kept.carried, path: kept.request?.path ?? "" });
       }
-      const kind = kinds.get(kept.kind);
+      const kind = kindNamed(kept.kind);
       if (kind === undefined || !kind.kept(kept.detail)) {
         this.#kept.forget(kept.key);
         continue;
@@ -757,9 +764,12 @@ export class Writes {
       );
     }
     this.#update(entry, entry.write);
-    kinds
-      .get(entry.write.kind)
-      ?.started?.(this.#client, entry.write, settled.promise, from !== "sending");
+    kindNamed(entry.write.kind)?.started?.(
+      this.#client,
+      entry.write,
+      settled.promise,
+      from !== "sending"
+    );
     this.#advance(entry.write.target);
   }
 
@@ -831,7 +841,7 @@ export class Writes {
             }
           }, SEND_DEADLINE_MS)
         : undefined;
-    const alreadyDone = kinds.get(entry.write.kind)?.alreadyDone;
+    const alreadyDone = kindNamed(entry.write.kind)?.alreadyDone;
     const attempt: Attempt<unknown> = (bounds) =>
       alreadyDone === undefined
         ? entry.attempt(bounds)
@@ -911,7 +921,7 @@ export class Writes {
   }
 
   #fallBack(entry: Entry, refusal: Error): boolean {
-    const made = kinds.get(entry.write.kind)?.fallback?.(entry.write.detail, refusal);
+    const made = kindNamed(entry.write.kind)?.fallback?.(entry.write.detail, refusal);
     if (made === undefined) return false;
     const { detail, request } = made;
     this.#kept.forget(entry.write.key);
@@ -952,7 +962,7 @@ export class Writes {
 
   #landed(entry: Entry, answer: unknown): void {
     this.#ended(entry, { answer });
-    const kind = kinds.get(entry.write.kind);
+    const kind = kindNamed(entry.write.kind);
     const awaited = entry.press !== undefined;
     entry.press?.resolve(answer);
     entry.press = undefined;
@@ -1010,8 +1020,8 @@ export class Writes {
     if (stays) this.#update(entry, write);
     else this.#remove(entry);
     if (stays && isConflict(refusal)) this.#supersedeUnsent("all");
-    kinds.get(write.kind)?.undone?.(this.#client, write);
-    kinds.get(write.kind)?.refused?.(this.#client, write);
+    kindNamed(write.kind)?.undone?.(this.#client, write);
+    kindNamed(write.kind)?.refused?.(this.#client, write);
     const readBack = this.#reread(entry.rereads);
     this.#emit({
       kind: "refused",
@@ -1031,7 +1041,7 @@ export class Writes {
 
   #claimed(write: Write, refusal: Error): boolean {
     if (!isConflict(refusal)) return false;
-    return kinds.get(write.kind)?.claims?.(this.#client, write, refusal) === true;
+    return kindNamed(write.kind)?.claims?.(this.#client, write, refusal) === true;
   }
 
   #supersedeUnsent(which: "all" | "unclaimed"): void {
@@ -1040,7 +1050,7 @@ export class Writes {
     );
     for (const entry of conflicts) {
       const unsent = entry.write;
-      const supersedes = kinds.get(unsent.kind)?.supersedes;
+      const supersedes = kindNamed(unsent.kind)?.supersedes;
       if (unsent.status !== "refused" || unsent.sent || supersedes === undefined) continue;
       if (which === "unclaimed" && unsent.claimed) continue;
       const carried = conflicts.some(
@@ -1051,7 +1061,7 @@ export class Writes {
   }
 
   #outdate(landed: Write): void {
-    const outdates = kinds.get(landed.kind)?.outdates;
+    const outdates = kindNamed(landed.kind)?.outdates;
     if (outdates === undefined) return;
     const reached = new Set<number>();
     const carriers = [landed];
@@ -1094,7 +1104,7 @@ export class Writes {
       entry.turn?.settled.reject(ended ?? new SendStoppedError());
       entry.turn = undefined;
       this.#forget(entry);
-      kinds.get(entry.write.kind)?.undone?.(this.#client, entry.write);
+      kindNamed(entry.write.kind)?.undone?.(this.#client, entry.write);
       endNamedWrite(entry.write.pressedKey);
     }
     if (taken.length > 0) this.#publish(taken);
@@ -1139,7 +1149,7 @@ export class Writes {
     }
     const carried = this.#carried.get(write.key)?.method ?? null;
     const kept = this.#kept.keep(keptOf(entry, { carried, login: write.login, state }));
-    const resumable = kinds.get(write.kind)?.resume !== undefined;
+    const resumable = kindNamed(write.kind)?.resume !== undefined;
     const stored = kept && (entry.request !== null || resumable);
     if (write.stored !== stored) entry.write = { ...write, stored };
     if (!kept) return;
