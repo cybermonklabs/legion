@@ -25,7 +25,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -330,9 +332,10 @@ func TestEachRoleGetsTheTrustedPrepushListFromItsSecret(t *testing.T) {
 	}
 	controller := r.podTemplate(launchOf(t, r, controllerSpec(t))).Spec
 	projected(t, controller, claim.RoleController)
-	if mount := mountHolding(containerNamed(t, controller, string(claim.RoleController)), GHConfigDir+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
-		mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || mount.MountPath != GHConfigDir || !mount.ReadOnly {
-		t.Errorf("the controller's container mounts %+v over its list, want its gh volume read-only at %s", mount, GHConfigDir)
+	gh := roleDir(claim.RoleController) + "/" + launcher.RoleGHDir
+	if mount := mountHolding(containerNamed(t, controller, string(claim.RoleController)), gh+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
+		mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || mount.MountPath != gh || !mount.ReadOnly {
+		t.Errorf("the controller's container mounts %+v over its list, want its gh volume read-only at %s", mount, gh)
 	}
 }
 
@@ -410,8 +413,8 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	slot, _ := spec.Claim.Slot()
 	if !named || server.Command != "/usr/local/bin/bun" ||
 		!slices.Equal(server.Args, []string{"/opt/legion/claude-envoy/dist/envoy-channel.js"}) ||
-		server.Env["CLAUDE_PLUGIN_DATA"] != claudeConfigDir(slot)+"/envoy-plugin-data" {
-		t.Errorf("the MCP document is %q, want the image's bun running the claude-envoy server with its data under %s", raw, claudeConfigDir(slot))
+		server.Env["CLAUDE_PLUGIN_DATA"] != rolestart.ClaudeConfigDir(slot)+"/envoy-plugin-data" {
+		t.Errorf("the MCP document is %q, want the image's bun running the claude-envoy server with its data under %s", raw, rolestart.ClaudeConfigDir(slot))
 	}
 	if got := slices.Index(start.Argv, "--mcp-config"); got < 0 || start.Argv[got+1] != generationDir(spec.Generation)+"/"+claudeMCPFile {
 		t.Errorf("the start command's argv %q does not read the document where the launcher writes it", start.Argv)

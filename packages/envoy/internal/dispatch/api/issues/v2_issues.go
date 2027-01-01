@@ -66,7 +66,11 @@ const planEventText = "A closed issue takes a write too. But while the issue's o
 // planSourceDefaultText says, for both plan routes, how putIssuePlanFrom answers a task-form write
 // with source default once the issue's newest plan has source owner.
 const planSourceDefaultText = "A task-form write with source default writes nothing if the issue's newest plan has source " +
-	"owner and the same or a later generation. If no earlier step answers, it answers 200 with that plan, under the " +
+	"owner and the same or a later generation, unless the write passes over that plan. It passes over an owner plan of " +
+	"tasks whose plan_group is owner or unset when the proven daemon of the issue's project writes plan_group default, " +
+	"with passes_over_version set to that plan's version and generation set to that plan's generation, while the issue " +
+	"has no task attempt and no recorded step. The default plan it writes then becomes the issue's newest plan. " +
+	"Otherwise, if no earlier step answers, it answers 200 with that plan, under the " +
 	"plan's own id, or 400 PLAN_INPUT if it names transfers. This check comes before Dispatch validates the plan record " +
 	"that it would store. "
 

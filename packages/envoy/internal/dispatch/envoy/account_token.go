@@ -48,7 +48,7 @@ func (c *Client) authorize(request *http.Request, shared bool) error {
 	if c.identity != nil && !shared {
 		token, err := c.identity.ReadContext(request.Context())
 		if err != nil {
-			return accountTokenError{fmt.Errorf("%w: %v", ErrAccountToken, err)}
+			return accountTokenError{keepCanceled(fmt.Errorf("%w: %v", ErrAccountToken, err), err)}
 		}
 		request.Header.Set("Authorization", "Bearer "+token)
 		return nil

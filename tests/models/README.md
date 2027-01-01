@@ -353,9 +353,8 @@ At a depth in stage legs, the stages that search a fault of an `inductive` hold 
 `--jobs N` is one pool of slots for all of a model's checkers, and defaults to the machine's CPU count.
 A TLC run takes as many slots as its `workers`, and every other checker (a Quint test file, a simulation, a transpile, an inductive check, a Go test) takes one; a checker waits until its slots are free, in arrival order.
 Each TLC check always gets its declared worker count, even when that exceeds `--jobs`. For example, `--jobs 1` with three workers runs one check at a time with all three workers; it does not make TLC single-threaded.
-A Quint model normally runs `typecheck` first.
+When selected, a Quint model's `typecheck` stage runs first.
 Its `test`, `inductive`, `simulate`, `exhaustive` (with its families), `go-tests` and fault stages then run side by side on the pool.
-A scripted CI leg with one compatible test file and one typecheck entry first parses the model entry, then checks its types and effects while running the clean script.
 A patched Quint fault starts once each stage that checks its property has decided that property's unpatched row, `simulate` and `exhaustive` both where both check it, beside the checks of other properties still running; so a fault never starts on a sampled miss that TLC may still overturn, as it also waits for TLC's row. Where a passing simulated trace decides the property, so that TLC runs no check of it, the fault starts once that simulated row is decided, whatever else either stage still runs. A Go fault starts once the `go-tests` stage has ended. The `faults` stage starts with the first fault that is ready. With `--jobs 1` the faults start after both search stages, in manifest order, as each checker runs alone.
 The rows still come in stage order: the faults' after the Go tests'.
 An exhaustive check that a simulated trace in the same main file and module can decide waits for its own property's simulated row, not for the rest of `simulate`, and enters the stage's pool only once that row is decided, so it holds none of the stage's workers while it waits; the stage's other checks start at once.
@@ -374,12 +373,10 @@ Simulation rows retain the reported explored samples. A complete non-stopping ru
 An unreported count stays `states=unknown` or `samples=unknown`, not zero.
 A check that did not start a checker omits `time=`.
 A check that uses several checker commands adds their wall times.
-The combined scripted check reports the entry parse time separately from the clean script's checker time.
 A `go test` row also gives `build=` and `run=`: the time `go test` took to build the test binary, up to the `start` event it prints when the binary starts, and the time the binary ran after that.
 A row leaves the split out where no binary ran: a build that failed, for which `go` prints a `start` event of its own, and a command the limit stopped before the event. It also leaves it out for a `start` outside the command's own span, which a clock step can produce.
 As each of a model's stages (typecheck, test, inductive, simulate, exhaustive, go-tests, build, fuzz, faults) starts and ends, `run` writes a line with a UTC time and the seconds since the model's checks began to standard error, for example `models: stall-notice: stage go-tests ended at 09:10:28.408Z (+300.0s, 298.1s wall)`.
 These lines appear in a CI job log while the stages run.
-For a combined scripted check the `test` stage includes the entry parse and the shared typecheck and test.
 The runner recognizes LF, CRLF and lone CR as line endings when it splits checker output.
 The runner uses Go string quoting for values in diagnostic messages.
 `--report <file>` writes `go test -json` events.

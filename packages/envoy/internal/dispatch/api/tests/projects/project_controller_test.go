@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
@@ -491,7 +491,7 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 		t.Helper()
 		read := rig.AsPerson(t, http.MethodGet, path, nil)
 		apitest.RequireTaken(t, "read controller of "+project, read, http.StatusOK)
-		return apitest.ControllerAPIRecord(apitest.DecodeBody[legion.ProjectControllerRecordForTest](t, read))
+		return apitest.ControllerAPIRecord(apitest.DecodeBody[legionwire.ProjectControllerRecord](t, read))
 	}
 
 	bound := bind(t)
@@ -553,7 +553,7 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 			if cleared.revised {
 				revision++
 			}
-			record := apitest.DecodeBody[legion.ProjectControllerRecordForTest](t, answer)
+			record := apitest.DecodeBody[legionwire.ProjectControllerRecord](t, answer)
 			if record.Session != nil || record.WrittenAt == nil || !record.WrittenAt.After(*restored.WrittenAt) {
 				t.Fatalf("clear by %s returned %+v, want no session and a write time after %v", cleared.name, record, restored.WrittenAt)
 			}
