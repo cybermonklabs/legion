@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -321,7 +322,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	projectConstraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, created("the project constraint", rig.Post("/constraints",
 		map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, alice), http.StatusCreated))
 	created("the requirement's constrained_by to the project constraint", rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"), map[string]any{
-		"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": projectConstraint.Address,
+		"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": projectConstraint.Address,
 	}, alice), http.StatusOK)
 
 	counted := []countedNode{
@@ -394,7 +395,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	}
 	pointed := apitest.DecodeBody[issues.PointerWrittenForTest](t, created("the requirement's constrained_by to her constraint",
 		rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"), map[string]any{
-			"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": hiddenConstraint.Address,
+			"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": hiddenConstraint.Address,
 		}, alice), http.StatusOK))
 	if pointed.To.Address != hiddenConstraint.Address || pointed.To.Visibility != graphstore.VisibilityAuthor {
 		t.Fatalf("the requirement's second constrained_by answers the far end %+v, want her constraint at author", pointed.To)

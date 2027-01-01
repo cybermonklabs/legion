@@ -19,7 +19,7 @@ func awaitLineFor(t *testing.T, database *Store, process *turnProcess, lock Advi
 	testwait.Eventually(t, process.name+" to stand in line for "+lock.Arg, func() bool {
 		var stands bool
 		if err := database.Pool.QueryRow(reads, `select exists (select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid
-			where a.application_name = $2 and l.locktype = 'advisory' and not l.granted and l.objid::bigint = (`+lock.Key+`)::bigint & 4294967295)`,
+			where a.datname = current_database() and a.application_name = $2 and l.locktype = 'advisory' and not l.granted and l.objid::bigint = (`+lock.Key+`)::bigint & 4294967295)`,
 			lock.Arg, process.name).Scan(&stands); err != nil {
 			t.Fatalf("read who stands in line: %v", err)
 		}
@@ -186,10 +186,10 @@ func TestARefusalNamesNoIssueThatAStepInLineOnlyClaims(t *testing.T) {
 	t.Parallel()
 	queue, lock := newTurnQueue(TurnLimits{Places: 8}), playLock
 	kept, claimed, busy := lock('p'), lock('x'), lock('y')
-	worker := queue.join(nil, nil)
+	worker := queue.join(nil, 0, nil)
 	queue.claim(worker, []turnLock{busy}, turnExclusive, true, 0)
 	queue.grant(worker)
-	step := queue.join(nil, nil)
+	step := queue.join(nil, 0, nil)
 	step.step = true
 	queue.claim(step, []turnLock{claimed, kept}, turnExclusive, true, 0)
 	queue.noteFound(step, kept)
@@ -197,7 +197,7 @@ func TestARefusalNamesNoIssueThatAStepInLineOnlyClaims(t *testing.T) {
 	if !queue.claimKnown(step, true) {
 		t.Fatal("the step does not go into line for the lock that it found busy, so nothing here is tested")
 	}
-	write := queue.join(nil, nil)
+	write := queue.join(nil, 0, nil)
 	if queue.claim(write, []turnLock{claimed, busy}, turnExclusive, true, 0) {
 		t.Fatal("the write got both locks beside a step in line and a turn at work, so nothing here is tested")
 	}

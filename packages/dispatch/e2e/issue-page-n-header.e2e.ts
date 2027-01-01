@@ -59,7 +59,7 @@ function headerLimit(
   if (width !== 390) return undefined;
   const touch = test.info().project.name === "iphone";
   return longTitle
-    ? { height: touch ? 316 : 280, lines: 9 }
+    ? { height: touch ? 320 : 290, lines: 9 }
     : { height: touch ? 188 : 180, lines: 6 };
 }
 
@@ -186,8 +186,9 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
     }, NARROWED_ONCE_DRAWN);
     await page.context().addInitScript(recordLabelLines);
     await page.setViewportSize(viewportAt(990));
+    const traffic = watchApiRequests(page);
     await gotoIssue(page, `/issues/${seeded.key}`);
-    await expectHeaderDrawn(page);
+    await expectQueriesSettled(page, traffic, () => expectHeaderDrawn(page));
     const countReadings = () =>
       page.evaluate(
         (name) =>

@@ -154,7 +154,8 @@ func WindowTexts(t *testing.T, database *store.Store, kind, ownerKey string) map
 	t.Helper()
 	WindowOwedItems(t, database)
 	rows, err := database.Pool.Query(context.Background(),
-		`select id, text_snapshot from embeddings where kind = $1 and split_part(id, '#', 1) = $2`, kind, ownerKey)
+		`select id, coalesce(q.text_snapshot, e.text_snapshot) from embeddings e full join embedding_queue q using (kind, id)
+			where kind = $1 and split_part(id, '#', 1) = $2`, kind, ownerKey)
 	if err != nil {
 		t.Fatalf("read the windows of %s %s: %v", kind, ownerKey, err)
 	}

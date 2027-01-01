@@ -95,6 +95,7 @@ export interface ConnectionCallbacks {
 
 export interface DocumentConnectionOptions {
   artifactId: string;
+  parameters?: Readonly<Record<string, string>>;
   url: string;
   reconnectDelayMs: (attempt: number) => number;
   callbacks: ConnectionCallbacks;
@@ -152,6 +153,7 @@ class DocumentWebsocket extends HocuspocusProviderWebsocket {
 
 export function createDocumentConnection({
   artifactId,
+  parameters,
   url,
   reconnectDelayMs,
   callbacks,
@@ -173,9 +175,14 @@ export function createDocumentConnection({
   };
   const replaceAfter = (socket: WebSocket, ms: number) => {
     clearFocusTimer();
+    const unsent = socket.bufferedAmount;
     const replace = () => {
       focusTimer = undefined;
       if (destroyed || !websocket.shouldConnect || websocket.webSocket !== socket) {
+        return;
+      }
+      if (socket.bufferedAmount < unsent) {
+        replaceAfter(socket, ms);
         return;
       }
       if (silent?.opened === false) {
@@ -247,6 +254,7 @@ export function createDocumentConnection({
     connect: false,
     messageReconnectTimeout: SILENCE_TIMEOUT_MS,
     parameters: {
+      ...parameters,
       schema_creatable: callbacks.schemaCreatable,
       schema_version: callbacks.schemaVersion,
       ...(callbacks.deleteCount === undefined ? {} : { delete_count: callbacks.deleteCount }),

@@ -4,10 +4,7 @@
     "key": "ACME",
     "name": "Example widgets",
     "open_asks": 0,
-    "gated_steps": [
-      "criteria",
-      "spec"
-    ],
+    "gated_steps": ["criteria", "spec"],
     "default_repo": "example/widgets",
     "proven_sessions": true,
     "rank_revision": 7,

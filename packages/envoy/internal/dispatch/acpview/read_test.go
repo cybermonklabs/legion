@@ -5,6 +5,7 @@ package acpview
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -303,6 +305,89 @@ func TestEarlierRowsMayTakeLongerThanTheRequestAllows(t *testing.T) {
 	held.Advance(readTimeout)
 	if err := testwait.Receive(t, "the end of the reading", ended); err == nil {
 		t.Error("an agent that stopped to answer gave earlier rows")
+	}
+}
+
+func TestViewersWhoComeDuringAJoinShareIt(t *testing.T) {
+	t.Parallel()
+	const stay = 5
+	l := startLauncher(t)
+	l.say(programSession, claudeTurn...)
+	var held chan struct{}
+	var refusal error
+	var dials atomic.Int32
+	source := New(func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+		dials.Add(1)
+		select {
+		case <-held:
+			if refusal != nil {
+				return nil, refusal
+			}
+			return l.dial(ctx, sessionID)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}, agentstream.NewMemory(), clocktest.Held())
+	t.Cleanup(source.Close)
+	watch(t, source)
+
+	type answer struct {
+		frame string
+		err   error
+	}
+	waits := make(chan struct{}, 1+stay)
+	open := func(ctx context.Context) <-chan answer {
+		answers := make(chan answer, 1)
+		go func() {
+			frame, err := source.Replay(testwait.WaitedOn(ctx, func() { waits <- struct{}{} }), dispatchSession)
+			answers <- answer{string(frame), err}
+		}()
+		testwait.Receive(t, "a viewer to wait for the join", waits)
+		return answers
+	}
+	join := func() (stayed []answer) {
+		t.Helper()
+		held = make(chan struct{})
+		dials.Store(0)
+		leaving, leave := context.WithCancel(t.Context())
+		defer leave()
+		left := open(leaving)
+		var staying []<-chan answer
+		for range stay {
+			staying = append(staying, open(t.Context()))
+		}
+		leave()
+		if got := testwait.Receive(t, "the end of the viewer that left", left); !errors.Is(got.err, context.Canceled) {
+			t.Errorf("the viewer that left got %.300s, %v, want its own cancel", got.frame, got.err)
+		}
+		close(held)
+		for _, answers := range staying {
+			stayed = append(stayed, testwait.Receive(t, "the answer of a viewer that stayed", answers))
+		}
+		if n := dials.Load(); n != 1 {
+			t.Errorf("%d viewers at once cost %d connections, want 1", 1+stay, n)
+		}
+		return stayed
+	}
+
+	refusal = errors.New("the agent's machine refused the connection")
+	for _, got := range join() {
+		if !errors.Is(got.err, refusal) {
+			t.Errorf("a viewer that stayed for a join that failed got %.300s, %v, want the join's error", got.frame, got.err)
+		}
+	}
+	refusal = nil
+	for _, got := range join() {
+		if got.err != nil || !strings.Contains(got.frame, "Two files.") {
+			t.Errorf("a viewer that came after the failed join got %.300s, %v, want the conversation", got.frame, got.err)
+		}
+	}
+	// A viewer that found no connection just before the join ended makes this call.
+	if err := source.view(dispatchSession).connect(); err != nil {
+		t.Errorf("a join beside a standing connection: %v", err)
+	}
+	if n := dials.Load(); n != 1 {
+		t.Errorf("a join beside a standing connection cost %d connections more, want none", n-1)
 	}
 }
 

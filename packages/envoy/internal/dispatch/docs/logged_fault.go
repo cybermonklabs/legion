@@ -24,6 +24,7 @@ var faultSentinels = [...]error{
 	ErrIssueClosed,
 	writequeue.ErrSealed,
 	pmdoc.ErrPanic,
+	store.ErrStepWaited,
 	context.Canceled,
 	context.DeadlineExceeded,
 	pgx.ErrNoRows,

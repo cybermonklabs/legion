@@ -12,7 +12,7 @@ import { metadataIdentity } from "../metadata-identity";
 import { projectedToken } from "../projected-token";
 import type { SubjectToken, TokenSource } from "../source";
 import { type BrokerToken, BrokerTokenClient } from "../token-client";
-import { BrokerRefusedError } from "../token-errors";
+import { isFinalRefusal } from "../token-errors";
 import {
   FORM_APPROVE,
   FORM_AS_OF,
@@ -64,12 +64,15 @@ interface CorpusExchange {
     readonly claims: Record<string, unknown>;
   };
   readonly answer: { readonly status: number; readonly body: Record<string, unknown> };
-  readonly expect: {
-    readonly outcome: string;
-    readonly permanent?: boolean;
-    readonly token?: Record<string, unknown>;
-    readonly error_contains?: string;
-  };
+  readonly expect: CorpusOutcome;
+  readonly expect_typescript?: CorpusOutcome;
+}
+
+interface CorpusOutcome {
+  readonly outcome: string;
+  readonly permanent?: boolean;
+  readonly token?: Record<string, unknown>;
+  readonly error_contains?: string;
 }
 
 interface Corpus {
@@ -388,10 +391,11 @@ test("the wire corpus holds this client", async () => {
     }
     expect(broker.requests.length, `${exchange.name}: the client's trades`).toBe(1);
     checkRequest(exchange, broker.url, broker.requests[0] as StubRequest);
-    if (exchange.expect.outcome === "accept") {
+    const expected = exchange.expect_typescript ?? exchange.expect;
+    if (expected.outcome === "accept") {
       expect(refusal, `${exchange.name}: ${refusal}`).toBeUndefined();
       const got = tokenAsCorpus(token as BrokerToken);
-      const want = exchange.expect.token as Record<string, unknown>;
+      const want = expected.token as Record<string, unknown>;
       checkNames(
         `${exchange.name}: the token the client took`,
         Object.keys(want),
@@ -402,16 +406,14 @@ test("the wire corpus holds this client", async () => {
       }
       continue;
     }
-    expect(exchange.expect.outcome, `${exchange.name}: this suite knows accept and refuse`).toBe(
-      "refuse"
-    );
+    expect(expected.outcome, `${exchange.name}: this suite knows accept and refuse`).toBe("refuse");
     expect(token, `${exchange.name}: a refused trade hands its caller no identity at all`).toBe(
       undefined
     );
-    expect((refusal as Error).message).toContain(exchange.expect.error_contains as string);
+    expect((refusal as Error).message).toContain(expected.error_contains as string);
     expect(
-      refusal instanceof BrokerRefusedError && refusal.permanent,
+      isFinalRefusal(refusal),
       `${exchange.name}: only a refusal no later trade can cure stops a renewal loop, and an outage (a 408 or a 429) is not one`
-    ).toBe(exchange.expect.permanent as boolean);
+    ).toBe(expected.permanent as boolean);
   }
 });

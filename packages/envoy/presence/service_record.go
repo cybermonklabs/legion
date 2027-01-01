@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -41,7 +42,7 @@ func ReadServiceRecord(ctx context.Context, js jetstream.JetStream, key string) 
 	conn := js.Conn()
 	before := conn.LastError()
 	prefix := apiPrefix(js.Options())
-	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
+	legacy, err := bus.JetStreamOn(conn, nats.APIPrefix(prefix))
 	if err != nil {
 		return ServiceRecord{}, failure(op, err, nil, nil)
 	}
@@ -59,11 +60,13 @@ var (
 	ErrNoDirectGet = errors.New("the bucket " + native.PresenceBucket + " answers no direct get: its allow_direct is off")
 )
 
-// LastServiceRecord is ReadServiceRecord by a direct get of key, the one read that the read service's
-// storage login may make, and of its own key alone. Any copy of the store answers it, and one that lags can answer an
-// older record. A write on that record is refused, and then the caller reads again. Where nothing
-// answers, the error is ErrNoBucket or ErrNoDirectGet. A write on a version that no record reaches tells
-// the two apart, since the login may not ask the stream for its settings.
+// LastServiceRecord is ReadServiceRecord by a direct get of key. Any copy of the store answers it, and one
+// that lags can answer an older record. A write on that record is refused, and then the caller reads
+// again. A server that is deleting the stream can take the get and never answer it, so the caller bounds ctx.
+//
+// Where no server takes the get, the error is ErrNoBucket or ErrNoDirectGet. A write on a version that no
+// record reaches tells the two apart at once, also where the stream has no leader. There a request for the
+// stream's settings gets no answer for some seconds.
 func LastServiceRecord(ctx context.Context, conn *nats.Conn, key string) (ServiceRecord, error) {
 	op := "read the last record " + key
 	before := conn.LastError()

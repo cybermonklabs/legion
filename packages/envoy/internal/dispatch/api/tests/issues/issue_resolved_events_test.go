@@ -341,7 +341,7 @@ func TestAnOwnPriorityWriteNamesTheResolvedFieldsThatMoved(t *testing.T) {
 // person's write of the root's priority to 0 answers 200, and each of the 2,600 issues has
 // exactly one new issue.updated, stored with notify false, naming changed [resolved_priority] and
 // carrying resolved_priority 0 from the root, each with the created_at of the root's own event.
-// No time bound is asserted (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md); the write's time is logged for the pull request.
+// No time bound is asserted; the write's time is logged for the pull request.
 func TestAWriteOverALargeSubtreeAppendsOneEventEachInOneTransaction(t *testing.T) {
 	t.Parallel()
 	const descendants = 2600
@@ -458,7 +458,7 @@ func (s secondWrite) String() string {
 
 // TestTwoPriorityWritesOnOneTreeEndWithRightEvents (E6): a middle M, at its own P2, under a root
 // R at P1, with a child Mc (none). A person's clear of M's own priority is held once it has read M
-// under M's owner lock (server.afterIssueLoad), and a person's write of R's priority to 0 is sent
+// under M's owner lock (server.AfterIssueLoadForAPI), and a person's write of R's priority to 0 is sent
 // beside it: it must not answer until the clear is released, since every write of a priority or a
 // parent takes one lock (the plan's decision 9). The wait for it ends on the first of its answer,
 // which fails the row, or a lock of the test's own database it waits on, which releases the clear;

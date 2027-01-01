@@ -8,7 +8,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -26,7 +27,7 @@ func openHungDocument(t *testing.T, spec string) (*turnProcess, model.Issue) {
 	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t)}})
 	process := newTurnProcessOf(t, storetest.Open(t), "turn-one", turnPoolSize, testserver.TestServerOptions{
 		DocumentClock: clocktest.Held(), Rooms: roombus.None(),
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	turnProject(t, process.handler, "TEST")
 	return process, turnIssue(t, process.handler, "TEST", "Checked", spec)
@@ -172,7 +173,7 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 	for _, write := range []turnRequest{
 		turnMessage(issue.Key, "the message"),
 		{name: "the hand-over of an ask of the document", method: http.MethodPut, target: blockAsk + "/asked-of", body: map[string]any{"asked_of": "bob"}},
-		{name: "the start of a rewrite of an ask of the document", method: http.MethodPost, target: blockAsk + "/rewrites"},
+		{name: "the start of a rewrite of an ask of the document", method: http.MethodPost, target: strings.Replace(blockAsk, "/api/v1/", "/api/v2/", 1) + "/rewrites"},
 		onComment("the resolve of a reply", http.MethodPost, replied, "/resolve", map[string]any{}),
 	} {
 		process.requireAnswered(t, process.send(t, write), "while they wait")

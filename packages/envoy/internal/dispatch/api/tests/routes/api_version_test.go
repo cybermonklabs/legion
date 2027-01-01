@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
@@ -48,10 +49,10 @@ func TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var heard []apirefusal.Violation
-			nested := api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Policy: row.policy}), func(w http.ResponseWriter, r *http.Request) {
+			nested := requestkit.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Policy: row.policy}), func(w http.ResponseWriter, r *http.Request) {
 				apirefusal.Write(w, r, apirefusal.V2, row.code, "m")
 			})
-			served := api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Policy: outer}), api.WithinHandlerScopeForTest(func(w http.ResponseWriter, r *http.Request) {
+			served := requestkit.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Policy: outer}), api.WithinHandlerScopeForTest(func(w http.ResponseWriter, r *http.Request) {
 				nested(w, r.WithContext(apirefusal.WithViolationReport(r.Context(), func(v apirefusal.Violation) { heard = append(heard, v) })))
 			}))
 			served(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v2/outer", nil))
@@ -92,7 +93,7 @@ func TestEveryV2RouteAnswersItsRefusalsAsProblems(t *testing.T) {
 	if problems == 0 {
 		t.Fatal("the route table has no API v2 route to exercise")
 	}
-	plain := api.MountRowForTest(core.RouteRowForTest{
+	plain := requestkit.MountRowForTest(core.RouteRowForTest{
 		Method: http.MethodGet, Pattern: "/g5-plain-control", Versions: core.OnlyV2ForTest, OfINFRA979: true,
 	})[0]
 	for _, control := range []struct {

@@ -12,5 +12,5 @@ import (
 
 // TestMain runs the tests under cmdtest.Run, which removes the servers that they built.
 func TestMain(m *testing.M) {
-	os.Exit(cmdtest.Run(func() int { return testserver.RunTests(m, eagerTemplates) }))
+	os.Exit(cmdtest.Run(func() int { return testserver.RunTestsBeside(m, eagerTemplates, besideTemplates) }))
 }
