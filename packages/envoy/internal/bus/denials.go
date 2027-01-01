@@ -768,9 +768,6 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 			return noAnswer(fmt.Errorf("%w: the server refused a publish of the call, and no flush after it was answered within the caller's budget", errNoDefiniteAnswer))
 		default:
 		}
-		if refusal := refusals.ofAsked(); refusal != nil {
-			return none, refusal
-		}
 		return a.value, a.err
 	}
 	if owner != nil {
