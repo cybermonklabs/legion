@@ -1,0 +1,14 @@
+# nats-native-page-size-without-comma: the size of a page's item leaves out its comma.
+# package: ./listenerwire/native/
+# must fail: TestThePartsOfAPageAddUpToItsLength
+--- a/packages/envoy/listenerwire/native/session_mail_size.go
++++ b/packages/envoy/listenerwire/native/session_mail_size.go
+@@ -20,7 +20,7 @@
+ func (g SessionMailPageGap) PageSize() int {
+ 	return withComma(g.object().bytes())
+ }
+ 
+ func withComma(item []byte) int {
+-	return len(item) + len(",")
++	return len(item)
+ }

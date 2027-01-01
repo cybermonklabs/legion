@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func (state *startupState) startDelivery() {
@@ -39,20 +40,21 @@ func (state *startupState) startDelivery() {
 	var reconcile *delivery.Reconcile
 	if runner.allows(jobDeliveryReconcile) {
 		reconcile = delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
-			RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit).
+			RecordGitHubReads(recordGitHubRead).ServesBuild(buildCommit).
 			ImportPushes(appCtx.Architecture()).CountOutcomes(outcomes).ReadWithoutApp(intakeGitHub).
 			ReplayPullRequestsWithoutReader(hasIntakes && runner.allows(jobDeliveryIntakes))
 		reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 		slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
 		reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
-		repair, err := ciRepairStep(state.natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, state.gitHubConditional)
+		repair, err := ciRepairStep(state.natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, state.gitHubConditional,
+			boot.ciRepairWaits(), state.met)
 		if err != nil {
 			slog.Error("dispatch: open the CI repair step", "error", err)
 			state.exitBoot()
 		}
 		if repair != nil {
-			reconcile.WithCIRepair(repair)
+			reconcile.WithCIRepair(repair, boot.CIRepairPassLimit)
 		}
 		reconcile.RetireJobConsumer(state.natsClient)
 		runner.startJob(jobDeliveryReconcile, func() {
@@ -87,6 +89,7 @@ func (state *startupState) startDelivery() {
 				takeDeadline,
 				delivery.WithIntakeRepository(boot.ResultsGitHubRepository),
 				delivery.WithIntakeLimits(state.intakeLimits),
+				delivery.WithMetrics(state.met),
 			)...)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
@@ -115,7 +118,7 @@ func (state *startupState) startDelivery() {
 			runner.recordJob(jobLegionIntake)
 		}
 		if runner.allows(jobCIIntake) {
-			window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID, Projections: projections}
+			window := delivery.CIWindow{Repos: state.mergeWindow, VerdictAppID: boot.VerdictAppID, Projections: projections}
 			stop, err := delivery.StartDedicatedCIIntake(ctx, state.connectIntake(), database.Pool, leases.ciIntake, state.met, window)
 			if err != nil {
 				slog.Error("dispatch: connect the CI intake to NATS", "error", err)
@@ -189,7 +192,8 @@ func stopIntakesOnExit(cancel context.CancelFunc, intakes *intakeJoin) {
 const ciRepairUserAgent = "envoy-dispatch-ci-repair"
 
 func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
-	counted *githubrate.Counter, conditional *githubapp.ConditionalReads) (*cievents.RepairStep, error) {
+	counted *githubrate.Counter, conditional *githubapp.ConditionalReads, waits cievents.Waits,
+	registry *metrics.Registry) (*cievents.RepairStep, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -199,5 +203,5 @@ func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		return nil, err
 	}
 	publisher := &lanerepair.Publisher{GitHub: github, Bus: natsClient, Readers: cievents.Readers()}
-	return cievents.NewRepairStep(database.Pool, publisher, slog.Default()), nil
+	return cievents.NewRepairStep(database.Pool, publisher, waits, slog.Default(), registry), nil
 }

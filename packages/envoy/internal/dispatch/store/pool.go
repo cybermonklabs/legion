@@ -342,19 +342,36 @@ func (c baseConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, er
 }
 
 func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource) (pgx.Tx, error) {
+	var committed func()
+	if options.AccessMode != pgx.ReadOnly {
+		var err error
+		if committed, err = beforeWrite(ctx); err != nil {
+			return nil, err
+		}
+	}
+	attempt := func(ctx context.Context, source TransactionViewerSource) (pgx.Tx, error) {
+		return p.beginAttempt(ctx, options, viewer, source, committed)
+	}
+	if options.Import != "" {
+		tx, err := attempt(ctx, source)
+		var restart *TransactionViewerRestartError
+		if errors.As(err, &restart) {
+			return nil, fmt.Errorf("store: cannot replace a supplied snapshot: %w", err)
+		}
+		return tx, err
+	}
+	return restartingViewer(ctx, source, attempt)
+}
+
+func (p *Pool) beginAttempt(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource, committed func()) (pgx.Tx, error) {
 	state := &transactionState{
 		fenceStep: FenceStepOf(ctx), beforeCommit: beforeCommitOf(ctx), turnRequest: turnRequestOf(ctx),
-		readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
+		committed: committed, readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
 	}
-	state.runUnder(viewer)
+	state.runUnder(p.request, viewer)
 	class, err := state.admittedSettings(options.Settings)
 	if err != nil {
 		return nil, err
-	}
-	if !state.readOnly {
-		if state.committed, err = beforeWrite(ctx); err != nil {
-			return nil, err
-		}
 	}
 	conn, err := p.acquireToBegin(ctx, options)
 	if err != nil {
@@ -836,15 +853,21 @@ func rawHealthConn(conn net.Conn) net.Conn {
 // (pglisten.Hub, on which the document rooms' room sync, the delivery hub and cmd/dispatch's woken
 // background loops are registered, one connection for all of their channels) - and a third, the
 // test hooks' (api/test_hooks_fanout.go), in dispatchd-test alone, the build with -tags testhooks
-// that production never runs. Each connection is hijacked as soon as it is opened, so it leaves
-// with its caller and the pool holds none between dials: what one bounds is dials in flight, not
-// connections held. A caller redialling while another dials waits that dial out, which is what a
-// loop that dials and then waits for notifications for the life of the process can afford.
+// that production never runs. Each connection is hijacked as its caller gets it, so what one bounds
+// is dials in flight, not connections held. Between dials the pool holds only a connection whose
+// login outlasted its caller's time (Listener). A caller redialling while another dials waits that
+// dial out, which is what a loop that dials and then waits for notifications for the life of the
+// process can afford.
 const listenerPoolSize = 1
 
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
 // shared pool's configuration and hijacked, so it holds no shared connection. The caller closes it.
 // Use Dedicated for a production listener so its role and application name are set.
+//
+// A login goes on after its caller has left. A cancelled caller may be the last one, so the
+// connection of its login is closed. A caller whose time ran out comes back, and while logins take
+// longer than its limit it can get no other connection than that of its last login, so that one
+// stays in the pool for the next caller.
 func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 	if err := p.mayLend(ctx, "Listener"); err != nil {
 		return nil, err
@@ -855,6 +878,9 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 	}
 	conn, err := listen.Acquire(ctx)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			listen.Reset()
+		}
 		return nil, err
 	}
 	return conn.Hijack(), nil
@@ -897,9 +923,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 }
 
 // LeasePoolSize bounds the pool the once-overall leases (duty.Exclusive), the intakes' holds
-// (duty.Hold: the delivery intake's, the Legion state intake's and the CI intake's) and the
-// keyword fill's hold are taken on, and the keyword fill's batches run on, in a process running all
-// roles at the default size. The requirement is one connection per caller that can be using one at
+// (duty.Hold: the delivery intake's, the Legion state intake's and the CI intake's) and the holds of
+// the keyword fill, the search upkeep and the embedding queue are taken on, and the batches of the
+// keyword fill and of the search upkeep run on, in a process running all roles at the default size. The requirement is one connection per caller that can be using one at
 // the same moment, and it is a caller and not a lease or a hold that needs one. Every caller below is
 // of the worker role, so a process without it reserves none and opens no lease connection
 // (LeaseCallersFor).
@@ -920,7 +946,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     pace, on a goroutine of its own, one lease for its five live queues and two bootstrap
 //     queues and one pass of each active queue per tick.
 //   - search-term-stats: the term-statistics refresh.
-//   - issue-ask-repair: the repair of closed and reopened issues' asks (api.RunIssueAskRepair).
+//   - issue-ask-repair: the repair of closed and reopened issues' asks (usecases.RunIssueAskRepair).
 //   - suggestion-outcomes: the keyed writes' maintenance sweep (usecases.RunMaintenanceSweep).
 //   - delivery-resume: the resume of owed deliveries (conversations.RunDeliveryResume), apart from the
 //     maintenance sweep's lease.
@@ -942,14 +968,14 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     durable for its intake's take-over (delivery.consumerLease), the delivery intake's and the
 //     Legion state intake's.
 //   - key-fill: the fill of the rows' keys (search.RunKeyFill).
-//   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
+//   - meaning-vectors-fill: the meaning vector fill (search.RunMeaningVectorsFill).
 //   - search-items-fill: the BM25 counts fill (search.RunSearchCounts).
 //   - search-word-counts-fill: the search word counts' walk (search.RunSearchCounts), which
 //     goes before the BM25 counts fill in one job on one caller.
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
 //     (documents.RunAnchorArtifactSpellingFill).
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
-//     fill-review-content-hashes: the three sequential boot repairs (bootRepairJobs in
+//     seed-event-delivery-state: the three sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
@@ -963,17 +989,17 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // skipped pass; an operator can pause the key fill, and the meaning fill can pause while an operator
 // takes a backup. Each connection goes back once its pass is done, so each fill is counted like any
 // other caller.
-// The search items worker (api.RunSearchItemsWorker) is not among them: each of its batches holds
+// The search items worker (search.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
 // connection here, and a process whose try finds it held ends its pass. Nor is the search index
-// compaction (api.RunSearchIndexCompaction), each of whose steps holds the lease
+// compaction (search.RunSearchIndexCompaction), each of whose steps holds the lease
 // search-index-compaction in the same way (CompactSearchIndex). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/asks/suggestion_outcomes.go).
 //
-// The check states settler (api's runCheckStates) is one caller too, with leases of a name per
+// The check states settler (delivery.(*Server).RunCheckStates) is one caller too, with leases of a name per
 // issue rather than one name: each settle of an issue holds that issue's lease
 // (check-states:<issue>) on a connection of this pool while its computation reads through the
 // shared pool, which a connection of the shared pool held that long could not do
@@ -1019,7 +1045,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 142 connections
+// A process running all roles at the default sizes opens at most 141 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -1043,9 +1069,10 @@ const LeasePoolSize = 51
 // the length of the pass and dies with it; a connection of the shared pool held that long would
 // be one fewer for every request, and a pass that then read through the shared pool - which is
 // what a pass does - would be a caller holding two of its connections (poolguard.ErrNestedAcquire). The
-// intakes - the delivery intake and the Legion state intake - and the keyword fill take and renew
-// their holds here too (duty.Hold), so a renewal never waits behind a request for a shared
-// connection, and the keyword fill writes its batches here beside its hold.
+// intakes - the delivery intake and the Legion state intake - the keyword fill, the search upkeep and
+// the embedding queue take and renew their holds here too (duty.Hold), so a renewal never waits behind
+// a request for a shared connection, and the keyword fill and the search upkeep write their batches
+// here beside their holds.
 //
 // The registry is available before its database pool opens. Every call returns
 // the same registry, so all reservations count in the same place.
@@ -1220,9 +1247,13 @@ func (p *LeasePool) Pool() (*pgxpool.Pool, error) {
 func (p *LeasePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	pool, err := p.Pool()
 	if err != nil {
-		return nil, err
+		return nil, unconnectedError{err}
 	}
-	return pool.Acquire(ctx)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, unconnectedError{err}
+	}
+	return conn, nil
 }
 
 // StartLeasePass registers the session only for the callback, which does not use conn.
@@ -1282,11 +1313,11 @@ func (p *RawLeasePool) Exec(ctx context.Context, sql string, args ...any) (pgcon
 }
 
 func (p *RawLeasePool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	pool, err := p.leases.Pool()
+	conn, err := p.Acquire(ctx)
 	if err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
-	return pool.QueryRow(ctx, sql, args...)
+	return heldRow{row: conn.QueryRow(ctx, sql, args...), release: conn.Release}
 }
 
 func (p *RawLeasePool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -1322,9 +1353,8 @@ const outboxPoolSize = 2
 // ConnectionsPerProcess.
 const registryPoolSize = 1
 
-// ListenerConnections counts the production listener rows for all roles: the shared hub, event
-// relay and outbox LISTEN. The event relay opens none (RelayListenerApplicationName).
-// The test hooks' fan-out is not included because only dispatchd-test holds one.
+// ListenerConnections counts the production listener rows for all roles: the shared hub and the
+// outbox LISTEN. The test hooks' fan-out is not included because only dispatchd-test holds one.
 const ListenerConnections = int(poolKindCount - hubListener)
 
 // HNSWFreezeConnections counts the one direct per-pass connection on which hnswfreeze
@@ -1514,7 +1544,7 @@ type relayPoolKey struct{}
 // OnRelayPool marks ctx so that every statement this pool sends under it runs on the delivery
 // relay's pool (relayPoolSize) rather than on the shared pool: a read, a connection it hands out
 // (Acquire, AcquireFunc), a copy, a batch, and a transaction that Begin or BeginTx opens with
-// every statement of that transaction. The relay marks its own context (api.relayIntent) and so
+// every statement of that transaction. The relay marks its own context (conversations.(*Server).RelayIntent) and so
 // do the intent pass and the renewal of the claims it holds (internal/dispatch/outbox), so a
 // statement of a relay runs there wherever it is written.
 //

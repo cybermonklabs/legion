@@ -51,6 +51,101 @@ const (
 	askingAgent      = "session-of-an-outsider"
 )
 
+// directMessages is a server with a hidden agent, whose person is on the project's list, and a visible one.
+type directMessages struct {
+	t                                          *testing.T
+	tour                                       *testserver.RouteTour
+	f                                          *testserver.SightFixture
+	member, outsider, limited, hidden, visible messageCaller
+}
+
+func newDirectMessages(t *testing.T) *directMessages {
+	t.Helper()
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	f := testserver.SightFixtureOn(t, sightTourRig(tour), nil)
+	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, visiblePerson, "full", "")
+	apitest.SeedExec(t, f.Rig.Database, "place the visible agents in SEEN", `insert into session_projects (session_id, project_key) select unnest($1::text[]), $2`,
+		[]string{visibleAgent, limitedAgent, anotherAgent, askingAgent}, apitest.SightSeen)
+	for session, login := range map[string]string{visibleAgent: visiblePerson, limitedAgent: apitest.SightRestricted, anotherAgent: apitest.SightControl, askingAgent: apitest.SightOutsider} {
+		if _, err := access.TieSession(t.Context(), f.Rig.Database.Pool, session, login, access.ProofHeld); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := &directMessages{t: t, tour: tour, f: f, member: signedInPerson(apitest.SightControl), outsider: signedInPerson(apitest.SightOutsider), limited: signedInPerson(apitest.SightRestricted)}
+	d.hidden = d.agent(apitest.SightHiddenSession, apitest.SightControl, apitest.SightHidden)
+	d.visible = d.agent(visibleAgent, visiblePerson, apitest.SightSeen)
+	return d
+}
+
+func signedInPerson(login string) messageCaller {
+	return messageCaller{login, func(t *testing.T, method, path string, body any) *http.Request {
+		return apitest.NewDispatchRequest(t, method, path, body, login)
+	}}
+}
+
+func (d *directMessages) agent(session, login, project string) messageCaller {
+	caller := testserver.NewBrokerCaller(d.t)
+	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	answer.Session, answer.Person, answer.Projects = session, login, []string{project}
+	token := "token-of-" + session
+	d.tour.BrokerSays(token, answer)
+	return messageCaller{session, func(t *testing.T, method, path string, body any) *http.Request {
+		return caller.Presenting(t, method, path, token, body)
+	}}
+}
+
+func (d *directMessages) serve(request *http.Request) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	d.f.Rig.Handler.ServeHTTP(response, request)
+	return response
+}
+
+func (d *directMessages) write(by messageCaller, path string, body map[string]any) string {
+	d.t.Helper()
+	request := by.request(d.t, http.MethodPost, path, body)
+	request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+	response := d.serve(request)
+	var made struct {
+		ID string `json:"id"`
+	}
+	if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &made) != nil || made.ID == "" {
+		d.t.Fatalf("%s writes to %s: %d %.500s, want 201 and an id", by.who, path, response.Code, response.Body.String())
+	}
+	return made.ID
+}
+
+func (d *directMessages) post(by messageCaller, session, body, answers string) string {
+	d.t.Helper()
+	input := map[string]any{"body": body, "delivery": "btw"}
+	if answers != "" {
+		input["in_reply_to"], input["in_reply_to_block"] = answers, "b1"
+	}
+	return d.write(by, "/api/v1/agents/"+session+"/messages", input)
+}
+
+func (d *directMessages) answer(by messageCaller, message, body string) string {
+	d.t.Helper()
+	return d.write(by, "/api/v1/messages/"+message+"/reply", map[string]any{"actor": map[string]any{"kind": "session", "id": by.who}, "attempt": 1, "body": body})
+}
+
+func (d *directMessages) deliver() {
+	d.t.Helper()
+	testserver.AwaitBackgroundWrites(d.t, d.tour.Served)
+	apitest.SeedExec(d.t, d.f.Rig.Database, "deliver every message to the visible agent", `
+		update message_deliveries d set session_id = $1, state = 'sent' from messages m
+		where m.id = d.message_id and m.target = 'session:' || $1::text`, visibleAgent)
+}
+
+func (d *directMessages) setVisibility(visibility string) {
+	d.t.Helper()
+	if err := pgx.BeginFunc(d.t.Context(), d.f.Rig.Database.Pool, func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(d.t.Context(), tx, d.f.Rig.Deps.Events, apitest.SightHidden, visibility, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	}); err != nil {
+		d.t.Fatalf("make HIDDEN %s: %v", visibility, err)
+	}
+}
+
 // TestADirectMessageIsHiddenWithTheAgentThatWroteItByV1: an agent of HIDDEN works for a person who is on the project's list, so
 // Dispatch stores what it writes as that person's, with its session beside the name. The control makes the project public
 // again, and everybody then reads every message whole, but the limited member the conversation of their own agent alone.
@@ -66,63 +161,9 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteItByV2(t *testing.T) {
 
 func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, below ...string) {
 	t.Helper()
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	f := testserver.SightFixtureOn(t, sightTourRig(tour), nil)
-	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, visiblePerson, "full", "")
-	apitest.SeedExec(t, f.Rig.Database, "place the visible agents in SEEN", `insert into session_projects (session_id, project_key) select unnest($1::text[]), $2`,
-		[]string{visibleAgent, limitedAgent, anotherAgent, askingAgent}, apitest.SightSeen)
-	for session, login := range map[string]string{visibleAgent: visiblePerson, limitedAgent: apitest.SightRestricted, anotherAgent: apitest.SightControl, askingAgent: apitest.SightOutsider} {
-		if err := access.TieSession(t.Context(), f.Rig.Database.Pool, session, login); err != nil {
-			t.Fatal(err)
-		}
-	}
-	person := func(login string) messageCaller {
-		return messageCaller{login, func(t *testing.T, method, path string, body any) *http.Request {
-			return apitest.NewDispatchRequest(t, method, path, body, login)
-		}}
-	}
-	agent := func(session, login, project string) messageCaller {
-		caller := testserver.NewBrokerCaller(t)
-		answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
-		answer.Session, answer.Person, answer.Projects = session, login, []string{project}
-		token := "token-of-" + session
-		tour.BrokerSays(token, answer)
-		return messageCaller{session, func(t *testing.T, method, path string, body any) *http.Request {
-			return caller.Presenting(t, method, path, token, body)
-		}}
-	}
-	member, outsider, limited := person(apitest.SightControl), person(apitest.SightOutsider), person(apitest.SightRestricted)
-	hidden, visible := agent(apitest.SightHiddenSession, apitest.SightControl, apitest.SightHidden), agent(visibleAgent, visiblePerson, apitest.SightSeen)
-	serve := func(request *http.Request) *httptest.ResponseRecorder {
-		response := httptest.NewRecorder()
-		f.Rig.Handler.ServeHTTP(response, request)
-		return response
-	}
-	write := func(by messageCaller, path string, body map[string]any) string {
-		t.Helper()
-		request := by.request(t, http.MethodPost, path, body)
-		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
-		response := serve(request)
-		var made struct {
-			ID string `json:"id"`
-		}
-		if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &made) != nil || made.ID == "" {
-			t.Fatalf("%s writes to %s: %d %.500s, want 201 and an id", by.who, path, response.Code, response.Body.String())
-		}
-		return made.ID
-	}
-	post := func(by messageCaller, session, body, answers string) string {
-		t.Helper()
-		input := map[string]any{"body": body, "delivery": "btw"}
-		if answers != "" {
-			input["in_reply_to"], input["in_reply_to_block"] = answers, "b1"
-		}
-		return write(by, "/api/v1/agents/"+session+"/messages", input)
-	}
-	answer := func(by messageCaller, message, body string) string {
-		t.Helper()
-		return write(by, "/api/v1/messages/"+message+"/reply", map[string]any{"actor": map[string]any{"kind": "session", "id": by.who}, "attempt": 1, "body": body})
-	}
+	d := newDirectMessages(t)
+	f, member, outsider, limited, hidden, visible := d.f, d.member, d.outsider, d.limited, d.hidden, d.visible
+	agent, serve, post, answer, deliver, setVisibility := d.agent, d.serve, d.post, d.answer, d.deliver, d.setVisibility
 
 	broadcast := func() *httptest.ResponseRecorder {
 		return apitest.PostBroadcastKeyed(t, f.Rig.Handler, map[string]any{"body": "To all.", "delivery": "btw", "session_ids": []string{visibleAgent}}, apitest.SightOutsider, "the-broadcast-s-key")
@@ -134,7 +175,7 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 	}
 	copied := sent.Recipients[0].Message.ID
 	post(member, visibleAgent, visibleAnswer, copied)
-	post(hidden, visibleAgent, "To the broadcast: "+broadcastWord+".", copied)
+	hiddenAnswer := post(hidden, visibleAgent, "To the broadcast: "+broadcastWord+".", copied)
 	asking := agent(askingAgent, apitest.SightOutsider, apitest.SightSeen)
 	// Dispatch sends no broadcast to an agent that its sender may not see. This one stands for a broadcast from before the project was private.
 	askedCopy := post(asking, apitest.SightHiddenSession, "Who is done?", "")
@@ -224,13 +265,6 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 		request.Header.Set("Authorization", "Bearer "+personal.Token)
 		return request
 	}}
-	deliver := func() {
-		t.Helper()
-		testserver.AwaitBackgroundWrites(t, tour.Served)
-		apitest.SeedExec(t, f.Rig.Database, "deliver every message to the visible agent", `
-			update message_deliveries d set session_id = $1, state = 'sent' from messages m
-			where m.id = d.message_id and m.target = 'session:' || $1::text`, visibleAgent)
-	}
 	answersOf := func(reader messageCaller, version, query string) (string, string) {
 		t.Helper()
 		response := serve(reader.request(t, http.MethodGet, "/api/"+version+"/agents/"+visibleAgent+"/answers"+query, nil))
@@ -259,23 +293,28 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 		}
 	}
 
-	readers := []messageCaller{member, hidden, visible, outsider, person(visiblePerson), listed, asking, limited}
+	readers := []messageCaller{member, hidden, visible, outsider, signedInPerson(visiblePerson), listed, asking, limited}
 	read := func(when string, want func(messageConversation, messageCaller) []string) {
 		t.Helper()
 		nobodys, answers := uuid.NewString(), map[string]*httptest.ResponseRecorder{}
-		get := func(reader messageCaller, path string) *httptest.ResponseRecorder {
-			asked := reader.who + " " + path
-			if answers[asked] == nil {
-				answers[asked] = serve(reader.request(t, http.MethodGet, path, nil))
-			}
-			return answers[asked]
+		ids := []string{nobodys}
+		for _, conversation := range conversations {
+			ids = append(ids, conversation.ids...)
 		}
+		var requests []func()
+		for _, reader := range readers {
+			for _, id := range ids {
+				request, response := reader.request(t, http.MethodGet, "/api/"+version+"/messages/"+id, nil), httptest.NewRecorder()
+				answers[reader.who+" "+id] = response
+				requests = append(requests, func() { f.Rig.Handler.ServeHTTP(response, request) })
+			}
+		}
+		sideBySide(requests)
 		for _, conversation := range conversations {
 			for _, reader := range readers {
 				expected := want(conversation, reader)
 				for at, id := range []string{conversation.ids[0], conversation.ids[conversation.hidden], conversation.ids[len(conversation.ids)-1]} {
-					path := "/api/" + version + "/messages/"
-					response, missing := get(reader, path+id), get(reader, path+nobodys)
+					response, missing := answers[reader.who+" "+id], answers[reader.who+" "+nobodys]
 					got := whole
 					switch held := strings.Contains(response.Body.String(), conversation.word); {
 					case response.Code == http.StatusOK && !held:
@@ -393,8 +432,50 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 			t.Errorf("%s reads what changed in the visible agent's answers: %s, want the member's message, and the hidden agent's: %t", reader.who, changes, holds)
 		}
 	}
+	newer := post(member, visibleAgent, "A question of its own.", "")
+	deliver()
+	for _, reader := range []messageCaller{visible, outsider} {
+		_, cursors[reader.who] = answersOf(reader, "v1", "")
+	}
+	post(hidden, visibleAgent, "The last one here.", asked)
+	deliver()
+	for _, reader := range []messageCaller{visible, outsider} {
+		reads := reader.who == visible.who
+		if changes, _ := answersOf(reader, "v1", "?after="+url.QueryEscape(cursors[reader.who])); strings.Contains(changes, asked) != reads {
+			t.Errorf("%s reads what changed since the hidden agent alone wrote: %s, want the message that it answered: %t", reader.who, changes, reads)
+		}
+		path := "/api/" + version + "/agents/" + visibleAgent + "/messages"
+		response := serve(reader.request(t, http.MethodGet, path, nil))
+		body := response.Body.String()
+		first, second := strings.Index(body, `"id":"`+asked+`"`), strings.Index(body, `"id":"`+newer+`"`)
+		if response.Code != http.StatusOK || first < 0 || second < 0 || first < second != reads {
+			t.Errorf("%s reads %s: %d %s, want the conversation that the hidden agent answered last before the newer question: %t", reader.who, path, response.Code, body, reads)
+		}
+	}
 	apitest.SeedExec(t, f.Rig.Database, "let the hidden agent have answered the member's question for the visible one",
 		`update message_deliveries set reply_id = $2::uuid where message_id = $1::uuid and attempt = 1`, asked, joined)
+	readAnswered := func(when string, everybody bool) {
+		t.Helper()
+		for _, reader := range []messageCaller{member, outsider} {
+			reads := everybody || reader.who == member.who
+			response := serve(reader.request(t, http.MethodGet, "/api/"+version+"/messages/"+asked, nil))
+			if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"reply_id":"`+joined+`"`) != reads {
+				t.Errorf("%s, %s reads the question that the hidden agent answered by %s: %d %s, want the answer's id: %t", when, reader.who, version, response.Code, response.Body.String(), reads)
+			}
+			counted := broadcastCount{ID: sent.ID, Recipients: 1}
+			if reads {
+				counted.Replies = 1
+			}
+			response = serve(reader.request(t, http.MethodGet, "/api/v2/broadcasts", nil))
+			var page struct{ Items []broadcastCount }
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &page) != nil || !slices.Contains(page.Items, counted) {
+				t.Errorf("%s, %s lists the broadcast that the hidden agent answered: %d %s, want %+v", when, reader.who, response.Code, response.Body.String(), counted)
+			}
+		}
+	}
+	apitest.SeedExec(t, f.Rig.Database, "let the hidden agent have answered the broadcast for the visible one",
+		`update message_deliveries set reply_id = $2::uuid where message_id = $1::uuid and attempt = 1`, copied, hiddenAnswer)
+	readAnswered("while HIDDEN is private", false)
 	reportAgain := func(key string) *httptest.ResponseRecorder {
 		request := apitest.JsonRequest(t, http.MethodPost, "/api/v1/messages/"+asked+"/reply",
 			map[string]any{"actor": map[string]any{"kind": "session", "id": visibleAgent}, "attempt": 1, "body": "Heard."}, nil)
@@ -406,15 +487,6 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 		t.Errorf("a repeated report of the delivery that the hidden agent answered gets %d %s, want 404", response.Code, response.Body.String())
 	}
 
-	setVisibility := func(visibility string) {
-		t.Helper()
-		if err := pgx.BeginFunc(t.Context(), f.Rig.Database.Pool, func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(t.Context(), tx, f.Rig.Deps.Events, apitest.SightHidden, visibility, model.Actor{Kind: "user", ID: "alice"})
-			return err
-		}); err != nil {
-			t.Fatalf("make HIDDEN %s: %v", visibility, err)
-		}
-	}
 	setVisibility(model.ProjectPublic)
 	everybody := func(conversation messageConversation, reader messageCaller) []string {
 		if reader.who == limited.who && conversation.word != joinedForLimited.word {
@@ -425,6 +497,7 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 	read("control: once HIDDEN is public", everybody)
 	readEvents("control: once HIDDEN is public", everybody)
 	readBroadcasts("control: once HIDDEN is public", true)
+	readAnswered("control: once HIDDEN is public", true)
 	if response := withSharedToken(asked); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), joinedByHidden.word) {
 		t.Errorf("control: once HIDDEN is public, the shared token's read of the conversation answers %d %s, want it whole", response.Code, response.Body.String())
 	}
@@ -460,4 +533,88 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 		t.Errorf("HIDDEN is private again: a report repeated under its key from before gets %d %s, want 404", response.Code, response.Body.String())
 	}
 	readAnswers("HIDDEN is private again", false, begunByHidden.word, joinedByHidden.word, "hiddenwordnine")
+}
+
+// TestWhyADeliveryFailedIsHiddenWithTheAgentThatSaidIt: the hidden agent took over from the visible one, and reports for it that a
+// message did not arrive. The control makes the project public again, and everybody then reads the agent's words.
+func TestWhyADeliveryFailedIsHiddenWithTheAgentThatSaidIt(t *testing.T) {
+	t.Parallel()
+	d := newDirectMessages(t)
+	tour, f, member, outsider, visible := d.tour, d.f, d.member, d.outsider, d.visible
+	serve, post, deliver, setVisibility := d.serve, d.post, d.deliver, d.setVisibility
+
+	tour.Listener.Mu.Lock()
+	tour.Listener.Successors = map[string][]string{visibleAgent: {apitest.SightHiddenSession}}
+	tour.Listener.Mu.Unlock()
+	const failedWord = "hiddenwordten"
+	beforeFailing := apitest.EventHead(t, f.Rig.Database)
+	failing := post(outsider, visibleAgent, "Does this arrive?", "")
+	deliver()
+	report := func(session, key string, attempt int, member, words string) *httptest.ResponseRecorder {
+		request := apitest.JsonRequest(t, http.MethodPost, "/api/v1/messages/"+failing+"/reply",
+			map[string]any{"actor": map[string]any{"kind": "session", "id": session}, "attempt": attempt, member: words}, nil)
+		request.Header.Set("Authorization", "Bearer agent-token")
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return serve(request)
+	}
+	const failure = "It broke: " + failedWord + "."
+	reportFailure := func(session, key string) *httptest.ResponseRecorder { return report(session, key, 1, "error", failure) }
+	if response := reportFailure(apitest.SightHiddenSession, "the-successor-s-report"); response.Code != http.StatusOK {
+		t.Fatalf("the hidden agent that took over from the visible one reports a failure: %d %s", response.Code, response.Body.String())
+	}
+	readFailure := func(when string, everybody bool) {
+		t.Helper()
+		holds := func(what string, response *httptest.ResponseRecorder, reads bool) {
+			t.Helper()
+			body := response.Body.String()
+			if response.Code != http.StatusOK || strings.Contains(body, failedWord) != reads || strings.Contains(body, contracts.HiddenDeliveryCause) == reads {
+				t.Errorf("%s, %s: %d %s, want why the delivery failed, in the hidden agent's words: %t", when, what, response.Code, body, reads)
+			}
+		}
+		since := fmt.Sprintf("?after=%d&limit=200", beforeFailing)
+		for _, reader := range []messageCaller{member, visible, outsider} {
+			for _, path := range []string{
+				"/api/v1/messages/" + failing, "/api/v2/messages/" + failing,
+				"/api/v1/agents/" + visibleAgent + "/messages", "/api/v2/agents/" + visibleAgent + "/messages",
+				"/api/v1/events/log" + since, "/api/v2/events" + since,
+			} {
+				holds(reader.who+" reads "+path, serve(reader.request(t, http.MethodGet, path, nil)), everybody || reader.who == member.who)
+			}
+		}
+		holds("the visible agent repeats the report", reportFailure(visibleAgent, uuid.NewString()), everybody)
+	}
+	readFailure("while HIDDEN is private", false)
+
+	setVisibility(model.ProjectPublic)
+	readFailure("control: once HIDDEN is public", true)
+	tryAgain := func() *httptest.ResponseRecorder {
+		request := outsider.request(t, http.MethodPost, "/api/v1/messages/"+failing+"/deliveries", map[string]any{"delivery": "btw"})
+		request.Header.Set(contracts.IdempotencyKeyHeader, "one-more-attempt")
+		return serve(request)
+	}
+	if response := tryAgain(); response.Code != http.StatusCreated {
+		t.Fatalf("the outsider tries once more to deliver the message: %d %s, want 201", response.Code, response.Body.String())
+	}
+	testserver.AwaitBackgroundWrites(t, tour.Served)
+	apitest.SeedExec(t, f.Rig.Database, "deliver the second attempt to the visible agent",
+		`update message_deliveries set session_id = $2, state = 'sent' where message_id = $1::uuid and attempt = 2`, failing, visibleAgent)
+	if response := report(apitest.SightHiddenSession, "the-second-report", 2, "error", failure); response.Code != http.StatusOK {
+		t.Fatalf("the hidden agent reports that the second attempt failed: %d %s", response.Code, response.Body.String())
+	}
+	apitest.SeedExec(t, f.Rig.Database, "keep the answer of an attempt that failed while its request waited", `
+		update request_keys set response = convert_to((convert_from(response, 'UTF8')::jsonb || jsonb_build_object('state', 'failed', 'error', $2::text))::text || E'\n', 'UTF8')
+		where idempotency_key = $1`, "one-more-attempt", failure)
+	if response := report(apitest.SightHiddenSession, "the-answer-after-it", 2, "body", "It works now."); response.Code != http.StatusCreated {
+		t.Fatalf("the hidden agent answers after its report: %d %s", response.Code, response.Body.String())
+	}
+	if response := tryAgain(); response.Code != http.StatusCreated || !strings.Contains(response.Body.String(), failedWord) {
+		t.Errorf("control: while HIDDEN is public, the repeat of the second attempt answers %d %s, want its first answer", response.Code, response.Body.String())
+	}
+	setVisibility(model.ProjectPrivate)
+	if response := tryAgain(); response.Code != http.StatusCreated || strings.Contains(response.Body.String(), failedWord) || !strings.Contains(response.Body.String(), contracts.HiddenDeliveryCause) {
+		t.Errorf("HIDDEN is private: the repeat of an attempt that the hidden agent answered after its report gets %d %s, want it without the agent's words", response.Code, response.Body.String())
+	}
+	if response := serve(outsider.request(t, http.MethodGet, "/api/v1/messages/"+failing, nil)); response.Code != http.StatusOK || strings.Count(response.Body.String(), contracts.HiddenDeliveryCause) != 1 {
+		t.Errorf("HIDDEN is private: the outsider reads the message with a failed and an answered attempt: %d %s, want a reason at the first alone", response.Code, response.Body.String())
+	}
 }

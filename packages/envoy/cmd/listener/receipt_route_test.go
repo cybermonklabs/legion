@@ -206,7 +206,7 @@ func startReceiptRouteHolder(t *testing.T, rig *brokerRig, url, holder string) *
 		testwait.Returns(t, "the receipt test's session relay to stop", func() { relays.stop(testwait.Context(t)) })
 	})
 	relays.receiptWait = untilGiveUp(t)
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	receiver := startSessionStandIn(t, url, holder, nil)
 	answer := rig.call(t, rig.open, http.MethodPost, "", "/v1/interests/subscribe", consumerRegistration(holder, "receipt-route"))
 	var registration subscribeAnswer

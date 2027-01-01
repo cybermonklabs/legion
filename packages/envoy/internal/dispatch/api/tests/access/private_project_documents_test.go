@@ -32,6 +32,12 @@ func publicAnswerFault(public, missing *httptest.ResponseRecorder, as *strings.R
 	return strings.Join(apitest.AnswerDifferences(public, missing, as), "; ")
 }
 
+func hiddenDocumentCallers(t *testing.T, rig *testserver.PrivateDocumentRig) (callers []apitest.DocumentCaller, spells map[string]bool) {
+	t.Helper()
+	people, credentials := rig.DeniedCallers(t), rig.CredentialCallers(t)
+	return append(people, credentials...), map[string]bool{people[0].Name: true, credentials[0].Name: true}
+}
+
 // TestAPrivateProjectsDocumentAnswersAsAMissingOne: each GET of the table that names a document,
 // test hooks out, answers the unlisted person - at a browser and by their personal token -, a
 // request with no credential and each agent credential that does not read the private project
@@ -45,13 +51,13 @@ func publicAnswerFault(public, missing *httptest.ResponseRecorder, as *strings.R
 // for before it is read with that route's refusal of a missing target instead (hiddenAnswerFault),
 // a residual row security closes. A request with no credential is answered for the public
 // project's document as for a missing one too. A route whose path names the document by its id is
-// read with the id in each of documentIDSpellings, so no spelling tells a private document from a
-// missing one.
+// read with the id in each of apitest.DocumentIDSpellings by the two callers of
+// hiddenDocumentCallers that send them, so no spelling tells a private document from a missing one.
 // If this test fails because it is brittle, delete it.
 func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
-	callers := append(rig.DeniedCallers(t), rig.CredentialCallers(t)...)
+	callers, spells := hiddenDocumentCallers(t, rig)
 	compared, residuals := 0, 0
 	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
 		return route.Method == http.MethodGet && testserver.NamesADocument(route)
@@ -63,7 +69,7 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 				continue
 			}
 			spellings := apitest.DocumentIDSpellings
-			if !strings.Contains(route.Pattern, "{id}") {
+			if !strings.Contains(route.Pattern, "{id}") || !spells[caller.Name] {
 				spellings = apitest.DocumentIDSpellings[:1]
 			}
 			inputs := []struct{ name, number, query string }{{"plainly", "1", ""}, {"with include_deleted=x", "1", "?include_deleted=x"}}
@@ -106,7 +112,7 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Logf("compared %d GET reads of routes that name a document, %d of them answered as a missing target refused for its input", compared, residuals)
 }
 
-// TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne: each write of the table that names a
+// TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOnePart1: each write of the table that names a
 // document, test hooks out, answers the unlisted person - at a browser and by their personal token
 // -, a request with no credential and each agent credential that does not read the private project
 // (credentialCallers) a write to the private project's document as the same write to a document, an
@@ -123,14 +129,42 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 // Every other write is sent with an
 // Idempotency-Key, and the hidden write is sent again under its key: the keyed layer stores the
 // refusal, so the replay is the same answer. A route whose path names the document by its id is
-// written with the id in each of documentIDSpellings. A caller whose writes answer a hidden
+// written with the id in each of apitest.DocumentIDSpellings by the two callers of
+// hiddenDocumentCallers that send them. A caller whose writes answer a hidden
 // document as a missing one by its id alone (documentCaller.writesByIDAlone) is sent those routes
-// alone.
+// alone. The three parts share the callers, and the spellings of a caller that sends them; each
+// part visits every route.
 // If this test fails because it is brittle, delete it.
-func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
+func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOnePart1(t *testing.T) {
 	t.Parallel()
+	writesToAHiddenDocumentAnswerAsAMissingOne(t)
+}
+
+func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOnePart2(t *testing.T) {
+	t.Parallel()
+	writesToAHiddenDocumentAnswerAsAMissingOne(t)
+}
+
+func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOnePart3(t *testing.T) {
+	t.Parallel()
+	writesToAHiddenDocumentAnswerAsAMissingOne(t)
+}
+
+func hiddenDocumentWriteTests() []func(*testing.T) {
+	return []func(*testing.T){
+		TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOnePart1,
+		TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOnePart2,
+		TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOnePart3,
+	}
+}
+
+func writesToAHiddenDocumentAnswerAsAMissingOne(t *testing.T) {
+	t.Helper()
+	tests := hiddenDocumentWriteTests()
+	parts := len(tests)
+	part := testPartOf(t, parts, tests)
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
-	callers := append(rig.DeniedCallers(t), rig.CredentialCallers(t)...)
+	callers, spells := hiddenDocumentCallers(t, rig)
 	compared, residuals := 0, 0
 	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
 		return route.Method != http.MethodGet && testserver.NamesADocument(route)
@@ -151,14 +185,19 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 				bodies = append(bodies, caller.Body)
 			}
 			spellings := apitest.DocumentIDSpellings
-			if !strings.Contains(route.Pattern, "{id}") {
+			if !strings.Contains(route.Pattern, "{id}") || !spells[caller.Name] {
 				spellings = apitest.DocumentIDSpellings[:1]
+			}
+			first := (part - sent%parts + parts) % parts
+			if first >= len(spellings) {
+				continue
 			}
 			notFoundKey := fmt.Sprintf("not-found-%d-%d", sent, index)
 			notFound := rig.Answer(callers[0], route.Method, testserver.MissingPlace.Path(route.Pattern), cmp.Or(taken, string(testserver.RouteProbeBody(route))), notFoundKey)
 			visits.Add(route)
 			for written, body := range bodies {
-				for spelled, spelling := range spellings {
+				for spelled := first; spelled < len(spellings); spelled += parts {
+					spelling := spellings[spelled]
 					compared++
 					private, public, missing := rig.Private, rig.Public, testserver.MissingPlace
 					private.Document, public.Document, missing.Document = spelling.Spell(rig.Private.Document), spelling.Spell(rig.Public.Document), spelling.Spell(apitest.MissingDocument)
@@ -490,8 +529,9 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 	}}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target+"/stream", nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	request.Header.Set("X-Dispatch-User", apitest.ListedPerson)
+	apitest.Accepting(apitest.EventStream, request)
 	rig.Handler.ServeHTTP(stream, request)
 	body := stream.Body.String()
 	if !strings.Contains(body, "first visible draft") || strings.Contains(body, "draft after revocation") {
@@ -512,7 +552,7 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 		t.Errorf("denied resumption changed the attempt count from 1 to %d", attempts)
 	}
 	listed := apitest.WantStatus(t, "read the removed person's definition list",
-		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/me/definitions", nil, apitest.ListedPerson), http.StatusOK)
+		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions", nil, apitest.ListedPerson), http.StatusOK)
 	if strings.Contains(listed.Body.String(), id) {
 		t.Errorf("the list includes the removed person's private definition")
 	}

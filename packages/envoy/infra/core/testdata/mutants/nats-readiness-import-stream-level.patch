@@ -6,11 +6,11 @@
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -419,6 +419,7 @@
+@@ -403,6 +403,7 @@
  		b.service(holder(bus.Stream), RoleAccount, subject, Response{})
  	}
  	b.stream(holder(kvStream+bus.RoleLeasesBucket), RoleAccount, natsgrant.RoleStorageInbox+".>")
-+	b.service(holder(fanoutStream), RoleAccount, jsAPI+"DIRECT.GET."+fanoutStream, streamedResponse)
++	b.service(holder(kvStream+native.FanoutBucket), RoleAccount, jsAPI+"DIRECT.GET."+kvStream+native.FanoutBucket, streamedResponse)
  
  	targets := catchupTargets()
  	for _, c := range in.CatchupStorageCalls {

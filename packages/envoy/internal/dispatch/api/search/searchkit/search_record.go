@@ -33,6 +33,8 @@ const (
 	searchStepEmbed       = "embed"
 	SearchStepEmbedWait   = "embed_wait"
 	searchStepBM25Read    = "bm25_read"
+	SearchStepSecondConn  = "second_connection"
+	SearchStepWordsRead   = "words_read"
 
 	searchStepStatement       = "statement"
 	searchStepCount           = "statement_count"
@@ -43,8 +45,8 @@ const (
 	searchStepPage            = "statement_page"
 	searchStepHelpers         = "statement_helpers"
 	searchStepKeywordFallback = "keyword_fallback"
+	searchStepRerank          = "rerank"
 	searchStepPostMarks       = "post_marks"
-	searchStepAsksAtCut       = "asks_at_cut"
 	searchStepDisplay         = "display"
 	searchStepColdDropped     = "cold_dropped"
 	searchStepFilteredPass    = "filtered_pass"

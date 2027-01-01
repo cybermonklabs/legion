@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "Read the issue's named and unnamed attestations on /api/v1 or /api/v2, ordered by generation, " +
 			"attested task, attesting task, place, lowercase repository and pull request number, unnamed first. " +
@@ -23,9 +24,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"task slug and block ID; without task block IDs in the plan only evidence without block IDs is visible. " +
 			"An issue with no matching evidence answers []. Closed issues can be read; an unknown issue is 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listIssueAttestations,
-		Resource: "attestations", Kind: core.KindReportForAPI,
+		Resource: "attestations", Kind: routing.KindReport,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.IssueAttestations{}},
 		Refusals:    []apicode.Refusal{documentkit.IssueMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

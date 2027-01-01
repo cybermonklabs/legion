@@ -287,9 +287,9 @@ type KnownCycle struct {
 var KnownCycles = []KnownCycle{{
 	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
 	Writes: []string{
-		"a create (api.createIssueFrom) takes owner-lock/project, then issue-rank",
-		"a board PATCH that moves an issue (api.writeIssue) takes issue-rank, then owner-lock/issue",
-		"an /api/v1 read mark (api.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
+		"a create (issuekit.CreateIssueFrom) takes owner-lock/project, then issue-rank",
+		"a board PATCH that moves an issue (issuekit.WriteIssue) takes issue-rank, then owner-lock/issue",
+		"an /api/v1 read mark (inbox.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
 	},
 	KeysMeet:  "yes: one project and one issue of it meet all three writes",
 	Exempt:    []Edge{{IssueRank.Name, OwnerIssue.Name}},
@@ -448,7 +448,7 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // attach's lock, the stale sweep, the owner repair, which has locked its queue entry before, and the
 // marking of repeats, which can have deleted its queue rows before, only try it; a merge bot
 // staging's start, the snippet
-// cache's publication, the write of a merged head's kept CI runs, a session move's reservation,
+// cache's publication, a session move's reservation,
 // consumption and assignment, a CI lane control's apply, a receipt debt's claim, the push waits'
 // comparison and an enrollment's seed of them (pushstore.LockWaits), a storetest binary's claim of
 // its run and a sweep's try of an ended run's key (storetest's claimRun, sweepOrphans), the display
@@ -480,16 +480,16 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal take its worker instance's
 // lock before the lock of a person's runs, which a create takes first in a transaction of its own
 // (goingrun). A run's reversal takes its reviewed writes' lock
-// (api.lockGoingWrites, through goingRouteMutation.prepareIssueWrite) before its deploy,
+// (going.LockGoingWrites, through GoingRouteMutation.PrepareIssueWrite) before its deploy,
 // dependency, rank and owner locks; an approved call holds it in a separate guard transaction
-// around its canonical write route (api.callApprovedRow). A deploy write takes its repository's
+// around its canonical write route (going.callApprovedRow). A deploy write takes its repository's
 // program set, shared, and then its program's lock, first in its own transaction
 // (delivery.RecordDeploy, delivery.RecordProductionDeploys); a close takes the program set
 // exclusive, or the locks of the programs it checks shared, after a reversal's reviewed writes'
 // lock (delivery.LockCheckedDeploys). An issue's PATCH of a status or a
 // parent takes its project's proven-sessions lock, shared, after a reversal's reviewed writes'
 // lock, and a write of the setting takes it exclusive first in its transaction
-// (api.lockProvenSessions). An issue's create
+// (access.lockProvenSessions). An issue's create
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
 // after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks). A write
 // of the wait graph takes the deployment's dependency lock and then, before its rank and owner
@@ -525,8 +525,6 @@ var Order = []string{
 	OwnerProject.Name,
 	IssueRank.Name,
 	ProjectCopies.Name,
-	DecisionStep.Name,
-	DecisionRestore.Name,
 	DocumentRoom.Name,
 	SpecTerms.Name,
 	PriorityRank.Name,
@@ -551,12 +549,10 @@ var Order = []string{
 	TextTreePartition.Name,
 	MergeWindowPostBudget.Name,
 	MergeBotStagingStart.Name,
-	CIMergedHead.Name,
 	SessionMoves.Name,
 	CILaneControls.Name,
 	CILoss.Name,
 	MergeWindowBase.Name,
-	MergeWindowReadinessPolicy.Name,
 	MergeWindowReadinessCheck.Name,
 	PushWaits.Name,
 	BacklinkCountsExpansion.Name,
@@ -568,6 +564,7 @@ var Order = []string{
 	BuildAnnounce.Name,
 	MeaningVectorsOwner.Name,
 	PriorityMembers.Name,
+	CommandBarItem.Name,
 	ClickHouseMigration.Name,
 	DeferredIndexBuild.Name,
 	MigrationRun.Name,

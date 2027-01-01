@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -56,7 +56,7 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 		return route.Caller.Kind == core.CallerExclusionRosterReaderForTest && !route.AdminsReach && !route.PrivacyStoresReach && !route.AccessAccountsReach
 	})
 	broker := func(name string) model.Actor {
-		return model.Actor{Service: &name, Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Session: name}}
+		return model.Actor{Service: &name, Credential: &model.Credential{ReadOnly: true, ProjectScope: cipheroauth.ProjectScopeNone, Session: name}}
 	}
 	service := func(subject string) model.Actor {
 		return model.Actor{Service: &subject, Credential: core.ServiceAccountCredentialForTest}

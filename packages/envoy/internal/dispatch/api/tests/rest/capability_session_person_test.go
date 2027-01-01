@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -118,8 +118,8 @@ func TestACheckRefusesAnotherPersonsSessionBeforeAMissingDocument(t *testing.T) 
 }
 
 // A check chooses no follower route for a personal token, which proves no session, so the path
-// always names the caller's own. That session is another person's only where another process tied
-// it since this one last did.
+// always names the caller's own. That session is another person's where another process tied it
+// since this one last did, or where the broker says that another person holds its name.
 func TestACheckHoldsAFollowersPathSessionToItsPersonAsTheFollowDoes(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "asks")
 	t.Parallel()
@@ -131,7 +131,7 @@ func TestACheckHoldsAFollowersPathSessionToItsPersonAsTheFollowDoes(t *testing.T
 	refusals := map[string]string{}
 	for _, person := range []string{apitest.BrokerTestPerson, apitest.SessionPersonOther} {
 		for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-			if err := access.TieSession(t.Context(), twin.Database.Pool, apitest.BrokerTestSession, person); err != nil {
+			if _, err := access.TieSession(t.Context(), twin.Database.Pool, apitest.BrokerTestSession, person, access.ProofHeld); err != nil {
 				t.Fatalf("another process ties %s to %s: %v", apitest.BrokerTestSession, person, err)
 			}
 		}

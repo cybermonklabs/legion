@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The Inbox and the Threads tab list their filters as rows in one Filter panel: each row names a
+  field and its chosen values, and opens its options in place. The Filter button counts the chosen
+  values, and the bar's chip line is gone on these two pages. View holds only sort, grouping and
+  thread order, as rows of the same kind. On a phone the Inbox's options sheet holds the Filter,
+  List and Threads rows. The option list of a Filter row and the list of the shared picker now draw
+  one list. With a large font the bar of both pages breaks onto a second line in place of running
+  past its edge.
+time: 2027-01-01T07:06:40Z
+custom:
+    Issue: INFRA-6758

@@ -1,0 +1,25 @@
+# nats-catchup-page-read-over-a-replaced-log-connection: neither the reading of a page nor its sending compares the connection to the log, so a text goes out after that one was replaced.
+# package: ./internal/catchup/
+# must fail: TestAPageIsNotSentOnceOneOfItsThreeConnectionsWasReplaced/the_storage_login_where_the_log_is
+--- a/packages/envoy/internal/catchup/mail.go
++++ b/packages/envoy/internal/catchup/mail.go
+@@ -16,7 +16,7 @@
+ type judgedOn struct{ answer, store, nativeStore uint64 }
+ 
+ func (p *logins) connections() judgedOn {
+-	return judgedOn{answer: p.answer.connection(), store: p.store.connection(), nativeStore: p.nativeStore.connection()}
++	return judgedOn{answer: p.answer.connection(), store: 1, nativeStore: p.nativeStore.connection()}
+ }
+ 
+ func (s *Service) serveMail(ctx context.Context, p *logins, msg *nats.Msg) (outcome string) {
+--- a/packages/envoy/internal/catchup/stores/conns.go
++++ b/packages/envoy/internal/catchup/stores/conns.go
+@@ -51,7 +51,7 @@
+ }
+ 
+ func (c Conns) reconnects() reconnects {
+-	return reconnects{log: reconnectsOf(c.Log), native: reconnectsOf(c.Native)}
++	return reconnects{native: reconnectsOf(c.Native)}
+ }
+ 
+ func reconnectsOf(conn *nats.Conn) uint64 {

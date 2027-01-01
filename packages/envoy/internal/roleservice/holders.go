@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-var errNoGroupRecord = errors.New("a group of roles has no record")
+var errNoGroupRecord = errors.New("a group of roles has no record that counts")
 
 // Holders lists the held roles that by may see, of the groups that this service serves and of one that moves
 // away from it, as far as their holder has a presence record. It reads a copy of the leases, so no act may
@@ -24,6 +24,10 @@ func (e *Engine) Holders(ctx context.Context, by rolelease.Caller, ask native.Ro
 
 var wireSides = map[Side]string{
 	SideMoving: native.RoleGroupSideMoving, SideListener: native.RoleGroupSideListener, SideService: native.RoleGroupSideService,
+}
+
+func (g Group) state() native.RoleGroupState {
+	return native.RoleGroupState{Side: wireSides[g.Side], Number: g.Number}
 }
 
 func (g Group) hasLeases() bool {
@@ -66,7 +70,7 @@ func (e *Engine) holders(ctx context.Context, by rolelease.Caller, after string)
 	slices.SortFunc(leases, func(a, b rolelease.Lease) int { return byProject(a.Role, b.Role) })
 	page := native.RoleHoldersAnswer{
 		Result: native.RoleHoldersResultPage, ListenerServesAll: groups.Small.Side == SideListener && groups.Rest.Side == SideListener,
-		Small: native.RoleGroupState{Side: wireSides[groups.Small.Side]}, Rest: native.RoleGroupState{Side: wireSides[groups.Rest.Side]},
+		Small: groups.Small.state(), Rest: groups.Rest.state(),
 	}
 	return e.fillPage(page, leases)
 }
