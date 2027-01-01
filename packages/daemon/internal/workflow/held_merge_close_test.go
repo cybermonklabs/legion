@@ -152,56 +152,71 @@ func TestAnArchitectsDoneStandsAHeldMergedChildInVerifying(t *testing.T) {
 	}
 }
 
-func TestTheOwningArchitectsDoneClosesAHeldMergedChildOnItsNextChange(t *testing.T) {
+func TestAnArchitectsDoneStandsAHeldMergedChildOnItsNextChangeInVerifying(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		follows int
-	}{
-		{name: "a change that merged its own pull request"},
-		{name: "a change that merged nothing of its own", follows: waitChildNumber},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := heldChild(t, stoppedBeforeItsFirstStep)
-			child := rig.issue(waitChild)
-			child.NextChange, child.NextChanges = waitGeneration, 1
-			if tc.follows != 0 {
-				child.NextChangeFollows, child.NextChangeFollowsRepo = tc.follows, waitRepo
-			}
-			seedIssue(t, rig.pool, child)
-			var carried int64
-			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-				var err error
-				carried, err = record.NewStore().PutDefect(t.Context(), tx, record.Defect{Issue: waitChild, Generation: waitGeneration - 1,
-					Kind: record.DefectKindDefect, Text: "The page is blank after a save.", Role: claim.RoleArchitect, Head: headTwo, ReportedAt: rig.now,
-					CarriedBy: waitGeneration})
-				return err
-			})
-			rig.mergeChild()
-			if got := rig.issue(waitChild); got.Phase != phase.Held || !record.OnNextChange(got) {
-				t.Fatalf("premise: %s after its merge stands in %s with change %d at generation %d, want it held on its next change",
-					waitChild, got.Phase, got.NextChange, got.Generation)
-			}
-			architectsDone(rig)
-			if got := rig.issue(waitChild); got.Phase != phase.Done || got.Generation != waitGeneration || got.NextChange != 0 {
-				t.Fatalf("%s after its owning architect's done stands in %s at generation %d with change %d open, want done at %d with none",
-					waitChild, got.Phase, got.Generation, got.NextChange, waitGeneration)
-			}
-			if rows := rig.defectRows(waitChild); len(rows) != 1 || rows[0].id != carried || rows[0].withdrawn {
-				t.Fatalf("the reasons of %s = %+v, want defect %d not withdrawn: a session's done ends no record", waitChild, rows, carried)
-			}
-			if closed := rig.stored(waitChild).Closed; closed == nil {
-				t.Fatalf("the stored wait of %s after its owning architect's done = %+v, want it closed", waitChild, rig.stored(waitChild))
-			}
-			if notices := noticesOfKind(t, rig.pool, waitRoot, "close-waits"); len(notices) != 0 {
-				t.Fatalf("close-waits notices on %s = %+v, want none: nothing was set back", waitRoot, notices)
-			}
-			closed := "Session session-architect closed " + waitChild + " before the checks of its goal closed it."
-			if messages := messageBodies(t, rig.pool); !slices.ContainsFunc(messages, func(body string) bool { return strings.HasPrefix(body, closed) }) {
-				t.Fatalf("messages = %q, want one that starts %q", messages, closed)
-			}
-		})
+	rig := heldChild(t, stoppedBeforeItsFirstStep)
+	child := rig.issue(waitChild)
+	child.NextChange, child.NextChanges = waitGeneration, 1
+	seedIssue(t, rig.pool, child)
+	var carried int64
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		carried, err = record.NewStore().PutDefect(t.Context(), tx, record.Defect{Issue: waitChild, Generation: waitGeneration - 1,
+			Kind: record.DefectKindDefect, Text: "The page is blank after a save.", Role: claim.RoleArchitect, Head: headTwo, ReportedAt: rig.now,
+			CarriedBy: waitGeneration})
+		return err
+	})
+	rig.mergeChild()
+	architectsDone(rig)
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+	if got := rig.issue(waitChild); got.Generation != waitGeneration || got.NextChange != 0 {
+		t.Fatalf("%s stands at generation %d with change %d open, want %d with none: its merge ended the change", waitChild, got.Generation,
+			got.NextChange, waitGeneration)
+	}
+	if rows := rig.defectRows(waitChild); len(rows) != 1 || rows[0].id != carried || rows[0].carriedBy != waitGeneration || !rows[0].merged ||
+		rows[0].withdrawn {
+		t.Fatalf("the reasons of %s = %+v, want defect %d carried by change %d and merged", waitChild, rows, carried, waitGeneration)
+	}
+	if ended := rig.stored(waitChild).Ended; ended == nil || ended.Generation != waitGeneration || ended.PullRequest != waitChildNumber {
+		t.Fatalf("the stored wait's end = %+v, want change %d ended at #%d", ended, waitGeneration, waitChildNumber)
+	}
+	if notice := setBack(rig, waitRoot); !strings.Contains(notice.Reason, "so its checks or a person close it") {
+		t.Fatalf("the set-back = %q, want it to say that the child's checks or a person close it", notice.Reason)
+	}
+}
+
+func TestAnArchitectsDoneLeavesAHeldChildHeldOnANextChangeThatMergedNothingOfItsOwn(t *testing.T) {
+	t.Parallel()
+	rig := heldChild(t, stoppedBeforeItsFirstStep)
+	child := rig.issue(waitChild)
+	child.NextChange, child.NextChanges = waitGeneration, 1
+	child.NextChangeFollows, child.NextChangeFollowsRepo = waitChildNumber, waitRepo
+	seedIssue(t, rig.pool, child)
+	var carried int64
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		carried, err = record.NewStore().PutDefect(t.Context(), tx, record.Defect{Issue: waitChild, Generation: waitGeneration - 1,
+			Kind: record.DefectKindDefect, Text: "The page is blank after a save.", Role: claim.RoleArchitect, Head: headTwo, ReportedAt: rig.now,
+			CarriedBy: waitGeneration})
+		return err
+	})
+	rig.mergeChild()
+	architectsDone(rig)
+	if got := rig.issue(waitChild); got.Generation != waitGeneration || got.NextChange != waitGeneration {
+		t.Fatalf("%s stands at generation %d with change %d open, want %d with change %d still open: the change merged nothing of its own",
+			waitChild, got.Generation, got.NextChange, waitGeneration, waitGeneration)
+	}
+	if rows := rig.defectRows(waitChild); len(rows) != 1 || rows[0].id != carried || rows[0].carriedBy != waitGeneration || rows[0].merged ||
+		rows[0].withdrawn {
+		t.Fatalf("the reasons of %s = %+v, want defect %d carried by change %d and not merged", waitChild, rows, carried, waitGeneration)
+	}
+	if ended := rig.stored(waitChild).Ended; ended != nil {
+		t.Fatalf("the stored wait's end = %+v, want none: change %d merged nothing of its own", ended, waitGeneration)
+	}
+	staysHeld(rig, phase.Admitted, "todo", "the done")
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "a", record.TaskStopped, record.TaskPlace{})
+	if notice := setBack(rig, waitRoot); !strings.Contains(notice.Reason, "stays held with its task stopped: its next change has merged no pull request of its own.") {
+		t.Fatalf("the set-back = %q, want it to say that the child stays held while its next change has merged no pull request of its own", notice.Reason)
 	}
 }
 

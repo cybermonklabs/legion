@@ -275,7 +275,7 @@ func (p *provenSessionsRun) roleHolders(key string) ([]dispatch.RoleHolder, erro
 	return set.Holders, err
 }
 
-func (p *provenSessionsRun) provenAs(session, method, path string, body any) (int, []byte) {
+func (p *stepRecordsRig) provenAs(session, method, path string, body any) (int, []byte) {
 	t := p.t
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

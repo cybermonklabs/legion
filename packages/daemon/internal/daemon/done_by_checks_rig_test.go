@@ -1147,9 +1147,7 @@ func (r *doneByChecksRig) sessionStatus(issue string, c *stepClaimant, status st
 	t := r.t
 	t.Helper()
 	r.awaitHolds(c)
-	code, body := r.agent(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
-		"status": status, "actor": map[string]string{"kind": "session", "id": c.session},
-	})
+	code, body := r.provenAs(c.session, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": status})
 	if code != http.StatusOK {
 		t.Fatalf("%s's write of %s on %s = %d %s, want 200", c.token, status, issue, code, body)
 	}

@@ -160,16 +160,21 @@ func (r *ownerRig) write(key, status, session string) intake.DispatchIssue {
 
 func (r *ownerRig) writeAt(key, status, session string, seq int64) intake.DispatchIssue {
 	r.t.Helper()
+	fact := r.factOf(key, status, session, seq)
+	r.applyEvent(fmt.Sprintf("%s-%d-%s-by-%q", key, seq, status, session), fact)
+	return fact
+}
+
+func (r *ownerRig) factOf(key, status, session string, seq int64) intake.DispatchIssue {
+	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)
 	kind := "issue.updated"
 	if status == record.DoneStatus {
 		kind = "issue.closed"
 	}
-	fact := intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo, Seq: seq, Type: kind, Status: status,
+	return intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo, Seq: seq, Type: kind, Status: status,
 		Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent), HandedOver: recorded.HandedOver,
 		ActorSession: session}
-	r.applyEvent(fmt.Sprintf("%s-%d-%s-by-%q", key, seq, status, session), fact)
-	return fact
 }
 
 func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {

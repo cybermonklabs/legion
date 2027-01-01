@@ -580,6 +580,14 @@ func ownersDoneCloses(r *doneByChecksRig, root, child string) {
 	r.on(root)
 	architect := r.worker(claim.RoleArchitect)
 	seq := r.sessionStatus(child, architect, record.DoneStatus)
+	var written []provenSessionsEvent
+	if err := r.personRead("/api/v1/issues/"+child+"/events?after="+strconv.FormatInt(seq-1, 10)+"&limit=10", &written); err != nil {
+		t.Fatalf("read the event of the owning architect's done on %s: %v", child, err)
+	}
+	if at := slices.IndexFunc(written, func(event provenSessionsEvent) bool { return event.Seq == seq }); at < 0 ||
+		written[at].Actor.Kind != "session" || written[at].Actor.ID != architect.session || !written[at].Actor.Proven {
+		t.Fatalf("Dispatch's events of %s from %d = %+v, want the done at %d by session %s, proven", child, seq, written, seq, architect.session)
+	}
 	r.awaitApplied("the owning architect's done on "+child, child, func(event doneByChecksEvent) bool { return event.Seq == seq })
 	r.awaitIssue(child, "the owning architect's done", func(issue api.Issue) error {
 		if issue.Phase != phase.Done || issue.Status != record.DoneStatus || issue.Generation != waited.Generation {
