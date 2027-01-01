@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/attributiontext"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -180,7 +181,7 @@ func ListObservedUnreadPullRequests(ctx context.Context, pool *store.Pool, limit
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[PullRequestKey])
 }
 
-const itemRepositoryNames = `repository_identities as materialized (` + store.RepositoryIdentitiesSQL + `
+const itemRepositoryNames = `repository_identities as materialized (` + github.RepositoryIdentitiesSQLForNobody + `
 	), names as materialized (
 		select $1::text as name
 		union
@@ -253,10 +254,10 @@ func readItemUses(ctx context.Context, q store.Queryer, pulls []PullRequestKey, 
 	openParam := fmt.Sprintf("$%d::boolean", len(args)+3)
 	args = append(args, projects, everyProject, open)
 	decision := pullRequestItemDecisionQuery(observed, projectParam, everyParam, openParam, "true")
-	rows, err := q.Query(ctx, `with recursive repository_identities as materialized (`+store.RepositoryIdentitiesSQL+`
+	rows, err := q.Query(ctx, `with recursive repository_identities as materialized (`+github.RepositoryIdentitiesSQLForNobody+`
 		), repository_names as materialized (
 			select asked.name as asked, other.name,
-				coalesce(other.name = (select lower(last.repository) from (`+store.RepositoryNameNowSQL("other.repository_id")+`) last), true) as present
+				coalesce(other.name = (select lower(last.repository) from (`+github.RepositoryNameNowSQLForNobody("other.repository_id")+`) last), true) as present
 			from repository_identities asked
 			join repository_identities other on other.repository_id = asked.repository_id and other.name <> asked.name
 		), item_listed as materialized (

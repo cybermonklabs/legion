@@ -12,8 +12,8 @@ import (
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
@@ -29,8 +29,8 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	if deliveryIDOf(ctx) == "" {
 		return fmt.Errorf("%w: a %s event names no delivery", errMalformedPayload, event.Kind)
 	}
-	change := store.GitHubAuthorityChange{RepositoryIDs: event.RepositoryIDs, EveryRepository: event.EveryRepository}
-	var observation *store.GitHubRepositoryObservation
+	change := github.AuthorityChange{RepositoryIDs: event.RepositoryIDs, EveryRepository: event.EveryRepository}
+	var observation *github.RepositoryObservation
 	switch event.Kind {
 	case contracts.GitHubAuthorityKindRepository:
 		if event.Repository != "" {
@@ -41,8 +41,8 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 		}
 		if (event.Action == "renamed" || event.Action == "transferred") &&
 			event.Repository != "" && event.PreviousRepository != "" && envelope.IssuedAt > 0 {
-			observation = &store.GitHubRepositoryObservation{
-				Source: store.GitHubRepositoryObservationDelivery, SourceKey: event.Delivery,
+			observation = &github.RepositoryObservation{
+				Source: github.RepositoryObservationDelivery, SourceKey: event.Delivery,
 				RepositoryID: event.RepositoryIDs[0], Repository: event.Repository,
 				PreviousRepository: event.PreviousRepository, Action: event.Action,
 				ObservedAt: time.UnixMilli(envelope.IssuedAt),
@@ -69,15 +69,15 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	return nil
 }
 
-func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAuthorityChange, observation *store.GitHubRepositoryObservation) (bool, store.GitHubAuthorityEnded, error) {
-	var ended store.GitHubAuthorityEnded
+func (in *Intake) endGitHubAuthority(ctx context.Context, change github.AuthorityChange, observation *github.RepositoryObservation) (bool, github.AuthorityEnded, error) {
+	var ended github.AuthorityEnded
 	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
 	if err != nil {
 		return false, ended, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if observation != nil {
-		if _, err := store.RecordGitHubRepositoryObservation(ctx, tx, *observation); err != nil {
+		if _, err := github.RecordRepositoryObservation(ctx, tx, *observation); err != nil {
 			return false, ended, err
 		}
 	}
@@ -88,7 +88,7 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAut
 	if !claimed {
 		return false, ended, tx.Commit(ctx)
 	}
-	if ended, err = store.EndGitHubAuthority(ctx, tx, change); err != nil {
+	if ended, err = github.EndAuthority(ctx, tx, change); err != nil {
 		return false, ended, err
 	}
 	var invalidated []model.Event

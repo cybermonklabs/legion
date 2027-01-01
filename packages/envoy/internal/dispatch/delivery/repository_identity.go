@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -52,7 +52,7 @@ func (r *Reconcile) reconcileRepositoryIdentities(ctx context.Context) error {
 		attempts++
 		return nil
 	})
-	observations := make([]store.GitHubRepositoryObservation, 0, len(names))
+	observations := make([]github.RepositoryObservation, 0, len(names))
 	var failures []error
 	through, visited := after, 0
 	for _, full := range names {
@@ -91,9 +91,9 @@ func (r *Reconcile) reconcileRepositoryIdentities(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("repository identity of %s names no positive id", full))
 			continue
 		}
-		observations = append(observations, store.GitHubRepositoryObservation{
-			Source:       store.GitHubRepositoryObservationREST,
-			SourceKey:    store.GitHubCacheKey(full, strconv.FormatInt(repository.ID, 10), repository.Visibility),
+		observations = append(observations, github.RepositoryObservation{
+			Source:       github.RepositoryObservationREST,
+			SourceKey:    github.CacheKey(full, strconv.FormatInt(repository.ID, 10), repository.Visibility),
 			RepositoryID: repository.ID, QueriedRepository: full,
 			Visibility: repository.Visibility, ObservedAt: r.clock.Now(),
 		})
@@ -110,7 +110,7 @@ func (r *Reconcile) reconcileRepositoryIdentities(ctx context.Context) error {
 	return errors.Join(append(failures, r.storeRepositoryIdentities(ctx, through, observations))...)
 }
 
-func (r *Reconcile) storeRepositoryIdentities(ctx context.Context, through string, observations []store.GitHubRepositoryObservation) error {
+func (r *Reconcile) storeRepositoryIdentities(ctx context.Context, through string, observations []github.RepositoryObservation) error {
 	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
 		return err
@@ -120,7 +120,7 @@ func (r *Reconcile) storeRepositoryIdentities(ctx context.Context, through strin
 		return fmt.Errorf("record the last repository name asked for: %w", err)
 	}
 	for _, observation := range observations {
-		if _, err := store.RecordGitHubRepositoryObservation(ctx, tx, observation); err != nil {
+		if _, err := github.RecordRepositoryObservation(ctx, tx, observation); err != nil {
 			return err
 		}
 	}
