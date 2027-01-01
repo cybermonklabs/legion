@@ -569,13 +569,39 @@ func awaitNativeClaimUnlock(t *testing.T, ctx context.Context, contender *os.Fil
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("the stopped native listener kept its launch lock: %v", ctx.Err())
+			t.Fatalf("the stopped native listener kept its launch lock: %v; processes with the lock file open: %s", ctx.Err(), processesWithFileOpen(t, contender))
 		case <-ticker.C:
 		}
 	}
 	if err := syscall.Flock(int(contender.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func processesWithFileOpen(t *testing.T, file *os.File) string {
+	t.Helper()
+	want, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := filepath.Glob("/proc/[0-9]*/fd/*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var holders []string
+	for _, path := range opened {
+		process, _, _ := strings.Cut(strings.TrimPrefix(path, "/proc/"), "/")
+		if info, err := os.Stat(path); err != nil || !os.SameFile(want, info) || process == strconv.Itoa(os.Getpid()) {
+			continue
+		}
+		command, _ := os.ReadFile("/proc/" + process + "/cmdline")
+		status, _ := os.ReadFile("/proc/" + process + "/status")
+		holders = append(holders, fmt.Sprintf("%s: %q, %.200q", path, bytes.ReplaceAll(command, []byte{0}, []byte{' '}), status))
+	}
+	if len(holders) == 0 {
+		return fmt.Sprintf("none of %d readable descriptors", len(opened))
+	}
+	return strings.Join(holders, "; ")
 }
 
 type nativeBridgeRig struct {

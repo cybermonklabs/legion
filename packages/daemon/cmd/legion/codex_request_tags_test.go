@@ -26,7 +26,7 @@ const codexFixtureTagsCommand = `printf 'legion-issue:%s,%s' "$LEGION_ISSUE" "$(
 func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 	t.Parallel()
 	binary, bun := codexFixturePrograms(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
 	root, write := codexFixtureRoot(t)
 	requireCodexSandbox(t, ctx, binary, []string{"HOME=" + root, "PATH=/usr/bin:/bin", "TMPDIR=/tmp"})
