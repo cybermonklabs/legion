@@ -388,3 +388,56 @@ func rulesOf(ref string, required ...string) func(*mergewindow.PullRequest) {
 		p.GitHubReadiness.Rules = &rules
 	}
 }
+
+// TestALowerLayerOfAChainMadeByHandTakesNoRankItsLayersAwaitingAGitHubStackMayLend: a layer of a
+// chain made by hand that waits for the review decision GitHub gives it only in a GitHub stack lends
+// no rank to the verdict on the layers below it, since no read gives that decision before the merge
+// bot makes the stack. So the ready unit below such layers, each ranked above it, is free below six
+// of them and below 29, as below one, and each of those layers waits for its decision.
+func TestALowerLayerOfAChainMadeByHandTakesNoRankItsLayersAwaitingAGitHubStackMayLend(t *testing.T) {
+	t.Parallel()
+	for _, layers := range []int{1, 6, 29} {
+		t.Run(fmt.Sprintf("%d layers", layers), func(t *testing.T) {
+			t.Parallel()
+			prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 40))}
+			for n := 2; n <= layers+1; n++ {
+				prs = append(prs, pull(n, issueAt("ACME", n), basedOn(fmt.Sprintf("b%d", n-1))))
+			}
+			e := evaluate(window(prs...))
+			requireKind(t, e.Heads, 1, mergewindow.Free, freeTitle(1))
+			for n := 2; n <= layers+1; n++ {
+				if _, v := verdictOf(t, e.Heads, n); v.Kind != mergewindow.NotJudged {
+					t.Fatalf("#%d = kind %d %q; want Not judged, waiting for its review decision in a GitHub stack", n, v.Kind, v.Line)
+				}
+			}
+		})
+	}
+}
+
+// TestAPullRequestOutsideAChainMadeByHandIsJudgedWithTheRankItsLayerAwaitingAGitHubStackMayLend:
+// #20, outside the chain main <- #1 <- #2 made by hand, conflicts with #1 and ranks above it. #2
+// waits for the review decision GitHub gives it only in a GitHub stack. Where #2 ranks above #20,
+// #2 may lend #1 a rank above #20 once GitHub gives that decision, so #20 is not judged free; where
+// #2 ranks below #20, #20 is free. The verdict on #1 takes no rank #2 may lend, so #20 holds #1.
+func TestAPullRequestOutsideAChainMadeByHandIsJudgedWithTheRankItsLayerAwaitingAGitHubStackMayLend(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		place int
+		want  mergewindow.VerdictKind
+	}{
+		{"the layer ranks above it", 5, mergewindow.NotJudged},
+		{"the layer ranks below it", 50, mergewindow.Free},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := window(pull(1, issueAt("ACME", 40)), pull(2, issueAt("ACME", row.place), basedOn("b1")), pull(20, issueAt("ACME", 20)))
+			e := evaluate(s, edge{headOf(20), headOf(1)}, edge{headOf(1), headOf(20)})
+			_, outside := verdictOf(t, e.Heads, 20)
+			_, lower := verdictOf(t, e.Heads, 1)
+			if outside.Kind != row.want || lower.Kind != mergewindow.Held {
+				t.Fatalf("#20 = kind %d %q and #1 = kind %d %q; want #20 kind %d and #1 held by #20", outside.Kind, outside.Line, lower.Kind, lower.Line, row.want)
+			}
+		})
+	}
+}
