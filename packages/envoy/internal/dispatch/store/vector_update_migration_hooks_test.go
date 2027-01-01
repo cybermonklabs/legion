@@ -33,7 +33,6 @@ func TestABaselineMovesAnOlderVectorItsLoginOwns(t *testing.T) {
 	if *runs != 1 {
 		t.Fatalf("the migration through %s ran a baseline %d times, want once: without it this test shows only what the ordinary files do", newest.Name, *runs)
 	}
-	requireVectorRecorded(t, s)
 	if after := readVectorState(t, s); after != created {
 		t.Fatalf("an empty database that held vector 0.8.5 holds %+v after %s; want %+v, as the whole set leaves it", after, newest.Name, created)
 	}

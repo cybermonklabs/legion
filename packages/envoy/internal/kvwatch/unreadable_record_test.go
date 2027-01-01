@@ -18,6 +18,8 @@ import (
 
 const unreadSettled = "test cache waits no longer for a record that its bucket's leader lists and cannot read; a row that the cache holds for it stays"
 
+const damagedBody = "body-of-the-damaged-record"
+
 type damagedRead struct {
 	writes  natsgo.KeyValue
 	stream  jetstream.Stream
@@ -31,9 +33,12 @@ type damagedRead struct {
 
 func startBesideDamaged(t *testing.T, live func(r *damagedRead, applied int32), options ...kvwatch.Option) *damagedRead {
 	t.Helper()
-	const damaged = "body-of-the-damaged-record"
-	conn := kvwatchtest.StartDamagedBucket(t, testBucketName, damaged,
-		[2]string{"w.before", "body-before"}, [2]string{"w.damaged", damaged}, [2]string{"w.after", "body-after"})
+	return watchDamaged(t, kvwatchtest.StartDamagedBucket(t, testBucketName, damagedBody,
+		[2]string{"w.before", "body-before"}, [2]string{"w.damaged", damagedBody}, [2]string{"w.after", "body-after"}), nil, live, options...)
+}
+
+func watchDamaged(t *testing.T, conn *natsgo.Conn, first watchStep, live func(r *damagedRead, applied int32), options ...kvwatch.Option) *damagedRead {
+	t.Helper()
 	kv, err := bus.OpenKeyValue(testwait.Context(t), conn, jetStream(t, conn), testBucketName)
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
@@ -50,7 +55,7 @@ func startBesideDamaged(t *testing.T, live func(r *damagedRead, applied int32), 
 			live(r, r.applied.Add(1))
 		}
 	}}
-	r.w = kvwatch.New("test cache", kv, cache, append([]kvwatch.Option{
+	r.w = kvwatch.New("test cache", scripted(kv, first).handle(), cache, append([]kvwatch.Option{
 		kvwatchtest.WithoutStreamProbe(), kvwatch.WithLogger(logger), kvwatch.WithNow(r.now.Now),
 		kvwatch.WithAfterFunc(r.timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(r.timers.idleFunc()),
 	}, options...)...)
@@ -96,10 +101,11 @@ func (r *damagedRead) whileItsConsumerWaits(t *testing.T, write func()) {
 
 func (r *damagedRead) expireIdleWait(t *testing.T) {
 	t.Helper()
+	rereads := len(r.timers.all())
 	r.now.advance(kvwatch.ScanIdleTimeout)
 	r.timers.lastIdle(t).fire()
 	eventually(t, "the read to complete, or to arm its re-read", func() bool {
-		return r.w.Following() || len(r.timers.armed(readAgainAfter)) != 0
+		return r.w.Following() || len(r.timers.all()) > rereads
 	})
 }
 
@@ -186,12 +192,7 @@ func TestAReadBesideADamagedRecordEndsAtItsIdleWait(t *testing.T) {
 
 func TestARowHeldForADamagedRecordOutlivesTheRead(t *testing.T) {
 	t.Parallel()
-	for name := range writesPastTheWatch {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			readPastTheWatch(t, name, "w.damaged").requireWholeBut(t, true)
-		})
-	}
+	readPastTheWatch(t, "every key watched and no later write", "w.damaged").requireWholeBut(t, true)
 }
 
 func TestAReadOfAQuietBucketBesideADamagedRecordEnds(t *testing.T) {

@@ -1,0 +1,4 @@
+# kind	route	field: what a limited member may get of a project that their list does not name while no project is private, beside the entries of sight_decided.tsv of the kinds in sightLimitedKinds
+source	POST /api/v1/projects/{key}/architecture-source/sync	(status 404 SOURCE_NOT_FOUND)
+source	POST /api/v1/projects/{key}/architecture-sources/sync	(status 404 SOURCE_NOT_FOUND)
+source	POST /api/v2/projects/{key}/architecture-syncs	(status 404 SOURCE_NOT_FOUND)

@@ -50,8 +50,9 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 		}{
 			{"search_indexes", h.DB.SearchIndexesReady},
 			{"meaning_vector_graphs", func(ctx context.Context) (bool, error) {
-				return meaningwork.Settled(ctx, h.DB.Pool,
-					store.MeaningPartitionOwedSQL, store.MeaningPartitionMustGoSQL, store.MeaningPartitionAwaitsGraphSQL)
+				return meaningwork.Settled(ctx, h.DB.Pool, meaningwork.Conditions{
+					PartitionOwed: store.MeaningPartitionOwedSQL, PartitionMustGo: store.MeaningPartitionMustGoSQL, AwaitsGraph: store.MeaningPartitionAwaitsGraphSQL,
+				})
 			}},
 		} {
 			done, err := probe.read(ctx)

@@ -51,6 +51,7 @@ import {
   viewportAt,
   waitingCount,
 } from "./issue-page-p";
+import { readPresses } from "./press-areas";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -963,7 +964,7 @@ test("Agents following in the head's menu shows no number until the agents are r
   await phase(browser, seedFollowedHead, async (page, seeded) => {
     const read = Promise.withResolvers<void>();
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${seeded.key}/subscribers`,
+      (url) => url.pathname === `/api/v2/issues/${seeded.key}/subscribers`,
       async (route) => {
         if (route.request().method() === "GET") await read.promise;
         await route.fallback();
@@ -1290,4 +1291,60 @@ test("Close issue pressed while the title is being saved reads Closing…, and t
     await expect(issueHeader(page).getByText(STATE_LINES.closed)).toBeVisible();
     await expect(heading(page)).toHaveText(SAVED_BEFORE_CLOSE);
   });
+});
+
+// SLOW(>=2s): a seeded issue with a pull request, a touch sign-in and four viewport reads of the header's real targets.
+test("by touch the header's pull request has a 44 px target and Edit title clears Assignee at 360, 390, 768 and 1280 px", async ({
+  browser,
+}, testInfo) => {
+  const seeded = await seedHead();
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  await withIssuePage(context, "alice");
+  const page = await context.newPage();
+  try {
+    for (const width of [360, 390, 768, 1280]) {
+      await openSettled(page, seeded, width);
+      const pull = (
+        await readPresses(pullRequestLink(page), { least: { height: 44, width: 44 } })
+      )[0];
+      expect(pull, `the pull request target was not read at ${width} px`).toBeDefined();
+      if (pull !== undefined) {
+        expect
+          .soft(pull.press.width, `the pull request target width at ${width} px`)
+          .toBeGreaterThanOrEqual(44);
+        expect
+          .soft(pull.press.height, `the pull request target height at ${width} px`)
+          .toBeGreaterThanOrEqual(44);
+        expect
+          .soft(pull.free.width, `the pull request's free target width at ${width} px`)
+          .toBeGreaterThanOrEqual(44);
+        expect
+          .soft(pull.free.height, `the pull request's free target height at ${width} px`)
+          .toBeGreaterThanOrEqual(44);
+      }
+      const title = await editTitleButton(page).boundingBox();
+      const assignee = await issueHeader(page)
+        .getByRole("button", { name: assigneeControlName(seeded.key), exact: false })
+        .boundingBox();
+      expect(title, `Edit title was not drawn at ${width} px`).not.toBeNull();
+      expect(assignee, `Assignee was not drawn at ${width} px`).not.toBeNull();
+      if (title !== null && assignee !== null) {
+        const across =
+          Math.min(title.x + title.width, assignee.x + assignee.width) -
+          Math.max(title.x, assignee.x);
+        const down =
+          Math.min(title.y + title.height, assignee.y + assignee.height) -
+          Math.max(title.y, assignee.y);
+        expect
+          .soft(Math.min(across, down), `Edit title overlaps Assignee at ${width} px`)
+          .toBeLessThanOrEqual(0);
+      }
+      await testInfo.attach(`header-touch-${width}`, {
+        body: JSON.stringify({ assignee, pull, title, width }),
+        contentType: "application/json",
+      });
+    }
+  } finally {
+    await context.close();
+  }
 });

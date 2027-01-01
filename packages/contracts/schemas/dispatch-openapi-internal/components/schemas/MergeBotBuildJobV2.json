@@ -1,0 +1,83 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "arch": {
+      "type": "string"
+    },
+    "end": {
+      "enum": [
+        "running",
+        "complete",
+        "lost"
+      ],
+      "type": "string"
+    },
+    "group_exit": {
+      "type": "string"
+    },
+    "lost_reason": {
+      "type": "string"
+    },
+    "manager_uid": {
+      "type": "string"
+    },
+    "manifest_digest": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "objects": {
+      "items": {
+        "$ref": "#/components/schemas/BuildObjectRef"
+      },
+      "type": "array"
+    },
+    "part": {
+      "type": "integer"
+    },
+    "pods": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotBuildPodV2"
+      },
+      "type": "array"
+    },
+    "role": {
+      "enum": [
+        "plan",
+        "part"
+      ],
+      "type": "string"
+    },
+    "run": {
+      "type": "string"
+    },
+    "token": {
+      "type": "string"
+    },
+    "worker": {
+      "type": "string"
+    },
+    "worker_uid": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "run",
+    "role",
+    "part",
+    "arch",
+    "token",
+    "manager_uid",
+    "worker",
+    "worker_uid",
+    "end",
+    "lost_reason",
+    "pods",
+    "manifest_digest",
+    "group_exit",
+    "objects"
+  ],
+  "type": "object"
+}
