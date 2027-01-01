@@ -98,6 +98,12 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	shared := rig.harness.config
 	shared.recipients, shared.handoff = rig.deps.delivery.recipients, rig.deps.handoff
 	handle := durableTestHandler(t, shared)
+	sentBack := func() (count int64) {
+		for _, sample := range shared.messagesNAKed.Samples() {
+			count += sample.Value
+		}
+		return count
+	}
 
 	requireConnectedOnly := func(when, target string, want int) {
 		t.Helper()
@@ -151,10 +157,12 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 				t.Errorf("read the message to %s: %v", to.session, err)
 				continue
 			}
-			if to.session != unreadableAgent {
-				handle(&natsgo.Msg{Subject: message.Subject, Header: message.Header, Data: message.Data})
-				holds("once the listener has handled the stored message")
+			before := sentBack()
+			handle(&natsgo.Msg{Subject: message.Subject, Header: message.Header, Data: message.Data})
+			if waits := sentBack() > before; waits != (to.session == unreadableAgent) {
+				t.Errorf("the listener sends the stored message to %s back to wait: %t, want it only where the path cannot be read", to.session, waits)
 			}
+			holds("once the listener has handled the stored message")
 		}
 		requireConnectedOnly("while the read service's record cannot be read", to.session, to.connectedOnly)
 	}
