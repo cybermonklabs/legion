@@ -4813,6 +4813,9 @@ func shellWords(text string) []string {
 	})
 }
 
+// paramOf gives the parameter of fn that expr names, when the parameter holds only what the calls
+// of fn give it: a parameter fn assigns, or whose address or elements it writes, or a builder, also
+// holds what those give it, which no call's argument does; nil for those and for any other expr.
 func (flow *goFlow) paramOf(expr ast.Expr, fn ast.Node) *types.Var {
 	ident, ok := ast.Unparen(expr).(*ast.Ident)
 	if !ok {
@@ -4822,8 +4825,9 @@ func (flow *goFlow) paramOf(expr ast.Expr, fn ast.Node) *types.Var {
 	if !ok {
 		return nil
 	}
-	if site, ok := flow.params[v.Origin()]; ok && site.fn == fn {
-		return v.Origin()
+	v = v.Origin()
+	if site, ok := flow.params[v]; ok && site.fn == fn && len(flow.assigns[v]) == 0 && !flow.builders[v] {
+		return v
 	}
 	return nil
 }
