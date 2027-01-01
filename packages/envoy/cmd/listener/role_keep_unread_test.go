@@ -1312,13 +1312,49 @@ func TestADamagedMessageIsToldThoughAnotherLeavesInTheSameMinutes(t *testing.T) 
 func TestAMessageDamagedAfterItWasReadIsToldUnlessItWasHandedOver(t *testing.T) {
 	t.Parallel()
 	const waiting, served = "missing-waiting", "missing-served"
+	nothing := func(*testing.T, *blockedLanes, *keptRoleSweep, uint64) {}
+	anotherLeads := func(_ *testing.T, b *blockedLanes, sweep *keptRoleSweep, _ uint64) { leadAnew(b.cfg, sweep) }
+	countFirst := func(t *testing.T, b *blockedLanes, sweep *keptRoleSweep, damaged uint64) {
+		b.reads.Block(bus.KeptGap{From: damaged, Through: damaged})
+		finishKeptWalk(t, b.cfg)
+		leadAnew(b.cfg, sweep)
+		if !countUnreadKept(testwait.Context(t), b.cfg) {
+			t.Fatal("the count did not see that another server leads")
+		}
+		b.reads.Heal()
+	}
 	for _, row := range []struct {
-		name string
-		role string
-		want []int
+		name      string
+		role      string
+		meanwhile func(t *testing.T, b *blockedLanes, sweep *keptRoleSweep, damaged uint64)
+		leaves    bool
+		want      []int
 	}{
-		{name: "nobody has it yet", role: waiting, want: []int{1}},
-		{name: "a holder has it", role: served},
+		{name: "nobody has it yet", role: waiting, meanwhile: nothing, want: []int{1}},
+		{name: "a holder has it", role: served, meanwhile: nothing},
+		{name: "nobody has it yet, and another server leads", role: waiting, meanwhile: anotherLeads, want: []int{1}},
+		{name: "a holder has it, and another server leads", role: served, meanwhile: anotherLeads},
+		{name: "a holder has it, and two servers lead one after the other", role: served, meanwhile: func(t *testing.T, b *blockedLanes, sweep *keptRoleSweep, damaged uint64) {
+			anotherLeads(t, b, sweep, damaged)
+			sweepAgain(t, b.cfg, sweep)
+			anotherLeads(t, b, sweep, damaged)
+		}},
+		{name: "a holder has it, and the server could not read its block for a while", role: served, meanwhile: func(t *testing.T, b *blockedLanes, sweep *keptRoleSweep, damaged uint64) {
+			b.reads.Block(bus.KeptGap{From: damaged, Through: damaged})
+			leadAnew(b.cfg, sweep)
+			sweepAgain(t, b.cfg, sweep)
+			b.reads.Heal()
+		}},
+		{name: "nobody has it yet, and a count is the first to see that another server leads", role: waiting, meanwhile: countFirst, want: []int{1}},
+		{name: "a holder has it, and a count is the first to see that another server leads", role: served, meanwhile: countFirst},
+		{name: "a holder has one of this number, and the stream is another one since", role: served, meanwhile: func(_ *testing.T, b *blockedLanes, sweep *keptRoleSweep, _ uint64) {
+			leadAnew(b.cfg, sweep)
+			walks := &b.cfg.roleKeepDrains.walks
+			walks.mu.Lock()
+			defer walks.mu.Unlock()
+			walks.reads.stream = "former"
+		}, want: []int{1}},
+		{name: "it left the stream when another server took the lead", role: waiting, meanwhile: anotherLeads, leaves: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1330,7 +1366,14 @@ func TestAMessageDamagedAfterItWasReadIsToldUnlessItWasHandedOver(t *testing.T) 
 			sweep := newKeptRoleSweep()
 			sweepAgain(t, b.cfg, sweep)
 
-			b.reads.Damage(bus.KeptRoleSubject(row.role), damaged[row.role])
+			row.meanwhile(t, b, sweep, damaged[row.role])
+			if row.leaves {
+				if err := b.direct.JS().DeleteMsg(bus.Stream, damaged[row.role]); err != nil {
+					t.Fatalf("let the message leave the stream: %v", err)
+				}
+			} else {
+				b.reads.Damage(bus.KeptRoleSubject(row.role), damaged[row.role])
+			}
 			sweepAgain(t, b.cfg, sweep)
 			b.requireMissing(t, "one pass after the damage", row.role)
 			for range 2 {

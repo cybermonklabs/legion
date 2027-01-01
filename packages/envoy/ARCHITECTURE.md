@@ -2050,8 +2050,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A kept message that NATS cannot load alone, and passes over, is not handed over later, even when it can be read again.
   The listener's sweep compares the stream's count of each lane with what its walks have read since the stream's start, and writes an ERROR line and counts the message once two passes in a row miss it.
   Each listener does so for itself, and again after its restart or a change of the leader, since it keeps in memory what it told.
-  It reads a message that a later walk no longer lists once more by its sequence, so one that has left the stream hides no loss, and one that the lane's cursor is done with is none.
-  A message that was handed over and went bad before the listener first read it counts as missing all the same, since nothing says where it lies.
+  It remembers over a change of the leader which messages it has read, since a sequence is the same on every server, and forgets then how far the former leader was read and what it lacked.
+  It reads a message that a later walk no longer lists once more by its sequence, so one that has left the stream hides no loss, and one that the lane's cursor is done with is none, also where the damage shows only under the next leader.
+  A message that was handed over and went bad before the listener first read it, as after its restart, counts as missing all the same, since nothing says where it lies.
   A drain that ends at such a message reports nothing, since each retry of the lane ends there again.
 
 - A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and Envoy's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.

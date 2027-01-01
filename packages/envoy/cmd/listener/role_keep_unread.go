@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 
 	"github.com/nats-io/nats.go"
@@ -60,9 +61,64 @@ func (u keptUnread) next(leader bus.StreamLeader, after, before uint64) (bus.Kep
 
 type keptReads struct {
 	leader   bus.StreamLeader
+	stream   string
 	through  uint64
 	subjects map[string][]uint64
 	lost     map[keptLane][]uint64
+	former   map[keptLane][]uint64
+}
+
+func (r *keptReads) begin(leader bus.StreamLeader) {
+	stream := leader.Stream
+	if leader.Name == "" {
+		stream = r.stream
+	}
+	r.setAside(bus.KeptGap{Through: math.MaxUint64})
+	former := r.former
+	if stream == "" || stream != r.stream {
+		former = map[keptLane][]uint64{}
+	}
+	*r = keptReads{leader: leader, stream: stream, subjects: map[string][]uint64{}, lost: map[keptLane][]uint64{}, former: former}
+}
+
+func (r *keptReads) setAside(where bus.KeptGap) {
+	aside := func(lane keptLane, read []uint64) []uint64 {
+		return slices.DeleteFunc(read, func(seq uint64) bool {
+			if !where.Holds(seq) {
+				return false
+			}
+			r.former[lane] = append(r.former[lane], seq)
+			return true
+		})
+	}
+	for subject, read := range r.subjects {
+		if lane, isLane := keptLaneOf(subject); isLane {
+			r.subjects[subject] = aside(lane, read)
+		} else {
+			r.subjects[subject] = slices.DeleteFunc(read, where.Holds)
+		}
+	}
+	for lane, lost := range r.lost {
+		r.lost[lane] = aside(lane, lost)
+	}
+}
+
+func (r *keptReads) loseFormer(unread func(seq uint64) bool) {
+	for lane, former := range r.former {
+		read := r.subjects[lane.subject()]
+		r.former[lane] = slices.DeleteFunc(former, func(seq uint64) bool {
+			if seq > r.through || unread(seq) {
+				return false
+			}
+			if _, again := slices.BinarySearch(read, seq); !again && !slices.Contains(r.lost[lane], seq) {
+				r.lost[lane] = append(r.lost[lane], seq)
+			}
+			return true
+		})
+		if len(r.former[lane]) == 0 {
+			delete(r.former, lane)
+		}
+	}
 }
 
 func (r *keptReads) lose(where bus.KeptGap, listed map[string][]uint64) {
@@ -110,6 +166,11 @@ func (r *keptReads) leaveOut(stretch bus.KeptGap) (left uint64) {
 			delete(r.lost, lane)
 		}
 	}
+	for lane, former := range r.former {
+		if r.former[lane] = slices.DeleteFunc(former, stretch.Holds); len(r.former[lane]) == 0 {
+			delete(r.former, lane)
+		}
+	}
 	return left
 }
 
@@ -118,7 +179,8 @@ func (w *keptWalks) leadLocked(leader bus.StreamLeader) {
 		w.unread = keptUnread{leader: leader}
 	}
 	if !w.reads.leader.Is(leader) {
-		w.reads, w.missing = keptReads{leader: leader, subjects: map[string][]uint64{}, lost: map[keptLane][]uint64{}}, nil
+		w.reads.begin(leader)
+		w.missing = nil
 	}
 }
 
@@ -137,7 +199,7 @@ func (w *keptWalks) noteUnread(leader bus.StreamLeader, stretch bus.KeptGap) {
 	slices.SortFunc(stretches, func(a, b bus.KeptGap) int { return cmp.Compare(a.From, b.From) })
 	w.notes++
 	w.unread = keptUnread{leader: leader, stretches: stretches, noted: w.notes, unnumbered: w.unread.unnumbered, records: w.unread.records}
-	w.reads.leaveOut(stretch)
+	w.reads.setAside(stretch)
 }
 
 func (w *keptWalks) goesPastCursors() bool {
@@ -183,7 +245,8 @@ func (w *keptWalks) forgetUnread(leader bus.StreamLeader) {
 		_, passed := w.unread.next(walk.leader, max(walk.from, 1)-1, walk.through)
 		return passed || walk.running
 	})
-	w.unread, w.reads, w.missing, w.reopened = keptUnread{}, keptReads{}, nil, true
+	w.unread, w.missing, w.reopened = keptUnread{}, nil, true
+	w.reads.begin(bus.StreamLeader{})
 	w.tellLocked()
 }
 
@@ -407,6 +470,10 @@ func (w *keptWalks) lostBefore(count bus.KeptCount, first, end uint64) (lost map
 	if first > count.First {
 		w.reads.lose(bus.KeptGap{From: count.First, Through: first - 1}, nil)
 	}
+	w.reads.loseFormer(func(seq uint64) bool {
+		_, unread := w.unread.next(count.Leader, seq-1, seq)
+		return unread
+	})
 	return maps.Clone(w.reads.lost), true
 }
 
@@ -492,7 +559,8 @@ func (w *keptWalks) forgetFormer(leader bus.StreamLeader) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.unread.leader.Is(leader) {
-		w.unread, w.reads, w.missing = keptUnread{}, keptReads{}, nil
+		w.unread, w.missing = keptUnread{}, nil
+		w.reads.begin(bus.StreamLeader{})
 		w.tellLocked()
 	}
 }
