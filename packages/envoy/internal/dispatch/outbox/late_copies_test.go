@@ -43,7 +43,7 @@ func copiedComment(number int) model.Event {
 
 func copiedMessage(number int) model.Event {
 	return model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: "copied"}}}
+		Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("00000000-0000-0000-0010-%012d", number), IssueKey: new("T-1"), Body: "copied"}}}
 }
 
 func (s *laneScene) sendCopiesWithoutTheirAnswer(t *testing.T, count, copies int, start func()) (written []model.Event, answer func()) {
