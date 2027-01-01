@@ -112,20 +112,25 @@ func (i CookieIdentity) sessionStands(ctx context.Context, session auth.Session)
 // confirmation alone: a Google confirmation of the same address says nothing of the passkey's
 // invitation. A confirmation can wait on the issuer or on a passkey recheck, and an end of the
 // session in that time (the end of the address's passkey account, a sign-out) moves its generation:
-// an answer that the address's membership still stands says nothing of this cookie, so the
-// generation is read again after it. That read waits on the database, so the confirmation's end is
-// measured after it, on the Membership's clock: where the end came during the read, the session is
-// confirmed and read once more, and refused where the confirmation ended again.
+// an answer that the address's membership still stands says nothing of this cookie, so where the
+// confirmation refreshed, the generation is read again after it. That read waits on the database, so
+// the confirmation's end is measured after it, on the Membership's clock: where the end came during
+// the read, the session is confirmed and read once more, and refused where the confirmation ended
+// again. A confirmation from the rows alone, with no refresh, waits on nothing but its read of them,
+// so the generation read before it (readSession) stands for it, and is not read a second time.
 func (i CookieIdentity) confirmSession(ctx context.Context, session auth.Session) (time.Duration, error) {
 	for range 2 {
-		until, _, err := i.Membership.confirm(ctx, session.Login, false, session.Passkey)
+		until, left, refreshed, err := i.Membership.confirm(ctx, session.Login, false, session.Passkey)
 		if err != nil {
 			return 0, err
 		}
-		if err := i.sessionStands(ctx, session); err != nil {
+		if !refreshed {
+			return left, nil
+		}
+		if err = i.sessionStands(ctx, session); err != nil {
 			return 0, err
 		}
-		if left := until.Sub(i.Membership.now()); left > 0 {
+		if left = until.Sub(i.Membership.now()); left > 0 {
 			return left, nil
 		}
 	}

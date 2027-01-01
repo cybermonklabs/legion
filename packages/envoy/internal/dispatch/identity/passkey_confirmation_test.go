@@ -669,9 +669,13 @@ func (p *agingPeople) ConfirmJudged(context.Context, string, auth.PersonMembersh
 }
 
 func (p *agingPeople) renewPasskey() {
+	p.renewPasskeyAt(p.now())
+}
+
+func (p *agingPeople) renewPasskeyAt(at time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.passkeyAt = p.now()
+	p.passkeyAt = at
 }
 
 // A slow recheck of one of an address's confirmations does not carry the other's earlier answer
@@ -763,43 +767,63 @@ func (s *slowGenerationReads) CurrentSessionGeneration(ctx context.Context, logi
 	return s.testSessionStore.CurrentSessionGeneration(ctx, login)
 }
 
-// A cookie is admitted on a confirmation only while that confirmation stands after the cookie's
-// generation is read again (CookieIdentity.confirmSession). The generation here stays unchanged, and
-// the read after the confirmation is the slow one: a read that answers past the passkey
-// confirmation's end confirms again, which rechecks the passkey, and refuses where its invitation
-// went. Both a Google cookie and a passkey cookie answer so.
+// A cookie is admitted on a confirmation that refreshed only while that confirmation stands after
+// the cookie's generation is read again (CookieIdentity.confirmSession). The generation here stays
+// unchanged. In the rows that refresh, both confirmations have lapsed; the first passkey recheck takes
+// all but 100 ms of the hour it renews, and the read after the confirmation is the slow one: a read
+// that answers past the confirmation's end confirms again, which rechecks the passkey, and refuses
+// where its invitation went. Each recheck dates its renewal from when it began, as PostgreSQL's now()
+// in the recheck's transaction does. A confirmation from the rows alone reads the generation once,
+// before it. Both a Google cookie and a passkey cookie answer so; only the Google cookie refreshes
+// its Google confirmation.
 func TestAGenerationReadPastTheConfirmationsEndConfirmsAgain(t *testing.T) {
 	t.Parallel()
 	const left = 100 * time.Millisecond
 	for _, row := range []struct {
 		name          string
+		fresh         bool
 		readTakes     time.Duration
 		recheck       error
 		refused       error
 		checks, reads int
 	}{
-		{name: "a_read_within_the_end_admits", readTakes: left / 2, reads: 2},
-		{name: "a_read_past_the_end_rechecks_the_passkey", readTakes: 3 * left / 2, checks: 1, reads: 3},
-		{name: "a_read_past_the_end_refuses_a_gone_invitation", readTakes: 3 * left / 2, recheck: ErrNoIdentity, refused: ErrNoIdentity, checks: 1, reads: 2},
+		{name: "a_confirmation_from_the_rows_reads_the_generation_once", fresh: true, readTakes: 3 * left / 2, reads: 1},
+		{name: "a_read_within_the_end_admits", readTakes: left / 2, checks: 1, reads: 2},
+		{name: "a_read_past_the_end_rechecks_the_passkey", readTakes: 3 * left / 2, checks: 2, reads: 3},
+		{name: "a_read_past_the_end_refuses_a_gone_invitation", readTakes: 3 * left / 2, recheck: ErrNoIdentity, refused: ErrNoIdentity, checks: 2, reads: 2},
 	} {
 		for _, cookie := range []struct {
-			name  string
-			issue func(string, int64, auth.SigningKeys, bool) string
+			name   string
+			issue  func(string, int64, auth.SigningKeys, bool) string
+			google bool
 		}{
-			{"google_cookie", auth.IssueSessionCookie},
-			{"passkey_cookie", auth.IssuePasskeySessionCookie},
+			{"google_cookie", auth.IssueSessionCookie, true},
+			{"passkey_cookie", auth.IssuePasskeySessionCookie, false},
 		} {
 			t.Run(row.name+"/"+cookie.name, func(t *testing.T) {
 				t.Parallel()
 				start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
 				fake := clocktest.New(start)
-				people := &agingPeople{now: fake.Now, googleAt: start, passkeyAt: start.Add(left - MembershipMaxAge)}
-				checks := 0
+				people := &agingPeople{now: fake.Now, googleAt: start.Add(-MembershipMaxAge), passkeyAt: start.Add(-MembershipMaxAge)}
+				if row.fresh {
+					people.googleAt, people.passkeyAt = start, start.Add(left-MembershipMaxAge)
+				}
+				refreshes, checks := 0, 0
 				membership := &Membership{People: people, Rule: DomainRule{Domain: memberDomain}, Clock: fake,
+					SignIn: refresherFunc(func(context.Context, string) (oidc.Session, error) {
+						refreshes++
+						claims := oidc.Claims{Subject: "google-subject", Email: memberEmail, EmailVerified: true, HostedDomain: memberDomain}
+						return oidc.Session{Claims: claims, RefreshToken: "a newer Google refresh token"}, nil
+					}),
 					Passkeys: passkeyConfirmerFunc(func(context.Context, string) error {
-						checks++
+						began := fake.Now()
+						if checks++; checks == 1 {
+							fake.Advance(MembershipMaxAge - left)
+							people.renewPasskeyAt(began)
+							return nil
+						}
 						if row.recheck == nil {
-							people.renewPasskey()
+							people.renewPasskeyAt(began)
 						}
 						return row.recheck
 					}),
@@ -807,8 +831,13 @@ func TestAGenerationReadPastTheConfirmationsEndConfirmsAgain(t *testing.T) {
 				sessions := &slowGenerationReads{testSessionStore: &testSessionStore{generations: map[string]int64{memberEmail: 0}}, clock: fake, slow: 2, wait: row.readTakes}
 				login := CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Membership: membership}
 				_, err := login.Login(sessionCookieRequest(t, cookie.issue(memberEmail, 0, testSigningKey, true)))
-				if !errors.Is(err, row.refused) || checks != row.checks || sessions.reads != row.reads {
-					t.Fatalf("error %v, passkey checks %d, generation reads %d; want %v, %d and %d", err, checks, sessions.reads, row.refused, row.checks, row.reads)
+				wantRefreshes := 0
+				if cookie.google && !row.fresh {
+					wantRefreshes = 1
+				}
+				if !errors.Is(err, row.refused) || checks != row.checks || sessions.reads != row.reads || refreshes != wantRefreshes {
+					t.Fatalf("error %v, passkey checks %d, generation reads %d, Google refreshes %d; want %v, %d, %d and %d",
+						err, checks, sessions.reads, refreshes, row.refused, row.checks, row.reads, wantRefreshes)
 				}
 			})
 		}
