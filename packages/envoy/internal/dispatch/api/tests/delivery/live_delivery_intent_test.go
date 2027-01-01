@@ -39,16 +39,17 @@ func TestAMessageSentThroughTheRoleServiceHasNoBusTime(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			rig := newRoleSendRig(t)
-			if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where published_at is null`); err != nil {
+			if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where published_at is null`); err != nil {
 				t.Fatalf("record the issue's own events as published: %v", err)
 			}
 			rig.sender.tell(rolesend.Answer{Outcome: outcome})
 			registry := metrics.New()
 			api.ServerDepsForTest(rig.server).Events.TimeDeliveries(events.NewLiveDelivery(registry, clock.Real()))
 			publisher := acknowledgingOutboxPublisher{&apitest.RecordingOutboxPublisher{}}
-			var stop func()
-			testserver.RunRelayBesideUntil(rig.server, publisher, func(end func()) {
-				stop = sync.OnceFunc(end)
+			var stops []func()
+			testserver.RunRelayBesideUntil(t, rig.server, publisher, func(end func()) {
+				stop := sync.OnceFunc(end)
+				stops = append(stops, stop)
 				testcleanup.Add(t, stop)
 			})
 
@@ -62,12 +63,14 @@ func TestAMessageSentThroughTheRoleServiceHasNoBusTime(t *testing.T) {
 			}](t, response)
 			testwait.Until(t, "every event to be published", func() (int, bool) {
 				var owed int
-				if err := rig.database.Pool.QueryRow(ctx, `select count(*) from events where published_at is null`).Scan(&owed); err != nil {
+				if err := rig.database.Pool.QueryRow(ctx, `select count(*) from event_delivery where published_at is null`).Scan(&owed); err != nil {
 					t.Fatalf("count the unpublished events: %v", err)
 				}
 				return owed, owed == 0
 			})
-			stop()
+			for _, stop := range slices.Backward(stops) {
+				stop()
+			}
 
 			if asked, copies := len(rig.sender.requests()), publisher.CopiesOf(t, "message.created", message.ID); asked != 1 || len(copies) == 0 {
 				t.Fatalf("the role service got %d sends of the message and the bus acknowledged it on the topics %v, want one and at least one topic", asked, slices.Sorted(maps.Keys(copies)))

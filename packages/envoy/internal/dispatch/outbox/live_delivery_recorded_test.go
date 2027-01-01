@@ -53,8 +53,8 @@ func TestTheBusPathHoldsTheEventsThisRecordMarkedPublished(t *testing.T) {
 			registry, counter := publishedCounter()
 			broker := events.NewBroker()
 			delivery := events.NewLiveDelivery(registry, fake)
-			broker.TimeDeliveries(delivery)
 			written := []model.Event{appendIssueMessage(t, database, broker), appendIssueMessage(t, database, broker)}
+			broker.TimeDeliveries(delivery)
 			broker.Committed(written[0])
 			fake.Advance(17 * time.Second)
 			broker.Committed(written[1])
@@ -72,7 +72,7 @@ func TestTheBusPathHoldsTheEventsThisRecordMarkedPublished(t *testing.T) {
 				holdRow(t, database, uuid.New())
 			}
 			for _, event := range written[:test.recordedBefore] {
-				if _, err := database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, event.ID); err != nil {
+				if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, event.ID); err != nil {
 					t.Fatalf("record event %d before the batch does: %v", event.ID, err)
 				}
 			}
@@ -128,7 +128,7 @@ func TestABatchThatTheDatabaseRefusesTogetherTimesEachEventThatItsOwnRecordPubli
 		t.Fatalf("the batch came to %+v and %v, want the refusal and the two other owners' events published", end.result, end.err)
 	}
 	requireTimed("after the refusal", 2)
-	if _, err := group.database.Pool.Exec(ctx, `drop trigger refuse_records on events`); err != nil {
+	if _, err := group.database.Pool.Exec(ctx, `drop trigger refuse_records on event_delivery_state`); err != nil {
 		t.Fatalf("let the database take the refused owner's record: %v", err)
 	}
 	if end := group.scan(t); end.err != nil || end.result.published != 1 {
@@ -160,7 +160,7 @@ func TestABatchTimesAnIntentToItsAnswerAndNotToItsSettlement(t *testing.T) {
 			broker.Committed(answered, silent)
 			delivery.SendLast(ctx, commitTimesTo{delivery})
 			topics := []string{"notifications.dispatch.issue.T-1.message.created", contracts.DispatchIssueSubject("TT", "T-1", "message.created")}
-			if _, err := database.Pool.Exec(ctx, `update events set published_destinations = $2 where id = $1`, silent.ID, topics); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_destinations = $2 where id = $1`, silent.ID, topics); err != nil {
 				t.Fatalf("record the second event's topics as reached by an earlier batch: %v", err)
 			}
 			for _, event := range []model.Event{answered, silent} {
