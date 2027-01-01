@@ -984,12 +984,13 @@ test.skipIf(skipped)(
 // A Lattice pod's launcher: it answers each save request on its Unix socket with one receipt.
 const LATTICE = "https://lattice.example.test:8443"
 const SAVE_RECEIPT = {
+  workingCopy: "/legion/workspaces/acme/widgets/demo-1",
   state: "stored",
   reason: "saved for the tool",
   notCovered: ["/legion/scratch", "build/out"],
 }
 const SAVE_LINE =
-  "Lattice save: stored (saved for the tool). Not covered: /legion/scratch, build/out."
+  "Lattice save of /legion/workspaces/acme/widgets/demo-1: stored (saved for the tool). Not covered: /legion/scratch, build/out."
 const WRITE_THEN_FAIL = "printf saved > written.txt; exit 3"
 
 interface SaveRequest {
@@ -1115,7 +1116,7 @@ test.skipIf(skipped)(
 
     const next = resultTurn(run)
     expect(JSON.stringify(next.body)).toContain("the notes of the task")
-    expect(JSON.stringify(next.body)).not.toContain("Lattice save:")
+    expect(JSON.stringify(next.body)).not.toContain("Lattice save")
     expect(savedEvents(run)).toEqual([])
     expect(launcher.saves).toEqual([])
   },

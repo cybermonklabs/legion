@@ -102,12 +102,16 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   pod starts the hook. The hook also checks `LEGION_LATTICE_SERVER`: where it is unset, the hook
   reads its input and exits 0 with no output.
   Read-only tools (`Read`, `Glob`, `Grep`, `LS`) ask nothing; every other tool asks, MCP tools and
-  Bash included. The hook sends `POST /save` with `{"cwd": <the hook input's cwd>}` over the Unix
-  socket that `LEGION_LATTICE_SAVE_SOCKET` names, waits at most 2 s, and gives the model the answer
-  as hook context in pi-legion's words: `Lattice save: <state> (<reason>). Not covered: <paths>.`,
-  or `Lattice save: local (<why>).` with the unspecified not-covered sentence when the socket
+  Bash included. The hook sends `POST /save` with `{"cwd": <the hook input's cwd>, "path": <the
+  path the tool wrote>}` over the Unix socket that `LEGION_LATTICE_SAVE_SOCKET` names. The path
+  comes from the tool input's `file_path`, `notebook_path` or `path`, and is left out when the
+  input has none. The launcher answers with the receipt of the working copy that holds that path,
+  or else of the one that holds the cwd, and names it in `workingCopy`. The hook waits at most 2 s
+  and gives the model the answer as hook context in pi-legion's words:
+  `Lattice save of <working copy>: <state> (<reason>). Not covered: <paths>.`, or
+  `Lattice save of <cwd>: local (<why>).` with the unspecified not-covered sentence when the socket
   variable is unset, the request fails, the launcher refuses it or answers in a shape it does not
-  know, or the wait expires. It always exits 0, so it never stops a tool's result. Its `timeout` is
+  know (an answer with no `workingCopy` included), or the wait expires. It always exits 0, so it never stops a tool's result. Its `timeout` is
   10 s, for Bun's start-up and the 2 s wait. It runs with `--no-env-file --config=/dev/null`, as
   the Codex hooks do, so a workspace's `.env` or `bunfig.toml` preload does not run in it. Its
   command runs `${CLAUDE_PLUGIN_ROOT}/../../dist/lattice-save-hook.js`, the bundle in the plugin
