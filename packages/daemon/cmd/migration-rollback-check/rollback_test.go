@@ -44,6 +44,10 @@ func TestRollbackColumnReads(t *testing.T) {
 			"const attemptRead = `select place, starts from step_starts where issue = $1`\n" +
 			"const pullRequestRead = `select forward_read from pull_requests where issue = $1`\n",
 	}
+	found, err := daemonStrings(sources)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name string
 		sql  string
@@ -96,7 +100,7 @@ alter table pull_requests drop column if exists forward_read;`,
 			if err != nil {
 				t.Fatal(err)
 			}
-			reads, err := previousReads(sources, result.changes)
+			reads, err := previousReads(found, result.changes)
 			if err != nil {
 				t.Fatal(err)
 			}

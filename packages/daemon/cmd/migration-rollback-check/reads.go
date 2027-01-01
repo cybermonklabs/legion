@@ -32,7 +32,8 @@ type daemonString struct{ text, at string }
 
 // daemonStrings type-checks each package of sources, the previous daemon's Go source by path, less its
 // tests, and returns each distinct constant string in it, in the order of the packages' paths and of
-// their files.
+// their files. It fails when sources hold no Go file but tests, since then the check can read neither
+// the columns that the previous daemon reads nor the names that it gives at run time.
 func daemonStrings(sources map[string]string) ([]daemonString, error) {
 	fileset := token.NewFileSet()
 	packages := map[string][]*ast.File{}
@@ -46,6 +47,9 @@ func daemonStrings(sources map[string]string) ([]daemonString, error) {
 		}
 		key := path.Join(path.Dir(filename), file.Name.Name)
 		packages[key] = append(packages[key], file)
+	}
+	if len(packages) == 0 {
+		return nil, errors.New("found no Go source in the previous daemon")
 	}
 	var found []daemonString
 	seen := map[string]bool{}
@@ -71,11 +75,7 @@ func daemonStrings(sources map[string]string) ([]daemonString, error) {
 	return found, nil
 }
 
-func previousReads(sources map[string]string, targets []columnChange) (map[column]string, error) {
-	found, err := daemonStrings(sources)
-	if err != nil {
-		return nil, err
-	}
+func previousReads(found []daemonString, targets []columnChange) (map[column]string, error) {
 	reads := map[column]string{}
 	parsedStatements := 0
 	for _, s := range found {
@@ -101,23 +101,13 @@ func previousReads(sources map[string]string, targets []columnChange) (map[colum
 	return reads, nil
 }
 
-// runtimeNames are the names that the previous daemon's Go source, less its tests, gives relations and
-// types in public at run time: each that a statement of a constant string of it creates, or renames or
-// moves a relation or type to, with no schema or in public (publicNames), such as the indexes of claims
-// that store.BuildClaimIndexes builds, which no migration creates. A DROP in the source takes no name
-// away, since the daemon runs such a statement only in some cases, and the check cannot read a string
-// that the daemon puts together at run time. It fails when sources hold no Go file, since then it
-// cannot read any of these names.
-func runtimeNames(sources map[string]string) (map[string]bool, error) {
-	if !slices.ContainsFunc(slices.Collect(maps.Keys(sources)), func(filename string) bool {
-		return strings.HasSuffix(filename, ".go") && !strings.HasSuffix(filename, "_test.go")
-	}) {
-		return nil, errors.New("found no Go source in the previous daemon")
-	}
-	found, err := daemonStrings(sources)
-	if err != nil {
-		return nil, err
-	}
+// runtimeNames are the names that found, the constant strings of the previous daemon's Go source less
+// its tests (daemonStrings), gives relations and types in public at run time: each that a statement of
+// one of them creates, or renames or moves a relation or type to, with no schema or in public
+// (publicNames), such as the indexes of claims that store.BuildClaimIndexes builds, which no migration
+// creates. A DROP in the source takes no name away, since the daemon runs such a statement only in some
+// cases, and the check cannot read a string that the daemon puts together at run time.
+func runtimeNames(found []daemonString) map[string]bool {
 	names := map[string]bool{}
 	for _, s := range found {
 		if !namePrefix.MatchString(s.text) {
@@ -133,7 +123,7 @@ func runtimeNames(sources map[string]string) (map[string]bool, error) {
 			maps.Copy(names, given)
 		}
 	}
-	return names, nil
+	return names
 }
 
 func staticString(expr ast.Expr, info *types.Info) string {
