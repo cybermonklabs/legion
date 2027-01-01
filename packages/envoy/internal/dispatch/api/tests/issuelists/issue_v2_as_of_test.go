@@ -282,6 +282,7 @@ func listFormsRefusedAtACut(ancestor string) map[string]string {
 		"route_status=no_holder": "route_status", "claim=unclaimed": "claim=unclaimed",
 		"pinned=true": "pinned", "unread=true": "unread", "changed_after=0": "changed_after", "continuation=true": "continuation",
 		"include=steps": "include=steps", "include=plan_facts": "include=plan_facts", "include=billing_owner_email": "include=billing_owner_email",
+		"include=check_in": "include=check_in", "check_in=a-session": "check_in",
 		"q=issue": "q", "open_asks=true": "open_asks", "roots=true": "roots", "ancestor=" + ancestor: "ancestor",
 	}
 }
