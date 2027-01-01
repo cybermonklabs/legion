@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -34,6 +35,7 @@ const sidesThird = "ses_sides_third"
 
 type lateWrites struct {
 	mu      sync.Mutex
+	passes  int
 	holds   bool
 	waiting []func()
 }
@@ -46,18 +48,16 @@ type lateConn struct {
 func (c lateConn) Write(p []byte) (int, error) {
 	c.writes.mu.Lock()
 	defer c.writes.mu.Unlock()
+	if !c.writes.holds && bytes.Contains(p, []byte(native.RoleServicePrefix+native.RoleCallVerbClaim+".")) {
+		c.writes.holds = c.writes.passes == 0
+		c.writes.passes--
+	}
 	if !c.writes.holds {
 		return c.Conn.Write(p)
 	}
 	late := slices.Clone(p)
 	c.writes.waiting = append(c.writes.waiting, func() { _, _ = c.Conn.Write(late) })
 	return len(p), nil
-}
-
-func (w *lateWrites) hold() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.holds = true
 }
 
 func (w *lateWrites) letGo() {
@@ -150,7 +150,7 @@ func TestAClaimThatIsLongOnItsWayTakesTheRoleFromNobodyWhoCameLater(t *testing.T
 			}
 			t.Cleanup(slow.Close)
 			service := rig.deps.sides.service
-			answers := make(chan *natsgo.Msg, 8)
+			answers := make(chan *natsgo.Msg, 64)
 			if _, err := rig.admin.ChanSubscribe(service.replies+".>", answers); err != nil {
 				t.Fatal(err)
 			}
@@ -159,19 +159,14 @@ func TestAClaimThatIsLongOnItsWayTakesTheRoleFromNobodyWhoCameLater(t *testing.T
 			}
 			hears := service.conn
 			service.conn = func() *natsgo.Conn { return slow }
-			claim := int32(2)
 			if row.refused {
 				defer rig.atCall(2, func() { rig.claimsDirectly(t, sidesThird, sidesRole) })()
-				claim = 4
+				writes.passes = 1
 			}
-			restore := rig.atCall(claim, writes.hold)
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				answered <- rig.claimRole(t, late, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole})
 			}()
-			for range claim - 1 {
-				testwait.Receive(t, "the answers before the claim that is late", answers)
-			}
 			testwait.Eventually(t, "the claim to be on its way", func() bool {
 				writes.mu.Lock()
 				defer writes.mu.Unlock()
@@ -179,7 +174,6 @@ func TestAClaimThatIsLongOnItsWayTakesTheRoleFromNobodyWhoCameLater(t *testing.T
 			})
 			rig.harness.sessionClock.Advance(listenerSendRequestBudget)
 			requireLostClaim(t, testwait.Receive(t, "the claim to end with its caller's time", answered), "a claim that is still on its way")
-			restore()
 			service.conn = hears
 
 			epoch := rig.takes(t, next, sidesOther, sidesRole)
