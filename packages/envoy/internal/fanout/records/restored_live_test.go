@@ -57,18 +57,22 @@ func (r *rig) row(session string) {
 func TestLiveARestoredRecordGivesWayToTheNewestEntryOfTheLog(t *testing.T) {
 	const of = 3
 	r, own, others := newRig(t), named(of, true), named(of, false)
-	session, unrowed, replaced := own(), own(), others()
+	session, unrowed, unrecorded, replaced := own(), own(), own(), others()
 	var want []string
-	for _, name := range []string{session, unrowed, replaced} {
+	for _, name := range []string{session, unrowed, unrecorded, replaced} {
 		r.list(name)
-		r.write(name, "earlier", *r.of[name][0])
+		if name != unrecorded {
+			r.write(name, "earlier", *r.of[name][0])
+		}
 	}
 	r.row(replaced)
+	r.row(unrecorded)
+	r.list(unrecorded)
 	r.handover(replaced, session)
 	r.list(session)
 	r.row(session)
 	place := r.list(unrowed)
-	for _, name := range []string{session, unrowed, replaced} {
+	for _, name := range []string{session, unrowed, unrecorded, replaced} {
 		r.list(name)
 		want = append(want, fmt.Sprintf("%s %d after %d", name, r.of[name][1].Seq, r.of[name][0].Seq), fmt.Sprintf("%s %d after %d", name, r.of[name][2].Seq, r.of[name][1].Seq))
 	}
@@ -82,7 +86,7 @@ func TestLiveARestoredRecordGivesWayToTheNewestEntryOfTheLog(t *testing.T) {
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("with records from a backup the slice starts from %v %v, want %v", got, err, want)
 	}
-	for _, name := range []string{session, unrowed, replaced} {
+	for _, name := range []string{session, unrowed, unrecorded, replaced} {
 		if recorded, err := r.reader.Recorded(r.ctx, name); err != nil || len(recorded) != 1 || recorded[0].Entry.Seq != r.of[name][2].Seq || recorded[0].LogID != r.logID {
 			t.Errorf("a walk back starts for %s from %+v %v, want the log's newest entry %d", name, recorded, err, r.of[name][2].Seq)
 		}
@@ -270,5 +274,23 @@ func TestLiveASessionThatIsNotComparedYetStillLeadsToItsReader(t *testing.T) {
 	r.compared(at.StoreID, replaced)
 	if got := r.copiedAfterATakeover(replaced, place); !slices.Equal(got, []string{reader}) {
 		t.Errorf("the eight slices copy the mail of %s for %v, want %s alone", replaced, got, reader)
+	}
+}
+
+func TestLiveMailOfAReplacedSessionReachesItsSuccessorByTheLogAlone(t *testing.T) {
+	r := newRig(t)
+	first, second := named(3, true), named(4, true)
+	replaced, listedAgain := first(), first()
+	to := map[string]string{replaced: second(), listedAgain: second()}
+	for session, successor := range to {
+		r.list(session)
+		r.list(successor)
+		r.replacedAfterTheBackup(session, successor)
+	}
+	r.list(listedAgain)
+	for session, successor := range to {
+		if got := r.copiedAfterATakeover(session, r.of[session][1].Seq); !slices.Equal(got, []string{successor}) {
+			t.Errorf("without a record, a row, a place and a duty the eight slices copy the mail right after the handover of %s for %v, want %s alone", session, got, successor)
+		}
 	}
 }
