@@ -459,31 +459,39 @@ func TestAMergeOfMainHoldsTheMergerOnceTheSettingIsOff(t *testing.T) {
 
 // TestAPlanChangeEndsTheKeptCarryOfAJoinByItsStoredInputs is a plan change while the gate keeps
 // the carry of the delivery's receipt at the merge of main F, as proof waits there for its decider
-// (R41). A plan change that changes a task that separately merges ends the kept carry of a join,
-// whether or not an approval stood behind it, and keeps the kept carry of a delivery of one task.
-// Which of the two a carry is comes from its receipt's stored attempt inputs, as the gate's
-// MergeContributors reads them, not from a walk of the plan: an attests edge from join's attempt to
-// an attempt of other, a task that produces work and does not merge separately, makes join a join
-// though no need in the plan names other; and a plan that makes join need other keeps the kept carry
-// of the receipt that joined nothing.
+// (R41). A plan change that changes a join's work ends its kept carry, whether or not an approval
+// stood behind it, and keeps the kept carry of a delivery of one task. Which of the two a carry is
+// comes from its receipt's stored attempt inputs, as the gate's MergeContributors reads them, under
+// the plan before the change and under the new plan, not from a walk of the plan: an attests edge
+// from join's attempt to an attempt of other, a task that produces work and does not merge
+// separately, makes join a join though no need in the plan names other; an input that merged
+// separately by default under the old plan joins when the new plan makes join need it; a delivered
+// input joins nothing; and a plan that makes join need other keeps the kept carry of the receipt
+// that joined nothing.
 func TestAPlanChangeEndsTheKeptCarryOfAJoinByItsStoredInputs(t *testing.T) {
 	t.Parallel()
-	other := map[string]any{"id": "other", "role": "implementer", "merges": false}
 	for _, row := range []struct {
 		name           string
 		storedInput    bool
 		inputDelivered bool
+		mergesAlone    bool
 		next           []map[string]any
 		wantKept       int64
 	}{
-		{"a review added to a join by its stored input", true, false, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 0},
-		{"a review added to the stored input alone", true, false, []map[string]any{apitest.JoinedTask(), {"id": "other-review", "role": "reviewer", "attests": []string{"other"}}}, 0},
-		{"a review added to a delivery of one task", false, false, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 1},
-		{"a review added to a delivery of one task whose stored input was delivered", true, true, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 1},
-		{"a plan that makes the delivery's task need other", false, false, []map[string]any{apitest.WithFields(apitest.JoinedTask(), map[string]any{"needs": []string{"other"}})}, 1},
+		{"a review added to a join by its stored input", true, false, false, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 0},
+		{"a review added to the stored input alone", true, false, false, []map[string]any{apitest.JoinedTask(), {"id": "other-review", "role": "reviewer", "attests": []string{"other"}}}, 0},
+		{"a plan that makes the delivery need its stored input, which merged alone, and adds a review", true, false, true,
+			[]map[string]any{apitest.WithFields(apitest.JoinedTask(), map[string]any{"needs": []string{"other"}}), apitest.ReviewOfJoin("late-review")}, 0},
+		{"a review added to a delivery of one task", false, false, false, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 1},
+		{"a review added to a delivery of one task whose stored input was delivered", true, true, false, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 1},
+		{"a plan that makes the delivery's task need other", false, false, false, []map[string]any{apitest.WithFields(apitest.JoinedTask(), map[string]any{"needs": []string{"other"}})}, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			other := map[string]any{"id": "other", "role": "implementer", "merges": false}
+			if row.mergesAlone {
+				other = map[string]any{"id": "other", "role": "implementer"}
+			}
 			r := newApprovalCommitRigWith(t, true)
 			f := r.f
 			plan := func(tasks ...map[string]any) {
