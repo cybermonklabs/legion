@@ -244,6 +244,7 @@ type Deps struct {
 	// test that holds the server's clock, as the going routes' rig does, still has its streams
 	// poll on the wall clock.
 	GoingStreamPollClock clock.Clock
+	GoingClaimClock      clock.Clock
 	// BodyDrainClock is what a drain of a request's body reads its deadline from: the read
 	// deadline it sets on the connection is bodyDrainLimit past this clock's now as the drain
 	// begins (readFor), and the connection judges it on the wall clock. Nil is clock.Real(), as a
