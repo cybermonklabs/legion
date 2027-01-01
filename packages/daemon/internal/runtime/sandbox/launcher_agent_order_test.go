@@ -43,7 +43,7 @@ func TestTheOrderOfAPlansRoleNamesTheRoleThatItServesAs(t *testing.T) {
 		t.Fatalf("the order of a role that serves as the reviewer is %+v, want the role checker with the role type reviewer", order)
 	}
 	spec.ServesAs = ""
-	if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "checker reads no task of its own") {
+	if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "the checker does not run on claude") {
 		t.Errorf("an order for a role that serves as none: %v, want a refusal that names it", err)
 	}
 }
