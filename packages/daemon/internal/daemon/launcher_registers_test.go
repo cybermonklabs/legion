@@ -688,18 +688,50 @@ func TestADaemonThatRestartsBeforeTheNextStateHasTheSession(t *testing.T) {
 
 func TestNothingIsWrittenOverAClaimThatTheMachineHasToReadAgain(t *testing.T) {
 	t.Parallel()
+	for name, c := range map[string]struct {
+		greeted bool
+		refused string
+	}{
+		"the store refused the registration":    {greeted: true, refused: conversation},
+		"the store refused the hello before it": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newOpenedRig(t, claim.RoleImplementer)
+			if c.greeted {
+				r.tells(openedPod, 1, "", "")
+			}
+			before := r.machine.Claim()
+			r.names.refuse(errRowRefused)
+			r.names.unread.Store(true)
+			r.tells(openedPod, 1, c.refused, "")
+			r.names.refuse(nil)
+			r.tells(openedPod, 1, conversation, "")
+			r.names.unread.Store(false)
+			row, _, err := r.names.ReadClaim(t.Context(), r.token)
+			if err != nil || row.State != before.State || row.Session != "" || row.LastStartFailure != "" {
+				t.Errorf("the store has the claim %s with the session %q and the start failure %q, %v; want the row in %s that the machine did not read again yet",
+					row.State, row.Session, row.LastStartFailure, err, before.State)
+			}
+		})
+	}
+}
+
+// TestATurnThatIsToldAgainReadsItsIssuesOnce holds that only the start of a turn makes the daemon read the issues of the
+// claim's tasks again, and not each state that the launcher says in the turn.
+func TestATurnThatIsToldAgainReadsItsIssuesOnce(t *testing.T) {
+	t.Parallel()
 	r := newOpenedRig(t, claim.RoleImplementer)
-	before := r.tells(openedPod, 1, "", "")
-	r.names.refuse(errRowRefused)
-	r.names.unread.Store(true)
-	r.tells(openedPod, 1, conversation, "")
-	r.names.refuse(nil)
-	r.tells(openedPod, 1, conversation, "")
-	r.names.unread.Store(false)
-	row, _, err := r.names.ReadClaim(t.Context(), r.token)
-	if err != nil || row.State != before.State || row.Session != "" || row.LastStartFailure != "" {
-		t.Errorf("the store has the claim %s with the session %q and the start failure %q, %v; want the row that the machine did not read again yet",
-			row.State, row.Session, row.LastStartFailure, err)
+	reads := 0
+	r.runs.readIssues = func(claim.Token) { reads++ }
+	for _, step := range []struct {
+		turn string
+		want int
+	}{{"", 0}, {"turn-1", 1}, {"turn-1", 1}, {"turn-1", 1}, {"", 1}, {"turn-2", 2}, {"turn-2", 2}} {
+		r.tells(openedPod, 1, conversation, step.turn)
+		if reads != step.want {
+			t.Fatalf("after a state with the turn %q the daemon has read the issues %d times, want %d", step.turn, reads, step.want)
+		}
 	}
 }
 

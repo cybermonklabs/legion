@@ -354,7 +354,10 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 		t.keep(token, podUID, state)
 		return
 	}
-	if slices.ContainsFunc(events, func(ev supervise.Event) bool { _, began := ev.(supervise.StreamTurnStart); return began }) {
+	if slices.ContainsFunc(events, func(ev supervise.Event) bool {
+		start, began := ev.(supervise.StreamTurnStart)
+		return began && !start.Again
+	}) {
 		t.readsIssuesOf(token)
 	}
 }

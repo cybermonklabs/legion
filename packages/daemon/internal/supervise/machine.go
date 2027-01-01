@@ -1156,9 +1156,7 @@ func (m *Machine) keepUnopened(ctx context.Context, what string, owed *uint64, g
 		return nil
 	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = why, m.deps.Clock.Now()
-	err := m.persist(ctx)
-	m.settleRefusal(ctx)
-	return err
+	return m.persist(ctx)
 }
 
 // opened says that the launch of that generation runs and the claim has registered its session.
