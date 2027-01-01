@@ -225,6 +225,7 @@ func TestUnplannedWorkflowKeepsOnlyItsAttributedProtectedDelivery(t *testing.T) 
 }
 
 func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repository, claim = "acme/widgets", "legion-example-implementer"
 	branch, unassignedBranch := "legion/"+rig.Issue.Key, "legion/"+rig.Issue.Key+".unassigned"

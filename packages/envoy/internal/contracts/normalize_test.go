@@ -2747,6 +2747,7 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 	for _, tc := range []struct{ file, want string }{
 		{"my ci.yml", "notifications.github.acme.widgets.workflow.my_ci_yml.completed"},
 		{"a\tb\nc*d>e.yml", "notifications.github.acme.widgets.workflow.a_b_c_d_e_yml.completed"},
+		{"my\u00a0ci\u2028\x01.yml", "notifications.github.acme.widgets.workflow.my_ci___yml.completed"},
 	} {
 		item := GithubEnvelope(GithubEnvelopeInput{Event: "workflow_run", Delivery: "d", EventID: "e", TraceID: "t", Body: map[string]any{
 			"action":     "completed",
