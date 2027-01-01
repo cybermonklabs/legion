@@ -39,33 +39,33 @@ func keptDeliveryRoleDigest(role string) string {
 	return keptDeliveryRoleDigestPrefix + hex.EncodeToString(sum[:])
 }
 
-// keptDeliveryRoleSavepoint names the savepoint that a record of a kept delivery's copy under the
-// whole role is written in (recordUnderKeptDeliveryRole).
-const keptDeliveryRoleSavepoint = "kept_delivery_role"
-
 // recordUnderKeptDeliveryRole runs write, a write on tx of the kept_delivery_expiries or
 // kept_delivery_forwards row of a copy kept for role, with the row's role column, and answers what
-// write answers. It first writes the whole role, in a savepoint, as the release before this one
-// writes every role. The key of either table holds the role beside the copy's envelope id, its post
-// kind and its post id, in one btree entry. A role holds up to native.RoleMaxBytes, 3,997 bytes,
-// and PostgreSQL refuses an entry longer than 2704 bytes (SQLSTATE 54000), as it refuses the key of
-// a role of more than about 2,630 bytes of random text, which its compression does not shrink. Only
-// on that refusal is the savepoint rolled back and write run again with the role's digest
-// (keptDeliveryRoleDigest). The outbox passes over a notice whose envelope id is longer than 32
-// bytes before its transaction (keptEnvelopeIDMaxBytes in internal/dispatch/outbox), a post kind is
-// comment or message, and a post id is a uuid of 16 bytes, so a key that holds the digest is at
-// most about 150 bytes. So a copy kept for a role whose key PostgreSQL holds has one row, under the
-// whole role, which both releases write and read during a roll, and the first end that either
-// records holds. A copy kept for a longer role, which the release before cannot record at all, has
-// one row, under the digest, since PostgreSQL refuses each write of the whole role's key alike.
+// write answers. It first writes the whole role, in a savepoint that tx.Begin opens, as the release
+// before this one writes every role. The key of either table holds the role beside the copy's
+// envelope id, its post kind and its post id, in one btree entry. A role holds up to
+// native.RoleMaxBytes, 3,997 bytes, and PostgreSQL refuses an entry longer than 2704 bytes (SQLSTATE
+// 54000), as it refuses the key of a role of more than about 2,630 bytes of random text, which its
+// compression does not shrink. Only on that refusal is the savepoint rolled back and released
+// (RollbackAndRelease) and write run again with the role's digest (keptDeliveryRoleDigest). write
+// writes on tx, not on the savepoint: a transaction of a Pool counts a write to the savepoint that is
+// open, so the rollback takes the refused write out of what tx wrote. The outbox passes over a notice
+// whose envelope id is longer than 32 bytes before its transaction (keptEnvelopeIDMaxBytes in
+// internal/dispatch/outbox), a post kind is comment or message, and a post id is a uuid of 16 bytes,
+// so a key that holds the digest is at most about 150 bytes. So a copy kept for a role whose key
+// PostgreSQL holds has one row, under the whole role, which both releases write and read during a
+// roll, and the first end that either records holds. A copy kept for a longer role, which the release
+// before cannot record at all, has one row, under the digest, since PostgreSQL refuses each write of
+// the whole role's key alike.
 func recordUnderKeptDeliveryRole[T any](ctx context.Context, tx pgx.Tx, role string, write func(role string) (T, error)) (T, error) {
 	var none T
-	if _, err := tx.Exec(ctx, "savepoint "+keptDeliveryRoleSavepoint); err != nil {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
 		return none, err
 	}
 	written, err := write(role)
 	if err == nil {
-		if _, err := tx.Exec(ctx, "release savepoint "+keptDeliveryRoleSavepoint); err != nil {
+		if err := savepoint.Commit(ctx); err != nil {
 			return none, err
 		}
 		return written, nil
@@ -73,10 +73,7 @@ func recordUnderKeptDeliveryRole[T any](ctx context.Context, tx pgx.Tx, role str
 	if state := ReadSQLState(err); !state.Is(pgerrcode.ProgramLimitExceeded) || !strings.HasPrefix(state.PgError().Message, "index row ") {
 		return none, err
 	}
-	if _, err := tx.Exec(ctx, "rollback to savepoint "+keptDeliveryRoleSavepoint); err != nil {
-		return none, err
-	}
-	if _, err := tx.Exec(ctx, "release savepoint "+keptDeliveryRoleSavepoint); err != nil {
+	if err := RollbackAndRelease(ctx, savepoint); err != nil {
 		return none, err
 	}
 	return write(keptDeliveryRoleDigest(role))

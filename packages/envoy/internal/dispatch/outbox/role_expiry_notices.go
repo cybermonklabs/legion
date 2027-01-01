@@ -230,33 +230,31 @@ func keptIdentityPastItsBound(identities ...keptIdentity) error {
 	return nil
 }
 
-// keptNoticeSavepoint names the savepoint that the record of a kept-lane notice is written in
-// (inKeptNoticeSavepoint).
-const keptNoticeSavepoint = "kept_notice_record"
-
 // inKeptNoticeSavepoint runs record, the writes of the record of a kept-lane notice on tx, in a
-// savepoint. Where PostgreSQL refuses one of them for an index entry longer than a btree entry
-// holds (SQLSTATE 54000, program_limit_exceeded), as it refuses the key of outbox_role_copy_expiries
-// for a role of random text near native.RoleMaxBytes, the savepoint is rolled back, which leaves
-// tx open and as it was before record, and the refusal is answered: the caller passes the notice
-// over and moves its cursor past it, so no notice stops the cursor at its record. record writes on
-// tx itself, not on a pgx.Tx nested in it, since a write that it queues to the commit (a
-// model.CommitComment) holds tx until then. Any other error of record is answered as err, on which
-// the transaction is rolled back and the notice is read again on the next pass.
+// savepoint that tx.Begin opens. Where PostgreSQL refuses one of them for an index entry longer than
+// a btree entry holds (SQLSTATE 54000, program_limit_exceeded), as it refuses the key of
+// outbox_role_copy_expiries for a role of random text near native.RoleMaxBytes, the savepoint is
+// rolled back and released (store.RollbackAndRelease), which leaves tx open and as it was before
+// record, and the refusal is answered: the caller passes the notice over and moves its cursor past
+// it, so no notice stops the cursor at its record. record writes on tx itself, not on the savepoint,
+// since a write that it queues to the commit (a model.CommitComment) holds tx until then; a
+// transaction of a Pool counts a write to the savepoint that is open, so the rollback takes the
+// refused writes out of what tx wrote. Any other error of record is answered as err, on which the
+// transaction is rolled back and the notice is read again on the next pass.
 func inKeptNoticeSavepoint(ctx context.Context, tx pgx.Tx, record func() error) (refused, err error) {
-	if _, err = tx.Exec(ctx, "savepoint "+keptNoticeSavepoint); err != nil {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
 		return nil, err
 	}
 	recordErr := record()
 	var pgErr *pgconn.PgError
 	switch {
 	case recordErr == nil:
-		_, err = tx.Exec(ctx, "release savepoint "+keptNoticeSavepoint)
-		return nil, err
+		return nil, savepoint.Commit(ctx)
 	case !errors.As(recordErr, &pgErr) || pgErr.Code != pgerrcode.ProgramLimitExceeded:
 		return nil, recordErr
 	}
-	if _, err = tx.Exec(ctx, "rollback to savepoint "+keptNoticeSavepoint); err != nil {
+	if err = store.RollbackAndRelease(ctx, savepoint); err != nil {
 		return nil, err
 	}
 	return fmt.Errorf("PostgreSQL refused its record for an index entry longer than a btree entry holds: %w", recordErr), nil
