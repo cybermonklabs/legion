@@ -455,6 +455,8 @@ func TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails(t *testing.T
 	t.Parallel()
 	r := newRelistChildRig(t)
 	var refused, listed int
+	var generationAtRefusal int64
+	var readAtRefusal error
 	r.board.mu.Lock()
 	r.board.refuse = func(req *http.Request) bool {
 		if r.lines(t, retainedRelistMsg) == 0 {
@@ -465,6 +467,7 @@ func TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails(t *testing.T
 			listed++
 		case refused == 0 && strings.HasSuffix(path, "/issues/"+r.moved+"/events"):
 			refused++
+			readAtRefusal = r.st.Pool().QueryRow(req.Context(), `select generation from issues where key = $1`, r.moved).Scan(&generationAtRefusal)
 			return true
 		}
 		return false
@@ -481,8 +484,11 @@ func TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails(t *testing.T
 		defer r.board.mu.Unlock()
 		return refused == 1
 	})
-	if readmitted() {
-		t.Fatalf("%s was admitted again before the relist's read failed: the case's premise", r.moved)
+	r.board.mu.Lock()
+	generation, err := generationAtRefusal, readAtRefusal
+	r.board.mu.Unlock()
+	if err != nil || generation != 2 {
+		t.Fatalf("%s at the relist's refused read of its event log: generation %d (%v); want 2, not admitted again yet: the case's premise", r.moved, generation, err)
 	}
 	r.await(t, "the child admitted again after the relist whose read failed", 20*time.Second, readmitted)
 	r.state(t)
