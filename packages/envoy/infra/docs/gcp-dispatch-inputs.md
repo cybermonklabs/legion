@@ -262,8 +262,8 @@ gives the listener may read the list of private projects, and the endpoints do n
 list. `clusterOnly` refuses both inputs.
 Turn them on in this order, each in an update of its own:
 
-1. Images of the listener and of Dispatch that know both settings, on every listener that serves the
-   hub's sessions and not on this stack's alone.
+1. Images of this stack's listener and of Dispatch that know both settings, and `legion-envoy` 95.0.0 or
+   later on every other listener that serves the hub's sessions, so that each writes presence records.
 2. `ownReplyInbox`, as above, and `dispatchEndpoints`. Wait until `dispatch_endpoints` on the listener's
    `/healthz` says that it serves them.
 3. `sessionDelivery: envoy`. The component does not check that the first two are done. An image that

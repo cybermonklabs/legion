@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"maps"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -19,6 +21,7 @@ import (
 	roleserver "github.com/sjawhar/envoy/internal/roleservice/server"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -35,7 +38,7 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 		{"service with an empty id", "service", " ", "ENVOY_MACHINE_ID is required"},
 		{"service with a dot in the id", "service", "example.dispatch", "ENVOY_MACHINE_ID is no id"},
 		{"service with an id", "service", "dispatch", ""},
-		{"service with a slash in the id", "service", "a/b", "ENVOY_MACHINE_ID is no id"},
+		{"service with a slash in the id", "service", "a/b", ""},
 		{"listener without an id", "listener", "", ""},
 		{"listener with a dot in the id", "listener", "example.dispatch", ""},
 		{"no setting", "", "", ""},
@@ -65,7 +68,7 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 	for _, row := range []struct{ name, delivery, machineID, refusal string }{
 		{"sessions at envoy without an id", "envoy", "", "ENVOY_MACHINE_ID is required at DISPATCH_SESSION_DELIVERY=envoy"},
 		{"sessions at envoy with a dot in the id", "envoy", "example.dispatch", "ENVOY_MACHINE_ID is no id for DISPATCH_SESSION_DELIVERY=envoy"},
-		{"sessions at envoy with a slash in the id", "envoy", "a/b", "ENVOY_MACHINE_ID is no id for DISPATCH_SESSION_DELIVERY=envoy"},
+		{"sessions at envoy with a slash in the id", "envoy", "a/b", ""},
 		{"sessions at envoy with an id", "envoy", "dispatch", ""},
 		{"sessions at the listener without an id", "listener", "", ""},
 		{"sessions at the role service's word", "service", "dispatch", `DISPATCH_SESSION_DELIVERY="service" (expected listener, envoy or unset)`},
@@ -139,6 +142,45 @@ type storingRoleSender struct{}
 
 func (storingRoleSender) Send(_ context.Context, _ roleserver.Caller, request native.RoleSendRequest) (native.RoleSendAnswer, error) {
 	return native.RoleSendAnswer{PublicationID: request.PublicationID, Outcome: native.RoleSendOutcomeStored, EventID: "evt-stored"}, nil
+}
+
+func TestASlashInTheMachineIDKeepsTheEndpointsInReach(t *testing.T) {
+	t.Parallel()
+	const id = "a/b"
+	ctx := testwait.Context(t)
+	boot := resolveWith(t, map[string]string{sessionDeliverySetting: sessionDeliveryEnvoy, machineIDSetting: id})
+	seed, public := testnats.User(t)
+	listenerSeed, listenerPublic := testnats.User(t)
+	hub := testnats.StartGranted(t, grantedBy(public, natsgrant.Dispatch(id, natslayout.StoreAccountWords())),
+		grantedBy(listenerPublic, natsgrant.DispatchListener(id, natslayout.StoreAccountWords())))
+	listener, err := testnats.ConnectSeed(t, hub.URL(), listenerSeed)
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	subject, err := native.DispatchEndpointSubject(native.DispatchEndpointInterestsList, bus.ListenerSpelling(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listener.QueueSubscribe(subject, bus.DispatchEndpointsQueue, func(asked *natsgo.Msg) {
+		answer, _ := json.Marshal(listenerwire.InterestsListAnswer{
+			RequestID: listenerwire.ReadDispatchRequestNames(asked.Data).RequestID, Outcome: listenerwire.DispatchOutcomeInterests, Interests: []listenerwire.InterestRow{},
+		})
+		_ = asked.Respond(answer)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := listener.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sessions, sends, err := connectSessions(boot.MachineID, []string{hub.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), bus.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatalf("connect Dispatch to the endpoints: %v", err)
+	}
+	t.Cleanup(sessions.Close)
+	t.Cleanup(sends.Close)
+	if _, err := sessions.Follows(ctx, "INFRA-1"); err != nil {
+		t.Errorf("Dispatch asked the endpoints as %q and got %v", id, err)
+	}
 }
 
 func grantedBy(public string, permissions ...natsgrant.Permissions) testnats.GrantedUser {

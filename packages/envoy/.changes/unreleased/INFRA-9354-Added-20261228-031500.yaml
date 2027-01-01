@@ -3,8 +3,7 @@ body: |-
   `DISPATCH_ROLE_DELIVERY` says how Dispatch sends a comment, a message or an event to a role:
   `listener`, the default, as before through the Envoy listener and the notification stream, or
   `service`, through Envoy's role service. `service` needs a running role service, and
-  `ENVOY_MACHINE_ID`, Dispatch's id in the NATS auth service, one word with no dot and no
-  slash. Without that id, or
+  `ENVOY_MACHINE_ID`, Dispatch's id in the NATS auth service, one word with no dot. Without that id, or
   with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting. At
   `service`, a message that the role service does not take waits and is sent again. It never goes to the
   listener instead. To go back, set `listener`: the waiting messages then go out that way. The comment on
