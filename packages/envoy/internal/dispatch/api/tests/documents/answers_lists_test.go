@@ -579,3 +579,46 @@ func TestTheAnswersTakeOneTargetAndFiltersWithoutOneAlone(t *testing.T) {
 		}
 	}
 }
+
+func TestMyOwnAnswersAreFoundByTheirIndexes(t *testing.T) {
+	t.Parallel()
+	recorder := &storetest.StatementArgsRecorder{}
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Found by an index", "A spec")
+	apitest.ReviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
+	apitest.DeclineAskV2(t, handler, apitest.CreateIssueAsk(t, handler, issue.Key, "Is it needed?"), "alice")
+	apitest.AnswerAskV2(t, handler, apitest.CreateIssueAsk(t, handler, issue.Key, "Is it tested?"), "alice", map[string]any{"selected": []string{"Yes"}})
+	if answers := answersAbout(t, handler, ""); len(answers) != 3 {
+		t.Fatalf("alice's answers are %s, want three", encoded(t, answers))
+	}
+	for _, read := range []struct {
+		what, index string
+		holds       []string
+	}{
+		{"the page of the answers", "person_answers_page", []string{"from person_answers mine", "order by mine.at desc"}},
+		{"the declines", "asks_declined_by", []string{"'declined'", "user_threads_login(a.row_resolution"}},
+		{"the count of the reviews", "artifact_reviews_person_newest", []string{"with mine as materialized", "recorded as materialized"}},
+		{"the page of the reviews", "artifact_reviews_person_newest", []string{"from artifact_reviews review", "review.created_at >= "}},
+		{"the approvals carried under a request", "artifact_reviews_carried_under_request", []string{"from artifact_reviews review", "review.carries_version is not null"}},
+	} {
+		sent := recorder.Matching(read.holds...)
+		if len(sent) != 1 {
+			t.Errorf("%d statements read %s, want 1", len(sent), read.what)
+			continue
+		}
+		var encoded []byte
+		if err := storetest.Planned(t, database.Pool, storetest.IndexScan).
+			QueryRow(t.Context(), "explain (format json) "+sent[0].SQL, sent[0].Args...).Scan(&encoded); err != nil {
+			t.Fatalf("explain the read of %s: %v", read.what, err)
+		}
+		var plans []struct {
+			Plan json.RawMessage `json:"Plan"`
+		}
+		if err := json.Unmarshal(encoded, &plans); err != nil || len(plans) != 1 {
+			t.Fatalf("decode the plan of %s: %v (%s)", read.what, err, encoded)
+		}
+		if !apitest.PlanReadsIndex(t, plans[0].Plan, read.index) {
+			t.Errorf("the read of %s does not go through %s:\n%s", read.what, read.index, encoded)
+		}
+	}
+}

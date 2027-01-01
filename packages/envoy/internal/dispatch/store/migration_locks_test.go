@@ -279,6 +279,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261231110458_graph_tuples_person_nodes_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
+		"20270101043303_asks_declined_by": {
+			"asks": {"ShareUpdateExclusiveLock"},
+		},
+		"20270101043304_artifact_reviews_carried_under_request": {
+			"artifact_reviews": {"ShareUpdateExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
