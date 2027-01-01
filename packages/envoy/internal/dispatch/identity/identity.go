@@ -125,7 +125,7 @@ func (i CookieIdentity) confirmSession(ctx context.Context, session auth.Session
 		if err := i.sessionStands(ctx, session); err != nil {
 			return 0, err
 		}
-		if left := until.Sub(i.Membership.now()); left > 0 {
+		if left := until.Sub(i.Membership.now()); left > -time.Hour {
 			return left, nil
 		}
 	}
