@@ -191,7 +191,7 @@ export function IssueComposer({
     const watched = sentHere.held();
     return () => watched !== undefined && sentHere.held() === watched;
   };
-  const cameFrom = useFocusOrigin("latest");
+  const { from: cameFromRef, onFocus: noteCameFrom } = useFocusOrigin("latest");
   const [givenBack, setGivenBack] = useState<{ mayFocus?: () => boolean }>();
   useLayoutEffect(() => {
     const element = section.current;
@@ -211,8 +211,8 @@ export function IssueComposer({
   }, [shown]);
   useEffect(() => {
     if (givenBack === undefined) return;
-    const from = cameFrom.from.current;
-    cameFrom.from.current = null;
+    const from = cameFromRef.current;
+    cameFromRef.current = null;
     if (givenBack.mayFocus?.() === false) return;
     const back =
       from?.isConnected === true && from.closest("[hidden]") === null
@@ -221,7 +221,7 @@ export function IssueComposer({
             (row) => row.closest(`aside[${DETAILS_ATTRIBUTE}]`) === null
           );
     back?.focus({ preventScroll: true });
-  }, [cameFrom, givenBack]);
+  }, [cameFromRef, givenBack]);
   if (writer === undefined) return null;
   const place: LinePlace = {
     atRest: !viewOn && !documentOpen,
@@ -240,7 +240,7 @@ export function IssueComposer({
       {...{ [FOOT_BOX_ATTRIBUTE]: "" }}
       hidden={!shown}
       onClickCapture={watchFromAct}
-      onFocus={cameFrom.onFocus}
+      onFocus={noteCameFrom}
       onKeyDownCapture={watchFromAct}
       ref={section}
       {...authorText}
