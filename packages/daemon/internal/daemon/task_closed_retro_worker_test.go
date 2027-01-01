@@ -33,13 +33,17 @@ import (
 // ends. Each reconcile reads the flag again from the retros the record holds open (closedTaskRetroWorkers:
 // records.OpenRetrosOfIssue, then record.LingerRetroAgents), and nothing stores it, so each way workflow/retro.go
 // ends a retro after the close ends the keep:
-//   - the retro reports (outcome passed, cause report; Engine.reportRetro);
-//   - the retro's agent's claim fails (outcome stopped, cause agent_gone; Engine.endRetroOfFailedClaim);
+//   - the retro reports (outcome passed, cause report; Engine.retroReported);
 //   - the issue goes back to todo or starts a next change (outcome stopped, cause todo or next_change;
 //     Engine.EndOpenRetro), after which the issue is open and its slot follows an open issue's rules, and the
 //     ended retro keeps nothing when the issue closes again;
 //   - the last retro of a member of a tree that still lingers reports: the tree's linger keeps nothing of the
 //     member's once its retro ended.
+//
+// The failure of the retro's agent's claim ends no retro here: a claim that holds a task launch applies no
+// ClaimFailed fact (taskClaimObservation), so Engine.endRetroOfFailedClaim does not run for it. The keep ends
+// anyway, because it keeps no claim that failed or ran out of tries
+// (TestTheFailureOfTheRetroAgentsClaimReleasesItsTask).
 //
 // The open retros are those of both kinds the record holds: a retro after the close (a run_retros row) and a
 // retro of a plan task (a task_retros row), as the retro_lifecycles view joins them. The keep is per claim and
@@ -483,7 +487,6 @@ func TestEachEndOfTheRetroAfterTheCloseEndsItsWorkersKeep(t *testing.T) {
 		reopen  string
 	}{
 		{name: "the retro reports", outcome: record.RetroOutcomePassed, cause: record.RetroEndReport},
-		{name: "the retro's agent's claim fails", outcome: record.RetroOutcomeStopped, cause: record.RetroEndAgentGone},
 		{name: "the issue goes back to todo", outcome: record.RetroOutcomeStopped, cause: record.RetroEndTodo, reopen: "todo"},
 		{name: "a next change of the issue starts", outcome: record.RetroOutcomeStopped, cause: record.RetroEndNextChange, reopen: "in_progress"},
 		{name: "the last retro of a member of a tree that still lingers reports", setup: lingeringMember,
@@ -513,6 +516,46 @@ func TestEachEndOfTheRetroAfterTheCloseEndsItsWorkersKeep(t *testing.T) {
 			rig.requireReleaseLine(again, map[string]string{workerTask.key: "done"}, nil)
 		})
 	}
+}
+
+// TestTheFailureOfTheRetroAgentsClaimReleasesItsTask: the claim of the retro's agent fails through its machine,
+// by a provider error that cannot clear in a turn the agent ran with no prompt of the daemon's (supervise's
+// unpromptedTurnEnded, providerErrorTurnEnded, then fail). That claim holds the task's launch, so it applies no
+// ClaimFailed fact (taskClaimObservation) and workflow's endRetroOfFailedClaim does not end the retro: the retro
+// after the close stays open. The keep ends anyway, since it keeps no claim that failed or ran out of tries, and
+// the next reconcile of the done issue, which the failure's task observation wakes, releases the task in Dispatch
+// and records its launch's end.
+func TestTheFailureOfTheRetroAgentsClaimReleasesItsTask(t *testing.T) {
+	t.Parallel()
+	rig := newRetroWorkerRig(t, nil)
+	launched := rig.launched[workerTask.key]
+	worker := launched.machine.Claim()
+	answer, err := launched.machine.HandleTurnOutcome(t.Context(), supervise.RequestTurnOutcome{Claim: worker.Token,
+		Generation: worker.Generation, Sequence: 1, Refused: true, HTTPStatus: http.StatusBadRequest, Unprompted: true,
+		Message: "the provider refused the turn for good"})
+	if err != nil || !answer.Failed {
+		t.Fatalf("setup: the unprompted turn's permanent provider error answered %+v, %v; want the claim failed", answer, err)
+	}
+	failed, found, err := rig.st.ReadClaim(t.Context(), worker.Token)
+	if err != nil || !found || !supervise.IsGone(failed.State) {
+		t.Fatalf("setup: the worker's claim is %s (found %t, %v); want it failed", failed.State, found, err)
+	}
+	open, err := store.ReadOnly(t.Context(), rig.st.Pool(), "read the open retros", func(ctx context.Context, tx pgx.Tx) ([]record.RunRetro, error) {
+		return record.NewStore().OpenRetrosOfIssue(ctx, tx, custodyTestIssue)
+	})
+	if err != nil || !slices.ContainsFunc(open, func(r record.RunRetro) bool { return r.Agent == worker.Token }) {
+		t.Fatalf("premise: the open retros of %s are %+v (%v), want the one the failed claim works still open", custodyTestIssue, open, err)
+	}
+	why := "the reconcile after the retro's agent's claim failed, with the retro after the close still open"
+	rig.reconcile()
+	if closes := rig.client.closes(workerTask.key); closes != 1 {
+		t.Errorf("%s: the daemon asked Dispatch %d times to close task %s, want once", why, closes, workerTask.key)
+	}
+	saved, err := rig.st.ReadTaskLaunch(t.Context(), launched.launch.TaskLaunch, launched.launch.TeamRun)
+	if err != nil || saved.EndedAt == nil {
+		t.Errorf("%s: task %s's launch is %+v, %v; want its end recorded", why, workerTask.key, saved, err)
+	}
+	rig.requireReleaseLine(why, map[string]string{workerTask.key: "done"}, nil)
 }
 
 // TestADaemonRestartCarriesNoRetroWorkerKeep: once no open retro remains, the first reconcile of a fresh workflow

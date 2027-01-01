@@ -49,7 +49,10 @@ func (w *workflowRuntime) wakeTaskSlotSoon(c supervise.Claim) {
 // (taskgraph.Slot.RetroWorker): a retro after the close still uses its agent's session, as workflow's close spares
 // the agent of each open retro (keptRetroAgents). The claims are those the linger and the grant route keep
 // (record.LingerRetroAgents). Only a launch of the slot's current attempt counts: an ended launch of an earlier
-// attempt names no process that a release of the slot would end. A stop of the issue keeps none. The keep is
+// attempt names no process that a release of the slot would end. Nor does the claim of a launch that failed or
+// ran out of tries (supervise.IsGone): it runs no process for the retro to use, and a claim that holds a task
+// launch applies no ClaimFailed fact (taskClaimObservation), so its retro may never end. The failure's task
+// observation wakes this reconcile, which then releases the task. A stop of the issue keeps none. The keep is
 // narrower than workflow's: stopMembers spares the retro's agent and the grant route still keeps it under a stop,
 // but a person's stop ends the issue's work, so the reconcile releases the task and ends the session that retro
 // uses. Nor does a done root without its legion label keep one: the label's removal is a stop (R36) that no stop
@@ -85,7 +88,14 @@ func (w *workflowRuntime) closedTaskRetroWorkers(ctx context.Context, snapshot d
 			return nil, err
 		}
 		for _, launch := range launches {
-			if launch.Attempt == slot.Attempt && slices.Contains(agents, launch.Claim) {
+			if launch.Attempt != slot.Attempt || !slices.Contains(agents, launch.Claim) {
+				continue
+			}
+			held, found, err := w.bootStore.ReadClaim(ctx, launch.Claim)
+			if err != nil {
+				return nil, fmt.Errorf("read the claim %s of %s task %s: %w", launch.Claim, snapshot.Issue, slot.Key, err)
+			}
+			if found && !supervise.IsGone(held.State) {
 				workers[slot.Key] = launch.Claim
 			}
 		}
@@ -96,7 +106,9 @@ func (w *workflowRuntime) closedTaskRetroWorkers(ctx context.Context, snapshot d
 // closedTaskReleases logs, at info level, the release decision of each done issue: the own tasks the
 // reconcile releases and the own tasks it keeps, each with why. A release whose close Dispatch refuses is
 // still in the decision; the reconcile returns that error. It remembers the decision it last logged for
-// each issue, so a reconcile that decides the same again logs nothing. Its zero value remembers none.
+// each issue while it keeps a task, so a reconcile that decides the same again logs nothing. It forgets an issue
+// once its decision keeps nothing, so it holds no entry for the done issues whose tasks are all released. Its zero
+// value remembers none.
 type closedTaskReleases struct {
 	mu   sync.Mutex
 	last map[string]string
@@ -105,7 +117,7 @@ type closedTaskReleases struct {
 const closedTaskReleaseLine = "task release: the reconcile of a done issue releases its tasks, except those a retro after the close still uses"
 
 // note logs the decision of a closed issue's reconcile unless it logged the same last time. A reconcile
-// of an issue that is not closed, or that keeps and releases no own task, forgets the issue.
+// of an issue that is not closed, or that keeps no own task, forgets the issue.
 func (r *closedTaskReleases) note(log *slog.Logger, issue string, facts taskgraph.Issue, actions []taskgraph.Action, workers map[string]claim.Token) {
 	if log == nil {
 		return
@@ -116,18 +128,19 @@ func (r *closedTaskReleases) note(log *slog.Logger, issue string, facts taskgrap
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(released) == 0 && len(kept) == 0 {
-		delete(r.last, issue)
-		return
-	}
 	decision := strings.Join(released, "\n") + "\n\n" + strings.Join(kept, "\n")
-	if r.last[issue] == decision {
+	logged := r.last[issue] == decision
+	if len(kept) == 0 {
+		delete(r.last, issue)
+	} else {
+		if r.last == nil {
+			r.last = make(map[string]string)
+		}
+		r.last[issue] = decision
+	}
+	if logged || len(released) == 0 && len(kept) == 0 {
 		return
 	}
-	if r.last == nil {
-		r.last = make(map[string]string)
-	}
-	r.last[issue] = decision
 	log.Info(closedTaskReleaseLine, "issue", issue, "released", released, "kept", kept)
 }
 
