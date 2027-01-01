@@ -54,7 +54,8 @@ const (
 	// refuses a batch's statement for its data, the same one bound covers that statement and those
 	// that then record its owners one by one (settleAndRecord). It bounds the one read a turn
 	// starts with too (readPriorSends): a holder that waits longer sends nothing meanwhile, so it
-	// gives the turn up.
+	// gives the turn up. The ends of a batch's refused copies (endRefusedSends) have it once
+	// together, before the batch's record has it.
 	recordTimeout = 5 * time.Second
 	// claimTimeout bounds the expiry pass's claim (claimExpiredCopies), which runs outside the
 	// pass's own context so that one ending mid-statement cannot leave its rows claimed for the
@@ -531,9 +532,12 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	settleAndRecord := func(owned []*batchEvent, releaseUnacknowledged bool) (settlement, error) {
 		deps.prior.note(owned)
 		// Written even when ctx has ended: a process stopping mid-batch records what NATS already
-		// accepted and releases the rest.
-		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
-		defer cancel()
+		// accepted and releases the rest. The ends of the refused copies wait for their issues, and
+		// have one time together, since each keeps the publisher's lane lock while it waits. The
+		// record has a time of its own, so that a busy issue never leaves the batch unrecorded.
+		written := context.WithoutCancel(ctx)
+		ends, endsOver := context.WithTimeout(written, deps.endSendsWithin(recordTimeout))
+		defer endsOver()
 		done := settlement{released: map[string]struct{}{}, recorded: map[string]struct{}{}}
 		var parts []*ownerOutcomes
 		partOf := map[string]*ownerOutcomes{}
@@ -557,7 +561,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				continue
 			}
 			if !result.fenced {
-				endRefusedSends(record, deps, holder, event)
+				endRefusedSends(ends, deps, holder, event)
 			}
 			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
@@ -585,6 +589,8 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				"events", count)
 			return done, nil
 		}
+		record, cancel := context.WithTimeout(written, recordTimeout)
+		defer cancel()
 		write := func(together ...*ownerOutcomes) error {
 			var outcomes []outcome
 			var due []*batchEvent

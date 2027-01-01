@@ -1118,6 +1118,12 @@ go_test(
 
 # keep
 exports_files(
+    ["open-docs-2026-11-30.json"],
+    visibility = ["//packages/envoy/internal/dispatch/docs:__pkg__"],
+)
+
+# keep
+exports_files(
     ["cluster/cluster.sh"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
