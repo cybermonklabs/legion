@@ -1370,9 +1370,6 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			err = errors.Join(err, readErr)
 		}
 		if err != nil {
-			logMessage(c.spec.Logger, run.warned.level(hint.Issue, c.spec.Clock.Now()),
-				"intake: the issue worker could not settle the notification and is returning it for retry", message,
-				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered, "error", err)
 			c.returnDispatchMessage(message, metadata)
 			return
 		}
