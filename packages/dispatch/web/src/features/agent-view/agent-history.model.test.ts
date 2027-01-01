@@ -628,7 +628,12 @@ const actionName = (action: Action): string => {
       return action.restored ? "restart restored" : "restart empty";
     case "read":
       return `${action.source} ${action.target}${action.transient ? " transient" : ""}`;
-    default:
+    case "cut":
+    case "ended":
+    case "re-arm":
+    case "sleep":
+    case "wake":
+    case "write":
       return action.kind;
   }
 };
@@ -918,7 +923,14 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
       run.coverage.add("live turn");
       return { host, mount: publish(mount, host, order) };
     }
-    default:
+    case "answer":
+    case "connect":
+    case "cut":
+    case "drop":
+    case "ended":
+    case "re-arm":
+    case "read":
+    case "restart":
       if (mount === undefined) return run.fail("event requires a mount");
   }
   switch (action.kind) {

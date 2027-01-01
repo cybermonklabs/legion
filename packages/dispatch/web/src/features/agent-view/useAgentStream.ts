@@ -226,6 +226,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   const scope = useMemo(() => ({ live, sessionID }), [live, sessionID]);
   const connection = useSyncExternalStore(live.onState, () => live.state().state);
   const [snapshot, setSnapshot] = useState<{ scope: typeof scope; heard: Heard }>();
+  if (snapshot !== undefined && snapshot.scope !== scope) setSnapshot(undefined);
   const heard = snapshot?.scope === scope ? snapshot.heard : NOTHING_HEARD;
   const { history } = heard;
   const active = useRef<{
@@ -250,7 +251,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   );
 
   useLayoutEffect(() => {
-    setSnapshot((previous) => (previous?.scope === scope ? previous : undefined));
     const timing = trackLiveDisplay(scope.sessionID);
     const stopRead = () => {
       current.revision += 1;
@@ -592,24 +592,22 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     };
   }, [due, readPage, scope]);
 
-  const gaps = useMemo<readonly GapControl[]>(() => {
-    const controls: GapControl[] = [];
-    for (const gap of history.gaps) {
-      const beforeMessageId = gap.newer.id;
-      controls.push(
-        gap.kind !== "gap"
-          ? { beforeMessageId, kind: gap.kind }
-          : {
-              beforeMessageId,
-              disabled,
-              error: gap.error,
-              kind: "gap",
-              load: () => loadGap(gap, "line"),
-            }
-      );
-    }
-    return controls;
-  }, [disabled, history.gaps, loadGap]);
+  const gaps = useMemo<readonly GapControl[]>(
+    () =>
+      history.gaps.map(
+        (gap): GapControl =>
+          gap.kind !== "gap"
+            ? { beforeMessageId: gap.newer.id, kind: gap.kind }
+            : {
+                beforeMessageId: gap.newer.id,
+                disabled,
+                error: gap.error,
+                kind: "gap",
+                load: () => loadGap(gap, "line"),
+              }
+      ),
+    [disabled, history.gaps, loadGap]
+  );
   const target = historyTopControl(history, heard.conversation.messages.length > 0);
   const control: AgentHistoryView["control"] =
     target?.kind === "page"
