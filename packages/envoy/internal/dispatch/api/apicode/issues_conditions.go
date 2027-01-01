@@ -50,6 +50,9 @@ var (
 	// IssuePartNotAlone is a write of a part of an issue, such as its check-in, with a member beside
 	// it other than actor.
 	IssuePartNotAlone = Condition{"a part of an issue written beside another member"}
+	// CheckInFilterInvalid is an issue list's check_in filter that is no session id Envoy routes, or
+	// that comes beside changed_after.
+	CheckInFilterInvalid = Condition{"a check_in filter that is no session id, or beside changed_after"}
 )
 
 var (

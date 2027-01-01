@@ -1045,7 +1045,6 @@ func TestRecordRefusals(t *testing.T) {
 		t.Fatalf("the replay answers reminder %s, want the first answer's %s", b.Reminder.ID, a.Reminder.ID)
 	}
 	recorded := apitest.DecodeBody[recordedReminder](t, first)
-	wantURL := "dispatch://" + f.Issue + "/comment/" + early.ThreadID
 	if recorded.Reminder.Message != reminderMessage(f.Issue, early.ThreadID, approvedDefaultPrompt) || !recorded.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) ||
 		!recorded.NextDueAt.Equal(checkInStart.Add(4*time.Hour)) {
 		t.Fatalf("the record answers %+v", recorded)
@@ -1058,7 +1057,7 @@ func TestRecordRefusals(t *testing.T) {
 		if checkIn.ID == removed.ID || checkIn.ID == closedRemoved.ID {
 			t.Errorf("the session lists the removed check-in %s", checkIn.ID)
 		}
-		if checkIn.ID == early.ID && (checkIn.ThreadURL != wantURL || checkIn.NextDueAt == nil || !checkIn.NextDueAt.Equal(checkInStart.Add(4*time.Hour)) || !checkIn.IssueOpen) {
+		if checkIn.ID == early.ID && (checkIn.ThreadID != early.ThreadID || checkIn.NextDueAt == nil || !checkIn.NextDueAt.Equal(checkInStart.Add(4*time.Hour)) || !checkIn.IssueOpen) {
 			t.Errorf("the session lists %+v, want next_due_at %s", checkIn, checkInStart.Add(4*time.Hour))
 		}
 		if checkIn.ID == closedActive.ID && (checkIn.IssueOpen || checkIn.NextDueAt != nil) {

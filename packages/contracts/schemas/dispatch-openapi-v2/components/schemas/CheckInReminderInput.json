@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "check_in_id": {
+      "description": "The id of the issue's check-in, as check_in.id reads.",
+      "type": "string"
+    },
+    "due_at": {
+      "description": "The due time the reminder is for, as check_in.next_due_at or a CHECK_IN_NOT_DUE refusal reads it. Dispatch compares the two instants, so send it back as it reads, microseconds and all.",
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "check_in_id",
+    "due_at"
+  ],
+  "type": "object"
+}

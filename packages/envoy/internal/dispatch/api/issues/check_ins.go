@@ -203,7 +203,7 @@ func checkInFilterRefusal(filters IssueFiltersV2) error {
 	case filters.CheckIn == nil:
 		return nil
 	case !native.ValidNativeSessionID(*filters.CheckIn):
-		return core.Errorf(apicode.InvalidSessionID, "check_in %q is no session id that Envoy routes: 1 to %d bytes of letters, digits, -, /, _ and =",
+		return core.Errorf(apicode.InvalidQuery, "check_in %q is no session id that Envoy routes: 1 to %d bytes of letters, digits, -, /, _ and =",
 			*filters.CheckIn, native.NativeSessionIDMaxBytes)
 	case filters.ChangedAfter != nil:
 		return core.Errorf(apicode.InvalidQuery, "check_in takes no changed_after: a change of a check-in and a reminder move no issue, "+

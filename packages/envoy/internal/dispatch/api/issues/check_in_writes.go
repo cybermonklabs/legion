@@ -630,6 +630,7 @@ func (s *Server) patchCheckInReminder(w http.ResponseWriter, r *http.Request, ra
 	}
 	if !input.DueAt.Equal(due) || now.Before(due) {
 		recorded, found, err := recordedCheckInReminder(ctx, tx, row, *input.DueAt, session.ID)
+		tx.Rollback(ctx)
 		switch {
 		case err != nil:
 			s.WriteHandlerError(w, r, err)
