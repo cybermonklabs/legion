@@ -75,6 +75,7 @@ go_test(
         "raise_ids_test.go",
         "reset_test.go",
         "route_patterns_test.go",
+        "static_recipients_arms_test.go",
         "static_recipients_plan_test.go",
         "static_recipients_test.go",
         "static_recipients_timing_test.go",
@@ -87,6 +88,7 @@ go_test(
     services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/events/relaytest",
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/model",

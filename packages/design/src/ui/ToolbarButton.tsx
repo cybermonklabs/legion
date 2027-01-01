@@ -1,6 +1,12 @@
 import type { ComponentPropsWithRef } from "react";
 import { CountMark } from "./Count";
-import { type BarSize, CHOSEN_EDGE, CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import {
+  APP_HEIGHT_FLOOR_OFF,
+  type BarSize,
+  CHOSEN_EDGE,
+  CONTROL_FACE,
+  CONTROL_TARGET,
+} from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { pressOnce } from "./press-once";
@@ -51,8 +57,6 @@ const GLYPH_PADDING: Readonly<Record<BarSize, string>> = {
 };
 
 const CORNERS = { left: "rounded-l-md", none: "rounded-md", right: "rounded-r-md" } as const;
-
-const APP_HEIGHT_FLOOR_OFF = "min-h-0!";
 
 export type ToolbarButtonProps = Omit<
   ComponentPropsWithRef<"button">,
