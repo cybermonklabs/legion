@@ -276,6 +276,7 @@ export const ConversationTab = memo(function ConversationTab({
     const reply = firstFocusableIn(
       threadSheet,
       (control) => control.dataset.commentReply === left.dataset.commentComposer
+    );
     if (reply !== undefined) return reply;
     const back = phoneThreadBack.current;
     if (back !== null && back.getAttribute("aria-disabled") !== "true") return back;
