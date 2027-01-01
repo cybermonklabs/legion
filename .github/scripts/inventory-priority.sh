@@ -38,8 +38,7 @@ ionice -c 2 -n 7 -p "$step" || echo '::warning::The test inventory could not low
     alive || exit 0
     mapfile -t lowered < <(ps -u "$UID" -o pid=,ni= | awk '$2 == 19 { print $1 }')
     (( ${#lowered[@]} > 0 )) || exit 0
-    sudo -n renice --priority 0 -p "${lowered[@]}"
-    sudo -n ionice -c 0 -p "${lowered[@]}"
+    : no restore in this control
   done
 # The watcher holds none of the step's pipes, so the step's output ends when its shell does.
 ) < /dev/null > /dev/null 2>&1 &

@@ -606,6 +606,7 @@ jobs:
           set -euo pipefail
           # Build and test gets the processors first (inventory-priority.sh).
           bash "$GITHUB_WORKSPACE/.github/scripts/inventory-priority.sh" $$ 150 || echo '::warning::The test inventory keeps normal priority.'
+          ( for i in $(seq 0 5 400); do printf 't=%s n19=%s step=%s\n' "$i" "$(ps -u "$UID" -o ni= | awk '$1 == 19' | wc -l)" "$(ps -o ni= -p $$ || echo gone)"; kill -0 $$ 2> /dev/null || break; sleep 5; done ) < /dev/null > "$RUNNER_TEMP/prio.log" 2>&1 &
           if [[ ${LEGION_INVENTORY_BESIDE_BUILD:-} != "$TESTED_SHA" ]]; then
             echo 'The previous step checked the test inventory.'
             exit 0
@@ -936,6 +937,10 @@ jobs:
           ci_bazel_exit "$result" || exit "$result"
 
       - wait: inventory-beside-build
+
+      - name: Priority readings
+        if: always()
+        run: cat "$RUNNER_TEMP/prio.log" || true
 
       - name: Release report disk reserve
         if: &report always() && steps.package-check.outcome != 'failure'
