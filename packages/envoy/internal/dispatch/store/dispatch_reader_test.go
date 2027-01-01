@@ -28,6 +28,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"github_connections.access_token",
 	"github_connections.refresh_token",
 	"github_pending_links.nonce",
+	"merge_bot_build_journal.payload",
 	"merge_bot_stagings.first_failure",
 	"messages.send_request_key",
 	"passkey_links.token_sha256",
