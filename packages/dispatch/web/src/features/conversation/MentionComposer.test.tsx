@@ -100,6 +100,7 @@ import { composerNameOf } from "./composer-names";
 import { COMPOSER_WORDS, EDIT_READ_FAILED, OFFER_REFUSAL } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
+import { OutlineControls } from "./OutlineControls";
 import { withInsertText } from "./textarea-history-fixture";
 import { unsentDraftsOf } from "./unsent-drafts";
 
@@ -4919,6 +4920,7 @@ test("a pasted file answered KEY_COMMITTED says it was stored and adds no refere
 });
 
 const hostLook: OutlineLook = {
+  Controls: OutlineControls,
   cancelReply: "Write on the issue",
   discardDraft: "Drop the draft",
   end: () => {},

@@ -22,6 +22,7 @@ import {
   type OutlineLook,
   type OutlineNames,
 } from "../conversation/MentionComposer";
+import { OutlineControls } from "../conversation/OutlineControls";
 import { type StatementAnchor, sameStatement } from "../conversation/send-request";
 import { AgentName } from "../refs/AgentName";
 import { PlainText } from "../refs/plain-text";
@@ -367,6 +368,7 @@ function WriteLine({
   };
   const targets = useMemo(() => (tree === undefined ? undefined : drawnTargets(tree)), [tree]);
   const look: OutlineLook = {
+    Controls: OutlineControls,
     anchor,
     answers: ANSWERS,
     cancelReply: CONTROL_LABELS.write_on_issue,
@@ -470,6 +472,7 @@ function EditLine({
   const back = () =>
     finish(writer, place, { to: "self", under: { id: editing.id, kind: "comment" } });
   const look: OutlineLook = {
+    Controls: OutlineControls,
     answers: ANSWERS,
     cancelReply: CONTROL_LABELS.write_on_issue,
     discardDraft: CONTROL_LABELS.discard_draft,
