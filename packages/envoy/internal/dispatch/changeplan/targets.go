@@ -191,6 +191,9 @@ func (p *planner) candidates(filter Filter, assignee string) (kept []Issue, all 
 		return nil, 0, err
 	}
 	read := len(found)
+	if assignee == unlisted {
+		return nil, 0, unlistedAsk()
+	}
 	if assignee != anyone {
 		found = slices.DeleteFunc(found, func(issue Issue) bool {
 			return assignee == nobody && issue.Assignee != nil || assignee != nobody && (issue.Assignee == nil || *issue.Assignee != assignee)

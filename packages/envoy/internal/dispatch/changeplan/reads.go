@@ -41,7 +41,7 @@ type decider interface {
 
 type reader interface {
 	Issue(ctx context.Context, key string) (Issue, bool, error)
-	People(ctx context.Context) ([]Person, error)
+	People(ctx context.Context) (people []Person, everyone bool, err error)
 	Projects(ctx context.Context) ([]string, error)
 	Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error)
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
@@ -55,10 +55,10 @@ func (s answerSource) Issue(ctx context.Context, key string) (Issue, bool, error
 	return Issue{Key: key, Project: project, Title: title}, found, err
 }
 
-func (s answerSource) People(ctx context.Context) ([]Person, error) {
+func (s answerSource) People(ctx context.Context) ([]Person, bool, error) {
 	raw, found, err := s.Read(ctx, usersPath, url.Values{"limit": {strconv.Itoa(usersRead)}})
 	if err != nil || !found {
-		return nil, err
+		return nil, false, err
 	}
 	var users struct {
 		Items []struct {
@@ -67,7 +67,7 @@ func (s answerSource) People(ctx context.Context) ([]Person, error) {
 		} `json:"items"`
 	}
 	if json.Unmarshal(raw, &users) != nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	people := make([]Person, 0, len(users.Items))
 	for _, user := range users.Items {
@@ -77,7 +77,7 @@ func (s answerSource) People(ctx context.Context) ([]Person, error) {
 		}
 		people = append(people, person)
 	}
-	return people, nil
+	return people, true, nil
 }
 
 func (s answerSource) Projects(context.Context) ([]string, error) {

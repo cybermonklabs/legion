@@ -64,14 +64,15 @@ type Filter struct {
 
 // Source reads for the person whose request it is, asks the two models, and shows each step. Read
 // answers a read the catalogue offers, at path with query, as the person, and whether it found what
-// the path names.
+// the path names. People answers too whether the person may list every person: a restricted member
+// lists only some.
 type Source interface {
 	Issue(ctx context.Context, key string) (Issue, bool, error)
 	Issues(ctx context.Context, filter Filter) (found []Issue, total int, err error)
 	Labels(ctx context.Context, project string) ([]string, error)
 	Closest(ctx context.Context, project, words string) ([]string, error)
 	Text(ctx context.Context, key string) (string, error)
-	People(ctx context.Context) ([]Person, error)
+	People(ctx context.Context) (people []Person, everyone bool, err error)
 	Projects(ctx context.Context) ([]string, error)
 	Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error)
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
@@ -242,6 +243,7 @@ type planner struct {
 	named     []string
 	projects  []string
 	people    []Person
+	everyone  bool
 	labels    []string
 	targets   []string
 	children  map[string]bool
@@ -337,7 +339,7 @@ func (p *planner) read() error {
 	if p.projects, err = p.source.Projects(p.ctx); err != nil {
 		return err
 	}
-	if p.people, err = p.source.People(p.ctx); err != nil {
+	if p.people, p.everyone, err = p.source.People(p.ctx); err != nil {
 		return err
 	}
 	for _, key := range issueKeys(p.request.Words) {

@@ -90,6 +90,7 @@ type filler struct {
 	issues    map[string]*Issue
 	projects  []string
 	people    []Person
+	everyone  bool
 	read      bool
 	optional  bool
 	known     func(collection, member string) map[string]string
@@ -683,18 +684,14 @@ func (f *filler) offerValues(field *field) error {
 		}
 	case fillPerson:
 		if f.people == nil {
-			people, err := f.source.People(f.ctx)
+			people, everyone, err := f.source.People(f.ctx)
 			if err != nil {
 				return err
 			}
-			f.people = append([]Person{}, people...)
+			f.people, f.everyone = append([]Person{}, people...), everyone
 		}
-		field.options, field.values = map[string]string{}, map[string]any{}
+		field.options, field.values = peopleOptions(f.people, f.everyone, f.request.Person), map[string]any{}
 		for _, person := range f.people {
-			field.options[person.Email] = strings.TrimSpace(person.Name + " " + person.Email)
-			if person.Email == f.request.Person {
-				field.options[person.Email] += ", the person who wrote `request` (me, myself, I)"
-			}
 			field.values[person.Email] = person.Email
 		}
 	case fillWords:
@@ -1152,6 +1149,9 @@ func (f *filler) settleField(field field, found answers) error {
 		return f.leave(f.leftOut(field))
 	}
 	answer := found[id]
+	if field.kind == fillPerson && answer.Choice == unlisted && chosenLikelihood(answer) > likely {
+		return unlistedAsk()
+	}
 	if value, held := field.values[answer.Choice]; held && chosenLikelihood(answer) > likely {
 		f.put(field, value)
 		return nil

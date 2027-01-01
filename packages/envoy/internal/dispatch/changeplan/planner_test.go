@@ -51,7 +51,7 @@ func (s scripted) Issues(_ context.Context, filter Filter) ([]Issue, int, error)
 func (s scripted) Labels(context.Context, string) ([]string, error)          { return s.labels, nil }
 func (s scripted) Closest(context.Context, string, string) ([]string, error) { return nil, nil }
 func (s scripted) Text(context.Context, string) (string, error)              { return s.text, nil }
-func (s scripted) People(context.Context) ([]Person, error)                  { return s.people, nil }
+func (s scripted) People(context.Context) ([]Person, bool, error)            { return s.people, true, nil }
 func (s scripted) Projects(context.Context) ([]string, error)                { return []string{"DEMO", "OPS"}, nil }
 func (s scripted) Write(_ context.Context, _, input string) (string, error) {
 	if s.wrote != nil {
