@@ -131,6 +131,8 @@ func protectedFamilies() []protectedFamily {
 		listenerWritten(bus.ControllerFeedIntakePrefix+"*.*", edge...),
 		listenerWritten(bus.ControllerFeedIntakeAnswerPrefix + ">"),
 		family(bus.ControllerProjectionOperatorPrefix+"*", "ControllerCutoverOperator"),
+		family(bus.HistoricalMailFloorSubject, "Dispatch", "static:dispatch", "static:dispatch-stg"),
+		sessionListenerWritten(bus.HistoricalMailFloorReplyPrefix + "*"),
 		listenerWritten(bus.LegionWakeTopic, writerFanout, writerRoleStorage),
 		listenerWritten(contracts.LegionWakeSubject("*"), writerFanout, writerRoleStorage),
 		listenerWritten(levelOnePrivateWakes, writerFanout, writerRoleStorage),

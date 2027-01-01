@@ -168,10 +168,12 @@ func Listener(machineID string, storeWords []string) Permissions {
 	grant.Publish = append(grant.Publish, topology.MarkedExpirySubject)
 	grant.Publish = append(grant.Publish, topology.ControllerFeedReceiptSubjects, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream)
 	grant.Publish = append(grant.Publish, bus.ControllerDeliveryServicePrefix+"*", bus.EdgeControllerClaimReplyPrefix+">", bus.ControllerFeedIntakeAnswerPrefix+">")
+	grant.Publish = append(grant.Publish, bus.HistoricalMailFloorReplyPrefix+"*")
 	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	grant.Subscribe = append(grant.Subscribe, bus.ControllerDeliveryReplyPrefix+"*", bus.EdgeControllerClaimPrefix+"*.* "+bus.EdgeControllerClaimQueue,
 		bus.ControllerFeedIntakePrefix+"*.* "+bus.ControllerFeedIntakeQueue)
+	grant.Subscribe = append(grant.Subscribe, bus.HistoricalMailFloorSubject+" "+bus.HistoricalMailFloorQueue)
 	return built(grant)
 }
 
@@ -434,7 +436,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 			entry == topology.MarkedExpirySubject, entry == topology.ControllerFeedReceiptSubjects,
 			entry == jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream,
 			entry == bus.ControllerDeliveryServicePrefix+"*", entry == bus.EdgeControllerClaimReplyPrefix+">",
-			entry == bus.ControllerFeedIntakeAnswerPrefix+">":
+			entry == bus.ControllerFeedIntakeAnswerPrefix+">", entry == bus.HistoricalMailFloorReplyPrefix+"*":
 		case entry == bus.DispatchSessionAccessSubject:
 			publish = append(publish, bus.EdgeSessionAccessSubject(machineID))
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
@@ -755,12 +757,13 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 
 // DispatchStaged is what the auth service gives a dispatch entry beyond Dispatch, ahead of Dispatch's
 // published grant: rights that code of this or a later release may ask for, which no Dispatch release
-// may require before production's brokers serve them. These are the reads of another service's
-// consumer on the notifications stream and of the session consumers' bucket, and the controller
-// rights: the controller delivery service and its replies, the controller feed receipts' message read,
+// may require before production's brokers serve them. These are the question about a mailbox's floor
+// to the listeners (bus.HistoricalMailFloorSubject) with its answers, and the controller rights: the
+// controller delivery service and its replies, the controller feed receipts' message read,
 // the marked-expiry notice with the reads of its durable, and the cutover operator's requests to each
 // worker (bus.ControllerProjectionOperatorPrefix) with their answers (bus.ControllerProjectionReplyPrefix).
-// Dispatch publishes no such request: the ControllerCutoverOperator grant alone does. cmd/dispatch-grant
+// Dispatch publishes no such request: the ControllerCutoverOperator grant alone does. It reads no other
+// service's consumer: a listener reads a mailbox's floor for Dispatch. cmd/dispatch-grant
 // renders it apart (dispatch-grant-staged.json) and leaves it out of dispatch-grant.json, so a
 // deployment's pin rule counts it on the broker's side alone. A later release moves each entry into
 // Dispatch. It holds allows alone: the auth service joins no deny of it, and built would add denies to
@@ -769,8 +772,6 @@ func DispatchStaged() Permissions {
 	markedConsumer := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
 	return staged(
 		[]string{
-			jsAPI + "CONSUMER.INFO." + bus.Stream + ".*",
-			jsAPI + "STREAM.MSG.GET." + kvStream + consumernames.SessionBucket,
 			jsAPI + "STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream,
 			bus.ControllerDeliveryServicePrefix + "*",
 			bus.ControllerDeliveryReplyPrefix + "*",
@@ -779,11 +780,13 @@ func DispatchStaged() Permissions {
 			jsAPI + "CONSUMER.INFO." + markedConsumer,
 			jsAPI + "CONSUMER.MSG.NEXT." + markedConsumer,
 			jsAck + markedConsumer + ".>",
+			bus.HistoricalMailFloorSubject,
 		},
 		[]string{
 			bus.ControllerDeliveryServicePrefix + "* " + bus.ControllerDeliveryServiceQueue,
 			bus.ControllerDeliveryReplyPrefix + "*",
 			bus.ControllerProjectionOperatorPrefix + "*",
+			bus.HistoricalMailFloorReplyPrefix + "*",
 		},
 	)
 }
