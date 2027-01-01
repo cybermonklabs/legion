@@ -111,6 +111,7 @@ test("a side question that the relay has asked when the path moves is asked once
   expect(run.dispatch.replies).toEqual([])
   letAnswer()
   expect(await given.word()).toBe("handled")
+  await run.until("the answer to reach Dispatch", () => run.dispatch.replies.length > 0)
   expect(run.dispatch.replies).toHaveLength(1)
   expect(run.sideQuestions()).toBe(1)
   expect(run.queuedRuns()).toBe(1)

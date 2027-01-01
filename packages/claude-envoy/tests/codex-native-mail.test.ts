@@ -58,6 +58,7 @@ test.each([
   const raw = run.person(SEND, row.body, { mode: row.mode, issuedAt: Date.now() }).payload
   expect(await give(run, THREAD, "m-1", raw).wordOrRun()).toBe("handled")
   expect(await give(run, THREAD, "m-1", raw).wordOrRun()).toBe("handled-before")
+  await run.until("the answer to reach Dispatch", () => run.dispatch.replies.length > 0)
   expect(run.dispatch.replies.map(({ body }) => Object.keys(body))).toEqual([
     expect.arrayContaining([row.answer]),
   ])
