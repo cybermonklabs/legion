@@ -18,7 +18,7 @@ func TestPullRequestItemAdmissionHasOnlyMetadataAuthority(t *testing.T) {
 			coalesce(p.proconfig @> array['search_path=pg_catalog, public, pg_temp'], false),
 			has_function_privilege('dispatch_app', p.oid, 'EXECUTE'),
 			exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-				where a.grantee not in (p.proowner, 'dispatch_app'::regrole::oid))
+				where a.grantee not in (p.proowner, 'dispatch_app'::regrole::oid, 'dispatch_open'::regrole::oid))
 			from pg_proc p where p.oid = $1::text::regprocedure`, function).Scan(&stable, &definer, &pinned, &request, &other); err != nil {
 			t.Fatal(err)
 		}

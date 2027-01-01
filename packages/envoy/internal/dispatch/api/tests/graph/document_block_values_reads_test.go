@@ -200,8 +200,8 @@ func requireTheCensusAgrees(t *testing.T, what string, database *store.Store) {
 	}
 }
 
+//nolint:paralleltest // beside the package's other tests its rounds of reads could pass the case cap of 60 s.
 func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
-	t.Parallel()
 	written := writeBlocksToRead(t)
 	database := written.rig.Database
 	without := written.answers(t, written.rig)[0]
@@ -268,8 +268,8 @@ func TestEveryReadAnswersTheSameAfterTheRunThatDeletesABlocksOwnValues(t *testin
 	requireTheCensusAgrees(t, "the database whose copies are deleted", database)
 }
 
+//nolint:paralleltest // beside the package's other tests its rounds of reads could pass the case cap of 60 s.
 func TestEveryReadOfBlocksWithoutTheirOwnValuesAnswersTheSameOnARestoredCopy(t *testing.T) {
-	t.Parallel()
 	written := writeBlocksToRead(t)
 	requireTheCensusAgrees(t, "the database that the server wrote", written.rig.Database)
 	restored := testserver.NewAsOfRigOn(t, storetest.Restore(t, written.rig.Database), testserver.TestServerOptions{})

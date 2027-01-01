@@ -477,7 +477,7 @@ var cataloguePullRequests = []string{
 		('CATUNSEEN-1', 'CATUNSEEN', 1, 'catalogue unseen', '{"kind":"user","id":"a"}', 'r000001'),
 		('CATUNSEEN-2', 'CATUNSEEN', 2, 'catalogue unseen', '{"kind":"user","id":"a"}', 'r000002')`,
 	`insert into public.pull_request_items (repo, number, item_claims_unread) values ('acme/catalogue', 1, false), ('acme/catalogue', 2, false)`,
-	`insert into public.pull_request_item_claim_marks (repo, number) values ('acme/catalogue', 2)`,
+	`insert into public.pull_request_item_claim_marks (id, repo, number) overriding system value values (-1, 'acme/catalogue', 2)`,
 	`insert into public.pull_request_heads (repo, number, head_sha, state, issue_key) values ('acme/catalogue', 2, repeat('0', 40), 'open', 'CAT-1')`,
 	`insert into public.delivery_pull_requests (repo, number, title, url, author, issue_key)
 		values ('acme/catalogue', 2, 'catalogue', 'https://github.com/acme/catalogue/pull/2', 'a', 'CAT-1')`,
@@ -486,8 +486,8 @@ var cataloguePullRequests = []string{
 	`insert into public.architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('CATUNSEEN', 'acme/unseen', 'main', 1, '{"kind":"user","id":"a"}')`,
 	`insert into public.spec_sources (project_key, repo, branch, created_by) values ('CATUNSEEN', 'acme/unseen', 'main', '{"kind":"user","id":"a"}')`,
-	`insert into public.pull_request_closes (repo, number, issue_key, rule, status, idle_since, entered_at)
-		values ('acme/unseen', 1, 'CATUNSEEN-1', 'idle', 'todo', now(), now())`,
+	`insert into public.pull_request_closes (id, repo, number, issue_key, rule, status, idle_since, entered_at) overriding system value
+		values (-1, 'acme/unseen', 1, 'CATUNSEEN-1', 'idle', 'todo', now(), now())`,
 	`insert into public.merge_window_stack_lending (repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
 		values ('acme/unseen', 1, 'CATUNSEEN-1', 2, 'CATUNSEEN-2', 1, 'main', now())`,
 	`insert into public.merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test)
