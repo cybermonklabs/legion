@@ -169,6 +169,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "agents_test.go",
+        "app_coverage_test.go",
         "attribution_after_merge_test.go",
         "attribution_batch_wait_test.go",
         "attribution_binding_identity_test.go",
@@ -212,6 +213,7 @@ go_test(
         "ci_read_whole_test.go",
         "ci_record_marks_test.go",
         "ci_refused_record_test.go",
+        "ci_repair_lane_test.go",
         "ci_repair_rig_test.go",
         "ci_ttl_outage_test.go",
         "commit_held_test.go",
@@ -342,7 +344,6 @@ go_test(
         "settings_cache_test.go",
         "sha256_commits_test.go",
         "shared_pull_request_head_repo_test.go",
-        "store_issues_test.go",
         "store_jobs_test.go",
         "store_order_test.go",
         "store_runs_test.go",
