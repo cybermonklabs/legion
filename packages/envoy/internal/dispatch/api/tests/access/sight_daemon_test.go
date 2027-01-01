@@ -60,7 +60,7 @@ func (w *sightWalk) daemonOf(project string) *testserver.TourCaller {
 func (w *sightWalk) admitDaemons() {
 	w.t.Helper()
 	w.daemon = sightCaller{who: sightDaemonReader, agent: w.daemonOf(apitest.SightHidden)}
-	w.nobodysDaemon = sightCaller{who: sightNobodysDaemonReader, agent: w.daemonOf(apitest.SightHidden)}
+	w.nobodysDaemon = sightCaller{who: sightNobodysDaemonReader, agent: w.daemonOf("ZNOPE")}
 	for _, daemon := range []sightCaller{w.daemon, w.nobodysDaemon} {
 		w.daemonReads++
 		if known := w.send(daemon, sightWrite{step: "who it is", method: http.MethodGet, path: "/api/v1/whoami"}); !taken(known) {
@@ -76,8 +76,7 @@ func sightNotTheDaemons(route core.ApiRouteForTest) bool {
 
 func sightRefusedByItsRule(route core.ApiRouteForTest, response *httptest.ResponseRecorder) bool {
 	code := apitest.GateRefusalOf(response).Code
-	return !taken(response) && (apitest.AnswersCode(code, core.CallerRuleRefusalCodeForTest(route.Caller)) ||
-		apitest.AnswersCode(code, apicode.OAuthScopeRequired) || apitest.AnswersCode(code, apicode.ActorSessionMismatch))
+	return !taken(response) && (apitest.AnswersCode(code, core.CallerRuleRefusalCodeForTest(route.Caller)))
 }
 
 func (j *sightJudge) pastReceived(name, body string) string {
@@ -108,11 +107,9 @@ func (j *sightJudge) rowsOfHidden(route core.ApiRouteForTest, call apitest.Sight
 		return nil
 	}
 	name := sightRouteName(route)
-	body := sightSessionID.ReplaceAllString(j.pastReceived(name, pastSentProject(j.t, name, call, response)), "")
-	sessions := j.f.HiddenAgents()
+	body := sightSessionID.ReplaceAllString(pastSentProject(j.t, name, call, response), "")
 	return slices.DeleteFunc(apitest.HeldMarkers(j.witnesses, call, body), func(marker string) bool {
-		return slices.Contains(sessions, marker) || slices.Contains(call.Sent, marker) ||
-			strings.HasPrefix(marker, apitest.SightHidden+"-") && apitest.WithoutEcho(body, marker) == body
+		return slices.Contains(call.Sent, marker)
 	})
 }
 
