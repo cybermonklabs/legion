@@ -68,6 +68,19 @@ func TestSessionMail_HB7_MailThatStandsStillIsToldOverConnections(t *testing.T) 
 		r.hasMoved(from)
 		r.svc.placeIs(1)
 	})
+	playsMail(t, "the host puts off a message that is given again", func(t *testing.T, r *mailRig) {
+		r.hasHandled(1)
+		r.host.answersWith(func(*mailItem) *nativeclient.Answer { return &nativeclient.NotNow })
+		r.operatorGives(1_000, 1, 1)
+		after(2 * time.Minute)
+		since := r.host.nth(2).At
+		r.changesConnections(50*time.Second, 4*time.Minute)
+		r.isStill(since, since.Add(2*time.Minute+time.Second), "the host")
+		from := time.Now()
+		r.host.answersWith(handlesMail)
+		after(time.Minute)
+		r.hasMoved(from)
+	})
 	playsMail(t, "no read is answered", func(t *testing.T, r *mailRig) {
 		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
 			return &mailTreatment{loseAnswer: q.Verb == native.SessionCallVerbMail}

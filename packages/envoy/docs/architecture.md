@@ -274,6 +274,9 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A delete goes by name, so on the second of two listeners it can take the consumer of a session that has registered again meanwhile.
   The listener then creates that consumer again at the start that the session's record names, and after the recorded floor only where that record, read at the bucket's leader, names the creation time of the consumer that the floor was read from (`consumer_created_at`).
   Where the session has come back from another path and the start in its record can belong to another stream (`sessionpath.Answer.NoPlace`), that start never counts: the consumer starts after the floor where the floor counts, and else only at a place in the session's resume record or in this listener's memory.
+  Where the record of its moves says at which place this path begins again (`sessionpath.Answer.Back`), the consumer starts after that place, whatever start the session's record or the program names, and only a consumer or a resume record with the number of this stay can put it later.
+  The session's record keeps the number of the stay that its start is of (`consumer_stay`), so a start from before the session left, a promised one too, counts for nothing once the session is back (`sessionDelivery.ofStay`).
+  A start before the stay that the program names, or a create from before the stay that is still under way, is answered as the first message of the stay (`sessionDelivery.toldStart`), and no consumer of the stay is made again for it (`bus.SessionConsumers.EnsureNoLater`).
   A relay restart that makes the consumer again leaves that time as it was until the session's next registration, so a late delete before then starts the consumer at the record's own start, which can repeat messages and skips none.
   A resume record, a restart's too, only lowers a start that a registration or a repair asks for.
   The start that a failed restart left does the same, except one past the stream's end, which replaces the start asked for.
@@ -376,7 +379,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A hand-over leaves the payload as the replaced session's, so without the second case the successor would lose the message wherever the private-project rule or the edge rule applies.
   A post to one session that a later Dispatch build writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`visible.Copy.DirectTo` too).
   It withholds a copy on another session's form, or under a form's prefix naming no session, before any frame or notice: it is acknowledged undelivered, logged at INFO and counted under `reason="another_session_form"`.
-  It withholds each session's list (`native.SessionListPrefix`), the session's own too, in the same way under `reason="session_list"`: no filter written today takes a list in, but a consumer can hold one that an older filter took in, and a restart has the server send an unconfirmed message again whatever the filter is by then.
+  It withholds each session's list (`native.SessionListPrefix`) and each record of a refused message (`native.DeadLetterPrefix`), the session's own too, in the same way under `reason="session_list"`: no filter written today takes one in, but a consumer can hold one that an older filter took in, and a restart has the server send an unconfirmed message again whatever the filter is by then.
   The relay names the subject the copy's projects are read from in `Envoy-Scope-Subject` where it is not `Envoy-Subject`: the per-session form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, or a role subject or kept role lane that names a project; it names none for any other frame (`sessionRelays.sendFrame`).
   It writes both headers itself and passes no header a stored message carries, in any case of its name.
   An edge listener's relay socket trusts that header as it trusts `Envoy-Subject`, with no read of the stream: it reads it first on every frame, an ordinary frame and a claimed notice alike, and derives the copy's scope from the two headers with the relay's function (`relaySocket.frameVerdict`).
@@ -640,7 +643,7 @@ A session id that Dispatch's form cannot name (`native.ValidNativeSessionID`) ke
 When the send stores a copy for its target session on Dispatch's lane, a listener whose NATS user may not publish that lane answers the `publish_denied` row of “Send and publish answers” and stores no copy on an agent subject instead.
 A role send whose target no longer holds the role is still kept on the role's kept lane or handed off to its daemon, also by such a listener.
 
-On `/v1/interests/subscribe`, a session's list under `notifications.envoy.list.` is private from that session too, since only services read the lists.
+On `/v1/interests/subscribe`, a session's list under `notifications.envoy.list.` and the record of a refused message under `notifications.envoy.deadletter.` are private from that session too, since only services read them.
 
 `ENVOY_LEGION_KEY_POLICY` decides a publish whose `dedupe_key` begins `legion-`, the Legion daemon's key family (`contracts.IsLegionDaemonKey`), and, with `enforce`, each PUT on `/v1/legion/`.
 Its decision allows such a request only when the request's broker token proves the daemon (`daemonCaller`: broker Legion status, one named project and that project's daemon session); every other credential, the shared bearer and no identity included, is refused.
@@ -1551,8 +1554,8 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have had none since ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a session's consumer went missing, as its relay on this listener finds it, once however often the relay looks again ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each time this listener, relaying a session, finds another consumer there than it last found, by its reason ("Consumers and restarts", below) | sum |
-| `envoy_session_moves_oldest_unfinished_timestamp_seconds` | listener | gauge | none | since when the oldest record of a session's move that is open, says unknown or cannot be read has been so, 0 where none is | minimum of those above 0 |
-| `envoy_session_moves_last_way_back_timestamp_seconds` | listener | gauge | none | when a session last went back from the new path to the old one, 0 where none did | maximum |
+| `envoy_session_moves_oldest_unfinished_timestamp_seconds` | listener | gauge | none | since when the oldest record of a session's move that is open, says unknown, cannot be read or owes the end of the session's list on the new path has been so, 0 where none is | minimum of those above 0 |
+| `envoy_session_moves_last_way_back_timestamp_seconds` | listener | gauge | none | when a session's move to the new path last went back to the old one, 0 where none did; a move to the old path that an operator ordered does not count | maximum |
 | `envoy_session_moves_last_complete_scan_timestamp_seconds` | listener | gauge | none | when the listener last read the records of sessions' moves completely, 0 before the first time | minimum of those above 0 |
 | `envoy_session_moves_listener_start_timestamp_seconds` | listener | gauge | none | when the listener began to read those records | none: it stands in for the last complete read where that is 0 |
 | `envoy_session_moves_bucket_missing` | listener | gauge | none | 1 while the hub answers that it has no bucket for those records | maximum |
@@ -2065,6 +2068,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A listener that does not know the field can write the older value of its own copy over the walk's, and a message recorded between the two can then expire with nobody told.
   Admission keeps the full record at the exact revision it read, including topics hidden by a chunked manifest and fields this build does not know.
   A registration retries only while that non-expiry source is unchanged and the leader's record names the same ordinary-write origin.
+  It tries up to eight times: a session's return alone makes four expiry-only writes, one after the other, while its first registration runs (`session.KnownReturn`).
   Each expiry-only update records that origin and its immediate predecessor revision; the predecessor must match the stored compare-and-swap header.
   Any ordinary rewrite breaks that lineage, even when it copies the same bytes or is followed by more expiry updates.
   Hydrating chunks never substitutes a newer revision for the admitted source, and a source that cannot be recovered proves no equality.
