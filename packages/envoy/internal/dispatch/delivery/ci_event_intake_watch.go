@@ -59,7 +59,10 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 				"start_seq", finding.position.fetchedSeq+1)
 		}
 	}
-	c.open.forgetBefore(checked.firstSeq)
+	if was.consumerCreated != checked.consumerCreated {
+		c.open.clear()
+	}
+	c.open.checked(checked.firstSeq, consumer.NumAckPending)
 	if c.replayer == nil {
 		return nil
 	}
@@ -68,9 +71,6 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 	} else if finding.recoveryUnknown != "" {
 		c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", finding.recoveryUnknown,
 			"durable", c.durable, "stream_epoch", checked.epoch, "first_retained_seq", checked.firstSeq)
-	}
-	if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
-		c.open.forgetLostHandbacks()
 	}
 	for _, gap := range recorded {
 		c.metrics.gapMessages.Add(int64(gap.count))
@@ -122,11 +122,11 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 		return ciStreamReading{}, consumer, fmt.Errorf("stream %s changed during its position watch", c.stream)
 	}
 	reading := ciStreamReading{
-		firstSeq: stream.FirstSeq, lastSeq: after.LastSeq, firstTime: stream.FirstTime, lastTime: after.LastTime,
+		firstSeq: after.FirstSeq, lastSeq: after.LastSeq, firstTime: after.FirstTime, lastTime: after.LastTime,
 		epoch: stream.Epoch, consumerCreated: consumer.Created, ackFloor: consumer.AckFloorStreamSeq,
 		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true, answer: after,
 		quiet:        consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
-		handBackLost: c.open.lostBefore(stream.FirstSeq, messages),
+		handBackLost: c.open.lostBefore(after.FirstSeq, messages),
 	}
 	if c.stream == cievidence.CopiesStream && !reading.quiet {
 		next := consumer.AckFloorStreamSeq + 1

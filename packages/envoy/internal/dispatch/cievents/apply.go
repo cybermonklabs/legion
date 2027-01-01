@@ -510,12 +510,13 @@ func storable(s string) string {
 // another epoch than the stored one moves no sequence: the gap watch resets the position when the
 // stream is created again.
 //
-// settled holds the publish times of the batch's messages that are not handed back, and open the
+// acknowledged holds the publish times of the batch's messages that are not handed back, and open the
 // oldest one of a message the intake still holds, or the present. Where behind_since is the time of
-// a settled message it moves on to open, since the gap watch takes a behind_since past MaxAge for a
-// loss. A message that no fetch has brought yet needs no time here: its loss shows as a prefix that
-// left the stream.
-func RecordApplied(ctx context.Context, tx pgx.Tx, durable string, epoch int64, seq uint64, published time.Time, settled []time.Time, open time.Time) error {
+// an acknowledged message it moves on to open, since the gap watch takes a behind_since past MaxAge
+// for a loss. A message that NATS has not delivered needs no time here: its loss shows as a prefix
+// that left the stream. One that NATS delivered and the intake never read has no known time, so while
+// there is one the caller passes no acknowledged time, and behind_since stays.
+func RecordApplied(ctx context.Context, tx pgx.Tx, durable string, epoch int64, seq uint64, published time.Time, acknowledged []time.Time, open time.Time) error {
 	_, err := tx.Exec(ctx, `update ci_event_positions set
 			last_applied_seq = case when stream_epoch = $2 then greatest(last_applied_seq, $3) else last_applied_seq end,
 			last_applied_published_at = case when stream_epoch = $2 then greatest(last_applied_published_at, $4)
@@ -523,6 +524,6 @@ func RecordApplied(ctx context.Context, tx pgx.Tx, durable string, epoch int64, 
 			last_commit_at = now(),
 			oldest_open_published_at = null,
 			behind_since = case when stream_epoch = $2 and behind_since = any($5) then $6 else behind_since end
-		where durable = $1 and worker = 0`, durable, epoch, int64(seq), published, settled, open)
+		where durable = $1 and worker = 0`, durable, epoch, int64(seq), published, acknowledged, open)
 	return err
 }
