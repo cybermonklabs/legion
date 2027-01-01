@@ -116,15 +116,15 @@ func SweepDueAge(interval time.Duration) time.Duration {
 // nothing, is logged, and does not stop the next account. An ended account is never selected
 // again; an invited one gets a fresh confirmation even if its previous confirmation was null.
 func (p *Passkeys) SweepUninvited(ctx context.Context, interval time.Duration) error {
-	dueAge := SweepDueAge(interval)
-	emails, err := p.store.AccountsDueForSweep(ctx, dueAge)
+	_ = SweepDueAge(interval)
+	emails, err := p.store.AccountsDueForSweep(ctx, MembershipMaxAge)
 	if err != nil {
 		return err
 	}
 	for _, email := range emails {
 		var ended bool
 		err := pgx.BeginFunc(ctx, p.store, func(tx pgx.Tx) error {
-			due, err := p.store.LockAccountDueForSweepTx(ctx, tx, email, dueAge)
+			due, err := p.store.LockAccountDueForSweepTx(ctx, tx, email, MembershipMaxAge)
 			if err != nil || !due {
 				return err
 			}
