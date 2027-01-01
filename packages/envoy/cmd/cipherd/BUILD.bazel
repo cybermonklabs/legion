@@ -3,11 +3,13 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 
 # gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags multiprocess
+# gazelle:exclude loss_notes_live_test.go
 
 go_library(
     name = "cipherd_lib",
     srcs = [
         "activation.go",
+        "after_restore.go",
         "approvals.go",
         "approve.go",
         "boot.go",
@@ -231,6 +233,15 @@ _LIST_LOOK_LIVE_TESTS = [
     "TestPresentOrRenewedFirstListBlocksAReplacement",
 ]
 
+_LOSS_AWAY_LIVE_TESTS = [
+    "TestALossWaitsForWhatIsAway",
+    "TestWithoutContactASessionEndsWithItsToken",
+]
+
+_LOSS_DOOR_LIVE_TESTS = ["TestALossTakenByACopyWithoutAHubIsCut"]
+
+_LOSS_NOTES_LIVE_TESTS = ["TestALossIsCutWithinTenSeconds"]
+
 _LOGIN_SILENCE_TESTS = [
     "TestLoginLevelHealthOfABrokerWhoseHubIsDown",
     "TestLoginLevelHealthOfABrokerWhoseHubIsSilent",
@@ -407,6 +418,7 @@ go_test(
     srcs = [
         "account_powers_test.go",
         "activation_test.go",
+        "after_restore_test.go",
         "airlock_cache_live_test.go",
         "airlock_cluster_ranges_test.go",
         "airlock_mint_live_test.go",
@@ -652,6 +664,7 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
@@ -1090,6 +1103,66 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     services = ["postgres"],
+    shared = True,
+)
+
+# The file refuses to run while a test of it is not in CIPHERD_LOSS_TESTS: such a test would run nowhere.
+# keep
+go_test(
+    name = "cipherd_loss_away_test",
+    size = "small",
+    args = [
+        "-test.run",
+        anchored(_LOSS_AWAY_LIVE_TESTS),
+        "-test.parallel=8",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    data = existing_rule("cipherd_test_inner")["data"],
+    deadline = 60,
+    embed = [":cipherd_lib"],
+    embedsrcs = ["loss_notes_live_test.go"],
+    env = {
+        "CIPHERD_LOSS_TESTS": " ".join(_LOSS_AWAY_LIVE_TESTS + _LOSS_DOOR_LIVE_TESTS + _LOSS_NOTES_LIVE_TESTS),
+        "ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES),
+    },
+    glob_test_srcs = True,
+    services = ["postgres_dispatch"],
+    shared_inner = True,
+    tags = ["cpu:2"],
+    deps = existing_rule("cipherd_test_inner")["deps"] + [
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/lossdispatchtest",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "cipherd_loss_door_test",
+    size = "small",
+    of = "cipherd_loss_away_test",
+    args = [
+        "-test.run",
+        anchored(_LOSS_DOOR_LIVE_TESTS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres_dispatch"],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_loss_notes_test",
+    size = "small",
+    of = "cipherd_loss_away_test",
+    args = [
+        "-test.run",
+        anchored(_LOSS_NOTES_LIVE_TESTS),
+        "-test.parallel=8",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres_dispatch"],
     shared = True,
 )
 
