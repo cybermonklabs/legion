@@ -660,6 +660,41 @@ test.each(Object.entries(LARGE_FORMS))(
   },
 )
 
+test("a tool result that waits behind a note about an attachment keeps no string of its picture, and shows when the turn ends", async () => {
+  const words = [
+    "Look at this",
+    "Codex could not read the local image at `/home/ada/shot.png`: No such file or directory (os error 2)",
+  ]
+  const note = line(10, "response_item", {
+    content: words.map((text) => ({ text, type: "input_text" })),
+    id: "noted-input",
+    internal_chat_message_metadata_passthrough: {
+      content_item_kinds: words.map(() => "user.text"),
+    },
+    role: "user",
+    type: "message",
+  })
+  const result = sentLine(13, [{ data: large(5, MEGABYTE) }, { data: wrapped(large(6, MEGABYTE)) }])
+  const path = await rolloutFile(TURN + note + callLine(CALL, 12, "screenshot") + result)
+  const live = viewer(path)
+  try {
+    await live.start()
+    await live.read()
+    expect(resultOf((await live.replay()).frames)).toBeUndefined()
+    expect(picturesAlive()).toEqual([])
+    await appendFile(path, line(20, "event_msg", { turn_id: "turn-1", type: "task_complete" }))
+    await live.read()
+    await until("the result shows", async () => resultOf((await live.replay()).frames))
+    expect(listing(resultOf((await live.replay()).frames))).toEqual({
+      bytes: [MEGABYTE, MEGABYTE],
+      omitted: 0,
+    })
+    expect(live.warnings).toEqual([])
+  } finally {
+    await live.stop()
+  }
+})
+
 function fixture(name: string): string[] {
   return readFileSync(join(FIXTURES, name), "utf8").trimEnd().split("\n")
 }

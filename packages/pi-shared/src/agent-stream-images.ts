@@ -91,7 +91,8 @@ function writesTheSameBytes(data: string, padded: string): boolean {
   let end = padded.length;
   while (padded[end - 1] === "=") end -= 1;
   let at = 0;
-  for (const char of data) {
+  for (let index = 0; index < data.length; index += 1) {
+    const char = data.charAt(index);
     if (char === (at < end ? padded[at] : "=")) at += 1;
     else if (char.trim() !== "") return false;
   }

@@ -189,6 +189,12 @@ export interface CodexRowDrawing {
   forget(): void
 }
 
+function withSizedPictures(event: CodexTranscriptEvent): CodexTranscriptEvent {
+  return (event.kind === "user" || event.kind === "tool-result") && event.images !== undefined
+    ? { ...event, images: event.images.map(sizedImage) }
+    : event
+}
+
 export function codexRowDrawing(
   draw: (row: CodexRow, source: CodexRowSource | undefined, place?: number) => void,
   settings: () => void = () => undefined,
@@ -272,15 +278,13 @@ export function codexRowDrawing(
         const timestamp = place ?? at(event.at)
         const id = event.kind === "tool-result" ? event.callId : event.id
         if (event.kind === "tool-result") resultPlaces.set(id, timestamp)
-        const images = "images" in event ? event.images : undefined
-        const shown = { ...event, ...(images !== undefined && { images: images.map(sizedImage) }) }
         draw(
-          codexRow(shown, timestamp, context, toolName, failed),
+          codexRow(event, timestamp, context, toolName, failed),
           sourceOf({ id, kind: event.kind }, read, context, toolName, failed),
           place,
         )
-        if (shown.kind === "tool-result" && !failed) {
-          const kept = { ...shown, output: retainedOutput(shown.output) }
+        if (event.kind === "tool-result" && !failed) {
+          const kept = { ...event, output: retainedOutput(event.output) }
           const drawnResult = { context, event: kept, place: timestamp, read, toolName }
           unfailedResults.delete(id)
           rememberBoundedEntry(unfailedResults, id, drawnResult, UNFAILED_RESULTS_MAX)
@@ -383,7 +387,7 @@ export function codexRowDrawing(
         failLate(event.callId)
         return
       }
-      const taken: Taken = { event, read }
+      const taken: Taken = { event: withSizedPictures(event), read }
       if (opening !== undefined) {
         if (event.kind === "event" || event.kind === "attachment-notes") {
           opening.push(taken)
