@@ -907,6 +907,9 @@ probe() {
 }
 probe_served() {
   local own=notifications.envoy.deliver.$1 served
+  if [ "$1" = "$omp_session" ]; then
+    own=notifications.envoy.deliver.$claude_session
+  fi
   probe "$1" --subscribe "$own" --wait 0s
   served=$(printf '%s\n' "$probe_out" | sed -n 's/^served //p' | head -n1)
   { [ "$probe_rc" -eq 0 ] && [ "$served" = "$own" ]; } ||
