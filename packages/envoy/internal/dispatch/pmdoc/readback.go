@@ -27,6 +27,29 @@ type WrittenReadBack struct {
 	refused  error
 	reading  TextReading
 	schema   Schema
+	rendered *RenderedDocument
+}
+
+// RenderingOf returns the retained render when tree matches the tree that was
+// read back, including block IDs and attributes. The tree returned by the
+// parser must stay immutable while this rendering is used.
+func (read WrittenReadBack) RenderingOf(tree *Node) *RenderedDocument {
+	rendered := read.rendered
+	if rendered == nil || rendered.Schema != ServedSchema() || !rendered.Tree.EqualWithBlockIDs(tree) {
+		return nil
+	}
+	matched := *rendered
+	matched.Tree = tree
+	return &matched
+}
+
+func (read *WrittenReadBack) keepRendering(doc *Node, r *renderer, schema Schema) {
+	if read.schema != schema || r.spansCutShort {
+		return
+	}
+	read.rendered = &RenderedDocument{
+		Tree: doc, Markdown: read.Markdown, Offsets: r.blockOffsets, Layout: r.layout, Schema: schema,
+	}
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -87,11 +110,15 @@ func MayHold(stamp *int, stored, rendering string) bool {
 }
 
 func readBack(doc *Node, spanCells int, kept *WrittenReadBack) (*Node, error) {
-	r, err := render(doc, spanCells)
+	schema := ServedSchema()
+	r, err := renderDocument(doc, spanCells, true, kept != nil)
 	if err != nil {
 		return nil, err
 	}
 	read, err := readKept(doc, r.b.String(), kept)
+	if kept != nil && err == nil {
+		kept.keepRendering(doc, r, schema)
+	}
 	return read.Tree, err
 }
 
@@ -156,7 +183,8 @@ func refusedMisread(refused error) misread {
 }
 
 func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
-	r, err := render(doc, maxSpanCells)
+	schema := ServedSchema()
+	r, err := renderDocument(doc, maxSpanCells, true, true)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return WrittenReadBack{}, misread{}, err, nil
@@ -164,6 +192,9 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 		return WrittenReadBack{}, misread{}, nil, err
 	}
 	reading, refused, err := storedMisread(doc, r.b.String(), nil)
+	if refused == nil && err == nil && reading.difference == "" {
+		reading.read.keepRendering(doc, r, schema)
+	}
 	return reading.read, reading.misread(), refused, err
 }
 

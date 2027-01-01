@@ -137,7 +137,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		return nil, r.err
 	}
 	if recordLayout {
-		r.layout.finish(doc, spanCells, r, blankEmptyCode)
+		r.layout.finish(doc, r, blankEmptyCode)
 	}
 	return r, nil
 }

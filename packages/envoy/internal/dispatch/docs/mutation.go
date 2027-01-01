@@ -782,7 +782,7 @@ func seedRendering(markdown string, working stillWorking) (seeded renderedTree, 
 	if err := validateWrittenAskBlocks(tree); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
 	}
-	seeded, err = wholeDocumentRendering(tree, working)
+	seeded, err = wholeDocumentRendering(tree, read.RenderingOf(tree), working)
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
@@ -799,12 +799,15 @@ func seedRendering(markdown string, working stillWorking) (seeded renderedTree, 
 	return seeded, read, nil
 }
 
-func wholeDocumentRendering(tree *pmdoc.Node, working stillWorking) (whole renderedTree, err error) {
+func wholeDocumentRendering(tree *pmdoc.Node, rendering *pmdoc.RenderedDocument, working stillWorking) (whole renderedTree, err error) {
 	if err := working(); err != nil {
 		return renderedTree{}, err
 	}
 	whole.tree = tree
-	if whole.markdown, whole.offsets, err = renderTreeWithOffsets(tree); err != nil {
+	if rendering != nil {
+		whole.markdown, whole.offsets = rendering.Markdown, rendering.Offsets
+		countDocumentRender(whole.markdown)
+	} else if whole.markdown, whole.offsets, err = renderTreeWithOffsets(tree); err != nil {
 		return renderedTree{}, err
 	}
 	if err = weighRendering("", whole.markdown); err != nil {
@@ -2244,6 +2247,12 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 	if before, err := previous(); err == nil {
 		runs = before.RunsTo(written.Node())
 		rendered = splicedRendering(before, runs, written.Node())
+	}
+	if rendered == nil && batch.kept != nil {
+		rendered = batch.kept.RenderingOf(written.Node())
+		if rendered != nil {
+			countDocumentRender(rendered.Markdown)
+		}
 	}
 	if rendered == nil {
 		if rendered, err = renderedDocumentOf(pmdoc.ServedSchema(), written); err != nil {
