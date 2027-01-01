@@ -112,8 +112,14 @@ func workflowRunRequestCases(t *testing.T) []workflowRunRequestCase {
 		{name: "a dispatched run on a branch, requested", body: titled("workflow-run-other-branch-dispatch", "requested", "Test exact targets · 0123456789abcdef"), topics: 1},
 		{name: "a run on the default branch, with its copy", body: titled("workflow-run-default-branch-schedule", "completed", "e2e"), topics: 2},
 		{name: "a display title past its cap", body: titled("workflow-run-other-branch-dispatch", "completed", strings.Repeat("<", 4096)), topics: 1},
-		{name: "a run of a pull request, which the listener drops", body: githubFixture(t, "workflow-run-with-pr"), topics: 0},
+		{name: "a run of a pull request, on its pull request workflow subject", body: githubFixture(t, "workflow-run-with-pr"), topics: 1},
+		{name: "a run of two pull requests, on each one's subject", body: twoPullRequests(githubFixture(t, "workflow-run-with-pr")), topics: 2},
 	}
+}
+
+func twoPullRequests(body map[string]any) map[string]any {
+	body["workflow_run"].(map[string]any)["pull_requests"] = []any{map[string]any{"number": 42}, map[string]any{"number": 43}}
+	return body
 }
 
 //nolint:paralleltest // it replaces http.DefaultTransport, which every test of the process shares.

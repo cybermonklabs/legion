@@ -18,7 +18,7 @@ import {
 import { listedSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame, publishAgentStreamHistory } from "./api";
 import { frontLiveView } from "./live-views";
-import { faultsBesideOwnCorners, readPresses } from "./press-areas";
+import { faultsBesideOwnCorners, readPresses, TOUCH_PRESS } from "./press-areas";
 import { expectRunsPast } from "./scroll-box-stops";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -1081,7 +1081,7 @@ test("by touch each subagent with a transcript takes a 44 px press over its whol
           : view.getByRole("complementary", { name: "Activity" });
       const rows = list.getByTestId("agent-subagent").getByRole("button");
       await expect(rows).toHaveCount(3);
-      for (const read of await readPresses(rows)) {
+      for (const read of await readPresses(rows, { least: TOUCH_PRESS })) {
         const where = `"${read.name}" at ${width} px`;
         expect.soft(read.free.height, `the free press of ${where}`).toBeGreaterThanOrEqual(43);
         expect.soft(read.face.width, `the width of ${where}`).toBeGreaterThan(200);

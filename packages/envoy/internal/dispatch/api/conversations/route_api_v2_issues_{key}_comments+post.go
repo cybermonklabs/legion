@@ -44,7 +44,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Records: map[string]string{"reply_to": "GET /issues/{key}/comments", "ask_id": "GET /issues/{key}/asks"}, Row: "Comment on", Words: core.GoingCommentWords, Example: "add a comment that the fix is on staging"},
 		Refusals: conversationkit.CommentWriteRefusals(
 			documentkit.IssueMissingRefusal, core.IssueClosedRefusal, core.RetiredDecisionsWrittenRefusal,
-			documentkit.DocumentPreconditionRefusal, core.AnchorDocumentMissingRefusal, core.AnchorBlockChangedRefusal,
+			documentkit.DocumentPreconditionRefusal, core.AnchorDocumentMissingRefusal, commentDocumentMissingRefusal, core.AnchorBlockChangedRefusal,
 			conversationkit.UnderRefusal, conversationkit.AfterRefusal, conversationkit.RespondsToRefusal,
 		),
 	}

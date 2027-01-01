@@ -139,7 +139,7 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 		note("%s", mount.Name())
 		if !t.Run(name+": "+mount.Name(), func(t *testing.T) {
 			rec.drive(t, mount.Name(), "", mount.Writes())
-			answers := rec.Callers(t, world, mount, requests[mount.Name()], capturedCallers)
+			answers := rec.Callers(t, world, mount, requests[mount.Name()], capturedCallers())
 			if building.generates() {
 				rec.generate(t, world, mount, requests[mount.Name()], answers)
 			}

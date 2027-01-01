@@ -191,6 +191,8 @@ func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v
 
 var RouteLayerTableForTest = routeLayerTable
 
+var RouteMountedAtForTest = routeMountedAt
+
 var RoutePolicyReportForTest = &routePolicyReport
 
 func ServerAccessWakeForTest(v *server) <-chan struct{} { return v.AccessWake }
@@ -259,7 +261,7 @@ var ServerCallerOfForTest = func(s *server, r *apihttp.Request) (apicore.RuleCal
 
 var ServerCallerStillResolvesForTest = (*server).CallerStillResolves
 
-func ServerCapabilityRoutesForTest(v *server) []core.ApiRoute { return v.CapabilityRoutes }
+func ServerV2RoutesForTest(v *server) []core.ApiRoute { return v.V2Routes }
 
 func ServerCiReadHoldForTest(v *server) *func(ctx context.Context) (context.Context, context.CancelFunc) {
 	return &v.CiReadHold
@@ -358,8 +360,6 @@ func ServerIssueMapWalkLimitForTest(v *server) *int { return &v.IssueMapWalkLimi
 var ServerJudgeLimitedTokenForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
 	return apirequestkit.Of(s.Server).JudgeLimitedToken(arg0, arg1, caller, step, arg4)
 }
-
-var ServerJudgeStepForTest = (*server).judgeStep
 
 var ServerKeepGoingReviewForTest = func(s *server, arg0 apicontext.Context, arg1 time.Duration, arg2 string, arg3 apimodel.Actor, arg4 apicore.GoingGrant, arg5 apigoing.GoingReviewInput, arg6 bool) (*goingplan.Plan, error) {
 	return (&apigoing.Server{Server: s.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5, arg6)

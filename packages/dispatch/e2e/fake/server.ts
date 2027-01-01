@@ -3,10 +3,18 @@ import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts/dispatch-api-limits
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Server, ServerWebSocket } from "bun";
 
-import { coveredByContract, isJsonMediaType, mediaTypeOf, offContract } from "./contract";
+import {
+  coveredByContract,
+  isJsonMediaType,
+  mediaTypeOf,
+  offContract,
+  underRoot,
+} from "./contract";
 import { type Answer, type Ask, type Endpoint, respond } from "./endpoint";
+import { hiddenEndpoints } from "./hidden";
 import { FAKE_TOKEN_HEADER } from "./launch";
 import { answerTo, type LiveClientFrame } from "./live";
+import { missingHeader } from "./required-headers";
 import { person, type World } from "./world";
 
 export interface FakeOptions {
@@ -16,11 +24,13 @@ export interface FakeOptions {
   readonly hostname?: string;
   readonly log?: (line: string) => void;
   readonly token?: string;
+  readonly scenario?: string;
 }
 
 export interface Fake {
   readonly url: string;
   readonly unanswered: readonly string[];
+  readonly hidden: readonly string[];
   readonly offContract: readonly string[];
   readonly checked: () => number;
   stop(): Promise<void>;
@@ -44,7 +54,7 @@ const PROBLEM_ROOTS = ["/api/v2", "/api/internal"];
 const PROBLEM_TYPE_BASE = "https://cybermonklabs.github.io/legion/dispatch/reference/problems/";
 
 export function refusalFor(path: string, code: string, error: string, status: number): Answer {
-  if (!PROBLEM_ROOTS.some((root) => path === root || path.startsWith(`${root}/`))) {
+  if (!PROBLEM_ROOTS.some((root) => underRoot(path, root))) {
     return { body: { code, error }, status };
   }
   return {
@@ -268,6 +278,8 @@ export function startFake(options: FakeOptions): Fake {
   const unanswered: string[] = [];
   const offContractAnswers: string[] = [];
   let checked = 0;
+  const hidden = hiddenEndpoints(options.endpoints, options.scenario);
+  for (const line of hidden) log(`fake: hidden endpoint ${line}`);
   const worlds = new Map<string, World>();
 
   function worldOf(request: Request): World {
@@ -316,6 +328,8 @@ export function startFake(options: FakeOptions): Fake {
       const off = offContract(request.method, path, sending.status, read, contentType);
       if (off !== undefined) note(offContractAnswers, "off contract", off);
     }
+    const lacking = missingHeader(request.method, path, sending.status, response.headers);
+    if (lacking !== undefined) note(offContractAnswers, "off contract", lacking);
     return response;
   }
 
@@ -352,7 +366,10 @@ export function startFake(options: FakeOptions): Fake {
       if (request.method === "GET" && url.pathname === "/__fake/report") {
         const headers =
           options.token === undefined ? undefined : { [FAKE_TOKEN_HEADER]: options.token };
-        return Response.json({ checked, offContract: offContractAnswers, unanswered }, { headers });
+        return Response.json(
+          { checked, hidden, offContract: offContractAnswers, unanswered },
+          { headers }
+        );
       }
       if (request.method === "GET" && url.pathname === "/auth/_dev/signin") {
         return devSignIn(request, url, origin, serving.requestIP(request)?.address);
@@ -404,6 +421,7 @@ export function startFake(options: FakeOptions): Fake {
 
   return {
     checked: () => checked,
+    hidden,
     offContract: offContractAnswers,
     unanswered,
     url: `http://${hostname}:${server.port}`,
