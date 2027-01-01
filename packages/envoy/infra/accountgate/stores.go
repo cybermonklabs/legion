@@ -18,7 +18,7 @@ const (
 	storesFlag      = "stores"
 	noToken         = "no-token"
 	tokenPath       = "/var/run/secrets/kubernetes.io/serviceaccount"
-	storesList      = "envoy-infra topology list --json --webhook-intake"
+	storesList      = "envoy-infra topology list --json --set one --webhook-intake"
 )
 
 func (j Job) comparison(hub Hub, stores *StoresJob) *batchv1.Job {

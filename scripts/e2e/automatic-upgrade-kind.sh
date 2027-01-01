@@ -126,7 +126,9 @@ begin build
 mkdir -p "$work/bin" "$work/tmp"
 nats_stamp=$("$root/packages/envoy/scripts/nats-server-stamp.sh") || fail "could not read the NATS build stamp"
 mapfile -t nats_flags <<< "$nats_stamp"
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
+# The driver needs cgo: the test binary's sqlcheck classes SQL with PostgreSQL's parser through pg_query_go.
+# It runs in the worker image, whose C library must be as new as this host's.
+CGO_ENABLED=1 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
   fail "the driver did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "the Envoy listener did not build"
@@ -134,7 +136,7 @@ CGO_ENABLED=0 go -C "$root/packages/envoy" build "${nats_flags[@]}" -o "$work/bi
   fail "fixturebuckets did not build"
 CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" ||
   fail "could not build nats-server $nats_version"
-note "static driver, listener, fixturebuckets and nats-server $nats_version in $work"
+note "the driver, built with cgo, and the static listener, fixturebuckets and nats-server $nats_version in $work"
 pass
 
 begin cluster
