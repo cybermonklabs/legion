@@ -349,7 +349,7 @@ Ask one question for each statement: does pg_dump of a clean server show what th
   - If it does, add the kind of the statement to the list carried.
   - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks. ` + alsoInTheTest + `
   - If the statement makes a function or a procedure that holds a REVOKE, pg_dump shows it, but not a right that it takes away. If no migration calls it, add the statement to the list dumpedBlocks. If one does, a new migration on main must make the same REVOKE outside of it. Make the cut after a deploy of that migration, and add the statement to the list dumpedBlocks. ` + alsoInTheTest + `
-  - If the statement is a REVOKE on an object that is gone after all the migrations, for example because it went away with its table, add the statement to the list dumpedBlocks. ` + alsoInTheTest + ` An object is not gone if only it, or the type of an argument, got another name. ` + repeatsRevoke + `
+  - If the statement is a REVOKE on an object that is gone after all the migrations, for example because it went away with its table, add the statement to the list dumpedBlocks. ` + alsoInTheTest + ` An object is not gone if only it, or the type of an argument, got another name. ` + repeatsRevoke + ` Also add the older REVOKE to the list dumpedBlocks.
   - If it does not, add the statement to the list guards. The baseline then repeats the statement. ` + alsoInTheTest + `
 
 If the line above says that a block can drop, rename or move an object, an earlier file takes a right on that object with REVOKE. Read the block:
