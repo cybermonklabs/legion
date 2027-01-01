@@ -2182,6 +2182,14 @@ case $verb in
           public_projects_fake "$c" >"$FAKE_DIR/graph-jobs/${cmd[4]}.log" 2>&1 && rm -f -- "$FAKE_DIR/graph-jobs/${cmd[4]}.rc" ||
             echo 1 >"$FAKE_DIR/graph-jobs/${cmd[4]}.rc"
         fi
+        if [[ $c == *"/work/loadgen copy-derived-rows "* ]]; then
+          mkdir -p "$FAKE_DIR/graph-jobs"
+          echo '{"document_search":{"source_rows":4,"lacking":2}}' >"$FAKE_DIR/graph-jobs/${cmd[4]}.log"
+          if [ -n "${FAKE_DERIVED_ROWS_SHORT:-}" ] && [[ $c != *" -count-only "* ]]; then
+            echo 'loadgen copy-derived-rows: document_search: 50.0% of the source rows lack their row here (2 of 4), and 0.0% in production'"'"'s data' >>"$FAKE_DIR/graph-jobs/${cmd[4]}.log"
+            echo 1 >"$FAKE_DIR/graph-jobs/${cmd[4]}.rc"
+          fi
+        fi
         if [[ $c == *"# copy-multiply"* && -n ${FAKE_FILL_PAUSED_AFTER_MULTIPLY:-} ]]; then
           : >"$FAKE_DIR/fill-paused-after-multiply"
           rm -f "$FAKE_DIR/fill-resumed"
@@ -2743,6 +2751,7 @@ case $verb in
         echo 'search text before any load: every: 0.0100 replaced, 0.0200 unsent'
         ;;
       "cat /work/logs/prepare-m1-fills.log") cat -- "$FAKE_DIR/graph-jobs/prepare-m1-fills.log" 2>/dev/null || echo 'fake runner log' ;;
+      "cat /work/logs/prepare-derived-rows.log") cat -- "$FAKE_DIR/graph-jobs/prepare-derived-rows.log" ;;
       "cat /work/logs/"*) echo 'fake runner log' ;;
       "tail -n 40 -- /work/logs/"*.log) echo 'fake runner log tail' ;;
       "cat /work/seed.json") echo '{"projects": ["LGA"]}' ;;
@@ -12065,7 +12074,7 @@ cmp -s "$fake/runner/work/copy/instance.json" "$LOADTEST_CLUSTER_ROOT/instances/
   fail "the runner's instance.json is not the tool's instance line: $(cat "$fake/runner/work/copy/instance.json" 2>/dev/null)"
 prep_json=$fake/runner/work/copy/prepare.json
 steps=$(jq -r '[.steps[].step] | join(" ")' "$prep_json" 2>/dev/null)
-[ "$steps" = "create up restore mark migrate before-multiply-1 before-multiply-2 before-multiply-3 settings fill drop-meaning-graphs clone-m1 copy ranking multiply search-items-rebuild probe fills-after-multiply graph-build-sized word-counts search-upkeep graph-build-1x hnsw-m1 delete-m1 hnsw-m10 databases neighbour-seed vacuum checkpoint workers-back" ] ||
+[ "$steps" = "create up restore mark migrate before-multiply-1 before-multiply-2 before-multiply-3 settings fill drop-meaning-graphs clone-m1 copy ranking multiply search-items-rebuild probe fills-after-multiply graph-build-sized word-counts search-upkeep graph-build-1x hnsw-m1 delete-m1 hnsw-m10 databases neighbour-seed derived-rows-wait vacuum checkpoint workers-back" ] ||
   fail "prepare.json's steps are not each step in order: '$steps'"
 grep -q "^psql dispatch .*/work/before-multiply-1.sql$" "$fake/pod-calls" && grep -q "^psql dispatch .*/work/before-multiply-2.sql$" "$fake/pod-calls" ||
   fail "each SQL before the multiply did not run on dispatch: $(cat "$fake/pod-calls")"
@@ -12523,6 +12532,20 @@ FAKE_PRIVATE_PROJECT=THIRD run_cluster prepare "${up_args[@]}" --dispatch-commit
   fail "prepare froze a copy that holds a private project, or marked it ready: $(cat "$fake/pod-calls" "$fake/mark-ready-runs" 2>/dev/null)"
 [ ! -f "$fake/lock.json" ] && grep -qF -- "delete $inst" "$tmp/out" || fail "the refused prepare did not run down, or does not name the instance's delete command: $(cat "$tmp/out")"
 pass "prepare freezes no copy that holds a private project: it names the project, writes no ready time, runs down and leaves the instance with its delete command"
+}
+
+part_prepare_derived_rows_stops() {
+
+prepare_stop_setup "$tmp/root-prepare-derived-rows"
+FAKE_DERIVED_ROWS_SHORT=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+{ ((RC == 1)) && grep -qF 'document_search: 50.0% of the source rows lack their row here (2 of 4), and 0.0% in production' "$tmp/out" &&
+  grep -qF 'on the finished copy ended with 1 (above), and nothing was frozen' "$tmp/out"; } ||
+  fail "prepare of a copy that lacks more derived rows than production exited $RC, not 1, or named no table with both shares: $(cat "$tmp/out")"
+in_order "count=$(kline '/work/loadgen copy-derived-rows -target ')" "m10=$(kline '-out /work/copy/hnsw-m10.json')" "visibility=$(kline '-check-visibility public')"
+in_order "clone=$(kline '/work/loadgen copy-derived-rows -count-only ')" "delete=$(awk -v i="$m1inst" '$2 == "delete" && $3 == i { print $1; exit }' "$fake/scratch-sql-calls")"
+! grep -q 'VACUUM\|CHECKPOINT' "$fake/pod-calls" && [ ! -s "$fake/mark-ready-runs" ] ||
+  fail "prepare froze a copy that lacks more derived rows than production, or marked it ready: $(cat "$fake/pod-calls" "$fake/mark-ready-runs" 2>/dev/null)"
+pass "prepare counts the derived rows on the 1x clone and on the finished copy, and freezes no copy that lacks more of them than production: it names the table and both shares"
 }
 
 part_prepare_mark_stops() {

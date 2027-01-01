@@ -155,7 +155,7 @@ grep -A12 '^prepare-scrub ' "$fake/runner-starts" | grep -qE -- "^/work/loadgen 
   fail "the scrub is not loadgen copy -scrub-only of the copy $run: $(grep -A12 '^prepare-scrub ' "$fake/runner-starts")"
 prep_json=$fake/runner/work/copy/prepare.json
 steps=$(jq -r '[.steps[].step] | join(" ")' "$prep_json" 2>/dev/null)
-[ "$steps" = "create up restore mark migrate before-multiply-1 before-multiply-2 before-multiply-3 settings scrub drop-meaning-graphs clone-m1 multiply-1x search-items-1x graph-build-1x ranking-1x hnsw-m1 delete-m1 copy multiply search-items-rebuild probe fills-after-multiply graph-build-sized word-counts search-upkeep hnsw-m10 databases neighbour-seed vacuum checkpoint workers-back" ] ||
+[ "$steps" = "create up restore mark migrate before-multiply-1 before-multiply-2 before-multiply-3 settings scrub drop-meaning-graphs clone-m1 multiply-1x search-items-1x graph-build-1x ranking-1x hnsw-m1 delete-m1 copy multiply search-items-rebuild probe fills-after-multiply graph-build-sized word-counts search-upkeep hnsw-m10 databases neighbour-seed derived-rows-wait vacuum checkpoint workers-back" ] ||
   fail "prepare.json's steps are not the new order's: '$steps'"
 jq -e '.search_index_build == {outcome: "none", line: null, failures: []} and .search_items_before_multiply.rows.issue == 11 and .migrations_after_scrub == null' "$prep_json" >/dev/null ||
   fail "prepare.json does not record the counts before the scrub and that no fill server built an index: $(jq -c '{search_index_build, search_items_before_multiply}' "$prep_json")"

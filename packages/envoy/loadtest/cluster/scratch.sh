@@ -855,6 +855,7 @@ prepare_run() {
   [ -z "$PREPARE_M1_PID" ] || prepare_m1_join
   multiple=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er .multiple) && [[ $multiple =~ ^[1-9][0-9]*$ ]] ||
     die "prepare: reading the copy's multiple from $COPY_DIR/copy.json in the runner failed"
+  prepare_derived_rows_start
   started=$(utc_ms)
   prepare_hnsw_count "database dispatch" "$multiple" "$COPY_DIR/hnsw-m10.json" "$COPY_DIR/hnsw-m1.json"
   scratch_step hnsw-m10 "$started"
@@ -863,6 +864,7 @@ prepare_run() {
   prepare_databases
   [ -z "${OPT[neighbour-profile]:-}" ] || neighbour_seed "$name" dispatch "$COPY_DIR"
   copy_visibility_check prepare public "nothing was frozen"
+  prepare_derived_rows_wait
   prepare_unwritten_wait
   prepare_keyword_option_wait
   PREPARE_COPY_CHECK=null PREPARE_GRAPH_READS=null
@@ -1527,6 +1529,9 @@ prepare_m1_build() {
   started=$(utc_ms)
   prepare_hnsw_count "dispatch on the clone $PREPARE_M1" 1 "$COPY_DIR/hnsw-m1.json" "" "$at"
   scratch_step hnsw-m1 "$started"
+  note "prepare: counting the source rows that lack their derived row on the clone $PREPARE_M1 (loadgen copy-derived-rows -count-only)"
+  prepare_m1_job prepare-m1-derived-rows 7200 "count of the derived rows (loadgen copy-derived-rows)" "its derived rows were still counted" \
+    "$(prepare_derived_rows_script " -count-only" "$at")"
   if [ -n "${OPT[graph-reads]:-}" ]; then
     prepare_m1_graph_reads walks-m1 "$GRAPH_WALKS_SECONDS"
     prepare_m1_graph_reads depth "$GRAPH_DEPTH_SECONDS"
@@ -2055,6 +2060,27 @@ prepare_hnsw_count() {
   [ -z "$compare" ] ||
     die "prepare: the copy at multiple $multiple is no copy at ten times: loadgen hnsw-count -compare refused it (exit $rc), naming each index above; nothing was frozen"
   die "prepare: loadgen hnsw-count on $where at multiple $multiple ended with $rc (above)"
+}
+
+prepare_derived_rows_script() {
+  printf '# copy-derived-rows\nDSN_DBNAME=dispatch\n%s%s\n/work/loadgen copy-derived-rows%s %s\n' "${2:+$2$'\n'}" "$COPY_DSN_ENV_PREFIX" "$1" "$COPY_TARGET"
+}
+
+prepare_derived_rows_start() {
+  copy_load_state
+  note "prepare: counting the source rows that lack their derived row on the finished copy, beside the steps up to the freeze (loadgen copy-derived-rows)"
+  PREPARE_DERIVED_ROWS_STARTED=$(utc_ms)
+  runner_start prepare-derived-rows sh -c "$(prepare_derived_rows_script "")" sh
+}
+
+prepare_derived_rows_wait() {
+  local started rc log=$RUN_DIR/logs/prepare-derived-rows.log
+  started=$(utc_ms)
+  rc=$(runner_wait prepare-derived-rows 7200) || rc=no-exit-status
+  [ ! -s "$log" ] || note "$(cat -- "$log")"
+  note "prepare: the count of the derived rows ran from $PREPARE_DERIVED_ROWS_STARTED, and its wait from $started to $(utc_ms)"
+  [ "$rc" = 0 ] || die "prepare: loadgen copy-derived-rows on the finished copy ended with $rc (above), and nothing was frozen; see $log"
+  scratch_step derived-rows-wait "$started"
 }
 
 neighbour_seed_files() {

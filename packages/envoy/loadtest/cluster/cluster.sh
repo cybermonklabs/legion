@@ -1154,7 +1154,13 @@
 #       with -compare hnsw-m1.json (hnsw-m10), which refuses each index whose bytes or distinct
 #       indexed values are below 0.9 times the multiples' ratio times its count at multiple 1,
 #       naming it (loadgen hnsw-count -h), and prepare stops there, before the freeze: such a copy
-#       is no copy at ten times. Then the largest meaning graph's build time: the meaning graph of
+#       is no copy at ten times. Both on the 1x clone and here, beside the steps from
+#       this count to the check of the private projects, loadgen copy-derived-rows counts for each table
+#       that the server derives the source rows that lack their row (derived-rows-wait is how long prepare
+#       waited for it). Here it refuses a copy where a table lacks a larger share of them than production's
+#       data (derived-rows-production.json), names the table and both shares, and prepare stops before the
+#       freeze. Then the largest meaning graph's
+#       build time: the meaning graph of
 #       the most bytes in hnsw-m10.json, and the took= of the copy's Dispatch pods' log line
 #       'dispatch: built a meaning vector index' whose index= names it (prepare.json's
 #       largest_graph: index, bytes and build_took_s; null, with largest_graph_note saying why,

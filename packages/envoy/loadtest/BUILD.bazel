@@ -394,6 +394,7 @@ go_library(
         "copy_cmd.go",
         "copy_complete.go",
         "copy_constraints.go",
+        "copy_derived_rows.go",
         "copy_dump_counts.go",
         "copy_empty_columns.go",
         "copy_fill_indexes.go",
@@ -755,6 +756,8 @@ go_library(
         "cluster/readiness-search.sql",
         "commit-trigger.sql",
         "copy-word-scores.sql",
+        "derived-rows-production.json",
+        "derived-rows.sql",
         "dump-counts.sql",
         "outage-2026-10-26-buckets.csv",
         "proposals-64796913-byid.tsv",
@@ -2858,6 +2861,25 @@ go_test(
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
+    ],
+)
+
+# gazelle:exclude copy_derived_rows_test.go
+# keep
+go_test(
+    name = "loadtest_copy_derived_rows_test",
+    size = "small",
+    srcs = [
+        "copy_derived_rows_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 
