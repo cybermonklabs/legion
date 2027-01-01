@@ -194,7 +194,7 @@ func TestTheLargestFormsReadBackUnchangedThroughOneImport(t *testing.T) {
 	mark := native.FanoutBehind{
 		LogID: identity, LogSeq: seq, LogAt: ns, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-len(`{"a":""}`)) + `"}`),
 		ListLogSeq: seq, ListLogID: identity, ListWriteID: id, ListCountFrom: seq, Change: seq, Reason: native.FanoutBehindRightsNotReadable,
-		NewSession: &native.FanoutNewSession{LogFirst: seq},
+		NewSession: &native.FanoutNewSession{LogFirst: seq}, OwesSince: native.JSONSequenceMax,
 	}
 	for i := range mark.NewSession.Counts {
 		mark.NewSession.Counts[i] = native.FanoutNameCount{Count: seq, LastSeq: seq}
@@ -202,6 +202,9 @@ func TestTheLargestFormsReadBackUnchangedThroughOneImport(t *testing.T) {
 	behindKey := key(native.FanoutBehindKey(slice, session))
 	answer, err = s.WriteBehind(ctx, slice, session, mark, owner)
 	behind := check("behind mark", behindKey, encoded(mark.Encode()), native.FanoutBehindMaxBytes, answer, err)
+	if read, _, err := s.ReadBehind(ctx, slice, session); err != nil || !reflect.DeepEqual(read, mark) {
+		t.Fatalf("behind mark read back as %+v, %v", read, err)
+	}
 	info, err := js.StreamInfo("KV_" + native.FanoutBucket)
 	if err != nil {
 		t.Fatal(err)
@@ -214,7 +217,8 @@ func TestTheLargestFormsReadBackUnchangedThroughOneImport(t *testing.T) {
 	check("end of a behind mark", behindKey, nil, 0, answer, err)
 
 	place := native.FanoutPlace{
-		LogID: identity, LogSeq: seq, LogAt: ns, Began: &native.FanoutBegan{LogID: identity, LogSeq: seq}, MailboxID: identity, MailboxSeq: seq,
+		LogID: identity, LogSeq: seq, LogAt: ns, LookSum: strings.Repeat("f", 16), LookSeq: seq, LookAt: ns,
+		Began: &native.FanoutBegan{LogID: identity, LogSeq: seq}, MailboxID: identity, MailboxSeq: seq,
 		NamedSeq: seq, NamedLogID: identity, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopHubRefused, Since: ns},
 	}
 	answer, err = s.WritePlace(ctx, slice, place, owner)

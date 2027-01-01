@@ -19,7 +19,9 @@ import {
 } from "./envoy-native-session-call";
 import { isNativeSessionId } from "./envoy-native-subjects";
 import {
+  CHECKSUM_HEX_LENGTH,
   DIGEST_HEX_LENGTH,
+  isChecksum,
   isDigestHex,
   isRandomId,
   isWellFormedText,
@@ -38,6 +40,7 @@ export type FieldKind =
   | "id"
   | "prior_id"
   | "digest"
+  | "checksum"
   | "text"
   | "list"
   | "word"
@@ -56,10 +59,12 @@ export interface FormField<Name extends string = string> {
   readonly doc: string;
   readonly optional?: true;
   readonly when?: string;
+  readonly beside?: string;
   readonly unless?: string;
   readonly kept?: true;
   readonly optionalWith?: string;
   readonly zeroUnless?: string;
+  readonly notAbove?: string;
   readonly absentWith?: readonly [field: string, ...words: string[]];
   readonly onlyWith?: readonly [field: string, word: string];
   readonly zero?: string;
@@ -101,6 +106,7 @@ type FieldValue<T extends Table<T>, F> = F extends { readonly openWords: string 
 type MayBeAbsent<F> = F extends
   | { readonly optional: true }
   | { readonly when: string }
+  | { readonly beside: string }
   | { readonly unless: string }
   | { readonly absentWith: readonly unknown[] }
   | { readonly onlyWith: readonly unknown[] }
@@ -152,16 +158,19 @@ type BesideWords = readonly [word: FormField, holding: readonly string[]];
 
 /** @internal Where a field of a form stands, which TypeScript's engine reads by the presence of
  *  the fields it names and the Go generator by their zero values. `gate` is the field of `when`,
- *  `unless` and `optionalWith` the fields they name, `absentWith` the word field and the words
+ *  `beside` the field with which alone this one stands, `unless` and `optionalWith` the fields they
+ *  name, `notAbove` the number that bounds this one, `absentWith` the word field and the words
  *  beside which the field is refused, and `onlyWith` the word field and the word beside which alone
  *  it stands. */
 export interface Standing {
   readonly field: FormField;
   readonly always: boolean;
   readonly gate: FormField | undefined;
+  readonly beside: FormField | undefined;
   readonly unless: FormField | undefined;
   readonly optionalWith: FormField | undefined;
   readonly zeroUnless: FormField | undefined;
+  readonly notAbove: FormField | undefined;
   readonly absentWith: BesideWords | undefined;
   readonly onlyWith: BesideWords | undefined;
 }
@@ -178,6 +187,7 @@ export function standsAlways(field: FormField): boolean {
   return (
     !field.optional &&
     field.when === undefined &&
+    field.beside === undefined &&
     field.unless === undefined &&
     field.absentWith === undefined &&
     field.onlyWith === undefined &&
@@ -207,10 +217,10 @@ const STANDINGS = new WeakMap<Forms, Map<string, readonly Standing[]>>();
 
 /** @internal How each field of form `name` stands. It throws for a table that the two readings
  *  would split: a field that may stand without having to must take no zero value, a field that
- *  `unless` or `optionalWith` names must be one that may be absent and takes no zero value, a
- *  field that `zeroUnless` names must always stand, `when` must name a `uint`, `zero` must stand
- *  on a number kind, and `readOptional` on one nested form that has no other reason to be
- *  absent. */
+ *  `beside`, `unless` or `optionalWith` names must be one that may be absent and takes no zero
+ *  value, a field that `zeroUnless` names must always stand, `when` must name a `uint`, `notAbove`
+ *  must join two `uint`s of which the named one always stands, `zero` must stand on a number kind,
+ *  and `readOptional` on one nested form that has no other reason to be absent. */
 export function standingsOf(forms: Forms, name: string): readonly Standing[] {
   let byName = STANDINGS.get(forms);
   if (byName === undefined) {
@@ -272,6 +282,12 @@ function readStandings(forms: Forms, name: string): readonly Standing[] {
       field.zeroUnless === undefined ? undefined : earlier(field, field.zeroUnless);
     if (zeroUnless !== undefined && !standsAlways(zeroUnless))
       refuse(field, `is 0 by ${zeroUnless.name}, which does not always stand`);
+    const notAbove = field.notAbove === undefined ? undefined : earlier(field, field.notAbove);
+    if (
+      notAbove !== undefined &&
+      !(field.kind === "uint" && notAbove.kind === "uint" && standsAlways(notAbove))
+    )
+      refuse(field, `is bounded by ${notAbove.name}, but not both are uints that it can compare`);
     const optionalWith =
       field.optionalWith === undefined ? undefined : flag(field, field.optionalWith);
     const free = field.optional === true || field.kept === true || optionalWith !== undefined;
@@ -284,9 +300,11 @@ function readStandings(forms: Forms, name: string): readonly Standing[] {
       field,
       always: standsAlways(field),
       gate,
+      beside: field.beside === undefined ? undefined : flag(field, field.beside),
       unless: field.unless === undefined ? undefined : flag(field, field.unless),
       optionalWith,
       zeroUnless,
+      notAbove,
       absentWith: field.absentWith && besideWords(field, field.absentWith),
       onlyWith: field.onlyWith && besideWords(field, field.onlyWith),
     };
@@ -373,6 +391,8 @@ function readValue(
       return reader.matching(name, (t) => t === "" || isRandomId(t), "a random id or empty");
     case "digest":
       return reader.matching(name, isDigestHex, "a digest");
+    case "checksum":
+      return reader.matching(name, isChecksum, "a checksum");
     case "text":
       return reader.text(name, maxOf(field), true);
     case "list": {
@@ -474,7 +494,8 @@ function readForm(
       continue;
     }
     const gate = s.gate === undefined ? 1n : out[s.gate.name];
-    const open = typeof gate === "bigint" && gate > 0n;
+    const open =
+      typeof gate === "bigint" && gate > 0n && (s.beside === undefined || s.beside.name in out);
     const blocked =
       (s.unless !== undefined && s.unless.name in out) ||
       (absentWith !== undefined && holds(reader, absentWith)) ||
@@ -486,6 +507,8 @@ function readForm(
     const value = readValue(forms, field, reader, sources);
     if (s.zeroUnless !== undefined && out[s.zeroUnless.name] === "" && value !== 0n)
       reader.fail(`${field.name} is not 0 while ${s.zeroUnless.name} is empty`);
+    if (s.notAbove !== undefined && (value as bigint) > (out[s.notAbove.name] as bigint))
+      reader.fail(`${field.name} is above ${s.notAbove.name}`);
     out[field.name] = value;
   }
   return out;
@@ -534,6 +557,7 @@ function writeValue(forms: Forms, field: FormField, value: unknown): string {
     case "id":
     case "prior_id":
     case "digest":
+    case "checksum":
     case "text":
     case "subject":
     case "project":
@@ -567,6 +591,8 @@ const quoted = (bytes: number) => bytes + 2;
 /** @internal The most bytes of a field's plain text, as its reader takes it. */
 export function plainTextMaxBytes(field: FormField): number {
   switch (field.kind) {
+    case "subject":
+      return SUBJECT_MAX_BYTES;
     case "uint":
     case "time":
       return rangeOf(field).most.toString().length;
@@ -579,6 +605,8 @@ export function plainTextMaxBytes(field: FormField): number {
       return RANDOM_ID_HEX_LENGTH;
     case "digest":
       return DIGEST_HEX_LENGTH;
+    case "checksum":
+      return CHECKSUM_HEX_LENGTH;
     case "word":
       return field.openWords === undefined
         ? Math.max(...wordsOf(field).map((word) => word.length))
@@ -600,6 +628,7 @@ function valueMaxBytes(forms: Forms, field: FormField): number {
     case "id":
     case "prior_id":
     case "digest":
+    case "checksum":
     case "word":
     case "project":
     case "project_key":
