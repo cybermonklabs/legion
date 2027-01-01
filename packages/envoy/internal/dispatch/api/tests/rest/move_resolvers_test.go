@@ -177,6 +177,9 @@ func TestEachResolverFollowsAMove(t *testing.T) {
 	reached := map[string]bool{}
 	for _, link := range links {
 		reached[link.To.Kind+":"+link.To.ID] = true
+		if link.To.Kind == graphstore.KindAsk && (link.To.Parent == nil || wantAsk.Parent == nil || *link.To.Parent != *wantAsk.Parent) {
+			t.Errorf("the block link to the ask %s has the parent %#v, want %#v as the ask's own address reads it", askID, link.To.Parent, wantAsk.Parent)
+		}
 	}
 	if len(links) != 3 || !reached["block:"+shipItKey] || !reached["block:"+holdItKey] || !reached[graphstore.KindAsk+":"+askID] {
 		t.Fatalf("the block links from %s to the spec are %#v, want one to %s, one to %s and one to the ask %s, and none through the cycle or the chain of nine",
