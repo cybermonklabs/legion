@@ -21,12 +21,6 @@ type shadow struct {
 // what it needs of another table at the cut it reads from public.events itself. It is an array,
 // so that Bind marks the tables a statement names in an array of its length, with no allocation.
 var shadows = [...]shadow{
-	// An event exists at the cut when the transaction that wrote it began at or before the cut:
-	// created_at is that transaction's start. The index events_created_at (created_at, id) holds
-	// the events at the cut in its first key. The outbox columns stay as the row holds them
-	// now. No cut read uses refused_destinations. Session answers counts a row of
-	// event_recipients that the write did not write at the event's commit only where the event's
-	// published_at is at or before the cut.
 	{Table: "events", Definition: createdByTheCut("events")},
 	{Table: "issues", Definition: issuesShadow},
 	{Table: "delivery_rank_issue_revisions", Definition: deliveryRankIssueRevisionsShadow},
@@ -132,14 +126,13 @@ func templateOf(s shadow) shadowTemplate {
 //     no version's text, which the accessor reads the same from either form, so the row as it
 //     stands reads right at the cut too.
 //
-// One writer changes a row with no record of when. The boot fill (docs.FillReviewContentHashes)
-// writes artifact_reviews.content_sha256, and its source backfill, into a review written before
-// reviews held them, appends no event, and no record gives the time it ran. So a review the fill
-// pinned reads here with its pin at every cut, though it may have held none then. The shadow
-// still gives the row as it stands, and a past-time answer leaves out the hash and the source of
-// a review whose source is backfill and names both absent (reason E, the api package's
-// approvalAtTheCut). The insert's own trigger writes every other pin, which the review held from
-// its insert.
+// One kind of value has no record of when it was written: artifact_reviews.content_sha256 of a
+// review whose content_sha256_source is backfill, which took its hash after its insert, with no
+// event and no record of the time. So such a review reads here with its pin at every cut, though
+// it may have held none then. The shadow still gives the row as it stands, and a past-time answer
+// leaves out the hash and the source of a review whose source is backfill and names both absent
+// (reason E, the api package's approvalAtTheCut). The insert's own trigger writes every other pin,
+// which the review held from its insert.
 func createdByTheCut(table string) func(cut string) string {
 	return func(cut string) string {
 		return "select * from public." + table + " where created_at <= " + cut

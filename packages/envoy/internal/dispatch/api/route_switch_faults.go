@@ -380,6 +380,11 @@ func uploadFaults(served *routeSwitch) []string {
 	}
 	var faults []string
 	stated := membersOfBody(served.route.Body)
+	for _, field := range slices.Sorted(maps.Keys(served.places)) {
+		if place := served.places[field]; place != core.PartBody && core.DeclaresMember(stated, field) {
+			faults = append(faults, fmt.Sprintf("its upload takes the form field %s, which its switch reads from the %s: a target stands in one place", field, place))
+		}
+	}
 	for held := range served.entries() {
 		for _, field := range slices.Sorted(maps.Keys(stated)) {
 			if !core.DeclaresMember(held.members, field) {

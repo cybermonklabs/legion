@@ -28,6 +28,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
 	}
+	matchRequestRules(t, rendered)
 	requireNoOtherContentFile(t, rendered)
 	for _, stage := range []struct {
 		name string
@@ -48,6 +49,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20261231060000_one_plan", RowSecurityOnePlanSQL, RowSecurityOnePlanDownSQL},
 		{"20261231093547_role_failed_event_keys", RowSecurityRoleFailedSQL, RowSecurityRoleFailedDownSQL},
 		{"20261231231143_primary_key_stamp_read", RowSecurityPrimaryKeyReadSQL, RowSecurityPrimaryKeyReadDownSQL},
+		{"20270101090000_messages_reach_unseen_agents", RowSecurityUnseenReadersSQL, RowSecurityUnseenReadersDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -99,9 +101,13 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	if *updateContentRowSecurity {
 		files = os.DirFS(".")
 	}
-	held, err := fs.Glob(files, "migrations/*_"+contentStampsAlone.Step+"*.up.sql")
-	if err != nil {
-		t.Fatal(err)
+	var held []string
+	for _, step := range []string{contentStampsAlone.Step, contentPolicies.Step} {
+		found, err := fs.Glob(files, "migrations/*_"+step+"*.up.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, found...)
 	}
 	for _, path := range held {
 		if rendered[path] {

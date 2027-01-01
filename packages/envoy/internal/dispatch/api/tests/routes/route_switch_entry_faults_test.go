@@ -77,6 +77,9 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 			words: []string{"it states no By, and 2 cases to choose from: note, vote"}},
 		{name: "a choice by a field that lists no values", row: faultPosts, change: func(row *core.RouteRowForTest) { row.By = core.CaseChoice{Value: "issue"} },
 			words: []string{"its By reads the case from issue, whose field states no enum"}},
+		{name: "a choice that names one field twice", row: faultUploads, change: func(row *core.RouteRowForTest) {
+			row.By = core.CaseChoice{Sent: []string{"issue", "project", "issue"}}
+		}, words: []string{"its By states issue twice in Sent"}},
 		{name: "a choice by a value and by what is sent", row: faultPosts, change: func(row *core.RouteRowForTest) { row.By = core.CaseChoice{Value: "kind", Sent: []string{"issue"}} },
 			words: []string{"its By states both Value and Sent"}},
 		{name: "a pick that never reads the value beside it", row: faultPosts, change: func(row *core.RouteRowForTest) {
@@ -182,6 +185,15 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 				faultUpload
 			}{}
 		}, words: []string{"its switch reads issue from a body that is no JSON"}},
+		{name: "a target in the query and, in another spelling, in the form of an upload", row: faultUploads, change: func(row *core.RouteRowForTest) {
+			row.Body.Type = struct {
+				Issue string `json:"Issue"`
+				faultUpload
+			}{}
+			for name := range row.Cases {
+				changeCase(row, name, func(stated *core.Case) { stated.Entry.Body = row.Body })
+			}
+		}, words: []string{"its upload takes the form field issue, which its switch reads from the query"}},
 		{name: "a target that the route states nowhere", row: faultPosts, change: func(row *core.RouteRowForTest) {
 			changeCase(row, "vote", func(stated *core.Case) { stated.Path = map[string]string{"key": "target"} })
 		}, words: []string{"its switch reads target, which neither its pattern nor its Query nor its Body states"}},

@@ -51,9 +51,9 @@ func registering(registries core.RouteRegistriesForTest) testserver.RegisterServ
 	}
 }
 
-func newSwitchRigServing(t *testing.T, serving testserver.TestServerOptions) *switchRig {
+func newSwitchRigServing(t *testing.T, serving testserver.TestServerOptions, options ...func(*ciphertoken.Options)) *switchRig {
 	t.Helper()
-	rig := testserver.NewBrokerTokenRigOn(t, serving)
+	rig := testserver.NewBrokerTokenRigOn(t, serving, options...)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	switched := &switchRig{BrokerTokenRig: rig}
 	for project, issue := range map[string]*string{repeatsOpen: &switched.issue, repeatsHidden: &switched.other} {

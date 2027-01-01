@@ -202,7 +202,8 @@ func TestATryInAWordThatNothingReadsWritesNothing(t *testing.T) {
 	files := func() int { return int(apitest.CountRows(t, rig.Database, `select count(*) from artifacts`)) }
 	send := func(target, word string, form bool) *httptest.ResponseRecorder {
 		t.Helper()
-		contents := map[string]string{"name": "one.md", "content": "# One\n"}
+		name := uuid.NewString() + ".md"
+		contents := map[string]string{"name": name, "content": "# One\n"}
 		if word != "" {
 			contents[word] = "true"
 		}
@@ -214,7 +215,7 @@ func TestATryInAWordThatNothingReadsWritesNothing(t *testing.T) {
 		request.Header.Set("Content-Type", "application/json")
 		if form {
 			delete(contents, "content")
-			body, contentType, err := apitest.MultipartUpload(contents, "one.md", "text/markdown", []byte("# One\n"))
+			body, contentType, err := apitest.MultipartUpload(contents, name, "text/markdown", []byte("# One\n"))
 			if err != nil {
 				t.Fatal(err)
 			}

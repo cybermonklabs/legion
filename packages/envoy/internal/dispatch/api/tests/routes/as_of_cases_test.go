@@ -150,19 +150,18 @@ func TestACaseIsReadInTheVariantsOfItsOwnParameters(t *testing.T) {
 	row := testserver.MadeUpRows(&api.ServerForTest{Server: &core.Server{}})[0]
 	ofIssue := row.Cases["issue"]
 	ofIssue.Entry.Query = struct {
-		AsOf  string `query:"as_of"`
 		Order string `query:"order" enum:"newest,oldest"`
 	}{}
 	row.Cases["issue"] = ofIssue
 	read := map[string][]string{}
 	for _, entry := range requestkit.MountRowForTest(row)[0].Entries {
-		for _, variant := range testserver.StoredTextVariants(entry.Route, "then") {
+		for _, variant := range testserver.StoredTextVariants(entry.Route) {
 			read[entry.Name] = append(read[entry.Name], variant.Name)
 		}
 	}
 	if want := map[string][]string{
 		"mine":  {"as the target asks"},
-		"issue": {"as the target asks", "order=newest", "order=oldest", "as_of=then"},
+		"issue": {"as the target asks", "order=newest", "order=oldest"},
 	}; !maps.EqualFunc(read, want, slices.Equal) {
 		t.Errorf("the cases are read in the variants %v, want %v", read, want)
 	}

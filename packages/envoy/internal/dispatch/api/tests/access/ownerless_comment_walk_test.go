@@ -755,8 +755,10 @@ func ownerlessV1Requests() map[string]func(*testing.T, *testserver.RouteTour) te
 			return testserver.TourRequest{Path: map[string]string{"id": object(t, tour), "session_id": apitest.TourRecipient}, Body: body, As: as}
 		}
 	}
-	comment := func(t *testing.T, tour *testserver.RouteTour) string { return tour.Comment(t, tour.Issue(t)) }
-	mentioned := func(t *testing.T, tour *testserver.RouteTour) string { return tour.MentionedComment(t, tour.Issue(t)) }
+	comment := func(t *testing.T, tour *testserver.RouteTour) string { return tour.Comment(t, tour.CommentIssue(t)) }
+	mentioned := func(t *testing.T, tour *testserver.RouteTour) string {
+		return tour.MentionedComment(t, tour.CommentIssue(t))
+	}
 	return map[string]func(*testing.T, *testserver.RouteTour) testserver.TourRequest{
 		"GET /api/v1/comments/{id}":    on(comment, nil, alice),
 		"PATCH /api/v1/comments/{id}":  on(comment, map[string]any{"body": "A toured comment, edited."}, alice),
@@ -768,12 +770,12 @@ func ownerlessV1Requests() map[string]func(*testing.T, *testserver.RouteTour) te
 			return tour.Suggestion(t, tour.Issue(t), false)
 		}, map[string]any{}, alice),
 		"POST /api/v1/comments/{id}/reopen": on(func(t *testing.T, tour *testserver.RouteTour) string {
-			return tour.ResolvedComment(t, tour.Issue(t))
+			return tour.ResolvedComment(t, tour.CommentIssue(t))
 		}, map[string]any{}, alice),
 		"POST /api/v1/comments/{id}/resolve": on(comment, map[string]any{}, alice),
 		"GET /api/v1/comments/{id}/blocks":   on(comment, nil, alice),
 		"GET /api/v1/comments/{id}/history": on(func(t *testing.T, tour *testserver.RouteTour) string {
-			return tour.EditedComment(t, tour.Issue(t))
+			return tour.EditedComment(t, tour.CommentIssue(t))
 		}, nil, alice),
 		"POST /api/v1/comments/{id}/deliveries":               on(mentioned, map[string]any{"delivery": "btw"}, alice),
 		"PUT /api/v1/comments/{id}/followers/{session_id}":    on(comment, nil, alice),

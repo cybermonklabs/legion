@@ -40,6 +40,9 @@ var captureCallerAnswers = flag.Bool("capture-caller-answers", false,
 var captureCallerModule = flag.String("capture-caller-module", "",
 	"with -capture-caller-answers, the one module whose file is written, <module>.json; every other file keeps its bytes")
 
+var captureCallerMounts = flag.String("capture-caller-mounts", "",
+	"with -capture-caller-answers, the only mounts that are sent and whose rows are written, as 'METHOD /pattern,METHOD /pattern'")
+
 const (
 	callerReaderSession   = "ses_caller_reader01"
 	callerCutSession      = "ses_caller_cut0001"
@@ -408,6 +411,8 @@ type callerRun struct {
 	capture  bool
 	rules    []core.CallerRuleForTest
 	moved    func(callerSend) callerSend
+	bodies   map[string]string
+	beside   map[string]string
 	switched bool
 	mu       sync.Mutex
 	got      []callerAnswer
@@ -445,7 +450,9 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 	var built callerBuilt
 	untouched := false
 	for _, kind := range capturedCallers {
-		if !kind.sentTo(w.server, mount) {
+		_, beside := run.beside[kind.id]
+		sent := kind.sentTo(w.server, mount)
+		if !sent && !beside {
 			continue
 		}
 		if untouched {
@@ -461,14 +468,25 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 		}
 		request := kind.present(t, selected, call.send, call.target)
 		call.sentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
-		send := func() callerReply { return selected.Send(t, bound, request) }
+		var body string
+		send := func() (reply callerReply) {
+			reply, body = selected.SendForBody(t, bound, request)
+			return reply
+		}
 		var reply callerReply
 		if run.capture || callerRuleChecks == nil {
 			reply = send()
 		} else {
 			reply = callerRuleChecks.observed(t, run, selected, bound, kind, send)
 		}
+		if run.bodies != nil && reply.status < http.StatusBadRequest {
+			run.bodies[kind.id] = body
+		}
 		untouched = !mount.Writes() || reply.leavesItsTarget()
+		if !sent {
+			run.beside[kind.id] = reply.String()
+			continue
+		}
 		answer := mount.answer(w.server, kind.id)
 		answer.Status, answer.Code, answer.WWWAuthenticate, answer.Connection = reply.status, reply.code, reply.challenge, reply.connection
 		answer.CacheControl, answer.NamesKey, answer.NamesExpiry, answer.NamedCaller = reply.cacheControl, reply.namesKey, reply.namesExpiry, reply.caller
@@ -511,11 +529,18 @@ func (run *callerRun) Take(got callerAnswer) (callerReply, bool) {
 
 func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Request) callerReply {
 	t.Helper()
+	reply, _ := w.SendForBody(t, mount, request)
+	return reply
+}
+
+func (w *callerWorld) SendForBody(t *testing.T, mount callerMount, request *http.Request) (reply callerReply, body string) {
+	t.Helper()
 	sent, key := request.Method+" "+request.URL.RequestURI(), request.Header.Get(contracts.IdempotencyKeyHeader)
 	if !mount.socket {
 		response := httptest.NewRecorder()
 		w.handler.ServeHTTP(response, request)
-		return callerReplyOf(t, sent, response.Code, response.Result().Header, response.Body, key)
+		body = response.Body.String()
+		return callerReplyOf(t, sent, response.Code, response.Result().Header, response.Body, key), body
 	}
 	conn, response, err := apitest.DialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(w.listener.URL, "http")+request.URL.RequestURI(), request.Header)
 	if conn != nil {
@@ -528,7 +553,7 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 	if w.socketServed != nil {
 		w.socketServed(t)
 	}
-	return callerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key)
+	return callerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key), ""
 }
 
 // TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit and its parts, the tests callerParts lists,
@@ -558,6 +583,11 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 //     (tellsTheRule), so a route whose rule only a caller outside the lists tells fails here with
 //     that caller's name.
 //
+// For each kind of rule, callerKindMounts chooses one mount that is sent every caller. The choice is
+// written down, so a route that comes or goes asks for no row of another one. Only when the chosen
+// mount goes is another one named, a route of routes/v2/final where the kind has one, and the failure
+// says which (callerKindProblems). No test judges the rows of a route that is gone.
+//
 // Such a tree also holds each request to one observation (passObserved). A route that takes no
 // credential still resolves the tokens it may have to refuse there, a personal, a broker-issued and
 // a service account's, so each of the three counts on it. The worlds' own sign-in is of no type
@@ -568,19 +598,30 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 // testdata/caller_answers, or with -capture-caller-module to that module's file alone, and judges
 // only the mounts no caller is answered below 400 on, which must be callerUnadmitted's for it to
 // write. A file names the command and the checkout's commit, and no capture starts over product
-// code which that commit does not hold. A capture of one module sends every mount too, since a
-// read's answer depends on the mounts that share its world. A capture has worlds of its own, which
-// are not the parts': one of the reads for each server setting, and one of each mount that is alone.
+// code which that commit does not hold. A capture of one module sends every mount too.
+// A capture has worlds of its own, which are not the parts': one of the reads for each server setting,
+// and one of each mount that is alone.
+//
+// With -capture-caller-mounts too, a capture sends the mounts that it names and no other, and writes
+// their rows. Every other row stays, and so do the commit and the command that each file names, but
+// the rows of a route that is gone leave their files. The run without the flags judges the rest.
 func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
 	mounts := deployedCallerMounts(callerMounts(t))
 	if !*captureCallerAnswers {
-		if *captureCallerModule != "" {
-			t.Fatal("-capture-caller-module selects a file for -capture-caller-answers, which is not set")
+		if *captureCallerModule != "" || *captureCallerMounts != "" {
+			t.Fatal("-capture-caller-module and -capture-caller-mounts select rows for -capture-caller-answers, which is not set")
 		}
 		holdCallerPartition(t, mounts)
 		return
+	}
+	if *captureCallerModule != "" && *captureCallerMounts != "" {
+		t.Fatal("-capture-caller-module and -capture-caller-mounts are both set, want one")
+	}
+	sent, err := namedCallerMounts(mounts, *captureCallerMounts)
+	if err != nil {
+		t.Fatal(err)
 	}
 	commit, err := callerSourceCommit(t.Context(), testcheckout.Dir(t))
 	if err != nil {
@@ -590,7 +631,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := callerOwed(mounts).divided(recording, *captureCallerModule); err != nil {
+	if _, err := callerOwed(sent).divided(recording, *captureCallerModule); err != nil {
 		t.Fatalf("the capture is not started: %v", err)
 	}
 	requests := callerRequests(t, callerMounts(t))
@@ -599,7 +640,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Run("worlds", func(t *testing.T) {
 		for _, server := range callerServers {
 			var reads []callerMount
-			for _, mount := range mounts {
+			for _, mount := range sent {
 				if !server.sends(mount) {
 					continue
 				}
@@ -630,12 +671,17 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	if t.Failed() {
 		return
 	}
-	t.Logf("%s", callerTally(run.got, mounts, time.Since(began)))
+	t.Logf("%s", callerTally(run.got, sent, time.Since(began)))
+	table := callerTableOf(run.got)
+	if *captureCallerMounts != "" {
+		table.BaseCommit, table.Command = commit, callerMountsCommand([]string{*captureCallerMounts})
+		table.recorded(recording, callerOwed(mounts)).Write(t)
+		return
+	}
 	if problems := callerUnadmittedProblems(run.got, mounts); len(problems) > 0 {
 		t.Errorf("the table is not written: %s", strings.Join(problems, "\n"))
 		return
 	}
-	table := callerTableOf(run.got)
 	table.BaseCommit, table.Command = commit, callerCaptureCommand(*captureCallerModule)
 	table.Write(t, recording, *captureCallerModule)
 }
@@ -644,6 +690,27 @@ func (mount callerMount) answer(server callerServer, caller string) callerAnswer
 	method, pattern, caseName := mount.address()
 	return callerAnswer{Method: method, Pattern: pattern, Case: caseName, Hooks: callerSetting(server.hooks),
 		IssueCreateScope: server.issueCreateScopeSetting(), Projects: server.projectsSetting(), Caller: caller}
+}
+
+// namedCallerMounts compares whole names: that of a dry run holds a comma.
+func namedCallerMounts(mounts []callerMount, names string) ([]callerMount, error) {
+	if names == "" {
+		return mounts, nil
+	}
+	var named []callerMount
+	for rest := names; rest != ""; {
+		at := slices.IndexFunc(mounts, func(mount callerMount) bool {
+			after, held := strings.CutPrefix(rest, mount.Name())
+			return held && (after == "" || after[0] == ',')
+		})
+		if at < 0 {
+			name, _, _ := strings.Cut(rest, ",")
+			return nil, fmt.Errorf("-capture-caller-mounts names %q, which no deployed route has", name)
+		}
+		named = append(named, mounts[at])
+		rest = strings.TrimPrefix(strings.TrimPrefix(rest, mounts[at].Name()), ",")
+	}
+	return named, nil
 }
 
 func callerOwed(mounts []callerMount) callerAnswers {

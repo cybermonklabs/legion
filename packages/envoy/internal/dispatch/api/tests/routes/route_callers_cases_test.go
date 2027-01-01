@@ -210,9 +210,9 @@ func callerTableAt(cases []callerMount) (whole map[callerRow]callerAnswer, about
 	}
 }
 
-// The table of the callers holds each caller's answer at each case, and no answer at a case that
-// the route does not have.
-func TestCallerPartitionNamesTheCaseWithoutRowsAndTheRowWithoutACase(t *testing.T) {
+// The table of the callers holds each caller's answer at each case, and none of a caller that no part
+// sends there. An answer at a case that is gone is judged no more than one at a route that is gone.
+func TestCallerPartitionNamesTheCaseWithoutRowsAndTheRowWithoutACaller(t *testing.T) {
 	t.Parallel()
 	cases := callerHoldMounts(t, &core.Server{})
 	whole, about := callerTableAt(cases)
@@ -221,23 +221,46 @@ func TestCallerPartitionNamesTheCaseWithoutRowsAndTheRowWithoutACase(t *testing.
 	}
 	without := maps.Clone(whole)
 	maps.DeleteFunc(without, func(row callerRow, _ callerAnswer) bool { return row.caseName == "subscription" })
-	problems := about(without)
-	if len(problems) != len(whole)-len(without) {
-		t.Errorf("a case without rows is refused with %d problems, want one for each of its %d answers", len(problems), len(whole)-len(without))
+	const lacking = "DELETE /api/v2/made-up-holds (subscription)"
+	problems, gone := about(without), len(whole)-len(without)
+	if len(problems) != gone+1 || problems[gone] != "1 mounts lack rows"+callerRowsCommand([]string{lacking}) {
+		t.Fatalf("a case without rows is refused with %q, want a problem for each of its %d answers and the command that records them", problems, gone)
 	}
-	for _, problem := range problems {
-		if !strings.HasPrefix(problem, callerAnswersPath+" holds no row for DELETE /api/v2/made-up-holds (subscription) on ") {
+	for _, problem := range problems[:gone] {
+		if !strings.HasPrefix(problem, callerAnswersPath+" holds no row for "+lacking+" on ") {
 			t.Errorf("a case without rows is refused with %q, want the case named", problem)
 		}
 	}
-	for _, stray := range []string{"lease", ""} {
+	with := maps.Clone(whole)
+	stray := cases[0].answer(callerServers[0], "nobody")
+	with[stray.row()] = stray
+	if problems := about(with); len(problems) != 1 || !strings.HasPrefix(problems[0], callerAnswersPath+" holds a row that no part sends, "+stray.mounted().mount+" as ") {
+		t.Errorf("a row of a caller that no part sends is refused with %q, want the row named", problems)
+	}
+	for _, left := range []string{"lease", ""} {
 		with := maps.Clone(whole)
 		answer := cases[0].answer(callerServers[0], capturedCallers[0].id)
-		answer.Case = stray
+		answer.Case = left
 		with[answer.row()] = answer
-		if problems := about(with); len(problems) != 1 || !strings.HasPrefix(problems[0], callerAnswersPath+" holds a row that no part sends, "+answer.mounted().mount+" as ") {
-			t.Errorf("a row with the case %q, which the route does not have, is refused with %q, want the row named", stray, problems)
+		if problems := about(with); len(problems) > 0 {
+			t.Errorf("a row with the case %q, which is gone, is refused with %q, want none", left, problems)
 		}
+	}
+}
+
+// A capture names its mounts parted by commas, and the name of a dry run holds one.
+func TestACaptureNamesACaseAndItsDryRun(t *testing.T) {
+	t.Parallel()
+	row := listedHoldRow(&core.Server{})
+	row.DryRun = core.Cases{"claim": row.Cases["claim"]}
+	mounts := callerMountsOf(requestkit.MountRowForTest(row)[0])
+	const claim, tried = "DELETE /api/v2/made-up-holds (claim)", "DELETE /api/v2/made-up-holds (claim, dry run)"
+	named, err := namedCallerMounts(mounts, tried+","+claim)
+	if err != nil || len(named) != 2 || named[0].Name() != tried || named[1].Name() != claim {
+		t.Errorf("the names of a dry run and of its case give %v (%v), want both mounts", named, err)
+	}
+	if _, err := namedCallerMounts(mounts, claim+",DELETE /api/v2/made-up-holds (lease)"); err == nil || !strings.Contains(err.Error(), "(lease)") {
+		t.Errorf("the name of a case that the route does not have is answered %v, want it refused by name", err)
 	}
 }
 
@@ -253,7 +276,7 @@ func TestTheTableHoldsARestrictedMemberAtAnEntryWithANewName(t *testing.T) {
 	whole, about := callerTableAt(cases)
 	at := slices.IndexFunc(cases, func(mount callerMount) bool { return mount.at.name() == "claim" })
 	delete(whole, cases[at].answer(callerServer{}, "restricted").row())
-	if problems := about(whole); len(problems) != 1 || !strings.HasPrefix(problems[0], callerAnswersPath+" holds no row for DELETE /api/v2/made-up-holds (claim) on ") ||
+	if problems := about(whole); len(problems) != 2 || !strings.HasPrefix(problems[0], callerAnswersPath+" holds no row for DELETE /api/v2/made-up-holds (claim) on ") ||
 		!strings.Contains(problems[0], " as restricted: ") {
 		t.Errorf("a table without the restricted member's answer at an entry with a new name is refused with %q, want the case and the caller named", problems)
 	}

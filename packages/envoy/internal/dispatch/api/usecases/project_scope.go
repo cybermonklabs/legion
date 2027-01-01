@@ -70,6 +70,16 @@ func (s *Server) WithinProjectScope(route core.ApiRoute, handler http.HandlerFun
 	}
 }
 
+// HeldToItsProject reports whether the kind of token alone holds its write at route to the one project that it names,
+// whatever else its person sees. The scope gate asks the route's Scope and OwnProjectOnly beside it.
+func HeldToItsProject(token *model.Credential, route *core.ApiRoute) bool {
+	return token != nil && token.ResultsOnly || writesByDelegation(token, route)
+}
+
+func writesByDelegation(token *model.Credential, route *core.ApiRoute) bool {
+	return token != nil && token.Delegated && !route.DelegationRead
+}
+
 func (s *Server) projectScopeRefusal(
 	ctx context.Context,
 	q core.Queryer,
@@ -92,7 +102,7 @@ func (s *Server) projectScopeRefusal(
 	default:
 		return nil
 	}
-	delegatedWrite := token != nil && token.Delegated && !route.DelegationRead
+	delegatedWrite := writesByDelegation(token, route)
 	resolve, addressed := s.ResolverOf(route.ProjectOf)
 	if !addressed {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
@@ -102,7 +112,7 @@ func (s *Server) projectScopeRefusal(
 		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
 	reader := reads
-	reader.Restricted = (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly
+	reader.Restricted = reads.Restricted || HeldToItsProject(token, route) || route.OwnProjectOnly
 	credential := callerProject.Credential(reader, token)
 	stop := core.AuthTimeOf(ctx).Span()
 	belongsTo, private, err := resolve(ctx, q, path)
@@ -114,7 +124,7 @@ func (s *Server) projectScopeRefusal(
 	if belongsTo == "" || access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) || !access.CredentialCovers(credential, belongsTo, private) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
-	if (route.HidesRow != nil || private && requestkit.ReadsDocumentByID(*route, documentRowOf(*route))) && !reads.Reads(belongsTo) {
+	if route.HidesRow != nil && !reads.Reads(belongsTo) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	if second := s.SecondProjectResolverFor(*route); second != nil {
