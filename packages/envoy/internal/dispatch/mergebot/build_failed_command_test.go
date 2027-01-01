@@ -59,10 +59,23 @@ func requireRemoteExecution(t *testing.T, args []string, settings BuildSettings)
 	if err := testexec.WriteFile(filepath.Join(bin, "curl"), []byte(fakeMetadataCurl), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// Each command that the helper starts beside curl records its arguments first: any process of
+	// the host can read another's command line, so none may hold the token.
+	argv := filepath.Join(t.TempDir(), "argv")
+	for _, name := range []string{"jq", "cat"} {
+		real, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shim := fmt.Sprintf("#!/usr/bin/env bash\nprintf '%%s\\n' '== %s' \"$@\" >>\"$HELPER_ARGV\"\nexec '%s' \"$@\"\n", name, real)
+		if err := testexec.WriteFile(filepath.Join(bin, name), []byte(shim), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	run := func(token string, args ...string) (string, error) {
 		cmd := exec.CommandContext(t.Context(), helper, args...)
 		cmd.Stdin = strings.NewReader(`{"uri":"https://` + testRemoteHost + `/build.bazel.remote.execution.v2.Execution/Execute"}`)
-		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_CURL_ARGS="+record, "FAKE_ID_TOKEN="+token)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_CURL_ARGS="+record, "FAKE_ID_TOKEN="+token, "HELPER_ARGV="+argv)
 		out, err := cmd.Output()
 		return string(out), err
 	}
@@ -70,6 +83,13 @@ func requireRemoteExecution(t *testing.T, args []string, settings BuildSettings)
 	out, err := run(token, "get")
 	if want := `{"headers":{"Authorization":["Bearer ` + token + `"]}}` + "\n"; err != nil || out != want {
 		t.Fatalf("the credential helper printed %q (%v), want %q", out, err, want)
+	}
+	started, err := os.ReadFile(argv)
+	switch {
+	case err != nil || !strings.Contains(string(started), "== jq\n"):
+		t.Fatalf("the commands that the credential helper started recorded %q (%v), want jq among them", started, err)
+	case strings.Contains(string(started), token):
+		t.Errorf("a command that the credential helper started holds the token in its arguments: %q", started)
 	}
 	asked, err := os.ReadFile(record)
 	if err != nil {

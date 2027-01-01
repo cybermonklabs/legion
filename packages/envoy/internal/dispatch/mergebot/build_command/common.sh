@@ -13,7 +13,7 @@ mb_put() {
 	local name=$1 file=$2 object answer generation digest token size
 	object=$MB_PREFIX$MB_JOB/$name
 	token=$(mb_token)
-	answer=$(curl -fsS --max-time 300 -X POST -H "Authorization: Bearer $token" \
+	answer=$(curl -fsS --max-time 300 -X POST -H @<(printf 'Authorization: Bearer %s' "$token") \
 		-H 'Content-Type: application/octet-stream' --data-binary "@$file" \
 		"https://storage.googleapis.com/upload/storage/v1/b/$MB_BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$(jq -rn --arg o "$object" '$o|@uri')")
 	generation=$(jq -er --arg o "$object" 'select(.name == $o) | .generation' <<<"$answer")
@@ -74,7 +74,8 @@ token=$(curl -fsS --max-time 10 --noproxy '*' -H 'Metadata-Flavor: Google' --get
 	--data-urlencode "audience=$audience" --data-urlencode format=full \
 	http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity)
 [[ -n $token ]]
-jq -cn --arg token "$token" '{headers: {Authorization: ["Bearer " + $token]}}'
+# printf is a builtin, so the token reaches jq on its input and is on no command line.
+printf '%s' "$token" | jq -cRs '{headers: {Authorization: ["Bearer " + .]}}'
 HELPER
 	} >"$dir/credential-helper"
 	chmod 700 "$dir/credential-helper"

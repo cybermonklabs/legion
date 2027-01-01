@@ -54,7 +54,7 @@ export function dispatch_result() {
       "Dispatch can record without verifying the commit if the issue has no repository. " +
       "It can also record if the check's repository or a repository with an attributed head is unreadable and no linked read fails. " +
       "\n\nThe command prints the result ID and a `Result line:`. " +
-      "Dispatch filters the observation in that line but keeps the check ID and role as written. The record keeps the full observation. " +
+      "Dispatch keeps links and issue keys in that line. It replaces each word that holds part of a detected credential with `…`. The record keeps the full observation. " +
       "At handoff, the pull request body owner writes one `Checks:` line. " +
       "It names `dispatch results --issue <KEY>` and the head, in place of individual result lines. " +
       `\n\n${RESULT_CARRY_RULE} Both commits must be current or former heads of the same open or merged pull request of the issue. ` +

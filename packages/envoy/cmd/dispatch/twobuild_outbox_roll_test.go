@@ -45,9 +45,7 @@ func commentEvent(t *testing.T, builds *twoBuilds, writer *dispatchProcess, issu
 }
 
 // commentsReadTogether has writer comment eight times and lets one read of the outbox take all eight. Until then it holds
-// both rows that an outbox can read: the previous release reads the event's own columns, and this tree's build the
-// state row, which its append writes without them. Each table's trigger goes in a transaction of its own, since the
-// outboxes read both tables and a drop locks each against them.
+// the state rows that both builds' outboxes read.
 func commentsReadTogether(t *testing.T, builds *twoBuilds, writer *dispatchProcess, issue, body string) []model.Event {
 	t.Helper()
 	exec := func(sql string) {
@@ -56,11 +54,6 @@ func commentsReadTogether(t *testing.T, builds *twoBuilds, writer *dispatchProce
 			t.Fatal(err)
 		}
 	}
-	exec(`
-		create function outbox_run_not_due() returns trigger language plpgsql as $$
-		begin new.next_attempt_at := now() + interval '1 hour'; return new; end $$;
-		create trigger outbox_run_not_due before insert on events
-		for each row when (new.issue_key = '` + issue + `') execute function outbox_run_not_due()`)
 	exec(`
 		create function outbox_run_state_not_due() returns trigger language plpgsql as $$
 		begin
@@ -79,15 +72,12 @@ func commentsReadTogether(t *testing.T, builds *twoBuilds, writer *dispatchProce
 	}
 	var held int
 	if err := builds.database.Pool.QueryRow(t.Context(), `
-		select count(*) from events e join event_delivery_state s using (id)
-		where e.id = any($1) and e.published_at is null and s.published_at is null
-		  and e.next_attempt_at > now() and s.next_attempt_at > now()`, ids).Scan(&held); err != nil || held != len(run) {
+		select count(*) from event_delivery_state
+		where id = any($1) and published_at is null and next_attempt_at > now()`, ids).Scan(&held); err != nil || held != len(run) {
 		t.Fatalf("setup: %d of the %d comments of the %s are held for both builds' outboxes: %v", held, len(run), builds.buildName(writer), err)
 	}
 	exec(`drop function outbox_run_state_not_due() cascade`)
 	exec(`
-		drop function outbox_run_not_due() cascade;
-		update events set next_attempt_at = null where issue_key = '` + issue + `' and published_at is null;
 		update event_delivery_state s set next_attempt_at = null from events e
 		where e.id = s.id and e.issue_key = '` + issue + `' and s.published_at is null and s.next_attempt_at is not null;
 		insert into events (seq, type, actor, payload, notify)
@@ -205,7 +195,6 @@ func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t
 	waitForEveryEventPublished(t, builds.database)
 	requireRunStoredOnceInOrder(t, js, sentByPrevious, previousSubjects)
 	requireStoredCommentsOfBothBuilds(t, js, head, builds.database, issue, len(sentByPrevious))
-	requireFaultCompatibility(t, builds.database, issue)
 
 	previous = builds.startPrevious(t, env)
 	sentByCurrent, currentSubjects, replies := sendKilledBeforeMark(t, builds, conn, js, previous, current, project, issue, "Sent by this tree's build")
@@ -220,7 +209,6 @@ func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t
 	waitForEveryEventPublished(t, builds.database)
 	requireRunStoredOnceInOrder(t, js, sentByCurrent, previousSubjects)
 	requireStoredCommentsOfBothBuilds(t, js, head, builds.database, issue, len(sentByPrevious)+len(sentByCurrent))
-	requireFaultCompatibility(t, builds.database, issue)
 	stop(t, previous)
 }
 
@@ -286,7 +274,7 @@ func TestThePreviousBuildFinishesThisBuildsTaskWakeUnderItsMessageID(t *testing.
 	wake := contracts.DispatchIssueSubject(to, waiting, "workflow.task.dependency_changed")
 	recorded := func() (finished, completed bool) {
 		t.Helper()
-		if err := builds.database.Pool.QueryRow(t.Context(), `select published_at is not null, $2 = any(published_destinations) from events where id = $1`,
+		if err := builds.database.Pool.QueryRow(t.Context(), `select published_at is not null, $2 = any(published_destinations) from event_delivery where id = $1`,
 			source.ID, wake).Scan(&finished, &completed); err != nil {
 			t.Fatal(err)
 		}

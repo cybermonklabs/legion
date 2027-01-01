@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -112,7 +114,14 @@ func TestTheTakeAnswersTheSameAtBothItsAddresses(t *testing.T) {
 		return callers.send(t, http.MethodPost, http.MethodPost, caller, apitest.TakeTaskBody(team, uuid.NewString(), rig.Revision(t, task)), "")
 	}
 	const one = "/tasks/one/take"
+	before := rig.Snapshot(t)
+	revision := rig.Revision(t, "one")
+	stale := callers.send(t, http.MethodPost, http.MethodPost, callers.daemon,
+		apitest.TakeTaskBody(team, uuid.NewString(), revision+1), "")
 	callers.requireSame(t,
+		issueTarget{rig.Issue.Key, one, one, []addressedRequest{
+			{"the issue's daemon, with a different readiness revision", http.StatusConflict, apicode.RunReportConflict.Name(), stale},
+		}},
 		issueTarget{rig.Issue.Key, "/tasks/absent/take", "/tasks/absent/take", []addressedRequest{
 			{"the issue's daemon, of a task that does not exist", http.StatusNotFound, apicode.RunReportMissing.Name(), take(callers.daemon, "two")},
 		}},
@@ -120,10 +129,16 @@ func TestTheTakeAnswersTheSameAtBothItsAddresses(t *testing.T) {
 			{"the daemon, of an issue that does not exist", http.StatusForbidden, apicode.ProjectScope.Name(), take(callers.daemon, "two")},
 		}},
 	)
+	if after := rig.Snapshot(t); !reflect.DeepEqual(after, before) {
+		t.Fatalf("refused takes changed the workflow: before %+v, after %+v", before, after)
+	}
 	const two = "/tasks/two/take"
 	public, internal := "/api/v2/issues/"+rig.Issue.Key, "/api/internal/issues/"+rig.Issue.Key
 	callers.requireWrittenOnce(t, "the take at the public address", public+one, internal+one, take(callers.daemon, "one"))
 	callers.requireWrittenOnce(t, "the take at the internal address", internal+two, public+two, take(callers.daemon, "two"))
+	if after := rig.Snapshot(t); len(after.Attempts) != 2 {
+		t.Fatalf("two authorized takes left %d attempts, want two", len(after.Attempts))
+	}
 }
 
 func TestTheLaunchIsConfirmedTheSameAtBothItsAddresses(t *testing.T) {
@@ -172,7 +187,8 @@ func TestAWaitIsDeclaredTheSameAtBothItsAddresses(t *testing.T) {
 	f := testserver.NewPeopleReviewFixture(t)
 	callers := newIssueCallers(t, f.Tour, f.Issue, f.Daemon)
 	ask := f.Open(t)
-	body := map[string]any{"ask_id": ask.ID, "ask_revision": testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened").Seq}
+	revision := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened").Seq
+	body := map[string]any{"ask_id": ask.ID, "ask_revision": revision}
 	declare := func(caller testserver.TourCaller, body map[string]any, key string) func(string) *http.Request {
 		return callers.send(t, http.MethodPut, http.MethodPut, caller, body, key)
 	}
@@ -180,17 +196,30 @@ func TestAWaitIsDeclaredTheSameAtBothItsAddresses(t *testing.T) {
 	internal := func(id string) string { return "/waits/" + id }
 	stored := uuid.NewString()
 	noAsk := apitest.WithFields(body, map[string]any{"ask_id": uuid.NewString()})
+	wrongRevision := apitest.WithFields(body, map[string]any{"ask_revision": revision + 1})
+	waitCount := func() int64 {
+		t.Helper()
+		return apitest.CountRows(t, f.Tour.Database, `select count(*) from workflow_people_waits where issue_key = $1`, f.Issue.Key)
+	}
+	before := waitCount()
 	callers.requireSame(t,
 		issueTarget{f.Issue.Key, public(stored), internal(stored), []addressedRequest{
 			{"the architect, of an ask that does not exist", http.StatusNotFound, apicode.AskNotFound.Name(), declare(f.Architect, noAsk, "")},
+			{"the architect, at a revision the open ask does not hold", http.StatusConflict, apicode.AskEdited.Name(), declare(f.Architect, wrongRevision, "")},
 		}},
 		issueTarget{missingIssueBeside(f.Issue.Key), public(stored), internal(stored), []addressedRequest{
 			{"the architect, of an issue that does not exist", http.StatusForbidden, apicode.ProjectScope.Name(), declare(f.Architect, body, "")},
 		}},
 	)
+	if after := waitCount(); after != before {
+		t.Fatalf("refused waits changed the stored count from %d to %d", before, after)
+	}
 
 	atPublic, atInternal := "/api/v2/issues/"+f.Issue.Key+public(stored), "/api/internal/issues/"+f.Issue.Key+internal(stored)
 	callers.requireWrittenOnce(t, "the wait at the internal address", atInternal, atPublic, declare(f.Architect, body, ""))
+	if after := waitCount(); after != before+1 {
+		t.Fatalf("the valid declaration and its repeat left %d waits, want %d", after, before+1)
+	}
 	key := uuid.NewString()
 	first := apitest.WantStatus(t, "declare the wait under a key at the internal address", f.Tour.Serve(declare(f.Architect, body, key)(atInternal)), http.StatusOK)
 	callers.requireRepeated(t, "the repeat at the public address", first, declare(f.Architect, body, key)(atPublic))
@@ -401,65 +430,160 @@ func TestAReportIsRefusedTheSameAtBothItsAddresses(t *testing.T) {
 		return callers.send(t, http.MethodPut, http.MethodPost, caller, submission, key)
 	}
 	at, absent := "/runs/"+attempt+"/reports", "/runs/"+uuid.NewString()+"/reports"
+	before := rig.Snapshot(t)
+	type reportCounts struct{ receipts, events int64 }
+	storedReports := func() reportCounts {
+		t.Helper()
+		return reportCounts{
+			receipts: apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports where issue_key = $1`, rig.Issue.Key),
+			events:   apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1 and type = 'workflow.report.accepted'`, rig.Issue.Key),
+		}
+	}
+	beforeReports := storedReports()
 	callers.requireSame(t,
 		issueTarget{rig.Issue.Key, at, at, []addressedRequest{
 			{"the worker without a key", http.StatusBadRequest, apicode.KeyInvalid.Name(), submit(worker, "")},
-			{"the worker, and its repeat", http.StatusOK, "", submit(worker, uuid.NewString())},
 		}},
 		issueTarget{rig.Issue.Key, absent, absent, []addressedRequest{
-			{"the worker, of a run that does not exist", http.StatusNotFound, apicode.RunReportMissing.Name(), submit(worker, uuid.NewString())},
+			{"the worker, of a run that does not exist", http.StatusNotFound, apicode.RunReportMissing.Name(), func(path string) *http.Request {
+				return submit(worker, uuid.NewString())(path)
+			}},
 		}},
 		issueTarget{missingIssueBeside(rig.Issue.Key), at, at, []addressedRequest{
 			{"the worker, of an issue that does not exist", http.StatusForbidden, apicode.ProjectScope.Name(), submit(worker, uuid.NewString())},
 		}},
 	)
+	if after := rig.Snapshot(t); !reflect.DeepEqual(after, before) {
+		t.Fatalf("refused reports changed the workflow: before %+v, after %+v", before, after)
+	}
+	if after := storedReports(); after != beforeReports {
+		t.Fatalf("refused reports changed stored receipts or accepted events: before %+v, after %+v", beforeReports, after)
+	}
+	callers.requireSame(t, issueTarget{rig.Issue.Key, at, at, []addressedRequest{
+		{"the worker, reporting on the bound run, and its repeat", http.StatusOK, "", submit(worker, uuid.NewString())},
+	}})
+	if after := storedReports(); after.receipts != beforeReports.receipts+1 || after.events != beforeReports.events+1 {
+		t.Fatalf("the bound report and its repeat should add one receipt and event: before %+v, after %+v", beforeReports, after)
+	}
 }
 
-// TestAReportRefusedBetweenTheLookUpAndTheClaimOfItsRepeatKeepsThatRefusal sends one report twice under one
-// key. The repeat, at the other address, finds no decision, and Dispatch refuses the first before the repeat
-// claims the key. A trigger of this database alone holds the repeat's claim until then.
+// TestAReportRefusedBetweenTheLookUpAndTheClaimOfItsRepeatKeepsThatRefusal sends one report twice under one key. The
+// repeat finds no decision, and Dispatch refuses the first before the repeat has read the key that both
+// claim. Dispatch's own triggers look for the refusal in that claim, so a trigger of this database alone
+// holds the repeat right before them in one case and right after them in the other.
 func TestAReportRefusedBetweenTheLookUpAndTheClaimOfItsRepeatKeepsThatRefusal(t *testing.T) {
 	t.Parallel()
-	for _, order := range reportOrders {
+	for _, held := range []struct{ name, trigger string }{{"before the claim looks", "a_hold"}, {"after the claim looked", "z_hold"}} {
+		for _, order := range reportPairs {
+			t.Run(held.name+", "+order.name, func(t *testing.T) {
+				t.Parallel()
+				f := newReportedRun(t)
+				submit, reports := f.unfoundedCorrection(t)
+				claim := f.holdNextInsert(t, held.trigger, "request_keys")
+				repeated, repeat := make(chan *httptest.ResponseRecorder, 1), submit(order.other+reports)
+				go func() { repeated <- f.rig.Serve(repeat) }()
+				claim.wait(t)
+				refused := f.rig.Serve(submit(order.first + reports))
+				claim.release(t)
+				requireStoredRefusal(t, testwait.Receive(t, "the repeat's answer", repeated), refused)
+			})
+		}
+	}
+}
+
+// TestARepeatThatFindsItsReportRunningKeepsTheRefusalThatFollows is the same for a repeat that comes while
+// the first still runs, and the first ends right before the repeat reads the key.
+func TestARepeatThatFindsItsReportRunningKeepsTheRefusalThatFollows(t *testing.T) {
+	t.Parallel()
+	for _, order := range reportPairs {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
-			f := newReportedRun(t)
-			correction := f.submission
-			correction.AfterReceipt, correction.Facts.Summary = f.receipt.ID, "A correction of a report that nobody returned"
-			key, reports := uuid.NewString(), "/issues/"+f.rig.Issue.Key+"/runs/"+f.attempt+"/reports"
-			submit := f.callers.send(t, http.MethodPut, http.MethodPost, f.worker, correction, key)
-
-			holder, err := pgx.ConnectConfig(t.Context(), f.rig.Database.Pool.Config().ConnConfig.Copy())
-			if err != nil {
-				t.Fatalf("connect the holder of the claim: %v", err)
+			readsItsKey := &apitest.HoldConversationStatement{Prefix: "\n\t\twith released as (\n\t\t\tdelete from request_keys"}
+			tour := testserver.NewRouteTourTracing(t, readsItsKey)
+			issue := tour.Issue(t)
+			f := reportOn(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue,
+				Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As})
+			submit, reports := f.unfoundedCorrection(t)
+			decision := f.holdNextInsert(t, "a_hold", "workflow_run_report_refusals")
+			answered, sent := make(chan *httptest.ResponseRecorder, 1), submit(order.first+reports)
+			go func() { answered <- f.rig.Serve(sent) }()
+			decision.wait(t)
+			var refused *httptest.ResponseRecorder
+			endTheFirst := func() {
+				decision.release(t)
+				refused = testwait.Receive(t, "the first answer", answered)
 			}
-			defer func() { _ = holder.Close(context.WithoutCancel(t.Context())) }()
-			for _, statement := range []string{
-				`create function hold_report_claim() returns trigger language plpgsql as 'begin perform pg_advisory_xact_lock(1); return new; end'`,
-				`create trigger a_hold_report_claim before insert on request_keys for each row when (new.path like '` + order.other + `/%') execute function hold_report_claim()`,
-				`select pg_advisory_lock(1)`,
-			} {
-				if _, err := holder.Exec(t.Context(), statement); err != nil {
-					t.Fatalf("hold the claims at %s: %v", order.other, err)
-				}
+			readsItsKey.Before.Store(&endTheFirst)
+			repeat := f.rig.Serve(submit(order.other + reports))
+			if refused == nil {
+				t.Fatalf("the repeat answered %d %s and did not read its key", repeat.Code, repeat.Body.String())
 			}
-			repeated, repeat := make(chan *httptest.ResponseRecorder, 1), submit(order.other+reports)
-			go func() { repeated <- f.rig.Serve(repeat) }()
-			testwait.Eventually(t, "the repeat to claim the key", func() bool {
-				return apitest.CountRows(t, f.rig.Database, `select count(*) from pg_locks l join pg_database d on d.oid = l.database
-					where d.datname = current_database() and l.locktype = 'advisory' and not l.granted`) == 1
-			})
-			refused := f.rig.Serve(submit(order.first + reports))
-			apitest.RequireRefused(t, refused, http.StatusConflict, apicode.RunReportConflict.Name())
-			if _, err := holder.Exec(t.Context(), `select pg_advisory_unlock(1)`); err != nil {
-				t.Fatalf("let the repeat's claim go: %v", err)
-			}
-			answer := testwait.Receive(t, "the repeat's answer", repeated)
-			if answer.Code != refused.Code || !apitest.Replayed(answer) || answer.Body.String() != refused.Body.String() {
-				t.Errorf("the repeat answered %d %s (replayed: %t), want the stored refusal: %d %s",
-					answer.Code, answer.Body.String(), apitest.Replayed(answer), refused.Code, refused.Body.String())
-			}
+			requireStoredRefusal(t, repeat, refused)
 		})
+	}
+}
+
+var reportPairs = append([]struct{ name, first, other string }{
+	{"the public address twice", "/api/v2", "/api/v2"},
+	{"the internal address twice", core.InternalPrefix, core.InternalPrefix},
+}, reportOrders...)
+
+func (f reportedRun) unfoundedCorrection(t *testing.T) (submit func(string) *http.Request, reports string) {
+	t.Helper()
+	correction := f.submission
+	correction.AfterReceipt, correction.Facts.Summary = f.receipt.ID, "A correction of a report that nobody returned"
+	return f.callers.send(t, http.MethodPut, http.MethodPost, f.worker, correction, uuid.NewString()),
+		"/issues/" + f.rig.Issue.Key + "/runs/" + f.attempt + "/reports"
+}
+
+func requireStoredRefusal(t *testing.T, repeat, refused *httptest.ResponseRecorder) {
+	t.Helper()
+	apitest.RequireRefused(t, refused, http.StatusConflict, apicode.RunReportConflict.Name())
+	if repeat.Code != refused.Code || !apitest.Replayed(repeat) || repeat.Body.String() != refused.Body.String() {
+		t.Errorf("the repeat answered %d %s (replayed: %t), want the stored refusal: %d %s",
+			repeat.Code, repeat.Body.String(), apitest.Replayed(repeat), refused.Code, refused.Body.String())
+	}
+}
+
+type heldInsert struct {
+	database *store.Store
+	holder   *pgx.Conn
+}
+
+func (f reportedRun) holdNextInsert(t *testing.T, trigger, table string) heldInsert {
+	t.Helper()
+	holder, err := pgx.ConnectConfig(t.Context(), f.rig.Database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("connect the holder of the insert: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.WithoutCancel(t.Context())) })
+	for _, statement := range []string{
+		`create sequence inserts_held`,
+		`create function hold_an_insert() returns trigger language plpgsql as
+			'begin if nextval(''inserts_held'') = 1 then perform pg_advisory_xact_lock(1); end if; return new; end'`,
+		`grant usage on sequence inserts_held to public`,
+		`create trigger ` + trigger + ` before insert on ` + table + ` for each row execute function hold_an_insert()`,
+		`select pg_advisory_lock(1)`,
+	} {
+		if _, err := holder.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("hold the next insert into %s: %v", table, err)
+		}
+	}
+	return heldInsert{f.rig.Database, holder}
+}
+
+func (held heldInsert) wait(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the insert to wait", func() bool {
+		return apitest.CountRows(t, held.database, `select count(*) from pg_locks l join pg_database d on d.oid = l.database
+			where d.datname = current_database() and l.locktype = 'advisory' and not l.granted`) == 1
+	})
+}
+
+func (held heldInsert) release(t *testing.T) {
+	t.Helper()
+	if _, err := held.holder.Exec(t.Context(), `select pg_advisory_unlock(1)`); err != nil {
+		t.Fatalf("let the insert go: %v", err)
 	}
 }
 
@@ -553,7 +677,7 @@ func TestAMissingReportIsToldOnlyToWhoSeesTheTeam(t *testing.T) {
 		public, internal      apicode.Code
 	}{
 		{"a member who is not on the list of the team's project", unlisted, "agent-of-an-unlisted-person", http.StatusForbidden, apicode.RunReportForbidden, apicode.RunReportForbidden},
-		{"a restricted member who is on that list and does not see the issue", restricted, "agent-of-a-restricted-member", http.StatusNotFound, apicode.IssueNotFound, apicode.IssueNotFound},
+		{"a restricted member who is on that list and does not see the issue", restricted, "agent-of-a-restricted-member", http.StatusForbidden, apicode.RestrictedMember, apicode.RestrictedMember},
 		{"a member who sees both", member, "agent-of-a-member", http.StatusNotFound, apicode.RunReportMissing, apicode.RunHasNoReport},
 	} {
 		answer := apitest.LiveNamedToken(broker.Jkt)
@@ -580,7 +704,11 @@ type reportedRun struct {
 
 func newReportedRun(t *testing.T) reportedRun {
 	t.Helper()
-	rig := testserver.NewTaskWorkflowRig(t)
+	return reportOn(t, testserver.NewTaskWorkflowRig(t))
+}
+
+func reportOn(t *testing.T, rig testserver.TaskWorkflowRig) reportedRun {
+	t.Helper()
 	rig.SetPlan(t, map[string]any{"id": "one", "role": "implementer"}, map[string]any{"id": "two", "role": "implementer"})
 	team := uuid.NewString()
 	f := reportedRun{rig: rig, callers: newIssueCallers(t, rig.RouteTour, rig.Issue, rig.Daemon), worker: rig.Worker(t, "session-reporting-worker")}

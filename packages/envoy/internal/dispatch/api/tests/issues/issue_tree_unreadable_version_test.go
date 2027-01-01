@@ -62,7 +62,7 @@ func TestAnIssueTreeWithTreesOverAVersionThisBuildCannotReadIsRefused(t *testing
 					request.Header.Set("Dispatch-Trees", "1")
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
-					apitest.RequireRefusedNaming(t, read.name, response, unread.status, unread.code, unread.names)
+					apitest.RequireRefused(t, response, unread.status, unread.code, unread.names)
 				})
 			}
 		})

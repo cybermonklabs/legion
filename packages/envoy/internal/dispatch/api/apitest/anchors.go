@@ -38,10 +38,18 @@ func WriteLiveDocument(t testing.TB, database *store.Store, documents docs.API, 
 	}
 }
 
-func BrowserSuggestionAttrs(id, by, kind string) *pmdoc.MarkAttrs {
-	return &pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
+// BrowserSuggestion is the mark of a suggestion by the author by, of kind insert, delete or replace.
+func BrowserSuggestion(id, by, kind string) pmdoc.Mark {
+	return pmdoc.Mark{Type: string(docs.MarkSuggestion), Attrs: pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
 		ID: pmdoc.Some(id), By: pmdoc.Some(by), Kind: pmdoc.Some(kind),
-	}}
+	}}}
+}
+
+func WriteCraftedMark(t testing.TB, database *store.Store, documentService *docs.Service, artifactID string, mark pmdoc.Mark, quote string) {
+	t.Helper()
+	WriteLiveDocument(t, database, documentService, func(ctx context.Context) error {
+		return documentService.WriteBrowserMarkForTest(ctx, artifactID, mark, quote)
+	})
 }
 
 const MalformedAsk = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n\n```\ncode\n```\n:::\n"
