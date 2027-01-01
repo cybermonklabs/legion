@@ -1002,7 +1002,8 @@
 #                  --title-check-accept]
 #                  [--before-multiply-sql FILE]... [--neighbour-profile FILE --neighbour-schema FILE]
 #                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
-#                  [--m1-life D] [--ready-tier TIER] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
+#                  [--m1-life D] [--ready-tier TIER] [--copy-check-sql FILE --copy-check-sha256 SHA256
+#                  --copy-check-percent N] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
 #       The prepared copy at ten times on a new scratch instance, as one Job (run-job), each step
 #       timed in prepare.json: the tool's create from PART with the SHAPE flags and those that close
 #       the instance's log to statements and rows, read again on dispatch beside its settings (instance.json, its
@@ -1122,7 +1123,13 @@
 #       from the runner on the instance's DSN (neighbour-seed). Then prepare refuses to freeze a copy
 #       that holds a private project, naming it, or a limited member (loadgen copy -check-visibility
 #       public), as every replay without --probe would refuse its clones, and one on which the search
-#       upkeep's first count has not ended (common.sh upkeep_counted_check). Then VACUUM (FREEZE, ANALYZE) and
+#       upkeep's first count has not ended (common.sh upkeep_counted_check). Then, as the last read,
+#       --copy-check-sql FILE, a read-only file that prints ITEM|WHAT|OF|DIFFER lines of counts, once on
+#       dispatch in the SQL pod, with the psql variable percent at --copy-check-percent, 1 to 100
+#       (copy-check; prepare.json's copy_check: result, the file's sha256, percent, psql's exit and the
+#       lines, which prepare also prints). result is all_zero, not_zero where a DIFFER is above 0, or
+#       unchecked where the file failed or printed no such line. Neither of the two stops prepare. A file
+#       whose SHA-256 is not --copy-check-sha256 is refused. Then VACUUM (FREEZE, ANALYZE) and
 #       CHECKPOINT on dispatch in the SQL pod, which end the copy's build: its ready time is frozen_at,
 #       the copy server's now() read once the checkpoint has ended, which loadgen copy -mark-ready
 #       writes once into copy.json's ready_at (a ready_at already there stops prepare); loadgen
@@ -1796,7 +1803,7 @@
 #       --webhook-rates, --background-base, --hot-set-relations, --graph-kinds, --embed-query-delays, --production-answers,
 #       --neighbour-profile, prepare's and calibrate's --neighbour-schema, derive's and shape's
 #       --prepare-record, --production-flags, --public-projects, --accept-private-projects, --mark-sql,
-#       --guard-sql and --before-multiply-sql
+#       --guard-sql, --copy-check-sql and --before-multiply-sql
 #       (each of them, under keys
 #       before-multiply-sql, before-multiply-sql-2, ...) or recall's --instance-file, --command-file
 #       and --check-input (the last two each under its own name in a directory of its key), one
@@ -2463,6 +2470,8 @@ PREPARE_FILL_SQL="select case when done then 'done' when paused then 'paused' el
 # The functions that the fill of meaning_vectors runs, each with the md5 of its definition, and whether that fill is done. PostgreSQL
 # records no dependency for a body of plpgsql, so a function counts as called where its name stands before a parenthesis.
 PREPARE_FILL_RULES_SQL="with recursive f as materialized (select p.proname::text as bare, p.oid::regprocedure::text as name, pg_get_functiondef(p.oid) as def from pg_proc p join pg_language l on l.oid = p.prolang where p.pronamespace = 'public'::regnamespace and p.prokind in ('f', 'p') and l.lanname in ('sql', 'plpgsql')), called as (select * from f where bare = 'meaning_vectors_fill_batch' union select f.* from called c join f on c.def ~ ('\\m' || f.bare || '\\s*\\(')) select case (select done from public.meaning_vectors_fill) when true then 'done' else 'open' end || coalesce((select string_agg(';' || name || '=' || md5(def), '' order by name) from called), '')"
+# A check that hangs would hold the snapshot that VACUUM (FREEZE) waits for.
+PREPARE_COPY_CHECK_SQL="set default_transaction_read_only = on; set transaction_timeout = '4h'"
 PREPARE_SEARCH_BUILD_SQL="select (select count(*) from pg_locks l where l.locktype = 'advisory' and l.database = d.oid and l.objsubid = 1 and (l.classid::bigint << 32 | l.objid::bigint) = x'5352434849445842'::bigint), (select count(*) from pg_stat_progress_create_index p where p.datid = d.oid and p.relid = to_regclass('public.search_items')) from pg_database d where d.datname = current_database()"
 PREPARE_SEARCH_BUILD_START_RE='msg="dispatch: [^"]*(builds|building) (them|the search indexes) in the background'
 PREPARE_SEARCH_BUILD_END_RE='msg="dispatch: (built the search indexes in the background|another process built the search indexes)'
@@ -10723,7 +10732,7 @@ cmd_run_job() {
         ;;
       --mix | --schedule | --phase-mix | --headroom-mix | --mix-top-up | --search-profile | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
         --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
-        --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --production-flags | --public-projects | --accept-private-projects | --ci-backfill-check)
+        --mark-sql | --guard-sql | --copy-check-sql | --seed-manifest | --prepare-record | --production-flags | --public-projects | --accept-private-projects | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]} factor=""

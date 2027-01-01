@@ -699,7 +699,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix dump-key-secret dump-manifest-sha256 seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier copy-check-sql copy-check-sha256 copy-check-percent tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix dump-key-secret dump-manifest-sha256 seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -727,6 +727,7 @@ cmd_prepare() {
   [[ ${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT} =~ ^[1-9][0-9]*[mh]$ ]] &&
     (($(duration_seconds "${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT}") >= 1800)) ||
     die "prepare: --m1-life '${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT}' must be whole minutes or hours, at least 30m"
+  [ -z "${OPT[copy-check-sql]+given}${OPT[copy-check-sha256]+given}${OPT[copy-check-percent]+given}" ] || prepare_copy_check_opts
   if [ -n "${OPT[ready-tier]+given}" ]; then
     [ -n "${OPT[ready-tier]}" ] || die "prepare: --ready-tier '' names no tier"
     scratch_shape_check prepare set --tier "${OPT[ready-tier]}"
@@ -818,6 +819,8 @@ prepare_run() {
   prepare_databases
   [ -z "${OPT[neighbour-profile]:-}" ] || neighbour_seed "$name" dispatch "$COPY_DIR"
   copy_visibility_check prepare public "nothing was frozen"
+  PREPARE_COPY_CHECK=null
+  [ -z "${OPT[copy-check-sql]:-}" ] || prepare_copy_check "${OPT[copy-check-sql]}"
   scratch_freeze
   prepare_ready
   prepare_ship
@@ -876,6 +879,48 @@ prepare_mark() {
   # shellcheck disable=SC2016
   PREPARE_MARK=$(jq -cn --arg s "$(sha256sum <"${OPT[mark-sql]}" | cut -d' ' -f1)" --arg a "$at" --arg i "$name" '{sha256: $s, at: $a, instance: $i}') ||
     die "$what: recording the mark failed"
+}
+
+prepare_copy_check_opts() {
+  local file=${OPT[copy-check-sql]:-} want=${OPT[copy-check-sha256]:-} sum
+  [ -f "$file" ] || die "prepare: --copy-check-sql '$file' is not a file"
+  [[ $want =~ ^[0-9a-f]{64}$ ]] || die "prepare: --copy-check-sha256 '$want' is not a SHA-256"
+  sum=$(sha256sum <"$file") && sum=${sum%% *}
+  [ "$sum" = "$want" ] || die "prepare: --copy-check-sql '$file' has the SHA-256 $sum, not $want, so it is another text"
+  [[ ${OPT[copy-check-percent]:-} =~ ^([1-9][0-9]?|100)$ ]] ||
+    die "prepare: --copy-check-percent '${OPT[copy-check-percent]:-}' is not a whole number from 1 to 100"
+}
+
+# Nothing here stops prepare but a copy that is no longer this run's: the file tells of the copy's rows, and its reader decides.
+prepare_copy_check() {
+  local file=$1 what="prepare --copy-check-sql" log=$RUN_DIR/logs/sql-copy-check.log out=$RUN_DIR/copy-check.txt percent=${OPT[copy-check-percent]} started ended line rc=0
+  copy_guard "$what" ", so the SQL did not run; its message is above"
+  sql_pod_up "$what"
+  note "$what: psql -f copy-check.sql on database dispatch in the SQL pod $RESTORE_POD; log $log"
+  started=$(utc_ms)
+  : >"$out"
+  {
+    kube cp "$file" "$RESTORE_POD:/work/copy-check.sql" -c restore >/dev/null 2>"$log" &&
+      sql_pod_psql 15000 dispatch -q -v VERBOSITY=sqlstate -v "percent=$percent" -c "$PREPARE_COPY_CHECK_SQL" -f /work/copy-check.sql >"$out" 2>>"$log"
+  } || rc=$?
+  ended=$(utc_ms)
+  restore_delete
+  scratch_step copy-check "$started" "$ended"
+  # shellcheck disable=SC2016 # $s and the others are jq's variables
+  PREPARE_COPY_CHECK=$(jq -cRn --arg s "${OPT[copy-check-sha256]}" --argjson p "$percent" --argjson rc "$rc" '[inputs | select(. != "")] as $all
+    | [$all[] | capture("^(?<item>[^|]+)\\|(?<what>[^|]+)\\|(?<of>[0-9]+)\\|(?<differ>[0-9]+)$") | .of |= tonumber | .differ |= tonumber] as $lines
+    | {result: (if any($lines[]; .differ > 0) then "not_zero" elif $rc != 0 or $lines == [] then "unchecked" else "all_zero" end), sha256: $s, percent: $p, exit: $rc, lines: $lines, other_lines: (($all | length) - ($lines | length))}' "$out") ||
+    die "$what: recording the check's lines failed"
+  while IFS= read -r line; do note "$what: $line"; done < <(
+    # shellcheck disable=SC2016 # $why and the others are jq's variables
+    jq -r --arg why "$(tail -n 1 -- "$log")" '[.lines[] | select(.differ > 0)] as $bad | (.lines | length) as $n
+      | (.lines[] | "\(.item): \(.what): \(.differ) of \(.of)"),
+        (if .other_lines > 0 then "\(.other_lines) of its lines \(if .other_lines == 1 then "is" else "are" end) not ITEM|WHAT|OF|DIFFER and \(if .other_lines == 1 then "is" else "are" end) not repeated here" else empty end),
+        (if .exit != 0 then "psql ended with \(.exit) (\($why)), so the copy is NOT CHECKED TO THE END; prepare goes on"
+         elif $n == 0 then "the file printed no such line, so the copy is NOT CHECKED; prepare goes on" else empty end),
+        (if $bad != [] then "\($bad | length) of \($n) lines are NOT 0: \($bad | map("\(.item): \(.what) (\(.differ) of \(.of))") | join("; ")); prepare goes on"
+         elif .exit == 0 and $n > 0 then "each of the \($n) lines is 0" else empty end)' <<<"$PREPARE_COPY_CHECK"
+  )
 }
 
 prepare_guard_run() {
@@ -1733,7 +1778,7 @@ prepare_ship() {
     --slurpfile mark <(printf '%s\n' "$PREPARE_MARK") --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" \
     --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" --arg sn "$PREPARE_SEARCH_NEXT" --arg so "$PREPARE_SEARCH_OLD" \
     --arg m1 "$PREPARE_M1_DELETE_AFTER" --slurpfile sb <(printf '%s\n' "$PREPARE_SEARCH_BUILD") \
-    --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") --argjson fc "$PREPARE_FIRST_COUNT" '
+    --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") --argjson fc "$PREPARE_FIRST_COUNT" --argjson cc "$PREPARE_COPY_CHECK" '
     def one($name): if length == 1 then .[0] else error($name + " must contain one JSON document") end;
     ($i | one("instance.json")) as $i | ($state | one("state.json")) as $state
     | ($steps | one("SCRATCH_STEPS")) as $steps | ($fx | one("PREPARE_SEED_FIXTURE")) as $fx
@@ -1750,7 +1795,7 @@ prepare_ship() {
       build_started_at: ($state.restore.build_started_at | tostring), graph_build_timeout: $t, m1_delete_after: $m1,
       disk: $disk, before_multiply: $before, settings: $settings, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
       databases_before_neighbours: $dbs, search_items_search: (if $si == "" then null else $si end),
-      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib, search_upkeep_count: $fc}' >"$RUN_DIR/prepare.json" ||
+      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib, search_upkeep_count: $fc, copy_check: $cc}' >"$RUN_DIR/prepare.json" ||
     die "prepare: writing $RUN_DIR/prepare.json failed"
   runner_put "$RUN_DIR/instance.json" "$COPY_DIR/instance.json"
   runner_put "$RUN_DIR/prepare.json" "$COPY_DIR/prepare.json"
