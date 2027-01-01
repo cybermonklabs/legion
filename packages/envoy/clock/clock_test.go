@@ -56,28 +56,29 @@ func TestOutlastGoesOnForTheBoundAndEndsWithItsParentsCause(t *testing.T) {
 	}
 }
 
-func TestOutlastShowsItsParentsDeadlineLaterByTheBound(t *testing.T) {
+func TestOutlastPassesItsParentsDeadlineByTheBoundAndEndsAsItsParentDid(t *testing.T) {
 	t.Parallel()
 	const bound = time.Minute
-	ends := time.Now().Add(time.Hour)
-	bounded, cancel := context.WithDeadline(context.Background(), ends)
-	defer cancel()
-	for _, row := range []struct {
-		name   string
-		parent context.Context
-		want   time.Time
-	}{
-		{"a parent with a deadline", bounded, ends.Add(bound)},
-		{"a parent with none", context.Background(), time.Time{}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			longer, _, release := clock.Outlast(clock.Real(), row.parent, bound)
-			defer release()
-			if got, has := longer.Deadline(); has == row.want.IsZero() || !got.Equal(row.want) {
-				t.Errorf("the longer context's deadline is %v (has one: %t), want %v", got, has, row.want)
-			}
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		parent, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		ends, _ := parent.Deadline()
+		longer, _, release := clock.Outlast(clock.Real(), parent, bound)
+		defer release()
+		if got, has := longer.Deadline(); !has || !got.Equal(ends.Add(bound)) {
+			t.Errorf("the longer context's deadline is %v (has one: %t), want its parent's %v and the bound", got, has, ends)
+		}
+		time.Sleep(time.Hour + bound - time.Nanosecond)
+		synctest.Wait()
+		if parent.Err() == nil || longer.Err() != nil {
+			t.Fatalf("just before its bound the longer context reads %v and its parent %v, want only the parent ended", longer.Err(), parent.Err())
+		}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if err := longer.Err(); err != context.DeadlineExceeded {
+			t.Fatalf("the longer context ended with %v, want its parent's %v", err, parent.Err())
+		}
+	})
 }
 
 func TestOutlastBeginsItsBoundOnceAndNeverAfterItsRelease(t *testing.T) {
