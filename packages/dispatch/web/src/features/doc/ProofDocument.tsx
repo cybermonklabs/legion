@@ -1736,6 +1736,7 @@ export function ProofDocument({
             asks={blockAsks}
             createdAt={versions.find((item) => item.number === version)?.created_at}
             definePlace={definePlace}
+            factsInHeader={page && owner.kind === "document"}
             highlight={highlight}
             issueKey={artifact.issue_key}
             keyScope={page ? "document" : "inbox"}

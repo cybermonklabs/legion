@@ -10,7 +10,7 @@ import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { pickNamed } from "../../__tests__/list-picks";
+import { openList, pickNamed, rows } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -21,6 +21,7 @@ import type { Artifact, GraphEdge, Subscriber, Version } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
+import { stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
 import { DocumentPage } from "./DocumentPage";
@@ -65,14 +66,17 @@ const artifact: Artifact = {
   ],
 };
 
-function renderDocumentPage(beside: ReactNode = null) {
+function renderDocumentPage(
+  beside: ReactNode = null,
+  address = "/projects/CORE/documents/design-notes"
+) {
   const runtime = fakeDocumentRuntime({ text: "# Design notes" });
   const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
-    <MemoryRouter initialEntries={["/projects/CORE/documents/design-notes"]}>
+    <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={queryClient}>
         <DocumentRuntime.Provider value={runtime.runtime}>
           <MarginProvider>
@@ -81,6 +85,7 @@ function renderDocumentPage(beside: ReactNode = null) {
             <main>
               <Routes>
                 <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
+                <Route element={<DocumentPage />} path="/agents/:sessionId/artifacts/:slug" />
               </Routes>
             </main>
           </MarginProvider>
@@ -737,5 +742,289 @@ test("the header's Name version takes the focus back from its dialog cancelled w
     queryClient.clear();
     createArtifactVersion.mockRestore();
     for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+const day = (number: number) => `2026-09-${String(number).padStart(2, "0")}T00:00:00Z`;
+
+function savedVersion(number: number, fields: Partial<Version> = {}): Version {
+  return {
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: day(number),
+    named: false,
+    number,
+    summary: null,
+    ...fields,
+  };
+}
+
+const agentFile: Artifact = {
+  ...artifact,
+  id: "file-1",
+  kind: "image",
+  name: "search-runs.png",
+  ref_key: "agent/search-runs-png",
+  session_id: "ses-1",
+  slug: "search-runs-png",
+  versions: [10, 20, 30].map((size, index) =>
+    savedVersion(index + 1, {
+      mime: "image/png",
+      sha256: `${index + 1}${"ab".repeat(31)}c`,
+      size,
+    })
+  ),
+};
+
+const AGENT_FILE = "/agents/ses-1/artifacts/search-runs-png";
+
+function agentFileReads() {
+  return [
+    spyOn(api, "getAgentArtifact").mockResolvedValue(agentFile),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
+  ];
+}
+
+const inHeader = () => within(screen.getByTestId("artifact-header"));
+
+for (const { address, shown } of [
+  { address: AGENT_FILE, shown: 3 },
+  { address: `${AGENT_FILE}?v=2`, shown: 2 },
+]) {
+  test(`an agent's file at ${address} shows version ${shown} with its facts and its download at the top`, async () => {
+    const mocks = agentFileReads();
+    const { queryClient, view } = renderDocumentPage(null, address);
+
+    try {
+      await screen.findByRole("img", { name: `search-runs.png version ${shown}` });
+      expect(inHeader().getByRole("heading", { name: "search-runs.png" })).toBeVisible();
+      expect(inHeader().getByText("Agent")).toBeVisible();
+      const header = screen.getByTestId("artifact-header").textContent;
+      expect(header).toContain(`${shown}0 B · Version ${shown} uploaded `);
+      expect(header).toContain(`SHA-256 ${shown}abababa…`);
+      expect(inHeader().getByRole("link", { name: "Download" })).toHaveAttribute(
+        "href",
+        `/api/v1/artifacts/file-1/versions/${shown}?download=true`
+      );
+      expect(screen.queryByRole("heading", { name: "Versions" })).toBeNull();
+      expect(screen.getAllByRole("link", { name: /^Download/u })).toHaveLength(1);
+      expect(screen.getAllByRole("region", { name: "Referenced by" })).toHaveLength(1);
+      expect(document.title).toBe("search-runs.png · Dispatch");
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      for (const mock of mocks) mock.mockRestore();
+    }
+  });
+}
+
+test("an agent's file compares two versions of which neither is the newest, and offers no live text", async () => {
+  const user = userEvent.setup();
+  const mocks = agentFileReads();
+  const { queryClient, view } = renderDocumentPage(null, AGENT_FILE);
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Compare" }));
+    expect(screen.queryByRole("img", { name: "search-runs.png version 3" })).toBeNull();
+    const from = await openList(user, "Compare search-runs.png from");
+    await user.click(within(from).getByRole("option", { name: /^Version 1,/u }));
+    const to = await openList(user, "Compare search-runs.png to");
+    expect(within(to).queryByRole("option", { name: "Current" })).toBeNull();
+    await user.click(within(to).getByRole("option", { name: /^Version 2,/u }));
+    const compared = screen.getByRole("region", { name: "Blob version comparison" }).textContent;
+    expect(compared).toContain("From · Version 110 BSHA-256 1ab");
+    expect(compared).toContain("To · Version 220 BSHA-256 2ab");
+
+    await user.click(screen.getByRole("button", { name: "Close comparison" }));
+    expect(screen.getByRole("img", { name: "search-runs.png version 3" })).toBeVisible();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+test("an agent's file the reader may not see, and an address no file can have, each lead back to the agents", async () => {
+  const getAgentArtifact = spyOn(api, "getAgentArtifact").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "not found" })
+  );
+
+  try {
+    for (const { address, heading } of [
+      { address: AGENT_FILE, heading: "Artifact not found" },
+      { address: `${AGENT_FILE}?v=newest`, heading: "Page not found" },
+    ]) {
+      const { queryClient, view } = renderDocumentPage(null, address);
+      await screen.findByRole("heading", { name: heading });
+      expect(screen.getByRole("link", { name: "Back to agents" })).toHaveAttribute(
+        "href",
+        "/agents"
+      );
+      view.unmount();
+      queryClient.clear();
+    }
+    expect(getAgentArtifact).toHaveBeenCalledTimes(1);
+  } finally {
+    getAgentArtifact.mockRestore();
+  }
+});
+
+const fourVersions: Artifact = {
+  ...artifact,
+  versions: [
+    savedVersion(1, { size: 11 }),
+    savedVersion(2, { named: true, size: 12, summary: "First draft" }),
+    savedVersion(3, { size: 13 }),
+    savedVersion(4, { sha256: "d0c", size: 14 }),
+  ],
+};
+
+const liveText = {
+  markdown: "Use Postgres\n",
+  version: 4,
+  unsettled: true,
+  token: "sha256:design-notes",
+};
+
+function documentReads() {
+  return [
+    spyOn(api, "getProjectArtifact").mockResolvedValue(fourVersions),
+    spyOn(api, "getArtifact").mockResolvedValue(fourVersions),
+    spyOn(api, "getArtifactSubscribers").mockResolvedValue([]),
+    spyOn(api, "getArtifactText").mockResolvedValue(liveText),
+    spyOn(api, "getArtifactVersion").mockImplementation(async (_id, number) => ({
+      ...savedVersion(Number(number)),
+      markdown: number === 1 ? "Use SQLite\n" : "Use MySQL\n",
+    })),
+  ];
+}
+
+test("a project's document compares a version with its current text, and the editor's read of that text stays whole", async () => {
+  const user = userEvent.setup();
+  const mocks = documentReads();
+  const { queryClient, runtime, view } = renderDocumentPage();
+
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    const header = screen.getByTestId("artifact-header");
+    expect(header.textContent).toContain("14 B · Version 4 saved ");
+    expect(header.textContent).not.toContain("SHA-256");
+    expect(inHeader().getByRole("link", { name: "Download" })).toHaveAttribute(
+      "href",
+      "/api/v1/artifacts/artifact-1/versions/4?download=true"
+    );
+
+    await user.click(inHeader().getByRole("button", { name: "Compare" }));
+    expect(screen.queryByRole("textbox", { name: "Document editor" })).toBeNull();
+    const from = await openList(user, "Compare Design notes from");
+    await user.click(within(from).getByRole("option", { name: "All versions (4)" }));
+    await user.click(within(from).getByRole("option", { name: /^Version 1,/u }));
+    const changes = await screen.findByTestId("change-view");
+    expect(changes.querySelector("del")?.textContent).toBe("SQLite");
+    expect(changes.querySelector("ins")?.textContent).toBe("Postgres");
+    expect(queryClient.getQueryData<unknown>(["artifact", "artifact-1", "text"])).toEqual(liveText);
+
+    await user.click(inHeader().getByRole("button", { name: "Name version" }));
+    const naming = await screen.findByRole("dialog", { name: "Name this version" });
+    expect(naming).toBeVisible();
+    await user.click(within(naming).getByRole("button", { name: "Cancel" }));
+
+    await user.click(await inHeader().findByRole("button", { name: "Close comparison" }));
+    expect(await screen.findByRole("textbox", { name: "Document editor" })).toBeVisible();
+
+    await user.click(inHeader().getByRole("button", { name: "Compare" }));
+    const version = await openList(user, "Version");
+    await user.click(within(version).getByRole("option", { name: /^Version 2 /u }));
+    expect(await screen.findByTestId("version-view")).toBeVisible();
+    const current = await openList(user, "Version");
+    await user.click(within(current).getByRole("option", { name: "Current" }));
+    expect(await screen.findByRole("textbox", { name: "Document editor" })).toBeVisible();
+    expect(runtime.connections).toHaveLength(1);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+test("the Version menu lists the named versions, and the rest on a press of All versions or for a search", async () => {
+  const user = userEvent.setup();
+  const mocks = documentReads();
+  const { queryClient, runtime, view } = renderDocumentPage();
+  const numbers = (list: HTMLElement) =>
+    rows(list).map((row) => row.match(/Current|Version \d|All versions \(\d\)/u)?.[0]);
+
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    const list = await openList(user, "Version");
+    expect(numbers(list)).toEqual(["Current", "Version 2", "All versions (4)"]);
+    expect(
+      within(list).getByRole("option", { name: /^Version 2 — First draft, .+ ago$/u })
+    ).toBeVisible();
+    await user.keyboard("3");
+    expect(numbers(list)).toEqual(["Version 3"]);
+    await user.keyboard("{Backspace}");
+    expect(numbers(list)).toEqual(["Current", "Version 2", "All versions (4)"]);
+    await user.keyboard("{ArrowUp}{Enter}");
+    expect(screen.getByRole("combobox", { name: "Search versions" })).toHaveFocus();
+    expect(numbers(list)).toEqual(["Current", "Version 2", "Version 4", "Version 3", "Version 1"]);
+    await user.click(within(list).getByRole("option", { name: /^Version 1,/u }));
+    await waitFor(() =>
+      expect(screen.getByTestId("artifact-header").textContent).toContain("Version 1 saved ")
+    );
+    expect(screen.queryByRole("button", { name: "Diff vs current" })).toBeNull();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+test("on a phone the header's menu holds the acts, and Correct title gives the focus back to it", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = stubViewport(390);
+  const mocks = documentReads();
+  const { queryClient, runtime, view } = renderDocumentPage(
+    <Link to="/projects/CORE/documents/other-notes">other notes</Link>
+  );
+  const more = () => inHeader().getByRole("button", { name: "More" });
+
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    await user.click(more());
+    const acts = screen.getAllByRole("menuitem").map((item) => item.textContent);
+    expect(acts).toEqual(["Download", "Compare", "Correct title", "Name version"]);
+
+    await user.click(screen.getByRole("menuitem", { name: "Correct title" }));
+    const title = screen.getByRole("textbox", { name: "Title" });
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(title).toHaveValue("Design notes");
+    await user.type(title, " two");
+    await user.click(more());
+    expect(screen.queryByRole("menuitem", { name: "Correct title" })).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(title).toHaveValue("Design notes two");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(more()).toHaveFocus());
+
+    await user.keyboard("{Enter}");
+    await user.click(await screen.findByRole("menuitem", { name: "Correct title" }));
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Design notes");
+    queryClient.setQueryData(["artifact-ref", "CORE/other-notes"], {
+      ...fourVersions,
+      id: "artifact-2",
+      name: "Other notes",
+      slug: "other-notes",
+    });
+    await user.click(screen.getByRole("link", { name: "other notes" }));
+    await screen.findByRole("heading", { name: "Other notes" });
+    expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+    restoreViewport();
   }
 });

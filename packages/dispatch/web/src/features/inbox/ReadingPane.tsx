@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import { type ComparedRead, comparedTexts, isText } from "../../api/artifact-version";
-import { api, isReadRefusal } from "../../api/client";
+import { isReadRefusal } from "../../api/client";
 import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -25,7 +25,7 @@ import type { ApprovalFootPress } from "../ask-body/AskBody";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
-import { liveTextQueryOptions } from "../doc/live-text";
+import { liveTextQueryOptions, versionRead } from "../doc/live-text";
 import { ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
@@ -335,19 +335,6 @@ function useApprovedMark(
     retry: () => void reviews.refetch(),
     retrying: reviews.isFetching,
   };
-}
-
-function versionRead(artifactId: string, version: number | undefined, enabled: boolean) {
-  return queryOptions({
-    enabled: enabled && version !== undefined,
-    queryFn: () => {
-      if (version === undefined) {
-        throw new Error("A version read needs the version to read.");
-      }
-      return api.getArtifactVersion(artifactId, version);
-    },
-    queryKey: ["artifact", artifactId, "version", version],
-  });
 }
 
 function ApprovalBody({

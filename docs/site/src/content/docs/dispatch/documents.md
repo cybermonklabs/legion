@@ -92,12 +92,24 @@ controls at the end of the Spec view's row of view buttons work with them:
 - **Diff vs current** appears while you read an older version, and shows how it differs from the
   current text.
 
-Other documents carry the same controls in their header.
+An issue's other documents carry the same controls in their header.
+
+A project's document and a file that an agent saved open on one kind of page. Its header says how
+big the version you read is and when it was saved, and has these controls:
+
+- **Version** lists the versions that have a name, each with its date. **All versions** adds the
+  ones without a name. While none has a name, the list holds them all.
+- **Download** saves the version you read.
+- **Compare** shows what changed from one version to another. For a document, **To** also offers
+  **Current**, the text as it is now. For a file, Dispatch compares the size and the SHA-256 alone.
+
+On a phone, **Download** and **Compare** are in the header's **More** menu (`⋯`), with a document's
+**Correct title** and **Name version**.
 
 Every version records how big it is stored: a document's markdown in bytes, as a file's are. The
 issue's Artifacts tab and the project's Documents tab show each document's latest size beside its
-kind, and a document's version list shows every version's, so you can find a document close to
-the 1 MiB limit without opening it.
+kind, so you can find a document close to the 1 MiB limit without opening it. The version list
+under an issue's document shows every version's size.
 
 ## A document that no longer opens: "document is outside the Proof schema"
 
@@ -120,10 +132,12 @@ A person decides this, because the upload replaces the whole document:
   and the upload would replace good text without asking.
 - Choose the newest version that is whole. In a damaged table one row is short.
 
-**In the web page,** for a document other than a spec: open it, choose **Show all versions** where
-some versions have no name, look at the newest ones under **Version**, and choose **Download
-version** for the one you want. Then choose **Upload** under the message, pick the file, and choose
-**Upload** again: the first one only opens the choice of a file.
+**In the web page,** for a document other than a spec: open it, look at the newest versions under
+**Version**, and save the one you want. Under an issue's document, choose **Download version** in the
+list, after **Show all versions** where some versions have no name. On a project's document, choose
+**Download** while the page shows that version, then choose **Current** under **Version**. Then choose
+**Upload** under the message, pick the file, and choose **Upload** again: the first one only opens
+the choice of a file.
 
 **With commands,** also for a spec, whose slug is `spec` and whose file name is `spec.md`:
 

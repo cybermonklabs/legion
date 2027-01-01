@@ -196,8 +196,6 @@ test("a picture pasted into a direct message on the Agents page shows inline and
     await page.goto(pagePath ?? "");
     await expect(page.getByRole("heading", { name: "shot.png" })).toBeVisible();
     await expect(page.getByRole("img", { name: "shot.png version 1" })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Versions for shot.png" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Download version 1" }).first()).toBeVisible();
   } finally {
     await alice.close();
   }

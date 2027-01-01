@@ -3,7 +3,6 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { comparedTexts } from "../../api/artifact-version";
-import { api } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -18,10 +17,12 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ChangeView } from "../doc/ChangeView";
+import { liveTextQueryOptions, versionRead } from "../doc/live-text";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
-import { versionLabel, versionsNewestFirst } from "./ArtifactHeader";
+import { versionsNewestFirst } from "./ArtifactHeader";
 import { formatArtifactBytes } from "./file-words";
+import { versionLabel } from "./VersionMenu";
 import { artifactVersionUrl } from "./version-address";
 
 function BlobVersionComparison({ after, before }: { after: Version; before: Version }): ReactNode {
@@ -55,6 +56,47 @@ function BlobVersionComparison({ after, before }: { after: Version; before: Vers
       </div>
       {identical ? <p className={`text-sm ${textMutedOnSurface}`}>Identical blobs.</p> : null}
     </section>
+  );
+}
+
+export function ComparedVersions({
+  after,
+  artifact,
+  before,
+  versions,
+}: {
+  readonly after: number | "current" | undefined;
+  readonly artifact: Artifact;
+  readonly before: number | undefined;
+  readonly versions: readonly Version[];
+}): ReactNode {
+  const isDoc = artifact.kind === "doc";
+  const beforeRead = useQuery(versionRead(artifact.id, before, isDoc));
+  const afterRead = useQuery(
+    versionRead(artifact.id, after === "current" ? undefined : after, isDoc)
+  );
+  const currentText = useQuery({
+    ...liveTextQueryOptions(artifact.id),
+    enabled: isDoc && after === "current",
+    staleTime: 0,
+  });
+
+  if (!isDoc) {
+    const beforeFile = versions.find(({ number }) => number === before);
+    const afterFile = versions.find(({ number }) => number === after);
+    return beforeFile !== undefined && afterFile !== undefined ? (
+      <BlobVersionComparison after={afterFile} before={beforeFile} />
+    ) : (
+      <p className={`text-sm ${textMutedOnSurface}`}>Select two versions to compare.</p>
+    );
+  }
+  const compared = comparedTexts(beforeRead, after === "current" ? currentText : afterRead);
+  return compared === "failed" ? (
+    <p className={`text-sm ${dangerText}`}>Could not load versions to compare.</p>
+  ) : compared === "loading" ? (
+    <p className={`text-sm ${textMutedOnSurface}`}>Loading versions to compare…</p>
+  ) : (
+    <ChangeView after={compared.after} before={compared.before} />
   );
 }
 
@@ -107,19 +149,6 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
   const [after, setAfter] = useState<number | undefined>();
   const beforeVersion = before ?? beforeDefault;
   const afterVersion = after ?? afterDefault;
-  const beforeContent = useQuery({
-    enabled: compareOpen && artifact.kind === "doc" && beforeVersion !== undefined,
-    queryKey: ["artifact", artifact.id, "version", beforeVersion],
-    queryFn: () => api.getArtifactVersion(artifact.id, beforeVersion ?? 0),
-  });
-  const afterContent = useQuery({
-    enabled: compareOpen && artifact.kind === "doc" && afterVersion !== undefined,
-    queryKey: ["artifact", artifact.id, "version", afterVersion],
-    queryFn: () => api.getArtifactVersion(artifact.id, afterVersion ?? 0),
-  });
-  const beforeBlob = versions.find((version) => version.number === beforeVersion);
-  const afterBlob = versions.find((version) => version.number === afterVersion);
-  const compared = comparedTexts(beforeContent, afterContent);
 
   return (
     <div className="space-y-4">
@@ -190,19 +219,12 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                   versions={versions}
                 />
               </div>
-              {artifact.kind === "doc" ? (
-                compared === "failed" ? (
-                  <p className={`text-sm ${dangerText}`}>Could not load versions to compare.</p>
-                ) : compared === "loading" ? (
-                  <p className={`text-sm ${textMutedOnSurface}`}>Loading versions to compare…</p>
-                ) : (
-                  <ChangeView after={compared.after} before={compared.before} />
-                )
-              ) : beforeBlob !== undefined && afterBlob !== undefined ? (
-                <BlobVersionComparison after={afterBlob} before={beforeBlob} />
-              ) : (
-                <p className={`text-sm ${textMutedOnSurface}`}>Select two versions to compare.</p>
-              )}
+              <ComparedVersions
+                after={afterVersion}
+                artifact={artifact}
+                before={beforeVersion}
+                versions={versions}
+              />
             </>
           ) : null}
         </section>

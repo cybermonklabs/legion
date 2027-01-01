@@ -14,6 +14,19 @@ export const liveTextQueryOptions = (artifactId: string) =>
     queryFn: () => api.getArtifactText(artifactId),
   });
 
+export function versionRead(artifactId: string, version: number | undefined, enabled: boolean) {
+  return queryOptions({
+    enabled: enabled && version !== undefined,
+    queryFn: () => {
+      if (version === undefined) {
+        throw new Error("A version read needs the version to read.");
+      }
+      return api.getArtifactVersion(artifactId, version);
+    },
+    queryKey: ["artifact", artifactId, "version", version],
+  });
+}
+
 export async function readLiveTextAnew(
   queryClient: QueryClient,
   artifactId: string

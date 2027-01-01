@@ -887,8 +887,12 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "spec-version-summary",
   },
   {
-    files: ["packages/dispatch/web/src/features/artifacts/ArtifactHeader.tsx"],
-    reach: "/issues/<ISSUE>/artifacts/<SLUG>, a version's label",
+    files: [
+      "packages/dispatch/web/src/features/artifacts/ArtifactHeader.tsx",
+      "packages/dispatch/web/src/features/artifacts/VersionMenu.tsx",
+    ],
+    reach:
+      "/issues/<ISSUE>/artifacts/<SLUG>, /projects/<PROJECT>/documents/<SLUG> and /agents/<SESSION>/artifacts/<SLUG>, a version's label",
     reason: `A version's summary names the version it was given to. ${ONE_LINE_FIELD_REASON}`,
     record: false,
     rendered: false,
@@ -1291,7 +1295,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "document-page-title",
   },
   {
-    files: ["packages/dispatch/web/src/features/artifacts/AgentArtifactPage.tsx"],
+    files: ["packages/dispatch/web/src/features/document/DocumentPage.tsx"],
     reach: "/agents/<SESSION>/artifacts/<SLUG>, the browser's title bar",
     reason: `${NO_MARKUP_REASON} The title bar holds an artifact's name.`,
     record: false,

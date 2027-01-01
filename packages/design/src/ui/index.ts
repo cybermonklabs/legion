@@ -1,5 +1,11 @@
 export { Badge } from "./Badge";
-export { Button, type ButtonProps, type ButtonVariant, type InlineButtonProps } from "./Button";
+export {
+  Button,
+  type ButtonProps,
+  type ButtonVariant,
+  COMPACT_SECONDARY,
+  type InlineButtonProps,
+} from "./Button";
 export { LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
