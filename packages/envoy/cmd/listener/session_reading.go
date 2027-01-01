@@ -158,6 +158,8 @@ func writeRecordedSession(ctx context.Context, w http.ResponseWriter, d *listene
 
 const listProbeConcurrency = 128
 
+const unregisteredListTimeout = 3 * connectionProbeTimeout
+
 func probeEach[T any](ctx context.Context, sessions []T, probe func(ctx context.Context, each T) (relayProbe, error)) ([]relayProbe, []error) {
 	heard, errs := make([]relayProbe, len(sessions)), make([]error, len(sessions))
 	var probes errgroup.Group

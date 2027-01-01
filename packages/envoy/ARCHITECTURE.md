@@ -3348,6 +3348,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A session whose entry stands is never `stopped`, and Dispatch's issue claim, which reads the registry read, reads that probe too.
   Where the private-project rule can hide a session, an unopened Legion registry is an unread agent entry, not evidence that the session has none.
   The list bounds its agent-entry reads separately from its relay probes, so an unanswered candidate cannot consume the probe time of a candidate whose entry was judged.
+  After the probes it reads the entry of each session that it would list once more, since the agent's project can have turned private meanwhile, or the agent can have been recorded only then, and that reading has a second of its own too.
 
 - While the deployed stream captures a key's lookup lane through all of its attempts, a send that names its `idempotency_key` takes one message id for its copy and every hand-off of it, and its retry asks the stream what that id stored before any probe or decision (`bus.Client.StoredUnderID`, `lookUpKeyedRepeat`), so the send attempts of that key choose no second destination.
   That lookup is a publish that the stream refuses and a core subscriber of its lane still receives, so a program with the hosts' shared NATS login (`natsgrant.Host`) can store a message under the id before the send does, and every retry is then answered `503`: every other login that receives the lookup is a listener's own (`natsgrant.ListenerHost`), so the gap goes when the shared login is retired.

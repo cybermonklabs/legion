@@ -1546,6 +1546,8 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			result = append(result, info)
 		}
 		if unregistered {
+			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBound(unregisteredListTimeout))
+			defer cancel()
 			if result, err = listedWithoutEntry(ctx, d, records, hold, rolesOf, query, gone, result); err != nil {
 				writeListedWithoutEntryError(w, err)
 				return
