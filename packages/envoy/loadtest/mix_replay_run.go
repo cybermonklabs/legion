@@ -248,6 +248,7 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: st.newPacer()}
 	d := newMixDrawer(mr.setup, mr.setup.sessionIDs(), st.nonce, func() int64 { return st.marker.Add(1) })
 	one := newOneProjectDrawer(mr.setup, mr.setup.sessionIDs(), st.nonce)
+	one.phrases = d.phrases
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
@@ -451,6 +452,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	if !in {
 		return
 	}
+	mr.search.answered(req.search, res)
 	if req.entry.Family == familySearch && res.err == nil && res.status/100 == 2 {
 		c := mr.counts[req.entry.Name]
 		switch found, listed := searchItemsFound(res.body); {

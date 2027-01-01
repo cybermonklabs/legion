@@ -46,7 +46,7 @@ func readSearchPoolFile(path, copySHA, profileSHA string) (*searchPools, error) 
 }
 
 func runSearchPrepare(args []string) error {
-	fs := newCommandFlagSet("search-prepare", "-profile FILE -copy FILE -pg-file FILE -out FILE -plan-dir DIR", "Picks the words and issue keys of a copy that a replay's searches draw from, before any load, and writes the\n"+
+	fs := newCommandFlagSet("search-prepare", "-profile FILE -copy FILE -pg-file FILE -out FILE -plan-dir DIR", "Picks the words, phrases and issue keys of a copy that a replay's searches draw from, before any load, and writes the\n"+
 		"share of the profile's searches that the copy cannot supply to search-plan.json. A file of this copy and profile is used again.")
 	profile := fs.String("profile", "", "the search profile, as -search-profile of loadgen run (required)")
 	copyPath := fs.String("copy", "", "the copy record, copy.json of loadgen copy (required)")

@@ -88,6 +88,7 @@ _SEARCH_CASES = [
     "TestSearchPlanWithNoCopyCountsWhatTheProfileAsks",
     "TestSearchRecordSaysWhenItsPoolsWereMade",
     "TestSearchPrepareReusesOnlyTheSameCopyAndProfile",
+    "TestTheServerReadsAQuotedSearchAsAPhrase",
 ]
 
 _SEARCH_POOL_CASES = [
@@ -96,6 +97,16 @@ _SEARCH_POOL_CASES = [
     "TestSearchPoolsCountTheItemsWhereTheKeptCountsAreNotComplete",
     "TestSearchPoolsPreparationGrowth",
     "TestSearchPoolsWeighEachIssueAndHoldNoProbeOrLongWord",
+]
+
+_SEARCH_QUOTE_CASES = [
+    "TestQuotedSearchesTakeTheirShareOfEachScope",
+    "TestAProfileWhoseQuotesDoNotAddUpIsRefused",
+    "TestAPhraseIsSentAgainOnlyOnceItsPoolIsSpent",
+    "TestTheReceiptSetsSearchesWithQuotesApart",
+    "TestAProfileWithoutQuotesSendsNoneAndTheRecordSaysSo",
+    "TestThePhrasesOfACopy",
+    "TestTheControlPhrasesAreCountedAndNotSent",
 ]
 
 _SEED_CASES = [
@@ -268,6 +279,7 @@ _PART_CASES = (
     _MIX_TARGET_IDENTITY_CASES +
     _SEARCH_CASES +
     _SEARCH_POOL_CASES +
+    _SEARCH_QUOTE_CASES +
     _SEED_CASES +
     _EVERY_READ_CASES +
     _SEED_PHASE_CASES +
@@ -681,6 +693,7 @@ go_library(
         "search_pool_file.go",
         "search_pools.go",
         "search_profile.go",
+        "search_quotes.go",
         "search_read.go",
         "search_record.go",
         "search_recounts.go",
@@ -720,6 +733,7 @@ go_library(
         "shapes_connection_memory.go",
         "shapes_disk_reads.go",
         "shapes_neighbour_hours.go",
+        "shapes_phrase_lists.go",
         "shapes_production_flags.go",
         "shapes_report.go",
         "sizing.go",
@@ -3395,6 +3409,7 @@ go_test(
 # gazelle:exclude search_kind_test.go
 # gazelle:exclude search_pool_file_test.go
 # gazelle:exclude search_prepare_test.go
+# gazelle:exclude search_quotes_test.go
 # gazelle:exclude search_replacement_test.go
 # gazelle:exclude search_replica_test.go
 # gazelle:exclude search_words_test.go
@@ -3469,6 +3484,7 @@ go_test(
         "search_kind_test.go",
         "search_pool_file_test.go",
         "search_prepare_test.go",
+        "search_quotes_test.go",
         "search_replacement_test.go",
         "search_replica_test.go",
         "search_words_test.go",
@@ -3750,6 +3766,16 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_SEARCH_POOL_CASES),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_search_quotes_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_SEARCH_QUOTE_CASES),
     ],
 )
 
@@ -5118,6 +5144,7 @@ go_test(
 # gazelle:exclude shapeprice_test.go
 # gazelle:exclude shapes_connection_memory_test.go
 # gazelle:exclude shapes_neighbour_hours_test.go
+# gazelle:exclude shapes_phrase_lists_test.go
 # gazelle:exclude shapes_report_test.go
 # gazelle:exclude shapes_start_tables_test.go
 # keep
@@ -5149,6 +5176,7 @@ go_test(
         "shapeprice_test.go",
         "shapes_connection_memory_test.go",
         "shapes_neighbour_hours_test.go",
+        "shapes_phrase_lists_test.go",
         "shapes_report_fixture_test.go",
         "shapes_report_test.go",
         "shapes_start_tables_test.go",
