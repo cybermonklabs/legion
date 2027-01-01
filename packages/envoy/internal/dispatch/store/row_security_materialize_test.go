@@ -42,8 +42,8 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
 		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
 		"20270101140200_comment_act_tables":  RowSecurityCommentActTablesSQL,
-		"20270101150000_messages_left": func() (string, error) {
-			held, err := os.ReadFile("migrations/20270101150000_messages_left.up.sql")
+		"20270101200000_messages_left": func() (string, error) {
+			held, err := os.ReadFile("migrations/20270101200000_messages_left.up.sql")
 			if err != nil {
 				return "", err
 			}
@@ -51,7 +51,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			rules, err := RowSecurityMessagesLeftSQL()
 			return byHand + rules, err
 		},
-		"20270101150002_messages_left_triggers": RowSecurityMessagesLeftTriggersSQL,
+		"20270101200002_messages_left_triggers": RowSecurityMessagesLeftTriggersSQL,
 	} {
 		sql, err := render()
 		if err != nil {
