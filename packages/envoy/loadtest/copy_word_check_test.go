@@ -100,6 +100,32 @@ func TestCopyFillsBuildNoIndexOverARowUpdatedInPlace(t *testing.T) {
 	}
 }
 
+// A release can set the statistics of an index's column, which pg_get_indexdef leaves out.
+func TestCopyFillsKeepTheStatisticsOfAnIndexColumn(t *testing.T) {
+	t.Parallel()
+	db := openWordCheckFixture(t)
+	fillFixtureExec(t, db, `create function public.loadtest_word_lengths(tsvector) returns integer[] language sql immutable strict parallel safe
+			as $$ select array(select length(word) from unnest(tsvector_to_array($1)) word) $$;
+		create index search_items_word_lengths on public.search_items using gin (project_key, kind, public.loadtest_word_lengths(search)) with (fastupdate = off);
+		alter index public.search_items_word_lengths alter column 3 set statistics 0`)
+	index := func() (id uint32, definition, statistics string) {
+		t.Helper()
+		if err := db.Pool.QueryRow(t.Context(), `select i.oid, pg_get_indexdef(i.oid), (select coalesce(string_agg(attnum || ':' || attstattarget, ',' order by attnum), 'none')
+				from pg_attribute where attrelid = i.oid and attstattarget >= 0)
+			from pg_class i where i.oid = 'public.search_items_word_lengths'::regclass`).Scan(&id, &definition, &statistics); err != nil {
+			t.Fatal(err)
+		}
+		return id, definition, statistics
+	}
+	id, definition, _ := index()
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if built, is, statistics := index(); built == id || is != definition || statistics != "3:0" {
+		t.Errorf("the fill left the index %d as %q with the statistics %s, want a new one than %d, as %q with 3:0", built, is, statistics, id, definition)
+	}
+}
+
 // The loop and row-reach.sql are prepare's own, with psql on this server. The repair by hand comes where prepare
 // sleeps, and nothing of prepare's may then hold search_items.
 func TestPrepareWaitsForTheRepairOfAKeywordIndex(t *testing.T) {
