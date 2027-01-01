@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type holdsRequests struct {
@@ -146,16 +147,12 @@ func (s *holdsStore) workerOver(t *testing.T, gitDir string) *conflicts.Client {
 	t.Helper()
 	server := httptest.NewServer(conflicts.NewHandler(gitDir, s.served.URL, 1))
 	t.Cleanup(server.Close)
-	counted := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	counted := &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		s.workerCalls.Add(1)
 		return server.Client().Transport.RoundTrip(r)
 	})}
 	return conflicts.NewClient(server.URL, counted)
 }
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func (s *holdsStore) fetchByTheWindow(t *testing.T, commits ...string) {
 	t.Helper()

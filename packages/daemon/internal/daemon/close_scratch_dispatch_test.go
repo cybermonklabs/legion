@@ -1059,9 +1059,9 @@ func recordScratchProtectedMergesIn(t *testing.T, database, repository string, r
 			if _, err := tx.Exec(ctx, `insert into pull_request_heads
 				(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, merge_commit_sha, merged_at,
 				attribution_complete, verified_head_repository, verified_repository_head_sha, verified_repository_event_at,
-				pull_repository_id, pull_request_id)
+				pull_repository_id, pull_request_id, verified_repository_pull_repository_id, verified_repository_pull_request_id)
 				values ($1, $2, $3, $4, 'main', 'merged', $5, now(), now(), $6, now(), true,
-				        $1, $3, now(), $7, $8)`,
+				        $1, $3, now(), $7, $8, $7, $8)`,
 				repository, number, head, branch, work.issue, merge, repositoryID, pullID); err != nil {
 				return fmt.Errorf("record the merge of %s: %w", work.issue, err)
 			}

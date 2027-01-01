@@ -26,15 +26,10 @@ type Difference struct {
 	Consumer           string
 	Field              string
 	Declared, Deployed string
-	// Owed is why Apply leaves a missing store, or a consumer of it, unmade.
-	Owed string
 }
 
 func (d Difference) String() string {
-	switch {
-	case d.Owed != "":
-		return named(d.Stream, d.Consumer) + " is missing: owed, " + d.Owed
-	case d.Field == "":
+	if d.Field == "" {
 		return named(d.Stream, d.Consumer) + " is missing"
 	}
 	return fmt.Sprintf("%s: %s is %s, declared %s", named(d.Stream, d.Consumer), showField(d.Field), d.Deployed, d.Declared)
@@ -60,10 +55,17 @@ func showField(field string) string {
 	return field
 }
 
-// Check compares each stream of stores and each declared consumer with what the hub holds, and changes
-// nothing. A store the hub lacks that waits for the hub's accounts (Options.AwaitsAccounts) it returns
-// with Owed, and each of its declared consumers.
-func Check(ctx context.Context, conn Requester, stores []topology.Store, options ...Options) ([]Difference, error) {
+// Stands says whether the hub holds the stream of store, whatever its configuration.
+func Stands(ctx context.Context, conn Requester, store topology.Store) (bool, error) {
+	_, found, code, err := readConfig(ctx, conn, streamInfoSubject(store.Name()), errCodeStreamNotFound)
+	eventline.APIErrorCode("Stands", "STREAM.INFO", code)
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", named(store.Name(), ""), err)
+	}
+	return found, nil
+}
+
+func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Difference, error) {
 	var differences []Difference
 	for _, store := range stores {
 		name := store.Name()
@@ -73,13 +75,9 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store, options
 			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		if !found {
-			owed := ""
-			if awaitsAccounts(options, store) {
-				owed = AwaitedAccounts
-			}
-			differences = append(differences, Difference{Stream: name, Owed: owed})
+			differences = append(differences, Difference{Stream: name})
 			for _, consumer := range store.Consumers {
-				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable, Owed: owed})
+				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable})
 			}
 			continue
 		}
