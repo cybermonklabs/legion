@@ -89,10 +89,10 @@ func BlankText(text string) bool { return strings.TrimSpace(text) == "" }
 
 func NewLens(id, kind string, on graphkit.StoredEnd, visibility string, verdict *string) ReasoningNode {
 	lens := ReasoningNode{
-		Kind: graphstore.KindLens, Id: id, Visibility: visibility,
+		Type: graphstore.TypeLens, Id: id, Visibility: visibility,
 		ParentKind: on.Kind, ParentID: on.Id,
 		Tuples: []graphstore.Tuple{{
-			FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.TupleHasKind,
+			FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.LinkHasKind,
 			ToKind: graphstore.KindLensKind, ToID: kind,
 		}},
 	}
@@ -106,7 +106,7 @@ func NewLens(id, kind string, on graphkit.StoredEnd, visibility string, verdict 
 
 func NewRisk(id string, lens graphkit.StoredEnd, visibility, heading, earlyWarning, prevention string, checks ...graphkit.StoredEnd) ReasoningNode {
 	risk := ReasoningNode{
-		Kind: graphstore.KindRisk, Id: id, Visibility: visibility,
+		Type: graphstore.TypeRisk, Id: id, Visibility: visibility,
 		ParentKind: lens.Kind, ParentID: lens.Id,
 		Attributes: graphstore.RiskAttributes{Heading: heading, EarlyWarning: earlyWarning, Prevention: prevention},
 	}
@@ -115,7 +115,7 @@ func NewRisk(id string, lens graphkit.StoredEnd, visibility, heading, earlyWarni
 	}
 	for _, check := range checks {
 		risk.Tuples = append(risk.Tuples, graphstore.Tuple{
-			FromKind: graphstore.KindRisk, FromID: id, Kind: graphstore.TuplePreventedBy,
+			FromKind: graphstore.KindRisk, FromID: id, Kind: graphstore.LinkPreventedBy,
 			ToKind: check.Kind, ToID: check.Id,
 		})
 	}

@@ -39,4 +39,5 @@ paths:
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/github.txt
   - packages/envoy/internal/dispatch/api/tests/access/module_github_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_github_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_github.go
 ---

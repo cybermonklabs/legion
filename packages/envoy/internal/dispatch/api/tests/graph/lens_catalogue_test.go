@@ -83,11 +83,11 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 		t.Fatalf("begin the lens: %v", err)
 	}
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-		Kind: graphstore.KindLens, ID: lens, Supertag: graphstore.KindLens,
+		Type: graphstore.TypeLens, ID: lens,
 		Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 		MadeAt: at, MadeBy: who, SourceEvent: graphstore.NoEvent,
 	}}, []graphstore.Tuple{{
-		FromKind: graphstore.KindLens, FromID: lens, Kind: graphstore.TupleHasKind,
+		FromKind: graphstore.KindLens, FromID: lens, Kind: graphstore.LinkHasKind,
 		ToKind: graphstore.KindLensKind, ToID: added.ID,
 		At: at, Who: who, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {

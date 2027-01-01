@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -66,9 +67,3 @@ func refusalRewordOverOlderWords(_ *testing.T, _ *testserver.RouteTour, request 
 	request.Body = map[string]any{"question": "Which way did the tour go?", "words_revision": "0"}
 	return request
 }
-
-var _ = callerWriteRows.Add("callerWriteRows",
-	callerHook("POST /api/v1/issues/{key}/_test/ask-repair", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
-		return callerSend{target: strings.ReplaceAll(pattern, "{key}", tour.Issue(t).Key), body: map[string]any{"ask_id": callerAsk(t, tour)}}
-	}),
-)
