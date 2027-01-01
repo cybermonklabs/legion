@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags clitest_fixture_modules
 # gazelle:build_tags testhooks
 
 go_library(
@@ -7,6 +8,7 @@ go_library(
     srcs = [
         "clitest.go",
         "endpoint.go",
+        "fixture_modules.go",
         "group_other.go",
         "group_unix.go",
         "isolate_linux.go",
@@ -20,17 +22,44 @@ go_library(
     deps = [
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "@com_github_spf13_cobra//:cobra",
+        "@com_github_spf13_pflag//:pflag",
     ],
 )
 
-_FIXTURES = [
-    "TestFixtureEnvironmentReadPolicy",
-    "TestFixtureReadBoundary",
-    "TestFixtureSensitiveMode",
-    "TestFixtureServerEntry",
-    "TestPublicConformanceAPI",
-    "TestPublicCrossModuleConformanceAPI",
+_STATIC_TOOLS = [
+    "go",
+    "go_stdlib",
+    "source_tree",
 ]
+
+_STATIC_TRACE_TOOLS = _STATIC_TOOLS + ["strace"]
+
+_DYNAMIC_TRACE_TOOLS = [
+    "cc",
+    "go",
+    "go_stdlib_cgo",
+    "source_tree",
+    "strace",
+]
+
+_FIXTURES = {
+    "TestFixtureEnvironmentReadPolicy": ("environment", _STATIC_TRACE_TOOLS),
+    "TestFixtureForbidigo": (
+        "forbidigo",
+        _STATIC_TOOLS + ["golangci_lint"],
+    ),
+    "TestFixtureReadBoundaryDynamic": ("read_boundary_dynamic", _DYNAMIC_TRACE_TOOLS),
+    "TestFixtureReadBoundaryEvidence": ("read_boundary_evidence", _DYNAMIC_TRACE_TOOLS),
+    "TestFixtureReadBoundaryMarkers": ("read_boundary_markers", _STATIC_TRACE_TOOLS),
+    "TestFixtureReadBoundaryPlantedDynamic": ("read_boundary_planted_dynamic", _DYNAMIC_TRACE_TOOLS),
+    "TestFixtureReadBoundaryPlantedStatic": ("read_boundary_planted_static", _STATIC_TRACE_TOOLS),
+    "TestFixtureReadBoundaryStatic": ("read_boundary_static", _STATIC_TRACE_TOOLS),
+    "TestFixtureSensitiveMode": ("sensitive", _STATIC_TOOLS),
+    "TestFixtureServerEntry": ("server", _STATIC_TOOLS),
+    "TestPublicConformanceAPI": ("public_api", _STATIC_TRACE_TOOLS),
+    "TestPublicCrossModuleConformanceAPI": ("consumer", _STATIC_TRACE_TOOLS),
+}
 
 go_test(
     name = "clitest_test",
@@ -42,10 +71,13 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_FIXTURES),
+        anchored(_FIXTURES.keys()),
     ],  # keep
     data = glob(["testdata/**"]),
+    deadline = 60,  # keep
     embed = [":clitest"],
+    shards = 1,  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/serverentry",
     ] + select({
@@ -64,26 +96,25 @@ go_test(
 )
 
 # keep
-go_test_part(
-    name = "clitest_fixtures_test",
-    size = "large",
-    of = "clitest_test",
-    args = [
-        "-test.run",
-        anchored(_FIXTURES),
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/clitest/clitest_fixtures_test.tsv",
-    data = glob(["testdata/**"]) + [
-        "//:.golangci.yml",
-        "//:go_work",
-        "//packages/envoy:go_tree",
-    ],
-    tags = ["x86_64"],
-    tools = [
-        "cc",
-        "go",
-        "golangci_lint",
-        "source_tree",
-        "strace",
-    ],
-)
+[
+    go_test_part(
+        name = "clitest_%s_test" % part,
+        size = "small",
+        of = "clitest_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        data = [
+            "//:.golangci.yml",
+            "//packages/envoy:go_tree",
+        ],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "x86_64",
+        ] + (["requires-userns"] if "strace" in tools else []),
+        tools = tools,
+    )
+    for test, (part, tools) in _FIXTURES.items()
+]

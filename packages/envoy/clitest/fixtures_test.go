@@ -644,22 +644,38 @@ func TestFixtureServerEntry(t *testing.T) {
 	t.Run("faults", func(t *testing.T) { f.scripts(t, "server") })
 }
 
-func TestFixtureReadBoundary(t *testing.T) {
+func TestFixtureReadBoundaryStatic(t *testing.T) { goodReadBoundaries(t, "static") }
+
+func TestFixtureReadBoundaryDynamic(t *testing.T) { goodReadBoundaries(t, "dynamic") }
+
+func goodReadBoundaries(t *testing.T, mode string) {
+	t.Helper()
 	f := newFixtures(t)
-	for _, mode := range []string{"static", "dynamic"} {
-		t.Run(mode, func(t *testing.T) {
-			for _, pkg := range []string{"cmd/good", "server/good"} {
-				t.Run(strings.ReplaceAll(pkg, "/", "-"), func(t *testing.T) {
-					c, err := f.readCase(pkg, f.mustBuild(t, spec{pkg: pkg, mode: mode}))
-					if err != nil {
-						t.Fatal(err)
-					}
-					clitest.ReadBoundaryConformance(t, c)
-				})
+	for _, pkg := range []string{"cmd/good", "server/good"} {
+		t.Run(strings.ReplaceAll(pkg, "/", "-"), func(t *testing.T) {
+			c, err := f.readCase(pkg, f.mustBuild(t, spec{pkg: pkg, mode: mode}))
+			if err != nil {
+				t.Fatal(err)
 			}
+			clitest.ReadBoundaryConformance(t, c)
 		})
 	}
-	t.Run("faults", func(t *testing.T) { f.scripts(t, "readboundary") })
+}
+
+func TestFixtureReadBoundaryEvidence(t *testing.T) {
+	newFixtures(t).scripts(t, "readboundary/evidence")
+}
+
+func TestFixtureReadBoundaryMarkers(t *testing.T) {
+	newFixtures(t).scripts(t, "readboundary/markers")
+}
+
+func TestFixtureReadBoundaryPlantedStatic(t *testing.T) {
+	newFixtures(t).scripts(t, "readboundary/planted-static")
+}
+
+func TestFixtureReadBoundaryPlantedDynamic(t *testing.T) {
+	newFixtures(t).scripts(t, "readboundary/planted-dynamic")
 }
 
 func TestFixtureEnvironmentReadPolicy(t *testing.T) {
@@ -682,18 +698,20 @@ func TestFixtureEnvironmentReadPolicy(t *testing.T) {
 		})
 	}
 	t.Run("accessor-in-init", func(t *testing.T) { f.scripts(t, "environment") })
-	t.Run("forbidigo", func(t *testing.T) {
-		if _, err := exec.LookPath("golangci-lint"); err != nil {
-			t.Fatalf("golangci-lint is not on PATH (%v), so the forbidigo rule is not run: UNKNOWN", err)
-		}
-		cmd := exec.CommandContext(f.ctx, "bash", "clitest/testdata/lint/forbidigo.sh")
-		cmd.Dir = f.module
-		out, err := cmd.CombinedOutput()
-		t.Logf("bash clitest/testdata/lint/forbidigo.sh, in %s:\n%s", f.module, out)
-		if err != nil {
-			t.Fatalf("the forbidigo check failed: %v", err)
-		}
-	})
+}
+
+func TestFixtureForbidigo(t *testing.T) {
+	f := newFixtures(t)
+	if _, err := exec.LookPath("golangci-lint"); err != nil {
+		t.Fatalf("golangci-lint is not on PATH (%v), so the forbidigo rule is not run: UNKNOWN", err)
+	}
+	cmd := exec.CommandContext(f.ctx, "bash", "clitest/testdata/lint/forbidigo.sh")
+	cmd.Dir = f.module
+	out, err := cmd.CombinedOutput()
+	t.Logf("bash clitest/testdata/lint/forbidigo.sh, in %s:\n%s", f.module, out)
+	if err != nil {
+		t.Fatalf("the forbidigo check failed: %v", err)
+	}
 }
 
 func runFixture(t *testing.T, bin string, args ...string) (string, int) {

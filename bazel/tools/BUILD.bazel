@@ -58,6 +58,7 @@ go_stdlib_cache(
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/daemon/cmd/migration-rollback-check:__pkg__",
+        "//packages/envoy/clitest:__pkg__",
         "//packages/envoy/loadtest:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//packages/pi-legion:__pkg__",
@@ -75,7 +76,10 @@ go_stdlib_cache(
 
 go_cgo_stdlib_cache(
     name = "go_cgo_stdlib_cache",
-    visibility = ["//tools/models:__subpackages__"],
+    visibility = [
+        "//packages/envoy/clitest:__pkg__",
+        "//tools/models:__subpackages__",
+    ],
 )
 
 filegroup(
@@ -85,6 +89,7 @@ filegroup(
     visibility = [
         "//bazel:__pkg__",
         "//bazel/go:__pkg__",
+        "//packages/envoy/clitest:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//tools/models:__subpackages__",
     ],
