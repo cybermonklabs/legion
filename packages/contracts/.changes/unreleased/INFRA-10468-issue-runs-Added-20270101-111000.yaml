@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI document of `/api/v2` describes `GET /api/v2/issues/{key}/runs`, with the schemas `IssueRuns` and `IssueRunTask`.
+time: 2027-01-01T11:10:00Z
+custom:
+  Issue: INFRA-10468

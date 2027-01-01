@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -413,16 +412,7 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 	}
 }
 
-type failingOwedPass struct{}
-
-func (failingOwedPass) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	if _, owed := fact.(intake.OwedPass); owed {
-		return intake.Result{}, errors.New("the owed pass fails")
-	}
-	return intake.Result{}, nil
-}
-
-func TestAListingGivesASlotWhileTheOwedPassFails(t *testing.T) {
+func TestAListingGivesAFreeSlotWithoutAnOwedPass(t *testing.T) {
 	t.Parallel()
 	const first = "CAPTURE-972"
 	rig := newBacklogStopRig(t, true)
@@ -431,20 +421,19 @@ func TestAListingGivesASlotWhileTheOwedPassFails(t *testing.T) {
 	rig.readOrderFrom(t, time.Hour, func(w http.ResponseWriter, req *http.Request) {
 		serveSecondOrder(t, w, req, first, backlogStopWaiting)
 	})
-	rig.w.handlers = append([]intake.Handler{failingOwedPass{}}, rig.w.handlers...)
 	rig.offerMove(t, backlogStopRoot, "status", backlogStopTo(record.DoneStatus), func(err error) {
 		if err != nil {
 			t.Errorf("the close came back for another delivery: %v", err)
 		}
 	})
 	rig.settle(t)
-	if _, err := rig.w.applyOwedAdmissionPass(t.Context(), "a pass that fails", intake.OwedPass{}); err == nil {
-		t.Fatal("the owed pass succeeded, want it to fail")
+	if owed, paid, _ := rig.w.admission.OwedPasses(); owed <= paid {
+		t.Fatalf("after the close %d passes are owed and %d paid, want one owed that never runs", owed, paid)
 	}
 	rig.w.wakeIssueReconcile(first)
 	rig.settle(t)
 	if got := rig.slotHolder(t); got != first {
-		t.Errorf("while the owed pass fails the free slot is at %q, want %s, which is first in the order the listing reads", got, first)
+		t.Errorf("after a listing and no owed pass the free slot is at %q, want %s, which is first in the order the listing reads", got, first)
 	}
 }
 
