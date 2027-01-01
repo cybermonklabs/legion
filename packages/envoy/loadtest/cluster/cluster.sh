@@ -6471,10 +6471,10 @@ dispatch_rank_check() {
   local run deployment said
   run=$(state '{namespace, image: .images.dispatch, sign_in_ip: .sign_in_issuer_ip, embed_ip: .stub_embed_ip, file_store_ip,
     database: (if .database == "cloudsql" then {host: .cloudsql.host, port: "\(.cloudsql.port)"} else null end),
-    secrets: (["dispatch-credentials", "listener-credentials", "stub-file-store-account", "stub-legion-tokens"]
+    secrets: ((["dispatch-credentials", "listener-credentials", "stub-file-store-account", "stub-legion-tokens"] | map("'"$P"'" + .))
       + (if .database == "cloudsql" then [.cloudsql.login_secret] else [] end))}') ||
     die "copy: reading what dispatch-rank may reach from state.json failed, so it was not started"
-  deployment=$(kube_read get deployment dispatch-rank -o json) || die "copy: reading the applied dispatch-rank failed, so it was not started"
+  deployment=$(kube_read get deployment "${P}dispatch-rank" -o json) || die "copy: reading the applied dispatch-rank failed, so it was not started"
   said=$(jq -r --argjson run "$run" --arg db "$COPY_RANK_DB" "$DISPATCH_RANK_JQ" <<<"$deployment") ||
     die "copy: checking the applied dispatch-rank failed (above), so it was not started"
   [ "$said" = contained ] ||
@@ -6493,7 +6493,7 @@ RANK_DISPATCH_UP=""
 dispatch_rank_cancel() {
   [ -n "$RANK_DISPATCH_UP" ] || return 0
   RANK_DISPATCH_UP=""
-  kube_read exec deployment/dispatch-rank -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" >"$RUN_DIR/logs/dispatch-rank.log" ||
+  kube_read exec "deployment/${P}dispatch-rank" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" >"$RUN_DIR/logs/dispatch-rank.log" ||
     note "copy: dispatch-rank's private log could not be read (above), and it ends with its pod"
   isolated delete_dispatch_rank
   ((ISOLATED_RC == 0)) ||

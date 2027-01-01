@@ -1233,20 +1233,23 @@ case $verb in
           '[{name: "ENVOY_CI_VERIFY", value: $v}] + (if $c then [{name: "ENVOY_GITHUB_CI_COPIES", value: "on"}] else [] end)'
         ;;
       # dispatch_rank_check's read of the ranking Dispatch: the last Deployment dispatch-rank applied,
-      # as JSON, through the jq filter FAKE_RANK_DEPLOYMENT, a Deployment other than the render.
+      # as JSON, through the jq filter FAKE_RANK_DEPLOYMENT, a Deployment other than the render. A
+      # named run's is read as it was sent, so the names of its Secrets are those a cluster gives.
       *"get deployment dispatch-rank --ignore-not-found -o name") [ ! -f "$FAKE_DIR/rank-deployment" ] || echo deployment.apps/dispatch-rank ;;
       *"get deployment dispatch-rank -o json")
         chart=$FAKE_DIR/rank-chart
         mkdir -p "$chart/templates"
         printf 'apiVersion: v2\nname: rank\nversion: 0.0.0\n' >"$chart/Chart.yaml"
         printf '{{ .Files.Get "deployment.yaml" | fromYaml | toJson }}\n' >"$chart/templates/deployment.yaml"
-        awk '
+        applied=$FAKE_DIR/applied.yaml
+        [ -z "$fake_p" ] || applied=$FAKE_DIR/named.yaml
+        awk -v want="  name: ${fake_p}dispatch-rank" '
           function done() { if (kind && name) last = doc; doc = ""; kind = name = 0 }
           $0 == "---" { done(); next }
           { doc = doc $0 "\n" }
           $0 == "kind: Deployment" { kind = 1 }
-          $0 == "  name: dispatch-rank" { name = 1 }
-          END { done(); printf "%s", last }' "$FAKE_DIR/applied.yaml" >"$chart/deployment.yaml"
+          $0 == want { name = 1 }
+          END { done(); printf "%s", last }' "$applied" >"$chart/deployment.yaml"
         [ -s "$chart/deployment.yaml" ] || { echo 'Error from server (NotFound): deployments.apps "dispatch-rank" not found' >&2; exit 1; }
         helm template rank "$chart" >"$chart/rendered" || exit 1
         grep '^{' "$chart/rendered" | jq "${FAKE_RANK_DEPLOYMENT:-.}"
@@ -8103,8 +8106,8 @@ grep -qE "/work/loadgen copy -target cloudsql .* -build-start $copy_build_start 
 grep -qE '/work/loadgen copy -probe-projects .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
   fail "the probe call is not loadgen copy -probe-projects through the copy's Dispatch: $(grep -- /work/loadgen "$fake/runner-starts")"
 # shellcheck disable=SC2016
-grep -qE '^/work/loadgen seed-finish -pg-file "\$f" -timeout 1h -skip-tree-fill( sh)?$' "$fake/runner-starts" ||
-  fail "the seed-finish call is not loadgen seed-finish -pg-file with copy's own -timeout 1h and -skip-tree-fill, which leaves the display tree fill to the run's wait: $(grep -- /work/loadgen "$fake/runner-starts")"
+grep -qE '^/work/loadgen seed-finish -pg-file "\$f" -skip-tree-fill -timeout 1h( sh)?$' "$fake/runner-starts" ||
+  fail "the seed-finish call is not loadgen seed-finish -pg-file with copy's own -skip-tree-fill and -timeout 1h, which leaves the display tree fill to the run's wait: $(grep -- /work/loadgen "$fake/runner-starts")"
 grep -qE '/work/loadgen copy -rank -rank-side copy .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
   fail "the copy ranking is not loadgen copy -rank -rank-side copy through the copy's Dispatch: $(grep -- /work/loadgen "$fake/runner-starts")"
 jq -e '.ready_at | strings' "$fake/runner/work/copy/copy.json" >/dev/null && [ ! -e "$fake/mark-ready-runs" ] ||

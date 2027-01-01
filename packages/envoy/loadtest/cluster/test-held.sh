@@ -662,7 +662,7 @@ for line in "early|it is not ready to use yet" "other|it holds no label dispatch
 done
 FAKE_PVCS="data-postgres-0" run_cluster tenfold "${HELD_FLAGS[@]}" --from-snapshot "$name"
 { ((RC != 0)) && grep -qF 'still holds the claim data-postgres-0 of another copy' "$tmp/out" && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --from-snapshot started beside another copy's claim: exit $RC: $(tail -n 3 "$tmp/out")"
-local migrate_image mark failed fallback again at_limit='migrate: decisions-phase-1: read the ask rows their marker does not mark: ERROR: canceling statement due to statement timeout (SQLSTATE 57014)'
+local migrate_image mark failed fallback again loads at_limit='migrate: decisions-phase-1: read the ask rows their marker does not mark: ERROR: canceling statement due to statement timeout (SQLSTATE 57014)'
 migrate_image=ghcr.io/example/envoy@sha256:$(printf 'e%.0s' {1..64})
 mark=$(wc -l <"$fake/kubectl.log")
 FAKE_MIGRATE=carries FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch \
@@ -675,7 +675,9 @@ again=$(job_event poll migrate-again-dispatch "$mark" Complete)
   fail "a start from a snapshot whose migrate Job met the object read's limit did not run --migrate-image and then its own image again (failed ${failed:-none}, fallback ${fallback:-none}, again ${again:-none})"
 grep -qF "dataSource: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: $name}" "$fake/applied.yaml" || fail "the Postgres claim is not made from the snapshot: $(grep -n -A3 storageClassName "$fake/applied.yaml")"
 grep -q '^ *storage: 20Gi$' "$fake/applied.yaml" || fail "the claim has not the snapshot's restore size, 20Gi: $(grep -n 'storage:' "$fake/applied.yaml")"
-{ [ ! -e "$fake/restore-runs" ] && [ "$(held_starts copy-multiply)" = 0 ] && [ "$(held_starts replay-mix-tf)" = 1 ]; } || fail "tenfold --from-snapshot did not run its window alone: $(cat "$fake/restore-runs" 2>/dev/null) $(cat "$fake/runner-starts")"
+# After --migrate-image the restore's pod reads the fill's state, so its runs hold that SQL and no dump's load.
+loads=$(grep -cE '/work/loadgen restore | sh /dump ' "$fake/restore-runs") || true
+{ [ "$loads" = 0 ] && [ "$(held_starts copy-multiply)" = 0 ] && [ "$(held_starts replay-mix-tf)" = 1 ]; } || fail "tenfold --from-snapshot did not run its window alone: $(cat "$fake/restore-runs" 2>/dev/null) $(cat "$fake/runner-starts")"
 role=$(cat "$fake/snapshot-role")
 [[ $role =~ ^alter\ role\ dispatch\ password\ \'([0-9a-f]+)\'\;$ ]] || fail "the snapshot's database was not given the run's password: $role"
 ! grep -qF "${BASH_REMATCH[1]}" "$fake/kubectl.log" || fail "a recorded command line holds the run's Postgres password"

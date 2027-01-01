@@ -607,16 +607,28 @@ $f$;
 create function loadtest_copy.sesa(text[], integer) returns text[] language sql immutable as $f$
 	select case when $1 is null then null else array(select loadtest_copy.ses(x, $2) from unnest($1) with ordinality u(x, o) order by o) end
 $f$;
-create function loadtest_copy.sesj(p jsonb, r integer) returns jsonb language plpgsql immutable as $f$
+-- A session stands under a key that names one, as the id of an object of the kind session, in a target or in a
+-- topic. named says which of these a value's key makes it, for the elements of a list too. Most of a payload names no
+-- session, and a value is walked only where its key or its text speaks of one.
+create function loadtest_copy.sesj(p jsonb, r integer, named text default null) returns jsonb language plpgsql immutable as $f$
 begin
 	case jsonb_typeof(p)
 	when 'object' then
-		return (select coalesce(jsonb_object_agg(k.key, case
-			when k.key = 'session' and jsonb_typeof(k.value) = 'string' then to_jsonb(loadtest_copy.ses(k.value #>> '{}', r))
-			else loadtest_copy.sesj(k.value, r) end), '{}'::jsonb) from jsonb_each(p) k);
+		return (select coalesce(jsonb_object_agg(k.key, case when k.named is not null or k.value::text ~ 'session|"topics"'
+				then loadtest_copy.sesj(k.value, r, k.named) else k.value end), '{}'::jsonb)
+			from (select e.key, e.value, case
+				when e.key ~ '(^|_)session(s|_id)?$' or e.key = 'id' and p->>'kind' = ` + sessionKind + ` then 'session'
+				when e.key ~ '(^|_)(targets?|route)$' then 'target'
+				when e.key = 'topics' then 'topic' end as named from jsonb_each(p) e) k);
 	when 'array' then
-		return (select coalesce(jsonb_agg(loadtest_copy.sesj(a.value, r) order by a.o), '[]'::jsonb)
+		return (select coalesce(jsonb_agg(loadtest_copy.sesj(a.value, r, named) order by a.o), '[]'::jsonb)
 			from jsonb_array_elements(p) with ordinality a(value, o));
+	when 'string' then
+		return case
+			when named = 'session' then to_jsonb(loadtest_copy.ses(p #>> '{}', r))
+			when named = 'target' and starts_with(p #>> '{}', 'session:') then to_jsonb('session:' || loadtest_copy.ses(substr(p #>> '{}', 9), r))
+			when named = 'topic' then to_jsonb(loadtest_copy.topic(p #>> '{}', r))
+			else p end;
 	else
 		return p;
 	end case;
@@ -1472,6 +1484,13 @@ const copyAnswerOwnerSQL = `case when t.key_owner ~ '^delegation:"[^"\\]*":"[^"\
 	then 'delegation:"' || loadtest_copy.ses(split_part(t.key_owner, '"', 2), $1) || '":"' || loadtest_copy.ses(split_part(t.key_owner, '"', 4), $1) || '"'
 	else loadtest_copy.ids(t.key_owner, $1) end`
 
+// copySharedRowEvents are the events that speak of a row that every replica shares (copyRuleGlobal). That row keeps
+// the source's session, so their payloads do too.
+var copySharedRowEvents = []string{
+	"deploy.written", "project.controller_changed",
+	"settings.architecture_source.updated", "settings.repo_project.updated", "settings.spec_source.updated",
+}
+
 func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	if c.Generated {
 		return "", false
@@ -1503,9 +1522,9 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	case table == "events" && c.Name == "seq":
 		return "case when t.issue_key is null and t.artifact_id is null and t.project_key is not null then t.seq + $1 * lp.s_p else t.seq end", true
 	case table == "events" && c.Name == "payload":
-		return `loadtest_copy.evp(case when t.type in ('issue.role_holders_changed', 'step.recorded')
-			then loadtest_copy.sesj(loadtest_copy.idsj(t.payload, $1), $1)
-			else loadtest_copy.idsj(t.payload, $1) end, $1)`, true
+		return `loadtest_copy.evp(case when t.type in ('` + strings.Join(copySharedRowEvents, "', '") + `')
+			then loadtest_copy.idsj(t.payload, $1)
+			else loadtest_copy.sesj(loadtest_copy.idsj(t.payload, $1), $1) end, $1)`, true
 	case table == "issue_role_session_holders" && c.Name == "claim":
 		return `case when t.claim = '' then '' else regexp_replace(t.claim,
 			'^(legion-[a-z0-9]+-)[a-z][a-z0-9]*-[0-9]+-',

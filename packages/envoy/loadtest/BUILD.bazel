@@ -1372,12 +1372,12 @@ go_test(
         "read-limits.sh",  # keep
         "routes-2026-10-26-1719Z.txt",  # keep
         "routes-INFRA-7293.txt",  # keep
+        "routes-INFRA-7548.txt",  # keep
         "routes-INFRA-7548-v1-tenfold.counts.sql",  # keep
         "routes-INFRA-7548-v1-tenfold.txt",  # keep
         "routes-INFRA-7548-v2-priority-gate.txt",  # keep
         "routes-INFRA-7548-v2-tenfold.counts.sql",  # keep
         "routes-INFRA-7548-v2-tenfold.txt",  # keep
-        "routes-INFRA-7548.txt",  # keep
         "routes-conditional.txt",  # keep
         "routes-polls.txt",  # keep
         "routes-read-limits.txt",  # keep
@@ -2545,6 +2545,43 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_event_sessions_test.go
+# keep
+go_test(
+    name = "loadtest_copy_event_sessions_test",
+    size = "small",
+    srcs = [
+        "copy_event_sessions_test.go",
+        "copy_fill_fixture_test.go",
+        "copy_replica_fixture_test.go",
+        "copy_rows_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
