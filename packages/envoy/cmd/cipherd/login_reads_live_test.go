@@ -211,7 +211,7 @@ func TestAnOutageOfTheLoginsDatabaseShowsInTheCountOfItsReads(t *testing.T) {
 			}
 			s.start(t, settings)
 			if row.readsStops {
-				s.holdWriters(t, holdKey)
+				s.bootstrapHold(t, holdKey)
 			}
 			p := s.session(t, "ses_on_native")
 			token, _, _ := p.token(t, s.brokers[0])

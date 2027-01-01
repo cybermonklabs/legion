@@ -296,7 +296,7 @@ func TestASessionOnNativeIsRefusedWhereAStepPlacesItInClients(t *testing.T) {
 // (natsgrant.GlobalSourceMoveRows). Each store account's operator user is refused: no account holds
 // a store without a step. Two users are the exception, both placed in the system account: the hold's
 // census user, while the hold row reads held and refused otherwise, and the connection-cut login, which
-// is refused while the row reads held.
+// is refused while the row reads held. Every other client but the operator is refused then too.
 func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Parallel()
 	kinds := config.NATSServiceKinds()
@@ -344,14 +344,25 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 		r.setPhase(t, natsgrant.OperatorPhaseReleased)
 		require.Equal(t, "$SYS", r.account(t, connectionCut))
 	})
+	t.Run("held", func(t *testing.T) {
+		r.setPhase(t, natsgrant.OperatorPhaseHeld)
+		r.refusedAs(t, labelHeld, sessionOccupant)
+		r.refusedAs(t, labelHeld, clickHouseOccupant)
+		for _, kind := range kinds {
+			if kind != config.NATSOperator && kind != config.NATSConnectionCut {
+				r.refusedAs(t, labelHeld, serviceOccupant(kind))
+			}
+		}
+	})
 }
 
 var undecidedPlacements = []string{"static", "catchup-census"}
 
 // At each step, the auth service places every occupant it decides where the reviewed list of
-// placements (natslayout/reviewed, written apart from the declaration) says: each kind config
-// admits, under its CONNECT user, each store account's operator user and the hold's census user,
-// while the hold row reads held, ClickHouse's reader and a session. The list's other occupants are
+// placements (natslayout/reviewed, written apart from the declaration) says: while the hold row
+// reads released, each kind config admits, under its CONNECT user, ClickHouse's reader and a
+// session; and while it reads held, which refuses every other client, the operator's user service,
+// each store account's operator user and the hold's census user. The list's other occupants are
 // named in undecidedPlacements, so a placement of a kind the auth service does not decide fails here
 // until it does, or the list names it. The census user's row is the system account at each step,
 // where the auth service places it with no step tag too.
@@ -378,9 +389,9 @@ func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 				if slices.Contains(undecidedPlacements, row.Kind) {
 					continue
 				}
-				phase := natsgrant.OperatorPhaseHeld
-				if row.Kind == natsgrant.KindConnectionCut {
-					phase = natsgrant.OperatorPhaseReleased
+				phase := natsgrant.OperatorPhaseReleased
+				if row.Kind == natsgrant.KindOperator {
+					phase = natsgrant.OperatorPhaseHeld
 				}
 				r.setPhase(t, phase)
 				occupant := natslayout.Occupant{Kind: row.Kind, User: row.User}
@@ -866,7 +877,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 		"notifications.legion.p1.input.v1.x",
 	}
 	r := newPlacementRig(t, kinds...)
-	r.setPhase(t, natsgrant.OperatorPhaseHeld)
+	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	for step, tag := range stepTags {
 		t.Run(step, func(t *testing.T) {
 			require.ElementsMatch(t, refused, ungranted(operations, grants, step), "operations at %s that their kind's grant does not admit", step)
