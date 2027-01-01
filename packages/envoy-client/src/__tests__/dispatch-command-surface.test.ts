@@ -18,30 +18,20 @@ import {
   checkResultRecordedBody,
   commentBody,
   commentFollowersBody,
-  constraintBody,
   coverageBody,
   deployBody,
-  findingBody,
   finishedIssueBody,
   handoffBody,
   ISSUE,
   issueBody,
   issueResultsBody,
-  LENS,
-  lensBody,
-  lensesBody,
   messageBody,
   needsChangeBody,
-  nodeStateBody,
   OTHER_UUID,
   planReviewBody,
-  pointerBody,
-  premortemReportBody,
   prioritiesBody,
   projectBody,
-  proposedBody,
   reviewBody,
-  riskBody,
   SESSION,
   specSourceBody,
   stepsBody,
@@ -191,8 +181,6 @@ function answerFor(
       });
     case "GET /api/v1/references":
       return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
-    case "GET /api/v2/lenses":
-      return response(lensesBody());
     case "GET /api/v2/me/inbox":
       return response({
         items: [],
@@ -317,24 +305,6 @@ function answerFor(
       return response({ items: [handoffBody()], total: 1, limit: 1, offset: 0 });
     }
     if (rest === "handoffs") return response({ items: [], total: 0, limit: 200, offset: 0 });
-    if (rest === "lenses" && method === "POST") return response(lensBody(), 201);
-    if (rest === "risks" && method === "POST") return response(riskBody(), 201);
-    if (rest === "constraints" && method === "POST") return response(constraintBody(), 201);
-    if (rest === "constraints") return response({ issue: ISSUE, constraints: [constraintBody()] });
-    if (segments[4] === "nodes" && segments[6] === "findings") {
-      return response(findingBody("The cache doubles the write path's cost."), 201);
-    }
-    if (segments[4] === "nodes" && segments[6] === "pointers") return response(pointerBody());
-    if (segments[4] === "nodes" && segments[6] === "state") {
-      return response(nodeStateBody("live", "proposed"));
-    }
-    if (segments[4] === "nodes" && segments[6] === "settle") {
-      return response(nodeStateBody("proposed", "settled"));
-    }
-    if (rest === "proposed") return response(proposedBody());
-    if (segments[4] === "artifacts" && segments[6] === "premortem-convert") {
-      return response(premortemReportBody());
-    }
     if (rest === "step-tasks") {
       const items = stepsBody().tasks;
       return response({ items, limit: 200, offset: 0, total: items.length });
@@ -596,16 +566,8 @@ const writeCommands = [
   "dispatch_artifact_restore",
   "dispatch_artifact_rename",
   "dispatch_handoff_write",
-  "dispatch_lens",
-  "dispatch_finding",
-  "dispatch_risk",
   "dispatch_requirement",
   "dispatch_check",
-  "dispatch_constraint",
-  "dispatch_pointer",
-  "dispatch_state",
-  "dispatch_settle",
-  "dispatch_premortem_convert",
   "dispatch_api",
 ] as const;
 
@@ -1140,23 +1102,6 @@ const refusals: readonly RefusalCase[] = [
     tool: "dispatch_issues",
     call: "all beside limit and offset",
     args: { project: "PROJ", all: true, limit: 50, offset: 100 },
-  },
-  {
-    tool: "dispatch_pointer",
-    call: "retarget with no from",
-    args: { issue: ISSUE, node: LENS, kind: "has_kind", action: "retarget", to: "botec" },
-  },
-  {
-    tool: "dispatch_pointer",
-    call: "from beside an append",
-    args: {
-      issue: ISSUE,
-      node: LENS,
-      kind: "has_kind",
-      action: "append",
-      from: "trade-off",
-      to: "botec",
-    },
   },
 ];
 
