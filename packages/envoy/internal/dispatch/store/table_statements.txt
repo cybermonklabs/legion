@@ -91,7 +91,7 @@ ci_lane_covers duty | the commits whose CI was read whole after the tables that 
 ci_lane_head_holds duty | the commits whose CI is not yet trusted after the tables that CI events fill were switched on, and why
 ci_loss_interior_scan duty | how far a search for lost events inside a stream was | until no running build names it, then INFRA-10507 deletes it
 ci_loss_recovery duty | each search for reports that were lost in a gap, and how far it is
-ci_merged_head_runs observation | the check runs of a commit whose pull request has merged | until ci_check_runs holds its rows, then INFRA-10506 deletes it | into ci_check_runs
+ci_merged_head_runs observation | the check runs of a commit whose pull request has merged | until the owner of the deployment agrees to the deletion, then INFRA-10506 deletes it
 ci_receipt_debts duty | each report of CI that Envoy took and that was not applied at once, and how far GitHub has been asked for it again
 ci_reconcile_passes event | each pass that reads at GitHub the CI of pull requests that the record of Envoy's listener lacks, with its cost and its end
 ci_workflow_jobs observation | each job of a workflow run at GitHub, as GitHub last reported it
@@ -109,8 +109,8 @@ comment_watermarks duty | a number for each issue or document that rises with ea
 comments text | the comments: what was written, where it stands and what it answers
 commit_holds observation | whether a merge contains a commit
 commit_pull_reads duty | when GitHub may next be asked which pull requests hold a commit
-component_depends link | which component of the architecture uses which other one | until graph_tuples holds its rows, then INFRA-10506 deletes it | into graph_tuples
-component_facts duty | when each component of the architecture was made and last changed, with the digest that shows a change
+component_depends link | which component of the architecture uses which other one
+component_facts duty | when each component of the architecture was made and last changed, with the digest that shows a change | until components holds its values, then INFRA-10507 deletes it | into components
 components node | the components of the architecture, with their text, their paths and the component above them
 core_outage_effects event | each report of the Legion daemon that a piece of undelivered work joined an outage, or that the outage ended
 core_outage_items node | each outage that the Legion daemon of a project reported, with the issue that was opened for it
@@ -128,9 +128,9 @@ delivery_rank_issue_revisions duty | a number for each issue that rises when som
 delivery_rank_order_wakes duty | the projects whose delivery order a write may have changed, until the worker has published the new order
 delivery_rank_project_revisions duty | a number for each project that rises when its delivery order may have changed
 delivery_reconcile_progress duty | up to which time each step of the delivery view's comparison with GitHub has read
-delivery_run_jobs observation | the jobs of the workflow runs that deploy or check, for the delivery view | until ci_workflow_jobs holds its rows, then INFRA-10506 deletes it | into ci_workflow_jobs
+delivery_run_jobs observation | the jobs of the workflow runs that deploy or check, for the delivery view | until ci_workflow_jobs holds its rows, then INFRA-10510 deletes it | into ci_workflow_jobs
 delivery_run_warnings event | each deploy run for which the server has warned that no job or step fits the names that are set, with those names
-delivery_runs observation | the workflow runs that deploy or check, for the delivery view | until ci_workflow_runs holds its rows, then INFRA-10506 deletes it | into ci_workflow_runs
+delivery_runs observation | the workflow runs that deploy or check, for the delivery view | until ci_workflow_runs holds its rows, then INFRA-10510 deletes it | into ci_workflow_runs
 delivery_session_group_members link | which sessions are in which session group of the delivery view
 delivery_session_groups node | the named groups into which somebody sorted sessions, for the delivery view
 delivery_settings setting | the one setting of the delivery view: which repository deploys, by which workflows and jobs, and whose pull requests count, with when GitHub was last heard and last compared
@@ -162,11 +162,11 @@ duty_holds duty | which process does a piece of work that only one may do, and u
 duty_lease_generations duty | a number for each piece of work that only one process may do, which rises with each new holder, so that an old holder's write is refused
 duty_passes duty | the newest turn of each regular piece of work of the server, so that no two processes do one turn
 embedder_active judgement | the model whose meaning numbers count now, as the running servers settled it, and since when
-embedding_issue_sources view | for each issue, the title and the version of its specification at which its stored text was last found right, so that the coverage count need not read the text again | from issues, artifacts, artifact_versions, embeddings
+embedding_issue_sources view | for each issue, the title and the version of its specification at which its stored text was last found right, so that the coverage count need not read the text again | from issues, artifacts, artifact_versions, embeddings | until every reader uses search_upkeep_counts, then INFRA-7301 deletes it
 embedding_queue duty | the texts that wait for their meaning numbers
-embedding_window_membership_owed duty | the items whose pieces of text name old blocks, with the reason where that cannot be mended
-embedding_window_membership_repair duty | how far the search for items whose pieces of text name old blocks is | until that search is done in every database, then INFRA-10507 deletes it
-embedding_window_states duty | the state of its blocks at which an item's text was last cut into pieces for the meaning search
+embedding_window_membership_owed duty | the items whose pieces of text name old blocks, with the reason where that cannot be mended | until the repair of those pieces is done in every database, then INFRA-7301 deletes it
+embedding_window_membership_repair duty | how far the search for items whose pieces of text name old blocks is | until that search is done in every database, then INFRA-7301 deletes it
+embedding_window_states duty | the state of its blocks at which an item's text was last cut into pieces for the meaning search | until no running build writes it, then INFRA-10507 deletes it
 embeddings observation | the numbers by which the model compares the meaning of a text, with the state of asking for them
 embeddings_rate_limit duty | how much more may be asked at this moment of the model that makes the meaning numbers
 embeddings_write_counts event | how many rows each write of meaning numbers added, changed, left as they were or deleted, for a measurement
@@ -206,19 +206,19 @@ graph_nodes node | every thing that has a name and a state in the graph, such as
 graph_tuples link | every link from a thing of the graph to another, and every value that a thing was given, with who set it, when, and its history
 handoffs text | each version of what one phase of an issue's work hands to the next
 index_build_declarations duty | each index that was given to a build in the background, also when it is built, and since when it was owed
-issue_close_requests event | each request to close an issue and the answer that a repeat of it gets | until request_keys answers the repeats, then INFRA-10507 deletes it | into request_keys
-issue_component_members link | which components an issue is about | until graph_tuples holds its rows, then INFRA-10506 deletes it | into graph_tuples
+issue_close_requests event | each request to close an issue and the answer that a repeat of it gets
+issue_component_members link | which components an issue is about | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
 issue_components judgement | that an issue has its own list of components, or that it has none and why
 issue_continuation_keys link | the issues of each long list that a caller reads page by page, in order
 issue_continuations event | each long list of issues that a caller reads page by page, kept for 15 minutes
-issue_external_links link | the web addresses that somebody attached to an issue | until graph_tuples holds its rows, then INFRA-10506 deletes it | into graph_tuples
+issue_external_links link | the web addresses that somebody attached to an issue | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
 issue_facts view | the times, rounds and hours of an issue, for the statistics | from events, issues, handoffs, legion_observations, legion_current, delivery_pull_requests, issue_sessions, session_titles, workflow_nodes, workflow_tuples
 issue_facts_computed duty | when the statistics of a project's issues were last worked out as a whole, and by which build
 issue_facts_cursor duty | how far the statistics of issues have read each of their sources: the events, the daemon's observations and the delivery changes
 issue_filings view | each issue that a Legion session filed, with the role, the issue and the phase that it was filed from, for the statistics | from events, issues, session_titles, issue_sessions, handoffs, legion_observations, legion_current, workflow_nodes, workflow_tuples
 issue_folds view | the key and title of an issue in the spelling in which a search compares them | from issues
 issue_last_event view | the newest event of an issue | from events
-issue_links link | the links that somebody set from one issue to another, such as what blocks it | until graph_tuples holds its rows, then INFRA-10506 deletes it | into graph_tuples
+issue_links link | the links that somebody set from one issue to another, such as what blocks it | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
 issue_list_times view | the times by which the lists sort issues: last changed and closed | from issues
 issue_resolved view | the repository and the priority that count for an issue, its own or from an issue above it, and the issue whose choice of components counts for it | from issues, issue_components
 issue_role_holder_revisions duty | a number for each issue that rises when its role holders change
@@ -239,7 +239,7 @@ legion_fences setting | the lowest epoch at which a daemon may still write for a
 legion_observations observation | each change of a value of a daemon's state, for an issue or for the whole project, with the time at which it was seen
 legion_reads event | each reading of a daemon's state, and how it ended
 legion_settings setting | where the daemon of a project publishes its state
-machine_login_revocations duty | the people whose sign-ins on machines have to be ended, and whether that is done
+machine_login_revocations duty | the people who lost their access while a sign-in of theirs on a machine may last; no build ends such a sign-in | until no running build writes it, then INFRA-10507 deletes it
 meaning_vectors view | the meaning numbers of each text in the form that the search reads, divided by project | from embeddings, issues, artifacts, comments, messages, asks
 meaning_vectors_fill duty | how far the first filling of the meaning search is | until that filling is done in every database, then INFRA-10507 deletes it
 meaning_vectors_owner_repairs duty | the items whose meaning numbers may be missing or may stand under the wrong project
@@ -271,7 +271,7 @@ merge_bot_tree_checks judgement | whether the files of a commit were tested alre
 merge_bot_tree_claims duty | when the merge bot last looked for tested files, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_group_cancel_calls event | the last call to GitHub that cancels a run of a merge group, one for each run, and its answer
 merge_group_cancel_events observation | the reports of GitHub that decide whether a run of a merge group is cancelled
-merge_group_cancel_runs observation | the workflow runs of a merge group that may have to be cancelled | until ci_workflow_runs holds its rows, then INFRA-10506 deletes it | into ci_workflow_runs
+merge_group_cancel_runs observation | the workflow runs of a merge group that may have to be cancelled | until ci_workflow_runs holds its rows, then INFRA-10510 deletes it | into ci_workflow_runs
 merge_window_base_force_pushes observation | when each base branch was last replaced, made or deleted, or may have been, so that older file lists no longer count
 merge_window_base_moves_owed duty | the branches whose move could not be stored when GitHub reported it, so that older file lists still have to be marked as out of date
 merge_window_code_owners observation | the file that says who must review which paths of a repository
@@ -290,7 +290,7 @@ merge_window_mergeable_attempts duty | when an extra reading of whether a pull r
 merge_window_passes duty | for each repository, a digest of the facts that the merge window last judged or is judging, and when it tries again
 merge_window_post_attempts event | each try to post the merge window's own check run | until check_run_post_attempts holds its rows, then INFRA-10507 deletes it | into check_run_post_attempts
 merge_window_queues observation | the pull requests in GitHub's own merge queue, in the older form | until its values are compared with merge_bot_queue_reads, then INFRA-10022 deletes it | into merge_bot_queue_reads
-merge_window_readiness_check_runs observation | the newest report of each check run on a commit, kept for a while so that an older answer of GitHub does not replace it | until ci_check_runs holds its rows, then INFRA-10506 deletes it | into ci_check_runs
+merge_window_readiness_check_runs observation | the newest report of each check run on a commit, kept for a while so that an older answer of GitHub does not replace it | until ci_check_runs holds its rows, then INFRA-10510 deletes it | into ci_check_runs
 merge_window_readiness_policy_fences observation | each set of branch rules of a repository as GitHub last reported it, and when Dispatch stored that
 merge_window_reconcile_attempts duty | when the merge window last turned to each repository, so that each gets its turn
 merge_window_repairs duty | the pull requests whose merge facts have to be read again, and why
@@ -319,7 +319,7 @@ priority_tuples link | which issue advances which priority, and each value that 
 project_access link | the people and groups to whom a project is open
 project_access_changes event | each change of who may see a project, by its event
 project_controllers link | the session that controls a project for the daemon
-project_privacy_acks duty | the answer of each store to a project's change to private: that it holds back access, or that it has no data of the project
+project_privacy_acks duty | the answer of each store to a project's change to private: that it holds back access, or that it has no data of the project | until no running build writes it, then INFRA-10507 deletes it
 project_privacy_preparations duty | each asked change of a project to private, and how far it is
 project_rank_orders setting | by which rule the issues of a project are put into their delivery order
 project_repository_ids observation | which repository at GitHub a project meant by a name, also when the name is used again
@@ -335,8 +335,8 @@ pull_request_link_reads duty | the pull requests that have to be read at GitHub 
 pull_request_moves_owed duty | the pull requests that may be stored under the wrong repository
 pull_request_reviews observation | the newest review of each reviewer on a pull request at GitHub
 pull_request_texts observation | the title, body and commit messages of a pull request, and the issue keys found in them and in its branch name | until its values are compared with pull_request_heads, then INFRA-10022 deletes it | into pull_request_heads
-pull_request_window_check_first_reads observation | when Dispatch first saw each check of a pull request's commit, and when the first required one started | until ci_check_runs holds its rows, then INFRA-10506 deletes it | into ci_check_runs
-pull_request_window_checks observation | how the checks of a pull request's commit stand, as Envoy's listener reported it | until every reader uses pull_request_event_window_checks, then INFRA-10506 deletes it | into pull_request_event_window_checks
+pull_request_window_check_first_reads observation | when Dispatch first saw each check of a pull request's commit, and when the first required one started | until pull_request_event_window_checks holds its rows, then INFRA-10510 deletes it | into pull_request_event_window_checks
+pull_request_window_checks observation | how the checks of a pull request's commit stand, as Envoy's listener reported it | until every reader uses pull_request_event_window_checks, then INFRA-10510 deletes it | into pull_request_event_window_checks
 pull_request_window_facts observation | what GitHub says of a pull request that decides whether it may merge | until one table holds the facts of a pull request, then INFRA-10506 deletes it
 pull_request_window_files observation | the files that a pull request changes
 push_deliveries delivery | each notice of a waiting question to one device
@@ -374,9 +374,9 @@ request_keys event | each request that carried a repeat key, and the answer that
 route_roster observation | the listener's last answer about which sessions are live
 route_roster_session_projects view | the projects of the sessions in the listener's last answer | from route_roster
 schema_migrations event | the migrations that ran on this database
-search_coverage_counts view | how many items of each kind there are, with and without meaning numbers, by the first count | from embeddings, search_coverage_issues, artifact_versions, check_results, handoffs, components | until every reader uses search_upkeep_counts, then INFRA-10507 deletes it | into search_upkeep_counts
-search_coverage_deltas duty | the changes that the first count of items with meaning numbers has not added yet | until every reader uses search_upkeep_counts, then INFRA-10507 deletes it | into search_upkeep_marks
-search_coverage_issues view | whether an issue's texts have meaning numbers, by the first count | from issues, artifacts, artifact_versions, embeddings, embedding_issue_sources | until every reader uses search_upkeep_issues, then INFRA-10507 deletes it | into search_upkeep_issues
+search_coverage_counts view | how many items of each kind there are, with and without meaning numbers, by the first count | from embeddings, search_coverage_issues, artifact_versions, check_results, handoffs, components | until every reader uses search_upkeep_counts, then INFRA-7301 deletes it | into search_upkeep_counts
+search_coverage_deltas duty | the changes that the first count of items with meaning numbers has not added yet | until every reader uses search_upkeep_counts, then INFRA-7301 deletes it | into search_upkeep_marks
+search_coverage_issues view | whether an issue's texts have meaning numbers, by the first count | from issues, artifacts, artifact_versions, embeddings, embedding_issue_sources | until every reader uses search_upkeep_issues, then INFRA-7301 deletes it | into search_upkeep_issues
 search_items view | the text by which each item is found by its words | from issues, comments, asks, messages, artifacts, artifact_versions, file_text, document_search
 search_items_bm25_terms view | how often each word stands in a long item, and how long that text is, for ranking | from search_items
 search_items_bm25_terms_fill duty | how far the first filling of the words for ranking is | until that filling is done in every database, then INFRA-10507 deletes it
@@ -391,7 +391,7 @@ search_text_versions view | each text that an issue, comment, message or questio
 search_text_versions_fill duty | how far in the event log the earlier texts for the search are, and by which rules
 search_text_versions_spec view | whether the search words of the specification for an earlier text of an issue are stored with that text or are read from the document's version | from artifact_versions, search_text_versions
 search_upkeep_counts view | how many items of each kind there are, with and without meaning numbers | from embeddings, embedding_queue, search_upkeep_issues, artifact_versions, check_results, handoffs, components
-search_upkeep_enqueues event | each time that the upkeep took in an issue's changed text, and whether it then waited for meaning numbers, for a measurement
+search_upkeep_enqueues event | each time that the upkeep took in an issue's changed text, and whether it then waited for meaning numbers, for a measurement | until no running build writes it, then INFRA-7301 deletes it
 search_upkeep_issues view | whether an issue's texts have meaning numbers, and since when one waits | from issues, artifacts, artifact_versions, embeddings, embedding_queue
 search_upkeep_mark_texts text | the text of a document version that a waiting row of search_upkeep_marks names, kept when that version is replaced or removed
 search_upkeep_marks duty | each change of an issue's text, of stored meaning numbers or of a number of items that the upkeep of the meaning search has not taken in yet
@@ -421,7 +421,7 @@ session_titles view | the newest title of a session | from events | until agent_
 session_tuple_marks duty | the sessions named by more than 200 links whose links still wait for the session's projects, and how far each is
 spec_check_results observation | the results of tests that CI reported for the checks of a repository's specification | until check_results holds its rows, then INFRA-10506 deletes it | into check_results
 spec_check_run_reads event | each CI run that was read for results of the specification's checks, and how the reading ended
-spec_sources setting | the repositories whose specification is read
+spec_sources setting | the repositories whose specification is read | until no running build reads it, then INFRA-10507 deletes it
 suggestion_outcome_cursor duty | how far in the event log it is judged whether authors took their hints
 task_progress_owed duty | the issues whose count of done tasks has to be made again
 task_run_starts_fill_unreadable duty | the versions in which no reading found where the runs of tasks start, with the error
@@ -466,7 +466,7 @@ workflow_task_pull_requests link | the pull requests that belong to a task
 workflow_task_readiness_base_tips observation | the newest commit that Dispatch knows of each branch in the repositories that it watches for readiness
 workflow_task_readiness_repositories setting | the repositories for which Dispatch works out the readiness of tasks itself
 workflow_task_slots node | the place that a task of a plan holds on an issue, and its present attempt
-workflow_task_take_requests event | the answer that a repeated request to take a task gets again | until request_keys answers the repeats, then INFRA-10507 deletes it | into request_keys
+workflow_task_take_requests event | the answer that a repeated request to take a task gets again | until workflow_task_attempts holds its values, then INFRA-10507 deletes it | into workflow_task_attempts
 workflow_task_waits event | each statement of an agent about what it waits for and when it looks again, and when that wait ended
 workflow_tuples link | the links from a run or a plan to its issue and from a run to its handoff, and each value that they were given | until graph_tuples holds its rows, then INFRA-10503 deletes it | into graph_tuples
 write_suggestions event | each similar item or earlier decision that Dispatch offered when somebody filed an issue or a question, and whether its author then acted on it
