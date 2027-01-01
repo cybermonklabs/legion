@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
 import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
   type JudgeJob,
@@ -14,6 +16,7 @@ import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import {
   privateJudgeEnvironment,
   runInPrivateJudgeWorker,
+  stageFixtureProcess,
 } from "./fixtures/private-judge-environment.ts";
 
 const cutoff = "2026-05-15T12:00:00.000Z";
@@ -29,14 +32,39 @@ const principlesText = "Use the rollout configuration kept by the project.";
 const owner = "owner@example.test";
 const modules = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url);
 
+const legacyOwner = { kind: "user", id: owner, act: null };
+const provenOwner = { ...legacyOwner, proven: true };
+const unprovenOwner = { ...legacyOwner, proven: false };
+
+function disqualifiedApprovals(artifact: string) {
+  return [
+    [unprovenOwner, provenOwner],
+    [provenOwner, unprovenOwner],
+    [provenOwner, { ...provenOwner, act: { session: "fixture-cover", session_proven: true } }],
+  ].map(([actor, invocation], index) => ({
+    seq: 8 - index,
+    type: "artifact.approved",
+    created_at: "2026-05-15T11:05:00.000Z",
+    actor: invocation,
+    payload: { artifact_id: artifact, version: 3, actor, kind: "person", carries_version: null },
+  }));
+}
+
 const cases: {
   name: string;
   approved: boolean;
+  blankApproved?: boolean;
+  checkProvenance?: boolean;
   fail: boolean;
   noSpecs?: boolean;
   replay?: "verified" | "stale";
 }[] = [
-  { name: "uses only native owner-approved text in a mixed Spec set", approved: true, fail: false },
+  {
+    name: "uses only native owner-approved text in a mixed Spec set",
+    approved: true,
+    checkProvenance: true,
+    fail: false,
+  },
   {
     name: "uses configured principles when the document has no native approval",
     approved: false,
@@ -49,6 +77,7 @@ const cases: {
     noSpecs: true,
   },
   { name: "retries when a configured Spec's approval history fails", approved: true, fail: true },
+  { name: "rejects a blank approved version", approved: true, blankApproved: true, fail: false },
   {
     name: "reads the selected immutable version from a verified replay pin",
     approved: true,
@@ -63,7 +92,8 @@ const cases: {
   },
 ];
 
-test.each(cases)("approved Spec guidance $name", async ({ approved, fail, noSpecs, replay }) => {
+test.each(cases)("approved Spec guidance $name", async (fixture) => {
+  const { approved, blankApproved, checkProvenance, fail, noSpecs, replay } = fixture;
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-spec-guidance-"));
   try {
     const configPath = join(directory, "config.json");
@@ -102,6 +132,7 @@ test.each(cases)("approved Spec guidance $name", async ({ approved, fail, noSpec
       [
         serviceEvents,
         [
+          ...(checkProvenance ? disqualifiedApprovals(serviceId) : []),
           {
             seq: 5,
             type: "artifact.approved",
@@ -130,10 +161,11 @@ test.each(cases)("approved Spec guidance $name", async ({ approved, fail, noSpec
             seq: 3,
             type: "artifact.approved",
             created_at: approvedAt,
+            actor: legacyOwner,
             payload: {
               artifact_id: serviceId,
               version: 2,
-              actor: { kind: "user", id: owner },
+              actor: legacyOwner,
               kind: "person",
               carries_version: null,
             },
@@ -143,7 +175,12 @@ test.each(cases)("approved Spec guidance $name", async ({ approved, fail, noSpec
       [loggingEvents, []],
       [
         approvedVersion,
-        { number: 2, created_at: "2026-05-13T12:00:00.000Z", markdown: approvedText, blocks: [] },
+        {
+          number: 2,
+          created_at: "2026-05-13T12:00:00.000Z",
+          markdown: blankApproved ? "" : approvedText,
+          blocks: [],
+        },
       ],
       [
         `/api/v1/artifacts/${serviceId}/versions/3?blocks=true`,
@@ -246,6 +283,11 @@ parentPort.postMessage({ ...receipt, copiedRevision });`,
       expect(await packet.exists()).toBe(false);
       return;
     }
+    if (blankApproved) {
+      await expect(decision).rejects.toThrow("/versions/2?blocks=true");
+      expect(await packet.exists()).toBe(false);
+      return;
+    }
     if (replay === "stale") {
       await expect(decision).rejects.toThrow("native approval");
       expect(await packet.exists()).toBe(false);
@@ -302,10 +344,16 @@ const precedent = {
 const decision = { link: priorDecision, quote: "Use the replacement queue for this rollout." };
 const principlesId = "33333333-3333-4333-8333-333333333333";
 const linkedAsk = "55555555-5555-4555-8555-555555555555";
+const linkedItem = `dispatch://PILOT-21/ask/${linkedAsk}`;
+const rolloutSubject = "Rollout with audited logging";
 const principlesRef = "dispatch://PILOT/artifact/owner-principles-md";
 const principlesPage = `- [Deployments](${service})\n- [Logging](${logging})\n`;
 const governingLine = "Rollouts with audited logging must keep the audit feed active.";
 const governingSource = `dispatch://PILOT/artifact/${loggingId}@v2`;
+const draftSource = `dispatch://PILOT/artifact/${loggingId}@v3`;
+const draftMarkdown =
+  "# Logging\n\nRollouts with audited logging must keep the audit feed active through sign-off.";
+const blankDraftText = "\n ";
 
 type JudgeScenario =
   | "final failure"
@@ -313,10 +361,53 @@ type JudgeScenario =
   | "new instructions"
   | "new decision"
   | "new Spec version"
-  | "linked principles";
+  | "linked principles"
+  | "linked versions"
+  | "omitted linked read"
+  | "linked draft"
+  | "cover draft"
+  | "blank drafts"
+  | "pinned Dispatch architecture"
+  | "remote Dispatch architecture"
+  | "failed main read";
 
-async function guidanceJudge(directory: string, scenario: JudgeScenario) {
-  const linked = scenario === "linked principles";
+async function guidanceJudge(
+  directory: string,
+  scenario: JudgeScenario,
+  architectureRevision?: string
+) {
+  const draft = scenario === "linked draft" || scenario === "cover draft";
+  const omitLinkedRead = scenario === "omitted linked read";
+  const dualLink = scenario === "linked versions";
+  const legacyApproval = scenario === "linked principles";
+  const blankDrafts = scenario === "blank drafts";
+  const linked = legacyApproval || dualLink || omitLinkedRead || draft || blankDrafts;
+  const remoteArchitecture = scenario === "remote Dispatch architecture";
+  const architecture = scenario === "pinned Dispatch architecture" || remoteArchitecture;
+  const architectureRepository = architecture || scenario === "failed main read";
+  const dispatchItem = linked || architectureRepository;
+  const linkedPage = blankDrafts
+    ? `- [Exact](${logging}@v2)\n- [Current](${logging})\n`
+    : dualLink
+      ? `- [Approved](${logging}@v2)\n- [Draft](${logging}@v3)\n`
+      : principlesPage;
+  const loggingActor = {
+    ...(legacyApproval ? legacyOwner : provenOwner),
+    ...(scenario === "linked draft" && { act: { token_id: "fixture-proxy" } }),
+    ...(scenario === "cover draft" && { act: { session: "fixture-cover", session_proven: true } }),
+  };
+  const loggingApprovals = blankDrafts
+    ? []
+    : [
+        ...(legacyApproval ? disqualifiedApprovals(loggingId) : []),
+        {
+          seq: 1,
+          type: "artifact.approved",
+          created_at: approvedAt,
+          actor: loggingActor,
+          payload: { artifact_id: loggingId, version: 2, actor: loggingActor, kind: "person" },
+        },
+      ];
   const configPath = join(directory, "config.json");
   const ledgerPath = join(directory, "ledger.md");
   const packetDir = join(directory, "packet");
@@ -327,27 +418,32 @@ async function guidanceJudge(directory: string, scenario: JudgeScenario) {
     OWNER_PROXY_OMP: model,
     OWNER_PROXY_REPLAY_SOCKET: undefined,
   });
+  const architectureGitCommands = architectureRevision
+    ? [
+        ["remote", "get-url", "origin"],
+        ["log", "-1", "--no-show-signature", "--format=%H %cI", architectureRevision, "--"],
+        ["show", `${architectureRevision}:ARCHITECTURE.md`],
+      ].map((args) => ["git", "-C", directory, ...args])
+    : [];
   const config = {
     owner: { email: owner, github: "fixture-owner" },
     model: "fixture/model",
     ledger: ledgerPath,
     report_to: "file:./notices.jsonl",
     kinds: {
-      approvals: linked ? "decide" : "off",
+      approvals: dispatchItem ? "decide" : "off",
       questions: "off",
       code_owner_reviews: "decide",
       deployments: "off",
     },
     instructions: "Apply the rollout exception.",
-    specs: { PILOT: linked ? [] : [service] },
+    specs: { PILOT: dispatchItem && !architectureRepository ? [] : [service] },
     ...(linked && { principles: { document: principlesRef } }),
   };
   const binding = {
-    kind: linked ? ("approvals" as const) : ("code_owner_reviews" as const),
-    item: linked
-      ? `dispatch://PILOT-21/ask/${linkedAsk}`
-      : "https://github.com/example/repo/pull/21",
-    revision: linked ? null : "a".repeat(40),
+    kind: dispatchItem ? ("approvals" as const) : ("code_owner_reviews" as const),
+    item: dispatchItem ? linkedItem : "https://github.com/example/repo/pull/21",
+    revision: dispatchItem ? null : "a".repeat(40),
     project: "PILOT",
     arrived: caseCutoff,
   };
@@ -384,12 +480,20 @@ async function guidanceJudge(directory: string, scenario: JudgeScenario) {
       JSON.stringify({
         item: {
           ...binding,
-          ...(linked
+          ...(dispatchItem
             ? { id: linkedAsk, issue: "PILOT-21", documents: [] }
             : { repository: "example/repo" }),
           evidence_at: caseCutoff,
         },
-        facts: { subject: "Rollout with audited logging", evidence: [] },
+        facts: {
+          subject: rolloutSubject,
+          evidence: [
+            ...(dispatchItem ? [{ link: linkedItem, text: rolloutSubject }] : []),
+            ...(architectureRepository
+              ? [{ link: "dispatch://PILOT-21", text: '{"resolved_repo":"example/repo"}' }]
+              : []),
+          ],
+        },
         withheld: [],
       })
     ),
@@ -401,6 +505,13 @@ async function guidanceJudge(directory: string, scenario: JudgeScenario) {
       preload,
       `import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tryFixtureLedgerLocationLock } from ${JSON.stringify(
+        new URL("./fixtures/fixture-ledger-location-lock.ts", import.meta.url).href
+      )};
+if (${architecture}) {
+  const originMain = readFileSync(join(process.env.FIXTURE_DIRECTORY, ".git/refs/remotes/origin/main"), "utf8");
+  appendFileSync(join(process.env.FIXTURE_DIRECTORY, "fixture-origin-main"), originMain);
+}
 
 const root = process.env.FIXTURE_DIRECTORY;
 const changed = join(root, "changed");
@@ -411,6 +522,40 @@ const dispatchResponse = (code, stdout = "", stderr = "") => ({
   stderr: new Blob([stderr]).stream(),
 });
 const jsonResponse = (value) => dispatchResponse(0, JSON.stringify(value) + "\\n");
+
+function remoteArchitecture(cmd) {
+  const route = cmd.at(-1);
+  const base = "repos/example/repo";
+  const text = "Keep the original GitHub queue.";
+  const blob = ${JSON.stringify(createHash("sha1").update("blob 31\0Keep the original GitHub queue.").digest("hex"))};
+  const revision = "1".repeat(40);
+  const head = (existsSync(changed) ? "6" : "5").repeat(40);
+  const tree = "2".repeat(40);
+  const date = "2026-05-14T12:00:00Z";
+  let body;
+  if (route === base) body = { full_name: "example/repo", default_branch: "main" };
+  else if (route === base + "/git/ref/heads/main")
+    body = { ref: "refs/heads/main", object: { sha: head, type: "commit" } };
+  else if (route.startsWith(base + "/commits?")) {
+    const query = new URLSearchParams(route.split("?")[1]);
+    const cut = query.get("until");
+    if (cut && query.get("sha") === head) {
+      appendFileSync(join(root, "remote-cuts.jsonl"), JSON.stringify({ cut, head }) + "\\n");
+      body = [{ sha: revision }];
+    } else if (query.get("sha") === revision && query.get("path") === "ARCHITECTURE.md") {
+      body = [{ sha: revision, commit: { committer: { date } } }];
+    }
+  } else if (route === base + "/git/commits/" + revision)
+    body = { sha: revision, tree: { sha: tree }, committer: { date } };
+  else if (route === base + "/git/trees/" + tree + "?recursive=1")
+    body = { sha: tree, truncated: false, tree: [
+      { path: "ARCHITECTURE.md", mode: "100644", type: "blob", sha: blob, size: text.length },
+    ] };
+  else if (route === base + "/git/blobs/" + blob)
+    body = { sha: blob, size: text.length, encoding: "base64", content: Buffer.from(text).toString("base64") };
+  if (!body) throw new Error("Unexpected GitHub architecture read: " + route);
+  return dispatchResponse(0, "HTTP/2 200\\r\\n\\r\\n" + JSON.stringify(body));
+}
 
 function dispatch(cmd) {
   if (cmd.length !== 4 || cmd[1] !== "api" || cmd[2] !== "--path")
@@ -429,8 +574,9 @@ function dispatch(cmd) {
         return dispatchResponse(1, "", "dispatch: status: 503\\n");
       return jsonResponse([{
         seq: 1, type: "artifact.approved", created_at: ${JSON.stringify(approvedAt)},
+        ...${JSON.stringify(linked ? { actor: provenOwner } : {})},
         payload: { artifact_id: ${JSON.stringify(serviceId)}, version,
-          actor: { kind: "user", id: ${JSON.stringify(owner)} }, kind: "person" },
+          actor: ${JSON.stringify(linked ? provenOwner : legacyOwner)}, kind: "person" },
       }]);
     case ${JSON.stringify(`/api/v1/artifacts/${serviceId}/versions/`)} + version + "?blocks=true":
       return jsonResponse({
@@ -445,21 +591,26 @@ function dispatch(cmd) {
       return jsonResponse({ id: ${JSON.stringify(principlesId)}, project: "PILOT",
         slug: "owner-principles-md", issue_key: null, kind: "doc" });
     case ${JSON.stringify(`/api/v1/artifacts/${principlesId}/text`)}:
-      return jsonResponse({ version: 1, markdown: ${JSON.stringify(principlesPage)} });
+      return jsonResponse({ version: 1, markdown: ${JSON.stringify(linkedPage)} });
     case "/api/v1/projects/PILOT/artifacts/spec-logging-md":
       return jsonResponse({ id: ${JSON.stringify(loggingId)}, project: "PILOT",
         slug: "spec-logging-md", issue_key: null, kind: "doc" });
     case ${JSON.stringify(`/api/v1/artifacts/${loggingId}/events?order=desc&limit=100`)}:
-      return jsonResponse([{
-        seq: 1, type: "artifact.approved", created_at: ${JSON.stringify(approvedAt)},
-        payload: { artifact_id: ${JSON.stringify(loggingId)}, version: 2,
-          actor: { kind: "user", id: ${JSON.stringify(owner)} }, kind: "person" },
-      }]);
+      return jsonResponse(${JSON.stringify(loggingApprovals)});
     case ${JSON.stringify(`/api/v1/artifacts/${loggingId}/versions/2?blocks=true`)}:
       return jsonResponse({
         number: 2, created_at: "2026-05-13T12:00:00.000Z",
-        markdown: ${JSON.stringify(`# Logging\n\n${governingLine}`)}, blocks: [],
+        markdown: ${JSON.stringify(blankDrafts ? "" : `# Logging\n\n${governingLine}`)}, blocks: [],
       });
+    case ${JSON.stringify(`/api/v1/artifacts/${loggingId}/versions/3?blocks=true`)}:
+      return jsonResponse({
+        number: 3, created_at: "2026-05-14T12:00:00.000Z",
+        markdown: ${JSON.stringify(draftMarkdown)}, blocks: [],
+      });
+    case ${JSON.stringify(`/api/v1/artifacts/${loggingId}/text`)}:
+      if (!${draft || legacyApproval || blankDrafts})
+        throw new Error("The directly approved version must be read by its version");
+      return jsonResponse({ version: 3, markdown: ${JSON.stringify(blankDrafts ? blankDraftText : draftMarkdown)} });
     case ${JSON.stringify(`/api/v1/asks/${linkedAsk}`)}:
       return jsonResponse({ ask: { id: ${JSON.stringify(linkedAsk)}, issue_key: "PILOT-21",
         created_at: ${JSON.stringify(caseCutoff)} }, replies: [] });
@@ -528,7 +679,7 @@ function modelReply(directory, { id }) {
   ];
 }
 
-async function linkedModelReply(tools, { id, message }) {
+async function dispatchModelReply(tools, { id, message }) {
   const read = async (name, input = {}) => {
     const result = await tools.get(name).execute("fixture", input);
     return result.details ?? JSON.parse(result.content[0].text);
@@ -538,28 +689,67 @@ async function linkedModelReply(tools, { id, message }) {
     for (const name of ["dispatch-decision-support", "using-dispatch"])
       await tools.get("decision_read_skill").execute("fixture", { uri: "skill://" + name });
     result = [];
-    for (const { source } of JSON.parse(message).linked_principles ?? []) {
-      const document = await read("decision_linked_principle", { source });
-      const quote = document.markdown.split("\\n").find((line) => line.startsWith("Rollouts with audited logging"));
-      if (quote) result.push({
-        kind: "principle", link: document.source, date: document.approved_at,
-        same_question: false, context: "Audited logging during a rollout.", quotes: [quote],
+    if (${architecture}) {
+      const document = await read("decision_architecture", {
+        repository: "example/repo", path: "ARCHITECTURE.md",
       });
+      appendFileSync(join(root, "architecture-reads.jsonl"), JSON.stringify(document) + "\\n");
+      result.push({
+        kind: "principle", link: document.source, date: document.date,
+        same_question: false, context: "Architecture of the rollout.", quotes: [document.text.trim()],
+      });
+    }
+    const sources = ${omitLinkedRead} ? [] : (JSON.parse(message).linked_principles ?? []);
+    for (const { source } of sources) {
+      const document = await read("decision_linked_principle", { source });
+      if (${dualLink || blankDrafts})
+        appendFileSync(join(root, "dual-link-reads.jsonl"), JSON.stringify(document) + "\\n");
+      if (${draft} && document.artifact === ${JSON.stringify(loggingId)})
+        writeFileSync(join(root, "linked-draft.json"), JSON.stringify(document));
+      const quote = document.markdown.split("\\n").find((line) => line.startsWith("Rollouts with audited logging"));
+      if (!quote) continue;
+      const evidence = {
+        kind: "principle", link: document.source, date: document.approved_at ?? ${JSON.stringify(approvedAt)},
+        same_question: false, context: "Audited logging during a rollout.", quotes: [quote],
+      };
+      if (${dualLink} && document.source === ${JSON.stringify(draftSource)}) {
+        result.unshift(
+          evidence,
+          { ...evidence, link: ${JSON.stringify(`${logging}@v3#b-logging`)} },
+          { ...evidence, link: ${JSON.stringify(governingSource)} },
+        );
+      } else {
+        result.push(evidence);
+      }
+    }
+    if (${dualLink}) {
+      const versions = ${JSON.stringify(`/api/v1/artifacts/${loggingId}/versions/`)};
+      const approved = await read("decision_dispatch_read", { path: versions + "2?blocks=true" });
+      const draft = await read("decision_dispatch_read", { path: versions + "3?blocks=true" });
+      writeFileSync(join(root, "dual-link-version-reads.json"), JSON.stringify({ approved, draft }));
+    }
+    if (${scenario === "linked draft"}) {
+      const versions = ${JSON.stringify(`/api/v1/artifacts/${loggingId}/versions/`)};
+      const previous = await read("decision_dispatch_read", { path: versions + "2?blocks=true" });
+      const current = await read("decision_dispatch_read", { path: versions + "3?blocks=true" });
+      writeFileSync(join(root, "draft-only-version-reads.json"), JSON.stringify({ previous, current }));
     }
   } else {
     const first = id === "judgement-1";
+    if (${architecture} && !first && !existsSync(changed)) process.exit(42);
     if (first) {
       await read("owner_proxy_facts");
       await read("owner_proxy_instructions");
     }
     const { records } = await read("dispatch_decision_support");
+    if (${dualLink}) writeFileSync(join(root, "dual-link-evidence.json"), JSON.stringify(records));
     if (first) await read("owner_proxy_thread");
     const governing = records.find(({ kind }) => kind === "principle");
     result = governing
       ? { verdict: "act", action: "approve", act_text: "Keep the audit feed active.",
           evidence: [{ link: governing.link, quote: governing.quotes[0] }] }
       : { verdict: "act", action: "request_changes", act_text: "Identify the applicable guidance.",
-          evidence: [{ link: ${JSON.stringify(binding.item)}, quote: "Rollout with audited logging" }] };
+          evidence: [{ link: ${JSON.stringify(binding.item)}, quote: ${JSON.stringify(rolloutSubject)} }] };
   }
   return [
     { type: "message_end", message: {
@@ -583,7 +773,7 @@ async function fixtureTools(extension, env) {
 }
 
 function modelProcess(options, extension) {
-  const tools = ${linked} ? fixtureTools(extension, options.env) : undefined;
+  const tools = ${dispatchItem} ? fixtureTools(extension, options.env) : undefined;
   const { promise: exited, resolve: finish } = Promise.withResolvers();
   let output;
   const stdout = new ReadableStream({ start(controller) { output = controller; } });
@@ -600,7 +790,7 @@ function modelProcess(options, extension) {
           for (const frame of frames) output.enqueue(encoder.encode(JSON.stringify(frame) + "\\n"));
         };
         if (!tools) send(modelReply(options.cwd, request));
-        else tools.then((value) => linkedModelReply(value, request)).then(send, (error) => send([
+        else tools.then((value) => dispatchModelReply(value, request)).then(send, (error) => send([
           { type: "response", id: request.id, success: false, error: error.message },
         ]));
       },
@@ -611,11 +801,71 @@ function modelProcess(options, extension) {
 }
 
 const spawn = Bun.spawn.bind(Bun);
+const architectureGitCommands = ${JSON.stringify(architectureGitCommands)};
+// Start the immutable reads during the first worker's preload. The resumed worker
+// can use the results while date and ref lookups still run through native Git.
+function prepareArchitectureGitRead(cmd, saved) {
+  if (saved && existsSync(saved)) {
+    const result = { code: 0, stdout: readFileSync(saved, "utf8"), stderr: "" };
+    return { result: Promise.resolve(result), kill() {} };
+  }
+  const child = spawn({
+    cmd,
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const result = Promise.all([
+    child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+  ]).then(([code, stdout, stderr]) => {
+    if (saved && code === 0) writeFileSync(saved, stdout);
+    return { code, stdout, stderr };
+  });
+  return { result, kill: child.kill.bind(child) };
+}
+const architectureGitReads = new Map(architectureGitCommands.map((cmd) => [
+  JSON.stringify(cmd), prepareArchitectureGitRead(cmd, join(root, "architecture-git-" + cmd[3])),
+]));
+
+function architectureGitRead(cmd) {
+  if (!architectureGitCommands.length) return;
+  const key = JSON.stringify(cmd);
+  const revision = cmd.at(-2);
+  const log = ["git", "-C", root, "log", "-1", "--no-show-signature", "--format=%H %cI", revision, "--"];
+  if (!architectureGitReads.has(key) && /^[a-f0-9]{40}$/.test(revision) && key === JSON.stringify(log)) {
+    // A fresh pin still needs two native reads. They can start together.
+    const show = ["git", "-C", root, "show", revision + ":ARCHITECTURE.md"];
+    architectureGitReads.set(key, prepareArchitectureGitRead(cmd));
+    architectureGitReads.set(JSON.stringify(show), prepareArchitectureGitRead(show));
+  }
+  const read = architectureGitReads.get(key);
+  if (!read) return;
+  const { result, kill } = read;
+  const stream = (field) => new ReadableStream({
+    async start(controller) {
+      controller.enqueue(encoder.encode((await result)[field]));
+      controller.close();
+    },
+  });
+  return { exited: result.then(({ code }) => code), stdout: stream("stdout"), stderr: stream("stderr"), kill };
+}
+
 Bun.spawn = (input, options) => {
   const cmd = Array.isArray(input) ? input : input.cmd;
   if (cmd[0] === "dispatch") return dispatch(cmd);
+  if (${remoteArchitecture} && cmd[0] === "gh") return remoteArchitecture(cmd);
   if (cmd[0] === "timeout" && cmd[3] === ${JSON.stringify(model)})
     return modelProcess(options, cmd.at(-1));
+  if (cmd[0] === "git") {
+    if (${remoteArchitecture}) throw new Error("Git used the unrelated checkout: " + cmd.join(" "));
+    const read = architectureGitRead(cmd);
+    if (read) return read;
+  }
+  if (Array.isArray(input) && !options?.signal) {
+    const lock = tryFixtureLedgerLocationLock(cmd, ${JSON.stringify(`${configPath}.ledger-location.lock`)});
+    if (lock) return lock;
+  }
   return spawn(input, options);
 };
 `
@@ -623,8 +873,19 @@ Bun.spawn = (input, options) => {
   ]);
 
   const work = readWork({ ...binding, mode: "decide", entry_id: null, free_at: null, packetDir });
-  async function judge() {
-    const session = crypto.randomUUID();
+  let stagedResume: ReturnType<typeof stageFixtureProcess> | undefined;
+  const worker = fileURLToPath(new URL("judge-run.ts", modules));
+  const workerCommand = (session: string) => [
+    process.execPath,
+    "--preload",
+    preload,
+    worker,
+    session,
+  ];
+  async function judge(
+    session = crypto.randomUUID(),
+    staged?: ReturnType<typeof stageFixtureProcess>
+  ) {
     const job: JudgeJob = {
       work,
       session,
@@ -641,14 +902,25 @@ Bun.spawn = (input, options) => {
     await ledger.append(newEntry({ ...judgeFields(job), type: "judging", state: "judging" }), {
       ifLatest: latest?.id ?? null,
     });
-    const worker = fileURLToPath(new URL("judge-run.ts", modules));
-    const child = Bun.spawn([process.execPath, "--preload", preload, worker, session], {
-      env,
-      stderr: "pipe",
-    });
+    const command = workerCommand(session);
+    if (architecture) stagedResume = stageFixtureProcess(command, { env });
+    async function receipt(status: number, stderr: string) {
+      const rows = (await ledger.readDays()).filter((row) => row.judge_session === session);
+      return { status, stderr, rows, jobDir };
+    }
+    if (staged) {
+      const [status, , stderr] = await staged.start();
+      return { ...(await receipt(status, new TextDecoder().decode(stderr))), run: resume };
+    }
+    const child = Bun.spawn(command, { env, stderr: "pipe" });
     const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-    const rows = (await ledger.readDays()).filter((row) => row.judge_session === session);
-    return { status, stderr, rows };
+    return { ...(await receipt(status, stderr)), run: resume };
+
+    async function resume() {
+      if (!stagedResume) throw new Error("No staged judge to resume");
+      const [status, , stderr] = await stagedResume.start();
+      return receipt(status, new TextDecoder().decode(stderr));
+    }
   }
   async function ageFailure(read: string, firstFailureAt: string) {
     const history = join(directory, "state", "legion", "owner-proxy", "judge-reads");
@@ -663,7 +935,12 @@ Bun.spawn = (input, options) => {
     }
     throw new Error(`The first failure did not record ${read}`);
   }
-  return { judge, ageFailure };
+  function stageNextJudgement() {
+    const session = crypto.randomUUID();
+    const staged = stageFixtureProcess(workerCommand(session), { env });
+    return { start: () => judge(session, staged), stop: staged.stop };
+  }
+  return { judge, ageFailure, stageNextJudgement, stopResume: () => stagedResume?.stop() };
 }
 
 test("a links-only principles document lets the verdict cite its second Spec", async () => {
@@ -684,19 +961,353 @@ test("a links-only principles document lets the verdict cite its second Spec", a
   }
 });
 
+test("approved and explicitly linked draft versions of one document remain distinct", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "two-versions-of-guidance-"));
+  try {
+    const { judge } = await guidanceJudge(directory, "linked versions");
+    const { status, stderr, rows, jobDir } = await judge();
+    expect(status, stderr).toBe(0);
+    const approved = {
+      ref: logging,
+      artifact: loggingId,
+      source: governingSource,
+      version: 2,
+      markdown: `# Logging\n\n${governingLine}`,
+      approval: "approved",
+      approved_at: approvedAt,
+    };
+    const draft = {
+      ref: logging,
+      artifact: loggingId,
+      source: draftSource,
+      version: 3,
+      markdown: draftMarkdown,
+      approval: "draft",
+      approved_at: null,
+    };
+    const reads = (await Bun.file(join(directory, "dual-link-reads.jsonl")).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(reads).toContainEqual(approved);
+    expect(reads).toContainEqual(draft);
+    const packet = await Bun.file(join(jobDir, "instructions.json")).json();
+    expect(packet.linked_principles).toEqual([approved, draft]);
+    expect(await Bun.file(join(directory, "dual-link-version-reads.json")).json()).toEqual({
+      approved: { number: 2, markdown: approved.markdown },
+      draft: { withheld: true, approved_version: 2 },
+    });
+    expect(await Bun.file(join(directory, "dual-link-evidence.json")).json()).toEqual([
+      {
+        kind: "principle",
+        link: governingSource,
+        date: approvedAt,
+        same_question: false,
+        context: "Audited logging during a rollout.",
+        quotes: [governingLine],
+      },
+    ]);
+    expect(rows.at(-1)).toMatchObject({
+      type: "verdict",
+      verdict: "act",
+      action: "approve",
+      evidence: [{ link: governingSource, quote: governingLine }],
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a judge retries when the decision reader skips linked principles", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "guidance-omitted-linked-read-"));
+  try {
+    const { judge } = await guidanceJudge(directory, "omitted linked read");
+    const { status, stderr, rows } = await judge();
+    expect(
+      rows.map(({ type }) => type),
+      stderr
+    ).toEqual(["judging", "retry"]);
+    expect(rows.at(-1)?.reason).toBe("Could not complete the decision support reader");
+    expect(status, stderr).toBe(1);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  { name: "proxy token", scenario: "linked draft" },
+  { name: "manual cover session", scenario: "cover draft" },
+] as const)(
+  "a linked Spec approved only through a $name stays a draft and cannot guide the verdict",
+  async ({ scenario }) => {
+    const directory = await mkdtemp(join(tmpdir(), "guidance-linked-draft-"));
+    try {
+      const { judge } = await guidanceJudge(directory, scenario);
+      const { status, stderr, rows, jobDir } = await judge();
+      expect(status, stderr).toBe(0);
+      const expectedDraft = {
+        ref: logging,
+        artifact: loggingId,
+        version: 3,
+        source: draftSource,
+        markdown: draftMarkdown,
+        approval: "draft",
+        approved_at: null,
+      };
+      const instructions: { linked_principles: { artifact: string }[] } = await Bun.file(
+        join(jobDir, "instructions.json")
+      ).json();
+      expect(instructions.linked_principles.find(({ artifact }) => artifact === loggingId)).toEqual(
+        expectedDraft
+      );
+      expect(await Bun.file(join(directory, "linked-draft.json")).json()).toEqual(expectedDraft);
+      if (scenario === "linked draft") {
+        expect(await Bun.file(join(directory, "draft-only-version-reads.json")).json()).toEqual({
+          previous: { withheld: true },
+          current: { withheld: true },
+        });
+      }
+      expect(rows.at(-1)).toMatchObject({
+        type: "verdict",
+        verdict: "act",
+        action: "request_changes",
+        evidence: [{ link: linkedItem, quote: rolloutSubject }],
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+);
+
+test("a judge reads blank pinned and unpinned linked drafts as context", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "guidance-blank-linked-drafts-"));
+  try {
+    const { judge } = await guidanceJudge(directory, "blank drafts");
+    const { status, stderr, rows, jobDir } = await judge();
+    expect(status, stderr).toBe(0);
+    expect(rows.at(-1)).toMatchObject({
+      type: "verdict",
+      verdict: "act",
+      action: "request_changes",
+      evidence: [{ link: linkedItem, quote: rolloutSubject }],
+    });
+    const expected = [
+      { version: 2, source: governingSource, markdown: "" },
+      { version: 3, source: draftSource, markdown: blankDraftText },
+    ].map((snapshot) => ({
+      ref: logging,
+      artifact: loggingId,
+      ...snapshot,
+      approval: "draft",
+      approved_at: null,
+    }));
+    const packet = await Bun.file(join(jobDir, "instructions.json")).json();
+    expect(packet.linked_principles).toEqual(expected);
+    const reads = (await Bun.file(join(directory, "dual-link-reads.jsonl")).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    for (const draft of expected) expect(reads).toContainEqual(draft);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+async function seedArchitectureCheckout(
+  gitDir: string,
+  branches: ReadonlyArray<readonly [ref: string, text: string]>
+) {
+  // Seed loose Git objects without starting a process. The judge uses Git to read them.
+  async function writeObject(type: "blob" | "tree" | "commit", content: Buffer) {
+    const object = Buffer.concat([Buffer.from(`${type} ${content.length}\0`), content]);
+    const id = createHash("sha1").update(object).digest("hex");
+    const path = join(gitDir, "objects", id.slice(0, 2), id.slice(2));
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, deflateSync(object));
+    return id;
+  }
+  await mkdir(gitDir);
+  const identity = `Fixture <fixture@example.test> ${Date.parse(approvedAt) / 1_000} +0000`;
+  const [revisions] = await Promise.all([
+    Promise.all(
+      branches.map(async ([ref, text]) => {
+        const blob = await writeObject("blob", Buffer.from(text));
+        const tree = await writeObject(
+          "tree",
+          Buffer.concat([Buffer.from("100644 ARCHITECTURE.md\0"), Buffer.from(blob, "hex")])
+        );
+        const commit = await writeObject(
+          "commit",
+          Buffer.from(`tree ${tree}\nauthor ${identity}\ncommitter ${identity}\n\nseed`)
+        );
+        const path = join(gitDir, ref);
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, `${commit}\n`);
+        return commit;
+      })
+    ),
+    writeFile(join(gitDir, "HEAD"), "ref: refs/heads/feature\n"),
+    writeFile(
+      join(gitDir, "config"),
+      '[remote "origin"]\n\turl = https://github.com/example/repo\n'
+    ),
+  ]);
+  return revisions;
+}
+
+test("a Dispatch judge resumes with the main architecture pinned before its first verdict", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "guidance-pinned-main-"));
+  let stopResume: (() => Promise<void> | undefined) | undefined;
+  try {
+    const gitDir = join(directory, ".git");
+    const originMain = join(gitDir, "refs", "remotes", "origin", "main");
+    const quote = "Keep the queue until the owner approves a replacement.";
+    const branches = [
+      ["refs/remotes/origin/main", quote],
+      ["refs/heads/feature", "Use the experimental queue."],
+      ["refs/heads/next-main", "Adopt the replacement queue."],
+    ] as const;
+    const [main] = await seedArchitectureCheckout(gitDir, branches);
+    const revision = (await Bun.file(originMain).text()).trim();
+    expect(revision).toBe(main);
+    const expected = {
+      source: `https://github.com/example/repo/blob/${revision}/ARCHITECTURE.md`,
+      revision,
+      text: quote,
+    };
+    const fixture = await guidanceJudge(directory, "pinned Dispatch architecture", revision);
+    stopResume = fixture.stopResume;
+    const first = await fixture.judge();
+    expect(first.status, first.stderr).toBe(42);
+    expect(first.rows.map(({ type }) => type)).toEqual(["judging", "verdict_before"]);
+    expect(first.rows.at(-1)?.evidence).toEqual([{ link: expected.source, quote }]);
+
+    const nextMain = await Bun.file(join(gitDir, "refs", "heads", "next-main")).text();
+    expect(nextMain.trim()).not.toBe(revision);
+    await Promise.all([writeFile(originMain, nextMain), Bun.write(join(directory, "changed"), "")]);
+    const resumed = await first.run();
+    expect(resumed.status, resumed.stderr).toBe(0);
+    expect(resumed.rows.at(-1)).toMatchObject({
+      type: "verdict",
+      verdict: "act",
+      evidence: [{ link: expected.source, quote }],
+    });
+    expect(await Bun.file(join(resumed.jobDir, "decision-request.json")).json()).toMatchObject({
+      main_revision: revision,
+    });
+    const snapshots = (await Bun.file(join(directory, "architecture-reads.jsonl")).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(snapshots).toMatchObject([expected, expected]);
+    const seenRefs = (await Bun.file(join(directory, "fixture-origin-main")).text())
+      .trim()
+      .split("\n");
+    expect(seenRefs).toEqual([revision, nextMain.trim()]);
+  } finally {
+    await stopResume?.();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an unrelated checkout uses the saved cutoff for GitHub architecture on resume", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "guidance-remote-main-"));
+  let stopResume: (() => Promise<void> | undefined) | undefined;
+  try {
+    const gitDir = join(directory, ".git");
+    await seedArchitectureCheckout(gitDir, [
+      ["refs/remotes/origin/main", "An unrelated checkout's architecture."],
+    ]);
+    await writeFile(
+      join(gitDir, "config"),
+      '[remote "origin"]\n\turl = https://github.com/unrelated/repo\n'
+    );
+    const fixture = await guidanceJudge(directory, "remote Dispatch architecture");
+    stopResume = fixture.stopResume;
+    const first = await fixture.judge();
+    expect(first.status, first.stderr).toBe(42);
+    const expected = {
+      link: `https://github.com/example/repo/blob/${"1".repeat(40)}/ARCHITECTURE.md`,
+      quote: "Keep the original GitHub queue.",
+    };
+    expect(first.rows.at(-1)?.evidence).toEqual([expected]);
+    await Bun.write(join(directory, "changed"), "");
+    const resumed = await first.run();
+    expect(resumed.status, resumed.stderr).toBe(0);
+    expect(resumed.rows.at(-1)).toMatchObject({
+      type: "verdict",
+      verdict: "act",
+      evidence: [expected],
+    });
+    const { started } = await Bun.file(join(first.jobDir, "job.json")).json();
+    const cuts = (await Bun.file(join(directory, "remote-cuts.jsonl")).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(cuts).toEqual([
+      { cut: started, head: "5".repeat(40) },
+      { cut: started, head: "6".repeat(40) },
+    ]);
+  } finally {
+    await stopResume?.();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a failed main revision read retries and becomes cannot-judge after thirty minutes", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "guidance-main-read-failure-"));
+  try {
+    const gitDir = join(directory, ".git");
+    await seedArchitectureCheckout(gitDir, [
+      ["refs/remotes/origin/main", "Read the original architecture."],
+      ["refs/heads/main", "This local ref cannot replace a failed read."],
+    ]);
+    await writeFile(join(gitDir, "refs/remotes/origin/main"), `${"7".repeat(40)}\n`);
+    const { judge, ageFailure } = await guidanceJudge(directory, "failed main read");
+    const first = await judge();
+    expect(
+      first.rows.map(({ type }) => type),
+      first.stderr
+    ).toEqual(["judging", "retry"]);
+    expect(first.rows.at(-1)?.reason).toContain("refs/remotes/origin/main");
+    expect(await Bun.file(join(first.jobDir, "decision-main-revision.json")).exists()).toBe(false);
+
+    const failedAt = new Date(Date.now() - 31 * 60_000).toISOString();
+    await ageFailure("Git main revision for decision architecture", failedAt);
+    const later = await judge();
+    expect(later.status, later.stderr).toBe(0);
+    expect(later.rows.at(-1)).toMatchObject({
+      type: "verdict",
+      verdict: "cannot_judge",
+      evidence: [],
+    });
+    const reason = later.rows.at(-1)?.cannot_judge_reason;
+    expect(reason).toBeString();
+    expect(reason).toContain("Git main revision");
+    expect(reason).toContain(failedAt);
+    expect(await Bun.file(join(later.jobDir, "decision-main-revision.json")).exists()).toBe(false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test.each(["new instructions", "new decision", "new Spec version"] as const)(
   "a judge releases the first verdict and seals the next judgement after %s",
   async (scenario) => {
     const directory = await mkdtemp(join(tmpdir(), "guidance-rejudge-"));
+    let stopNext: (() => Promise<void>) | undefined;
     try {
-      const { judge } = await guidanceJudge(directory, scenario);
+      const { judge, stageNextJudgement } = await guidanceJudge(directory, scenario);
+      const nextJudge = stageNextJudgement();
+      stopNext = nextJudge.stop;
       const first = await judge();
       expect(
         first.rows.map(({ type }) => type),
         first.stderr
       ).toEqual(["judging", "verdict_before", "retry"]);
       expect(first.rows.at(-1)?.verdict).toBeUndefined();
-      const next = await judge();
+      expect(first.status, first.stderr).toBe(0);
+      const next = await nextJudge.start();
       expect(next.status, next.stderr).toBe(0);
       const verdict = next.rows.at(-1);
       expect(verdict).toMatchObject({
@@ -720,6 +1331,7 @@ test.each(["new instructions", "new decision", "new Spec version"] as const)(
         scenario === "new decision"
       );
     } finally {
+      await stopNext?.();
       await rm(directory, { recursive: true, force: true });
     }
   }

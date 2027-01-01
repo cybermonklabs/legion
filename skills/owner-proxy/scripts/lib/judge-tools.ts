@@ -30,6 +30,9 @@ interface ReaderInput {
   checkout: string;
   model: string;
   as_of?: string;
+  main_revision?: string | null;
+  architecture_repository?: string;
+  architecture_cutoff?: string;
   deadline: number;
   qualification?: DecisionQualification;
 }
@@ -125,8 +128,18 @@ export default function judgeTools(host: JudgeHost): void {
     }
   };
   async function readDecisionSupport() {
-    const { item, owner, checkout, model, deadline, as_of, qualification }: ReaderInput =
-      file("decision-request.json")();
+    const {
+      item,
+      owner,
+      checkout,
+      model,
+      deadline,
+      as_of,
+      main_revision,
+      architecture_repository,
+      architecture_cutoff,
+      qualification,
+    }: ReaderInput = file("decision-request.json")();
     const timeoutMs = deadline - Date.now() - 1_000;
     if (timeoutMs <= 0) throw new Error("The judge has no time left for decision support");
     try {
@@ -143,6 +156,9 @@ export default function judgeTools(host: JudgeHost): void {
             model,
             timeoutMs,
             asOf: job.replayGuidance ? undefined : (as_of ?? new Date().toISOString()),
+            mainRevision: main_revision,
+            architectureRepository: architecture_repository,
+            architectureCutoff: architecture_cutoff,
             readDispatch: trackDispatchRead(
               config,
               job.work,

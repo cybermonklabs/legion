@@ -63,7 +63,20 @@ function positiveInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
-async function resolveSpec(ref: string, read: ReadSpec, linked: boolean) {
+interface SpecDocument {
+  artifact: string;
+  issue: string | null;
+  project: string;
+  document: string;
+  slug: string;
+  versions: unknown;
+}
+
+async function resolveSpec(
+  ref: string,
+  read: ReadSpec,
+  linked: boolean
+): Promise<SpecDocument | undefined> {
   const [, owner, slug] = documentRef.exec(ref) ?? [];
   if (!owner) throw new UnreadableDispatchFact(`Cannot resolve the configured Spec ${ref}`);
   const separator = owner.indexOf("-");
@@ -112,6 +125,55 @@ async function resolveSpec(ref: string, read: ReadSpec, linked: boolean) {
   });
 }
 
+type LinkedVersions = Map<number | undefined, string>;
+
+async function* resolveGuidanceSpecs(
+  refs: readonly string[],
+  read: ReadSpec,
+  fromArtifact?: string
+): AsyncGenerator<{ ref: string; document: SpecDocument; versions?: LinkedVersions }> {
+  if (!fromArtifact) {
+    for (const ref of refs) {
+      const document = await resolveSpec(ref, read, false);
+      if (document) yield { ref, document };
+    }
+    return;
+  }
+
+  const byRef = new Map<string, SpecDocument | undefined>();
+  const byArtifact = new Map<
+    string,
+    { ref: string; document: SpecDocument; versions: LinkedVersions }
+  >();
+  for (const source of refs) {
+    const [ref, pin] = source.split("@v");
+    const version = pin === undefined ? undefined : Number(pin);
+    if (version !== undefined && !positiveInteger(version))
+      throw new UnreadableDispatchFact(`Cannot read the linked Spec version at ${source}`);
+    if (!byRef.has(ref)) byRef.set(ref, await resolveSpec(ref, read, true));
+    const document = byRef.get(ref);
+    if (!document || document.artifact === fromArtifact) continue;
+    let spec = byArtifact.get(document.artifact);
+    if (!spec) {
+      spec = { ref, document, versions: new Map() };
+      byArtifact.set(document.artifact, spec);
+    }
+    if (!spec.versions.has(version)) spec.versions.set(version, ref);
+  }
+  yield* byArtifact.values();
+}
+
+function isDirectSpecOwner(actor: Record<string, unknown> | null, owner: string) {
+  return (
+    actor?.kind === "user" &&
+    stringField(actor, "id").toLowerCase() === owner &&
+    actor.act == null &&
+    actor.session == null &&
+    actor.agent == null &&
+    (actor.proven === undefined || actor.proven === true)
+  );
+}
+
 async function readNativeApproval(
   document: { artifact: string; issue: string | null },
   events: string,
@@ -147,6 +209,7 @@ async function readNativeApproval(
         );
       if (artifact !== document.artifact) continue;
       const actor = asObject(approval?.actor);
+      const invocation = asObject(row.actor);
       const version = approval?.version;
       const approvedAt = stringField(row, "created_at");
       const time = timestampMicros(approvedAt);
@@ -162,9 +225,8 @@ async function readNativeApproval(
       if (
         approval.kind !== "person" ||
         approval.carries_version != null ||
-        actor.kind !== "user" ||
-        actor.act != null ||
-        actor.id.toLowerCase() !== owner
+        !isDirectSpecOwner(actor, owner) ||
+        (row.actor !== undefined && !isDirectSpecOwner(invocation, owner))
       )
         continue;
       if (!latest || version > latest.version || (version === latest.version && time < latest.time))
@@ -189,12 +251,25 @@ function readSnapshot(artifact: string, version: number, time: bigint, read: Rea
     )
       throw new UnreadableDispatchFact(`Dispatch returned no matching Spec version at ${path}`);
     return {
+      path,
       version,
       createdAt,
       markdown: snapshot.markdown,
       summary: snapshot.summary,
       blocks: snapshot.blocks,
     };
+  });
+}
+
+function readDraft(artifact: string, read: ReadSpec) {
+  const path = `/api/v1/artifacts/${artifact}/text`;
+  return read(path, (answer) => {
+    const draft = asObject(answer);
+    const version = draft?.version;
+    const markdown = draft?.markdown;
+    if (!positiveInteger(version) || typeof markdown !== "string")
+      throw new UnreadableDispatchFact(`Dispatch returned no readable draft at ${path}`);
+    return { version, markdown };
   });
 }
 
@@ -302,13 +377,40 @@ export async function readJudgeSpecGuidance(
   const readSpec: ReadSpec = (path, decode) =>
     trackRead(`Spec guidance ${path}`, async () => decode(await readAtCutoff(path)));
   const documents = [];
+  const drafts: {
+    ref: string;
+    artifact: string;
+    version: number;
+    markdown: string;
+    approvedAt: null;
+  }[] = [];
   const missing: string[] = [];
   const specArtifacts: string[] = [];
-  for (const ref of linked?.refs ?? config.specs[project] ?? []) {
-    const document = await resolveSpec(ref, readSpec, linked !== undefined);
-    if (!document) continue;
+  const appendLinkedDrafts = async (
+    artifact: string,
+    versions: LinkedVersions | undefined,
+    approved?: number
+  ) => {
+    if (!versions) return;
+    for (const [version, ref] of versions) {
+      if (version === undefined || version === approved) continue;
+      const { markdown } = await readSnapshot(artifact, version, cut, readSpec);
+      drafts.push({ ref, artifact, version, markdown, approvedAt: null });
+    }
+    const unpinned = versions.get(undefined);
+    if (approved === undefined && unpinned) {
+      const draft = await readDraft(artifact, readSpec);
+      if (!versions.has(draft.version))
+        drafts.push({ ref: unpinned, artifact, ...draft, approvedAt: null });
+    }
+  };
+
+  for await (const { ref, document, versions } of resolveGuidanceSpecs(
+    linked?.refs ?? config.specs[project] ?? [],
+    readSpec,
+    linked?.fromArtifact
+  )) {
     const { artifact, issue } = document;
-    if (linked && (artifact === linked.fromArtifact || specArtifacts.includes(artifact))) continue;
     specArtifacts.push(artifact);
     const resource = issue ? `issues/${issue}` : `artifacts/${artifact}`;
     const events = `/api/v1/${resource}/events?order=desc&limit=${eventPageSize}`;
@@ -317,6 +419,7 @@ export async function readJudgeSpecGuidance(
     );
     if (!native) {
       missing.push(ref);
+      await appendLinkedDrafts(artifact, versions);
       continue;
     }
     const approval: NativeApproval = replayPins
@@ -386,8 +489,12 @@ export async function readJudgeSpecGuidance(
         learnedSources.push(receipt);
       }
     }
+    if (!snapshot.markdown.trim())
+      throw new UnreadableDispatchFact(
+        `Dispatch returned blank approved Spec text at ${snapshot.path}`
+      );
     documents.push({
-      ref,
+      ref: versions?.get(snapshot.version) ?? ref,
       artifact,
       nativeVersion: native.version,
       version: snapshot.version,
@@ -396,8 +503,9 @@ export async function readJudgeSpecGuidance(
       approvedAt,
       learnedSources,
     });
+    await appendLinkedDrafts(artifact, versions, snapshot.version);
   }
   if (replayPins && documents.length !== replayPins.length)
     throw new UnreadableDispatchFact("The replay pins do not match the configured approved Specs");
-  return { documents, missing, specArtifacts };
+  return { documents, ...(drafts.length ? { drafts } : {}), missing, specArtifacts };
 }

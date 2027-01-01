@@ -10,9 +10,11 @@ import {
 } from "./instruction-seal.ts";
 import { field, isStrings, stringField } from "./json.ts";
 import {
+  type DecisionMainRevision,
   instructionDecisionRead,
   latestDecisionRead,
   resolveVerdictCitations,
+  sealDecisionMainRevision,
   setDecisionReadTime,
 } from "./judge-citation-reads.ts";
 import { DECISION_READ_FAILURE_FILE } from "./judge-context.ts";
@@ -184,7 +186,29 @@ async function runJudge(job: JudgeJob) {
     let firstDecision = latestDecisionRead(initialReads);
     let revisedDecision: ReturnType<typeof latestDecisionRead>;
     let revisedVerdict: JudgeVerdict | undefined;
-    const useModel = mayPrompt && inputs && !inputs.facts.cannotRead;
+    let unreadableFact = inputs?.facts.cannotRead;
+    let mainRevision: DecisionMainRevision | undefined;
+    if (
+      mayPrompt &&
+      inputs &&
+      !unreadableFact &&
+      (work.kind === "approvals" || work.kind === "questions")
+    ) {
+      try {
+        mainRevision = await sealDecisionMainRevision(
+          directory,
+          job.checkout,
+          replayCut ?? job.started,
+          !first,
+          config,
+          work,
+          "scope" in inputs ? inputs.scope?.repository : undefined
+        );
+      } catch (error) {
+        unreadableFact = unreadableJudgement(error).cannot_judge_reason;
+      }
+    }
+    const useModel = mayPrompt && inputs && !unreadableFact;
     const decisionFailurePath = join(directory, DECISION_READ_FAILURE_FILE);
     if (useModel) await rm(decisionFailurePath, { force: true });
     requireTime();
@@ -220,8 +244,8 @@ async function runJudge(job: JudgeJob) {
             kind: work.kind,
             unreadableFact,
           });
-        if (useModel) await setDecisionReadTime(directory, replayCut);
-        const { verdict, reads } = await read(inputs?.facts.cannotRead)
+        if (useModel) await setDecisionReadTime(directory, replayCut, mainRevision);
+        const { verdict, reads } = await read(unreadableFact)
           .finally(checkDecisionRead)
           .catch((error: unknown) => {
             if (!(error instanceof LateStageUnavailable)) throw error;
@@ -241,7 +265,7 @@ async function runJudge(job: JudgeJob) {
       },
       initialReads: () => initialReads,
       resume: fixed,
-      unreadableFact: inputs?.facts.cannotRead,
+      unreadableFact,
       persistBefore: async (verdict, hash, at) => {
         if (stopIsCurrent(await current()))
           throw new LedgerConflictError("The proxy stopped before the first verdict");
@@ -305,7 +329,7 @@ async function runJudge(job: JudgeJob) {
         }
         const file = Bun.file(logPath);
         const previous = (await file.exists()) ? (await file.text()).length : 0;
-        await setDecisionReadTime(directory, replayCut);
+        await setDecisionReadTime(directory, replayCut, mainRevision);
         const revised = await readRevisionJudgement(
           () =>
             startModel().prompt(
@@ -429,6 +453,10 @@ async function runJudge(job: JudgeJob) {
       return;
     }
     readActiveConfig();
+    if (error instanceof JudgeInstructionsChanged) {
+      await recordJudgeRetry(ledger, job, latest, records, error, finished);
+      return;
+    }
     const failure: JudgeFailureReceipt = {
       failure_class: error instanceof InvalidJudgement ? "invalid_judgement" : "transient",
       reason: error instanceof Error ? error.message : String(error),

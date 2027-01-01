@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import {
   hashVerdict,
   newEntry,
@@ -16,20 +17,19 @@ import {
   prepareJudgePacket,
   readJudgeArgument,
 } from "../../../skills/owner-proxy/scripts/lib/judge-files.ts";
+import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { decisionEvidenceCut } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import { JUDGE_FAILURE_FILE } from "../../../skills/owner-proxy/scripts/lib/judge-verdict.ts";
 import {
   type JudgeJob,
   type JudgeWork,
   readWork,
 } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
-import {
-  privateJudgeEnvironment,
-  runInPrivateJudgeWorker,
-} from "./fixtures/private-judge-environment.ts";
 
 const scripts = join(import.meta.dir, "../../../skills/owner-proxy/scripts");
 const cli = join(scripts, "owner-proxy.ts");
+const judgeWorker = join(scripts, "lib", "judge-run.ts");
 const runtime = join(scripts, "lib", "judge-runtime.ts");
 const configModule = join(scripts, "lib", "config.ts");
 // The ledger and read history sync each write. A busy shared disk makes each sync take seconds.
@@ -196,7 +196,13 @@ esac
       ),
     runWorker: (preload, launcher) =>
       run(
-        [...(preload ? ["--preload", preload] : []), join(scripts, "lib", "judge-run.ts"), session],
+        [
+          "--preload",
+          ledgerLockPreload,
+          ...(preload ? ["--preload", preload] : []),
+          judgeWorker,
+          session,
+        ],
         undefined,
         directory,
         launcher
@@ -206,6 +212,8 @@ esac
     runResume: (configPath, cwd, launcher, readFailure) =>
       run(
         [
+          "--preload",
+          ledgerLockPreload,
           "--eval",
           `import { loadConfig } from ${JSON.stringify(configModule)};
 import { resumeJudge } from ${JSON.stringify(runtime)};
@@ -840,11 +848,40 @@ printf '%s\\n' ${shellWord(reply)} '{"type":"prompt_result","id":"judgement-1","
 
 const decisionFixture = temporaryDirectory("owner-proxy-model-fixture", { root: scratchRoot });
 const decisionLauncher = join(decisionFixture, "omp");
+const ledgerLockPreload = join(decisionFixture, "ledger-location.ts");
 const decisionSearch = "/api/v1/search?q=Build+queue+selection&project=EXAMPLE&kind=ask&limit=20";
 beforeAll(async () => {
   const model = join(decisionFixture, "judge-model.ts");
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
   await Promise.all([
+    writeFile(
+      ledgerLockPreload,
+      `import { join } from "node:path";
+import { tryFixtureLedgerLocationLock } from ${JSON.stringify(
+        new URL("./fixtures/fixture-ledger-location-lock.ts", import.meta.url).href
+      )};
+
+const root = process.env.XDG_CONFIG_HOME;
+const fixtureLocks = root
+  ? [join(root, "active.yaml.ledger-location.lock"), join(root, "previous.yaml.ledger-location.lock")]
+  : [];
+const spawn = Bun.spawn.bind(Bun);
+Bun.spawn = (command, options) => {
+  if (Array.isArray(command)) {
+    if (!options?.signal && fixtureLocks.includes(command[7])) {
+      const lock = tryFixtureLedgerLocationLock(command, command[7]);
+      if (lock) return lock;
+    }
+    if (command.length === 7 && command[0] === "flock" && command[1] === "-n" &&
+        command[2] === "-F" && command[3].endsWith("/process.lock") &&
+        command[4] === process.execPath && command[5] === ${JSON.stringify(judgeWorker)}) {
+      return spawn([...command.slice(0, 5), "--preload", import.meta.path, ...command.slice(5)], options);
+    }
+  }
+  return spawn(command, options);
+};
+`
+    ),
     writeFile(
       model,
       `const flags = Bun.argv.slice(2);
@@ -1098,26 +1135,36 @@ esac
         { mode: 0o700 }
       ),
     ]);
-    if (persistent) {
-      // Only history cases load this module. Earlier resume controls predate the tracker.
-      const result = await runInPrivateJudgeWorker<string>(
+    const seedResult = join(fixture.jobDir, "read-seed-result");
+    const preload = persistent ? join(fixture.jobDir, "seed-read.ts") : undefined;
+    if (preload) {
+      await Bun.write(
+        preload,
         `import { loadConfig } from ${JSON.stringify(configModule)};
 import { withJudgeRead } from ${JSON.stringify(join(scripts, "lib", "judge-read-failures.ts"))};
-const { configPath, work, read, first } = workerData;
+const { configPath, work, read, first } = ${JSON.stringify({
+          configPath: fixture.activeConfig,
+          work: fixture.job.work,
+          read,
+          first,
+        })};
 const failure = new Error("Fixture transport error");
 const result = await withJudgeRead(
   loadConfig(configPath), work, read,
   async () => { throw failure; },
   () => new Date(first),
 ).then(() => "resolved", error => error === failure ? "recorded" : String(error));
-parentPort.postMessage(result);`,
-        privateJudgeEnvironment(fixture.job.checkout),
-        { configPath: fixture.activeConfig, work: fixture.job.work, read, first }
+await Bun.write(${JSON.stringify(seedResult)}, result);
+if (result !== "recorded") throw new Error(result);
+`
       );
-      expect(result).toBe("recorded");
     }
 
-    const { status, stderr } = await fixture.runWorker(undefined, decisionLauncher);
+    const { status, stderr } = await fixture.runWorker(preload, decisionLauncher);
+    if (preload) {
+      const result = await Bun.file(seedResult).text();
+      expect(result).toBe("recorded");
+    }
     const called = (await Bun.file(readLog).text()).trimEnd().split("\n");
     if (principles)
       expect(called).toEqual([`api --path ${metadata}`, `api --path ${principleText}`]);
@@ -1250,6 +1297,196 @@ printf '%s\\n' ${shellWord(reply)} '{"type":"prompt_result","id":"judgement-1","
     });
   }
 );
+
+const queueDecisionId = "44444444-4444-4444-8444-444444444444";
+const queueDecision = {
+  link: `dispatch://EXAMPLE-19/ask/${queueDecisionId}`,
+  quote: "Keep the queue for this rollout.",
+};
+const citedAct = {
+  verdict: "act",
+  action: "approve",
+  act_text: "Keep the queue.\n\nWritten by the owner's proxy, an agent that acts for the owner.",
+  evidence: [queueDecision],
+};
+
+function citedActReads(at: string) {
+  const reads = [
+    { name: "owner_proxy_facts" },
+    { name: "owner_proxy_instructions" },
+    {
+      name: "dispatch_decision_support",
+      value: {
+        as_of: at,
+        session: "first-decision-reader",
+        records: [
+          {
+            kind: "answer",
+            link: queueDecision.link,
+            quotes: [queueDecision.quote],
+            context: "Which queue applies to this rollout?",
+            date: at,
+            same_question: true,
+          },
+        ],
+      },
+    },
+    { name: "owner_proxy_thread" },
+  ];
+  return `${reads.map((read) => JSON.stringify(read)).join("\n")}\n`;
+}
+
+async function prepareLateActWorker(fixture: SavedJudgeFixture, history = fixture.claimHistory) {
+  const { kind, item, project, revision, arrived } = fixture.job.work;
+  await Promise.all([
+    writeFile(fixture.activeLedger, history),
+    writeFile(
+      fixture.jobPath,
+      JSON.stringify({
+        ...fixture.job,
+        started: new Date().toISOString(),
+        configPath: fixture.activeConfig,
+        ledger: fixture.activeLedger,
+      })
+    ),
+    writeFile(
+      join(fixture.jobDir, "packet", "facts.json"),
+      JSON.stringify({
+        item: fixture.job.work,
+        facts: { subject: "Code review", evidence: [] },
+        withheld: [],
+      })
+    ),
+    writeFile(
+      join(fixture.jobDir, "packet", "argument.json"),
+      JSON.stringify({
+        binding: { kind, item, project, revision, arrived },
+        argument: "The patch leaves the current queue in place.",
+        entries: [],
+      })
+    ),
+  ]);
+}
+
+test("the late stage retries an act when its cited decision changes", async () => {
+  await withSavedJudge(async (fixture) => {
+    const at = fixture.job.work.arrived;
+    const launcher = join(fixture.jobDir, "omp");
+    const reads = join(fixture.jobDir, "reads.jsonl");
+    const decisionReads = join(fixture.jobDir, "decision-reads");
+    const path = `/api/v1/asks/${queueDecisionId}`;
+    const datedPath = `${path}?as_of=${encodeURIComponent(at)}`;
+    const ask = {
+      id: queueDecisionId,
+      issue_key: "EXAMPLE-19",
+      question: "Which queue applies to this rollout?",
+      answer: { user: "owner@example.org", at, text: queueDecision.quote },
+    };
+    const revisedAsk = {
+      ...ask,
+      answer: { ...ask.answer, text: "Move this rollout to the replacement queue." },
+    };
+    const reply = JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: JSON.stringify(citedAct) }] },
+    });
+    await Promise.all([
+      prepareLateActWorker(fixture),
+      writeFile(
+        join(fixture.job.checkout, "dispatch"),
+        `#!/bin/sh
+[ "$1" = api ] && [ "$2" = --path ] || exit 2
+printf '%s\\n' "$3" >> ${shellWord(decisionReads)} || exit 2
+case "$3" in
+  ${shellWord(datedPath)}) printf '%s\\n' ${shellWord(JSON.stringify({ ask }))} ;;
+  ${shellWord(path)})
+    grep -qF '"type":"verdict_before"' ${shellWord(fixture.activeLedger)} || exit 2
+    printf '%s\\n' ${shellWord(JSON.stringify({ ask: revisedAsk }))} ;;
+  *) exit 2 ;;
+esac
+`,
+        { mode: 0o700 }
+      ),
+      writeFile(
+        launcher,
+        `#!/bin/sh
+IFS= read -r prompt || exit 1
+case "$prompt" in *'"id":"judgement-1"'*) ;; *) exit 2 ;; esac
+printf '%s' ${shellWord(citedActReads(at))} > ${shellWord(reads)} || exit 1
+printf '%s\\n' ${shellWord(reply)} '{"type":"prompt_result","id":"judgement-1","status":"completed"}'
+`,
+        { mode: 0o700 }
+      ),
+    ]);
+
+    const { status, stderr } = await fixture.runWorker(undefined, launcher);
+    const rows = await openLedger(fixture.activeLedger).readDays();
+    const [, before, retry] = rows;
+    expect(
+      rows.map((row) => row.type),
+      stderr
+    ).toEqual(["judging", "verdict_before", "retry"]);
+    expect(before).toMatchObject({
+      verdict_before: citedAct,
+      cited_decisions: [
+        { source: queueDecision.link, revision: expect.stringMatching(/^[a-f0-9]{64}$/) },
+      ],
+    });
+    expect(retry).toMatchObject({
+      state: "retry",
+      reason: "The instructions changed after the first judgement",
+      judge_session: fixture.job.session,
+      verdict_before: citedAct,
+      verdict_before_at: before.verdict_before_at,
+      verdict_before_hash: before.verdict_before_hash,
+    });
+    expect(retry.verdict).toBeUndefined();
+    expect(await Bun.file(decisionReads).text()).toBe(`${datedPath}\n${path}\n`);
+    expect(status, stderr).toBe(0);
+    expect(await Bun.file(join(fixture.jobDir, JUDGE_FAILURE_FILE)).exists()).toBe(false);
+  });
+});
+
+test("the late stage retries a saved act without a sealed cited decision", async () => {
+  await withSavedJudge(async (fixture) => {
+    const { revision } = await readJudgeInstructions(
+      loadConfig(fixture.activeConfig),
+      fixture.job.work.project,
+      []
+    );
+    const before = newEntry({
+      ...fixture.claim,
+      type: "verdict_before",
+      verdict_before: citedAct,
+      verdict_before_hash: hashVerdict(citedAct),
+      verdict_before_at: fixture.claim.at,
+      instructions_revision: revision,
+      initial_reads: citedActReads(fixture.job.work.arrived),
+    });
+    await prepareLateActWorker(
+      fixture,
+      insertInDay("", before.at.slice(0, 10), before.kind, renderEntry(before))
+    );
+
+    const { status, stderr } = await fixture.runWorker();
+    const [saved, retry, ...extra] = await openLedger(fixture.activeLedger).readDays();
+    expect(extra).toHaveLength(0);
+    expect(saved).toEqual(before);
+    expect(retry, stderr).toMatchObject({
+      type: "retry",
+      state: "retry",
+      reason: "The saved verdict did not seal its cited decision",
+      judge_session: fixture.job.session,
+      verdict_before: citedAct,
+      verdict_before_at: before.verdict_before_at,
+      verdict_before_hash: before.verdict_before_hash,
+    });
+    expect(retry.verdict).toBeUndefined();
+    expect(await Bun.file(join(fixture.jobDir, "omp.stderr")).exists()).toBe(false);
+    expect(status, stderr).toBe(0);
+    expect(await Bun.file(join(fixture.jobDir, JUDGE_FAILURE_FILE)).exists()).toBe(false);
+  });
+});
 
 test.each([false, true])(
   "a saved question retries with its original seal when expired or exposed to unsealed facts (expired: %s)",

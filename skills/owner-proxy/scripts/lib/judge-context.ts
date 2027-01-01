@@ -17,6 +17,7 @@ import {
   evidenceList,
   LINKED_PRINCIPLE_READS_FILE,
   linkedPrincipleCatalog,
+  linkedPrincipleEvidence,
 } from "./judge-reader-tools.ts";
 import { RequiredReadFailed } from "./judge-runtime.ts";
 
@@ -29,6 +30,9 @@ interface ReaderOptions {
   asOf?: string;
   readDispatch?: typeof dispatchGet;
   jobSession?: string;
+  mainRevision?: string | null;
+  architectureRepository?: string;
+  architectureCutoff?: string;
   qualification?: DecisionQualification;
 }
 
@@ -40,7 +44,7 @@ export interface DecisionContext {
 
 const readerInstructions = `Use decision_read_skill to read skill://dispatch-decision-support, skill://using-dispatch and their references. Follow the fresh-reader procedure.
 Get the owner, caller and cutoff from decision_identity. Read Dispatch through decision_dispatch_read. If a configured Spec version is withheld, use the returned approved_version when present.
-When the request includes linked_principles, open the relevant approved documents by their versioned source through decision_linked_principle. Open at least one before returning evidence. Quote the applicable lines and use each document's returned source and approved_at date for principle records.
+When the request includes linked_principles, open the relevant versions through decision_linked_principle. Open at least one before returning evidence. Quote approved text with its source and approved_at date. Treat a draft as context the owner has yet to approve and omit it from evidence.
 Read repository architecture through decision_architecture. Return relevant ARCHITECTURE.md excerpts as dated principle records with the source link and revision. Describe them as precedent in context and set same_question to false.
 Follow artifact:// continuations with read. Use repository and project scope when there is no issue.
 An owner decision comes from the owner's direct answer or comment. Omit delegated acts, including acts whose owner login matches. A comment qualifies when it states or changes a decision. Omit open thoughts and requests for facts. Note when a later decision explicitly replaces an earlier decision.
@@ -106,9 +110,10 @@ export async function decisionContext(
     });
   }
   const instructionPath = options.jobSession ? join(options.directory, "instructions.json") : "";
-  const linkedPrinciples = instructionPath
-    ? linkedPrincipleCatalog(await Bun.file(instructionPath).json())
-    : [];
+  const instructions: unknown = instructionPath
+    ? await Bun.file(instructionPath).json()
+    : undefined;
+  const linkedPrinciples = linkedPrincipleCatalog(instructions);
   const reader = judgeModel({
     ...options,
     directory,
@@ -119,7 +124,11 @@ export async function decisionContext(
         OWNER_PROXY_READER_CUT: cut,
         OWNER_PROXY_READER_CHECKOUT: checkout,
         OWNER_PROXY_READER_REVISION:
-          "repository" in work && typeof work.revision === "string" ? work.revision : "",
+          "repository" in work && typeof work.revision === "string"
+            ? work.revision
+            : (options.mainRevision ?? ""),
+        OWNER_PROXY_READER_ARCHITECTURE_REPO: options.architectureRepository,
+        OWNER_PROXY_READER_ARCHITECTURE_CUT: options.architectureCutoff,
         OWNER_PROXY_READER_OWNER: owner,
         OWNER_PROXY_READER_ASK: "id" in work ? work.id : "",
         OWNER_PROXY_READER_JOB_SESSION: options.jobSession ?? "",
@@ -152,8 +161,11 @@ export async function decisionContext(
     !(await Bun.file(join(directory, LINKED_PRINCIPLE_READS_FILE)).exists())
   )
     throw new Error("The decision reader omitted the required linked principles read");
+  const eligibleLinkedEvidence = linkedPrincipleEvidence(instructions);
   const records = evidenceList(reply).filter(
-    (record) => !qualification || qualifiedDecisionEvidence(record, qualification, cut)
+    (record) =>
+      eligibleLinkedEvidence(record) &&
+      (!qualification || qualifiedDecisionEvidence(record, qualification, cut))
   );
   const skills = (await readFile(join(directory, "skills.jsonl"), "utf8"))
     .trimEnd()

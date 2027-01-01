@@ -20,7 +20,7 @@ const artifactId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const documentRef =
   /^dispatch:\/\/([A-Z][A-Z0-9]*)(-\d+)?(?:\/(?:artifact\/([^/@?#]+)|spec))?(?:@v([1-9]\d*))?$/;
 const linkedSpec =
-  /(?:^|[\s(<])(dispatch:\/\/(?:[A-Z][A-Z0-9]*(?:-\d+)?\/artifact\/[a-zA-Z0-9._-]+|[A-Z][A-Z0-9]*-\d+\/spec))(?:@v[1-9]\d*)?(?:#[a-zA-Z0-9_-]+)?(?=$|[\s)>])/g;
+  /(?:^|[\s(<])(dispatch:\/\/(?:[A-Z][A-Z0-9]*(?:-\d+)?\/artifact\/[a-zA-Z0-9._-]+|[A-Z][A-Z0-9]*-\d+\/spec)(?:@v[1-9]\d*)?)(?:#[a-zA-Z0-9_-]+)?(?=$|[\s)>])/g;
 
 type TrackGuidanceRead = <T>(read: string, run: () => Promise<T>) => Promise<T>;
 
@@ -197,6 +197,7 @@ export async function readJudgeInstructions(
           linked: { refs: linkedRefs, fromArtifact: principles.artifact },
         })
       : undefined;
+  const linkedTexts = [...(linked?.documents ?? []), ...(linked?.drafts ?? [])];
   const receipt: JudgeGuidanceReceipt = {
     ...(!config.specs[project]?.length ? { no_configured_specs: true } : {}),
     ...(missing.length ? { missing_approved_specs: missing } : {}),
@@ -223,15 +224,16 @@ export async function readJudgeInstructions(
     ...receipt,
     ...(architecture.length ? { architecture } : {}),
     principles,
-    ...(linked?.documents.length
+    ...(linkedTexts.length
       ? {
-          linked_principles: linked.documents.map(
+          linked_principles: linkedTexts.map(
             ({ ref, artifact, version, markdown, approvedAt }) => ({
               ref,
               artifact,
               version,
               source: `dispatch://${ref.split("/")[2]}/artifact/${artifact}@v${version}`,
               markdown,
+              approval: approvedAt === null ? "draft" : "approved",
               approved_at: approvedAt,
             })
           ),
