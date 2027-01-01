@@ -31,6 +31,7 @@ export function FittingTabs<Id extends string>({
   activeTab,
   ariaLabel,
   asMenu,
+  children,
   compact,
   idPrefix,
   inMenu,
@@ -43,6 +44,8 @@ export function FittingTabs<Id extends string>({
   readonly activeTab: Id;
   readonly ariaLabel: string;
   readonly asMenu: boolean;
+  /** A control at the end of the line. Only `asMenu` leaves room for one. */
+  readonly children?: ReactNode;
   readonly compact?: boolean;
   readonly idPrefix: string;
   /** The tabs the menu holds at every width. They stand last in `tabs`. */
@@ -83,6 +86,7 @@ export function FittingTabs<Id extends string>({
         }}
         tabs={under}
       />
+      {children}
     </Tabs>
   );
 }

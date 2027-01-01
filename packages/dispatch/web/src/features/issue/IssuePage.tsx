@@ -297,6 +297,7 @@ function IssueDetail({
   Frame,
   OverPanels,
   TabRow,
+  contentsInSheet,
   dashboard,
   inset,
   root,
@@ -627,6 +628,7 @@ function IssueDetail({
           ) : conversationTree ? (
             <React.Suspense fallback={null}>
               <ConversationTreeTab
+                contentsInSheet={contentsInSheet}
                 isClosed={isClosed}
                 issueKey={issueKey}
                 target={treeRowOf(search)}

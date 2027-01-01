@@ -53,9 +53,16 @@ const RESULTS = {
 function drawRow(
   width: number,
   {
+    activeTab = "spec",
     onSelect = () => {},
+    tree = true,
     views = "tree",
-  }: { onSelect?: (tab: IssueTab) => void; views?: TreeViewsDrawn } = {}
+  }: {
+    activeTab?: IssueTab;
+    onSelect?: (tab: IssueTab) => void;
+    tree?: boolean;
+    views?: TreeViewsDrawn;
+  } = {}
 ) {
   happyDOM.setViewport({ width });
   const client = new QueryClient({
@@ -87,11 +94,11 @@ function drawRow(
   return render(
     <QueryClientProvider client={client}>
       <NewIssueTabs
-        activeTab="spec"
+        activeTab={activeTab}
         issue={planned}
         onBeforeTabChange={() => {}}
         onSelect={onSelect}
-        page={{ threads: true, tree: true, views, works: true, written: views !== "tree" }}
+        page={{ threads: true, tree, views, works: true, written: views !== "tree" }}
       />
       <Tiles
         asks={[]}
@@ -160,3 +167,18 @@ test.each([
     ).toEqual([...whole]);
   }
 );
+
+test("under 1024 px the row offers the conversation's list on the conversation and the views drawn from it", () => {
+  const offered = (width: number, activeTab: IssueTab, tree = true) => {
+    const view = drawRow(width, { activeTab, tree });
+    const offers = screen.queryByRole("button", { name: "Outline" }) !== null;
+    view.unmount();
+    return offers;
+  };
+  const tabs = ["dashboard", "conversation", "spec", "verification", "decisions", "plan"] as const;
+  const others = ["threads", "artifacts", "activity", "collaborators"] as const;
+  expect(tabs.filter((tab) => offered(1023, tab))).toEqual(tabs.slice(1));
+  expect(others.filter((tab) => offered(1023, tab))).toEqual([]);
+  expect(offered(1024, "conversation")).toBe(false);
+  expect(offered(1023, "conversation", false)).toBe(false);
+});

@@ -88,8 +88,10 @@ function OutlineSheet({
           onRetry={read.retry}
           retrying={read.retrying}
         />
+      ) : read.first !== undefined && entries.length === 0 ? (
+        <p className="text-page-muted">{TREE_WORDS.empty}</p>
       ) : (
-        <div className="min-h-0 overflow-y-auto">
+        <div className="min-h-0 overflow-y-auto any-pointer-coarse:[&_a]:h-11">
           <TreeMap current={addressed ?? undefined} entries={entries} onPick={open} />
         </div>
       )}

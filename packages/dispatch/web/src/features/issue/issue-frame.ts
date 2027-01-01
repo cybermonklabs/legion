@@ -36,6 +36,8 @@ export interface IssuePageFrame {
   /** What stands between the tabs and the panels. */
   readonly OverPanels?: ComponentType<IssueOverPanelsProps>;
   readonly TabRow: ComponentType<IssueTabRowProps>;
+  /** The tab row offers the list of the conversation as a sheet where the window is narrow. */
+  readonly contentsInSheet?: boolean;
   readonly dashboard: DashboardPage;
   readonly inset: string;
   /** What the page opens for an address, where that is not the route the address names. */

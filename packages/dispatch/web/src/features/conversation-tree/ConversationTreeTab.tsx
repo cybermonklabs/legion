@@ -121,7 +121,11 @@ interface TreeTabProps {
   readonly isClosed: boolean;
   readonly visible?: boolean;
   readonly target?: string | null;
+  /** The page offers the list of the rows as a sheet where the window is under 1024 px. */
+  readonly contentsInSheet?: boolean;
 }
+
+const IN_A_SHEET = "max-[1024px]:hidden!";
 
 export default function ConversationTreeTab(props: TreeTabProps): ReactNode {
   const reader = useQuery(whoAmIQuery()).data?.login;
@@ -133,6 +137,7 @@ function ReadersTree({
   isClosed,
   visible = true,
   target = null,
+  contentsInSheet = false,
   reader,
 }: TreeTabProps & { readonly reader: string }): ReactNode {
   const read = useConversationTree(issueKey, visible);
@@ -1376,7 +1381,9 @@ function ReadersTree({
             ref={setTab}
           >
             <div className="flex items-stretch [--tree-cap:3] [--tree-step:8px] @min-[400px]/tab:[--tree-cap:64] @min-[400px]/tab:[--tree-step:14px] @min-[600px]/tab:[--tree-step:22px]">
-              <aside className="hidden w-[240px] shrink-0 border-r border-page-line bg-page-pane @min-[600px]/tab:block @min-[1000px]/tab:w-[320px] @min-[1600px]/tab:w-[400px]">
+              <aside
+                className={`hidden w-[240px] shrink-0 border-r border-page-line bg-page-pane @min-[600px]/tab:block @min-[1000px]/tab:w-[320px] @min-[1600px]/tab:w-[400px] ${contentsInSheet ? IN_A_SHEET : ""}`}
+              >
                 <div
                   className="sticky top-[var(--issue-identity-height,0px)] max-h-[calc(100dvh-var(--issue-identity-height,0px))] overflow-y-auto px-3 py-3"
                   data-tree-map-pane=""
@@ -1390,7 +1397,9 @@ function ReadersTree({
               <div className={`@container/tree min-w-0 flex-1 ${READING_PAPER}`}>
                 <div className="py-3 @min-[300px]/tab:px-2 @min-[600px]/tab:px-4">
                   {entries.length === 0 ? null : (
-                    <div className="mb-2 @min-[600px]/tab:hidden">
+                    <div
+                      className={`mb-2 @min-[600px]/tab:hidden ${contentsInSheet ? IN_A_SHEET : ""}`}
+                    >
                       <Collapsible label={TREE_WORDS.contents}>{map}</Collapsible>
                     </div>
                   )}
