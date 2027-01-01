@@ -546,7 +546,7 @@
 ["TestUploadRefusesAMarkdownDocumentOverOneMiB"]	300
 ["TestUploadRejectsMarkdownOutsideProofSchema"]	300
 ["TestUploadReplacingADocumentTakesTheBaseItNames"]	300
-["TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged"]	300
+["TestUploadReplacingADocumentWithNoTokenIsRefusedAndLogged"]	300
 ["TestUploadReplacingAProjectDocumentHoldsTheBaseItNames"]	300
 ["TestUploadTooLargeSaysWhatToDo"]	300
 ["TestUploadsGoToTheFileStoreAndAreServedFromIt"]	300

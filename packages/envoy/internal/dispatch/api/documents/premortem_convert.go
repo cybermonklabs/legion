@@ -511,7 +511,7 @@ func convertLockedPremortem(ctx context.Context, tx pgx.Tx, broker *events.Broke
 		Lens:     PremortemLens{Kind: graphstore.LensKindPreMortem, On: "dispatch://" + key},
 		Risks:    []PremortemRisk{},
 	}
-	moved, err := graphstore.CurrentOut(ctx, tx, graphstore.KindArtifact, source.refKey, []string{graphstore.TupleMovedTo})
+	moved, err := graphstore.LinksOut(ctx, tx, graphstore.KindArtifact, source.refKey, []string{graphstore.TupleMovedTo})
 	if err != nil {
 		return PremortemReport{}, nil, err
 	}

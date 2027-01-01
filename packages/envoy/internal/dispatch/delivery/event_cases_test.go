@@ -251,9 +251,9 @@ func factsApart(got, want map[string][]string) string {
 	return strings.Join(apart, "\n")
 }
 
-type branchPushes struct{ pool *store.Pool }
+type branchPushes struct{}
 
-func (p branchPushes) Pushed(ctx context.Context, repo, branch string) error {
-	_, err := p.pool.Exec(ctx, `insert into pushed_branches_test (repo, branch) values ($1, $2) on conflict do nothing`, repo, branch)
-	return err
+func (branchPushes) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (func(), error) {
+	_, err := tx.Exec(ctx, `insert into pushed_branches_test (repo, branch) values ($1, $2) on conflict do nothing`, repo, branch)
+	return nil, err
 }

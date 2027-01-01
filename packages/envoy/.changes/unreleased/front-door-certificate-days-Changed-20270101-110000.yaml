@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A new pod of the front door of Dispatch's tailnet address waits for one of the three weekly
+  certificate claims only when the stored certificate has less than 21 days left, no longer less than
+  31. Tailscale renews at about 30 days left, so with 31 a pod that started near a renewal could wait
+  for days before it served.
+time: 2027-01-01T11:00:00Z
+custom:
+  Issue: front-door-certificate-days
