@@ -222,6 +222,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	var proof liveProof
 	if inputs != nil {
 		proof = newLiveProofWith(t, os.Getenv(liveNATSURLEnv), true, false)
+		composedLap("newLiveProofWith")
 	} else if backend == runtime.BackendClaude && os.Getenv(liveNATSURLEnv) == "" {
 		if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 			evidence := filepath.Join(filepath.Dir(daemonLog), "late-completion")
@@ -290,6 +291,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			strings.TrimSpace(string(version)), omp)
 	}
 
+	composedLap("omp --version")
 	root := proofCheckoutRoot(t)
 	r.dispatch = startHandoffDispatchOn(t, scratchDispatchOptions{
 		root:     root,
@@ -300,7 +302,9 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	r.cfg.DispatchURL = r.dispatch.base
+	composedLap("first Dispatch started")
 	r.setUpDispatch()
+	composedLap("setUpDispatch")
 
 	work := t.TempDir()
 	if inputs != nil {
@@ -320,6 +324,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		claude.PluginDir = buildClaudeEnvoy(t, root, work, claude.Bun)
 		r.note("built the claude-envoy plugin this checkout ships into %s", claude.PluginDir)
 	}
+	composedLap("proof plugins")
 	r.panes[r.token(claim.RoleImplementer)] = newCompletionStandin(t, lateImplementerProvider, backend)
 	r.panes[r.token(claim.RoleTester)] = newCompletionStandin(t, lateTesterProvider, backend)
 	r.panes[r.token(claim.RoleReviewer)] = newCompletionStandin(t, lateReviewerProvider, backend)
@@ -368,7 +373,9 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	if inputs == nil {
 		r.initWorkspace(work)
 	} else {
+		composedLap("stand-ins and overlays")
 		r.initTwoTreeWorkspace(work)
+		composedLap("initTwoTreeWorkspace")
 		claude = r.twoTreeClaude(claude, work)
 	}
 	r.serveGitHub()
@@ -393,6 +400,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			"summary": "Testing is done; reporting it changed.", "verdict": "pass", "report": r.changedReport()}, true)
 	}
 	r.seedLateCompletionFixture()
+	composedLap("seed the fixture")
 	r.daemon = newRecordingLog(r.log())
 	if inputs == nil {
 		r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))

@@ -71,6 +71,7 @@ func taskWorkflowImportInput(t *testing.T, release string) *twoTreeInputs {
 		t.Skip(setup + " supplies exact earlier writer binaries and live services")
 	}
 	fixtureenv.Live(t)
+	t.Cleanup(func() { composedLap("cleanups") })
 	requireHandoffReportInputs(t, setup, "LEGION_E2E_TWO_TREE_INPUT", liveOmpPathEnv, liveNATSURLEnv, "LEGION_TEST_PG_DSN",
 		"LEGION_E2E_PREBUILT_ENVOY", "LEGION_E2E_TASK_UPGRADE_DISPATCH", coveredMigrationsDispatchEnv)
 	input := loadTwoTreeInputs(t)
@@ -138,7 +139,9 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	writerInput.Old = &writerInput.Server
 	// This process starts one writer, so the writer boots on a database of its own: a template would boot it twice.
 	t.Setenv(lateCompletionDispatchBinary, testbuild.EnvoyBinary(t, "./cmd/dispatch"))
+	composedLap("rest of the input, EnvoyBinary")
 	r := newLateCompletionLive(t, runtime.BackendOmp, &writerInput, "task-import", "")
+	composedLap("end of boot 1")
 	readRateLaneLive(t, r.js)
 	worker := r.token(claim.RoleImplementer)
 	tester := r.token(claim.RoleTester)
@@ -324,7 +327,9 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	if !r.dispatch.stop() {
 		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
 	}
+	composedLap("hold the turn, stop daemon and earlier Dispatch")
 	runCoveredRelease(t, r.dispatch.scratchDispatch)
+	composedLap("runCoveredRelease")
 	r.dispatch.binary = candidateDispatch
 	r.dispatch.env = append(r.dispatch.env,
 		"DISPATCH_GITHUB_API_BASE="+github,
@@ -347,6 +352,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	startedTester := func() bool {
 		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == tester && c.Session != "" })
 	}
+	composedLap("candidate Dispatch")
 	dispatchTxnBlocked, releaseDispatchTxn := holdTaskImportAtCommit(t, r.dispatch.database, r.key)
 	boot()
 	r.await("Dispatch to reach the import transaction's commit", time.Minute, func() bool { return dispatchTxnBlocked() })
@@ -527,6 +533,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	if recoveredAttempt.Report == nil || recoveredAttempt.Report.ID != kept.ID || len(r.dispatch.handoffs(r.key)) != 1 {
 		t.Fatal("the next boot lost or replaced the original report")
 	}
+	composedLap("after the last boot")
 	evidence := map[string]any{"writer": input.Server.Commit, "candidate": input.Client.Commit,
 		"attempt": run, "session": original.Session, "launch": kept.Launch, "receipt": kept.ID, "commit": kept.Commit,
 		"boots": h.bootCount, "pause": standing.ID, "workspace": originalWorkspace, "checkoutHead": checkoutHead,

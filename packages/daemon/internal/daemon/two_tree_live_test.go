@@ -74,8 +74,17 @@ type twoTreeInputs struct {
 	ObservedBuilds                           []map[string]any `json:"-"`
 }
 
+var composedLapAt = time.Now()
+
+func composedLap(what string) {
+	now := time.Now()
+	fmt.Printf("LAP %6.2f %s\n", now.Sub(composedLapAt).Seconds(), what)
+	composedLapAt = now
+}
+
 func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 	t.Helper()
+	composedLap("before loadTwoTreeInputs")
 	path := os.Getenv("LEGION_E2E_TWO_TREE_INPUT")
 	if path == "" {
 		return nil
@@ -118,6 +127,7 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 	if commit := strings.TrimSpace(twoTreeCommandOutput(t, "git", "-C", input.Client.Root, "rev-parse", "HEAD")); commit != input.ExpectedClientCommit {
 		t.Fatalf("dirty-source: client HEAD moved to %s, declared %s", commit, input.ExpectedClientCommit)
 	}
+	composedLap("git status and rev-parse of the client")
 	builds := []*twoTreeBuild{&input.Server, &input.Client}
 	if input.Old != nil {
 		builds = append(builds, input.Old)
@@ -202,6 +212,7 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 			t.Fatalf("tree-identities: %s executable contract map differs from its declared/source map\nactual:\n%s\ndeclared:\n%s\nsource:\n%s",
 				build.Ref, entries, build.Entries, source.Entries)
 		}
+		composedLap("identity of one build")
 		input.ObservedBuilds = append(input.ObservedBuilds, map[string]any{
 			"ref": build.Ref, "commit": first[3], "sourceTree": source.Tree, "executable": build.Legion,
 			"sha256": digest, "version": version, "contract": observedContract, "entries": entries,
@@ -317,11 +328,14 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if h.viaSupport {
 		storeBefore = h.storeEvidence()
 	}
+	composedLap("before boot")
 	h.predictFreshRegistrations(server, helpers, runtime.Of(h.cfg.BackendFor(claim.RoleImplementer)))
+	composedLap("boot: predictFreshRegistrations")
 	gate := h.prepareProfile(server)
 	client := h.prepareProfile(helpers)
 	h.prepareLaunchers()
 	h.activateProfile(gate)
+	composedLap("boot: profiles and launchers")
 	for _, name := range []string{"jj", "bun"} {
 		if _, err := exec.LookPath(name); err != nil {
 			h.t.Fatal(err)
@@ -417,6 +431,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		env = append(env, "LEGION_CLAUDE_PATH="+h.claudeLauncher, "LEGION_BUN_PATH="+h.claude.Bun,
 			"LEGION_CLAUDE_PLUGIN_DIR="+filepath.Join(h.work, "claude-active"))
 	}
+	composedLap("boot: copy and hash the programs")
 	// The daemon judges its config at each start. This check only names the program that refuses it.
 	if checked := server.Digests["legion"]; h.configChecked != checked {
 		h.configChecked = checked
@@ -429,6 +444,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		}
 		h.observe("config-check", map[string]any{"commit": server.Commit, "output": string(output)})
 	}
+	composedLap("boot: config check")
 	cmd := exec.Command(daemonPath, "start", "--config", cfg)
 	cmd.Dir, cmd.Env = h.home, env
 	cmd.ExtraFiles = []*os.File{h.socket}
@@ -461,6 +477,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if actual := twoTreeDigest(h.t, proc); actual != daemonDigest {
 		h.t.Fatalf("tree-identities: swapping helpers changed daemon %s", actual)
 	}
+	composedLap("boot: hash the started daemon, swap helpers")
 	h.daemon = &daemon{t: h.t, cfg: h.cfg, base: h.cfg.DaemonURL, client: &http.Client{Timeout: 10 * time.Second}}
 	h.await("the selected daemon's /healthz", func() bool {
 		resp, err := h.daemon.client.Get(h.cfg.DaemonURL + "/healthz")
@@ -496,6 +513,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if h.viaSupport {
 		h.observe("store-transition", map[string]any{"before": storeBefore, "after": h.storeEvidence()})
 	}
+	composedLap("boot: healthz")
 	h.activateProfile(client)
 	if h.initialPause {
 		status, body := h.daemon.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true)
