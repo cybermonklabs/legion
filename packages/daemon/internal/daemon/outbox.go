@@ -267,13 +267,19 @@ func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow) error {
 	if row.LeaseToken == "" {
 		return nil
 	}
+	undecidedBefore := row.FirstPublish != nil && row.Kind.KeptForRole()
+	if row.FirstPublish != nil && row.Kind == record.OutboxKindNotice {
+		payload, _ := record.DecodeOutboxPayload(row)
+		notice, _ := payload.(record.Notice)
+		undecidedBefore = notice.Kind == record.ProductionVerificationEndedNotice
+	}
 	counting, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
 	return store.Transact(counting, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, row.FirstPublish != nil && row.Kind.KeptForRole())
+		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, undecidedBefore)
 	})
 }
 
@@ -419,7 +425,11 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	}
 	var finished *finishedWith
 	if errors.As(err, &finished) {
-		if err := r.finish(ctx, row, finished); err != nil {
+		err := r.finish(ctx, row, finished)
+		if errors.Is(err, errStopLifted) {
+			err = r.retry(ctx, row, err)
+		}
+		if err != nil {
 			r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return
@@ -503,6 +513,11 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	}
 	step := ownerStepOfRow(row)
 	if err := r.finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
+		if finished != nil && finished.stopped != "" {
+			if err := keepStop(ctx, tx, finished.stopped, row.ID); err != nil {
+				return err
+			}
+		}
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -524,7 +539,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
-		if finished != nil && !keepsOtherCloses {
+		if finished != nil && !keepsOtherCloses && finished.stopped == "" {
 			if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, finished.successor); err != nil {
 				return err
 			}
@@ -904,6 +919,15 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 		if err := r.settleSendFault(ctx, tx, row, cause); err != nil {
 			return err
 		}
+		if row.Kind == record.OutboxKindOutstandingDeliveryCheckRead && row.LeaseToken != "" {
+			waiting, err := record.HasWaitingFinalizedDeliverySuccessor(ctx, tx, row, r.nowFor(row.Kind))
+			if err != nil {
+				return err
+			}
+			if waiting {
+				return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
+			}
+		}
 		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
@@ -1105,6 +1129,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.checkWake(ctx, row, value)
 	case record.CheckBound:
 		return r.checkBound(ctx, row, value)
+	case record.OutstandingDeliveryCheckRead:
+		return r.readOutstandingDeliveryChecks(ctx, row.Issue, value)
 	case record.WaitDue:
 		if value.DeclarationEvent != 0 {
 			return r.personWaitDue(ctx, row.Issue, value)
@@ -1328,13 +1354,39 @@ func closeRequestID(project string, row record.OutboxRow, revision int64) string
 
 const closedOutcome = "closed"
 
+// finishedWith is a run that is done, and what its finish adds: a successor of the row, or the check that the stop that
+// ended an architect's start still stands.
 type finishedWith struct {
 	successor    record.OutboxRow
 	closeHeld    bool
 	recheckClose bool
+	stopped      claim.Token
+}
+
+// errStopLifted keeps a start whose architect's stop was lifted after the stop ended its run. The lift saw the start in
+// the outbox and queued no other, so the start runs again.
+var errStopLifted = errors.New("the stop that ended this start was lifted meanwhile")
+
+// endsStopped ends the start of an architect that a stop of its claim ended.
+func endsStopped(payload record.SuperviseRequest, token claim.Token) error {
+	if payload.Role != claim.RoleArchitect {
+		return nil
+	}
+	return &finishedWith{stopped: token}
+}
+
+func keepStop(ctx context.Context, tx pgx.Tx, token claim.Token, row int64) error {
+	stop, err := store.KeepClaimStartStop(ctx, tx, token, row)
+	if err == nil && stop == 0 {
+		err = fmt.Errorf("end the start of claim %s: %w", token, errStopLifted)
+	}
+	return err
 }
 
 func (f *finishedWith) Error() string {
+	if f.stopped != "" {
+		return fmt.Sprintf("the row's run is done: a stop of %s ended it", f.stopped)
+	}
 	if f.recheckClose {
 		return "the close row's run is done, and its issue needs a new read"
 	}
@@ -2662,9 +2714,28 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
 	}
-	first, sent, err := r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}, notice, withholding)
+	composed := record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}
+	if payload.Kind == record.ProductionVerificationEndedNotice {
+		publish, err := r.verificationNoticeCurrent(ctx, row.Issue, payload.Reason)
+		if err != nil {
+			var response *dispatch.Error
+			if !errors.As(err, &response) || (response.Status != http.StatusNotFound && response.Status != http.StatusGone) {
+				return err
+			}
+		}
+		if !publish {
+			r.log.Info("outbox verification notice finished without publishing: Dispatch no longer reports its list of outstanding checks",
+				"row", row.ID, "issue", row.Issue)
+			return nil
+		}
+		composed.Topic = topic
+	}
+	first, sent, err := r.firstPublish(ctx, row, composed, notice, withholding)
 	if err != nil {
 		return err
+	}
+	if first.Topic != "" {
+		topic = first.Topic
 	}
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
@@ -3475,7 +3546,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.News && found && machine.TakesTasksByCommand() {
 				return r.queueStartWords(row, payload, token)
 			}
-			return r.owedRowDropped(ctx, issue.Key, payload)
+			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
+				return err
+			}
+			return endsStopped(payload, token)
 		}
 		if r.passedStartStop != nil {
 			r.passedStartStop(ctx, row)
@@ -3748,7 +3822,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.News && byCommand {
 				return r.queueStartWords(row, payload, token)
 			}
-			return nil
+			return endsStopped(payload, token)
 		}
 		if brought != nil {
 			return brought

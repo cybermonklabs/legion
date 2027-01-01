@@ -139,7 +139,7 @@ func stopUnderPRIVWith(t *testing.T, rig *privateRig, privToken, target string) 
 	}
 	requireStatus(t, rig.call(t, http.MethodDelete, privToken, "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop of "+target)
 	testwait.Eventually(t, "the registry to keep the heartbeat of the stopped registration under PRIV", func() bool {
-		return rig.deps.sessions.LastSeenEntry(t.Context(), target).UpdatedAt == entry.UpdatedAt
+		return rig.deps.sessions.LastSeenEntry(context.Background(), target).UpdatedAt == entry.UpdatedAt
 	})
 	testwait.Eventually(t, "the known-session copy to hold the scope the clean stop recorded", func() bool {
 		record, found := rig.deps.known.Get(target)
@@ -323,7 +323,7 @@ func TestRecordViewsAnswerTheLastSeenOfTheSnapshotTheyAuthorized(t *testing.T) {
 				}
 				if state != view.state || lastSeen != public.LastSeen {
 					t.Errorf("%s %s answered state %q, last_seen %d; want state %q and the authorized public record's last_seen %d (private registration's heartbeat: %d): %s",
-						view.method, view.path, state, lastSeen, view.state, public.LastSeen, rig.deps.sessions.LastSeenEntry(t.Context(), target).UpdatedAt, got.Body.String())
+						view.method, view.path, state, lastSeen, view.state, public.LastSeen, rig.deps.sessions.LastSeenEntry(context.Background(), target).UpdatedAt, got.Body.String())
 				}
 			})
 		}
