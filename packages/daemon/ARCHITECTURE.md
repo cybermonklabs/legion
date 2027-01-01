@@ -718,6 +718,20 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Any other difference between a pod and what the daemon would make now opens none: a round interrupts running work and can take commits that no role had pushed, and a pod keeps working with what it was made with.
   A role that its pod cannot run has no other way to a new pod, and a pod of the repository that the issue left can never run its next step.
 
+- An open round replaces its pod once nothing holds the pod, and no hold has a time limit.
+  The round asks no agent anything and reads no workspace.
+  An agent holds the pod while it has begun a task that is unfinished, between turns and in a declared wait too, until Dispatch takes the task's report, another attempt replaces the task, the task leaves the plan or the agent's process ends; this is so for an agent that the launcher runs as for one that uses the plugin.
+  A turn, a machine of the issue in a decision, and background work that an agent's last report names hold the pod as well; a report that has not come holds nothing.
+  An agent that the launcher runs also holds the pod in a turn and until the launcher sends that turn's end, which it holds back until Dispatch has answered each report the turn saved.
+  The daemon keeps that owed end in its process.
+  After a restart, such an agent holds the pod as a turn does until its launcher says its state, and a report the launcher sends again with no final answer holds it until the end of its turn comes.
+  While the round is open, a task that its agent has not begun waits for the new pod, and the daemon binds no new task to a session in the round's pod.
+  A round that ends with no replacement wakes that task at once.
+
+- A replacement evicts the pod through the Eviction API, with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction: Agent Sandbox at once makes a running Sandbox's pod again from its old template.
+  A refused eviction keeps the pod, and the next sweep asks again for the same pod; after a 403 the daemon reads its permission and the pod again, and it never deletes the pod instead.
+  An admission policy keeps the daemon's evictions in its own project ([An eviction stays in its project](../../docs/kubernetes/rbac-the-go-daemon-needs.md#an-eviction-stays-in-its-project)).
+
 - Before an update round replaces a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID.
   Shutdown can report a turn's end before the runtime sees the pod displaced.
   That report leaves the current task for the session that resumes.
@@ -765,7 +779,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Such an App's tokens read `GET /apps/<slug>` once for each role, slug and App id while the daemon runs (`checkAppID`), not once for each token; each token still reads its own `viewer` login.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
-  A round its `replace_pod` opens reads no workspace, and nobody looks for unpushed work first: what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.
+  A round its `replace_pod` opens waits for the same holds as any other round, and it reads no workspace: nobody looks for unpushed work first, so what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.
   A replacement check that finds the project paused holds the round.
   The sweep reads the issue's claims again before it replaces the pod, and a pause that it finds then holds the round (`readReplacement` in `internal/daemon/podupdate.go`).
   A launch into the round's pod checks the pause as well, and a pause keeps the pod (`launchRoundPodEnds`).

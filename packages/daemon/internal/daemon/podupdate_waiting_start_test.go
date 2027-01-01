@@ -157,6 +157,8 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOn(t *testing.T) {
 	image := driftOf(runtime.DriftImage)
 	rig.driftsBy(image)
 	rig.startWaits(checkerRole, checkerWaits, true)
+	// A running subagent holds the pod, so the round stays open through the sweeps.
+	rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
 	rig.sweepsSettled(2)
 
 	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(claim.Agent(checkerRole), checkerRole, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}.String()

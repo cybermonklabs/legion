@@ -34,7 +34,7 @@ var judgedEventTypes = []string{
 	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "controller.feed", "decision.kept",
 	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
 	"issue.claimed", "issue.closed", "issue.created", "issue.deployed", "issue.eligibility_changed",
-	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released",
+	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "issue.role_failed",
 	"issue.role_holders_changed", "issue.stopped", "issue.updated", "merge_bot.group_recorded",
 	"merge_window.stack_lending_changed", "message.accepted", "message.answered", "message.created", "message.deleted",
 	"message.delivery", "message.edited", "message.withdrawn", "node.changed", "plan.recorded", "priority.updated",

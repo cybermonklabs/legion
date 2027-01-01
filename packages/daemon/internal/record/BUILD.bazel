@@ -59,6 +59,7 @@ go_library(
         "outbox_notice_goal_check.go",
         "outbox_notice_kinds.go",
         "outbox_notices.go",
+        "outbox_role_failure.go",
         "outbox_role_messages.go",
         "outbox_supervise.go",
         "outbox_validate.go",

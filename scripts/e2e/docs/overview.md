@@ -65,9 +65,9 @@ Each sidecar's network-namespace sampler has its own cgroup, `--cpus 0.1 --memor
 The proof's Docker owner/reaper serializes creates and starts, and removes objects by recorded ID, or by the exact random name for an unknown create; its EXIT trap removes no Docker objects.
 A kind proof's containers on the kind network get `--cpus 2 --memory 2g`:
 each runs one static binary from the work directory, a Go test driver that runs the daemon against the cluster or, in `share-volumes-kind.sh`'s probe, `legion probe-boot`.
-The exceptions are kind's node container, which `kind create cluster` starts ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)), and the driver containers of `first-message-pod-kind.sh`, `issue-create-production-kind.sh` and `claude-plugin-layout-kind.sh`.
+The exceptions are kind's node container, which `kind create cluster` starts ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)), and the driver containers of `first-message-pod-kind.sh`, `issue-create-production-kind.sh`, `project-release-kind.sh` and `claude-plugin-layout-kind.sh`.
 The node container has no limit, because the kubelet inside it reads the host's capacity, not a cgroup cap.
-The first two driver containers get `--cpus 4 --memory 8g`: each runs [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh), which builds the listener and the daemon's driver inside it, and the driver runs the daemon, scratch Dispatch, NATS and the listener beside it, which 2g does not hold.
+The first three driver containers get `--cpus 4 --memory 8g`: each runs [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh), which builds the listener and the daemon's driver inside it, and the driver runs the daemon, scratch Dispatch, NATS and the listener beside it, which 2g does not hold.
 `claude-plugin-layout-kind.sh`'s driver container gets `--cpus 4 --memory 6g`: its driver boots the daemon twice and runs NATS and the listener beside it.
 `first-message-pod-kind.sh`'s cleanup container, which gives the run's files back to the caller with `chown` before the script removes them, gets `--cpus 1 --memory 512m`.
 `host-records-pod-kind.sh`'s short reads of the candidate worker image, its `legion version`, Oh My Pi's version and the files that name its plugins' build commits and Claude Code pin, get `--cpus 1 --memory 512m` too.
