@@ -157,6 +157,7 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 		"Act on those requests only after the new spec version is approved.",
 		"The issue's architect decides scope, approved design, plan authority and departures.",
 		"A standing decision is an approval that Dispatch records for a spec or a plan, or a review that passed.",
+		"A person's spec approval lapses only when the requirement wording changes.",
 	}
 	forwardMergeUntilB := []string{
 		"A merge of the base under a standing approval.",

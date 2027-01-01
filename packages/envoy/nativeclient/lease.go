@@ -117,8 +117,9 @@ type leaseWord struct {
 	isLost bool
 	lost   leaseLoss
 
-	isGranted bool
-	returned  moment
+	isGranted  bool
+	foundNoOne bool
+	returned   moment
 }
 
 type leaseLoss struct {
@@ -175,6 +176,7 @@ type leaseCall struct {
 	epoch, seen          uint64
 	word                 uint64
 	cause                uint64
+	isSlow               bool
 }
 
 type leaseTry struct {

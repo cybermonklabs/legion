@@ -9,15 +9,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,12 +39,12 @@ func (r logReaders) all() map[string]<-chan struct{} {
 	return all
 }
 
-func wakesOn(t *testing.T, database *store.Store, hub *pglisten.Hub) (readers logReaders, runLogWaker func()) {
+func configuredWakes(t *testing.T, database *store.Store, hub *pglisten.Hub) *startupState {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	state := &startupState{
-		ctx: ctx, cancel: cancel, database: database, met: metrics.New(),
+		ctx: ctx, cancel: cancel, database: database, met: metrics.New(), embedder: struct{ embed.Embedder }{},
 		listenerHub: hub, natsClient: &envoybustest.Client{}, appCtx: &routes.AppContext{},
 		mergeWindow: []string{"acme/widgets"}, runner: jobRunner{roles: roles.All},
 		boot: bootConfig{
@@ -49,6 +53,12 @@ func wakesOn(t *testing.T, database *store.Store, hub *pglisten.Hub) (readers lo
 		},
 	}
 	state.configureWakes()
+	return state
+}
+
+func wakesOn(t *testing.T, database *store.Store, hub *pglisten.Hub) (readers logReaders, runLogWaker func()) {
+	t.Helper()
+	state := configuredWakes(t, database, hub)
 	return logReaders{
 		events: map[string]<-chan struct{}{
 			"the suggestion sweep":       state.wakes.events,
@@ -145,19 +155,44 @@ func TestEachReaderIsWokenAfterTheCommitsItReadsWithNoNotification(t *testing.T)
 	receiveEach(t, readers.all(), "an event's commit")
 }
 
-func awaitQueueReadsAtALock(t *testing.T, database *store.Store, processes int) (connections []int32) {
+type queueRead struct {
+	connection int32
+	began      string
+}
+
+func queueReadsAtALock(ctx context.Context, database *store.Store) ([]queueRead, error) {
+	rows, err := database.Pool.Query(ctx, `
+		select pid, query_start::text from pg_stat_activity
+		where datname = current_database() and wait_event_type = 'Lock'
+		  and query = 'select exists (select from public.search_items_queue)' order by pid`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (read queueRead, err error) {
+		return read, row.Scan(&read.connection, &read.began)
+	})
+}
+
+func awaitQueueReadsAtALock(t *testing.T, database *store.Store, processes int) (reads []queueRead) {
 	t.Helper()
 	ctx := testwait.ReadingContext(t)
 	testwait.Until(t, "each process's read of the search queue to wait for its lock", func() (string, bool) {
-		if err := database.Pool.QueryRow(ctx, `
-			select coalesce(array_agg(pid order by pid), '{}') from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'
-			  and query = 'select exists (select from public.search_items_queue)'`).Scan(&connections); err != nil {
+		var err error
+		if reads, err = queueReadsAtALock(ctx, database); err != nil {
 			return err.Error(), false
 		}
-		return fmt.Sprintf("%d of %d", len(connections), processes), len(connections) == processes
+		return fmt.Sprintf("%d of %d", len(reads), processes), len(reads) == processes
 	})
-	return connections
+	return reads
+}
+
+func stillAtTheLock(ctx context.Context, t *testing.T, database *store.Store, reads []queueRead) bool {
+	t.Helper()
+	now, err := queueReadsAtALock(ctx, database)
+	if err != nil {
+		t.Fatalf("read which reads of the search queue wait for its lock: %v", err)
+	}
+	return slices.Equal(now, reads)
 }
 
 func TestALockedSearchQueueKeepsNoReaderOfTheEventLogAsleep(t *testing.T) {
@@ -174,10 +209,11 @@ func TestALockedSearchQueueKeepsNoReaderOfTheEventLogAsleep(t *testing.T) {
 	if _, err := lock.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
 		t.Fatalf("lock the search queue: %v", err)
 	}
-	first := awaitQueueReadsAtALock(t, database, 1)
-	for range 5 {
-		if connection := awaitQueueReadsAtALock(t, database, 1); !slices.Equal(connection, first) {
-			t.Errorf("the read of the locked search queue runs on connection %v, want %v: a read that ran out of time ended its connection", connection, first)
+	first := awaitQueueReadsAtALock(t, database, 1)[0].connection
+	for during := 0; during < 5; {
+		reads := awaitQueueReadsAtALock(t, database, 1)
+		if connection := reads[0].connection; connection != first {
+			t.Errorf("the read of the locked search queue runs on connection %d, want %d: a read that ran out of time ended its connection", connection, first)
 		}
 		for _, wake := range readers {
 			select {
@@ -187,6 +223,9 @@ func TestALockedSearchQueueKeepsNoReaderOfTheEventLogAsleep(t *testing.T) {
 		}
 		commitUnownedEvent(ctx, t, database)
 		committed := time.Now()
+		if stillAtTheLock(ctx, t, database, reads) {
+			during++
+		}
 		for reader, wake := range readers {
 			testwait.EndsByItsDeadline(t, meter, "the wake of "+reader+" after a commit, while another session locks the search queue", committed, time.Second, wake)
 		}
@@ -253,5 +292,25 @@ func TestAWakeWaitsForNoConnectionOfARequest(t *testing.T) {
 		commitUnownedEvent(ctx, t, database)
 		testwait.EndsByItsDeadline(t, meter, "the wake after a commit, while requests hold every connection of the shared and the horizon's pools",
 			time.Now(), wakeHealsWithin, outbox)
+	}
+}
+
+func TestEachSearchWorkerIsWokenByItsOwnChannel(t *testing.T) {
+	t.Parallel()
+	state := configuredWakes(t, storetest.Open(t), &pglisten.Hub{})
+	for _, worker := range []struct {
+		name, channel string
+		wake, other   <-chan struct{}
+	}{
+		{"the search upkeep", upkeep.Channel, state.wakes.upkeep, state.wakes.embeddings},
+		{"the embedding queue", embedqueue.WakeChannel, state.wakes.embeddings, state.wakes.upkeep},
+	} {
+		state.listenerHub.Signal(worker.channel)
+		testwait.Receive(t, worker.name+" to be woken by "+worker.channel, worker.wake)
+		select {
+		case <-worker.other:
+			t.Errorf("%s woke the other worker too", worker.channel)
+		default:
+		}
 	}
 }

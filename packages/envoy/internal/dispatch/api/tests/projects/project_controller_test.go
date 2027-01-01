@@ -94,6 +94,7 @@ func TestProjectControllerStatusBindingFollowsThePublicationRevision(t *testing.
 	publish(t, "daemon-"+apitest.OtherControllerProject, statusOnly, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
 	publish(t, daemon, map[string]any{"session": nil, "status_session": session, "revision": 0}, http.StatusBadRequest, apicode.InvalidProject.V1Name())
 	publish(t, daemon, map[string]any{"session": session, "status_session": other, "revision": 1}, http.StatusBadRequest, apicode.InvalidProject.V1Name())
+	publish(t, daemon, map[string]any{"session": nil, "status_session": " " + session, "revision": 1}, http.StatusBadRequest, apicode.InvalidProject.V1Name())
 	reopen(t, "controller", false)
 
 	publish(t, daemon, statusOnly, http.StatusOK, "")

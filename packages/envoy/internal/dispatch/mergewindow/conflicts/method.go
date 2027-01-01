@@ -626,6 +626,78 @@ func (g *gitRunner) diffTreeRaw(ctx context.Context, oldTree, newTree string) ([
 	return parseDiffTreeRaw(out)
 }
 
+func (g *gitRunner) diffTreeRawBatch(ctx context.Context, pairs [][2]string) ([][]diffTreeEntry, error) {
+	results := make([][]diffTreeEntry, len(pairs))
+	var asked []int
+	var stdin bytes.Buffer
+	for k, p := range pairs {
+		if p[0] == p[1] {
+			continue
+		}
+		if !commitid.Valid(p[0]) || !commitid.Valid(p[1]) {
+			return nil, fmt.Errorf("git diff-tree --stdin given a tree that is not an object name")
+		}
+		asked = append(asked, k)
+		stdin.WriteString(p[0])
+		stdin.WriteByte(' ')
+		stdin.WriteString(p[1])
+		stdin.WriteByte('\n')
+	}
+	if len(asked) == 0 {
+		return results, nil
+	}
+	out, err := g.run(ctx, stdin.Bytes(), "diff-tree", "-r", "--no-renames", "--raw", "--no-abbrev", "-z", "--stdin")
+	if err != nil {
+		return nil, err
+	}
+	headers := make([]string, len(asked))
+	for i, k := range asked {
+		headers[i] = pairs[k][0] + " " + pairs[k][1]
+	}
+	parsed, err := parseDiffTreeRawStdin(out, headers)
+	if err != nil {
+		return nil, err
+	}
+	for i, k := range asked {
+		results[k] = parsed[i]
+	}
+	return results, nil
+}
+
+func parseDiffTreeRawStdin(out []byte, headers []string) ([][]diffTreeEntry, error) {
+	results := make([][]diffTreeEntry, len(headers))
+	rest := out
+	for i, header := range headers {
+		line, after, ok := bytes.Cut(rest, []byte{'\n'})
+		if !ok || string(line) != header {
+			return nil, fmt.Errorf("git diff-tree --stdin returned an unexpected pair line")
+		}
+		rest = after
+		end := 0
+		for end < len(rest) && rest[end] == ':' {
+			meta := bytes.IndexByte(rest[end:], 0)
+			if meta < 0 {
+				return nil, fmt.Errorf("git diff-tree output missing NUL terminator")
+			}
+			name := bytes.IndexByte(rest[end+meta+1:], 0)
+			if name < 0 {
+				return nil, fmt.Errorf("git diff-tree output missing NUL terminator")
+			}
+			end += meta + 1 + name + 1
+		}
+		entries, err := parseDiffTreeRaw(rest[:end])
+		if err != nil {
+			return nil, err
+		}
+		results[i] = entries
+		rest = rest[end:]
+	}
+	if len(rest) != 0 {
+		return nil, fmt.Errorf("git diff-tree --stdin returned unexpected trailing bytes")
+	}
+	return results, nil
+}
+
 func hasDisallowedStatus(entries []diffTreeEntry) bool {
 	for _, e := range entries {
 		if e.status != 'A' && e.status != 'M' && e.status != 'T' {
@@ -752,47 +824,94 @@ func canShortCircuitClean(cd *diffSummary, ps *protSummary) bool {
 	return true
 }
 
-func parseCatFileBatch(out []byte, wantOIDs []string) (map[string][32]byte, error) {
-	hashes := make(map[string][32]byte, len(wantOIDs))
-	rest := out
-	for _, wantOID := range wantOIDs {
-		header, afterHeader, ok := bytes.Cut(rest, []byte{'\n'})
-		if !ok {
-			return nil, fmt.Errorf("git cat-file --batch output truncated")
-		}
-		fields := bytes.Fields(header)
-		if len(fields) == 2 && string(fields[1]) == "missing" {
-			return nil, fmt.Errorf("git cat-file --batch reported a missing blob")
-		}
-		if len(fields) != 3 {
-			return nil, fmt.Errorf("git cat-file --batch returned an unread header")
-		}
-		gotOID := string(fields[0])
-		kind := string(fields[1])
-		size, err := strconv.ParseInt(string(fields[2]), 10, 64)
-		if err != nil || size < 0 {
-			return nil, fmt.Errorf("git cat-file --batch returned an unread object size")
-		}
-		if gotOID != wantOID {
-			return nil, fmt.Errorf("git cat-file --batch returned an unexpected object")
-		}
-		if kind != "blob" {
-			return nil, fmt.Errorf("git cat-file --batch returned non-blob object type %q", kind)
-		}
-		if int64(len(afterHeader)) < size+1 {
-			return nil, fmt.Errorf("git cat-file --batch output truncated reading blob")
-		}
-		content := afterHeader[:size]
-		if afterHeader[size] != '\n' {
-			return nil, fmt.Errorf("git cat-file --batch missing trailing newline after blob")
-		}
-		hashes[gotOID] = sha256.Sum256(stripConflictLabels(content))
-		rest = afterHeader[size+1:]
+type catFileHasher struct {
+	want   []string
+	next   int
+	buf    []byte
+	hashes map[string][32]byte
+	err    error
+}
+
+func newCatFileHasher(want []string) *catFileHasher {
+	return &catFileHasher{want: want, hashes: make(map[string][32]byte, len(want))}
+}
+
+func (h *catFileHasher) Write(p []byte) (int, error) {
+	if h.err != nil {
+		return len(p), nil
 	}
-	if len(rest) != 0 {
+	h.buf = append(h.buf, p...)
+	consumed := 0
+	for h.err == nil {
+		n := h.object(h.buf[consumed:])
+		if n == 0 {
+			break
+		}
+		consumed += n
+	}
+	if consumed > 0 {
+		h.buf = append([]byte(nil), h.buf[consumed:]...)
+	}
+	return len(p), nil
+}
+
+func (h *catFileHasher) object(b []byte) int {
+	header, afterHeader, ok := bytes.Cut(b, []byte{'\n'})
+	if !ok {
+		return 0
+	}
+	if h.next == len(h.want) {
+		h.err = fmt.Errorf("git cat-file --batch returned unexpected trailing bytes")
+		return 0
+	}
+	fields := bytes.Fields(header)
+	if len(fields) == 2 && string(fields[1]) == "missing" {
+		h.err = fmt.Errorf("git cat-file --batch reported a missing blob")
+		return 0
+	}
+	if len(fields) != 3 {
+		h.err = fmt.Errorf("git cat-file --batch returned an unread header")
+		return 0
+	}
+	gotOID := string(fields[0])
+	kind := string(fields[1])
+	size, err := strconv.ParseInt(string(fields[2]), 10, 64)
+	if err != nil || size < 0 {
+		h.err = fmt.Errorf("git cat-file --batch returned an unread object size")
+		return 0
+	}
+	if gotOID != h.want[h.next] {
+		h.err = fmt.Errorf("git cat-file --batch returned an unexpected object")
+		return 0
+	}
+	if kind != "blob" {
+		h.err = fmt.Errorf("git cat-file --batch returned non-blob object type %q", kind)
+		return 0
+	}
+	if size >= int64(len(afterHeader)) {
+		return 0
+	}
+	if afterHeader[size] != '\n' {
+		h.err = fmt.Errorf("git cat-file --batch missing trailing newline after blob")
+		return 0
+	}
+	h.hashes[gotOID] = sha256.Sum256(stripConflictLabels(afterHeader[:size]))
+	h.next++
+	return len(header) + 1 + int(size) + 1
+}
+
+func (h *catFileHasher) result() (map[string][32]byte, error) {
+	switch {
+	case h.err != nil:
+		return nil, h.err
+	case h.next < len(h.want) && !bytes.Contains(h.buf, []byte{'\n'}):
+		return nil, fmt.Errorf("git cat-file --batch output truncated")
+	case h.next < len(h.want):
+		return nil, fmt.Errorf("git cat-file --batch output truncated reading blob")
+	case len(h.buf) != 0:
 		return nil, fmt.Errorf("git cat-file --batch returned unexpected trailing bytes")
 	}
-	return hashes, nil
+	return h.hashes, nil
 }
 
 func (r *repository) unlabelledBlobHashes(ctx context.Context, g *gitRunner, oids []string) (map[string][32]byte, error) {
@@ -805,11 +924,11 @@ func (r *repository) unlabelledBlobHashes(ctx context.Context, g *gitRunner, oid
 		stdin.WriteString(oid)
 		stdin.WriteByte('\n')
 	}
-	out, err := g.run(ctx, stdin.Bytes(), "cat-file", "--batch")
-	if err != nil {
+	hasher := newCatFileHasher(missing)
+	if err := g.runTo(ctx, stdin.Bytes(), hasher, "cat-file", "--batch"); err != nil {
 		return nil, err
 	}
-	fetched, err := parseCatFileBatch(out, missing)
+	fetched, err := hasher.result()
 	if err != nil {
 		return nil, err
 	}
@@ -826,20 +945,30 @@ func (c *comparison) compare(ctx context.Context, base, change string, ours, bef
 }
 
 func (c *comparison) compareOptimized(ctx context.Context, base, change string, ours, before, applied mergeResult) (map[string]bool, error) {
-	caused := make(map[string]bool)
 	entries, err := c.g.diffTreeRaw(ctx, applied.tree, ours.tree)
 	if err != nil {
 		return nil, err
 	}
-	type pendingDiff struct {
-		path      string
-		oldIsBlob bool
-		newIsBlob bool
-		oldOID    string
-		newOID    string
+	pending, neededOIDs := blobDiffsOf(entries, nil)
+	var hashes map[string][32]byte
+	if len(pending) > 0 {
+		if hashes, err = c.g.repo.unlabelledBlobHashes(ctx, c.g, neededOIDs); err != nil {
+			return nil, err
+		}
 	}
-	var pending []pendingDiff
-	var neededOIDs []string
+	return c.causedBy(ctx, base, change, ours, before, pending, hashes)
+}
+
+type blobDiff struct {
+	path      string
+	oldIsBlob bool
+	newIsBlob bool
+	oldOID    string
+	newOID    string
+}
+
+func blobDiffsOf(entries []diffTreeEntry, neededOIDs []string) ([]blobDiff, []string) {
+	var pending []blobDiff
 	for _, e := range entries {
 		oldIsBlob := isBlobMode(e.oldMode)
 		newIsBlob := isBlobMode(e.newMode)
@@ -849,7 +978,7 @@ func (c *comparison) compareOptimized(ctx context.Context, base, change string, 
 		if oldIsBlob && newIsBlob && e.oldOID == e.newOID {
 			continue
 		}
-		pending = append(pending, pendingDiff{
+		pending = append(pending, blobDiff{
 			path:      e.path,
 			oldIsBlob: oldIsBlob,
 			newIsBlob: newIsBlob,
@@ -863,23 +992,22 @@ func (c *comparison) compareOptimized(ctx context.Context, base, change string, 
 			neededOIDs = append(neededOIDs, e.newOID)
 		}
 	}
-	if len(pending) > 0 {
-		hashes, err := c.g.repo.unlabelledBlobHashes(ctx, c.g, neededOIDs)
-		if err != nil {
-			return nil, err
+	return pending, neededOIDs
+}
+
+func (c *comparison) causedBy(ctx context.Context, base, change string, ours, before mergeResult, pending []blobDiff, hashes map[string][32]byte) (map[string]bool, error) {
+	caused := make(map[string]bool)
+	for _, p := range pending {
+		oldHash := emptySHA256
+		if p.oldIsBlob {
+			oldHash = hashes[p.oldOID]
 		}
-		for _, p := range pending {
-			oldHash := emptySHA256
-			if p.oldIsBlob {
-				oldHash = hashes[p.oldOID]
-			}
-			newHash := emptySHA256
-			if p.newIsBlob {
-				newHash = hashes[p.newOID]
-			}
-			if oldHash != newHash {
-				caused[p.path] = true
-			}
+		newHash := emptySHA256
+		if p.newIsBlob {
+			newHash = hashes[p.newOID]
+		}
+		if oldHash != newHash {
+			caused[p.path] = true
 		}
 	}
 	for path := range ours.paths {
@@ -891,6 +1019,7 @@ func (c *comparison) compareOptimized(ctx context.Context, base, change string, 
 			continue
 		}
 		if c.renamed == nil {
+			var err error
 			if c.renamed, err = c.g.repo.readRenames(ctx, c.g, base, change); err != nil {
 				return nil, err
 			}
@@ -905,6 +1034,49 @@ func (c *comparison) compareOptimized(ctx context.Context, base, change string, 
 		caused[path] = true
 	}
 	return caused, nil
+}
+
+type step3Compare struct {
+	parent, change        string
+	ours, before, applied mergeResult
+}
+
+type compareOutcome struct {
+	caused map[string]bool
+	err    error
+}
+
+func (r *repository) compareAll(ctx context.Context, g *gitRunner, items []step3Compare) []compareOutcome {
+	outcomes := make([]compareOutcome, len(items))
+	each := func() []compareOutcome {
+		for k, it := range items {
+			outcomes[k].caused, outcomes[k].err = (&comparison{g: g}).compare(ctx, it.parent, it.change, it.ours, it.before, it.applied)
+		}
+		return outcomes
+	}
+	pairs := make([][2]string, len(items))
+	for k, it := range items {
+		pairs[k] = [2]string{it.applied.tree, it.ours.tree}
+	}
+	entriesList, err := g.diffTreeRawBatch(ctx, pairs)
+	if err != nil {
+		return each()
+	}
+	pendings := make([][]blobDiff, len(items))
+	var neededOIDs []string
+	for k, entries := range entriesList {
+		pendings[k], neededOIDs = blobDiffsOf(entries, neededOIDs)
+	}
+	var hashes map[string][32]byte
+	if len(neededOIDs) > 0 {
+		if hashes, err = r.unlabelledBlobHashes(ctx, g, neededOIDs); err != nil {
+			return each()
+		}
+	}
+	for k, it := range items {
+		outcomes[k].caused, outcomes[k].err = (&comparison{g: g}).causedBy(ctx, it.parent, it.change, it.ours, it.before, pendings[k], hashes)
+	}
+	return outcomes
 }
 
 func (c *comparison) compareUnchanged(ctx context.Context, base, change string, ours, before, applied mergeResult) (map[string]bool, error) {
