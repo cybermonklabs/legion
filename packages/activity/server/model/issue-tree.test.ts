@@ -199,14 +199,18 @@ test.each(moves.flatMap((move) => reads.map((read) => [move.to, read.read, move,
 );
 
 test.each([
-  ["no issue tree", "issue_tree_generation_id"],
-  ["no issue parents", "issue_parents_generation_id"],
-])("a refresh after a generation whose writer kept %s reads every issue", async (_kept, stamp) => {
+  ["no issue tree", "UPDATE generation SET issue_tree_generation_id = NULL"],
+  ["no issue parents", "UPDATE generation SET issue_parents_generation_id = NULL"],
+  [
+    "issue parents without the newest snapshot that says each parent",
+    "UPDATE issue_parents SET known_parent = NULL, known_event = NULL, known_owner = NULL",
+  ],
+])("a refresh after a generation whose writer kept %s reads every issue", async (_kept, write) => {
   const model = openModel(":memory:");
   const input = sources(() => [issue("TREE-1", [], 1), issue("TREE-3", ["TREE-1"], 3)]);
   try {
     await model.refresh(input, first, signal());
-    model.db.run(`UPDATE generation SET ${stamp} = NULL`);
+    model.db.run(write);
     await model.refresh(input, second, signal());
     expect(input.cuts.map(({ previous }) => previous)).toEqual([null, null]);
     expect(tree(model).ancestors).toEqual(["TREE-3 < TREE-1"]);
@@ -410,7 +414,7 @@ test.each([
       // The schema and stamps that a build which kept each snapshot's chain leaves: no parents
       // table or stamp, a chain table with its rows, and the chains stamp of the generation.
       earlier.db.exec(`DROP TABLE issue_parents;
-      DELETE FROM schema_migrations WHERE id = 'core.issue-parents.001';
+      DELETE FROM schema_migrations WHERE id IN ('core.issue-parents.001', 'core.issue-parents.002');
       ALTER TABLE generation DROP COLUMN issue_parents_generation_id;
       ALTER TABLE generation ADD COLUMN issue_chains_generation_id TEXT;
       UPDATE generation SET issue_chains_generation_id = id;
@@ -446,6 +450,102 @@ test.each([
     }
   }
 );
+
+test("a read model that a build kept issue parents in without the newest snapshot that says each parent opens, and its next refresh reads every issue", async () => {
+  const path = join(chainFiles(), "model.sqlite");
+  const input = sources(() => [issue("TREE-1", [], 1), issue("TREE-2", ["OUT-1", "TREE-1"], 2)]);
+  const earlier = openModel(path);
+  try {
+    await earlier.refresh(input, first, signal());
+    // The table and stamp that a build before core.issue-parents.002 leaves: a parents table
+    // without the known columns, with its rows, and the parents stamp of the generation.
+    earlier.db.exec(`DROP TABLE issue_parents;
+    DELETE FROM schema_migrations WHERE id = 'core.issue-parents.002';
+    CREATE TABLE issue_parents (issue_key TEXT PRIMARY KEY, parent TEXT,
+      parent_known INTEGER NOT NULL CHECK (parent_known IN (0, 1)), event TEXT, owner TEXT NOT NULL) WITHOUT ROWID, STRICT;
+    INSERT INTO issue_parents VALUES ('OUT-1', 'TREE-1', 1, NULL, 'TREE-2'),
+      ('TREE-1', NULL, 1, NULL, 'TREE-1'), ('TREE-2', 'OUT-1', 1, NULL, 'TREE-2');`);
+    expect(
+      earlier.db
+        .query<{ ready: number }, []>(
+          "SELECT issue_parents_generation_id = id AS ready FROM generation"
+        )
+        .get()
+    ).toEqual({ ready: 1 });
+  } finally {
+    earlier.close();
+  }
+  const model = openModel(path);
+  try {
+    await model.refresh(input, second, signal());
+    expect(input.cuts.map(({ previous }) => previous)).toEqual([null, null]);
+    expect(tree(model)).toMatchObject({
+      ancestors: ["TREE-2 < OUT-1", "TREE-2 < TREE-1"],
+      receipt: complete,
+    });
+    expect(
+      model.db
+        .query(
+          "SELECT issue_key, parent, parent_known, known_parent, known_owner FROM issue_parents ORDER BY issue_key"
+        )
+        .all()
+    ).toEqual([
+      {
+        issue_key: "OUT-1",
+        parent: "TREE-1",
+        parent_known: 1,
+        known_parent: "TREE-1",
+        known_owner: "TREE-2",
+      },
+      {
+        issue_key: "TREE-1",
+        parent: null,
+        parent_known: 1,
+        known_parent: null,
+        known_owner: "TREE-2",
+      },
+      {
+        issue_key: "TREE-2",
+        parent: "OUT-1",
+        parent_known: 1,
+        known_parent: "OUT-1",
+        known_owner: "TREE-2",
+      },
+    ]);
+    expect(
+      model.db
+        .query("SELECT name FROM sqlite_schema WHERE name LIKE 'issue_parents_%' ORDER BY name")
+        .all()
+    ).toEqual([{ name: "issue_parents_known_parent" }, { name: "issue_parents_unknown" }]);
+  } finally {
+    model.close();
+  }
+});
+
+test("the read checks each issue against the parent the newest snapshot that says it gives, not its own older snapshot", async () => {
+  const model = openModel(":memory:");
+  try {
+    // TREE-4's own snapshot puts it under TREE-1; TREE-5's newer chain shows it under TREE-2.
+    await model.refresh(
+      sources(() => [
+        issue("TREE-1", [], 1),
+        issue("TREE-2", [], 2),
+        issue("TREE-4", ["TREE-1"], 4),
+        issue("TREE-5", ["TREE-4", "TREE-2"], 5),
+      ]),
+      first,
+      signal()
+    );
+    expect(issueTreeGap(model.db, ["TREE-2"])).toBeUndefined();
+    expect(issueTreeGap(model.db, ["TREE-1"])).toBeUndefined();
+    model.db.run("DELETE FROM issue_ancestors WHERE ancestor = 'TREE-2' AND issue_key = 'TREE-4'");
+    expect(issueTreeGap(model.db, ["TREE-2"])).toBe(
+      "1 issue whose parent is in this selection is not placed under it in the read model. 1 issue placed under this selection in the read model has a parent outside it. Activity cannot verify which issues belong to this selection."
+    );
+  } finally {
+    model.close();
+  }
+});
 
 test("the read finds an issue tree whose ancestor links disagree with the parents", async () => {
   const model = openModel(":memory:");

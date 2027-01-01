@@ -66,10 +66,27 @@ const issueParent = z
     parentKnown: z.boolean(),
     event: key,
     owner: issueKeySchema,
+    knownParent: key.nullable(),
+    knownEvent: key.nullable(),
+    knownOwner: issueKeySchema.nullable(),
   })
   .refine(({ parent, parentKnown }) => parentKnown || parent === null, {
     message: "An issue with an unknown parent names none.",
-  });
+  })
+  .refine(
+    ({ parentKnown, knownParent, knownEvent, knownOwner }) =>
+      knownOwner === null
+        ? !parentKnown && knownEvent === null && knownParent === null
+        : knownEvent !== null,
+    { message: "An issue whose parent a snapshot says names that snapshot." }
+  )
+  .transform(({ knownParent, knownEvent, knownOwner, ...row }) => ({
+    ...row,
+    known:
+      knownOwner === null || knownEvent === null
+        ? null
+        : { parent: knownParent, event: knownEvent, owner: knownOwner },
+  }));
 const membership = session
   .extend({
     issueKey: key,

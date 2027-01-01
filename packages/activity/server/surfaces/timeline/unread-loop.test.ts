@@ -742,9 +742,14 @@ const oldIssue = (key: string, parent: string, event: number): Snapshot => ({
   listed: false,
 });
 
-/** What the store's `issueParents` read gives: each named issue's parent by the newest snapshot naming it. */
+/**
+ * What the store's `issueParents` read gives: each named issue's parent by the newest snapshot
+ * naming it, and the newest snapshot that says that parent.
+ */
 function storeParents(snapshots: readonly Snapshot[]): IssueParentRecord[] {
   const newest = new Map<string, IssueParentRecord>();
+  const newer = (kept: { event: string; owner: string } | null, event: string, owner: string) =>
+    kept === null || kept.event < event || (kept.event === event && kept.owner <= owner);
   for (const { key: owner, ancestors, order, listed } of snapshots) {
     const event = order?.snapshot;
     if (ancestors === null || !event) continue;
@@ -752,11 +757,19 @@ function storeParents(snapshots: readonly Snapshot[]): IssueParentRecord[] {
     const stops = listed === false || ancestors.length >= dispatchAncestorCap;
     for (const [place, name] of chain.entries()) {
       if (chain.indexOf(name) !== place) continue;
-      const kept = newest.get(name);
-      if (kept && (kept.event > event || (kept.event === event && kept.owner > owner))) continue;
+      const kept = newest.get(name) ?? null;
       const parentKnown = place < chain.length - 1 || !stops;
       const parent = parentKnown ? (chain[place + 1] ?? null) : null;
-      newest.set(name, { key: name, parent, parentKnown, event, owner });
+      const known =
+        parentKnown && newer(kept?.known ?? null, event, owner)
+          ? { parent, event, owner }
+          : (kept?.known ?? null);
+      newest.set(
+        name,
+        kept === null || newer(kept, event, owner)
+          ? { key: name, parent, parentKnown, event, owner, known }
+          : { ...kept, known }
+      );
     }
   }
   return [...newest.values()];
@@ -853,6 +866,35 @@ const t24c: Parents = { ...t24b, [X(5)]: X(3) };
 const t24d: Parents = { ...t24c, [X(6)]: X(3) };
 const t4a: Parents = { [X(10)]: null, [X(20)]: null, [X(1)]: X(10), [X(2)]: X(1) };
 const t4b: Parents = { ...t4a, [X(1)]: X(20) };
+// HIDDEN-1 to HIDDEN-31: one ancestor fewer than Dispatch names, so a chain that names them and one
+// more issue stops at that issue.
+const deep31 = Array.from({ length: dispatchAncestorCap - 1 }, (_, i) => H(i + 1));
+/** The parents along `chain`, nearest first: each issue under the next, and the last under none. */
+const chainParents = (chain: string[]): Parents =>
+  Object.fromEntries(chain.map((key, i) => [key, chain[i + 1] ?? null]));
+// SAMPLE-1 moves from SAMPLE-10 to SAMPLE-20 (t30b) or to the top (t30d); SAMPLE-3 is 32 links
+// under SAMPLE-1.
+const t30a: Parents = { [X(10)]: null, [X(20)]: null, [X(1)]: X(10), [X(2)]: X(1), [X(3)]: null };
+const t30b: Parents = { ...t30a, ...chainParents([X(3), ...deep31, X(1)]), [X(1)]: X(20) };
+const t30c: Parents = { [X(10)]: null, [X(1)]: X(10), [X(2)]: X(1), [X(3)]: null };
+const t30d: Parents = { ...t30c, ...chainParents([X(3), ...deep31, X(1)]) };
+// SAMPLE-1 moves from SAMPLE-5 to the top, and SAMPLE-5 then moves under SAMPLE-1.
+const t30e: Parents = { [X(9)]: null, [X(5)]: null, [X(1)]: X(5), [X(3)]: null };
+const t30f: Parents = { [X(9)]: null, ...chainParents([X(3), ...deep31, X(1)]), [X(5)]: X(1) };
+// SAMPLE-3 starts as a top-level issue, so that every issue with hours is in the read model.
+const s30start = [
+  issue(X(3), [], 0),
+  issue(X(10), [], 1),
+  issue(X(20), [], 2),
+  issue(X(1), [X(10)], 3),
+  issue(X(2), [X(1), X(10)], 4),
+];
+const s30bStart = [
+  issue(X(3), [], 0),
+  issue(X(10), [], 1),
+  issue(X(1), [X(10)], 3),
+  issue(X(2), [X(1), X(10)], 4),
+];
 
 test.each<{
   name: string;
@@ -950,8 +992,69 @@ test.each<{
       { read: [], truth: t4b, reread: true },
     ],
   },
+  {
+    // SAMPLE-2's newer chain shows SAMPLE-1's move, and SAMPLE-3's still newer chain stops at
+    // SAMPLE-1 without its parent; SAMPLE-1's own event of the move is read after both.
+    name: "a newer chain stops at an issue in the read model after a child's chain showed its move",
+    hours: { [X(10)]: 4, [X(20)]: 8, [X(1)]: 1, [X(2)]: 2, [X(3)]: 16 },
+    steps: [
+      { read: s30start, truth: t30a },
+      {
+        read: [issue(X(2), [X(1), X(20)], 110), issue(X(3), [...deep31, X(1)], 115)],
+        truth: t30b,
+      },
+      { read: [issue(X(1), [X(20)], 105)], truth: t30b },
+      { read: [], truth: t30b, reread: true },
+    ],
+  },
+  {
+    // As above, with SAMPLE-1 moved to the top, as Dispatch's depth rule needs for SAMPLE-3.
+    name: "a newer chain stops at an issue in the read model after a child's chain showed it at the top",
+    hours: { [X(10)]: 4, [X(1)]: 1, [X(2)]: 2, [X(3)]: 16 },
+    steps: [
+      { read: s30bStart, truth: t30c },
+      { read: [issue(X(2), [X(1)], 110), issue(X(3), [...deep31, X(1)], 115)], truth: t30d },
+      { read: [issue(X(1), [], 105)], truth: t30d },
+    ],
+  },
+  {
+    // As above, and SAMPLE-1's own event of the move is never read.
+    name: "a newer chain stops at an issue in the read model whose own move is never read, over an empty refresh and a full read",
+    hours: { [X(10)]: 4, [X(1)]: 1, [X(2)]: 2, [X(3)]: 16 },
+    steps: [
+      { read: s30bStart, truth: t30c },
+      { read: [issue(X(2), [X(1)], 110), issue(X(3), [...deep31, X(1)], 115)], truth: t30d },
+      { read: [], truth: t30d },
+      { read: [], truth: t30d, reread: true },
+    ],
+  },
+  {
+    // SAMPLE-1's own event of its move to the top is not read; SAMPLE-5, its parent before, then
+    // moves under it, and SAMPLE-3's chain stops at SAMPLE-1. No chain repeats an issue.
+    name: "a chain stops at an issue in the read model whose former parent moved under it",
+    hours: { [X(9)]: 2, [X(5)]: 4, [X(1)]: 1, [X(3)]: 16 },
+    steps: [
+      {
+        read: [issue(X(3), [], 0), issue(X(9), [], 1), issue(X(5), [], 2), issue(X(1), [X(5)], 3)],
+        truth: t30e,
+      },
+      { read: [issue(X(5), [X(1)], 5), issue(X(3), [...deep31, X(1)], 6)], truth: t30f },
+    ],
+  },
+  {
+    // A control: the chain that stops at SAMPLE-1 is older than SAMPLE-2's chain that shows the move.
+    name: "a chain that stops at an issue in the read model is older than a child's chain that shows its move",
+    hours: { [X(10)]: 4, [X(20)]: 8, [X(1)]: 1, [X(2)]: 2, [X(3)]: 16 },
+    steps: [
+      { read: s30start, truth: t30a },
+      {
+        read: [issue(X(3), [...deep31, X(1)], 108), issue(X(2), [X(1), X(20)], 110)],
+        truth: t30b,
+      },
+    ],
+  },
 ])(
-  "each issue is placed as the newest snapshot that names it says, with complete figures: $name",
+  "each issue takes its parent from the newest snapshot that says it, or that names it when the read model holds no snapshot of it, with complete figures: $name",
   async ({ hours, steps }) => {
     const roots = Object.keys(hours);
     const model = openModel(":memory:", migrations);
@@ -967,7 +1070,7 @@ test.each<{
         if (reread) model.db.run("UPDATE generation SET issue_parents_generation_id = NULL");
         await model.refresh(input, stepCut(i), new AbortController().signal, refresh());
         const read = await readAll(model, stepCut(i), roots);
-        for (const root of roots) {
+        for (const root of roots.filter((key) => key in truth)) {
           const tree = trueTree(truth, root);
           const sessions = tree.filter((key) => hours[key] !== undefined);
           const treeHours = sessions.reduce((sum, key) => sum + (hours[key] ?? 0), 0);
@@ -1092,7 +1195,7 @@ test("an older snapshot that names its issue's parent and no ancestor list leave
 });
 
 test.each(readKinds)(
-  "an issue in the read model that a chain stops at keeps the parent its own snapshot says: %s",
+  "an issue in the read model that a newer chain stops at takes the parent its own snapshot says, when that is the newest snapshot that says one: %s",
   async (kind) => {
     // SAMPLE-7's own snapshot puts it under SAMPLE-8; SAMPLE-1's newer chain stops at SAMPLE-7.
     const hours = { [X(8)]: 8, [X(7)]: 4, [X(1)]: 1 };
@@ -1119,6 +1222,207 @@ test.each(readKinds)(
     }
   }
 );
+
+const t38a: Parents = { [X(8)]: null, [X(9)]: null, [X(1)]: H(1), [H(1)]: X(8), [X(3)]: null };
+const t38b: Parents = { ...t38a, [H(1)]: X(9), [X(3)]: H(1) };
+const t38c: Parents = { [X(8)]: null, [X(1)]: H(1), [H(1)]: X(8), [X(3)]: null };
+const t38d: Parents = { ...t38c, ...chainParents([X(3), ...deep.slice(1), H(1)]) };
+
+test.each<{
+  name: string;
+  hours: Record<string, number>;
+  steps: { read: Snapshot[]; truth: Parents; reread?: true }[];
+  unsure: string[];
+}>([
+  {
+    // SAMPLE-1's chain puts HIDDEN-1, outside the read model, under SAMPLE-8. HIDDEN-1 then moves
+    // under SAMPLE-9, which no read shows, and SAMPLE-3's older-format snapshot names HIDDEN-1 as
+    // its parent with no ancestor list.
+    name: "a newer snapshot names the issue as its parent with no ancestor list",
+    hours: { [X(8)]: 8, [X(9)]: 9, [X(1)]: 1, [X(3)]: 4 },
+    steps: [
+      {
+        read: [
+          issue(X(3), [], 0),
+          issue(X(8), [], 1),
+          issue(X(9), [], 2),
+          issue(X(1), [H(1), X(8)], 3),
+        ],
+        truth: t38a,
+      },
+      { read: [oldIssue(X(3), H(1), 60)], truth: t38b },
+      { read: [], truth: t38b, reread: true },
+    ],
+    unsure: [X(8), X(9)],
+  },
+  {
+    // As above, with HIDDEN-1 moved to the top, and SAMPLE-3's chain of 32 ancestors stopping at it.
+    name: "a newer chain of as many ancestors as Dispatch names stops at the issue",
+    hours: { [X(8)]: 8, [X(1)]: 1, [X(3)]: 4 },
+    steps: [
+      { read: [issue(X(3), [], 0), issue(X(8), [], 1), issue(X(1), [H(1), X(8)], 3)], truth: t38c },
+      { read: [issue(X(3), [...deep.slice(1), H(1)], 60)], truth: t38d },
+      { read: [], truth: t38d, reread: true },
+    ],
+    unsure: [X(8)],
+  },
+])(
+  "an issue outside the read model takes its parent from the newest snapshot that names it, even when that snapshot does not say it and an older one does: $name",
+  async ({ hours, steps, unsure }) => {
+    const roots = Object.keys(hours);
+    const model = openModel(":memory:", migrations);
+    let step = 0;
+    const input = storeSources(
+      steps.map(({ read }) => read),
+      () => step,
+      hourLinks(hours)
+    );
+    try {
+      for (const [i, { truth, reread }] of steps.entries()) {
+        step = i;
+        if (reread) model.db.run("UPDATE generation SET issue_parents_generation_id = NULL");
+        await model.refresh(input, stepCut(i), new AbortController().signal, refresh());
+        const read = await readAll(model, stepCut(i), roots);
+        // After the first step HIDDEN-1's parent is unknown, so SAMPLE-1 and SAMPLE-3 below it may
+        // belong to any tree that does not hold HIDDEN-1: those trees' figures are lower bounds.
+        const partial = i === 0 ? [] : unsure;
+        for (const root of roots.filter((key) => key in truth)) {
+          const tree = trueTree(truth, root);
+          const sessions = tree.filter((key) => hours[key] !== undefined);
+          const treeHours = sessions.reduce((sum, key) => sum + (hours[key] ?? 0), 0);
+          const figures = read[root] as Figures;
+          const shown = [
+            figures.totals.issues,
+            figures.totals.sessions,
+            total(figures.totals.timeByState) / hour,
+          ];
+          if (partial.includes(root)) {
+            expect([i, root, figures.snapshots.state]).toEqual([i, root, "partial"]);
+            expect(figures.snapshots.detail).toContain(unknownPlacesDetail(2));
+            expect(
+              shown.map((n, j) => n <= ([tree.length, sessions.length, treeHours][j] ?? 0))
+            ).toEqual([true, true, true]);
+          } else {
+            expect([i, root, figures.snapshots.state, ...shown]).toEqual([
+              i,
+              root,
+              "complete",
+              tree.length,
+              sessions.length,
+              treeHours,
+            ]);
+          }
+        }
+        expect([i, read["walkGap:project"]]).toEqual([
+          i,
+          i === 0 ? null : expect.stringContaining(unknownPlacesDetail(2)),
+        ]);
+      }
+    } finally {
+      model.close();
+    }
+  }
+);
+
+test("a chain that stops at an issue whose own move is not read can give a loop, and the trees that may hold its issues are partial with the reason", async () => {
+  // SAMPLE-6 is under SAMPLE-7 by its own snapshot. SAMPLE-6 then moves to the top and SAMPLE-7
+  // moves under it, and neither event is read. SAMPLE-5's chain of 32 ancestors names SAMPLE-7
+  // under SAMPLE-6 and stops at SAMPLE-6, so SAMPLE-6 keeps the parent its own snapshot says.
+  const hours = { [X(8)]: 8, [X(7)]: 4, [X(6)]: 2, [X(5)]: 1 };
+  const steps = [
+    [issue(X(5), [], 0), issue(X(8), [], 1), issue(X(7), [], 2), issue(X(6), [X(7)], 3)],
+    [issue(X(5), [...deep.slice(0, dispatchAncestorCap - 2), X(7), X(6)], 70)],
+  ];
+  const model = openModel(":memory:", migrations);
+  let step = 0;
+  const input = storeSources(steps, () => step, hourLinks(hours));
+  try {
+    await model.refresh(input, stepCut(0), new AbortController().signal, refresh());
+    const before = await readAll(model, stepCut(0), Object.keys(hours));
+    expect([before.walk, (before[X(7)] as Figures).snapshots, before.ancestors]).toEqual([
+      { state: "complete", detail: null },
+      { state: "complete", detail: null },
+      [`${X(6)} < ${X(7)}`],
+    ]);
+    step = 1;
+    await model.refresh(input, stepCut(1), new AbortController().signal, refresh());
+    const read = await readAll(model, stepCut(1), Object.keys(hours));
+    // SAMPLE-6 and SAMPLE-7 are on the loop, and SAMPLE-5 is below it.
+    expect([read.walk, read.ancestors]).toEqual([
+      { state: "partial", detail: unplacedIssuesDetail(3) },
+      [],
+    ]);
+    for (const root of [X(6), X(7)]) {
+      const figures = read[root] as Figures;
+      expect([root, figures.snapshots.state, figures.totals.issues]).toEqual([root, "partial", 1]);
+      expect(figures.snapshots.detail).toContain(unplacedIssuesDetail(3));
+    }
+  } finally {
+    model.close();
+  }
+});
+
+test("an issue in the read model with no snapshot of its own takes its parent from the newest snapshot that names it", async () => {
+  // SAMPLE-2's chain puts SAMPLE-7 under SAMPLE-8; SAMPLE-1's newer chain of 32 ancestors stops at
+  // SAMPLE-7, which the read model holds with no snapshot of its own.
+  const hours = { [X(8)]: 8, [X(7)]: 4, [X(2)]: 2, [X(1)]: 1 };
+  const steps = [
+    [
+      issue(X(8), [], 1),
+      issue(X(7), null, 2),
+      issue(X(2), [X(7), X(8)], 3),
+      issue(X(1), [...deep31, X(7)], 10),
+    ],
+  ];
+  const model = openModel(":memory:", migrations);
+  const input = storeSources(steps, () => 0, hourLinks(hours));
+  try {
+    await model.refresh(input, stepCut(0), new AbortController().signal, refresh());
+    const read = await readAll(model, stepCut(0), Object.keys(hours));
+    expect(read.ancestors).toContain(`${X(2)} < ${X(7)}`);
+    expect(read.ancestors).not.toContain(`${X(2)} < ${X(8)}`);
+    expect([read["walkGap:project"], read["walkGap:all"]]).toEqual([
+      expect.stringContaining(unknownPlacesDetail(2)),
+      expect.stringContaining(unknownPlacesDetail(2)),
+    ]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a full read keeps no parent from a snapshot that it no longer reads", async () => {
+  // SAMPLE-2's chain shows SAMPLE-1 under SAMPLE-20. Then the store no longer shows SAMPLE-2, and
+  // a full read gives SAMPLE-1's own older snapshot, under SAMPLE-10, as the newest that says it.
+  const visible = [
+    [
+      issue(X(10), [], 1),
+      issue(X(20), [], 2),
+      issue(X(1), [X(10)], 3),
+      issue(X(2), [X(1), X(20)], 4),
+    ],
+    [issue(X(10), [], 1), issue(X(20), [], 2), issue(X(1), [X(10)], 3)],
+  ];
+  let step = 0;
+  const input: Sources = {
+    ...sources(() => newestRecords(visible[step] ?? []), hourLinks({ [X(1)]: 1 })),
+    async *issueParents() {
+      yield* storeParents(visible[step] ?? []);
+    },
+  };
+  const model = openModel(":memory:", migrations);
+  try {
+    await model.refresh(input, stepCut(0), new AbortController().signal, refresh());
+    expect((await readAll(model, stepCut(0), [X(1)])).ancestors).toContain(`${X(1)} < ${X(20)}`);
+    step = 1;
+    model.db.run("UPDATE generation SET issue_parents_generation_id = NULL");
+    await model.refresh(input, stepCut(1), new AbortController().signal, refresh());
+    const read = await readAll(model, stepCut(1), [X(1)]);
+    expect(read.ancestors).toContain(`${X(1)} < ${X(10)}`);
+    expect(read.ancestors).not.toContain(`${X(1)} < ${X(20)}`);
+  } finally {
+    model.close();
+  }
+});
 
 test.each(readKinds)(
   "a chain of one ancestor fewer than Dispatch names reaches its top-level issue: %s",

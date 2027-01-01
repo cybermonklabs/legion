@@ -52,6 +52,11 @@ export interface IssueParentRecord {
   event: string;
   /** The issue whose snapshot it is. */
   owner: string;
+  /**
+   * The newest snapshot that says the issue's parent, with the parent by it, which is this record's
+   * snapshot when `parentKnown` is true; null when no snapshot says it.
+   */
+  known: { parent: string | null; event: string; owner: string } | null;
 }
 
 /**

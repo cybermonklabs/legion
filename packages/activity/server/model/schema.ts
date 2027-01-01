@@ -93,12 +93,16 @@ export const tables = {
    * such snapshot that the refreshes read (`event`, as `issue_events` orders it, and `owner`, the
    * issue whose snapshot it is) and the issue's parent by it: the next issue on the chain, or null
    * when the issue is the last (`IssueParentRecord`). `parent_known` is 0, and `parent` null,
-   * when the chain stops at the issue before a top-level issue. A refresh keeps each row until it
-   * reads a newer snapshot that names the issue, so a move that a snapshot showed stays when the
-   * snapshot is replaced. The walk over these parents writes `issue_ancestors`.
+   * when the chain stops at the issue before a top-level issue. Beside it, the newest snapshot
+   * that says the issue's parent (`known_event`, `known_owner`) and that parent (`known_parent`),
+   * all null when no snapshot read says it. A refresh keeps each of the two until it reads a
+   * newer snapshot of its kind that names the issue, so a move that a snapshot showed stays when
+   * the snapshot is replaced. The walk over these parents writes `issue_ancestors`.
    */
   issue_parents: `issue_key TEXT PRIMARY KEY, parent TEXT,
-    parent_known INTEGER NOT NULL CHECK (parent_known IN (0, 1)), event TEXT, owner TEXT NOT NULL`,
+    parent_known INTEGER NOT NULL CHECK (parent_known IN (0, 1)), event TEXT, owner TEXT NOT NULL,
+    known_parent TEXT, known_event TEXT, known_owner TEXT,
+    CHECK (known_owner IS NOT NULL OR (known_parent IS NULL AND known_event IS NULL))`,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -122,7 +126,8 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   transcript_ends: "host, session_id, transcript_to",
   visible_projects: "project, issue_key",
   issue_tree_nodes: "issue_key, project, title, status, parent, parent_known",
-  issue_parents: "issue_key, parent, parent_known, event, owner",
+  issue_parents:
+    "issue_key, parent, parent_known, event, owner, known_parent, known_event, known_owner",
 };
 
 // An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
@@ -604,8 +609,23 @@ const issueTree: Migration = {
 const issueParents: Migration = {
   id: "core.issue-parents.001",
   sql: `DROP TABLE IF EXISTS issue_chains;
-  CREATE TABLE issue_parents (${tables.issue_parents}) WITHOUT ROWID, STRICT;
+  CREATE TABLE issue_parents (issue_key TEXT PRIMARY KEY, parent TEXT,
+    parent_known INTEGER NOT NULL CHECK (parent_known IN (0, 1)), event TEXT, owner TEXT NOT NULL) WITHOUT ROWID, STRICT;
   ALTER TABLE generation ADD COLUMN issue_parents_generation_id TEXT;`,
+};
+
+// Adds each issue's newest snapshot that says its parent to `issue_parents`, with an index on
+// that parent for the issue-tree check and an index of the rows that can have an unknown parent.
+// The rows of an earlier build of this change lack the new columns, so the table starts empty and
+// the stamp is cleared: the next refresh reads every issue again.
+const issueKnownParents: Migration = {
+  id: "core.issue-parents.002",
+  sql: `DROP TABLE issue_parents;
+  CREATE TABLE issue_parents (${tables.issue_parents}) WITHOUT ROWID, STRICT;
+  CREATE INDEX issue_parents_known_parent ON issue_parents (known_parent, issue_key);
+  CREATE INDEX issue_parents_unknown ON issue_parents (issue_key)
+    WHERE parent_known = 0 OR known_owner IS NULL;
+  UPDATE generation SET issue_parents_generation_id = NULL;`,
 };
 
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
@@ -654,6 +674,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     surfaceHistoryReplicaProof,
     issueTree,
     issueParents,
+    issueKnownParents,
     ...migrations,
   ];
   const ids = new Set<string>();

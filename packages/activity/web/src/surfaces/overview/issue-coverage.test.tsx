@@ -24,9 +24,9 @@ const partialReason = "Some issue snapshots could not be read from the store.";
 const missingLinksReason =
   "3 issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.";
 const loopReason =
-  "2 issues in the read model have parents that never reach a top-level issue, because they run into a loop, which the newest snapshot that names the issues on the loop records. Their ancestors are unknown.";
+  "2 issues in the read model have parents that never reach a top-level issue, because the parents that the snapshots read say run into a loop. Their ancestors are unknown.";
 const selfParentReason =
-  "1 issue in the read model has parents that never reach a top-level issue, because they run into a loop, which the newest snapshot that names the issues on the loop records. Its ancestors are unknown.";
+  "1 issue in the read model has parents that never reach a top-level issue, because the parents that the snapshots read say run into a loop. Its ancestors are unknown.";
 
 async function read(f: OverviewFixture, root: string): Promise<Page> {
   const query = { root, since: fixtureSince };

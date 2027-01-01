@@ -750,9 +750,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const issueEventsReady = db.query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND issue_events_generation_id = id AS ready FROM generation"
   );
+  // A parents row whose newest snapshot says the parent always has a known row, since that
+  // snapshot is one that says it. A row without one was kept by an earlier build of this change,
+  // which wrote no known rows, so the next refresh reads every issue again.
   const issueTreeReady = db.query<{ ready: number }, []>(
     `SELECT id IS NOT NULL AND issue_tree_generation_id = id AND issue_parents_generation_id = id
-      AS ready FROM generation`
+      AND NOT EXISTS (
+        SELECT 1 FROM issue_parents
+        WHERE (parent_known = 0 OR known_owner IS NULL) AND parent_known = 1
+      ) AS ready FROM generation`
   );
   const revisionAnswersReady = db.query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND revision_answers_generation_id = id AS ready FROM generation"
@@ -1148,15 +1154,32 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     [string]
   >(`SELECT i.project, i.title, i.status, e.newest_event AS newest, e.snapshot_event AS snapshot
     FROM issue_events e JOIN issues i USING (issue_key) WHERE e.issue_key = ?`);
-  // For each issue a snapshot names, the newest such snapshot and the issue's parent by it
-  // (`issue_parents`), which `stageIssueTree` walks. A snapshot replaces the staged one for an
-  // issue when it is newer, by its event and then its owner's key, or the same one read again.
+  // For each issue a snapshot names, the newest such snapshot and the issue's parent by it, and
+  // the newest snapshot that says that parent (`issue_parents`), which `stageIssueTree` walks. A
+  // snapshot replaces the staged one of its kind for an issue when it is newer by its event and
+  // then its owner's key, or ties with it: the same snapshot read again, or, from a source with no
+  // event order, a later-read snapshot of the same issue.
   const parentRecord = db.query<unknown, [string, string | null, number, string | null, string]>(
-    `INSERT INTO stage_issue_parents VALUES (?1, ?2, ?3, ?4, ?5)
+    `INSERT INTO stage_issue_parents (issue_key, parent, parent_known, event, owner)
+    VALUES (?1, ?2, ?3, ?4, ?5)
     ON CONFLICT (issue_key) DO UPDATE SET parent = excluded.parent,
       parent_known = excluded.parent_known, event = excluded.event, owner = excluded.owner
     WHERE (coalesce(excluded.event, ''), excluded.owner) >= (coalesce(event, ''), owner)`
   );
+  const knownParentRecord = db.query<unknown, [string, string | null, string | null, string]>(
+    `UPDATE stage_issue_parents SET known_parent = ?2, known_event = ?3, known_owner = ?4
+    WHERE issue_key = ?1 AND (
+      known_owner IS NULL OR (coalesce(?3, ''), ?4) >= (coalesce(known_event, ''), known_owner)
+    )`
+  );
+  const parentRecords = (
+    key: string,
+    newest: { parent: string | null; known: boolean; event: string | null; owner: string },
+    known: { parent: string | null; event: string | null; owner: string } | null
+  ) => {
+    parentRecord.run(key, newest.parent, newest.known ? 1 : 0, newest.event, newest.owner);
+    if (known) knownParentRecord.run(key, known.parent, known.event, known.owner);
+  };
   const keepParents = db.query(`INSERT INTO stage_issue_parents
     SELECT ${tableColumns.issue_parents} FROM issue_parents`);
   // The parent by one snapshot of each issue it names: its own issue first, then its chain,
@@ -1171,12 +1194,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       if (seen.has(key)) continue;
       seen.add(key);
       const unknown = stops && index === named.length - 1;
-      parentRecord.run(
+      const parent = unknown ? null : (named[index + 1] ?? null);
+      parentRecords(
         key,
-        unknown ? null : (named[index + 1] ?? null),
-        unknown ? 0 : 1,
-        event,
-        owner
+        { parent, known: !unknown, event, owner },
+        unknown ? null : { parent, event, owner }
       );
     }
   };
@@ -1817,7 +1839,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           )) {
             signal.throwIfAborted();
             staged.add(() =>
-              parentRecord.run(row.key, row.parent, row.parentKnown ? 1 : 0, row.event, row.owner)
+              parentRecords(
+                row.key,
+                { parent: row.parent, known: row.parentKnown, event: row.event, owner: row.owner },
+                row.known
+              )
             );
           }
         }

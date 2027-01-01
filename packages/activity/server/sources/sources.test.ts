@@ -513,12 +513,40 @@ test("reads the claims written or issued since the previous refresh", async () =
   expect(seen[0]?.[0]).toBe(0);
 });
 
-test("reads each named issue's parent, from every snapshot or those since the previous refresh, and refuses an unknown parent that names an issue", async () => {
+test("reads each named issue's parent and the newest snapshot that says it, from every snapshot or those since the previous refresh, and refuses rows that disagree", async () => {
   const event = eventOrder(cut.from, 7, cut.from + 1);
+  const older = eventOrder(cut.from, 3, cut.from + 1);
   const rows = [
-    { key: "DEMO-1", parent: null, parentKnown: true, event, owner: "DEMO-3" },
-    { key: "DEMO-2", parent: "DEMO-1", parentKnown: true, event, owner: "DEMO-3" },
-    { key: "DEMO-9", parent: null, parentKnown: false, event, owner: "DEMO-4" },
+    {
+      key: "DEMO-1",
+      parent: null,
+      parentKnown: true,
+      event,
+      owner: "DEMO-3",
+      knownParent: null,
+      knownEvent: event,
+      knownOwner: "DEMO-3",
+    },
+    {
+      key: "DEMO-2",
+      parent: null,
+      parentKnown: false,
+      event,
+      owner: "DEMO-4",
+      knownParent: "DEMO-1",
+      knownEvent: older,
+      knownOwner: "DEMO-2",
+    },
+    {
+      key: "DEMO-9",
+      parent: null,
+      parentKnown: false,
+      event,
+      owner: "DEMO-4",
+      knownParent: null,
+      knownEvent: null,
+      knownOwner: null,
+    },
   ];
   let answer: Record<string, unknown>[] = rows;
   const seen: unknown[] = [];
@@ -530,13 +558,38 @@ test("reads each named issue's parent, from every snapshot or those since the pr
   const { issueParents } = createSources({}, read);
   if (!issueParents) throw new Error("The source reads no issue parents.");
   const signal = new AbortController().signal;
-  expect(await collect(issueParents(cut, signal))).toEqual(rows);
+  expect(await collect(issueParents(cut, signal))).toEqual([
+    {
+      key: "DEMO-1",
+      parent: null,
+      parentKnown: true,
+      event,
+      owner: "DEMO-3",
+      known: { parent: null, event, owner: "DEMO-3" },
+    },
+    {
+      key: "DEMO-2",
+      parent: null,
+      parentKnown: false,
+      event,
+      owner: "DEMO-4",
+      known: { parent: "DEMO-1", event: older, owner: "DEMO-2" },
+    },
+    { key: "DEMO-9", parent: null, parentKnown: false, event, owner: "DEMO-4", known: null },
+  ]);
   await collect(issueParents(incremental, signal));
   expect(seen).toEqual([0, incremental.previousTo]);
-  answer = [{ ...rows[2], parent: "DEMO-1" }];
-  await expect(collect(issueParents(cut, signal))).rejects.toThrow(
-    "The activity store returned an invalid issue parent row."
-  );
+  for (const wrong of [
+    { ...rows[2], parent: "DEMO-1" },
+    { ...rows[0], knownOwner: null, knownEvent: null },
+    { ...rows[2], knownParent: "DEMO-1" },
+    { ...rows[1], knownEvent: null },
+  ]) {
+    answer = [wrong];
+    await expect(collect(issueParents(cut, signal))).rejects.toThrow(
+      "The activity store returned an invalid issue parent row."
+    );
+  }
 });
 
 test("each incremental read bounded by a store stamp overlaps the previous cut", async () => {

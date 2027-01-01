@@ -498,6 +498,14 @@ const parentsRelations = {
         parent: "DEMO-102",
         ancestors: ["DEMO-102", "DEMO-103"],
       }),
+      parentSnapshot("DEMO-114", 111, "issue.created", -45, {
+        parent: "DEMO-122",
+        ancestors: ["DEMO-122"],
+      }),
+      parentSnapshot("DEMO-120", 112, "issue.created", -25, {
+        parent: "DEMO-232",
+        ancestors: ["DEMO-232", "DEMO-121"],
+      }),
       parentSnapshot("DEMO-104", 102, "issue.created", -40, {
         parent: "DEMO-102",
         ancestors: ["DEMO-102", "DEMO-105"],
@@ -538,6 +546,9 @@ type IssueParentRow = {
   parentKnown: boolean;
   event: string;
   owner: string;
+  knownParent: string | null;
+  knownEvent: string | null;
+  knownOwner: string | null;
 };
 
 /**
@@ -545,8 +556,10 @@ type IssueParentRow = {
  * its first place on the chain, so a chain that repeats a loop gives each issue on it one parent.
  * The last issue of a chain of `dispatchAncestorCap` ancestors, and the parent named by a snapshot
  * with no ancestor list, have unknown parents; a chain one shorter runs to a top-level issue. A
- * comment's ancestors and an update written after the observation name nothing. The read after a
- * previous refresh, kept where newer as the writer does, equals a whole read at the new cut.
+ * comment's ancestors and an update written after the observation name nothing. Beside it, each
+ * issue has the newest snapshot that says its parent, which can be older than a newer snapshot
+ * that stops at the issue, and none when no snapshot read says it. The read after a previous
+ * refresh, kept where newer as the writer does, equals a whole read at the new cut.
  */
 export async function verifyIssueParents(
   read: (sql: string, params: BoundParameters) => string | Promise<string>
@@ -577,14 +590,34 @@ export async function verifyIssueParents(
     return `${ms}${String(eventId).padStart(20, "0")}${ms}`;
   };
   const merged = new Map(earlier.map((row) => [row.key, row]));
+  const newer = (
+    row: { event: string | null; owner: string | null },
+    kept: { event: string | null; owner: string | null }
+  ) =>
+    (row.event ?? "") > (kept.event ?? "") ||
+    ((row.event ?? "") === (kept.event ?? "") && (row.owner ?? "") >= (kept.owner ?? ""));
   for (const row of changed) {
     const kept = merged.get(row.key);
-    if (
-      kept === undefined ||
-      row.event > kept.event ||
-      (row.event === kept.event && row.owner >= kept.owner)
-    )
+    if (kept === undefined) {
       merged.set(row.key, row);
+      continue;
+    }
+    const newest = newer(row, kept) ? row : kept;
+    const known =
+      row.knownOwner !== null &&
+      (kept.knownOwner === null ||
+        newer(
+          { event: row.knownEvent, owner: row.knownOwner },
+          { event: kept.knownEvent, owner: kept.knownOwner }
+        ))
+        ? row
+        : kept;
+    merged.set(row.key, {
+      ...newest,
+      knownParent: known.knownParent,
+      knownEvent: known.knownEvent,
+      knownOwner: known.knownOwner,
+    });
   }
   assert.deepEqual(
     [...merged.values()].sort((left, right) => (left.key < right.key ? -1 : 1)),
@@ -594,15 +627,27 @@ export async function verifyIssueParents(
     changed.map(({ key }) => key),
     ["DEMO-101", "DEMO-102", "DEMO-106", "DEMO-107", "DEMO-111", ...chainOf(201, 32)].sort()
   );
-  assert.equal(whole.length, 15 + 32 + 31);
+  assert.equal(whole.length, 18 + 32 + 31);
   const row = (
     key: string,
     parent: string | null,
     parentKnown: boolean,
     offset: number,
     id: number,
-    owner: string
-  ): IssueParentRow => ({ key, parent, parentKnown, event: order(offset, id), owner });
+    owner: string,
+    known: [string | null, number, number, string] | null = parentKnown
+      ? [parent, offset, id, owner]
+      : null
+  ): IssueParentRow => ({
+    key,
+    parent,
+    parentKnown,
+    event: order(offset, id),
+    owner,
+    knownParent: known ? known[0] : null,
+    knownEvent: known ? order(known[1], known[2]) : null,
+    knownOwner: known ? known[3] : null,
+  });
   const picked = [
     "DEMO-101",
     "DEMO-102",
@@ -625,15 +670,21 @@ export async function verifyIssueParents(
       row("DEMO-109", "DEMO-110", true, -30, 103, "DEMO-108"),
       row("DEMO-110", "DEMO-109", true, -30, 103, "DEMO-108"),
       row("DEMO-113", "DEMO-114", true, -10, 105, "DEMO-113"),
-      row("DEMO-114", null, false, -10, 105, "DEMO-113"),
+      row("DEMO-114", null, false, -10, 105, "DEMO-113", ["DEMO-122", -45, 111, "DEMO-114"]),
       row("DEMO-115", null, true, -5, 106, "DEMO-115"),
       row("DEMO-231", "DEMO-232", true, 20, 109, "DEMO-111"),
-      row("DEMO-232", null, false, 20, 109, "DEMO-111"),
+      row("DEMO-232", null, false, 20, 109, "DEMO-111", ["DEMO-121", -25, 112, "DEMO-120"]),
       row("DEMO-331", null, true, -20, 104, "DEMO-112"),
     ]
   );
+  // The read after the previous refresh holds no snapshot that says DEMO-232's parent, only the
+  // newer chain that stops at it. So its known fields are null, and the merge keeps the older one.
+  assert.deepEqual(
+    changed.find(({ key }) => key === "DEMO-232"),
+    row("DEMO-232", null, false, 20, 109, "DEMO-111")
+  );
   console.log(
-    "issue parents control: the newest snapshot naming each issue, a loop's first places, a chain cut at the ancestor cap, a parent with no ancestor list, and a delta read merged like the writer, from ClickHouse"
+    "issue parents control: the newest snapshot naming each issue and the newest that says its parent, a loop's first places, a chain cut at the ancestor cap, a parent with no ancestor list, and a delta read merged like the writer, from ClickHouse"
   );
 }
 

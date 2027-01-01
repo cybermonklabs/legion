@@ -493,9 +493,11 @@ export const queries = {
    * repeats the issues of a loop of parents on it, so an issue's parent is the issue after its
    * first place on the chain. A chain of `dispatchAncestorCap` ancestors can stop before a
    * top-level issue, and a snapshot with no ancestor list names its parent alone, so the last
-   * issue on either has an unknown parent (`parentKnown` false). A read after a previous refresh
-   * takes the snapshots among the events that `issues` takes, and the writer keeps the newer of
-   * its kept and new answer for each issue.
+   * issue on either has an unknown parent (`parentKnown` false). Beside it, the newest snapshot
+   * that states the issue's parent (`knownParent`, `knownEvent`, `knownOwner`), which is null
+   * when no snapshot does. A read after a previous refresh takes the snapshots among the events
+   * that `issues` takes, and the writer keeps the newer of its kept and new answer of each kind
+   * for each issue.
    */
   issueParents: `WITH snapshots AS (
     SELECT ${eventOrder} AS event_order, issue_key AS owner,
@@ -517,9 +519,14 @@ export const queries = {
   )
   SELECT name AS key, nullIf(tupleElement(newest, 1), '') AS parent,
     CAST(tupleElement(newest, 2), 'Bool') AS parentKnown,
-    tupleElement(newest, 3) AS event, tupleElement(newest, 4) AS owner
+    tupleElement(newest, 3) AS event, tupleElement(newest, 4) AS owner,
+    if(stated, nullIf(tupleElement(newestKnown, 1), ''), NULL) AS knownParent,
+    if(stated, tupleElement(newestKnown, 2), NULL) AS knownEvent,
+    if(stated, tupleElement(newestKnown, 3), NULL) AS knownOwner
   FROM (
-    SELECT name, argMax(tuple(next, known, event_order, owner), tuple(event_order, owner)) AS newest
+    SELECT name, argMax(tuple(next, known, event_order, owner), tuple(event_order, owner)) AS newest,
+      argMaxIf(tuple(next, event_order, owner), tuple(event_order, owner), known) AS newestKnown,
+      countIf(known) > 0 AS stated
     FROM named GROUP BY name
   )
   ORDER BY key`,
