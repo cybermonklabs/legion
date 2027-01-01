@@ -14,14 +14,12 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/verify"
@@ -707,7 +705,7 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 		for _, d := range draws {
 			wg.Go(func() {
 				defer inflight.Add(-1)
-				answer, sent := w.poster.post(context.WithoutCancel(ctx), d)
+				answer, sent := w.poster.post(ctx, d)
 				rec.add(d.event, d.action, answer, sent)
 			})
 		}
@@ -772,7 +770,7 @@ func runWebhooks(args []string) error {
 	if err := checkMixShare(*share); err != nil {
 		return err
 	}
-	ctx, forget := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	ctx, forget := context.WithCancel(context.Background())
 	defer forget()
 	if err := readCredentials(credentialFile{"-secret", "-secret-file", *secretFile, &secret}); err != nil {
 		return err
