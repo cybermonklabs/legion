@@ -38,9 +38,9 @@ func (r *Runtime) issueSleep(owner Owner, sleep Sleep) runtime.IssueSleep {
 // unreadTransition stands for a record that could not be read after a step failed: the caller settles it.
 const unreadTransition = "unread"
 
-// recorded reads what the owner's record holds now. A record that cannot be read counts as a transition that did not
+// readSleep reads what the owner's record holds now. A record that cannot be read counts as a transition that did not
 // end, so the caller settles it (SettleIssue).
-func (r *Runtime) recorded(ctx context.Context, records SleepRecords, owner Owner) runtime.IssueSleep {
+func (r *Runtime) readSleep(ctx context.Context, records SleepRecords, owner Owner) runtime.IssueSleep {
 	sleep, err := sleepOf(ctx, records, owner.UID)
 	if err != nil {
 		return runtime.IssueSleep{Key: r.quietKey(owner), UID: owner.UID, Transition: unreadTransition, Phase: unreadTransition}
@@ -86,7 +86,7 @@ func (r *Runtime) SleepIssue(ctx context.Context, key string, order runtime.Slee
 	}
 	owner, prior, err := r.settle(ctx, records, owner)
 	if err != nil {
-		return r.recorded(ctx, records, owner), fmt.Errorf("finish the transition that the record of the actor of %s holds: %w", key, err)
+		return r.readSleep(ctx, records, owner), fmt.Errorf("finish the transition that the record of the actor of %s holds: %w", key, err)
 	}
 	if prior.Suspended {
 		return r.issueSleep(owner, prior), fmt.Errorf("the actor %s of %s is recorded suspended already", owner.Name, key)
@@ -103,7 +103,7 @@ func (r *Runtime) SleepIssue(ctx context.Context, key string, order runtime.Slee
 	closing := Sleep{Suspended: true, Transition: order.Transition, Phase: SleepClosing, Opens: opens}
 	recorded, err := records.RecordSleep(ctx, owner.UID, owner.Revision, closing)
 	if err != nil {
-		return r.recorded(ctx, records, owner), refused(fmt.Errorf("record the suspend of the actor of %s: %w", key, err))
+		return r.readSleep(ctx, records, owner), refused(fmt.Errorf("record the suspend of the actor of %s: %w", key, err))
 	}
 	owner = recorded
 	abort := func(why error) (runtime.IssueSleep, error) {
@@ -111,7 +111,7 @@ func (r *Runtime) SleepIssue(ctx context.Context, key string, order runtime.Slee
 			"transition", order.Transition, "why", why)
 		running, now, err := r.abort(ctx, records, owner, closing)
 		if err != nil {
-			return r.recorded(ctx, records, running), fmt.Errorf("the suspend of the actor of %s is called off (%v), and the end of its transition is not recorded: %w",
+			return r.readSleep(ctx, records, running), fmt.Errorf("the suspend of the actor of %s is called off (%v), and the end of its transition is not recorded: %w",
 				key, why, err)
 		}
 		return r.issueSleep(running, now), refused(fmt.Errorf("the suspend of the actor of %s is called off: %w", key, why))
@@ -166,7 +166,7 @@ func (r *Runtime) SleepIssue(ctx context.Context, key string, order runtime.Slee
 	case errors.Is(err, actorrequests.ErrRefused) && !done.Suspended && done.Transition == "":
 		return r.issueSleep(suspended, done), refused(err)
 	}
-	return r.recorded(ctx, records, suspended), err
+	return r.readSleep(ctx, records, suspended), err
 }
 
 // slotAnswers takes a current answer from every configured slot of the owner's actor: the agent generation that its
@@ -224,14 +224,14 @@ func (r *Runtime) SettleIssue(ctx context.Context, uid string, resume bool) (run
 	}
 	owner, sleep, err := r.settle(ctx, records, owner)
 	if err != nil {
-		return r.recorded(ctx, records, owner), fmt.Errorf("finish the transition of actor %s (uid %s): %w", owner.Name, uid, err)
+		return r.readSleep(ctx, records, owner), fmt.Errorf("finish the transition of actor %s (uid %s): %w", owner.Name, uid, err)
 	}
 	if !sleep.Suspended || !resume && !sleep.ResumeOwed {
 		return r.issueSleep(owner, sleep), nil
 	}
 	_, resumed, err := r.resume(ctx, records, owner, sleep)
 	if err != nil {
-		return r.recorded(ctx, records, resumed), fmt.Errorf("resume actor %s (uid %s): %w", owner.Name, uid, err)
+		return r.readSleep(ctx, records, resumed), fmt.Errorf("resume actor %s (uid %s): %w", owner.Name, uid, err)
 	}
 	r.log.Info("actor runtime: a quiet actor is resumed", "key", r.quietKey(owner), "actor", owner.Name, "uid", uid, "owed", sleep.ResumeOwed)
 	return r.issueSleep(resumed, Sleep{}), nil
