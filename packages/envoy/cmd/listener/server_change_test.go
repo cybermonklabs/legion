@@ -83,6 +83,8 @@ func (m *soakMessage) writtenBetween(from, to time.Time) bool {
 }
 
 type soakFrame struct {
+	doneAt time.Time
+
 	kind, number  int
 	envelope      contracts.Envelope
 	subject       string
@@ -110,6 +112,9 @@ type soakDisruption struct {
 }
 
 type serverChangeSoak struct {
+	phase      func(string, time.Time)
+	phaseBegan time.Time
+
 	cluster *testnats.Cluster
 	holder  *listenerProcess
 	sender  *listenerProcess
@@ -169,16 +174,37 @@ func TestServerChange(t *testing.T) {
 }
 
 func runServerChange(t *testing.T, run serverChangeRun) {
+	phaseStart := time.Now()
+	phase := func(name string, at time.Time) {
+		t.Logf("SERVER_CHANGE_PHASE name=%s ns=%d", name, at.Sub(phaseStart).Nanoseconds())
+	}
+	phase("start", phaseStart)
+	t.Cleanup(func() { phase("cleanup-end", time.Now()) })
 	cluster := testnats.StartCluster(t, 3)
+	phase("cluster-ready", time.Now())
+	for _, server := range cluster.Servers {
+		t.Cleanup(server.ObserveFixtureLog(serverChangeTraceWriter(func(record []byte) {
+			line := strings.TrimSpace(string(record))
+			if strings.Contains(line, "Entering lame duck mode") ||
+				strings.Contains(line, "Closing existing clients") || strings.Contains(line, "Initiating Shutdown") ||
+				strings.Contains(line, "Route connection created") || strings.Contains(line, "new stream leader") {
+				t.Logf("SERVER_CHANGE_SERVER member=%s ns=%d %s", server.Name(), time.Since(phaseStart).Nanoseconds(), line)
+			}
+		})))
+	}
 	binary := cmdtest.Build(t, "envoy-listener")
+	phase("binary-found", time.Now())
 	urls := cluster.URLs()
 	env := []string{"ENVOY_NATS_REPLICAS=" + strconv.Itoa(serverChangeReplicas), "ENVOY_SESSION_REAP_INTERVAL=" + serverChangeReapInterval.String()}
 	holderURLs := strings.Join(urls, ",")
 	listenertest.Provision(t, holderURLs, env)
+	phase("provisioned", time.Now())
 	holder := startListenerProcessAsIs(t, binary, holderURLs, "holder-host", env...)
 	sender := startListenerProcessAsIs(t, binary, strings.Join([]string{urls[2], urls[0], urls[1]}, ","), "sender-host", env...)
 	holder.waitHealthy(t)
+	phase("holder-healthy", time.Now())
 	sender.waitHealthy(t)
+	phase("sender-healthy", time.Now())
 	via := sender
 	if run.sendThroughHolder {
 		via = holder
@@ -211,6 +237,8 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 		dropped:     make(chan time.Time, 1),
 		reconnected: make(chan string, 1),
 	}
+	s.phase = phase
+	s.phaseBegan = phaseStart
 	stop := sync.OnceFunc(func() { close(s.stopped) })
 	t.Cleanup(stop)
 	t.Cleanup(func() {
@@ -220,6 +248,7 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 		}
 	})
 	s.awaitReplicated(t)
+	phase("initial-replicas", time.Now())
 	if (&bus.Client{}).UsesCoreTransport(serverChangeCaptured) || (&bus.Client{}).UsesCoreTransport(serverChangeTeam) {
 		t.Fatalf("the stream must store the team topic %s and the captured topic %s: a session reads only what its own consumer holds",
 			serverChangeTeam, serverChangeCaptured)
@@ -230,7 +259,9 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	}
 
 	s.startStandIn(t)
+	phase("stand-in-registered", time.Now())
 	s.awaitStandInSeenBySenders(t)
+	phase("stand-in-seen", time.Now())
 
 	stopSending := make(chan struct{})
 	var senders sync.WaitGroup
@@ -246,7 +277,9 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	}
 	close(stopSending)
 	senders.Wait()
+	phase("senders-stopped", time.Now())
 	sending := time.Since(sendStart)
+	phase("send-start", sendStart)
 	finished := make(chan struct{})
 	go func() {
 		s.calls.Wait()
@@ -257,12 +290,28 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	case <-time.After(2*serverChangeAttemptTimeout + serverChangeRetryDelay + 5*time.Second):
 		t.Fatalf("publish calls were still running past envoy-client's two attempts after the last send")
 	}
+	phase("tail-start", time.Now())
 	time.Sleep(serverChangeTail)
+	phase("tail-end", time.Now())
 	s.awaitConsumerDrained(t)
+	phase("consumer-drained", time.Now())
 	stop()
 
 	t.Logf("sent for %s with %d disruptions", sending.Round(time.Millisecond), len(s.disruptions))
 	s.assert(t)
+	phase("body-end", time.Now())
+	for _, side := range []struct {
+		name   string
+		output string
+	}{{"H", holder.Output.String()}, {"S", sender.Output.String()}} {
+		for line := range strings.SplitSeq(side.output, "\n") {
+			if strings.Contains(line, "session relay paused:") ||
+				strings.Contains(line, "session relay resumed:") ||
+				strings.Contains(line, "session relay backed off:") {
+				t.Logf("SERVER_CHANGE_RELAY listener=%s %s", side.name, line)
+			}
+		}
+	}
 }
 
 func (s *serverChangeSoak) startStandIn(t *testing.T) {
@@ -386,6 +435,7 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 	if index >= 0 {
 		s.mu.Lock()
 		s.frames[index].donePublished = true
+		s.frames[index].doneAt = time.Now()
 		s.mu.Unlock()
 	}
 }
@@ -733,14 +783,19 @@ func (s *serverChangeSoak) call(port int, method, path string, body any, timeout
 
 func (s *serverChangeSoak) quietSending(t *testing.T, settledThrough int) int {
 	t.Helper()
+	quiet := fmt.Sprintf("quiet-%d", len(s.quiet)+1)
+	s.phase(quiet+"-entry", time.Now())
 	s.mu.Lock()
 	outagesBefore := len(s.outages)
 	end := len(s.messages)
 	from := time.Now()
 	s.mu.Unlock()
+	s.phase(quiet+"-start", from)
 	time.Sleep(serverChangeQuiet)
+	s.phase(quiet+"-minimum", time.Now())
 	// Wait once for the preceding sends. The final assertion still checks all sends.
 	s.awaitReceived(t, from, settledThrough, end)
+	s.phase(quiet+"-settled", time.Now())
 	to := time.Now()
 	s.mu.Lock()
 	moved := len(s.outages) != outagesBefore
@@ -763,12 +818,16 @@ func (s *serverChangeSoak) quietSending(t *testing.T, settledThrough int) int {
 			t.Fatalf("the %s message %d of a quiet window was still unanswered past envoy-client's two attempts", serverChangeKinds[message.kind].name, message.number)
 		}
 	}
+	s.phase(quiet+"-answered", time.Now())
 	return end
 }
 
 func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) {
 	t.Helper()
+	move := fmt.Sprintf("move-%d", len(s.disruptions)+1)
+	s.phase(move+"-start", time.Now())
 	s.cluster.AwaitReady(t)
+	s.phase(move+"-ready", time.Now())
 	kind := "kill"
 	if lameDuck {
 		kind = "lame duck"
@@ -793,6 +852,7 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	for _, gate := range s.gates {
 		gate.Close()
 	}
+	s.phase(move+"-gates-closed", time.Now())
 	disrupted := make(chan error, 1)
 	done := make(chan struct{})
 	t.Cleanup(func() {
@@ -822,10 +882,13 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 			t.Fatalf("the frame at stream sequence %d arrived at %s, want it received before the stand-in dropped at %s", held.sequence, held.at, dropped)
 		}
 		s.awaitUnacknowledged(t, dropped, held)
+		s.phase(move+"-stored-unseen", time.Now())
 		t.Logf("the session registers again %s after its connection dropped", time.Since(dropped).Round(time.Millisecond))
 		go s.registerAgain()
 	}
+	s.phase(move+"-drop", dropped)
 	time.Sleep(time.Until(dropped.Add(serverChangeGateWindow)))
+	s.phase(move+"-gates-opening", time.Now())
 	for i, gate := range s.gates {
 		if i != member {
 			gate.Open()
@@ -838,6 +901,7 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	if !registersAgain || registered {
 		close(retry)
 	}
+	s.phase(move+"-gates-open", time.Now())
 	var after string
 	select {
 	case after = <-s.reconnected:
@@ -852,11 +916,15 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	case <-time.After(serverChangeRecovery):
 		t.Fatalf("the %s of %s did not finish within %s", kind, target, serverChangeRecovery)
 	}
+	s.phase(move+"-server-down-observed", time.Now())
 	server.Start(t)
+	s.phase(move+"-server-started", time.Now())
 	s.gates[member].Open()
 	s.awaitReplicated(t)
+	s.phase(move+"-replicas", time.Now())
 	s.holder.waitHealthy(t)
 	s.sender.waitHealthy(t)
+	s.phase(move+"-healthy", time.Now())
 	s.mu.Lock()
 	outage := s.outages[len(s.outages)-1]
 	s.disruptions = append(s.disruptions, soakDisruption{
@@ -864,6 +932,8 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 		heldFrame: held,
 	})
 	s.mu.Unlock()
+	s.phase(move+"-reconnect", outage.reconnected)
+	s.phase(move+"-end", time.Now())
 	if !outage.dropped.Equal(dropped) || outage.reconnected.IsZero() || outage.server != after {
 		t.Fatalf("the %s of %s reported reconnect to %q without a matching outage after %s: %+v",
 			kind, target, after, dropped.Format(time.StampMilli), outage)
@@ -895,13 +965,57 @@ func (s *serverChangeSoak) streamNames(t *testing.T) []string {
 	return names
 }
 
+type serverChangeTraceWriter func([]byte)
+
+func (write serverChangeTraceWriter) Write(data []byte) (int, error) {
+	write(data)
+	return len(data), nil
+}
+
+type serverChangeReplicaTrace struct {
+	natsgo.JetStreamContext
+	t     *testing.T
+	start time.Time
+	mu    sync.Mutex
+	seen  map[string]string
+}
+
+func (r *serverChangeReplicaTrace) StreamInfo(name string, options ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
+	sent := time.Now()
+	info, err := r.JetStreamContext.StreamInfo(name, options...)
+	answered := time.Now()
+	var state string
+	switch {
+	case err != nil:
+		state = err.Error()
+	case info.Cluster == nil:
+		state = "no cluster information"
+	default:
+		var peers []string
+		for _, peer := range info.Cluster.Replicas {
+			peers = append(peers, fmt.Sprintf("%s:current=%t:offline=%t:lag=%d", peer.Name, peer.Current, peer.Offline, peer.Lag))
+		}
+		slices.Sort(peers)
+		state = fmt.Sprintf("copies=%d leader=%s election=%t %s", info.Config.Replicas, info.Cluster.Leader,
+			info.Cluster.LeaderSince != nil, strings.Join(peers, ","))
+	}
+	r.mu.Lock()
+	if r.seen[name] != state {
+		r.seen[name] = state
+		r.t.Logf("SERVER_CHANGE_REPLICA stream=%s request_ns=%d reply_ns=%d %s", name, sent.Sub(r.start).Nanoseconds(), answered.Sub(r.start).Nanoseconds(), state)
+	}
+	r.mu.Unlock()
+	return info, err
+}
+
 func (s *serverChangeSoak) awaitReplicated(t *testing.T) {
 	t.Helper()
 	if s.copied == nil {
 		s.copied = s.streamNames(t)
 	}
+	trace := &serverChangeReplicaTrace{JetStreamContext: s.streams, t: t, start: s.phaseBegan, seen: map[string]string{}}
 	for _, name := range s.copied {
-		testnats.AwaitStreamCopies(t, s.streams, name, serverChangeReplicas)
+		testnats.AwaitStreamCopies(t, trace, name, serverChangeReplicas)
 	}
 }
 
@@ -917,6 +1031,30 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 		len(s.registerFailures), s.registerFailures, len(s.replyFailures), s.replyFailures)
 	registeredAt, connected := s.registeredAgain.at, s.registeredAgain.connected
 	s.mu.Unlock()
+	if !registeredAt.IsZero() {
+		s.phase("move-3-registered", registeredAt)
+	}
+	for i, disruption := range disruptions {
+		var first, firstDone time.Time
+		for _, frame := range frames {
+			if frame.at.Before(disruption.outage.reconnected) ||
+				(i+1 < len(disruptions) && !frame.at.Before(disruptions[i+1].outage.dropped)) {
+				continue
+			}
+			if first.IsZero() || frame.at.Before(first) {
+				first = frame.at
+			}
+			if frame.donePublished && (firstDone.IsZero() || frame.doneAt.Before(firstDone)) {
+				firstDone = frame.doneAt
+			}
+		}
+		if !first.IsZero() {
+			s.phase(fmt.Sprintf("move-%d-first-frame", i+1), first)
+		}
+		if !firstDone.IsZero() {
+			s.phase(fmt.Sprintf("move-%d-first-completed-frame", i+1), firstDone)
+		}
+	}
 	if i := slices.IndexFunc(disruptions, func(d soakDisruption) bool { return d.registersAgain }); i < 0 {
 		t.Error("assertion 3 (the run did what it claims): no outage included the registration sent again")
 	} else if registeredAt.IsZero() {

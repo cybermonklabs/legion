@@ -895,6 +895,18 @@ func (s *Server) whileStopped(t testing.TB, change func()) bool {
 
 func (s *Server) Log() string { return s.log.String() }
 
+func (s *Server) ObserveFixtureLog(writer io.Writer) func() {
+	s.log.mu.Lock()
+	previous := s.log.also
+	s.log.also = writer
+	s.log.mu.Unlock()
+	return func() {
+		s.log.mu.Lock()
+		s.log.also = previous
+		s.log.mu.Unlock()
+	}
+}
+
 // CutStream stops the server, cuts stream's first block to keep's size, removes its index, starts the
 // server again and waits until the server lists each named client that it had. A member of a cluster
 // must have no named client, which could connect to another member. An unfinished shutdown fails t
