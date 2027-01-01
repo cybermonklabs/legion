@@ -744,6 +744,7 @@ func DispatchStaged() Permissions {
 	markedConsumer := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
 	return staged(
 		[]string{
+			jsAPI + "CONSUMER.INFO." + bus.Stream + ".*",
 			jsAPI + "STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream,
 			bus.ControllerDeliveryServicePrefix + "*",
 			bus.ControllerDeliveryReplyPrefix + "*",
