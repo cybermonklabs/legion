@@ -573,8 +573,9 @@ func (w *window) definitely(ctx context.Context, msg *nats.Msg, heard error, dea
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	got, err := answeredDefinitely(ctx, w.client, timedReply{}, heard, func(ctx context.Context, nc *nats.Conn) (timedReply, error) {
-		reply, err := askAdmitted(ctx, nc, msg, nil, w.admit)
-		return timedReply{msg: reply, read: w.client.windowClock.Now()}, err
+		var read time.Time
+		reply, err := askAdmitted(ctx, nc, msg, nil, w.admit, func() { read = w.client.windowClock.Now() })
+		return timedReply{msg: reply, read: read}, err
 	})
 	switch {
 	case errors.Is(err, ErrPublishDenied):
@@ -786,6 +787,9 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		}
 		for {
 			w.client.beforeRequestWaitForTest(ended)
+			if definite != nil {
+				w.beforeDefiniteAnswerSelectForTest(func() bool { return len(definite) > 0 })
+			}
 			select {
 			case <-heard:
 				heard = nil
@@ -800,6 +804,14 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 					loss, expiry = nil, nil
 				}
 			case got := <-definite:
+				if settled, err := drained(); settled {
+					return err
+				}
+				if admitted {
+					stopDefinite()
+					definite, loss, expiry = nil, ended, expired
+					continue
+				}
 				return definiteOutcome(got)
 			case err := <-flushed:
 				if settled := settleFlush(err); settled != nil {
@@ -933,6 +945,7 @@ func (w *window) acknowledged(future nats.PubAckFuture, msg *nats.Msg, sentAt ti
 	})
 	defer stop()
 	for {
+		w.beforeDefiniteAnswerSelectForTest(func() bool { return len(definite) > 0 })
 		select {
 		case ack := <-ok:
 			return w.acked(ack, msg.Subject, sentAt, w.client.windowClock.Now())
@@ -942,6 +955,15 @@ func (w *window) acknowledged(future nats.PubAckFuture, msg *nats.Msg, sentAt ti
 			}
 			failed = nil
 		case got := <-definite:
+			select {
+			case ack := <-ok:
+				return w.acked(ack, msg.Subject, sentAt, w.client.windowClock.Now())
+			case err := <-failed:
+				if answeredBeside(err) {
+					return w.ackFailed(err, msg, sentAt, sent)
+				}
+			default:
+			}
 			return w.definitelyAcked(got, msg.Subject, sentAt)
 		}
 	}

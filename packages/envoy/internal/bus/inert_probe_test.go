@@ -340,7 +340,7 @@ func TestALocalRefusalOfTheDefiniteRepeatLeavesTheSendUncertain(t *testing.T) {
 			return reply, err
 		}},
 		{"window send", nats.ErrMaxPayload, func(ctx context.Context, nc *nats.Conn) (any, error) {
-			reply, err := askAdmitted(ctx, nc, oversized(nc), nil, admitted)
+			reply, err := askAdmitted(ctx, nc, oversized(nc), nil, admitted, func() {})
 			return reply, err
 		}},
 		{"typed read", nats.ErrMaxPayload, func(ctx context.Context, nc *nats.Conn) (any, error) {

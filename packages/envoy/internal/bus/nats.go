@@ -3023,7 +3023,9 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 					return StoredAck{}, outcomeBeside(f.sent, named)
 				}
 			} else if deadlineCtx.Err() != nil || errors.Is(err, nats.ErrTimeout) {
-				break
+				if response, err = readyReply(f.replies); response == nil && err == nil {
+					break
+				}
 			}
 		}
 		if err != nil {

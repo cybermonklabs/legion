@@ -71,6 +71,14 @@ func beforeHeldStateRead(conn *nats.Conn) {
 	}
 }
 
+var definiteRepliesDrop atomic.Pointer[func(subject string)]
+
+func beforeDefiniteRepliesDropForTest(subject string) {
+	if drop := definiteRepliesDrop.Load(); drop != nil {
+		(*drop)(subject)
+	}
+}
+
 type testHooks struct {
 	lifeEndGate           func()
 	afterInstall          func(*nats.Conn)
@@ -405,6 +413,7 @@ type windowTestHooks struct {
 	beforeRefusal         atomic.Pointer[func()]
 	beforeRefusalEnqueue  atomic.Pointer[func()]
 	acknowledgementWait   atomic.Pointer[func(future nats.PubAckFuture) nats.PubAckFuture]
+	definiteAnswerSelect  atomic.Pointer[func(queued func() bool)]
 }
 
 func loadedForTest(hook *atomic.Pointer[func()]) {
@@ -444,6 +453,12 @@ func (h *windowTestHooks) acknowledgementWaitForTest(future nats.PubAckFuture) n
 		return (*wait)(future)
 	}
 	return future
+}
+
+func (h *windowTestHooks) beforeDefiniteAnswerSelectForTest(queued func() bool) {
+	if selecting := h.definiteAnswerSelect.Load(); selecting != nil {
+		(*selecting)(queued)
+	}
 }
 
 type lifeTestHooks struct {

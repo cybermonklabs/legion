@@ -18,6 +18,8 @@ func (*Client) streamReadStepForTest(streamReadStep) {}
 
 func beforeHeldStateRead(*nats.Conn) {}
 
+func beforeDefiniteRepliesDropForTest(string) {}
+
 type testHooks struct{}
 
 func (testHooks) ofClient() clientTestHooks { return clientTestHooks{} }
@@ -121,6 +123,8 @@ func (*windowTestHooks) beforeRefusalEnqueueForTest() {}
 func (*windowTestHooks) acknowledgementWaitForTest(future nats.PubAckFuture) nats.PubAckFuture {
 	return future
 }
+
+func (*windowTestHooks) beforeDefiniteAnswerSelectForTest(func() bool) {}
 
 type lifeTestHooks struct{}
 

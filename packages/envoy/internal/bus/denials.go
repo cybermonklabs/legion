@@ -858,12 +858,12 @@ func (c *Client) definiteRequest(ctx context.Context, msg *nats.Msg, prefix repl
 }
 
 func askDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix replyPrefix) (*nats.Msg, error) {
-	return askAdmitted(ctx, nc, msg, prefix, nil)
+	return askAdmitted(ctx, nc, msg, prefix, nil, func() {})
 }
 
 var errCreateActionUnread = errors.New("bus: a server before 2.10 reads no consumer create's action, so a second copy of the create could update the consumer")
 
-func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix replyPrefix, admit func() (written func(), err error)) (*nats.Msg, error) {
+func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix replyPrefix, admit func() (written func(), err error), read func()) (*nats.Msg, error) {
 	if version := nc.ConnectedServerVersion(); createByAction(msg) && !natsServerMinVersion(version, 2, 10, 0) {
 		return nil, fmt.Errorf("%w: %w, and the server is %q", errNoDefiniteAnswer, errCreateActionUnread, version)
 	}
@@ -875,7 +875,7 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
-	defer func() { _ = replies.Unsubscribe() }()
+	defer func() { go dropDefiniteReplies(msg.Subject, replies) }()
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
@@ -907,9 +907,15 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 			return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 		}
 		if answer.Subject == reply {
+			read()
 			return answer, nil
 		}
 	}
+}
+
+func dropDefiniteReplies(subject string, replies *nats.Subscription) {
+	beforeDefiniteRepliesDropForTest(subject)
+	_ = replies.Unsubscribe()
 }
 
 func publishDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.PubAck, error) {
