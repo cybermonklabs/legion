@@ -530,7 +530,6 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestAProcessReportsASilentNATSCutWithinSeconds",
             "TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce",
-            "TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers",
             "TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
             "TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass",
             "TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID",

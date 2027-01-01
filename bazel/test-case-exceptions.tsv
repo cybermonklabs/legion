@@ -9593,7 +9593,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch/nextrelease:nextrelease_test	go	["TestEachSetGetsTheEditedTextOfEachOfItsFiles"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestAProcessReportsASilentNATSCutWithinSeconds"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]]
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestFreezeWarmWaitsForBlockIndexAndWindowDebt"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestFreezeWarmWaitsForBlockIndexAndWindowDebt"]]
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID"]	120	-
