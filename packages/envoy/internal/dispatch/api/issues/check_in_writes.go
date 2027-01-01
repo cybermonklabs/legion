@@ -31,7 +31,7 @@ var (
 
 func checkInPartRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		issuePartNotAloneRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal, checkInNotOwnerRefusal,
+		issuePartNotAloneRefusal, core.JSONBodyInvalidRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal, checkInNotOwnerRefusal,
 	}
 }
 

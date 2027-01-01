@@ -31,6 +31,7 @@ type layerRefusal struct {
 	method  string
 	pattern string
 	code    string
+	never   string
 	request func(t *testing.T) *http.Request
 }
 
@@ -182,6 +183,30 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
+			layer: "the scope gate, a token of one project on a deployment's setting", method: http.MethodPut,
+			pattern: "/projects/{key}/legion/daemon", code: "OAUTH_SCOPE_REQUIRED", never: "PROJECT_SCOPE_DEPLOYMENT",
+			request: func(t *testing.T) *http.Request {
+				caller, token := brokerToken(t, apitest.LiveNamedToken)
+				return caller.Presenting(t, http.MethodPut, "/api/v2/projects/"+apitest.BrokerTestProject+"/legion/daemon", token,
+					map[string]any{"state_url": "http://legion-layer.invalid:13370"})
+			},
+		},
+		{
+			layer: "the asks of the agent list, for a session of another credential", method: http.MethodGet, pattern: "/agents",
+			code: "ACTOR_SESSION_MISMATCH",
+			request: func(t *testing.T) *http.Request {
+				caller, token := brokerToken(t, apitest.PersonScopedTokenAnswer)
+				return caller.Presenting(t, http.MethodGet, "/api/v2/agents?include=asks&session=session-someone-else", token, nil)
+			},
+		},
+		{
+			layer: "the check-in of an issue's change, a value of another kind", method: http.MethodPatch, pattern: "/issues/{key}",
+			code: "INVALID_JSON",
+			request: func(t *testing.T) *http.Request {
+				return asPerson(jsonRequest(http.MethodPatch, "/api/v2/issues/"+tour.Issue(t).Key, []byte(`{"check_in":5}`)))
+			},
+		},
+		{
 			layer: "the session check", method: http.MethodPost, pattern: "/agents/{session_id}/artifacts", code: "SESSION_SCOPE",
 			request: func(t *testing.T) *http.Request {
 				caller, token := brokerToken(t, apitest.LiveNamedToken)
@@ -328,6 +353,9 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			}
 			if _, listed := operation.RefusalCodes[code]; !listed {
 				t.Errorf("%s /api/v2%s answers %s, which its x-refusal-codes does not list", refusal.method, refusal.pattern, code)
+			}
+			if _, listed := operation.RefusalCodes[refusal.never]; listed {
+				t.Errorf("%s /api/v2%s lists %s, which %s refuses first", refusal.method, refusal.pattern, refusal.never, refusal.layer)
 			}
 		})
 	}

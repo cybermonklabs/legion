@@ -35,6 +35,10 @@ func CallerRuleScopes(rule routing.Caller) routing.Scopes {
 	return core.CallerKindFactsOf(rule.Kind).Scopes
 }
 
+// CallerNamesNoProject reports whether the scope gate of rule admits only credentials that name no
+// project. The secrets broker puts the settings scope on a person's own sign-in alone.
+func CallerNamesNoProject(rule routing.Caller) bool { return rule.Kind == routing.CallerSettings }
+
 func CallerRuleAlternative(rule routing.Caller) routing.ScopeRule {
 	return core.CallerKindFactsOf(rule.Kind).Alternative
 }
