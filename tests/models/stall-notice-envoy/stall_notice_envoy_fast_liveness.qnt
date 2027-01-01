@@ -35,7 +35,7 @@ module stall_notice_envoy_fast_liveness {
       all {phase>=12,phase'=phase,M::step},
       all {phase'=phase,M::stutter},
   }
-  temporal told = M::told
+  temporal told: int = M::told
   temporal guardsAgree =
     always(eventually(mustChange(step, (phase, M::vars)))) or M::guardsAgreeOnStutters
   temporal toldCurrent = M::toldCurrent
