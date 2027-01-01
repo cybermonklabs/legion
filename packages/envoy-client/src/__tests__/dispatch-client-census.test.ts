@@ -54,6 +54,7 @@ test("every DispatchClient method reaches Dispatch through its one request funct
     for (const [name, call] of Object.entries(CALLS)) {
       const requests: {
         readonly method: string;
+        readonly path: string;
         readonly key: string | null;
         readonly body: unknown;
       }[] = [];
@@ -63,8 +64,10 @@ test("every DispatchClient method reaches Dispatch through its one request funct
         (method === "PUT" && ANSWERED_PUTS.includes(name));
       const recording = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
         const method = init?.method ?? "GET";
+        const path = new URL(String(url)).pathname;
         requests.push({
           method,
+          path,
           key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER),
           body:
             BODY_KEYED.includes(name) && typeof init?.body === "string"
@@ -72,11 +75,7 @@ test("every DispatchClient method reaches Dispatch through its one request funct
               : undefined,
         });
         const written = isAnswered(method)
-          ? leastAnswerFor(
-              method,
-              new URL(String(url)).pathname,
-              STATUS_CHANGES.includes(name) ? 1 : 0
-            )
+          ? leastAnswerFor(method, path, STATUS_CHANGES.includes(name) ? 1 : 0)
           : undefined;
         return written === undefined
           ? Response.json({})
@@ -97,6 +96,11 @@ test("every DispatchClient method reaches Dispatch through its one request funct
       if (wrote && error !== undefined) unanswered.push({ name, error });
 
       expect({ name, requested: requests.length > 0 }).toEqual({ name, requested: true });
+      if (name === "recordCheckInReminder") {
+        expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+          "POST /api/v2/issues/DSP-1/check-in/reminders",
+        ]);
+      }
       for (const { method, key, body } of requests) {
         if (BODY_KEYED.includes(name) && method === "POST") {
           expect({ name, request_id: (body as { request_id?: unknown })?.request_id }).toEqual({

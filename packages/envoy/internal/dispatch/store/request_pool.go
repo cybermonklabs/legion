@@ -79,7 +79,8 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	}
 	request := (&Pool{
 		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
-		turns: system.turns, request: &requestPart{requestObservation: newRequestObservation(), system: system, form: form},
+		identity: system.identity, turns: system.turns,
+		request: &requestPart{requestObservation: newRequestObservation(), system: system, form: form},
 	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {
 		opened.Close()
@@ -339,12 +340,14 @@ var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, sw
 func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) (pgx.BatchResults, error) {
 	p.request.observeBatch(ctx, settings, queued)
 	observation, readObservation := observeViewedBatch(ctx, queued[0].SQL)
-	batch := &pgx.Batch{QueuedQueries: slices.Concat([]*pgx.QueuedQuery{settings.statement()}, observation, queued)}
+	attempt := AttemptFrom(ctx)
+	callers := attempt.batch(&pgx.Batch{QueuedQueries: queued})
+	batch := &pgx.Batch{QueuedQueries: slices.Concat([]*pgx.QueuedQuery{settings.statement()}, observation, callers.QueuedQueries)}
 	conn, err := checkedConn(ctx, p.pool)
 	if err != nil {
 		return nil, err
 	}
-	results := heldResults{BatchResults: refusingResults(conn.SendBatch(ctx, batch)), release: conn.Release}
+	results := heldResults{BatchResults: attempt.results(conn.SendBatch(ctx, batch)), release: conn.Release}
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
 		return nil, err
