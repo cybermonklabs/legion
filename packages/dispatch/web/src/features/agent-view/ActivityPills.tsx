@@ -220,7 +220,7 @@ function ActivityPill<Frame>({
           )}
         </TruncatedText>
         <span className={`flex ${open ? "text-accent" : PALE}`}>
-          <Icon name="chevron-down" turned={!open} />
+          <Icon name={open ? "chevron-down" : "chevron-up"} />
         </span>
       </PopoverTrigger>
       <PopoverPopup

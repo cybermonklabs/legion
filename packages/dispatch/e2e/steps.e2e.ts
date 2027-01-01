@@ -17,7 +17,7 @@ import {
   recordCheckResult,
 } from "./api";
 import { recorderActor } from "./issue-page-g";
-import { daemonOf, putPlan, stepRun } from "./issue-page-m";
+import { daemonOf, putPlan, putStepExperiment, stepRun } from "./issue-page-m";
 import { expectView, openView, viewPanel } from "./issue-views";
 import { expectClearPresses } from "./press-areas";
 import { sql } from "./psql";
@@ -190,7 +190,9 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(page).toHaveURL(`/issues/${issue.key}/plan?task=t2#runs`);
 
   const otherRuns = plan.getByRole("button", { exact: true, name: "Other task runs" });
-  const other = otherRuns.locator("../..");
+  const other = plan
+    .getByTestId("plan-runs")
+    .filter({ has: page.getByRole("button", { exact: true, name: "Other task runs" }) });
   const otherEmpty = other.getByRole("region", { name: "Other task runs empty state" });
   await otherRuns.click();
   await expect(otherEmpty).toBeVisible();
@@ -887,9 +889,9 @@ test("a saved Steps link opens a historical task instead of the newest run @phon
   await expect(old.locator("tbody tr")).toHaveCount(1);
   await expect(old.locator("tbody tr")).toContainText("passed");
   await expect(old.locator("time").first()).toHaveAttribute("datetime", "2026-11-16T09:00:00Z");
-  const history = plan
-    .getByRole("button", { exact: true, expanded: true, name: "Other task runs" })
-    .locator("../..");
+  const history = plan.getByTestId("plan-runs").filter({
+    has: page.getByRole("button", { exact: true, expanded: true, name: "Other task runs" }),
+  });
   const saved = history.getByRole("table", { name: "Steps of task old-task" });
   const editor = plan.getByRole("article", { name: "Document", exact: true });
   await expect(editor).toContainText("No answered ask is drawn");
@@ -902,9 +904,10 @@ test("a saved Steps link opens a historical task instead of the newest run @phon
 
 for (const [width, height] of [
   [1280, 28],
+  [820, 28],
   [390, 36],
 ] as const) {
-  // SLOW(>=2s): a plan with an older task's run, its folds read on both issue pages and in Artifacts.
+  // SLOW(>=2s): a plan with an older task's run and an issue with no plan, folds read on four pages.
   test(`by touch at ${width} px each fold of a plan's runs and of an issue's references is ${height} px high with its triangle first, and takes a press of 44 px over nothing`, async ({
     browser,
   }) => {
@@ -918,31 +921,41 @@ for (const [width, height] of [
     const linked = await createIssue({ project: issue.project, title: "Linked both ways" });
     await createMessage(issue.key, { body: `Waits for dispatch://${linked.key}.` });
     await createMessage(linked.key, { body: `Follows dispatch://${issue.key}.` });
+    const unplanned = await createIssue({ project: issue.project, title: "Ran with no plan" });
+    const trial = crypto.randomUUID();
+    await putStep(unplanned.key, trial, {
+      ...run,
+      ended_at: at("10:50"),
+      started_at: at("10:45"),
+      task: "t1",
+    });
+    await putStepExperiment(unplanned.key, trial, { experiment: "planning", variant: "b" });
     const context = await asUser(browser, "alice", {
       hasTouch: true,
       viewport: { height: 900, width },
     });
     try {
       const page = await context.newPage();
-      for (const [path, names] of [
-        [`/issues/${issue.key}/plan`, /^(Steps and runs|Other task runs)/],
-        [`/issues/${issue.key}/plan?issue_page=new`, /^(Steps and runs|Other task runs)/],
-        [`/issues/${issue.key}/artifacts`, /^(References|Referenced by) \(\d+\)$/],
+      const ofTask = /^Steps and runs · ./;
+      for (const [path, words] of [
+        [`/issues/${issue.key}/plan`, ["Steps and runs", "Steps and runs", "Other task runs"]],
+        [`/issues/${issue.key}/plan?issue_page=new`, [ofTask, ofTask, "Other task runs"]],
+        [`/issues/${issue.key}/artifacts`, ["References (1)", "Referenced by (1)"]],
       ] as const) {
         await page.goto(path);
         if (path.endsWith("=new")) await page.locator('[data-plan-view="steps"]').tap();
-        const folds = page.getByTestId("main-content").getByRole("button", { name: names });
-        await expect.poll(() => folds.count(), `the folds of ${path}`).toBeGreaterThan(1);
-        const closed = await folds.count();
+        const folds = page.getByTestId("main-content").getByRole("button", {
+          name: /^(Steps and runs|Other task runs|References \(|Referenced by \()/,
+        });
         for (const turn of ["none", "90deg"]) {
-          await expect(folds, `the folds of ${path}`).toHaveCount(closed);
+          await expect(folds, `the folds of ${path}`).toHaveText([...words]);
           for (const fold of await folds.all()) {
             const where = `${await fold.textContent()} on ${path} at ${width} px, turned ${turn}`;
             await expect(fold.locator("svg"), where).toHaveCSS("rotate", turn);
             const face = await fold.boundingBox();
             const mark = await fold.locator("svg").boundingBox();
-            const words = fold.locator("> span");
-            const lines = (await words.count()) === 0 ? null : await words.boundingBox();
+            const label = fold.locator("> span");
+            const lines = (await label.count()) === 0 ? null : await label.boundingBox();
             expect(face?.height, where).toBeCloseTo(Math.max(height, lines?.height ?? 0), 1);
             expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBeCloseTo(0, 1);
           }
@@ -950,6 +963,16 @@ for (const [width, height] of [
           if (turn === "none") for (const fold of await folds.all()) await fold.tap();
         }
       }
+      await page.goto(`/issues/${unplanned.key}/plan`);
+      const runs = page.getByRole("button", { exact: true, name: "Other task runs" });
+      await runs.tap();
+      const line = page.getByText("Experiment planning: variant b", { exact: true });
+      await expect
+        .poll(async () => {
+          const [words, fold] = [await line.boundingBox(), await runs.boundingBox()];
+          return (fold?.y ?? 0) - (words?.y ?? 0) - (words?.height ?? 0);
+        }, `px from the experiment's line to the fold under it at ${width} px`)
+        .toBeCloseTo(16, 1);
     } finally {
       await context.close();
     }

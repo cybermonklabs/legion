@@ -1136,16 +1136,14 @@ export function AgentThread({
               />
               {}
               {phone && (typing || !boxEmpty) ? (
-                <span className={`inline-flex shrink-0 ${typing ? "" : "rotate-180"}`}>
-                  <IconButton
-                    icon="chevron-down"
-                    label={keyboardLabel}
-                    onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
-                    onMouseDown={(event) => event.preventDefault()}
-                    title={keyboardLabel}
-                    variant="secondary"
-                  />
-                </span>
+                <IconButton
+                  icon={typing ? "chevron-down" : "chevron-up"}
+                  label={keyboardLabel}
+                  onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
+                  onMouseDown={(event) => event.preventDefault()}
+                  title={keyboardLabel}
+                  variant="secondary"
+                />
               ) : null}
               {}
               <Button

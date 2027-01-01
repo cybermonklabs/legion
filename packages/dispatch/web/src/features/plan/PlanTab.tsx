@@ -38,6 +38,7 @@ import {
 import { stepVariant } from "../steps/steps-model";
 import { newestRun, planRuns } from "./plan-runs";
 import { type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
+import { useRunsFold } from "./runs-fold";
 
 function BlockLink({
   reference,
@@ -118,15 +119,7 @@ function RunDisclosure({
     addressPosition: RunAddress | undefined;
     readerMoved: boolean;
   } | null>(null);
-  const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(null);
-  const expanded = openedBy !== null && !(openedBy === "address" && addressReplaced);
-  useEffect(() => {
-    if (addressReplaced) setOpenedBy((source) => (source === "address" ? null : source));
-  }, [addressReplaced]);
-  useEffect(() => {
-    if (addressPosition === undefined) return;
-    setOpenedBy((source) => source ?? "address");
-  }, [addressPosition]);
+  const { expanded, openedBy, press } = useRunsFold(addressPosition, addressReplaced);
   useEffect(() => {
     if (expanded) onOpen();
   }, [expanded, onOpen]);
@@ -174,16 +167,11 @@ function RunDisclosure({
     <div
       // biome-ignore lint/plugin/literal-style: INFRA-8370: room for the lines above the steps, such as the task's name, when the page lands here
       className="min-w-0 scroll-mt-20 space-y-2"
+      data-testid="plan-runs"
       ref={disclosure}
     >
-      <div className="flex min-h-9 text-sm font-medium md:min-h-7">
-        <DisclosureButton
-          dense
-          onClick={() =>
-            setOpenedBy(expanded ? null : addressPosition === undefined ? "reader" : "address")
-          }
-          open={expanded}
-        >
+      <div className="flex text-sm font-medium">
+        <DisclosureButton onClick={press} open={expanded} size="page">
           {label}
         </DisclosureButton>
       </div>
@@ -425,7 +413,7 @@ export function PlanTab({
   }, [addressPosition]);
   if (artifact === undefined) {
     return (
-      <div data-testid="plan-empty">
+      <div className="space-y-4" data-testid="plan-empty">
         <EmptyState
           elementTiming="issue-panel-empty"
           label="Plan empty state"

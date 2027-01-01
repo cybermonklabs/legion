@@ -128,10 +128,8 @@ function ReferencesDisclosure({
   const [open, setOpen] = useState(false);
   return (
     <div className={`rounded-lg border p-3 ${borderDefault}`}>
-      <div
-        className={`grid min-h-9 grid-cols-1 text-sm font-semibold md:min-h-7 ${textSecondaryOnSurface}`}
-      >
-        <DisclosureButton dense onClick={() => setOpen(!open)} open={open}>
+      <div className={`grid grid-cols-1 text-sm font-semibold ${textSecondaryOnSurface}`}>
+        <DisclosureButton onClick={() => setOpen(!open)} open={open} size="page">
           {`${label} (${count})`}
         </DisclosureButton>
       </div>

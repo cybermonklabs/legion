@@ -149,11 +149,11 @@ export function ComponentDetails({
           )}
           {done.length === 0 ? null : (
             <div className="mt-2">
-              <div className={`flex min-h-9 text-sm md:min-h-7 ${textSecondaryOnSurface}`}>
+              <div className={`flex text-sm ${textSecondaryOnSurface}`}>
                 <DisclosureButton
-                  dense
                   onClick={() => setShowDone((current) => !current)}
                   open={showDone}
+                  size="page"
                 >
                   {`${showDone ? "Hide" : "Show"} ${done.length} done`}
                 </DisclosureButton>

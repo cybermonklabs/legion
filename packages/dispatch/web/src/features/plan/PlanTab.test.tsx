@@ -511,7 +511,7 @@ test("Plan puts reused task IDs with the document that ran them", async () => {
 
     const fold = screen.getByRole("button", { name: "Other task runs" });
     await user.click(fold);
-    const history = within(fold.parentElement?.parentElement as HTMLElement);
+    const history = within(fold.closest<HTMLElement>('[data-testid="plan-runs"]') as HTMLElement);
     const otherRuns = within(await history.findByRole("table", { name: "Steps of task t1" }));
     const foreign = within(otherRuns.getByRole("row", { name: /foreignAgent/ }));
     expect(foreign.getByText("Other plan v7", { exact: true })).toBeDefined();
@@ -621,7 +621,7 @@ test.each([
         ],
       });
       const fold = screen.getByRole("button", { name: "Other task runs" });
-      const history = within(fold.parentElement?.parentElement as HTMLElement);
+      const history = within(fold.closest<HTMLElement>('[data-testid="plan-runs"]') as HTMLElement);
       const table = within(await history.findByRole("table", { name: "Steps of task t1" }));
       expect(table.getByRole("cell", { name: "historicalAgent" })).toBeDefined();
       expect(table.queryByRole("cell", { name: "boundAgent" })).toBeNull();
@@ -903,7 +903,7 @@ test("the Other task runs empty state is scoped when Plan cards have run history
     const history = await screen.findByRole("table", { name: "Steps of task t1" });
     const fold = screen.getByRole("button", { name: "Other task runs" });
     await user.click(fold);
-    const other = within(fold.parentElement?.parentElement as HTMLElement);
+    const other = within(fold.closest<HTMLElement>('[data-testid="plan-runs"]') as HTMLElement);
     expect(other.getByRole("region", { name: "Other task runs empty state" })).toBeDefined();
     expect(other.queryByRole("table")).toBeNull();
     expect(history.isConnected).toBe(true);

@@ -92,7 +92,7 @@ export function AskAsker({
       label={
         <>
           {children}
-          <Icon name="chevron-down" turned={open} />
+          <Icon name={open ? "chevron-up" : "chevron-down"} />
         </>
       }
       onOpenChange={onOpenChange}

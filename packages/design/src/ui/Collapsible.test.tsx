@@ -11,7 +11,10 @@ test("a collapsible's button opens and closes its panel", () => {
   const button = screen.getByRole("button", { name: "Details" });
   expect(button.getAttribute("aria-expanded")).toBe("false");
   expect(screen.queryByText("The panel")).toBeNull();
+  const arrow = button.querySelector("svg");
+  expect(arrow?.getAttribute("data-icon")).toBe("chevron-right");
   fireEvent.click(button);
+  expect(arrow?.getAttribute("data-icon")).toBe("chevron-down");
   expect(button.getAttribute("aria-expanded")).toBe("true");
   expect(screen.getByText("The panel")).toBeDefined();
   fireEvent.click(button);

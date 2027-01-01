@@ -14,6 +14,7 @@ import { useLocation } from "react-router-dom";
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueStepsQuery } from "../../../api/queries";
 import { newestRun, planRuns } from "../../plan/plan-runs";
+import { useRunsFold } from "../../plan/runs-fold";
 import { standsFailed } from "../../refs/reference-target";
 import { StepHistory, TaskSection } from "../../steps/StepsTab";
 import { useStepsCatchUp } from "../../steps/steps-catch-up";
@@ -265,22 +266,11 @@ function RunDetails({
   replaced: boolean;
   task?: { id: string; words: string };
 }): ReactNode {
-  const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(
-    arrival === undefined ? null : "address"
-  );
-  useEffect(() => {
-    if (arrival !== undefined) setOpenedBy((source) => source ?? "address");
-    else if (replaced) setOpenedBy((source) => (source === "address" ? null : source));
-  }, [arrival, replaced]);
-  const open = openedBy !== null && !(openedBy === "address" && replaced);
+  const { expanded, press } = useRunsFold(arrival, replaced);
   return (
-    <div className="min-w-0 space-y-2" data-plan-task={task?.id}>
-      <div className="flex min-h-9 text-sm font-medium md:min-h-7">
-        <DisclosureButton
-          dense
-          onClick={() => setOpenedBy(open ? null : arrival === undefined ? "reader" : "address")}
-          open={open}
-        >
+    <div className="min-w-0 space-y-2" data-plan-task={task?.id} data-testid="plan-runs">
+      <div className="flex text-sm font-medium">
+        <DisclosureButton onClick={press} open={expanded} size="page">
           {task === undefined ? (
             label
           ) : (
@@ -290,7 +280,7 @@ function RunDetails({
           )}
         </DisclosureButton>
       </div>
-      {open ? children : null}
+      {expanded ? children : null}
     </div>
   );
 }

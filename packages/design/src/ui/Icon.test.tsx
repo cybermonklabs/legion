@@ -18,10 +18,3 @@ test.each([...ICON_NAMES])("%s draws at 16 px, filled or with the set's stroke",
   expect(svg?.getAttribute("stroke")).toBe(solid ? "none" : "currentColor");
   expect(svg?.querySelectorAll("path").length).toBeGreaterThan(0);
 });
-
-test.each([false, true])("an icon with turned %p stands on its head only if so", (turned) => {
-  const { container } = render(<Icon name="chevron-down" turned={turned} />);
-  const classes = container.querySelector("svg")?.getAttribute("class")?.split(" ") ?? [];
-  expect(classes).toContain("size-4");
-  expect(classes.includes("rotate-180")).toBe(turned);
-});

@@ -361,7 +361,7 @@ export function AskRecipients({
               }
             />
           </span>
-          <Icon name="chevron-down" turned={opened} />
+          <Icon name={opened ? "chevron-up" : "chevron-down"} />
         </button>
       ) : (
         <h3 className={`text-xs font-semibold ${textMutedOnSurface}`}>{heading}</h3>
