@@ -100,13 +100,13 @@ var dispatchNoProjectA = must(native.DispatchAgentSubject(contracts.NoProject, "
 
 type rightsJudge struct{}
 
-func (rightsJudge) Judge(j Judgement) (Answer, []byte, error) {
+func (rightsJudge) Judge(j Judgement) (Answer, Shown, error) {
 	for _, project := range contracts.SubjectProjects(j.Subject) {
 		if !slices.Contains(j.Rights.Projects(), project) {
-			return Withheld, nil, nil
+			return Withheld, Shown{}, nil
 		}
 	}
-	return Whole, nil, nil
+	return Whole, Shown{}, nil
 }
 
 func judgedByRights(s *State) { s.visible = rightsJudge{} }
@@ -181,12 +181,12 @@ func TestRecipientCutPrecedesTheSizeDecision(t *testing.T) {
 
 type quoteJudge struct{}
 
-func (quoteJudge) Judge(j Judgement) (Answer, []byte, error) {
+func (quoteJudge) Judge(j Judgement) (Answer, Shown, error) {
 	text, err := copyrules.Cut(frameprojects.Read(j.Data), frameprojects.Reader{Session: j.Session, Sees: func(project string) bool { return slices.Contains(j.Rights.Projects(), project) }})
 	if err != nil || text == nil {
-		return Whole, nil, err
+		return Whole, Shown{}, err
 	}
-	return Cut, text, nil
+	return Cut, Shown{Text: text}, nil
 }
 
 func TestACopyIsStoredWithoutTheTextItQuotesOfAnotherProject(t *testing.T) {
@@ -245,14 +245,14 @@ func TestACopyHoldsNothingThatDispatchStoresForItsServersAlone(t *testing.T) {
 	w := newWorld(t, withList(privates))
 	w.entry(entryText{Session: "ses_a", Kind: EntryList, Topics: []string{subject}, Projects: []string{"ACME"}})
 	w.entry(entryText{Session: "ses_b", Kind: EntryList, Topics: []string{subject}, Projects: []string{"ACME", "PRIV"}})
-	stored := `{"id":"1","body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2","project":"ACME"},{"kind":"issue","id":"PRIV-2","project":"PRIV"}],"references_changed_truncated_projects":["HIDDEN"]}`
+	stored := `{"id":"1","body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2","project":"ACME"},{"kind":"issue","id":"PRIV-2","project":"PRIV"},{"kind":"ask","id":"a1","artifact_id":"d1","project":"ACME"}],"references_changed_truncated_projects":["HIDDEN"]}`
 	v := w.apply(w.message(subject, envelope(subject, "source", "dispatch", "payload", fmt.Sprintf(event, `"protected_projects":["ACME"],`, stored))))
 	if got := copied(v); !slices.Equal(got, []string{"ses_a", "ses_b"}) {
 		t.Fatalf("copies for %v, want one for each follower of ACME", got)
 	}
 	for i, payload := range []string{
-		`{"id":"1","body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2"}]}`,
-		`{"id":"1","body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2"},{"kind":"issue","id":"PRIV-2"}]}`,
+		`{"id":"1","body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2"},{"kind":"ask","id":"a1","artifact_id":"d1"}]}`,
+		`{"id":"1","body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2"},{"kind":"issue","id":"PRIV-2"},{"kind":"ask","id":"a1","artifact_id":"d1"}]}`,
 	} {
 		want := string(envelope(subject, "source", "dispatch", "payload", fmt.Sprintf(event, "", payload)))
 		got := bodyOf(t, v.Copies[i])
@@ -261,6 +261,9 @@ func TestACopyHoldsNothingThatDispatchStoresForItsServersAlone(t *testing.T) {
 		}
 		if !slices.Equal(got.ProtectedProjects, []string{"ACME"}) {
 			t.Errorf("the copy of %s names the protecting projects %q beside its text, want ACME", v.Copies[i].Session, got.ProtectedProjects)
+		}
+		if !slices.Equal(got.SourceProjects, []string{"ACME"}) {
+			t.Errorf("the copy of %s names the projects %q that its text speaks of, want ACME", v.Copies[i].Session, got.SourceProjects)
 		}
 	}
 }

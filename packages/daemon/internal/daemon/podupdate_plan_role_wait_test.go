@@ -248,16 +248,20 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 			}
 
 			rig.s.planRole = read
-			rig.sweepsSettled(1)
-			if c := rig.claimOf(claim.RoleImplementer); c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
-				t.Errorf("once the plan reads, the implementer records reasons %q, want the round's reasons written again as %q, with no mark of a drift that breaks",
-					c.UpdateReasons, want)
+			if tc.byIssue {
+				wantReplacedByIssueUnder(t, rig, want)
+			} else {
+				// A running subagent holds the pod, so the round stays open and the claim keeps the reasons
+				// written again. Without it, only the implementer's decision on those reasons holds the pod.
+				rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
+				rig.sweepsSettled(1)
+				if c := rig.claimOf(claim.RoleImplementer); c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
+					t.Errorf("once the plan reads, the implementer records reasons %q, want the round's reasons written again as %q, with no mark of a drift that breaks",
+						c.UpdateReasons, want)
+				}
 			}
 			if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) != 0 {
 				t.Errorf("the sweep wrote %d lines that end the boot round, want none: a start waits on the pod", len(ended))
-			}
-			if asked := rig.byIssueAsks(); tc.byIssue && len(asked) != 0 {
-				t.Errorf("the runtime was asked to replace the pod by issue %+v, want nothing: the round's member holds an unanswered ask", asked)
 			}
 		})
 	}

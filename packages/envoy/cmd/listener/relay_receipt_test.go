@@ -301,6 +301,45 @@ func TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone(t *testing.T) 
 		}
 		requireReceipt(t, rig, item, id, key, holder, role)
 	})
+	t.Run("a failing receipt cannot retry after handover", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name string
+			left time.Duration
+			lost bool
+			want int
+		}{
+			{name: "still within the bound", left: time.Minute, want: 1},
+			{name: "bound expires while publishing"},
+			{name: "session moves while publishing", left: time.Minute, lost: true},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				run := &relayRun{sessionID: "ses_receipt_handover"}
+				var left atomic.Int64
+				left.Store(int64(time.Minute))
+				var relays *sessionRelays
+				rig := newReceiptRelayRig(t, func(_ func(context.Context, string, contracts.Envelope, string) error) func(context.Context, string, contracts.Envelope, string) error {
+					return func(context.Context, string, contracts.Envelope, string) error {
+						left.Store(int64(row.left))
+						if row.lost {
+							relays.disown(run)
+						}
+						return natsgo.ErrTimeout
+					}
+				})
+				relays = rig.relays
+				relays.setOwned(&relayTerm{ctx: t.Context(), handedOver: func() time.Duration { return time.Duration(left.Load()) }})
+				item, header, _ := owedFrame("receipt-handover", receiptDaemon, run.sessionID, "legion-outbox:31", true)
+				naks := &nakLadderAcker{}
+				acker := &answerCountingAcker{SessionAcker: naks}
+				owed := &relayRoleReceipt{owed: bus.KeepOf(contracts.LegacyAgentSubject(run.sessionID), header).Receipt, item: roleReceiptItem(item), delivered: 1}
+				relays.settleOwedReceipt(t.Context(), run.sessionID, nil, nil, owed, &relayFrame{run: run, acker: acker, delivered: 1})
+				if got := len(naks.delays); got != row.want || int(acker.answers.Load()) != row.want {
+					t.Fatalf("sent %d naks, %d total answers; want %d naks and no other answers", got, acker.answers.Load(), row.want)
+				}
+			})
+		}
+	})
 	t.Run("control: a sender that is not one subject token is told nothing", func(t *testing.T) {
 		t.Parallel()
 		var calls atomic.Int32
