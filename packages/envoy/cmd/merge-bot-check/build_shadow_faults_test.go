@@ -39,6 +39,8 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		"audit-row-of-another-identity-beside-an-unread-test-xml": {2, "the unread test.xml reads UNKNOWN beside the audit row's FAIL"},
 		"train-part-at-another-commit-beside-an-unread-part":      {2, "the unread train part reads UNKNOWN beside the other part's FAIL"},
 		"github-tester-group-fewer-than-its-size":                 {2, "the size rule still judges a group the build service did not test"},
+		"github-tester-group-verdict-differs-from-the-train":      {2, "the train rules still judge a group the build service did not test"},
+		"github-tester-planted-group-passed":                      {2, "the planted rules still judge a group the build service did not test"},
 		"report-with-missing-output-and-no-result":                {2, "one line for each member"},
 		"second-run-has-no-result-of-a-named-target": {4, "the report of //a:a_test claims a result and output that the part lacks (2 lines), and with no " +
 			"result no failure is left, so the train's new failure is on one side only"},
@@ -73,6 +75,8 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			"testlogs/a/a_test/test.xml at " + stubObjects + "rk-mbb-0001-1-p1/testlogs/a/a_test/test.xml#",
 		"train-part-at-another-commit-beside-an-unread-part": "UNKNOWN: train run " + shadowTrainRun + " was not read: exit status 1",
 		"github-tester-group-fewer-than-its-size":            "FAIL: staging " + g + " was tested by github, not the build service",
+		"github-tester-group-verdict-differs-from-the-train": "FAIL: staging " + g + " was tested by github, not the build service",
+		"github-tester-planted-group-passed":                 "FAIL: staging " + p + " was tested by github, not the build service",
 		"report-with-missing-output-and-no-result": "FAIL: run " + g + "/1: //a:a_test has no result for #102 at " + sha("a2a2") +
 			": its report holds no result, and its output is missing",
 	}
@@ -101,6 +105,18 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			w.groupSizes[shadowGroupID] = 3
 			w.groupOf(shadowGroupID).LeftOut = []goalLeftOut{{Number: 105, Head: sha("a5a5"), Reason: "beyond_size"}}
 		}, 1, "group " + shadowGroupID + " holds 2 members, fewer than its size 3, while #105 was ready"},
+		// The train rules and the planted rules judge a group the build service did not test too.
+		{"github-tester-group-verdict-differs-from-the-train", nil, func(w *shadowWorld) {
+			githubTester(w)
+			trainFailsA(w)
+		}, 1, "the bot gave group " + g + " passed, but the train's full run gives failed: new failures //a:a_test"},
+		{"github-tester-planted-group-passed", nil, func(w *shadowWorld) {
+			w.resetPushes(p)
+			s := w.staging(p)
+			s.Tester = "github"
+			s.Pushes = []buildPush{{N: 1, Ref: "checks/staged/" + p + "/1", Reason: "first", IntendedAt: s.StartedAt}}
+			s.Verdict, s.Left = "passed", []dispatchStagingLeft{}
+		}, 1, "the bot passed the planted group " + p},
 
 		// The verdict and the failed tests left after the second run match the train's full run.
 		{"verdict-differs-from-the-train", nil, func(w *shadowWorld) {
