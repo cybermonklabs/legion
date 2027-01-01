@@ -4,3 +4,4 @@
 # these packages build or read. Each line must match replayPackageLine in replay.go.
 internal/store
 internal/record
+internal/platform/pg
