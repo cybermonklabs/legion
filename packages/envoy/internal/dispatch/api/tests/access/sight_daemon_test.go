@@ -99,7 +99,7 @@ func (w *sightWalk) daemonOf(token, project string) *testserver.TourCaller {
 func (w *sightWalk) admitDaemons() {
 	w.t.Helper()
 	w.daemon = sightCaller{who: sightDaemonReader, agent: w.daemonOf(sightDaemonReader, apitest.SightHidden)}
-	w.nobodysDaemon = sightCaller{who: sightNobodysDaemonReader, agent: w.daemonOf(sightNobodysDaemonReader, "NOBODYS")}
+	w.nobodysDaemon = sightCaller{who: sightNobodysDaemonReader, agent: w.daemonOf(sightNobodysDaemonReader, apitest.SightHidden)}
 	w.heard[w.daemon.who], w.heard[w.nobodysDaemon.who] = false, false
 }
 

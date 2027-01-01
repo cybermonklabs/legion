@@ -108,9 +108,6 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 			condition += ` and ` + sight
 		}
 	}
-	if _, daemon := access.DaemonProject(caller.Credential); daemon {
-		condition += ` and e.type <> 'project.updated'`
-	}
 	if person, judged := directConversationEventVisibleSQL(caller, &args); judged {
 		condition += ` and ` + person
 	}
