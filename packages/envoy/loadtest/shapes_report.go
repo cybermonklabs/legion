@@ -858,6 +858,7 @@ type shapeRun struct {
 	DiskReads          *shapeDiskReads         `json:"disk_reads,omitempty"`
 	NeighbourHours     *shapeNeighbourHours    `json:"neighbour_hours,omitempty"`
 	ConnectionMemory   *shapeConnectionMemory  `json:"connection_memory,omitempty"`
+	StartTables        []string                `json:"start_tables,omitempty"`
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
 	Schedule           *mixScheduleRecord      `json:"schedule"`
 	ScheduleOver       []scheduleOverMinute    `json:"schedule_over,omitempty"`
@@ -1376,6 +1377,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		return run, price, where(err)
 	}
 	run.ConnectionMemory = readShapeConnectionMemory(arg.Dir)
+	run.StartTables = startTablesText(arg.Dir)
 	void := func(class, reason string) {
 		run.VoidReasons = append(run.VoidReasons, reason)
 		if run.VoidClass == "" || class == voidServerCPU {
@@ -3342,6 +3344,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	writeShapeDiskReads(&b, sum.Shapes)
 	writeShapeNeighbourHours(&b, sum.Shapes)
 	writeShapeConnectionMemory(&b, sum)
+	writeShapeStartTables(&b, sum)
 	b.WriteString("\n## Prewarm steps\n\n| Shape | Run | Step | Restart to first connection, s | Then back within the search limit, s | Graphs still cold |\n| --- | --- | --- | ---: | ---: | ---: |\n")
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {
