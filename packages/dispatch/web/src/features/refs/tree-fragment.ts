@@ -83,26 +83,44 @@ function linkOf(node: DisplayTree): string | undefined {
   return typeof href === "string" ? href : undefined;
 }
 
-function wordedLinksOf(node: DisplayTree, found = new Set<string>()): ReadonlySet<string> {
-  const text = textOf(node);
-  const href = text === undefined || text.trim() === "" ? undefined : linkOf(node);
-  if (href !== undefined) found.add(href);
-  for (const child of childrenOf(node) ?? []) wordedLinksOf(child, found);
+const ADDRESS_ROOM = 500;
+
+function blankLinksOf(
+  node: DisplayTree,
+  found = new Map<DisplayTree, string>()
+): ReadonlyMap<DisplayTree, string> {
+  let link: string | undefined;
+  let blanks: DisplayTree[] = [];
+  let worded = false;
+  const endLink = (): void => {
+    if (link === undefined || worded) return;
+    for (const [at, run] of blanks.entries()) {
+      found.set(run, at === 0 ? link.slice(0, ADDRESS_ROOM) : "");
+    }
+  };
+  for (const child of childrenOf(node) ?? []) {
+    const text = textOf(child);
+    if (text === undefined) {
+      blankLinksOf(child, found);
+      continue;
+    }
+    const href = linkOf(child);
+    if (href !== link) {
+      endLink();
+      link = href;
+      blanks = [];
+      worded = false;
+    }
+    if (text.trim() === "") blanks.push(child);
+    else worded = true;
+  }
+  endLink();
   return found;
 }
 
 export function linkedWordsOf(node: DisplayTree): string {
-  const worded = wordedLinksOf(node);
-  const shown = new Set<string>();
-  return joinedRuns(node, (current) => {
-    const text = textOf(current);
-    if (text === undefined || text.trim() !== "") return text;
-    const href = linkOf(current);
-    if (href === undefined || worded.has(href)) return text;
-    if (shown.has(href)) return "";
-    shown.add(href);
-    return href;
-  });
+  const addresses = blankLinksOf(node);
+  return joinedRuns(node, (current) => addresses.get(current) ?? textOf(current));
 }
 
 export function bodyWordsOf(node: DisplayTree): string {

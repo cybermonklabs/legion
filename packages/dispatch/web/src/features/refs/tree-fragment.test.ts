@@ -128,10 +128,10 @@ test("a chip naming a block that opens with a list reads the first item alone", 
   ).toBe("Keep the old page");
 });
 
-test("a block's words hold the address of a link without words once, however often it stands there", () => {
+test("a block's words hold no more than 500 characters of the address of each link without words", () => {
   const address = `https://example.com/${"x".repeat(60_000)}`;
   const reading = storedReading(`${"[ ][long] ".repeat(500)}end\n\n[long]: ${address}`);
   const words = linkedWordsOf(reading);
-  expect(words.startsWith(address) && words.endsWith("end")).toBe(true);
-  expect(words.length).toBeLessThan(address.length + 1_000);
+  expect(words.startsWith(`${address.slice(0, 500)} `) && words.endsWith("end")).toBe(true);
+  expect(words.length).toBeLessThan(500 * 510);
 });

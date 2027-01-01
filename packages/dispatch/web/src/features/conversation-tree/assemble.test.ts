@@ -832,14 +832,25 @@ test("the map and a row's first line read a link to another row of the tree as t
   expect(firstLineIn(tree, worded(postText), 200)).toBe(
     "As the rule says, and Each requirement stands under the answer or post that caused it. too."
   );
-  expect(firstLineIn(tree, worded(`Per [ ](dispatch://requirement/${IDS.r2}).`), 200)).toBe(
-    "Per A rejected requirement stays drawn in its place until the page is loaded again.."
-  );
+  const cited = `Per [ ](dispatch://requirement/${IDS.r2}).`;
+  for (const text of [cited, `${cited} It follows [the rule](dispatch://requirement/${IDS.r2}).`]) {
+    expect(firstLineIn(tree, worded(text), 200), text).toBe(
+      "Per A rejected requirement stays drawn in its place until the page is loaded again.."
+    );
+  }
   for (const [text, line] of [
     [`[**Use** *this*](dispatch://requirement/${IDS.r2}) first.`, "Use this first."],
     ["[`a` `b`](https://example.com/a) first.", "a b first."],
     ["[a\\\n*b*](https://example.com/a) first.", "a b first."],
     ["See [` ` ` `](https://example.com/a).", "See https://example.com/a."],
+    [
+      "See [ ](https://example.com/a). More at [the page](https://example.com/a).",
+      "See https://example.com/a.",
+    ],
+    [
+      "[ ](https://example.com/a) blocks A, and [ ](https://example.com/a) blocks B.",
+      "https://example.com/a blocks A, and https://example.com/a blocks B.",
+    ],
     ["[Start ![a](a) ![b](b) end](https://example.com/a) first.", "Start end first."],
   ] as const) {
     expect(firstLineIn(tree, worded(text)), text).toBe(line);
