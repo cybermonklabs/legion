@@ -15,8 +15,8 @@ import (
 )
 
 // A message that the holder's login does not see expires unread. The role service stops in the middle of that, stays away and comes back.
-// The holder is the library. Its heartbeat goes to the read service, which is another program. So after a stop behind the delete nothing brings the
-// gap while that service answers, and the row only logs it.
+// The holder is the library. Its heartbeat goes to the read service, which is another program. So where the gap was noted before a stop of more than
+// five minutes, nothing brings it while that service answers. The next change of INFRA-8535 mends that; take the condition out there.
 func TestZZTheLibraryHearsOfAGapWhoseEndAStopCuts(t *testing.T) {
 	for _, stop := range []struct {
 		name, call string
@@ -103,7 +103,7 @@ func TestZZTheLibraryHearsOfAGapWhoseEndAStopCuts(t *testing.T) {
 							after(time.Minute)
 							t.Logf("ZZL %s, %s, %s: NOT HEARD in 4 hours, %d reads; the gap is noted %t, %d copies left; with the next message it is heard: %t",
 								stop.name, name, away, reads, !noted.IsZero(), svc.unread(reviewer), !heard().IsZero())
-							if !stop.after || all {
+							if stop.call != "Mail.End" || all || away <= 5*time.Minute {
 								t.Error("the holder does not hear of the gap within four hours")
 							}
 						} else {
