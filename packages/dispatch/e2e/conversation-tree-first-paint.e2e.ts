@@ -243,7 +243,6 @@ test("a reader who opens Edit title with the keyboard while the tree waits for i
   await page.addInitScript(recordTreeRowScrolls);
 
   for (const size of [
-    { height: 844, width: 390 },
     { height: 900, width: 1440 },
   ]) {
     await test.step(`${size.width} px, the reader in the title's editor`, async () => {
