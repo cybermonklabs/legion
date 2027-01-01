@@ -2102,7 +2102,7 @@ dispatch_next_release_edits(
 # keep
 dispatch_message_facts_builds(
     name = "dispatch_message_facts_builds",
-    gotags = _TWOBUILD_GOTAGS,
+    gotags = [SERVER_TAG],
     server = ":dispatch_twobuild_plain",
 )
 
