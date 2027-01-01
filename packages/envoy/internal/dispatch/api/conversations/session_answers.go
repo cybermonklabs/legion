@@ -37,6 +37,9 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 	"as one Dispatch holds nothing for; the deployment's shared token and a " +
 	"service-account token name no person and are not judged so."
 
+const sessionAnswersAtACut = "A recipient that a write recorded at its commit counts where its event was written by the cut; any other recipient counts only where its event's published_at is at or before the cut, whenever it was recorded. " +
+	"A delivery that a post's own write committed counts where it was committed by the cut and had by the cut no receipt, or none but those of attempts that a Retry of the message in another mode replaced, whatever it ended in; a delivery the listener took counts where its receipt is at or before the cut, and a delivery that any other Retry or an older build opened counts only so; with command_outcomes=true, an accepted command whose attempt had failed by the cut with a recorded outcome or a recognized stopped receipt counts too. "
+
 const sessionAnswersCursorRecovery = "the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor"
 
 // refuseAnswersOfAnotherPerson holds a read of a session's answers to the person rule of a direct
@@ -290,19 +293,19 @@ func parseSessionAnswersSince(query url.Values, now time.Time, atCut bool) (time
 	if err != nil {
 		return time.Time{}, core.Errorf(apicode.InvalidQuery, "since must be an RFC3339 timestamp")
 	}
-	if atCut {
-		since = since.UTC()
-		if since.Before(now.Add(-sessionAnswersOldest)) {
-			return time.Time{}, core.Errorf(apicode.InvalidQuery, "since must be no more than 7 days before the cut")
-		}
-		return since, nil
-	}
-	return sessionAnswersStart("since", since, now)
+	return sessionAnswersStart("since", since, now, atCut)
 }
 
-func sessionAnswersStart(name string, start, now time.Time) (time.Time, error) {
+func sessionAnswersStart(name string, start, now time.Time, atCut bool) (time.Time, error) {
 	start = start.UTC()
-	if start.Before(now.Add(-sessionAnswersOldest)) {
+	oldest := now.Add(-sessionAnswersOldest)
+	if atCut {
+		if start.Before(oldest) {
+			return time.Time{}, core.Errorf(apicode.InvalidQuery, "%s must be no more than 7 days before the cut", name)
+		}
+		return start, nil
+	}
+	if start.Before(oldest) {
 		return time.Time{}, core.Errorf(apicode.InvalidQuery, "%s must be no more than 7 days ago", name)
 	}
 	if start.After(now) {
