@@ -2,8 +2,9 @@
  *  of the page, where only the visual viewport shrinks as on an iPhone, the blank line, the last
  *  question's answer field and the next line Enter opens stand with their caret above the keyboard
  *  before their first key, by room at the foot that goes with the keyboard; a browser bar with a
- *  hardware keyboard moves nothing, a finger's scroll before the keyboard stands, and a pan of the
- *  visual viewport after the fit brings the caret back into the room by the smallest scroll */
+ *  hardware keyboard moves nothing, a finger's scroll before the keyboard stands, a pan of the
+ *  visual viewport after the fit brings the caret back into the room by the smallest scroll, and
+ *  two fingers that magnify the page with no keyboard scroll nothing and add no room */
 
 import { expect, type Page, test } from "./test";
 import {
@@ -19,6 +20,7 @@ import {
   openLow,
   PHONE,
   pan,
+  pinchOpen,
   posts,
   readyThePhone,
   rowOf,
@@ -245,3 +247,26 @@ test("tree-keyboard-end-next: with the keyboard up at the end of the page, Enter
   ).toBeLessThanOrEqual(settled.keyboard + 0.5);
   expect(settled.value, "no key was typed in the next line").toBe("");
 });
+
+for (const where of ["in the middle", "at the end"] as const) {
+  // SLOW(>=2s): a seeded conversation, one page load, a field opened, two fingers that magnify the page, and 600 ms of rest.
+  test(`tree-keyboard-pinch: ${where} of the page, two fingers that magnify the page while a field has the focus and no keyboard is up scroll nothing and add no room`, async ({
+    page,
+  }) => {
+    if (where === "at the end") {
+      await openAtTheEnd(page, await theEnd(page, "A magnified end", false));
+    } else {
+      const [way] = WAYS.filter((one) => one.name === "again");
+      if (way === undefined) throw new Error("no second tap among the ways");
+      await openLow(page, way, await talk(page, "A magnified middle"));
+    }
+    const at = await scrollY(page);
+    const high = await page.evaluate(() => document.documentElement.scrollHeight);
+    expect(await pinchOpen(page, 1.6), "the page is magnified").toBeGreaterThan(1.4);
+    await scrollStays(page, at, "a magnified page is no keyboard");
+    expect(
+      await page.evaluate(() => document.documentElement.scrollHeight),
+      "no room is added at the foot"
+    ).toBe(high);
+  });
+}

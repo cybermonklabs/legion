@@ -244,6 +244,18 @@ export async function pan(page: Page, offsetTop: number): Promise<void> {
   }, offsetTop);
 }
 
+export async function pinchOpen(page: Page, scaleFactor: number): Promise<number> {
+  const session = await page.context().newCDPSession(page);
+  await session.send("Input.synthesizePinchGesture", {
+    gestureSourceType: "touch",
+    scaleFactor,
+    x: WIDTH / 2,
+    y: HEIGHT / 2,
+  });
+  await session.detach();
+  return page.evaluate(() => window.visualViewport?.scale ?? Number.NaN);
+}
+
 export async function keyboardGone(page: Page, kind: Kind): Promise<void> {
   if (kind === "window") {
     await page.setViewportSize({ height: HEIGHT, width: WIDTH });

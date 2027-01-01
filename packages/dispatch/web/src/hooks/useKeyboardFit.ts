@@ -2,6 +2,10 @@ import { type RefObject, useLayoutEffect } from "react";
 
 export const KEYBOARD_MIN_HEIGHT = 150;
 
+export function unmagnifiedHeight(viewport: VisualViewport): number {
+  return Math.round(viewport.height * viewport.scale);
+}
+
 export interface KeyboardWrites {
   readonly write: (typing: boolean, event: Event | undefined) => void;
   readonly clear: () => void;

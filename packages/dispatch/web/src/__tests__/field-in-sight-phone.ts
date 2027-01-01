@@ -77,7 +77,7 @@ export function phone({
   let inside = 0;
   let layout = 664;
   let moves = 0;
-  const viewport = Object.assign(new EventTarget(), { height: room, offsetTop: 0 });
+  const viewport = Object.assign(new EventTarget(), { height: room, offsetTop: 0, scale: 1 });
   const scroller = document.createElement("div");
   const tab = document.createElement("div");
   const field = document.createElement("textarea");
@@ -140,8 +140,17 @@ export function phone({
     moves: () => moves,
     page: clamp,
     room: roomOf,
+    async pinch(scale: number, offsetTop = 0) {
+      window.dispatchEvent(new Event("touchmove"));
+      viewport.height = (viewport.height * viewport.scale) / scale;
+      viewport.scale = scale;
+      viewport.offsetTop = offsetTop;
+      viewport.dispatchEvent(new Event("resize"));
+      viewport.dispatchEvent(new Event("scroll"));
+      await frames(4);
+    },
     async keyboard(height: number, offsetTop = 0) {
-      viewport.height = height;
+      viewport.height = height / viewport.scale;
       viewport.offsetTop = offsetTop;
       viewport.dispatchEvent(new Event("resize"));
       await frames(1);

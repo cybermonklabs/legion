@@ -97,6 +97,27 @@ for (const [where, pageHeight] of [
       expect(drawn.moves()).toBe(0);
     }));
 
+  test(`${where}, a pinch that magnifies the page with no keyboard moves nothing and gives no room`, () =>
+    on({ pageHeight }, async (drawn) => {
+      const page = drawn.page();
+      await drawn.pinch(1.56, 120);
+      await drawn.pinch(3, 300);
+      expect(drawn.moves()).toBe(0);
+      expect(drawn.page()).toBe(page);
+      expect(drawn.room()).toBe(0);
+      await drawn.pinch(1);
+      expect(drawn.moves()).toBe(0);
+    }));
+
+  test(`${where}, the keyboard over a magnified page brings the caret above it, with the room the keyboard covers`, () =>
+    on({ pageHeight }, async (drawn) => {
+      await drawn.pinch(1.5);
+      await drawn.tapTheField();
+      await drawn.keyboard(345);
+      expect(drawn.caret().bottom).toBe(230);
+      expect(drawn.room()).toBe(FULL - 345);
+    }));
+
   test(`${where}, the next field opened while the keyboard is up comes above the keyboard before its first key`, () =>
     on({ pageHeight }, async (drawn) => {
       await drawn.keyboard(345);

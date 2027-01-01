@@ -2,6 +2,7 @@ import type { RefObject } from "react";
 import {
   KEYBOARD_MIN_HEIGHT,
   type KeyboardWrites,
+  unmagnifiedHeight,
   useKeyboardFrame,
 } from "../../hooks/useKeyboardFit";
 import { putTheBoxAt } from "../doc/readers-place";
@@ -38,7 +39,8 @@ function layOverVisualViewport(element: HTMLElement, viewport: VisualViewport): 
       }
       const height = Math.max(tallest.get(window.innerWidth) ?? 0, window.innerHeight);
       tallest.set(window.innerWidth, height);
-      const up = phone.matches && typing && viewport.height <= height - KEYBOARD_MIN_HEIGHT;
+      const up =
+        phone.matches && typing && unmagnifiedHeight(viewport) <= height - KEYBOARD_MIN_HEIGHT;
       if (up) {
         element.dataset.keyboard = "up";
         element.style.top = `${viewport.offsetTop}px`;

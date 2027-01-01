@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import {
   KEYBOARD_MIN_HEIGHT,
   type KeyboardWrites,
+  unmagnifiedHeight,
   useKeyboardFrame,
 } from "../../hooks/useKeyboardFit";
 import { caretLine } from "../../lib/textarea-edit";
@@ -40,7 +41,10 @@ function scrollerOf(field: HTMLElement): HTMLElement | null | undefined {
 }
 
 function coveredOf(viewport: VisualViewport): number {
-  return Math.max(0, Math.ceil(document.documentElement.clientHeight - viewport.height));
+  return Math.max(
+    0,
+    Math.ceil(document.documentElement.clientHeight - unmagnifiedHeight(viewport))
+  );
 }
 
 export function useFieldInSight(tab: HTMLElement | null): void {
@@ -49,9 +53,9 @@ export function useFieldInSight(tab: HTMLElement | null): void {
 }
 
 function caretIntoSight(tab: HTMLElement, viewport: VisualViewport): KeyboardWrites {
-  let base = viewport.height;
+  let base = unmagnifiedHeight(viewport);
   let wide = window.innerWidth;
-  let before = viewport.height;
+  let before = base;
   let frame = 0;
   let room = 0;
   let handing = false;
@@ -62,7 +66,7 @@ function caretIntoSight(tab: HTMLElement, viewport: VisualViewport): KeyboardWri
     const focused = document.activeElement;
     return focused instanceof HTMLTextAreaElement && tab.contains(focused) ? focused : null;
   };
-  const up = () => base - viewport.height >= KEYBOARD_MIN_HEIGHT;
+  const up = () => base - unmagnifiedHeight(viewport) >= KEYBOARD_MIN_HEIGHT;
   const giveRoom = (next: number) => {
     if (next === room) return;
     room = next;
@@ -125,7 +129,7 @@ function caretIntoSight(tab: HTMLElement, viewport: VisualViewport): KeyboardWri
       giveRoom(0);
     },
     write: (typing, event) => {
-      const now = viewport.height;
+      const now = unmagnifiedHeight(viewport);
       if (window.innerWidth !== wide) {
         wide = window.innerWidth;
         base = now;
