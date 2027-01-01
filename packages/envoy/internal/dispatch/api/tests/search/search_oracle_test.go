@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -752,7 +753,14 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 				return prepared
 			}
 			arguments[0] = snippetQuery
-			return append(arguments, preparedSuffix...)
+			got := append(arguments, preparedSuffix...)
+			want := testserver.Bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("reuse changed the live BM25 arguments of %s page with limit %d and offset %d", statement.name,
+					*searchkit.SearchParametersLimitForTest(&page), *searchkit.SearchParametersOffsetForTest(&page))
+			}
+			t.Log("row992 prepared BM25 arguments match the fresh read")
+			return got
 		}
 		var added []string
 		var addedRead bool
