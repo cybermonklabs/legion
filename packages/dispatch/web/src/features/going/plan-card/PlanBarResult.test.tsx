@@ -359,9 +359,15 @@ test("a change that Dispatch tries again says which of its three tries it is on 
     landing([{ tries: 3 }]);
     await give(bar, "run-1", "row", { plan: 1, row: 0 });
     expect(planRowElement(0).textContent).toContain(`${again} (try 3 of 3)`);
-    landing([{ reason: "The issue is busy", state: "failed", tries: 3 }, { state: "done", tries: 1 }], {
-      state: "done",
-    });
+    landing(
+      [
+        { reason: "The issue is busy", state: "failed", tries: 3 },
+        { state: "done", tries: 1 },
+      ],
+      {
+        state: "done",
+      }
+    );
     await give(bar, "run-1", "end", { offers: [], state: "done" });
     expect(planRowElement(0).textContent).toContain("The issue is busy");
     expect(planRowElement(0).textContent).not.toContain(again);
