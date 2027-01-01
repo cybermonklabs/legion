@@ -1513,7 +1513,7 @@ func TestSessionsHandler_IncludesTitle(t *testing.T) {
 		return fmt.Sprintf("session %+v (%v), interest %+v (cached %t)", entry, sessionErr, interest, cached), sessionErr == nil && cached
 	})
 
-	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
+	handler := sessionsHandler(&listenerDeps{registry: registry, sessions: sessions})
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -1597,7 +1597,7 @@ func TestSessionsHandler_ReportsSelfSubscribedSession(t *testing.T) {
 	if err := sessions.Put("ses_omp", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register self-subscribed session: %v", err)
 	}
-	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
+	handler := sessionsHandler(&listenerDeps{registry: registry, sessions: sessions})
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 
@@ -1621,7 +1621,7 @@ func TestSessionsHandler_ReportsSelfSubscribedSession(t *testing.T) {
 
 func TestSessionsHandler_MethodNotAllowed(t *testing.T) {
 	t.Parallel()
-	handler := sessionsHandler(clock.Real(), nil, nil, nil, nil)
+	handler := sessionsHandler(&listenerDeps{})
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/sessions", nil)
@@ -1635,7 +1635,7 @@ func TestSessionsHandler_MethodNotAllowed(t *testing.T) {
 func TestSessionsHandler_EmptyList(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
+	handler := sessionsHandler(&listenerDeps{registry: registry, sessions: sessions})
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -1662,7 +1662,7 @@ func TestSessionsHandler_OnlyLiveSessions(t *testing.T) {
 		},
 		[]string{"ses_live"},
 	)
-	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
+	handler := sessionsHandler(&listenerDeps{registry: registry, sessions: sessions})
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -1695,7 +1695,7 @@ func TestSessionsHandler_NoInterestsData(t *testing.T) {
 		nil,
 		[]string{"ses_orphan"},
 	)
-	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
+	handler := sessionsHandler(&listenerDeps{registry: registry, sessions: sessions})
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()

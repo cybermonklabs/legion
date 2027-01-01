@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -271,6 +272,10 @@ func TestARelayFindsTheConsumerThatTheServerMadeAfterTheCreatesBound(t *testing.
 			r.fake.Set(at)
 			requireFrames(t, r.standIn.receive(t, 1), r.item)
 			r.requireOneCreate(t)
+			requireCounts(t, r.met, outcomeCounts{
+				consumerRestartsMetric + `{reason="lost"}`: 0, consumerRestartsMetric + `{reason="other"}`: 0,
+				consumerMissingMetric: 1, sessionsWithoutConsumerMetric: 0,
+			})
 		})
 	}
 }
@@ -373,6 +378,8 @@ func TestARegistrationWhoseCreateWasCutOffIsToldThatItsConsumerIsStarting(t *tes
 	rig := newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, create.URL(), nil, nil)
 	delivery, fake := rig.deps.consumers, clocktest.New(time.Now())
 	rig.deps.clock, delivery.clock = fake, fake
+	looked := make(chan consumerLook, 8)
+	delivery.looks = &consumerLooks{relayed: func(session.SessionEntry) bool { return true }, onLook: func(look consumerLook) { looked <- look }}
 	rig.store(t, contracts.LegacyAgentSubject(sessionID))
 	create.Arm(1)
 	answers := make(chan *httptest.ResponseRecorder, 1)
@@ -391,6 +398,12 @@ func TestARegistrationWhoseCreateWasCutOffIsToldThatItsConsumerIsStarting(t *tes
 	requireLateCreateAnswer(t, answer, sessionID, rig.streamID(t), start.StartSeq)
 	if !slices.ContainsFunc(answer.Warnings, warnsStarting) {
 		t.Errorf("the registration whose create was cut off warned %q, want that the consumer is still starting", answer.Warnings)
+	}
+	look := testwait.Receive(t, "the registration's look at the consumer", looked)
+	if !slices.ContainsFunc(look.steps, func(step bus.SessionConsumerStep) bool {
+		return step.Kind == bus.ConsumerCreateSent && step.Create.Open()
+	}) {
+		t.Errorf("the registration's look holds the steps %+v, want its create, which can still make the consumer", look.steps)
 	}
 	if kept := delivery.keptStart(sessionID).start; kept != start.StartSeq {
 		t.Errorf("the listener keeps start %d for the next registration, want the told start %d", kept, start.StartSeq)

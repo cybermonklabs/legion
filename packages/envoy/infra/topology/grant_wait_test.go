@@ -19,7 +19,6 @@ import (
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/topology"
 )
 
 type grantFile string
@@ -115,8 +114,7 @@ const grantRetry = 10 * time.Second
 
 func newGrantCase(t *testing.T) grantCase {
 	t.Helper()
-	declared := topology.Declared()
-	c := grantCase{last: declared[len(declared)-1].Name(), full: natsgrant.Topology()}
+	c := grantCase{last: "ENVOY_CI_RECEIPTS", full: natsgrant.Topology()}
 	c.short = lacking(c.full, c.last)
 	require.Less(t, len(c.short.Publish), len(c.full.Publish), "the grant names no call of the row %s", c.last)
 	return c
@@ -172,6 +170,33 @@ func TestTopologyApplyWaitsForALateGrant(t *testing.T) {
 	require.Equal(t, []refusedLine{{0, subject}}, r.refused)
 	require.Equal(t, []time.Duration{grantRetry}, r.waits)
 	require.Equal(t, grantRetry, r.elapsed)
+}
+
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
+func TestTopologyApplyKeepsWebhookIntakeOnGrantRetry(t *testing.T) {
+	full := natsgrant.Topology()
+	short := lacking(full, webhookHandledStream)
+	h, file := startGrantHub(t, calloutBinary(t), short)
+	previous := applyWithin(t, h.args("apply"), time.Minute, 0, nil, nil)
+	require.Equal(t, madeLines(), lines(previous.stdout))
+	require.Empty(t, previous.refused)
+	require.Empty(t, previous.waits)
+	h.settle(t, false)
+
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
+	require.Empty(t, stdout.String())
+	require.Empty(t, stderr.String())
+
+	infoSubject := "$JS.API.STREAM.INFO." + webhookHandledStream
+	withIntake := applyWithin(t, h.args("apply", "--webhook-intake"), time.Minute, 0, nil, func(attempt int) {
+		if attempt == 1 {
+			require.NoError(t, file.write(full))
+		}
+	})
+	require.Equal(t, []refusedLine{{0, infoSubject}}, withIntake.refused)
+	require.Equal(t, []time.Duration{grantRetry}, withIntake.waits)
+	require.Equal(t, []string{"made stream " + webhookHandledStream}, lines(withIntake.stdout))
 }
 
 // A grant that never comes ends apply in exit 1 at --admit-wait, naming the last refused subject,
