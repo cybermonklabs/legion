@@ -179,3 +179,137 @@ test("a body's watch lets go of a table taken out while it has no size, and keep
     });
   });
 });
+
+interface BodyRig {
+  readonly body: HTMLElement;
+  readonly observed: ReadonlySet<Element>;
+  readonly columnWidth: (width: string) => void;
+  readonly drawFrame: () => void;
+  readonly putOnPage: () => void;
+  readonly reportSizes: () => void;
+  readonly takeOffPage: () => void;
+  readonly drawnWidth: () => string;
+}
+
+async function withBody(run: (rig: BodyRig) => void): Promise<void> {
+  await withDomWindow(async (window) => {
+    const observed = new Set<Element>();
+    let resized: ((entries: readonly { readonly target: Element }[]) => void) | undefined;
+    class SizeObserver {
+      constructor(changed: (entries: readonly { readonly target: Element }[]) => void) {
+        resized = changed;
+      }
+      observe(target: Element): void {
+        observed.add(target);
+      }
+      unobserve(target: Element): void {
+        observed.delete(target);
+      }
+      disconnect(): void {
+        observed.clear();
+      }
+    }
+    const frames: (() => void)[] = [];
+    let width = "101px";
+    const globals = {
+      Element: window.Element,
+      HTMLElement: window.HTMLElement,
+      HTMLTableElement: window.HTMLTableElement,
+      MutationObserver: window.MutationObserver,
+      ResizeObserver: SizeObserver,
+      cancelAnimationFrame: () => {},
+      getComputedStyle: () => ({ width }),
+      requestAnimationFrame: (callback: () => void) => frames.push(callback),
+    };
+    await withGlobals(globals, async () => {
+      const body = window.document.createElement("div") as unknown as HTMLElement;
+      body.innerHTML = "<table><tr><td><p>Heading</p></td></tr></table>";
+      const cell = body.querySelector("td");
+      if (cell === null) throw new Error("expected a cell");
+      cell.getBoundingClientRect = () => ({ width: cell.isConnected ? 41 : 0 }) as DOMRect;
+      const reportSizes = (): void => {
+        resized?.(Array.from(observed, (target) => ({ target })));
+      };
+      run({
+        body,
+        columnWidth: (next) => {
+          width = next;
+        },
+        drawFrame: () => {
+          for (const callback of frames.splice(0)) callback();
+        },
+        drawnWidth: () => cell.style.getPropertyValue("--proof-cell-line"),
+        observed,
+        putOnPage: () => {
+          (window.document.body as unknown as HTMLElement).append(body);
+          reportSizes();
+        },
+        reportSizes,
+        takeOffPage: () => {
+          body.remove();
+          reportSizes();
+        },
+      });
+    });
+  });
+}
+
+for (const order of ["before", "after"] as const) {
+  test(`a body put on the page ${order} its first frame draws the width of its cells`, async () => {
+    await withBody((rig) => {
+      const stop = drawCellLineWidths(rig.body);
+      try {
+        if (order === "before") rig.putOnPage();
+        rig.drawFrame();
+        rig.reportSizes();
+        if (order === "after") rig.putOnPage();
+        rig.drawFrame();
+        expect(rig.drawnWidth()).toBe("101px");
+      } finally {
+        stop();
+      }
+    });
+  });
+}
+
+test("a body taken off the page and put back draws the width its cells have then", async () => {
+  await withBody((rig) => {
+    const stop = drawCellLineWidths(rig.body);
+    try {
+      rig.putOnPage();
+      rig.drawFrame();
+      expect(rig.drawnWidth()).toBe("101px");
+      rig.takeOffPage();
+      rig.columnWidth("120px");
+      rig.putOnPage();
+      rig.drawFrame();
+      expect(rig.drawnWidth()).toBe("120px");
+    } finally {
+      stop();
+    }
+  });
+});
+
+test("the end of a body's watch lets go of its table that never came onto the page", async () => {
+  await withBody((rig) => {
+    const table = rig.body.querySelector("table");
+    if (table === null) throw new Error("expected a table");
+    const other = rig.body.cloneNode(true) as HTMLElement;
+    const stopOther = drawCellLineWidths(other);
+    try {
+      const stop = drawCellLineWidths(rig.body);
+      rig.drawFrame();
+      expect(rig.observed.has(table), "the table that waits for the page is observed").toBe(true);
+      stop();
+      expect(rig.observed.has(table), "the table is observed after the end of its watch").toBe(
+        false
+      );
+      expect(rig.observed.size, "the other body's table is still observed").toBe(1);
+      rig.putOnPage();
+      rig.drawFrame();
+      expect(rig.drawnWidth()).toBe("");
+    } finally {
+      stopOther();
+    }
+  });
+});

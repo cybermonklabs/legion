@@ -80,9 +80,17 @@ func sameWrittenMarks(left, right []Mark) bool {
 var anchorMarkTypes = map[string]bool{"proofComment": true, "proofSuggestion": true, "dispatchAsk": true}
 
 func MarksCovering(doc *Node, r Range) (anchors, spans []Mark) {
+	return marksCovering(r, walkOf(doc))
+}
+
+func (d ValidDocument) MarksCovering(r Range) (anchors, spans []Mark) {
+	return marksCovering(r, d.near(r))
+}
+
+func marksCovering(r Range, walk treeWalk) (anchors, spans []Mark) {
 	var covering []Mark
 	first := true
-	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+	walk(func(node *Node, _ []int, pos, end int) bool {
 		if pos >= r.To {
 			return false
 		}
@@ -313,13 +321,21 @@ func (at TextblockAt) AnotherLink(r, removed Range, spelled Spelling) (link Span
 }
 
 func WithoutWholeLinkWrittenAsItsText(doc *Node, spans []Mark, r Range) []Mark {
+	return withoutWholeLinkWrittenAsItsText(spans, r, walkOf(doc))
+}
+
+func (d ValidDocument) WithoutWholeLinkWrittenAsItsText(spans []Mark, r Range) []Mark {
+	return withoutWholeLinkWrittenAsItsText(spans, r, d.near(r))
+}
+
+func withoutWholeLinkWrittenAsItsText(spans []Mark, r Range, walk treeWalk) []Mark {
 	index := slices.IndexFunc(spans, func(mark Mark) bool { return mark.Type == "link" })
 	if index < 0 {
 		return spans
 	}
 	link := spans[index]
 	whole, reached := true, false
-	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+	walk(func(node *Node, _ []int, pos, end int) bool {
 		if pos >= r.To {
 			return false
 		}
