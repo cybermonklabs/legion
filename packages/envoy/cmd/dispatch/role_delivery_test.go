@@ -35,7 +35,7 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 		{"service with an empty id", "service", " ", "ENVOY_MACHINE_ID is required"},
 		{"service with a dot in the id", "service", "example.dispatch", "ENVOY_MACHINE_ID is no id"},
 		{"service with an id", "service", "dispatch", ""},
-		{"service with a slash in the id", "service", "a/b", ""},
+		{"service with a slash in the id", "service", "a/b", "ENVOY_MACHINE_ID is no id"},
 		{"listener without an id", "listener", "", ""},
 		{"listener with a dot in the id", "listener", "example.dispatch", ""},
 		{"no setting", "", "", ""},
@@ -65,7 +65,8 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 	for _, row := range []struct{ name, delivery, machineID, refusal string }{
 		{"sessions at envoy without an id", "envoy", "", "ENVOY_MACHINE_ID is required at DISPATCH_SESSION_DELIVERY=envoy"},
 		{"sessions at envoy with a dot in the id", "envoy", "example.dispatch", "ENVOY_MACHINE_ID is no id for DISPATCH_SESSION_DELIVERY=envoy"},
-		{"sessions at envoy with an id", "envoy", "a/b", ""},
+		{"sessions at envoy with a slash in the id", "envoy", "a/b", "ENVOY_MACHINE_ID is no id for DISPATCH_SESSION_DELIVERY=envoy"},
+		{"sessions at envoy with an id", "envoy", "dispatch", ""},
 		{"sessions at the listener without an id", "listener", "", ""},
 		{"sessions at the role service's word", "service", "dispatch", `DISPATCH_SESSION_DELIVERY="service" (expected listener, envoy or unset)`},
 	} {

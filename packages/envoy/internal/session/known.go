@@ -626,16 +626,11 @@ func (l KnownLook) Err() error { return l.err }
 func (l KnownLook) BucketMissing() bool { return l.missing }
 
 // Lookup answers a session's record, or that the store holds none, and Err where the copy could not be
-// served. A copy that fills again keeps its records until the new read has completed. Where the bucket was
-// missing and has opened since, the copy can be half filled, so the answer is kvwatch.ErrRefilling.
+// served. A copy that fills again keeps its records until the new read has completed. A look at a missing
+// bucket finds no record, also once the bucket has opened, since that copy can be half filled.
 func (l KnownLook) Lookup(sessionID string) (KnownSession, bool, error) {
-	switch {
-	case l.err != nil:
+	if l.err != nil || l.missing {
 		return KnownSession{}, false, l.err
-	case l.missing && l.store.watch() != nil:
-		return KnownSession{}, false, fmt.Errorf("%w: %w", ErrKnownSessionsUnavailable, kvwatch.ErrRefilling)
-	case l.missing:
-		return KnownSession{}, false, nil
 	}
 	row, held := l.store.cached(sessionID)
 	return row.session(), held, nil

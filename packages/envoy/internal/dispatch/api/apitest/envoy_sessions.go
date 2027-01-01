@@ -69,7 +69,7 @@ func (s *EnvoySessions) Read(_ context.Context, request listenerwire.SendsResolv
 	return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeSession, Session: &found}, nil
 }
 
-func (s *EnvoySessions) Resolve(_ context.Context, request listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error) {
+func (s *EnvoySessions) Resolve(_ context.Context, request listenerwire.SendsResolveRequest, _ func() bool) (listenerwire.SendsResolveAnswer, error) {
 	s.ask("resolve", request.SessionID)
 	if s.Resolved == nil {
 		return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeConnected}, nil

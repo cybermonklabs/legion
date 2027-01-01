@@ -24,15 +24,6 @@ func PrivateProjectSQL(keyExpr string) string {
 		select from public.projects named where named.key = ` + keyExpr + ` and named.visibility = 'private')`
 }
 
-// ProjectIsPrivate reads PrivateProjectSQL of project.
-func ProjectIsPrivate(ctx context.Context, q store.Queryer, project string) (private bool, err error) {
-	err = q.QueryRow(ctx, `select `+PrivateProjectSQL("$1"), project).Scan(&private)
-	if err != nil {
-		return false, fmt.Errorf("read whether project %q is private: %w", project, err)
-	}
-	return private, nil
-}
-
 // SessionCopy is the copy of an event that goes to a session, and the project of that event.
 type SessionCopy struct{ Session, Project string }
 

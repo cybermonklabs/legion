@@ -20,6 +20,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -723,6 +724,16 @@ func recordsWithNoBucket(t *testing.T, url string) *session.KnownSessions {
 	return missing
 }
 
+type clockAtABound struct {
+	clock.Clock
+	before func()
+}
+
+func (c clockAtABound) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	c.before()
+	return c.Clock.WithTimeout(ctx, d)
+}
+
 func TestAHiddenSessionAnswersAsAnUnknownOneWhileTheCopyOfTheRecordsTurns(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -761,6 +772,34 @@ func TestAHiddenSessionAnswersAsAnUnknownOneWhileTheCopyOfTheRecordsTurns(t *tes
 				t.Errorf("%s of a hidden session answers %d %s, and of an unknown one %d %s, where the copy %s: want %d and one answer", what, hiddenStatus, hidden, unknownStatus, unknown, copyOf.name, want)
 			}
 		}
+	}
+
+	js, routes := rig.harness.client.JS(), rig.deps.clock
+	config, _ := bus.CopiedBucketConfig(bus.KnownSessionBucket, 1)
+	answer := func(sessionID string) (status int, body string) {
+		t.Helper()
+		if err := js.DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+			t.Fatalf("delete the known-session bucket: %v", err)
+		}
+		known, opened := recordsWithNoBucket(t, rig.url), false
+		rig.deps.known, rig.deps.clock = known, clockAtABound{Clock: routes, before: sync.OnceFunc(func() {
+			if _, err := js.CreateKeyValue(&config); err != nil {
+				t.Fatalf("create the known-session bucket: %v", err)
+			}
+			known.BucketPresent(t.Context())
+			testwait.Eventually(t, "the store to open its bucket under the list", func() bool { return !known.BucketMissing() })
+			opened = true
+		})}
+		got := rig.call(t, http.MethodGet, token, "/v1/sessions?include=unresponsive&ids="+sessionID, "")
+		if !opened {
+			t.Fatalf("UNKNOWN: the bucket did not open under the list of %s", sessionID)
+		}
+		return got.Code, got.Body.String()
+	}
+	hiddenStatus, hidden := answer(privOwner)
+	unknownStatus, unknown := answer("ses_no_such_session")
+	if hiddenStatus != http.StatusOK || unknownStatus != http.StatusOK || hidden != unknown {
+		t.Errorf("the list of a hidden session answers %d %s, and of an unknown one %d %s, where the missing bucket opens under it: want 200 and one answer", hiddenStatus, hidden, unknownStatus, unknown)
 	}
 }
 

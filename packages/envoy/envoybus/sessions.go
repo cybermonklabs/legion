@@ -133,10 +133,10 @@ func dispatchAnswerError(id, echoed, outcome, reason, words string, retry int64)
 	return nil
 }
 
-func callDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint string, request any, acts bool, decode func([]byte) (T, error), verdict func(T) error) (T, error) {
+func callDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint string, request any, acts bool, limitPassed func() bool, decode func([]byte) (T, error), verdict func(T) error) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, dispatchCallWindow)
 	defer cancel()
-	answer, err := askDispatch(ctx, s, endpoint, request, acts, decode, verdict)
+	answer, err := askDispatch(ctx, s, endpoint, request, acts, limitPassed, decode, verdict)
 	var unavailable *ErrUnavailable
 	if !errors.As(err, &unavailable) || unavailable.Reason != listenerwire.DispatchUnavailableBusy {
 		return answer, err
@@ -144,15 +144,15 @@ func callDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint stri
 	if clock.Real().Sleep(ctx, unavailable.RetryAfter) != nil {
 		return answer, err
 	}
-	return askDispatch(ctx, s, endpoint, request, acts, decode, verdict)
+	return askDispatch(ctx, s, endpoint, request, acts, limitPassed, decode, verdict)
 }
 
-func askDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint string, request any, acts bool, decode func([]byte) (T, error), verdict func(T) error) (answer T, err error) {
+func askDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint string, request any, acts bool, limitPassed func() bool, decode func([]byte) (T, error), verdict func(T) error) (answer T, err error) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return answer, &ErrBadRequest{Words: err.Error()}
 	}
-	_, reply, err := s.requester.Request(ctx, s.subjects[endpoint], body, nil)
+	_, reply, err := s.requester.Request(ctx, s.subjects[endpoint], body, limitPassed)
 	if err == nil {
 		answer, err = decode(reply.Data)
 		if err == nil {
@@ -184,7 +184,7 @@ func askDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint strin
 
 func (s *DispatchSessions) Follows(ctx context.Context, subject string) ([]listenerwire.InterestRow, error) {
 	request := listenerwire.InterestsListRequest{RequestID: rand.Text(), Subject: subject}
-	answer, err := callDispatch(ctx, s, native.DispatchEndpointInterestsList, request, false, listenerwire.DecodeInterestsListAnswer, func(a listenerwire.InterestsListAnswer) error {
+	answer, err := callDispatch(ctx, s, native.DispatchEndpointInterestsList, request, false, nil, listenerwire.DecodeInterestsListAnswer, func(a listenerwire.InterestsListAnswer) error {
 		return dispatchAnswerError(request.RequestID, a.RequestID, a.Outcome, a.Reason, a.Error, a.RetryAfterMs)
 	})
 	return answer.Interests, err
@@ -192,35 +192,37 @@ func (s *DispatchSessions) Follows(ctx context.Context, subject string) ([]liste
 
 func (s *DispatchSessions) Unfollow(ctx context.Context, session string, topics []string, asker listenerwire.UnfollowAsker) ([]string, error) {
 	request := listenerwire.InterestsUnfollowRequest{RequestID: rand.Text(), SessionID: session, Topics: topics, Asker: asker}
-	answer, err := callDispatch(ctx, s, native.DispatchEndpointInterestsUnfollow, request, false, listenerwire.DecodeInterestsUnfollowAnswer, func(a listenerwire.InterestsUnfollowAnswer) error {
+	answer, err := callDispatch(ctx, s, native.DispatchEndpointInterestsUnfollow, request, false, nil, listenerwire.DecodeInterestsUnfollowAnswer, func(a listenerwire.InterestsUnfollowAnswer) error {
 		return dispatchAnswerError(request.RequestID, a.RequestID, a.Outcome, a.Reason, a.Error, a.RetryAfterMs)
 	})
 	return answer.Removed, err
 }
 
-func (s *DispatchSessions) Resolve(ctx context.Context, request listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error) {
+// Resolve asks limitPassed, which can be nil, before each time that the request goes out. Where it holds,
+// the error is an ErrUnavailable that wraps ErrLimitPassed.
+func (s *DispatchSessions) Resolve(ctx context.Context, request listenerwire.SendsResolveRequest, limitPassed func() bool) (listenerwire.SendsResolveAnswer, error) {
 	request.RequestID, request.ReadOnly = rand.Text(), false
-	return s.resolve(ctx, request, request.RequestID, true)
+	return s.resolve(ctx, request, request.RequestID, true, limitPassed)
 }
 
 func (s *DispatchSessions) Read(ctx context.Context, request listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error) {
 	request.RequestID = rand.Text()
 	switch request.ReadOnly {
 	case listenerwire.ResolveReadSend:
-		return s.resolve(ctx, request, request.RequestID, false)
+		return s.resolve(ctx, request, request.RequestID, false, nil)
 	case listenerwire.ResolveReadLiveMove, listenerwire.ResolveReadStoppedMove, listenerwire.ResolveReadStoppedMoveRegistration:
 		if request.Project != nil {
 			return listenerwire.SendsResolveAnswer{}, &ErrBadRequest{Words: "a read for a move names no project"}
 		}
 		move := listenerwire.SendsResolveMoveRequest{RequestID: request.RequestID, ReadOnly: request.ReadOnly, SessionID: request.SessionID}
-		return s.resolve(ctx, move, request.RequestID, false)
+		return s.resolve(ctx, move, request.RequestID, false, nil)
 	default:
 		return listenerwire.SendsResolveAnswer{}, &ErrBadRequest{Words: "a read must name send, live_move, stopped_move or stopped_move_registration"}
 	}
 }
 
-func (s *DispatchSessions) resolve(ctx context.Context, request any, id string, acts bool) (listenerwire.SendsResolveAnswer, error) {
-	return callDispatch(ctx, s, native.DispatchEndpointSendsResolve, request, acts, listenerwire.DecodeSendsResolveAnswer, func(a listenerwire.SendsResolveAnswer) error {
+func (s *DispatchSessions) resolve(ctx context.Context, request any, id string, acts bool, limitPassed func() bool) (listenerwire.SendsResolveAnswer, error) {
+	return callDispatch(ctx, s, native.DispatchEndpointSendsResolve, request, acts, limitPassed, listenerwire.DecodeSendsResolveAnswer, func(a listenerwire.SendsResolveAnswer) error {
 		err := dispatchAnswerError(id, a.RequestID, a.Outcome, a.Reason, a.Error, a.RetryAfterMs)
 		if err != nil || !acts {
 			return err
@@ -236,7 +238,7 @@ func (s *DispatchSessions) resolve(ctx context.Context, request any, id string, 
 
 func (s *DispatchSessions) Successors(ctx context.Context, session string) (listenerwire.SessionSuccessors, error) {
 	request := listenerwire.SessionsSuccessorsRequest{RequestID: rand.Text(), SessionID: session}
-	answer, err := callDispatch(ctx, s, native.DispatchEndpointSessionsSuccessors, request, false, listenerwire.DecodeSessionsSuccessorsAnswer, func(a listenerwire.SessionsSuccessorsAnswer) error {
+	answer, err := callDispatch(ctx, s, native.DispatchEndpointSessionsSuccessors, request, false, nil, listenerwire.DecodeSessionsSuccessorsAnswer, func(a listenerwire.SessionsSuccessorsAnswer) error {
 		return dispatchAnswerError(request.RequestID, a.RequestID, a.Outcome, a.Reason, a.Error, a.RetryAfterMs)
 	})
 	if err != nil {
@@ -250,7 +252,7 @@ func (s *DispatchSessions) Successors(ctx context.Context, session string) (list
 // whose record could not be written.
 func (s *DispatchSessions) Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer, error) {
 	request := listenerwire.SessionsRolesRequest{RequestID: rand.Text()}
-	return callDispatch(ctx, s, native.DispatchEndpointSessionsRoles, request, false, listenerwire.DecodeSessionsRolesAnswer, func(a listenerwire.SessionsRolesAnswer) error {
+	return callDispatch(ctx, s, native.DispatchEndpointSessionsRoles, request, false, nil, listenerwire.DecodeSessionsRolesAnswer, func(a listenerwire.SessionsRolesAnswer) error {
 		return dispatchAnswerError(request.RequestID, a.RequestID, a.Outcome, a.Reason, a.Error, a.RetryAfterMs)
 	})
 }

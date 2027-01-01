@@ -2,7 +2,7 @@ package outbox
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -151,7 +151,7 @@ func TestAPrivateCopyAsksBeforeItIsSent(t *testing.T) {
 
 	t.Run("no answer holds the event back", func(t *testing.T) {
 		t.Parallel()
-		outage := errors.New("no endpoint answers")
+		outage := fmt.Errorf("no endpoint answers: %w", envoybustest.ErrRefused)
 		envoy := &standInEnvoy{refusals: refusals, wait: func(context.Context) error { return outage }}
 		r := start(t, envoy, quiet, projectClosed)
 		r.scan()

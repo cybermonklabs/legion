@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,7 +90,7 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 				if operation == "Follows" {
 					_, err = client.Follows(ctx, "notifications.example")
 				} else {
-					_, err = client.Resolve(ctx, listenerwire.SendsResolveRequest{SessionID: "ses_a"})
+					_, err = client.Resolve(ctx, listenerwire.SendsResolveRequest{SessionID: "ses_a"}, nil)
 				}
 				if cause == "nobody listening" || cause == "refused replies" {
 					require.Empty(t, heard)
@@ -151,6 +153,25 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 		require.NoError(t, service.Flush())
 		_, err = client.Follows(testwait.Context(t), "notifications.example")
 		require.NoError(t, err)
+	})
+	t.Run("busy, and then past the limit", func(t *testing.T) {
+		t.Parallel()
+		hub := testnats.StartGranted(t)
+		client, service := connectSessions(t, hub.AdminURL, ""), testnats.Connect(t, hub.AdminURL)
+		subject, err := native.DispatchEndpointSubject(native.DispatchEndpointSendsResolve, dispatchIdentity)
+		require.NoError(t, err)
+		var asked atomic.Int32
+		_, err = service.Subscribe(subject, func(request *nats.Msg) {
+			asked.Add(1)
+			_ = request.Respond(fmt.Appendf(nil, `{"request_id":%q,"outcome":"unavailable","reason":"busy","error":"too many requests","retry_after_ms":1}`, listenerwire.ReadDispatchRequestNames(request.Data).RequestID))
+		})
+		require.NoError(t, err)
+		require.NoError(t, service.Flush())
+		_, err = client.Resolve(testwait.Context(t), listenerwire.SendsResolveRequest{SessionID: "ses_a"}, func() bool { return asked.Load() > 0 })
+		require.ErrorIs(t, err, envoybus.ErrLimitPassed)
+		var maybe *envoybus.ErrMayHaveActed
+		require.NotErrorAs(t, err, &maybe)
+		require.Equal(t, int32(1), asked.Load(), "no request goes out past the limit")
 	})
 	t.Run("no presence bucket", func(t *testing.T) {
 		t.Parallel()
