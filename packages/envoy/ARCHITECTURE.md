@@ -4339,7 +4339,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   What was given at one time out of one mailbox is a stretch, for which the service keeps one number.
   So a receipt names the last copy before the first one that is not finished, or a crash would lose what the host has put off.
   A message that left the memory unfinished, as at a lost connection, goes on holding its stretch until the page of a later read brings it again or names a higher copy without it.
-  The flag of a heartbeat starts a read only where nothing of it is known, and each answered receipt starts the next one: a flag alone would bring a read at every heartbeat while the host works.
+  The flag of a heartbeat starts a read only where nothing of it is known or where such a message has left the memory, and each answered receipt starts the next one: a flag alone would bring a read at every heartbeat while the host works.
 
 - Where the program of a `nativeclient` session goes on in a new one, the old session says what it has handled and no answered receipt covers (`handover.go`).
   The service knows only what receipts say, so without these ids the new session would show such a message once more.

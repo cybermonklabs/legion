@@ -251,6 +251,9 @@ func TestInbox_RC19_AMessageAtTwoNumbersOfAStretchComesOnce(t *testing.T) {
 	w.saysKey(keyG(1), boxHandled)
 	w.acks()
 	w.brings(second)
+	if got, want := w.b.unconfirmed(), []string{keyG(1)}; !slices.Equal(got, want) {
+		t.Errorf("%q go on to the next session while no receipt has the second number, want %q", got, want)
+	}
 	w.names(idG(1), idG(2))
 	w.hears(keyG(1))
 }
@@ -333,6 +336,23 @@ func TestInbox_RC16_APutOffAfterALostConnectionComesOnlyWithAPage(t *testing.T) 
 	w.flags()
 	w.brings(stretchG(1, 1)...)
 	w.hears(keysG(1, 1))
+}
+
+func TestInbox_RI8_WhatAPageBringsAgainReplacesTheTextOfAnOpenMessage(t *testing.T) {
+	t.Parallel()
+	w := newGivenCase(t, 16)
+	w.flags()
+	w.brings(stretchG(1, 1)...)
+	w.reconnect()
+	narrower := againAt(timeG, 1)
+	narrower.Body = "a part is cut out"
+	w.brings(narrower)
+	w.saysKey(keyG(1), boxNotNow)
+	w.after(5 * time.Second)
+	w.hears(keysG(1, 1))
+	if got := w.b.itemAt(keyG(1)).copy.Body; got != narrower.Body {
+		t.Errorf("the host gets the text %q, want %q as the page under the new rights has it", got, narrower.Body)
+	}
 }
 
 func TestInbox_Rule24_WhatIsGivenAgainOfAReplacedSessionEndsWithItsMailbox(t *testing.T) {

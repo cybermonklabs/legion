@@ -3,6 +3,7 @@ package nativeclient_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,6 +60,27 @@ func TestSessionMail_RC10_WhatAnOperatorGivesAgainComesOnce(t *testing.T) {
 			r.host.got(slices.Concat(had, again, []string{"new"}, later)...)
 		})
 	}
+}
+
+func TestSessionMail_RC20_WhatIsHandledAgainHoldsNoCallBack(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "the agent takes 50 ms for each of 150", func(t *testing.T, r *mailRig) {
+		had, isFree := r.hasHandled(150), time.Now()
+		r.host.answersWith(func(g *mailItem) *nativeclient.Answer {
+			if now := time.Now(); isFree.Before(now) {
+				isFree = now
+			}
+			isFree = isFree.Add(50 * time.Millisecond)
+			time.AfterFunc(time.Until(isFree), func() { g.answer(nativeclient.Handled) })
+			return nil
+		})
+		again := r.operatorGives(1_000, 1, 150)
+		after(2 * time.Minute)
+		r.host.got(slices.Concat(had, again)...)
+		if strings.Contains(r.logs.String(), "settled nothing") {
+			t.Error("a call waits since the answers before it settled nothing, and the host has handled a message before each")
+		}
+	})
 }
 
 func TestSessionMail_RC16_AMessageGivenAgainHoldsNoOrdinaryMail(t *testing.T) {
