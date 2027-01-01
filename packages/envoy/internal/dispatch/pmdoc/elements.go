@@ -210,6 +210,7 @@ type DocumentSize struct {
 func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDocumentElements }
 
 func MeasureDocument(markdown string) DocumentSize {
+	countReadBack(len(markdown))
 	size := DocumentSize{Bytes: len(markdown)}
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := []byte(unmarked)

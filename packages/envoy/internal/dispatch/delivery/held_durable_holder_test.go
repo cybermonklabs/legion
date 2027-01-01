@@ -310,8 +310,11 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			}
 		}, `select count(*)::text from merge_window_event_gaps`},
 		{"an issue.deployed event", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			settings := seedDeliverySettings(t, ctx, pool)
 			seedDeployedIssues(t, ctx, pool)
 			seedMergedPullRequest(t, ctx, pool, deliveryRepo, 42, merged, deployedIssue)
+			seedDeployRun(t, ctx, pool, 900, merged.Add(30*time.Minute), merged.Add(time.Hour), DeliveryJobConclusionSuccess)
+			attributeLinearHistory(t, ctx, pool, deliveryRepo, settings.Production())
 		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
 				_, err := recordDeployedEvent(ctx, pool, events.NewBroker(), shippedPullRequest{Repo: deliveryRepo, Number: 42, IssueKey: deployedIssue, RunID: 900, CompletedAt: merged})

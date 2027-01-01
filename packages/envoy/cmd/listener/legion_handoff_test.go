@@ -370,6 +370,25 @@ type handedRepeatAnswer struct {
 	raw       string
 }
 
+func TestAStoredHandOffGivesTheEnvelopeOfItsExactKey(t *testing.T) {
+	t.Parallel()
+	const own = `{"dedupe_key":"own"}`
+	for _, row := range []struct{ name, data, want string }{
+		{"one key", `{"project":"INFRA","envelope":` + own + `}`, own},
+		{"a second key in another case", `{"envelope":` + own + `,"Envelope":{"dedupe_key":"other"}}`, own},
+		{"only a key in another case", `{"Envelope":` + own + `}`, ""},
+		{"a hand-off cut short", `{"envelope":` + own + `,"project":`, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stored, err := handoffCopies{oneStoredMessage{bus.StoredMessage{Data: []byte(row.data)}}}.StoredMessageAt(t.Context(), "", 1)
+			if err != nil || string(stored.Data) != row.want {
+				t.Fatalf("the stored hand-off %s gives the envelope %q, %v, want %q", row.data, stored.Data, err, row.want)
+			}
+		})
+	}
+}
+
 func TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds(t *testing.T) {
 	t.Parallel()
 	const asker, bystander = "ses-asker", "ses-bystander"

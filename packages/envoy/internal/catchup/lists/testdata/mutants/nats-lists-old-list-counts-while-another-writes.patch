@@ -1,0 +1,14 @@
+# nats-lists-old-list-counts-while-another-writes: an old list counts while somebody else finishes its entry.
+# package: ./internal/catchup/lists/
+# must fail: TestAnOldListThatCouldNotBeRenewedIsCounted/somebody_else_takes_the_writing_up
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -73,7 +73,7 @@
+ 	err = k.finish(ctx, c, r, false)
+ 	if errors.Is(err, ErrChanged) {
+ 		if r, err = k.read(ctx, c, r.Session); err == nil && r.Copy.Writing != nil && r.Copy.Writing.Write == id {
+-			err = &TryAgain{Why: "somebody else finishes the list", Err: ErrBeingWritten}
++			err = &TryAgain{Why: "somebody else finishes the list"}
+ 		}
+ 	}
+ 	if err != nil {
