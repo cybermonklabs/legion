@@ -47,6 +47,10 @@
         "string"
       ]
     },
+    "project_lost": {
+      "description": "True for a token that named one project and lost it. Dispatch refuses it everything in a private project and, unlike a token that never named one, every write that belongs to the whole deployment. The lost project is not named. Absent for every other credential, and from a Dispatch older than the field.",
+      "type": "boolean"
+    },
     "project_scope": {
       "type": [
         "null",

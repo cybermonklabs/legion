@@ -6452,6 +6452,21 @@ describe("executeDispatchTool", () => {
       ],
       ["Dispatch refuses every write it makes", "agent-secrets login"],
     ],
+    [
+      "a named token that lost its project is told which writes Dispatch refuses it",
+      {
+        service: "example-org/example-repo/.github/workflows/release.yaml@refs/heads/main",
+        project: null,
+        project_scope: "named",
+        project_lost: true,
+      },
+      false,
+      [
+        "and writes as that service",
+        "Its token lost the project that it named, so Dispatch refuses it every write that belongs to the whole deployment and every write in a private project.",
+      ],
+      ["It names no one project", "may write wherever", "Its token names project"],
+    ],
   ] as const)("dispatch_whoami: %s", async (_, answer, signInRequired, says, never) => {
     const fetchImpl = async (): Promise<Response> =>
       response({

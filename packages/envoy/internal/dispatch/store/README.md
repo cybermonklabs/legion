@@ -1318,7 +1318,7 @@ The command refuses a text that is not the stop that stands.
 
 An agent session that wrote before it had a row in `agent_sessions` gets its project from its earliest entry in `events` that notes one (`Store.PlaceSessions`).
 Only a broker's token of exactly one project notes a project on an entry, so the entry proves what a use of that token would.
-`target_project_keys` proves nothing by itself: it also lists the projects of a person's token and of a token of several projects.
+`target_project_keys` proves nothing by itself: it also lists the projects of a person's token and of a token of several projects, and those that a token has lost.
 Where an entry names no project and its session has no row, only that row could say the project, so the entry's trigger leaves its keys empty until the fill of its table has started (`key_fills.started_at`), and the fill then gives it its keys.
 An entry that is written after the start, by a session that still has no row, belongs to its session alone.
 A message to an agent waits in the same way for the agent's row, because it takes the agent's project where it names none, and the message's events wait for the message.

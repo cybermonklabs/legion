@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/whoami` and `GET /api/v2/me` answer `project_lost: true` for a token that named one
+  project and lost it, and name no lost project. An open event stream, such as a command run's, ends
+  once the broker's answer gives its token other rights than it was admitted with.
+  Dispatch also records the projects that an agent's token has lost. While a project is private, a
+  full member who is not on it does not find an agent whose token named the project and lost it, nor
+  read its conversation.
+time: 2026-12-31T03:30:00Z
+custom:
+    Issue: INFRA-9351

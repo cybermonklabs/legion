@@ -66,6 +66,7 @@ Use a dedicated test database for dev sign-in, because tokens it mints and sign-
 Every answer to a request whose credential resolved carries `Dispatch-Caller`, the caller that credential resolved as: on both versions' routes, on `GET /auth/whoami`, `POST /auth/logout`, the RUM forward, the GitHub link's start and completion and `/api/github/rest/...`, and in the upgrade answer of `/ws/live` and `/ws/doc/{room}`; a `2xx`, a `304`, a refusal after the credential resolved and a keyed write's replay alike, each naming that request's own credential.
 Its value is an RFC 9651 Dictionary whose members are the identity and cut `GET /api/v2/me` answers for the same credential, in that answer's order: `kind`, `person`, `session`, `service`, `project`, `project_scope`, `scopes`, `cut` and `sign_in_required`.
 `member_kind`, the membership of the person the credential acts for, and `admin`, whether the caller's own browser sign-in is authorized to manage members, which `GET /api/v2/me` reads from the request's viewer, are not among them, so the header costs no read of its own.
+`project_lost`, true in that answer for a token that lost the one project it named, is not among them either.
 A member `GET /api/v2/me` answers null is left out.
 A results-only credential omits its configured person from public identity and caller headers, including refusals after resolution; its internal authorization still uses that person.
 A text is an sf-string (`"…"`), or a Display String (`%"…"`) where it is not printable ASCII; `cut` is the text `GET /api/v2/me` answers.

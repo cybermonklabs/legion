@@ -54,9 +54,14 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 
 		readOthersOnIssue = "ses_p_read_anothers_on_an_issue"
 		readOthersDirect  = "ses_q_read_anothers_conversation"
+
+		lostAll  = "ses_r_token_lost_its_list"
+		lostOne  = "ses_s_token_lost_one_of_two"
+		namedAll = "ses_t_named_after_the_whole_loss"
+		namedOne = "ses_u_named_after_one_loss"
 	)
 	readers := []string{readPast, readDirect, readAnswers, readChanges, readAnswersV2, readAsPerson, readOnIssue, ofNobody, readOthersOnIssue, readOthersDirect}
-	agents := append([]string{outsiders, publicOnly, unknown, unrecorded, usedLater, wroteBoth}, readers...)
+	agents := slices.Concat([]string{outsiders, publicOnly, unknown, unrecorded, usedLater, wroteBoth}, readers, []string{lostAll, lostOne, namedAll, namedOne})
 	var ended atomic.Bool
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sessions := []map[string]any{}
@@ -217,6 +222,25 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	}
 	ofPublic, ofPrivate := append([]string{outsiders, publicOnly}, readers...), append([]string{outsiders, publicOnly, usedLater, wroteBoth}, readers...)
 	t.Run("once its credential named the private project", func(t *testing.T) {
+		check(t, "the member", ofPublic, ofPrivate)
+	})
+	for _, loss := range []struct {
+		proven, named string
+		kept          []string
+	}{{lostAll, namedAll, []string{}}, {lostOne, namedOne, []string{publicProject}}} {
+		answer := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+		answer.Session, answer.Person = loss.proven, outsider
+		answer.Projects, answer.IssuedProjects = loss.kept, slices.Concat(loss.kept, []string{privateProject})
+		rig.Broker.Says("token-of-"+loss.proven, answer)
+		testserver.PresentWhoami(t, rig.BrokerTokenRig, rig.Caller, "token-of-"+loss.proven)
+		if err := core.ServerRecordNamedSessionForTest(rig.Served.Server, t.Context(), model.Actor{
+			Owner: new(outsider), Credential: &model.Credential{Projects: loss.kept, LostProjects: []string{privateProject}},
+		}, loss.named); err != nil {
+			t.Fatalf("name %s: %v", loss.named, err)
+		}
+	}
+	ofPrivate = append(ofPrivate, lostAll, lostOne, namedAll, namedOne)
+	t.Run("after the first use of agents whose tokens had lost the private project", func(t *testing.T) {
 		check(t, "the member", ofPublic, ofPrivate)
 	})
 	cut := apitest.DatabaseCut(t, rig.Database)
