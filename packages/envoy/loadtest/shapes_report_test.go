@@ -826,6 +826,33 @@ func TestShapesReportSaysThatNoRecallCheckRan(t *testing.T) {
 	}
 }
 
+func TestShapesReportSaysThatTheCheckComesWithSeedShared(t *testing.T) {
+	const said = "recall check: comes with seed-shared"
+	alone := withRecall(on(testRun{shape: "a", c: shapeAlone, regional: 3000, measures: passingLines()}, testDump1, testCopy, "first", 1), recallNone)
+	root := t.TempDir()
+	sum, err := runShapesReportIn(t, root, []string{"-recall-not-gating", "-no-recall-check"}, alone)
+	if sum.RecallCheck != said || sum.Rehearsal != "" || shapeNamed(t, sum, "a").CountedPasses != 1 {
+		t.Fatalf("shapes.json says %q of the check, rehearsal %q, %d counted passes (run error %v), want %q and the run counted", sum.RecallCheck, sum.Rehearsal, shapeNamed(t, sum, "a").CountedPasses, err, said)
+	}
+	if d := reportDecision(t, filepath.Join(root, "out")); !strings.Contains(d, said) || strings.Contains(d, "rehearsal") || strings.Contains(d, "has given no record") {
+		t.Errorf("the decision is %q, want it to say %q", d, said)
+	}
+	beside := withRecall(on(shared("b", 3000, passingLines()), testDump1, testCopy, "first", 1), recallNone)
+	for name, test := range map[string]struct {
+		flags []string
+		runs  []testRun
+	}{
+		"beside a shared run": {[]string{"-recall-not-gating", "-no-recall-check"}, []testRun{alone, beside}},
+		"of counted runs":     {[]string{"-no-recall-check"}, []testRun{alone}},
+	} {
+		root := t.TempDir()
+		args := append(append([]string{"-out", filepath.Join(root, "out")}, test.flags...), runArgs(t, root, test.runs)...)
+		if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), "-no-recall-check goes with") {
+			t.Errorf("the report %s answered %v, want -no-recall-check refused", name, err)
+		}
+	}
+}
+
 func TestShapesReportTakesASetupStopOnADryRunsRecordAlone(t *testing.T) {
 	stop := func(root string) string {
 		path := filepath.Join(root, "setup-stop.json")
