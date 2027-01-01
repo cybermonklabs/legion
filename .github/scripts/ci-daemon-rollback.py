@@ -104,8 +104,8 @@ WAIT_SECONDS = 84 * 60
 # replayMigrations), and each template those tests make takes one more migration. A change to any file
 # that build reads can break the next release's replay with no migration of its own (#18075's head
 # e5661271: a second template, stopped at an old version, applied 33 of 1). plan selects the template
-# replay for a change to the Go dependency closure of: replayPackages with their tests, read from the
-# checker's own source; each package under TESTPG, the test-database setup; and the checker, which
+# replay for a change to the Go dependency closure of: the packages that REPLAY_PACKAGES names, with their
+# tests; each package under TESTPG, the test-database setup; and the checker, which
 # applies the migrations and which release-check-daemon-rollback.sh builds with `go build`, not Bazel, in
 # a checkout. `go list -deps` closes the set, in each of the base's and the merge's trees, so a file that
 # the merge deletes from the base's closure counts: the replay's packages in the tree git archive writes,
@@ -120,48 +120,15 @@ WAIT_SECONDS = 84 * 60
 # test makes in another way, such as from a walk of the tree or a variable between the literals of a Join,
 # is not held.
 TESTPG = "packages/daemon/internal/testpg/"
-REPLAY_SOURCE = CHECKER + "replay.go"
-# The declarations of the checker that name what the replay builds, read from its Go tokens at the package
-# level, so a comment or a string that holds one is none (Reviewer19718's R3-L1): `const replayModule =
-# "..."`, `const daemon = "..."`, and `var replayPackages = []string{...}`, each element a string literal or
-# replayModule + a string literal. Each string literal holds no escape. Each name must have one such
-# declaration; any other form leaves the closure unknown.
-REPLAY_CONSTANTS = ("replayModule", "daemon")
-# Each other mention of those names in the checker's non-test files must only read it (Reviewer19718's
-# R4-L1 of round 4): one of replayModule or daemon is an operand, and one of replayPackages is `range
-# replayPackages {`, `len(replayPackages)`, or an element `replayPackages[i]` whose address the code does not
-# take, through parentheses or not, that no type follows, and that no assignment or increment follows at the
-# level of the element's statement, before the statement ends. Any other mention leaves the closure unknown:
-# an assignment to it or to an element, a copy into it, a slice of it, its address, a call that takes it
-# whole, or another declaration of the name, such as a local variable or constant, a parameter, a result, a
-# receiver or a type parameter, also of an array type. So does each len of the checker that is not a call
-# of the builtin: a function, a method, a variable or a parameter named len could take the list whole; a
-# method declared as len is none of those. A comment or a string that names one is no mention, and neither
-# is a field or a method of that name, after a dot, but for len.
-REPLAY_PACKAGES_NAME = "replayPackages"
-REPLAY_PACKAGES_TYPE = ["=", "[", "]", "string", "{"]
-GO_NAME = re.compile(r"[^\W\d]\w*")
-# The keywords after which a name is one being declared.
-GO_DECLARE = {"var", "const", "type", "func", "import"}
-# The tokens that start a type after a name, besides a name or a keyword (GO_NAME): a name that a type
-# follows is one being declared, as a parameter, a result, a field or a variable. No operand is followed by
-# one of these in code that go compiles but for a product such as replayPackages[0][1] * 2, which then
-# leaves the closure unknown.
-GO_TYPE_START = {"*", "(", "<-", "..."}
-GO_TOKEN = re.compile(r"""
-    (?P<space>[ \t\r]+)
-  | (?P<newline>\n)
-  | (?P<comment>//[^\n]*|/\*.*?\*/)
-  | (?P<literal>`[^`]*`|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\.?[0-9](?:[eEpP][-+]|[\w.])*)
-  | (?P<name>[^\W\d]\w*)
-  | (?P<operator>\.\.\.|<<=|>>=|&\^=|&&|\|\||<-|\+\+|--|==|!=|<=|>=|:=|<<|>>|&\^|[-+*/%&|^]=|[-+*/%&|^<>=!~()\[\]{},;.:])
-""", re.X | re.S)
-# The tokens after which go ends a statement at a line's end (the Go specification, Semicolons).
-GO_STATEMENT_END = {"break", "continue", "fallthrough", "return", "++", "--", ")", "]", "}"}
-GO_KEYWORDS = {"break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func",
-               "go", "goto", "if", "import", "interface", "map", "package", "range", "return", "select", "struct",
-               "switch", "type", "var"}
-GO_ASSIGNMENT = {"=", ":=", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "&^="}
+# The directory of the daemon's module, where the replay builds (main.go's daemon). CHECKER and TESTPG are
+# below it, so list_faults refuses a merge that moves it.
+DAEMON = "packages/daemon"
+# The packages whose tests the replay builds and runs, which the checker embeds as its replayPackages. Each
+# line that is not blank and does not start with # names a directory of the daemon's module in the form of
+# REPLAY_PACKAGE_LINE, which is replay.go's replayPackageLine. plan lists the closure only when no CHECK path
+# changes, so this file is the same at the base and at the merge.
+REPLAY_PACKAGES = CHECKER + "replay-packages.txt"
+REPLAY_PACKAGE_LINE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*")
 # The build the replay's runner makes, whatever runs plan: ubuntu's amd64 runner with cgo. An empty GOFLAGS
 # is unset to go, which then reads GOFLAGS from its env file (`go env -w`); no runner writes one.
 GO_ENV = {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOFLAGS": ""}
@@ -401,8 +368,9 @@ def pattern_holds(path, directory, patterns, partial=False):
 
 def go_match(pattern, name):
     """Go's filepath.Match on Linux (path/filepath/match.go): whether name matches the shell pattern, each
-    read as the UTF-8 bytes go holds. Raise ValueError where go gives ErrBadPattern, as it does for the whole
-    pattern also when an earlier part fails to match."""
+    read as the UTF-8 bytes go holds. Raise ValueError where go gives ErrBadPattern. After a part that fails
+    to match, also read the rest of the pattern and raise for a malformed part there, as path.Match does and
+    filepath.Match does not: so go_match(element, "") checks a whole element for named_pattern."""
     pattern, name = (text.encode("utf-8", "surrogateescape") for text in (pattern, name))
     while pattern:
         star, chunk, pattern = scan_chunk(pattern)
@@ -580,246 +548,18 @@ def check_out(commit, tree, deadline):
 
 
 def replay_roots(tree):
-    """Return (the directory the replay builds in, the packages it builds as it names them), from the
-    checker's non-test Go files in tree."""
-    checker = os.path.join(tree, CHECKER)
-    found = {name: [] for name in (*REPLAY_CONSTANTS, REPLAY_PACKAGES_NAME)}
-    for name in sorted(os.listdir(checker)):
-        if name.endswith(".go") and not name.endswith("_test.go"):
-            tokens = go_tokens(read_text(os.path.join(checker, name)))
-            depths = bracket_depths(tokens)
-            for declared, value in replay_declarations(tokens, depths):
-                found[declared].append(value)
-            replay_names_read(tokens, depths)
-    for name, values in found.items():
-        if len(values) != 1:
-            raise ClosureError(f"{CHECKER} holds {len(values)} package-level declarations of {name} in the form plan reads, not 1")
-    module = found["replayModule"][0]
-    packages = [(module if prefixed else "") + value for prefixed, value in found[REPLAY_PACKAGES_NAME][0]]
+    """Return (the directory the replay builds in, the packages it builds as `go test -c` names them), from
+    REPLAY_PACKAGES in tree."""
+    packages = []
+    for line in read_text(os.path.join(tree, REPLAY_PACKAGES)).split("\n"):
+        if not line or line.startswith("#"):
+            continue
+        if not REPLAY_PACKAGE_LINE.fullmatch(line):
+            raise ClosureError(f"{REPLAY_PACKAGES} holds {line!r:.200}, not a directory of the daemon's module")
+        packages.append("./" + line)
     if not packages:
-        raise ClosureError(f"{CHECKER}: replayPackages names no package")
-    # replay.go: build = append(build, "./"+strings.TrimPrefix(pkg, replayModule)), in tree/daemon.
-    return found["daemon"][0], ["./" + (pkg[len(module):] if pkg.startswith(module) else pkg) for pkg in packages]
-
-
-def bracket_depths(tokens):
-    """The number of parentheses, brackets and braces open before each of tokens."""
-    depths, depth = [], 0
-    for word in tokens:
-        depths.append(depth)
-        depth += (word in ("(", "[", "{")) - (word in (")", "]", "}"))
-    return depths
-
-
-def plain_string(word):
-    """The value of word when it is a Go string literal in double quotes with no escape, else None."""
-    return word[1:-1] if len(word) >= 2 and word[0] == word[-1] == '"' and "\\" not in word else None
-
-
-def replay_declarations(tokens, depths):
-    """Yield (name, value) for each package-level declaration in tokens in a form that replay_roots reads
-    (REPLAY_CONSTANTS): a constant's string, or the (replayModule starts it, string) of each element of
-    replayPackages. Raise ClosureError for a declaration of replayPackages whose value is not in that form."""
-    for at, word in enumerate(tokens):
-        if depths[at] or tokens[at - 1:at] != [";"] or word not in ("const", "var"):
-            continue
-        name = tokens[at + 1] if at + 1 < len(tokens) else ""
-        if word == "const" and name in REPLAY_CONSTANTS and tokens[at + 2:at + 3] == ["="] and tokens[at + 4:at + 5] == [";"]:
-            value = plain_string(tokens[at + 3])
-            if value is not None and (value or name != "daemon"):
-                yield name, value
-        elif word == "var" and name == REPLAY_PACKAGES_NAME and tokens[at + 2:at + 7] == REPLAY_PACKAGES_TYPE:
-            end = tokens.index("}", at + 7) if "}" in tokens[at + 7:] else len(tokens)
-            if tokens[end + 1:end + 2] != [";"]:
-                raise ClosureError(f"{CHECKER} declares replayPackages in a form plan does not read: "
-                                   f"{' '.join(tokens[at:end + 3])[:200]!r}")
-            # The elements between the braces, each ended by a comma; gofmt ends the last one with a comma too.
-            body = tokens[at + 7:end]
-            elements, element = [], []
-            for token in body + ([","] if body and body[-1] != "," else []):
-                if token != ",":
-                    element.append(token)
-                    continue
-                prefixed = element[:2] == ["replayModule", "+"]
-                value = plain_string(element[-1]) if len(element) == 1 + 2 * prefixed else None
-                if not value:
-                    raise ClosureError(f"{CHECKER}: replayPackages holds {' '.join(element)!r}, not a string literal")
-                elements.append((prefixed, value))
-                element = []
-            yield name, elements
-
-
-def go_tokens(source):
-    """The tokens of source, Go code, without its comments, and with the semicolons that go inserts at the
-    end of a line (GO_STATEMENT_END). Raise ClosureError where source holds no Go token."""
-    tokens, position, ends = [], 0, False
-    while position < len(source):
-        match = GO_TOKEN.match(source, position)
-        if not match:
-            raise ClosureError(f"{CHECKER} holds text that is no Go token: {source[position:position + 40]!r}")
-        position, kind, word = match.end(), match.lastgroup, match[0]
-        if kind in ("newline", "comment") and "\n" in word:
-            if ends:
-                tokens.append(";")
-            ends = False
-        elif kind not in ("space", "comment"):
-            tokens.append(word)
-            ends = kind == "literal" or word in GO_STATEMENT_END or (kind == "name" and word not in GO_KEYWORDS)
-    return tokens
-
-
-def replay_names_read(tokens, depths):
-    """Raise ClosureError unless each mention of replayModule, daemon or replayPackages in tokens, a non-test
-    Go file of the checker, other than its package-level declaration, only reads it, and each len is a call
-    of the builtin (REPLAY_PACKAGES_NAME)."""
-    signatures = signature_tokens(tokens)
-    for at, word in enumerate(tokens):
-        if word != "len" and word != REPLAY_PACKAGES_NAME and word not in REPLAY_CONSTANTS:
-            continue
-        before, after = tokens[at - 1] if at else "", tokens[at + 1] if at + 1 < len(tokens) else ""
-        if before == "." and word != "len":
-            continue
-        declared = before in GO_DECLARE or at in signatures or spec_name(tokens, depths, at) or assigned(tokens, at)
-        if word == "len":
-            read = not declared and before != "." and after == "("
-        elif word in REPLAY_CONSTANTS:
-            read = package_constant(tokens, depths, at) or not (declared or typed(tokens, at))
-        else:
-            read = ((not depths[at] and before == "var" and tokens[at + 1:at + 6] == REPLAY_PACKAGES_TYPE)
-                    or (not declared and ((before == "range" and after == "{")
-                                          or (at >= 2 and tokens[at - 2] == "len" and before == "(" and after == ")")
-                                          or (after == "[" and tokens[at + 2:at + 3] != ["]"] and element_read(tokens, at)))))
-        if not read:
-            raise ClosureError(f"{CHECKER} uses {word} in a form plan does not read: {' '.join(tokens[max(at - 3, 0):at + 8])!r}")
-
-
-def package_constant(tokens, depths, at):
-    """Whether tokens[at] names a package-level constant in the form that replay_declarations reads."""
-    return (not depths[at] and at >= 2 and tokens[at - 2:at] == [";", "const"] and tokens[at + 1:at + 2] == ["="]
-            and at + 2 < len(tokens) and plain_string(tokens[at + 2]) is not None and tokens[at + 3:at + 4] == [";"])
-
-
-def following(tokens, at):
-    """The position of the first token from at on that is outside the indexes that start at at."""
-    while tokens[at:at + 1] == ["["]:
-        depth = 0
-        for at in range(at, len(tokens)):
-            depth += (tokens[at] in ("(", "[", "{")) - (tokens[at] in (")", "]", "}"))
-            if not depth:
-                break
-        at += 1
-    return at
-
-
-def typed(tokens, at):
-    """Whether a type follows the name at tokens[at], after any index of it: the name is one being declared."""
-    after = following(tokens, at + 1)
-    return after < len(tokens) and (GO_NAME.fullmatch(tokens[after]) is not None or tokens[after] in GO_TYPE_START)
-
-
-def assigned(tokens, at):
-    """Whether the name at tokens[at] is one that an assignment or a short variable declaration sets: an
-    assignment follows it, or follows a list of names after it."""
-    after = at + 1
-    while tokens[after:after + 1] == [","] and after + 1 < len(tokens) and GO_NAME.fullmatch(tokens[after + 1]):
-        after += 2
-    return after < len(tokens) and tokens[after] in GO_ASSIGNMENT
-
-
-def spec_name(tokens, depths, at):
-    """Whether tokens[at] is in the names or the type of a var, const or import spec, before its =: a name
-    there is one being declared. The spec starts at its keyword, or in a group of them, after its ( or ;."""
-    depth, spec = depths[at], at - 1
-    while spec >= 0 and depths[spec] >= depth:
-        if depths[spec] == depth:
-            if tokens[spec] in GO_ASSIGNMENT:
-                return False
-            if tokens[spec] in ("var", "const", "import"):
-                return True
-            if tokens[spec] == ";":
-                break
-        spec -= 1
-    while spec >= 0 and depths[spec] >= depth:
-        spec -= 1
-    return spec > 0 and tokens[spec] == "(" and tokens[spec - 1] in ("var", "const", "import")
-
-
-def signature_tokens(tokens):
-    """The positions of the tokens in the receiver, the type parameters, the parameters and the parenthesized
-    results of each func: a function's, a method's, a function literal's or a function type's. A name there
-    is one being declared, or a type."""
-    def close(start):
-        depth = 0
-        for end in range(start, len(tokens)):
-            depth += (tokens[end] in ("(", "[", "{")) - (tokens[end] in (")", "]", "}"))
-            if not depth:
-                return end
-        return len(tokens) - 1
-
-    inside = set()
-    for at, word in enumerate(tokens):
-        if word != "func":
-            continue
-        groups, start = [], at + 1
-        if tokens[start:start + 1] == ["("]:
-            end = close(start)
-            # A method's receiver, then its name and its parameters; else a function literal's parameters.
-            if end + 2 < len(tokens) and GO_NAME.fullmatch(tokens[end + 1]) and tokens[end + 2] == "(":
-                groups.append((start, end))
-                start = end + 2
-        elif start < len(tokens) and GO_NAME.fullmatch(tokens[start]):
-            start += 1
-            if tokens[start:start + 1] == ["["]:
-                end = close(start)
-                groups.append((start, end))
-                start = end + 1
-        # The parameters, then the results when they are in parentheses.
-        for _ in range(2):
-            if tokens[start:start + 1] != ["("]:
-                break
-            end = close(start)
-            groups.append((start, end))
-            start = end + 1
-        for start, end in groups:
-            inside.update(range(start, end + 1))
-    return inside
-
-
-def element_read(tokens, at):
-    """Whether the element of replayPackages that starts at tokens[at] is one its statement only reads."""
-    before = at - 1
-    while before >= 0 and tokens[before] == "(":
-        before -= 1
-    if before >= 0 and tokens[before] == "&":
-        return False
-    depth, end = 0, at + 1
-    # The index, up to its ]: a : in it makes a slice.
-    for end in range(at + 1, len(tokens)):
-        depth += (tokens[end] in ("(", "[", "{")) - (tokens[end] in (")", "]", "}"))
-        if tokens[end] == ":" and depth == 1:
-            return False
-        if not depth:
-            break
-    if depth:
-        return False
-    # A type after the index makes the name a type's, as in a parameter `replayPackages [2]string`
-    # (Reviewer19718's R4-L1 of round 4).
-    if typed(tokens, at):
-        return False
-    # The rest of the statement, at the element's level or outside its parentheses: the ( skipped above
-    # are open (Reviewer19718's R3-L2). A ] or } that closes a bracket or brace around the element ends it:
-    # the element is an index, or in a composite literal or a block, and what the statement assigns is not
-    # it. So does an else: the element was in the header of an if.
-    depth = at - 1 - before
-    for word in tokens[end + 1:]:
-        if depth <= 0 and word in GO_ASSIGNMENT:
-            return False
-        if depth <= 0 and word in (";", "else"):
-            return True
-        depth += (word in ("(", "[", "{")) - (word in (")", "]", "}"))
-        if depth < 0 and word in ("]", "}"):
-            return True
-    return True
+        raise ClosureError(f"{REPLAY_PACKAGES} names no package")
+    return DAEMON, packages
 
 
 def go_values(out, what):
@@ -855,7 +595,7 @@ def replay_closure(tree, checkout, deadline):
     try:
         directory, packages = replay_roots(checkout)
     except (OSError, UnicodeError) as error:
-        raise ClosureError(f"the checker's source cannot be read: {error}") from None
+        raise ClosureError(f"{REPLAY_PACKAGES} cannot be read: {error}") from None
     directories, files, tested, names, scanned = set(), set(), set(), {}, set()
 
     def inside(path, where):
@@ -926,7 +666,7 @@ def replay_closure(tree, checkout, deadline):
                 raise ClosureError(f"go list -m printed a module without a go.mod in the tree: {main!r:.200}")
             files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
 
-    # The replay builds replayPackages with their tests, and with them TESTPG's packages. The release check
+    # The replay builds REPLAY_PACKAGES with their tests, and with them TESTPG's packages. The release check
     # builds the checker, as release-check-daemon-rollback.sh does with `go build`. Neither builds the tests
     # of TESTPG or of the checker.
     checker = [os.path.join(checkout, CHECKER.rstrip("/"))]
@@ -955,9 +695,11 @@ def holds(path, packages, modules, closure):
     closure package, but for its test files and its testdata, which by go's convention only its tests read,
     and the replay runs none of them; or a .gitattributes that git archive applies to such a file, or to a
     file in a directory at or below it that holds a closure package, an embedded file, a named path or a
-    file a named pattern may match (Reviewer19718's fix). go reads no Bazel file. go compiles none of those
-    test files, but it parses the package clause and imports of each: one it cannot parse makes go list
-    fail, and the closure is unknown."""
+    file a named pattern may match (Reviewer19718's fix). go reads no Bazel file: one counts only as a file
+    the closure builds with, a path a Go file names, or a file below one. A pattern does not hold it, as any
+    string with *, ?, [ or a backslash names a pattern, and strings such as NATS's "*" held each Bazel file
+    below their directories (Tester19718's R5-L2). go compiles none of those test files, but it parses the
+    package clause and imports of each: one it cannot parse makes go list fail, and the closure is unknown."""
     if path in closure.files:
         return True
     above = path
@@ -965,11 +707,11 @@ def holds(path, packages, modules, closure):
         if above in closure.reads:
             return True
         above = posixpath.dirname(above)
-    if any(pattern_holds(path, *pattern) for pattern in closure.patterns):
-        return True
     name = posixpath.basename(path)
     if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
         return False
+    if any(pattern_holds(path, *pattern) for pattern in closure.patterns):
+        return True
     above = posixpath.dirname(path)
     while above:
         if above in closure.tested:
