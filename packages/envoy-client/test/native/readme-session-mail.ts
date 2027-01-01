@@ -20,11 +20,12 @@ export interface Store {
 export function openMail(
   opening: Omit<SessionMailOpening, "host" | "start">,
   store: Store,
-  show: (text: string) => Promise<void>
+  show: (text: string) => Promise<void>,
+  handledBefore: readonly string[] | Promise<readonly string[]> = []
 ): SessionMail {
   const mail: SessionMail = openSessionMail({
     ...opening,
-    start: store.start(),
+    start: { ...store.start(), handledBefore },
     host: {
       give: async (item) => {
         const { id, text } = read(item);
