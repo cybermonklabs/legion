@@ -9,6 +9,7 @@ import {
   sleep,
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
+  WRITE_CONFLICT,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -2962,6 +2963,11 @@ describe("DispatchClient waits out Retry-After", () => {
       says: ["outcome is unknown", "is safe"],
       saysNot: ["may or may not have taken effect"],
     },
+    {
+      code: WRITE_CONFLICT,
+      says: ["another write stopped that attempt before it finished", "is safe"],
+      saysNot: ["may or may not have taken effect", "stored"],
+    },
     { code: "DATABASE_BUSY", says: ["may or may not have taken effect"], saysNot: ["is safe"] },
   ])(
     "a keyed POST whose every attempt Dispatch answered 503 $code",
@@ -2992,6 +2998,11 @@ describe("DispatchClient waits out Retry-After", () => {
       code: TRANSACTION_OUTCOME_UNKNOWN,
       says: ["outcome is unknown", "sending it again is safe"],
       saysNot: ["may or may not have taken effect", "Idempotency-Key"],
+    },
+    {
+      code: WRITE_CONFLICT,
+      says: ["another write stopped this one before it finished", "sending it again is safe"],
+      saysNot: ["may or may not have taken effect", "stored", "Idempotency-Key"],
     },
     { code: "DATABASE_BUSY", says: ["may or may not have taken effect"], saysNot: ["is safe"] },
   ])(
