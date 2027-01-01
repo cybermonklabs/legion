@@ -4739,6 +4739,22 @@ describe("what a start gives back", () => {
     }
   );
 
+  test("a topic that another process left on the relay, and that Envoy's next list names, is asked of Envoy by nobody", async () => {
+    const world = new World(
+      follows("alerts", "builds"),
+      native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+    );
+    const { mail } = await world.start();
+    await world.relayRecords().saveFollows({ topics: ["alerts"] });
+    const left = await topicsOf(world);
+    await mail.host.save(news({ list: newer("alerts", "builds") }));
+    expect({
+      left,
+      saved: await topicsOf(world),
+      toAsk: notAtEnvoy(await world.view()),
+    }).toEqual({ left: ["alerts"], saved: ["alerts", "builds"], toAsk: [] });
+  });
+
   test("a topic that is left here and followed on the relay since ends where a person takes it off before Envoy answers", async () => {
     const world = new World(follows("alerts", "builds"));
     const { mail } = await world.start();

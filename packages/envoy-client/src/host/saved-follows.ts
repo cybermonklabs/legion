@@ -184,6 +184,8 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       for (const topic of sets.topics) {
         if (before?.topics.has(topic) === true) continue;
         addedAt.set(topic, record.recordedAt);
+        if (change.native?.list !== undefined)
+          for (const form of formsOf(topic)) leftSinceListed.delete(form);
         const isDated = position?.follows[topic] !== undefined && !timesAtEnd.has(topic);
         if (isAsk(change) && !isDated) askedAt.set(topic, record.recordedAt);
       }
