@@ -33,6 +33,18 @@ type WriteOutcome struct {
 // ErrPublishTimeout means publishing would leave no remaining overall time for a reread.
 var ErrPublishTimeout = errors.New("stores: publish timeout must be positive and less than the remaining overall timeout")
 
+const writeAtMost = 3 * time.Second
+
+// WriteTimeout is how long one write may wait for its answer: at most half of the time that is left, since one without an
+// answer needs a reading after it.
+func WriteTimeout(ctx context.Context) time.Duration {
+	deadline, bounded := ctx.Deadline()
+	if !bounded {
+		return writeAtMost
+	}
+	return min(writeAtMost, time.Until(deadline)/2)
+}
+
 func publishContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err

@@ -86,6 +86,7 @@ ci_merged_head_runs link repositories
 ci_receipt_debts server repositories
 ci_receipt_uncovered open repositories
 ci_reconcile_passes server repositories
+ci_repair_looks server repositories
 ci_repair_needs open repositories
 ci_repair_outbox server repositories
 ci_repair_passes server repositories
@@ -186,6 +187,7 @@ github_read_claims server repositories
 github_reader_proofs server repositories
 github_repository_generations server repositories
 github_repository_visibility server repositories
+github_send_allowances none repositories
 github_snippet_files server repositories
 github_snippet_refs server repositories
 going_events link content

@@ -69,8 +69,8 @@ const shutdownAfterDrain = documentShutdownTimeout + shutdownExitReserve
 
 const httpDrainBeforeDocuments = stopGrace - shutdownAfterDrain
 
-func shutdownGrace(boot bootConfig) time.Duration {
-	return cmp.Or(boot.StopGrace, stopGrace)
+func shutdownGrace(configured time.Duration) time.Duration {
+	return cmp.Or(configured, stopGrace)
 }
 
 func httpDrainWithin(grace time.Duration) time.Duration {
@@ -237,6 +237,12 @@ type shutdownPlan struct {
 	lines         *accesslog.Lines
 }
 
+func (plan shutdownPlan) withTimingDefaults() shutdownPlan {
+	plan.grace = shutdownGrace(plan.grace)
+	plan.httpDrain = cmp.Or(plan.httpDrain, httpDrainWithin(plan.grace))
+	return plan
+}
+
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, serveErr, lost <-chan error, beginStop func(exitDeadline time.Time), plan shutdownPlan) (time.Time, error) {
 	var refused error
 	select {
@@ -245,12 +251,11 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, serveErr,
 		slog.Error("dispatch: this server process no longer shares its signing keys with a live server process", "error", refused)
 		cancel()
 	}
-	grace := cmp.Or(plan.grace, stopGrace)
-	exitDeadline := plan.progress.clock.Now().Add(grace - shutdownExitReserve)
+	plan = plan.withTimingDefaults()
+	exitDeadline := plan.progress.clock.Now().Add(plan.grace - shutdownExitReserve)
 	beginStop(exitDeadline)
 	plan.pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	plan.httpDrain = cmp.Or(plan.httpDrain, httpDrainWithin(grace))
 	shutdown(plan, exitDeadline)
 	closeAccessLines(plan.lines, max(0, min(accessDrainBound, exitDeadline.Sub(plan.progress.clock.Now()))))
 	select {

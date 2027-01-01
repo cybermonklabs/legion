@@ -16,6 +16,7 @@ const backfillMergedWithin = 30 * 24 * time.Hour
 
 type backfillHead struct {
 	repo, sha string
+	open      bool
 }
 
 func (h backfillHead) owner() string {
@@ -23,15 +24,18 @@ func (h backfillHead) owner() string {
 	return strings.ToLower(owner)
 }
 
-const backfillAllHeads = `select repo, head_sha from pull_request_heads where state = 'open'
-	union
-	select f.repo, f.head_sha from pull_request_former_heads f
-		join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
-	union
-	select repo, head_sha from pull_request_heads where state = 'merged' and coalesce(merged_at, event_at) >= $1
-	order by 1, 2`
+const backfillAllHeads = `select repo, head_sha, turn = 1 from (
+		select repo, head_sha, 1 as turn, event_at as at from pull_request_heads where state = 'open'
+		union all
+		select h.repo, h.head_sha, case when i.key is not null and i.closed_at is null then 2 else 3 end, coalesce(h.merged_at, h.event_at)
+			from pull_request_heads h left join issues i on i.key = h.issue_key
+			where h.state = 'merged' and coalesce(h.merged_at, h.event_at) >= $1
+		union all
+		select f.repo, f.head_sha, 4, f.event_at from pull_request_former_heads f
+			join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
+	) heads order by turn, at desc nulls last, repo, head_sha`
 
-const backfillOpenHeads = `select repo, head_sha from pull_request_heads where state = 'open' order by 1, 2`
+const backfillOpenHeads = `select repo, head_sha, true from pull_request_heads where state = 'open' order by 1, 2`
 
 func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool, now time.Time) ([]backfillHead, int, error) {
 	query, args := backfillAllHeads, []any{now.Add(-backfillMergedWithin)}
@@ -44,7 +48,7 @@ func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool,
 	}
 	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (backfillHead, error) {
 		var h backfillHead
-		return h, row.Scan(&h.repo, &h.sha)
+		return h, row.Scan(&h.repo, &h.sha, &h.open)
 	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("list the heads: %w", err)

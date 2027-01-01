@@ -142,6 +142,7 @@ import { Enroll } from "./features/signin/Enroll";
 import { ENROLL_PATH } from "./features/signin/enroll-path";
 import { PasskeySignIn } from "./features/signin/PasskeySignIn";
 import { ShellMessagePage } from "./features/signin/ShellMessagePage";
+import { resetQuotes } from "./features/threads/quote-reply";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
@@ -1248,10 +1249,29 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   if (who !== login) void same(() => askSignInAgain(queryClient));
 }
 
+function shownLogin(queryClient: QueryClient): string | null | undefined {
+  const whoAmI = queryClient.getQueryState(whoAmIQuery().queryKey);
+  return isUnauthorized(whoAmI?.error) ? null : whoAmI?.data?.login;
+}
+
+function followingSignIns(queryClient: QueryClient): (login: string | null) => void {
+  let asked: string | null | undefined;
+  return (login) => {
+    if (login === asked) return;
+    const same = asked === undefined && login === shownLogin(queryClient);
+    asked = login;
+    const ask = () => askSignInAgain(queryClient);
+    void (same ? readingAs(backgroundRead(), ask) : ask()).finally(() => {
+      if (asked === login) asked = undefined;
+    });
+  };
+}
+
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
   const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
+  const login = signedOut ? undefined : whoAmI.data?.login;
   useEffect(() => {
     if (!signedOut) return;
     setGitHubSnippetReader("");
@@ -1260,16 +1280,18 @@ export function AuthGate(): ReactNode {
   useEffect(
     () =>
       writesOf(queryClient).onSignedOut((person) => {
+        if (person === login) resetQuotes();
         setGitHubSnippetReader("");
         liveViewsSignedOut(queryClient, person);
         draftStoresSignedOut(queryClient, person);
       }),
-    [queryClient]
+    [login, queryClient]
   );
-  const login = signedOut ? undefined : whoAmI.data?.login;
   const known = signedOut || whoAmI.data !== undefined;
   useLayoutEffect(() => {
-    if (known) identifyBrowserUser(login);
+    if (!known) return;
+    resetQuotes();
+    identifyBrowserUser(login);
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
@@ -1289,9 +1311,8 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({
-      changed: () => void readingAs(backgroundRead(), () => askSignInAgain(queryClient)),
-      holderGone: (gone) =>
-        void readingAs(backgroundRead(), () => heldWritesOfGoneHolder(queryClient, gone)),
+      changed: followingSignIns(queryClient),
+      holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       signedOut: (signedOut) => {
         writes.dropLogin(signedOut);
         identifyBrowserUser(undefined, signedOut);

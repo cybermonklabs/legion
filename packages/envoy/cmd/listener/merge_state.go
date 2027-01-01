@@ -147,6 +147,28 @@ func (s *mergeStateReadiness) open(ctx context.Context, listener *mergestate.Lis
 	}
 }
 
+func (s *mergeStateReadiness) startPushes(ctx context.Context, client mergestate.Watched) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-s.opened
+		listener := s.listener.Load()
+		if listener == nil {
+			return
+		}
+		watching, stopWatching := context.WithCancel(context.WithoutCancel(ctx))
+		watched := make(chan struct{})
+		go func() {
+			defer close(watched)
+			listener.WatchPushes(watching, client)
+		}()
+		listener.RunPushes(ctx)
+		stopWatching()
+		<-watched
+	}()
+	return done
+}
+
 func (s *mergeStateReadiness) run(ctx context.Context, logger *slog.Logger) {
 	select {
 	case <-ctx.Done():
