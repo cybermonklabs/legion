@@ -166,16 +166,22 @@ func heldAttributes(nodes []graphstore.Node) map[string]AttributeAttributes {
 	return held
 }
 
+var attributesOfType = `
+	select from_id from (
+		` + graphstore.CurrentTupleRead(`t.from_id`, `t.from_id, t.asserted`,
+	`t.from_kind = $1 and t.to_kind = $2 and t.to_id = $3 and t.kind = $4`) + `
+	) newest
+	where asserted
+	order by from_id`
+
 func typeAttributes(ctx context.Context, q store.Queryer, name string, held map[string]AttributeAttributes) (pmdoc.BlockAttributes, error) {
-	tuples, err := graphstore.CurrentIn(ctx, q, KindSupertag, name, []string{TupleAttributeOf})
+	rows, err := q.Query(ctx, attributesOfType, KindAttribute, KindSupertag, name, TupleAttributeOf)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the attributes of the block type %s: %w", name, err)
 	}
-	var tied []string
-	for _, tuple := range tuples {
-		if tuple.FromKind == KindAttribute {
-			tied = append(tied, tuple.FromID)
-		}
+	tied, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the attributes of the block type %s: %w", name, err)
 	}
 	ordered := orderedAttributes(tied, held)
 	declared := make(pmdoc.BlockAttributes, len(ordered))

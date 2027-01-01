@@ -5,8 +5,9 @@ package store
 // stored answers an actor that names nobody, so that no read of it fails.
 //
 // The function it calls answers for any event, so take it only in the output of a select that reads the row with the
-// reader's rights, never in a condition of that select. A row policy cannot take it: a login that may not run the
-// function reads the table under the policy as well.
+// reader's rights, never in a condition of that select. Only the request role and the tables' owner may run the
+// function, and PostgreSQL asks for that right before it reads a row. So a read that the read role dispatch_reader
+// makes, as a command that an operator runs does, names the columns it needs and not the writer.
 func TupleWriterSQL(alias string) string {
 	return `coalesce(` + alias + `.who, public.dispatch_event_actor(` + alias + `.source_event), '{}')`
 }
