@@ -15,10 +15,13 @@ import (
 	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
+	"github.com/sjawhar/envoy/internal/codegraphbases/sourcetarget"
 )
 
 const forkReleases = "https://github.com/sjawhar/codegraph/releases/download"
 const parentRegionTimeout = 2 * time.Minute
+const targetReadTimeout = 30 * time.Second
+const targetRecordTimeout = time.Minute
 
 type jobStorage struct {
 	store        *codegraphbases.Store
@@ -33,6 +36,7 @@ type preparedBuild struct {
 	generation *codegraphbases.PreparedGeneration
 	entry      codegraphbases.Entry
 	trace      string
+	skipped    bool
 }
 
 func (b jobStorage) operations(kind jobspec.Kind, generation, jobName, podUID string) jobOperations {
@@ -76,27 +80,109 @@ func (b jobStorage) fetch(ctx context.Context) (int64, error) {
 		BrokerProfile: b.request.BrokerProfile,
 		RepositoryID:  b.request.RepositoryID,
 	}
-	var bytes int64
 	if b.request.Bundle != nil {
 		input.BundlePath = filepath.Join(b.scratch, "source.bundle")
-		var err error
-		bytes, err = b.stageSourceBundle(ctx, input.BundlePath)
+		bytes, err := b.stageSourceBundle(ctx, input.BundlePath)
 		if err != nil {
 			return bytes, err
 		}
-	} else {
-		if err := b.job.phase(ctx, "resolve-source", func() error {
-			resolved, err := ResolveSource(ctx, input)
-			if err == nil {
-				b.job.sourceResolution = &resolved
-				input.Repo = resolved.ResolvedName
-			}
-			return err
-		}); err != nil {
+		return bytes, CheckoutSource(ctx, input)
+	}
+	targeted := b.job.kind == jobspec.Full || b.job.kind == jobspec.Update
+	if targeted {
+		recorded, err := b.readTarget(ctx)
+		if err != nil {
 			return 0, err
 		}
+		input.Commit = cmp.Or(recorded, input.Commit)
 	}
-	return bytes, CheckoutSource(ctx, input)
+	if err := b.job.phase(ctx, "resolve-source", func() error {
+		resolved, err := ResolveSource(ctx, input)
+		if err == nil {
+			b.job.sourceResolution = &resolved
+			input.Repo = resolved.ResolvedName
+		}
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	if input.Commit != "" || !targeted {
+		return 0, CheckoutSource(ctx, input)
+	}
+	return 0, b.recordTarget(ctx, input)
+}
+
+func (b jobStorage) readTarget(ctx context.Context) (string, error) {
+	pair := b.request.ProductionBuckets
+	if b.request.Test {
+		pair = b.request.TestBuckets
+	}
+	readCtx, cancel := context.WithTimeout(ctx, targetReadTimeout)
+	defer cancel()
+	record, found, err := sourcetarget.Read(readCtx, b.store, pair, b.request.Repo, b.request.RepositoryID, b.request.Engine.Hash, b.request.Run)
+	if err != nil {
+		return "", &typedReason{reason: "the run's target record could not be read", err: err}
+	}
+	if !found {
+		return "", nil
+	}
+	if record.DefaultBranch != b.request.DefaultBranch {
+		return "", fmt.Errorf("run %s recorded target %s on branch %q, not on the run's branch %q", b.request.Run, record.Commit, record.DefaultBranch, b.request.DefaultBranch)
+	}
+	if b.request.Commit != "" && b.request.Commit != record.Commit {
+		return "", fmt.Errorf("the request names commit %s, but run %s recorded target %s", b.request.Commit, b.request.Run, record.Commit)
+	}
+	b.job.result.TargetCommit = record.Commit
+	return record.Commit, nil
+}
+
+func (b jobStorage) recordTarget(ctx context.Context, input SourceInputs) error {
+	tip, err := checkoutBranch(ctx, input, b.request.DefaultBranch)
+	if err != nil {
+		return err
+	}
+	recordCtx, cancel := context.WithTimeout(ctx, targetRecordTimeout)
+	defer cancel()
+	held, err := sourcetarget.Record(recordCtx, b.store, b.request.Buckets, b.request.Repo, b.request.Engine.Hash, sourcetarget.Target{
+		Commit: tip, DefaultBranch: b.request.DefaultBranch, RepositoryID: b.request.RepositoryID, Run: b.request.Run,
+		Job: b.job.result.Job, PodUID: b.job.result.PodUID, RecordedAt: b.job.now().UTC(),
+	})
+	if err != nil {
+		return &typedReason{reason: "the run's target record could not be written", err: err}
+	}
+	if held.DefaultBranch != b.request.DefaultBranch {
+		return fmt.Errorf("run %s recorded target %s on branch %q, not on the run's branch %q", b.request.Run, held.Commit, held.DefaultBranch, b.request.DefaultBranch)
+	}
+	b.job.result.TargetCommit = held.Commit
+	if held.Commit == tip {
+		return nil
+	}
+	fmt.Fprintf(b.stderr, "run %s already recorded target %s; building it, not the fetched tip %s\n", b.request.Run, held.Commit, tip)
+	if err := os.RemoveAll(input.Dir); err != nil {
+		return err
+	}
+	input.Commit = held.Commit
+	return CheckoutSource(ctx, input)
+}
+
+func (b jobStorage) newestNamesTarget(ctx context.Context, target string) bool {
+	regions := b.request.Buckets.Regions()
+	if len(regions) == 0 {
+		return false
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	indexes, err := b.store.ReadRepositoryIndexes(readCtx, b.request.Buckets, b.request.Repo, b.request.RepositoryID, b.request.Engine.Hash)
+	if err != nil {
+		return false
+	}
+	for _, region := range regions {
+		entry, err := b.store.NewestUsable(readCtx, b.request.Buckets[region], b.request.Repo, b.request.RepositoryID, indexes)
+		if err != nil || entry.Commit != target {
+			return false
+		}
+	}
+	return true
 }
 
 type parentCandidate struct {
@@ -274,22 +360,37 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 		}
 		return preparedBuild{}, err
 	}
-	var tree string
+	var tree, target string
 	if err := j.phase(ctx, "fetch", func() error {
 		bytes, err := b.fetch(ctx)
 		j.result.Bytes += bytes
 		if err != nil {
 			return err
 		}
-		tree, err = sourceTree(ctx, filepath.Join(b.scratch, "source"), b.request.Commit)
+		target = cmp.Or(j.result.TargetCommit, b.request.Commit)
+		j.result.TargetCommit = target
+		tree, err = sourceTree(ctx, filepath.Join(b.scratch, "source"), target)
 		return err
 	}); err != nil {
 		return preparedBuild{}, err
 	}
+	if b.request.Bundle == nil {
+		skip := false
+		if err := j.phase(ctx, "index", func() error {
+			skip = b.newestNamesTarget(ctx, target)
+			return nil
+		}); err != nil {
+			return preparedBuild{}, err
+		}
+		if skip {
+			fmt.Fprintf(b.stderr, "the newest usable entry in each bucket names target %s: skipped\n", target)
+			return preparedBuild{skipped: true}, nil
+		}
+	}
 
 	input := BuildInputs{
 		Store: filepath.Join(b.scratch, "store"), Repo: b.request.Repo, Branch: b.request.DefaultBranch,
-		SourceClone: filepath.Join(b.scratch, "source"), Commit: b.request.Commit, Generation: generation,
+		SourceClone: filepath.Join(b.scratch, "source"), Commit: target, Generation: generation,
 		RepositoryID: b.request.RepositoryID, observePhase: j.recordEnginePhase,
 		observeMemoryBound: func(bound memoryBound) {
 			fmt.Fprintln(b.stderr, bound)

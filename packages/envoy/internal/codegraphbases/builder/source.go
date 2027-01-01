@@ -56,18 +56,30 @@ func sourceRepositoryIdentity(repo string, id int64) (string, error) {
 // CheckoutSource creates a depth-one checkout. For a bundle, Git needs the
 // shallow boundary that the original checkout kept outside the bundle.
 func CheckoutSource(ctx context.Context, in SourceInputs) error {
+	_, err := checkoutSource(ctx, in, "")
+	return err
+}
+
+func checkoutBranch(ctx context.Context, in SourceInputs, branch string) (string, error) {
+	if branch == "" || in.Commit != "" || in.BundlePath != "" {
+		return "", errors.New("a branch checkout needs a branch and no commit or source bundle")
+	}
+	return checkoutSource(ctx, in, branch)
+}
+
+func checkoutSource(ctx context.Context, in SourceInputs, branch string) (string, error) {
 	repo, err := sourceRepositoryIdentity(in.Repo, in.RepositoryID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if !commitID.MatchString(in.Commit) || !filepath.IsAbs(in.Dir) || (in.BundlePath != "" && !filepath.IsAbs(in.BundlePath)) {
-		return errors.New("source requires a full commit, an absolute checkout path and, if supplied, an absolute bundle path")
+	if (branch == "" && !commitID.MatchString(in.Commit)) || !filepath.IsAbs(in.Dir) || (in.BundlePath != "" && !filepath.IsAbs(in.BundlePath)) {
+		return "", errors.New("source requires a full commit, an absolute checkout path and, if supplied, an absolute bundle path")
 	}
 	if err := validateBrokerProfile(in.BrokerProfile); err != nil {
-		return err
+		return "", err
 	}
 	if err := os.Mkdir(in.Dir, 0700); err != nil {
-		return fmt.Errorf("create source checkout: %w", err)
+		return "", fmt.Errorf("create source checkout: %w", err)
 	}
 	ready := false
 	defer func() {
@@ -77,7 +89,7 @@ func CheckoutSource(ctx context.Context, in SourceInputs) error {
 	}()
 	private, err := os.MkdirTemp(filepath.Dir(in.Dir), ".source-identity-")
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer os.RemoveAll(private)
 
@@ -91,15 +103,15 @@ func CheckoutSource(ctx context.Context, in SourceInputs) error {
 		return sourceGit(ctx, env, private, in.Dir, args...)
 	}
 	if _, err := git("init", "--quiet", "--template=", "--object-format=sha1"); err != nil {
-		return err
+		return "", err
 	}
 	if _, err := git("remote", "add", "origin", "https://"+in.Repo); err != nil {
-		return err
+		return "", err
 	}
 	if in.BundlePath != "" {
 		heads, err := git("bundle", "list-heads", in.BundlePath)
 		if err != nil {
-			return err
+			return "", err
 		}
 		var ref string
 		for line := range strings.SplitSeq(heads, "\n") {
@@ -109,40 +121,54 @@ func CheckoutSource(ctx context.Context, in SourceInputs) error {
 			}
 		}
 		if ref == "" {
-			return errors.New("source bundle does not advertise the requested commit")
+			return "", errors.New("source bundle does not advertise the requested commit")
 		}
 		shallow, err := git("rev-parse", "--path-format=absolute", "--git-path", "shallow")
 		if err != nil {
-			return err
+			return "", err
 		}
 		if err := os.WriteFile(shallow, []byte(in.Commit+"\n"), 0600); err != nil {
-			return fmt.Errorf("write bundle shallow boundary: %w", err)
+			return "", fmt.Errorf("write bundle shallow boundary: %w", err)
 		}
 		if _, err := git("fetch", "--quiet", "--no-tags", "--", in.BundlePath, ref); err != nil {
-			return err
+			return "", err
 		}
 	} else {
-		fetch := []string{"fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--depth=1", "--", "origin", in.Commit}
+		ref := in.Commit
+		if branch != "" {
+			ref = "refs/heads/" + branch
+			if _, err := git("check-ref-format", ref); err != nil {
+				return "", errors.New("the default branch is not a valid Git branch name")
+			}
+		}
+		fetch := []string{"fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--depth=1", "--", "origin", ref}
 		if in.BrokerURL == "" {
 			if _, err := git(fetch...); err != nil {
-				return err
+				return "", err
 			}
 		} else if err := fetchWithBroker(ctx, in.BrokerURL, repo, private, in.Dir, env, fetch); err != nil {
-			return err
+			return "", err
 		}
 	}
 	fetched, err := git("rev-parse", "--verify", "FETCH_HEAD^{commit}")
 	if err != nil {
-		return err
+		return "", err
 	}
-	if fetched != in.Commit {
-		return fmt.Errorf("source fetched commit %s, expected %s", fetched, in.Commit)
+	want := in.Commit
+	if branch != "" {
+		if !commitID.MatchString(fetched) {
+			return "", errors.New("the default branch fetch returned no full commit")
+		}
+		want = fetched
 	}
-	if _, err := git("checkout", "--quiet", "--detach", in.Commit); err != nil {
-		return err
+	if fetched != want {
+		return "", fmt.Errorf("source fetched commit %s, expected %s", fetched, want)
+	}
+	if _, err := git("checkout", "--quiet", "--detach", want); err != nil {
+		return "", err
 	}
 	ready = true
-	return nil
+	return want, nil
 }
 
 func sourceTree(ctx context.Context, dir, commit string) (string, error) {

@@ -28,6 +28,8 @@ type SourceResolution struct {
 }
 
 // ResolveSource reads the current GitHub name of the sealed repository ID before direct Git fetch.
+// The commit is empty when the Job's branch fetch will decide the run's target; the resolution
+// then binds the repository ID alone.
 func ResolveSource(ctx context.Context, in SourceInputs) (SourceResolution, error) {
 	if in.BundlePath != "" {
 		return SourceResolution{}, errors.New("staged source bundles do not use GitHub source resolution")
@@ -36,8 +38,8 @@ func ResolveSource(ctx context.Context, in SourceInputs) (SourceResolution, erro
 	if err != nil {
 		return SourceResolution{}, err
 	}
-	if !commitID.MatchString(in.Commit) {
-		return SourceResolution{}, errors.New("source resolution requires a full commit")
+	if in.Commit != "" && !commitID.MatchString(in.Commit) {
+		return SourceResolution{}, errors.New("source resolution requires a full commit or none")
 	}
 	if err := validateBrokerProfile(in.BrokerProfile); err != nil {
 		return SourceResolution{}, err
@@ -59,9 +61,12 @@ func resolveSourceWithBroker(ctx context.Context, in SourceInputs, repo string) 
 	}
 	defer os.RemoveAll(private)
 
+	child := []string{self, "build", "resolve-source", strconv.FormatInt(in.RepositoryID, 10)}
+	if in.Commit != "" {
+		child = append(child, in.Commit)
+	}
 	cmd, err := sourceBrokerCommand(ctx, in.BrokerURL, repo, private,
-		"Resolve the requested repository ID for a CodeGraph base Job", builderProcessEnv(private),
-		self, "build", "resolve-source", strconv.FormatInt(in.RepositoryID, 10), in.Commit)
+		"Resolve the requested repository ID for a CodeGraph base Job", builderProcessEnv(private), child...)
 	if err != nil {
 		return SourceResolution{}, err
 	}
@@ -91,9 +96,10 @@ func resolveSourceWithBroker(ctx context.Context, in SourceInputs, repo string) 
 }
 
 // ResolveSourceInBroker runs the hidden lookup command in the broker's Airlock environment.
+// An empty commit resolves the repository ID before the Job's branch fetch.
 func ResolveSourceInBroker(ctx context.Context, id int64, commit string, out io.Writer) error {
-	if id <= 0 || !commitID.MatchString(commit) {
-		return errors.New("source lookup requires a positive repository ID and a full commit")
+	if id <= 0 || (commit != "" && !commitID.MatchString(commit)) {
+		return errors.New("source lookup requires a positive repository ID and a full commit or none")
 	}
 	resolution, err := lookupSourceInAirlock(ctx, id, commit)
 	enc := json.NewEncoder(out)

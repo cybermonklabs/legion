@@ -325,6 +325,9 @@ func (j *buildJob) publishRegions(ctx context.Context, regions []string, lists m
 		if j.kind == jobspec.List {
 			return regionOutcome{list: list.phase, result: codegraphbases.BucketResult{Result: "ok"}}
 		}
+		if prepared.skipped {
+			return regionOutcome{list: list.phase, result: codegraphbases.BucketResult{Result: "skipped"}}
+		}
 		var result codegraphbases.BucketResult
 		var bytes int64
 		phase, err := j.observePhase(ctx, string(j.kind)+"-"+region, func() (int64, error) {

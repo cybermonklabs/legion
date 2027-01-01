@@ -119,6 +119,7 @@ type RunResult struct {
 	Phases                   []RunPhase              `json:"phases"`
 	Bytes                    int64                   `json:"bytes"`
 	Reason                   string                  `json:"reason"`
+	TargetCommit             string                  `json:"targetCommit,omitempty"`
 }
 
 // ListRunResult records one pod's publication of a tenant-wide source list.

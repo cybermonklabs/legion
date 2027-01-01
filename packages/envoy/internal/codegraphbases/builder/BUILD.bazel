@@ -28,6 +28,7 @@ go_library(
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/codegraphbases",
         "//packages/envoy/internal/codegraphbases/jobspec",
+        "//packages/envoy/internal/codegraphbases/sourcetarget",
         "//packages/envoy/internal/codegraphbases/testguard",
         "//packages/envoy/internal/procgroup",
         "@com_github_google_uuid//:uuid",
