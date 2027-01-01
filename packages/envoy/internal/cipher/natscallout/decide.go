@@ -121,7 +121,7 @@ type Decision struct {
 	// same, on natsgrant.Operator's grant of no phase, for the log.
 	HoldUnknown error
 	// The operator keeps its own limit, and topology's tool does not reconnect.
-	// Neither gets a drawn length.
+	// Neither gets a drawn length, but the operator's hold probe gets one, as every other service.
 	Drawn bool
 	// Account is the account the user is placed in: the one the layout step of the request's server
 	// places it in, the system account for the hold's census user and the connection-cut login, and ""
@@ -765,9 +765,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return Decision{}, refuse(labelServiceEnded, "service ended: the operator has ended this pod, or the tokens of this account up to this one")
 	}
 	records := serviceRecords(caller.Account.Address, caller.Pod)
-	// The probe signs in with the operator's token, and its refusal in a hold is the hold's evidence
-	// that every other client is refused, so it is decided as they are.
-	if entry.Kind == config.NATSOperator && req.User != natscred.HoldProbeUser {
+	if decidedByPhase(*entry, req.User) {
 		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry, req.Received)
 		if err != nil {
 			return Decision{}, err
@@ -801,6 +799,12 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	decision := serviceDecision(*entry, req.User, grant, layout)
 	decision.Expires, decision.Labels = caller.Expiry, labels
 	return outsideTheHold(ctx, deps, decision)
+}
+
+func decidedByPhase(entry config.NATSService, user string) bool {
+	// The probe signs in with the operator's token, and its refusal in a hold is the hold's evidence
+	// that every other client is refused, so it is decided as they are.
+	return entry.Kind == config.NATSOperator && user != natscred.HoldProbeUser
 }
 
 const endLimit = 200 * time.Millisecond

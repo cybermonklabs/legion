@@ -98,11 +98,6 @@ func (s fileKeys) publish(ctx context.Context, path string, value []byte) (writt
 	return true, nil
 }
 
-func (s fileKeys) First(ctx context.Context, name string) ([]byte, error) {
-	_, value, err := s.Current(ctx, name)
-	return value, err
-}
-
 // annotationsFile holds the nth write of the annotations of the key at path. The number is the
 // write's etag, so publish refuses a write whose etag another write already followed.
 func annotationsFile(path string, n int) string { return fmt.Sprintf("%s.annotations.%d", path, n) }

@@ -255,21 +255,6 @@ func (s *gcpStore) Put(ctx context.Context, name string, value []byte) (string, 
 	return number, nil
 }
 
-func (s *gcpStore) First(ctx context.Context, name string) ([]byte, error) {
-	if err := gcpName(name); err != nil {
-		return nil, err
-	}
-	first := name + "/versions/1"
-	read, err := s.client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: first})
-	switch status.Code(err) {
-	case codes.OK:
-		return read.GetPayload().GetData(), nil
-	case codes.NotFound:
-		return nil, notServed{failed("access-secret-version", first, err)}
-	}
-	return nil, failed("access-secret-version", first, err)
-}
-
 func (s *gcpStore) Annotations(ctx context.Context, name string) (Annotations, error) {
 	if err := gcpName(name); err != nil {
 		return Annotations{}, err

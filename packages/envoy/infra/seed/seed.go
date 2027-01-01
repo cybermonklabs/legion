@@ -70,9 +70,6 @@ type Annotations struct {
 // to read a version's value.
 type AnnotatedStore interface {
 	Store
-	// First answers the value of version 1, read by its number, or ErrNotServed when the secret has
-	// none. A version 1 that is disabled or destroyed is another error.
-	First(ctx context.Context, name string) (value []byte, err error)
 	// Annotations reads the secret's annotations, or answers ErrNotAdmitted.
 	Annotations(ctx context.Context, name string) (Annotations, error)
 	// SetAnnotations replaces every annotation of the secret with a.Values, and is refused when the

@@ -25,13 +25,15 @@ const (
 	// (https://docs.cloud.google.com/iam/docs/access-change-propagation).
 	keygenAdmissionEvery = 15 * time.Second
 	keygenAdmissionBound = 10 * time.Minute
+
+	keygenOnceMore = "when both runs have ended, run hold keygen again: only its exit 0 says that the served key is the recorded one"
 )
 
 // keygen makes the operator's hold signing key: an Ed25519 pair, whose private half, the seed as
 // unpadded base64url, it adds as the secret's first version once the public half is recorded as the
-// secret's PublicKeyAnnotation. It prints the public half alone. Where version 1 is the recorded
-// half's key it writes nothing and succeeds, so a run whose add had no answer is run again. Where it
-// is not, or no half is recorded, it writes nothing and fails.
+// secret's PublicKeyAnnotation. It prints the public half alone. Where the served version, which
+// signingKey signs with, is the recorded half's key it writes nothing and succeeds, so a run whose add
+// had no answer is run again. Where it is not, or no half is recorded, it writes nothing and fails.
 //
 // Its first call alone is tried again while the store does not admit the identity
 // (seed.ErrNotAdmitted), as before a new grant applies.
@@ -65,12 +67,12 @@ func keygen(ctx context.Context, store KeyStore, secret string, stdout, stderr i
 
 // makeKey is keygen on a store that admits it, whose secret's annotations read as held.
 func makeKey(ctx context.Context, store KeyStore, secret string, held seed.Annotations, stdout, stderr io.Writer) error {
-	existing, err := store.First(ctx, secret)
+	served, existing, err := store.Current(ctx, secret)
 	if err == nil {
-		return matchKey(secret, held.Values[PublicKeyAnnotation], existing, stdout, stderr)
+		return matchKey(secret, served, held.Values[PublicKeyAnnotation], existing, stdout, stderr)
 	}
 	if !errors.Is(err, seed.ErrNotServed) {
-		return fmt.Errorf("read version 1 of %s: %w; nothing was written", secret, err)
+		return fmt.Errorf("read the served version of %s: %w; nothing was written", secret, err)
 	}
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -89,26 +91,30 @@ func makeKey(ctx context.Context, store KeyStore, secret string, held seed.Annot
 		return err
 	}
 	version, err := store.Put(ctx, secret, value)
+	if err != nil && version != "" && version != "1" {
+		// err advises `seed generate`, whose secret records no public half.
+		return fmt.Errorf("version %s of %s was written, not version 1: another hold keygen added its key first; %s", version, secret, keygenOnceMore)
+	}
 	if err != nil {
 		return fmt.Errorf("add the signing key to %s: %w", secret, err)
 	}
-	// Two runs at once can each find no version 1, and the later record then names a key that is not
-	// version 1.
+	// Two runs at once can each find no version, and the later record then names a key that is not
+	// the served one.
 	after, err := store.Annotations(ctx, secret)
 	if err != nil {
 		return fmt.Errorf("version %s of %s was written, but its recorded public half could not be read back: %w; run hold keygen again", version, secret, err)
 	}
 	if after.Values[PublicKeyAnnotation] != half {
-		return fmt.Errorf("version %s of %s was written, but another hold keygen recorded another key's public half since; repair the secret by hand before anything is signed with it", version, secret)
+		return fmt.Errorf("version %s of %s was written, but another hold keygen recorded another key's public half since; %s", version, secret, keygenOnceMore)
 	}
 	fmt.Fprintf(stderr, "envoy-infra hold keygen: recorded the public half on %s and wrote version %s; the public half is on standard output\n", secret, version)
 	return nil
 }
 
-// matchKey succeeds, and prints the public half, only where existing, secret's version 1, is the
-// key whose public half is recorded.
-func matchKey(secret, recorded string, existing []byte, stdout, stderr io.Writer) error {
-	key, err := parseSigningKey(secret+"'s version 1", existing)
+// matchKey succeeds, and prints the public half, only where existing, the version that secret
+// serves, is the key whose public half is recorded.
+func matchKey(secret, version, recorded string, existing []byte, stdout, stderr io.Writer) error {
+	key, err := parseSigningKey(secret+"'s served version", existing)
 	if err != nil {
 		return fmt.Errorf("%w; nothing was written", err)
 	}
@@ -117,14 +123,14 @@ func matchKey(secret, recorded string, existing []byte, stdout, stderr io.Writer
 	switch recorded {
 	case half:
 	case "":
-		return fmt.Errorf("%s holds version 1, and its annotation %s records no public half; nothing was written", secret, PublicKeyAnnotation)
+		return fmt.Errorf("%s serves version %s, and its annotation %s records no public half; nothing was written", secret, version, PublicKeyAnnotation)
 	default:
-		return fmt.Errorf("%s holds version 1, and its annotation %s records another key's public half; nothing was written", secret, PublicKeyAnnotation)
+		return fmt.Errorf("%s serves version %s, and its annotation %s records another key's public half; nothing was written", secret, version, PublicKeyAnnotation)
 	}
 	if _, err := fmt.Fprintln(stdout, half); err != nil {
 		return fmt.Errorf("print the public half of %s: %w; nothing was written", secret, err)
 	}
-	fmt.Fprintf(stderr, "envoy-infra hold keygen: version 1 of %s is the recorded public half's key, so nothing was written; the public half is on standard output\n", secret)
+	fmt.Fprintf(stderr, "envoy-infra hold keygen: version %s of %s is the recorded public half's key, so nothing was written; the public half is on standard output\n", version, secret)
 	return nil
 }
 

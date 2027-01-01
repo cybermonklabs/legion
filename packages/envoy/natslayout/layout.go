@@ -339,8 +339,3 @@ func OperatorUsers() []string {
 	}
 	return users
 }
-
-var operatorUsers = OperatorUsers()
-
-// IsOperatorUser reports whether user is the operator user of a store account of a declared step.
-func IsOperatorUser(user string) bool { return slices.Contains(operatorUsers, user) }

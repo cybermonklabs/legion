@@ -279,7 +279,7 @@ They set no local admission timer, but still bound a NATS user's protocol expiry
 The NATS auth service also ends each user it admits at most 900 seconds after the hub asked for its admission, by the hub's clock, whatever those fields say ([What it depends on](#what-it-depends-on)).
 Each service login draws its own length evenly between 70 and 100 percent of the smaller of its maximum, 900 seconds or the 600 of `natsgrant.MailLoginLife`, and the rest of its token.
 With less than two minutes left it gets all that is left, without a draw, and the auth service warns of a token that needs renewal.
-`operator` and `topology`, sessions and ClickHouse get no draw, and waits for an old grant to end count from the maximum.
+`operator` but for its user `hold-probe`, `topology`, sessions and ClickHouse get no draw, and waits for an old grant to end count from the maximum.
 
 For many tokens, the same callers can use `POST /v1/oauth/introspect/batch` with `{"tokens":[...]}`.
 The route streams at most 50,000 strings under a 32 MiB body bound.

@@ -110,18 +110,9 @@ func (m *memoryKeys) Current(_ context.Context, name string) (string, []byte, er
 	defer m.mu.Unlock()
 	v := m.versions[name]
 	if len(v) == 0 {
-		return "", nil, errors.New("no version")
+		return "", nil, fmt.Errorf("no version: %w", seed.ErrNotServed)
 	}
 	return fmt.Sprint(len(v)), append([]byte(nil), v[len(v)-1]...), nil
-}
-
-func (m *memoryKeys) First(_ context.Context, name string) ([]byte, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if len(m.versions[name]) == 0 {
-		return nil, fmt.Errorf("no version 1: %w", seed.ErrNotServed)
-	}
-	return append([]byte(nil), m.versions[name][0]...), nil
 }
 
 func (m *memoryKeys) Annotations(_ context.Context, name string) (seed.Annotations, error) {

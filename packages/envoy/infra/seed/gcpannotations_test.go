@@ -41,32 +41,28 @@ func TestGCPSetAnnotationsReplacesOnlyWhatItsEtagRead(t *testing.T) {
 	require.Equal(t, mine, after.Values, "a write under an etag that another write followed changed the secret")
 }
 
-func TestGCPFirstReadsVersionOneByItsNumber(t *testing.T) {
+func TestGCPCurrentTellsNoVersionFromOneItDoesNotServe(t *testing.T) {
 	t.Parallel()
+	const read = "access-secret-version " + gcpSecret + "/versions/latest failed: "
 	for _, row := range []struct {
-		name      string
-		fake      func(*fakeGCP) *fakeGCP
-		want      string
-		notServed bool
-		err       string
+		name          string
+		fake          func(*fakeGCP) *fakeGCP
+		version, want string
+		notServed     bool
+		err           string
 	}{
-		{name: "no version", fake: func(f *fakeGCP) *fakeGCP { return f }, notServed: true,
-			err: "access-secret-version " + gcpSecret + "/versions/1 failed: NotFound"},
-		{name: "a later version is the latest", want: "example-first",
+		{name: "no version", fake: func(f *fakeGCP) *fakeGCP { return f }, notServed: true, err: read + "NotFound"},
+		{name: "two versions", version: "2", want: "example-second",
 			fake: func(f *fakeGCP) *fakeGCP { return f.with("example-first", enabled).with("example-second", enabled) }},
-		{name: "disabled", fake: func(f *fakeGCP) *fakeGCP { return f.with("example-first", disabled).with("example-second", enabled) },
-			err: "access-secret-version " + gcpSecret + "/versions/1 failed: FailedPrecondition"},
-		{name: "destroyed", fake: func(f *fakeGCP) *fakeGCP { return f.with("", destroyed) },
-			err: "access-secret-version " + gcpSecret + "/versions/1 failed: FailedPrecondition"},
-		{name: "denied", fake: func(f *fakeGCP) *fakeGCP {
-			f.failures = map[string]codes.Code{"AccessSecretVersion 1": codes.PermissionDenied}
-			return f
-		}, err: "access-secret-version " + gcpSecret + "/versions/1 failed: PermissionDenied"},
+		{name: "the newest is disabled", fake: func(f *fakeGCP) *fakeGCP { return f.with("example-first", enabled).with("example-second", disabled) },
+			err: read + "FailedPrecondition"},
+		{name: "the only one is destroyed", fake: func(f *fakeGCP) *fakeGCP { return f.with("", destroyed) }, err: read + "FailedPrecondition"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := row.fake(newFakeGCP(t))
 			serveGCP(t, f)
-			value, err := annotatedOn(t, f).First(context.Background(), gcpSecret)
+			version, value, err := annotatedOn(t, f).Current(context.Background(), gcpSecret)
+			require.Equal(t, row.version, version)
 			require.Equal(t, row.want, string(value))
 			require.Equal(t, row.notServed, errors.Is(err, ErrNotServed))
 			if row.err == "" {

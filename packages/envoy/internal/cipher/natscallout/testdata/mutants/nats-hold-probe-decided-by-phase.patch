@@ -13,11 +13,11 @@
  		grant = natsgrant.Operator(phase)
  		if held && layout.Step != natslayout.StepNone {
  			phase, grant = natsgrant.OperatorPhasePrepare, natsgrant.HeldClientsOperator()
-@@ -767,7 +767,7 @@
+@@ -765,7 +765,7 @@
+ 		return Decision{}, refuse(labelServiceEnded, "service ended: the operator has ended this pod, or the tokens of this account up to this one")
+ 	}
  	records := serviceRecords(caller.Account.Address, caller.Pod)
- 	// The probe signs in with the operator's token, and its refusal in a hold is the hold's evidence
- 	// that every other client is refused, so it is decided as they are.
--	if entry.Kind == config.NATSOperator && req.User != natscred.HoldProbeUser {
+-	if decidedByPhase(*entry, req.User) {
 +	if entry.Kind == config.NATSOperator {
  		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry, req.Received)
  		if err != nil {

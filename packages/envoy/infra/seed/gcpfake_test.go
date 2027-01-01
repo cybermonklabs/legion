@@ -52,7 +52,7 @@ var gcpModeCalls = map[string][]string{
 	"check":     {"GetSecret", "GetSecretVersion"},
 	"verify":    {"GetSecret", "GetSecretVersion", "AccessSecretVersion"},
 	"generate":  {"GetSecret", "GetSecretVersion", "ListSecretVersions", "AddSecretVersion", "AccessSecretVersion"},
-	"annotated": {"GetSecret", "UpdateSecret", "AccessSecretVersion"},
+	"annotated": {"GetSecret", "UpdateSecret", "GetSecretVersion", "AccessSecretVersion"},
 }
 
 type fakeGCP struct {

@@ -122,12 +122,7 @@ func (s NATSService) Users() []string {
 	return []string{s.User()}
 }
 
-func (s NATSService) HasUser(user string) bool {
-	if s.Kind == NATSOperator {
-		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || user == natscred.HoldProbeUser || natslayout.IsOperatorUser(user)
-	}
-	return user == s.User()
-}
+func (s NATSService) HasUser(user string) bool { return slices.Contains(s.Users(), user) }
 
 const (
 	noMachineID      = "-"
