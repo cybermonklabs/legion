@@ -724,6 +724,7 @@ type linker struct {
 	refs      map[string]string
 	hrefs     map[string]bool
 	sessions  []sessionName
+	words     map[string]string
 	titles    []string
 	longest   int
 	seen      addresses
@@ -739,7 +740,7 @@ type sessionName struct {
 var titleKey = regexp.MustCompile(text.IssueKeyShape)
 
 func (a *answer) linker() *linker {
-	l := &linker{refs: map[string]string{}, hrefs: map[string]bool{}}
+	l := &linker{refs: map[string]string{}, hrefs: map[string]bool{}, words: map[string]string{}}
 	sources := append([]string{a.request.Words}, a.facts...)
 	for _, turn := range a.request.Earlier {
 		sources = append(sources, turn.Words, turn.Answer)
@@ -748,6 +749,7 @@ func (a *answer) linker() *linker {
 		l.refs[cited.ref] = cited.Href
 		l.hrefs[cited.Href] = true
 		if !cited.outside && !slices.Contains(a.planted, cited.ref) {
+		l.words[cited.Href] = linkWords(cited.Item)
 			sources = append(sources, cited.text)
 		}
 		if at := slices.IndexFunc(l.sessions, func(s sessionName) bool { return s.title == cited.Title }); cited.Kind == "session" && at >= 0 {

@@ -396,3 +396,22 @@ func TestTwoSessionsOfOneTitleKeepTheOneTheAnswerLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestALinkWhoseWordsAreOnlyANumberTakesTheWordsOfItsItemAndGivesTheAnswerNoNumber(t *testing.T) {
+	const comments = `{"items":[{"id":"c1","author":{"kind":"user","id":"ana@example.com"},"body":"The winter timetable starts with 3 sailings a day.","created_at":"2026-11-05T09:00:00Z"}],"total":1}`
+	run := ferryRun("[FERRY-7](1) has a winter timetable of 3 sailings a day ([2](2)).", "[FERRY-7](1) has a winter timetable.")
+	run.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = comments
+	outcome := ask(t, run, "what does FERRY-7 say about winter")
+	want := "[FERRY-7](dispatch://FERRY-7) has a winter timetable of 3 sailings a day ([a comment on FERRY-7](dispatch://FERRY-7/comment/c1))."
+	if outcome.Answer != want || len(run.inputs) != 1 {
+		t.Errorf("the answer is %q after %d drafts, want %q after one; the last draft was asked:\n%s", outcome.Answer, len(run.inputs), want, run.inputs[len(run.inputs)-1])
+	}
+	if got := run.streamed(); got != want {
+		t.Errorf("the streamed text is %q, want %q", got, want)
+	}
+	worded := ferryRun("[FERRY-7](1) has a winter timetable of [3 sailings](2) a day.")
+	worded.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = comments
+	if outcome := ask(t, worded, "what does FERRY-7 say about winter"); outcome.Answer != "[FERRY-7](dispatch://FERRY-7) has a winter timetable of [3 sailings](dispatch://FERRY-7/comment/c1) a day." {
+		t.Errorf("the answer is %q, want the link's own words kept where they are more than a number", outcome.Answer)
+	}
+}
