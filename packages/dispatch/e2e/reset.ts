@@ -85,6 +85,7 @@ const tables = [
   "issue_facts_computed",
   "issue_filings",
   "refs",
+  "text_links",
   "messages",
   "message_send_request_keys",
   "broadcasts",

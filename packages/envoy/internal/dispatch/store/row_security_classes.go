@@ -719,6 +719,13 @@ var (
 		noneOf(from{rowOf("graph_nodes", "p.kind = t.from_kind and p.id = t.from_id")})
 	priorityTupleLostSource = noneOf(from{rowOf("issues", "t.from_kind = 'issue' and p.key = t.from_id"), rowOf("priority_nodes", "p.kind = t.from_kind and p.id = t.from_id")})
 	referenceLostSource     = noneOf(itemNamed("from_kind", "from_id"))
+	textOfLink              = from{
+		rowOf("artifacts", "t.from_kind = 'artifact' and p.id = t.from_id"),
+		rowOf("asks", "t.from_kind = 'ask' and p.id = t.from_id"),
+		rowOf("comments", "t.from_kind = 'comment' and p.id = t.from_id"),
+		rowOf("messages", "t.from_kind = 'message' and p.id = t.from_id"),
+	}
+	textLinkLostText = noneOf(textOfLink)
 )
 
 const projectsOwn = "its writer: the row is the project's own and copies no item"
@@ -971,6 +978,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_opened_hits":               {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_records":                   {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_text_versions":             {Class: RowSecurityLink, NobodyWhen: "t.project_key = '' and " + noneOf(from{rowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), rowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}), Key: "subject_project", Parents: from{rowOf("projects", "p.key = t.project_key"), lateRowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), lateRowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}, Targets: secondProjectsOf(from{lateRowOf("messages", "t.kind = 'message' and p.id::text = t.id")}), EachTarget: true, KeyOrder: []string{"kind", "id", "event_seq"}, LockOrder: 1800},
+	"text_links":                       {Class: RowSecurityLink, EveryProjectWhen: referenceIsLink + " and " + textLinkLostText, NobodyWhen: "not (" + referenceIsLink + ") and " + textLinkLostText, Parents: textOfLink, Owner: deploymentOwned, Targets: append(itemLinked("to_kind", "to_id"), secondProjectsOf(textOfLink)...), EachTarget: true, Unkeyed: true, GenericPlanStamp: true, PlainStamp: true},
 	"word_questions":                   {Class: RowSecurityLink, Unfound: "it is the person's own question, and its project places it where its definition is gone", Key: "subject_project", NobodyWhen: "t.person is null and " + noneOf(wordQuestionSources), Parents: wordQuestionSources, Owner: `case when t.person is null then 'deployment' else 'person:' || t.person end`, Targets: secondProjectsOf(wordQuestionSources[:2]), EachTarget: true},
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, withSecondProjects(itemNamed("suggested_kind", "suggested_id"))...), EachTarget: true},
 

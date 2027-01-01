@@ -279,6 +279,8 @@ var writingSQLFunctions = map[string]struct{}{
 	"search_word_counts_add":                               {},
 	"sync_route_roster_session_projects":                   {},
 	"task_progress_owe":                                    {},
+	"text_links_follow":                                    {},
+	"text_links_follow_row":                                {},
 	"user_agent_thread_dismissed_clear":                    {},
 	"user_threads_ask":                                     {},
 	"user_threads_comment":                                 {},

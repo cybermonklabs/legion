@@ -73,10 +73,11 @@ type tableCopyRound struct {
 
 // RunTableCopy runs the copy name, which is also the name of its new table, until ctx ends. Each step
 // holds the row of the copy, so two processes never work on one batch, and the job takes no lease, which
-// would cost each process a connection of its own. It fills the new table with the texts that stood in the old ones, tries each text again that a
-// save could not copy, and compares both sides once the fill has ended and then once a day. Only a
-// comparison that found no difference, left no text out and ends while no text is open sets
-// compared_at, and every other one empties it. It waits while table_copies has no row of the copy.
+// would cost each process a connection of its own. It fills the new table with the texts that stood in
+// the old ones, tries each text again that a save could not copy, and compares both sides once the fill
+// has ended and then once a day. Only a comparison that found no difference, left no text out and ends
+// while no text is open sets compared_at, and every other one empties it. It waits while table_copies
+// has no row of the copy.
 //
 // A tick goes on with the next batch for a while. A batch is a short transaction and a fill has very
 // many, so a wait behind each would make up most of it. The fill analyzes the new table once it has some

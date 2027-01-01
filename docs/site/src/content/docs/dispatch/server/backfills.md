@@ -317,3 +317,42 @@ It prints `versions-repack-check: ok` and exits 0 when every version reads the s
 
 The text the pass removes from `artifact_versions` frees space in the table's TOAST relation.
 Postgres reuses that space for the rows written after it, so new versions fill it before the table's files grow again; only a rewrite of the table, such as `VACUUM FULL`, which locks it for its whole run, returns that space to the disk.
+
+### Copying old tables into a new one
+
+Where a new table takes the place of old ones, a release first makes both stand side by side.
+Triggers on the old tables copy each new write at its commit, and one job for each copy brings over the rows from before the triggers and then compares both places (`docs.Service.RunTableCopy`).
+No answer reads the new table in that release.
+
+| Copy | Old tables | Job |
+| --- | --- | --- |
+| `text_links` | `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs`, `message_block_refs` | `text links copy` |
+
+Each process with the `worker` role runs the jobs.
+A job takes no lease: each of its steps is one short transaction that holds the copy's row of `table_copies`, where the copy goes on from.
+`DISPATCH_TABLE_COPIES=off` starts none of them, and the triggers go on.
+
+The job fills the new table under the lock that a save of the same text takes, so a save waits for at most one batch.
+Then it compares every row in both directions, and once a day again.
+To read where a copy stands:
+
+- `select copied_at, compared_at, counts from table_copies where copy = 'text_links'`: when the fill ended, when the last comparison ended that found both places equal, and what it counted.
+  `compared_at` is empty while the last comparison found a difference or left a text out.
+
+- `select why, detail, count(*) from table_copy_open where copy = 'text_links' group by why, detail`: the texts that the new table does not have right yet.
+
+`why` says what happens next:
+
+- `failed`: a trigger met an error, whose code is in `detail`, and the save went on.
+  The job copies the text again each 30 seconds.
+
+- `to_build`: the fill could not hold the text, or the text moved to another issue during the fill.
+  The job copies it again in the same way.
+
+- `differs`: the comparison found a difference, and `detail` names the columns, or `missing` for a row that only the old tables have and `left over` for one that only the new table has.
+  The job repairs none of these, because a repair would hide the cause.
+  Find the cause first, and correct it in a migration that sets the rows to `to_build`.
+
+The counts of `text_links` also name what the old tables hold and no reader sees: `block_gone` for links whose block is gone, `node_gone` for those whose node is gone, `fact_taken_back` and `fact_missing` for those whose fact in `graph_tuples` is taken back or missing, and `unknown_text` for rows of `refs` that start at no text.
+
+The log lines `dispatch: a table copy is filled` and `dispatch: a table copy is compared` report each end, and `dispatch: a step of a table copy failed` and `dispatch: a table copy could not do texts again` each failure, with the code of a database error and never its message.
