@@ -305,6 +305,7 @@ export class World {
   readonly drops = new Map<string, Promise<void>>();
   mayHaveSeen: boolean | Promise<boolean> = false;
   knowsHandOver = false;
+  savesHandOver = false;
   stillHandling: SessionMailHarness["stillHandling"] = () => undefined;
   takesBack: "as it is" | "not-known" | "seen" = "as it is";
   readonly askedBackForStop: boolean[] = [];
@@ -633,7 +634,8 @@ export class Process {
   #place(
     identity: HandledIdentity,
     text: string,
-    givenUp?: Promise<StopEnd>
+    givenUp?: Promise<StopEnd>,
+    begin?: () => Promise<void>
   ): Placed<DurableEffect> {
     const world = this.#world;
     const admitted = Promise.withResolvers<void>();
@@ -648,7 +650,7 @@ export class Process {
       effect.reject(new Error("the harness dropped it"));
     });
     queueMicrotask(world.onPlace);
-    world.whenFree(() => {
+    const show = (): void => {
       if (!this.#isAlive || state !== "queued") return;
       if (world.isNeverShown) {
         admitted.resolve();
@@ -669,7 +671,9 @@ export class Process {
         await world.slow.get(text);
         effect.resolve(found(await world.store.open().confirmRow(world.binding, row)));
       })();
-    });
+    };
+    if (begin === undefined) world.whenFree(show);
+    else void begin().then(() => world.whenFree(show), effect.reject);
     if (world.hasQueue) admitted.resolve();
     return {
       admitted: admitted.promise,
@@ -693,12 +697,13 @@ export class Process {
       [...lines, words].join("\n");
     return {
       stopWords: STOP_WORDS,
-      show: (message) => {
+      show: (message, begin) => {
         const { identity, rendered, lines, startsTurn } = message;
         world.shown.push(message);
         const words =
           rendered.delivery?.body ?? rendered.envelope?.payload_summary ?? rendered.content;
-        return this.#place(identity, wordsOf(lines, startsTurn ? words : `(card) ${words}`));
+        const text = wordsOf(lines, startsTurn ? words : `(card) ${words}`);
+        return this.#place(identity, text, undefined, world.savesHandOver ? begin : undefined);
       },
       note: ({ identity, text }) => this.#place(identity, text),
       isCommand: (text) => text.startsWith("!"),

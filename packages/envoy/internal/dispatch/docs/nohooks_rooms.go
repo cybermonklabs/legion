@@ -38,6 +38,8 @@ func (*testHooks) countSettlementResumption([]string, time.Time) {}
 
 func (*testHooks) awaitPersistenceHold(context.Context, string) {}
 
+func (*testHooks) awaitEvictionHold(string) {}
+
 func (*testHooks) parkBeforeLock(*slog.Logger, string) {}
 
 func (*testHooks) parkAfterFirstAppend(*slog.Logger, string) {}

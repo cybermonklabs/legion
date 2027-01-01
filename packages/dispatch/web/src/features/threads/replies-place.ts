@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
+import { AnchoringHold } from "../../lib/native-anchoring";
 import { movesTheReader } from "../doc/readers-scroll";
-import { AnchoringHold } from "../shell/native-anchoring";
 import type { ThreadOrder } from "./thread-order";
 
 const REPLY = "[data-inbox-thread-turn], [data-reply]";

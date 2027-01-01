@@ -59,7 +59,6 @@ go_library(
         "read_classes.go",
         "reference_graph_reads.go",
         "references.go",
-        "request_keys.go",
         "reviews.go",
         "reviews_mine.go",
         "room_fault_test_hooks.go",
