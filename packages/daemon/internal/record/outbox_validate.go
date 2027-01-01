@@ -426,7 +426,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Start && (value.Session != "" || value.Decision != nil) {
 			return fmt.Errorf("the words of a start go to the session its claim runs when they are sent, and carry no session and no decision of their own")
 		}
-		if value.Session == "" && !value.Start || value.Text == "" {
+		if value.Of != nil && (!value.Start || value.Text != "" || value.Of.Agent == "") {
+			return fmt.Errorf("only a start's message without a text names the start it belongs to, and the agent of that start")
+		}
+		if value.Session == "" && !value.Start || value.Text == "" && value.Of == nil {
 			return fmt.Errorf("a message for a released agent names the session it was handed off for and carries the text the agent is told")
 		}
 		if value.Decision != nil && value.Decision.ID == "" {

@@ -231,7 +231,7 @@ func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 	}
 	var guidance string
 	if d.TaskLaunch == nil {
-		guidance = d.stepGuidance()
+		guidance = d.StepGuidance()
 	}
 	switch {
 	case d.TaskLaunch == nil && c.Role == claim.RoleReviewer && relaunch:
@@ -502,12 +502,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		id = rand.Text()
 	}
 	role := m.claim.otherRole(request.Role)
-	d := Delivery{ID: id, Task: request.Task, Reason: request.Reason, MinPluginContract: request.MinPluginContract, OwnerStep: request.OwnerStep,
-		Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
-		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry, Role: role,
-		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
-		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
-		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: request.StartAt}
+	d := request.delivery(id, role, m.deps.Clock.Now())
 	if request.TaskLaunch != nil {
 		launch := *request.TaskLaunch
 		d.TaskLaunch, d.TaskLaunchProof = &launch, request.TaskLaunchProof
@@ -550,6 +545,15 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		m.askRetired = nil
 	}
 	return nil
+}
+
+func (r RequestDeliver) delivery(id string, role claim.Role, at time.Time) Delivery {
+	return Delivery{ID: id, Task: r.Task, Reason: r.Reason, MinPluginContract: r.MinPluginContract, OwnerStep: r.OwnerStep,
+		Phase: r.Phase, Generation: r.Generation, Kept: r.Kept,
+		Resume: r.Resume, News: r.News, NewsOnly: r.NewsOnly, Entry: r.Entry, Role: role,
+		PhaseAssignment: r.PhaseAssignment, PhaseAssignmentEntry: r.PhaseAssignmentEntry,
+		CheckLook: r.CheckLook, LookID: r.LookID, RetroRun: r.RetroRun, PlanTask: r.PlanTask, WaitID: r.WaitID,
+		QueuedAt: at, RoundNamed: r.RoundNamed, Branch: r.Branch, Agent: r.Agent, StartAt: r.StartAt}
 }
 
 func (m *Machine) refuseBehindPending(ctx context.Context) error {
@@ -831,6 +835,38 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 	return keepsTask, nil
 }
 
+// DeliveryHolds says why the task of request no longer holds, by the rules that drop the claim's pending task before
+// its send, or "" when it holds. With compose, a task that holds comes back with the plan's text and the working copy as
+// they are now.
+func (m *Machine) DeliveryHolds(ctx context.Context, request RequestDeliver, compose bool) (Delivery, string, error) {
+	if !m.mu.TryLock() {
+		return Delivery{}, "", ErrMachineBusy
+	}
+	defer m.mu.Unlock()
+	d := request.delivery(request.ID, m.claim.otherRole(request.Role), m.deps.Clock.Now())
+	drop, err := m.pendingDrop(ctx, d)
+	if err != nil || drop != keepsTask {
+		return Delivery{}, dropWhy[drop], err
+	}
+	if !compose {
+		return d, "", nil
+	}
+	if d.Task, d.News, err = m.taskTextNow(ctx, d); err == nil {
+		d.Task, d.News, err = m.workingCopyNow(ctx, d)
+	}
+	return d, "", err
+}
+
+var dropWhy = map[taskDrop]string{
+	dropUpdateAsk:      "it asks for an update round",
+	dropSpentRelaunch:  "the relaunch's record it tells no longer tells",
+	dropPhaseLeft:      "the issue left the phase, run or entry it was written for",
+	dropLookEnded:      "the production check look it was written for no longer holds",
+	dropRetroWakeTaken: "its tree takes a retro's wake no more",
+	dropRetroTaskLeft:  "the retro it was written for no longer holds",
+	dropWaitReplaced:   "the declaration, session or run of the wait it was written for changed",
+}
+
 func (m *Machine) deadPendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
 	holds, err := m.stepStands(ctx, p)
 	if err != nil {
@@ -918,12 +954,9 @@ func (m *Machine) rewritePending(ctx context.Context, task string, kept, news []
 
 func (m *Machine) currentTaskText(ctx context.Context) (Delivery, error) {
 	p := m.claim.Pending
-	if m.deps.TaskText == nil || (p.RetroRun == 0 && (p.Phase == "" || p.Generation == 0)) {
-		return *p, nil
-	}
-	task, news, err := m.deps.TaskText(ctx, m.claim, *p)
+	task, news, err := m.taskTextNow(ctx, *p)
 	if err != nil {
-		return Delivery{}, fmt.Errorf("read the text of the task of %s's held task now: %w", m.claim.Token, err)
+		return Delivery{}, err
 	}
 	if task == p.Task && bytes.Equal(news, p.News) {
 		return *p, nil
@@ -939,6 +972,28 @@ func (m *Machine) currentTaskText(ctx context.Context) (Delivery, error) {
 		return Delivery{}, err
 	}
 	return *m.claim.Pending, nil
+}
+
+func (m *Machine) taskTextNow(ctx context.Context, d Delivery) (string, []byte, error) {
+	if m.deps.TaskText == nil || (d.RetroRun == 0 && (d.Phase == "" || d.Generation == 0)) {
+		return d.Task, d.News, nil
+	}
+	task, news, err := m.deps.TaskText(ctx, m.claim, d)
+	if err != nil {
+		return "", nil, fmt.Errorf("read the text of the task of %s's held task now: %w", m.claim.Token, err)
+	}
+	return task, news, nil
+}
+
+func (m *Machine) workingCopyNow(ctx context.Context, d Delivery) (string, []byte, error) {
+	if m.deps.WorkingCopy == nil || (d.Phase == "" && d.RetroRun == 0) || d.NewsOnly {
+		return d.Task, d.News, nil
+	}
+	task, news, err := m.deps.WorkingCopy(ctx, m.claim, d)
+	if err != nil {
+		return "", nil, fmt.Errorf("write again the working copy line of the task held for %s: %w", m.claim.Token, err)
+	}
+	return task, news, nil
 }
 
 func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
@@ -1471,12 +1526,9 @@ func (m *Machine) answeredBeforePrompt(send *sending) bool {
 
 func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 	p := m.claim.Pending
-	if m.deps.WorkingCopy == nil || (p.Phase == "" && p.RetroRun == 0) || p.NewsOnly {
-		return nil
-	}
-	task, news, err := m.deps.WorkingCopy(ctx, m.claim, *p)
+	task, news, err := m.workingCopyNow(ctx, *p)
 	if err != nil {
-		return fmt.Errorf("write again the working copy line of the task held for %s: %w", m.claim.Token, err)
+		return err
 	}
 	if task == p.Task && bytes.Equal(news, p.News) {
 		return nil
