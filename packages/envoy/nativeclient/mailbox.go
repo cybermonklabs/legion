@@ -66,6 +66,9 @@ type mailbox struct {
 	until      time.Time
 	pastGaps   bool
 	sentMost   uint64
+
+	came           [2]uint64
+	nothingMissing time.Time
 }
 
 func newMailbox(session string) *mailbox {
@@ -133,9 +136,10 @@ func (m *mailbox) isShort(p native.SessionMailPage, asked uint64) bool {
 	return named && through.Seq < asked && !p.More && p.RetryAfterMs == 0
 }
 
-func pageFault(session string, p native.SessionMailPage, after *uint64) error {
+func pageFault(session string, p native.SessionMailPage, after *uint64, isFurther bool) error {
 	through, named := p.Through[session]
 	switch {
+	case isFurther:
 	case !named && !p.More && p.RetryAfterMs == 0:
 		return errNoMailbox
 	case p.More && (after == nil && !named || after != nil && through.Seq <= *after):
@@ -144,8 +148,8 @@ func pageFault(session string, p native.SessionMailPage, after *uint64) error {
 	return nil
 }
 
-func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time, read, asked uint64, isHeld func(string) bool) (fresh []native.SessionMailCopy, err error) {
-	if err := pageFault(m.session, p, after); err != nil {
+func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time, read, asked uint64, isFurther bool, isHeld func(string) bool) (fresh []native.SessionMailCopy, err error) {
+	if err := pageFault(m.session, p, after, isFurther); err != nil {
 		return nil, err
 	}
 	through, named := p.Through[m.session]

@@ -3942,6 +3942,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A session that replaced none says so with an empty `replaces`, since the service asks for the names at every heartbeat until a `start` has them.
   While a name has no answer, the session's own mail waits, because the mail of a replaced session comes before it, for a minute at most from the first `start` that was `stored`.
 
+- A session of `nativeclient` reads the mailboxes of the sessions that it replaced beside its own, with one read and one receipt for all (`otherboxes.go`).
+  Each mailbox has its own numbers and its own place, and what became of a message is known once for all of them, so a message that lies in two comes once.
+  The service alone says which mailboxes are read, in a page, a heartbeat or a receipt, and only an answer to a call that went out after the last change of that set can change it: a late one would bring back a mailbox that is gone.
+  A new mailbox sets the reading of the own one back, and own mail comes again only with a page that names the own mailbox, which the service does once the other mail is out, or after a minute.
+  So the library has no clock for that minute, and a live copy of the session's own can't pass the mail of a replaced one.
+  A handled copy of a replaced session's keeps its place among the open calls until a receipt covers it: if the program is lost, at most 16 messages that were handled come again.
+  Where a mailbox goes, what the host has not been given of it is dropped, and its open calls, its gaps and its refusals stay, since the same mailbox can come back.
+
 - A list of a session of `nativeclient` that others always overtake goes again at once after the first `changed` and then with growing pauses.
   The count and its pause belong to what those lists carried: they end once all of it is stored or nothing is left to send, not at a sign-in that is stored in between, else two programs with different rights would store against each other without a pause.
   For the same reason no token cuts a pause short, neither the one after a `changed` nor the one after a `no_list`, whether the list or the mail heard it.

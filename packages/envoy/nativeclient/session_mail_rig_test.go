@@ -52,6 +52,19 @@ type parcel struct {
 	refused bool
 }
 
+type inheritedBox struct {
+	parcels []native.SessionMailCopy
+	place   native.SessionPlace
+	isLate  bool
+}
+
+func (b *inheritedBox) newest() uint64 {
+	if len(b.parcels) == 0 {
+		return 0
+	}
+	return b.parcels[len(b.parcels)-1].Seq
+}
+
 type readService struct {
 	t       testing.TB
 	roles   *service
@@ -84,6 +97,7 @@ type readService struct {
 	treat     func(q mailRequest, n int) *mailTreatment
 	conn      *mailConnection
 	replaced  map[string]native.SessionReplaced
+	inherited map[string]*inheritedBox
 }
 
 func newReadService(t testing.TB, roles *service) *readService {
@@ -270,6 +284,13 @@ func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
 		if at, named := q.receipt.Places[s.session]; named && at.Seq > s.place.Seq {
 			s.place = at
 		}
+		places := map[string]native.SessionPlace{s.session: s.at(s.place)}
+		for session, b := range s.inherited {
+			if at, named := q.receipt.Places[session]; named && at.Seq > b.place.Seq {
+				b.place = at
+			}
+			places[session] = s.at(b.place)
+		}
 		if q.receipt.Handled != nil {
 			s.handled = q.receipt.Handled
 		}
@@ -277,7 +298,7 @@ func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
 			return slices.Contains(q.receipt.Gaps, native.SessionGapID{Session: g.Session, GapID: g.GapID})
 		})
 		return must(native.EncodeSessionReceiptAnswer(native.SessionCallAnswer[native.SessionPlaces]{RequestID: q.id, Result: &native.SessionPlaces{
-			MailboxID: s.store, LogID: s.log, Places: map[string]native.SessionPlace{s.session: s.at(s.place)},
+			MailboxID: s.store, LogID: s.log, Places: places,
 		}}))
 	case native.SessionCallVerbRefuse:
 		for _, p := range s.parcels {
@@ -296,6 +317,9 @@ func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
 	mail := native.HeartbeatMail{
 		State: native.HeartbeatMailStateKnown, MailboxID: s.store, LogID: s.log, ListRead: s.list != nil, Newest: map[string]uint64{s.session: s.seq},
 		TakenOff: map[string][]string{}, Gaps: len(s.gaps) > 0, ReplacesWanted: s.names,
+	}
+	for session, b := range s.inherited {
+		mail.Newest[session] = b.newest()
 	}
 	if s.list != nil {
 		mail.ListSeq, mail.ListWrite, mail.TakenOff = &s.list.ListSeq, s.list.Write, s.list.TakenOff
@@ -378,6 +402,9 @@ func (s *readService) page(r native.SessionMailRequest) *native.SessionMailPage 
 	if !named {
 		through, p.HostHandled = s.at(s.place), s.handled
 	}
+	if !s.inheritedPage(r, p) {
+		return p
+	}
 	newest := s.seq
 	if s.behind > 0 {
 		s.behind--
@@ -403,8 +430,54 @@ func (s *readService) page(r native.SessionMailRequest) *native.SessionMailPage 
 	if !p.More && r.Reach > newest {
 		p.RetryAfterMs = 1000
 	}
-	p.Through = map[string]native.SessionPlace{s.session: through}
+	p.Through[s.session] = through
 	return p
+}
+
+func (s *readService) inheritedPage(r native.SessionMailRequest, p *native.SessionMailPage) (isThrough bool) {
+	p.Through = map[string]native.SessionPlace{}
+	for _, session := range slices.Sorted(maps.Keys(s.inherited)) {
+		b := s.inherited[session]
+		through := s.at(b.place)
+		if after, named := r.After[session]; named {
+			through = native.SessionPlace{Seq: after, LogID: s.log, LogSeq: 10 * after}
+		}
+		for _, c := range b.parcels {
+			if c.Seq > through.Seq && len(p.Copies) < s.pageMost {
+				through = native.SessionPlace{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}
+				p.Copies = append(p.Copies, c)
+			}
+		}
+		p.Through[session] = through
+		switch {
+		case through.Seq < b.newest():
+			p.More = true
+			return false
+		case b.isLate:
+			p.RetryAfterMs = 1000
+			return false
+		}
+	}
+	return true
+}
+
+func (s *readService) inherits(session string, texts ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inherited == nil {
+		s.inherited = map[string]*inheritedBox{}
+	}
+	b := s.inherited[session]
+	if b == nil {
+		b = &inheritedBox{}
+		s.inherited[session] = b
+	}
+	for _, text := range texts {
+		seq := b.newest() + 1
+		c := s.writes(text, seq)
+		c.Session, c.MessageID, c.HandledElsewhere = session, fmt.Sprintf("%064x", 0xdef000+seq), "no"
+		b.parcels = append(b.parcels, c)
+	}
 }
 
 func messageID(seq uint64) string { return fmt.Sprintf("%064x", 0xabc000+seq) }
@@ -684,6 +757,10 @@ func (h *mailHost) writes(news nativeclient.SessionNews) {
 	h.disk.Replaced = slices.Clone(h.disk.Replaced)
 	for _, said := range news.Replaced {
 		at := slices.IndexFunc(h.disk.Replaced, func(r nativeclient.ReplacedSession) bool { return r.Session == said.Session })
+		if at < 0 {
+			h.disk.Replaced = append(h.disk.Replaced, said)
+			continue
+		}
 		h.disk.Replaced[at] = said
 	}
 	if news.LeftOut != nil {

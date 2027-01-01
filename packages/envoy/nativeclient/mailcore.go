@@ -36,6 +36,7 @@ type mailSave struct {
 
 func newMailCore(list *follows, box *inbox, lost *coverage) *mailCore {
 	c := &mailCore{list: list, box: box, lost: lost}
+	box.isReplaced = list.names.has
 	c.settles()
 	return c
 }
@@ -72,7 +73,7 @@ func (c *mailCore) isBusy() bool {
 	switch {
 	case c.box.count(open) > 0, m.awaitsList:
 		return true
-	case m.hasEnded, m.cannotRead && c.box.reading == noReading:
+	case m.hasEnded, m.cannotRead && !c.box.isAnyRead():
 		return false
 	}
 	return c.box.owes() || !m.cannotRead && c.box.awaitsPage()
