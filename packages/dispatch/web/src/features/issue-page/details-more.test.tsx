@@ -57,6 +57,7 @@ import type {
   UserState,
 } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { focusPageMain } from "../../lib/page-main";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import {
@@ -78,7 +79,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { dialogOpen } from "../shell/useDialog";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stepRecord } from "../steps/step-record-fixture";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";

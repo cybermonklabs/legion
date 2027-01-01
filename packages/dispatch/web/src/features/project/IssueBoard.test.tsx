@@ -1,21 +1,11 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { onlineManager, type Query, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  act,
-  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the mouse and pointer presses that drive dnd-kit, the key inside one of those drags, and the clicks whose boolean return it reads
-  fireEvent,
-  render,
-  renderHook,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import {
   answerBoardReads,
@@ -62,6 +52,7 @@ import type {
 } from "../../api/types";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { runningAgent } from "../credentials/agent-fixture";
 import { issuePriority } from "../issue/issue-priority";
 import {
@@ -75,7 +66,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";

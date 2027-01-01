@@ -89,7 +89,7 @@ export function openWholePage(
       spyOn(api, "getIssue").mockResolvedValue(of),
       spyOn(api, "getProjectArtifact").mockResolvedValue(document),
       ...(page === "a project document"
-        ? [spyOn(api, "getArtifact").mockResolvedValue(document)]
+        ? [spyOn(api, "getArtifactWithVersions").mockResolvedValue(document)]
         : []),
     ],
   };

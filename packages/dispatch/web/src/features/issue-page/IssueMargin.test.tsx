@@ -46,6 +46,7 @@ import type {
   ReferenceTargets,
   UserState,
 } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { pageFailedText } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
@@ -69,7 +70,6 @@ import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
@@ -4664,7 +4664,7 @@ function RetitleThenStart({ issue: details }: { issue: IssueDetails }): ReactNod
       >
         Retitle it from the header
       </button>
-      <button onClick={() => writes.pickStatus("in_progress")} type="button">
+      <button onClick={() => writes.requestStatus("in_progress")} type="button">
         Start it from the header
       </button>
     </>

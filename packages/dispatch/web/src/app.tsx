@@ -27,7 +27,6 @@ import {
   useNavigationType,
   useRoutes,
 } from "react-router-dom";
-
 import { ApiError, api, isNoIdentity, isReadRefusal, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
@@ -36,7 +35,6 @@ import { readFailed, usePageRead } from "./api/page-error";
 import { readWhoAmI, type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askAfterSignInNews, removeReaderReads, signInToldAt } from "./api/query-client";
 import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
-import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import {
   armHandOff,
   endPressOnLeaving,
@@ -150,13 +148,14 @@ import {
   useMediaQuery,
 } from "./features/shell/useDialog";
 import { useDocumentTitle } from "./features/shell/useDocumentTitle";
-import { useKeyboardFit } from "./features/shell/useKeyboardFit";
-import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { AccountMenu } from "./features/sidebar/AccountMenu";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { resetQuotes } from "./features/threads/quote-reply";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import { type ButtonRead, useReadButton } from "./hooks/read-button";
+import { useKeyboardFit } from "./hooks/useKeyboardFit";
+import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
+import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
 import { focusPageMain } from "./lib/page-main";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";

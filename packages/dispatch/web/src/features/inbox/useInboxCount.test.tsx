@@ -6,9 +6,9 @@ import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
+import { credentialPendingQuery } from "../../api/credential-pending";
 import { myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import { credentialPendingQuery } from "../credentials/pending";
 import { useInboxCount } from "./useInboxCount";
 
 let rerender: (() => void) | undefined;

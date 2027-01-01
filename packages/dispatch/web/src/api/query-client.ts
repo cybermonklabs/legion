@@ -22,7 +22,6 @@ import {
   timeoutManager,
   type Updater,
 } from "@tanstack/react-query";
-
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import {
   ApiError,
@@ -34,6 +33,7 @@ import {
 } from "./client";
 import { firstAttemptFunction } from "./first-attempt-function";
 import { inboxReadsBeside, isInboxNumber, otherReadsOf } from "./other-reads";
+import { owedIndexWait } from "./owed-index";
 import {
   backgroundRead,
   promote,
@@ -85,6 +85,7 @@ export function queryRetryDelay(
 export const APP_QUERY_DEFAULTS = {
   retry: queryRetry,
   retryDelay: queryRetryDelay,
+  refetchInterval: owedIndexWait,
   refetchOnWindowFocus: true,
   staleTime: 30_000,
 } as const;

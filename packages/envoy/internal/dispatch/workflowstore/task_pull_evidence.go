@@ -43,6 +43,14 @@ func TaskPullBinding(ctx context.Context, q store.Queryer, repository string, nu
 	return issue, task, err
 }
 
+func TaskBoundPullIdentity(ctx context.Context, q store.Queryer, issue, task, repository string, number int) (ReportPullIdentity, error) {
+	var identity ReportPullIdentity
+	err := q.QueryRow(ctx, `select coalesce(original_repository_id, 0), coalesce(original_pull_request_id, 0)
+		from workflow_task_pull_requests where repo = $1 and number = $2 and issue_key = $3 and task_key = $4`,
+		strings.ToLower(repository), number, issue, task).Scan(&identity.RepositoryID, &identity.PullID)
+	return identity, err
+}
+
 // ReadTaskPullHead reads the original pull's current head and its repository evidence together.
 func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, number int) (TaskPullHead, error) {
 	return scanTaskPullHead(q.QueryRow(ctx, taskPullHeadFields+`,
@@ -51,6 +59,17 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 		where lower(h.repo) = $1 and h.number = $2
 		order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1`,
 		strings.ToLower(repository), number))
+}
+
+// ReadTaskPullHeadForPull uses immutable pull IDs when the binding records them.
+func ReadTaskPullHeadForPull(ctx context.Context, q store.Queryer, pull report.ResultPullRequest) (TaskPullHead, error) {
+	if pull.RepositoryID == 0 && pull.PullID == 0 {
+		return ReadTaskPullHead(ctx, q, pull.Repository, pull.Number)
+	}
+	if pull.RepositoryID <= 0 || pull.PullID <= 0 {
+		return TaskPullHead{}, nil
+	}
+	return readIdentifiedTaskPullHead(ctx, q, pull)
 }
 
 func readIdentifiedTaskPullHead(ctx context.Context, q store.Queryer, pull report.ResultPullRequest) (TaskPullHead, error) {
@@ -266,10 +285,8 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			issueNumbers = append(issueNumbers, p.PullRequest)
 		}
 		slot := w.Slot(attempt.TaskKey)
-		if !selectedAttempt(slot, attempt) {
-			continue
-		}
-		if PlanTask(attempt.Definition).ProducesWork() {
+		selected := selectedAttempt(slot, attempt)
+		if slot != nil && !slot.Cancelled && PlanTask(attempt.Definition).ProducesWork() {
 			if pull := ResultPullRequest(attempt); pull != nil {
 				subject := *pull
 				state := w.byAttempt[attempt.ID]
@@ -278,11 +295,17 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 				} else if w.legacyReceipt(attempt) && subject.RepositoryID == 0 && subject.PullID == 0 {
 					subject.RepositoryID, subject.PullID = launchAnchor(attempt)
 				}
+				if !selected {
+					fix, _ := w.ciRepairRound(slot, attempt)
+					if slot.ClosedAt != nil || fix == "" || subject.RepositoryID <= 0 || subject.PullID <= 0 {
+						continue
+					}
+				}
 				addSubject(subject, true)
 				continue
 			}
 		}
-		if slot.ClosedAt != nil {
+		if !selected || slot.ClosedAt != nil {
 			continue
 		}
 		launch := attempt.LatestLaunch()

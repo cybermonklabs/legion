@@ -308,7 +308,7 @@ Each concern goes through one module (paths under `web/src/`):
   While an act on a row is out, a press or a key for another act on that row sends nothing, because the act's answer moves or replaces the row (`busy` in `useNodeActs.ts`); a save of words and Ctrl+Z always go out, so no typed word is lost.
 
 - In the Inbox's Done, a refusal takes away answers and dismissed threads separately: a refused list contributes no rows, while another list that got no answer keeps its rows under the shared stale line and Retry.
-  Elsewhere its questions, its threads and its number are one read of the server's (`features/inbox/one-read.ts`), so a refusal of any of them takes all three away.
+  Elsewhere its questions, its threads and its number are one read of the server's (`api/inbox-one-read.ts`), so a refusal of any of them takes all three away.
   Where the reads of a new Assignee choice get no answer, the page keeps its filter and its threads, and the error stands in the place of the questions: the last choice's rows do not come back, also while Retry reads.
   That error's Retry reads every failed read that the view draws, and its words say where the threads on the page are old too, so no second line stands beside it.
   While that read is out, outside Done, the loaded rows that the new choice holds too stand, or a skeleton where no question does, and the Filter panel shows no counts.

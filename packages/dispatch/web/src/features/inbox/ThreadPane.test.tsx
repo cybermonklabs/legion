@@ -17,6 +17,7 @@ import { agentMessagesQuery, askThreadQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
+  ArtifactV2,
   Ask,
   CommentRead,
   HandoffSummary,
@@ -947,7 +948,7 @@ for (const { asks, block, reads, what } of [
       project: "CORE",
       slug: "spec",
       versions: [],
-    } as unknown as Artifact);
+    } as unknown as ArtifactV2);
     const text = { markdown: "", token: "", unsettled: true, version: null };
     const documentReads = [
       spyOn(api, "getArtifactText").mockResolvedValue(text),

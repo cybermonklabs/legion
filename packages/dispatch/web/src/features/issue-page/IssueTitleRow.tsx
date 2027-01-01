@@ -4,10 +4,10 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } f
 
 import { armAcceptedPress } from "../../components/focus-place";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useTextareaHistory } from "../../hooks/textarea-history";
+import { takeNormalized } from "../../lib/textarea-edit";
 import { borderStrongHover, focusWithinBorder } from "../../theme/classes";
 import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
-import { takeNormalized } from "../conversation/textarea-edit";
-import { useTextareaHistory } from "../conversation/textarea-history";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
