@@ -129,6 +129,7 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "issue.pull_request_attribution_changed", sample: model.IssuePullRequestAttributionEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
 	{kind: "issue.pull_request_closed", sample: model.IssuePullRequestClosedEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
 	{kind: "issue.released", sample: model.IssueClaimEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
+	{kind: "issue.role_failed", sample: model.IssueRoleFailedEventPayload{}},
 	{kind: "issue.role_holders_changed", explicitFields: []string{"key", "holders", "previous_holders"}},
 	{kind: contracts.DispatchIssueStopped, explicitFields: []string{contracts.DispatchStopByField, contracts.DispatchStopBySeqField, contracts.DispatchStopCauseField}},
 	{kind: "issue.updated", sample: model.IssueEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
