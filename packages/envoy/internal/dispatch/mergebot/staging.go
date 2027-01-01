@@ -629,9 +629,6 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if push.CompletedAt.IsZero() || !readable {
 		// The run runs, or the bot cannot read the checks of the list: it waits, for the run up to
 		// its limit, and after the run's completion until it stalls (stagingStallReason).
-		if runLimit {
-			return b.cancelStaging(ctx, s, push, lostChecks(), []int{}, PushOutsideCancel)
-		}
 		return false, checksErr
 	}
 	return b.judgeStagingChecksRun(ctx, s, push, checks, jobs, failedJobs, storedTimeout, dbNow, cache)
