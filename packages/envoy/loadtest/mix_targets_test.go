@@ -1285,6 +1285,33 @@ func TestTheReplaysListsHoldTheItemsTheServerShowsTheSharedToken(t *testing.T) {
 	}
 }
 
+func TestTheReplayLogsEachListThatItReads(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	key := mixKeySpread{Hole: "key", Top: []mixKeyWeight{{Key: "ED-1", Weight: 1}}, Distinct: 1}
+	s, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7},
+		mixDocument{Schema: mixSchema, Routes: []mixRoute{
+			readRoute(http.MethodGet, "/api/v1/issues/{key}/handoffs/{phase}", 1000, key),
+			readRoute(http.MethodGet, "/api/v1/artifacts/{id}/blocks/{block_id}", 1000),
+			readRoute(http.MethodGet, "/api/v1/artifacts/{id}/changes", 1000),
+			readRoute(http.MethodGet, "/api/v1/deploys", 1000),
+			targetRoute("POST /api/v1/deploys", mixPersonKind, map[string]float64{"2xx": 1000}),
+		}}, "", copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 9}}}, "", dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]int{}
+	s.listed = func(name string, _ int, _ time.Duration) { listed[name]++ }
+	if _, err := loadMixPools(t.Context(), c.url, s); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"the handoff phases", "the document blocks", "the documents of two versions", "the deployed repositories", "the deployed programs with live checks"} {
+		if listed[name] != 1 {
+			t.Errorf("the list of %s is logged %d times, want once: %v", name, listed[name], sortedKeys(listed))
+		}
+	}
+}
+
 func TestReplayDirectPersonalCommentEditsKeepTheirTokenOwner(t *testing.T) {
 	t.Parallel()
 	c := writeTargetCopy(t)

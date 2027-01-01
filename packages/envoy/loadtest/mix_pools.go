@@ -249,17 +249,23 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 			return p, fmt.Errorf("mix pools: the seed's issues with a handoff: %w", err)
 		}
 	}
-	if err := loadMixPhases(ctx, conn, &p, phaseKeys); err != nil {
-		return p, fmt.Errorf("mix pools: handoff phases: %w", err)
+	if len(phaseKeys) > 0 {
+		done := s.listing("the handoff phases")
+		if err := loadMixPhases(ctx, conn, &p, phaseKeys); err != nil {
+			return p, fmt.Errorf("mix pools: handoff phases: %w", err)
+		}
+		done(len(p.phases))
 	}
 	planned := map[mixCorrelation]bool{}
 	for _, e := range s.entries {
 		planned[e.correlation] = true
 	}
 	if planned[correlateBlock] {
+		done := s.listing("the document blocks")
 		if p.blockPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, block_id from public.document_blocks order by md5(artifact_id::text) limit $1`); err != nil {
 			return p, fmt.Errorf("mix pools: document blocks: %w", err)
 		}
+		done(len(p.blockPairs))
 	}
 	for _, e := range s.entries {
 		mount := e.Method + " " + e.Route
@@ -382,14 +388,18 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		done(len(p.handoffs))
 	}
 	if plannedQuery(s, drawFromVersion) {
+		done := s.listing("the documents of two versions")
 		if p.changePairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, max(number)::text from public.artifact_versions group by artifact_id having max(number) >= 2 order by md5(artifact_id::text) limit $1`); err != nil {
 			return p, fmt.Errorf("mix pools: documents of two versions: %w", err)
 		}
+		done(len(p.changePairs))
 	}
 	if plannedQuery(s, drawRepo) {
+		done := s.listing("the deployed repositories")
 		if p.deployRepos, err = strs(`select distinct repo from public.deploys order by repo limit $1`, mixDocPairLimit); err != nil {
 			return p, fmt.Errorf("mix pools: deployed repositories: %w", err)
 		}
+		done(len(p.deployRepos))
 	}
 	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return e.Method+" "+e.Route == "POST /api/v1/deploys" }) {
 		if err := loadMixDeploys(ctx, conn, &p, s); err != nil {
@@ -671,6 +681,7 @@ func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup, 
 }
 
 func loadMixDeploys(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
+	done := s.listing("the deployed programs with live checks")
 	_, from, to := s.heldDay()
 	rows, err := conn.Query(ctx, `with recursive subjects as (
 		select distinct candidate.issue_key as key from public.check_results r
@@ -711,6 +722,7 @@ func loadMixDeploys(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetu
 	if err != nil {
 		return err
 	}
+	done(len(p.deployPairs))
 	total := 0.0
 	for _, weight := range p.deployCum {
 		total += weight

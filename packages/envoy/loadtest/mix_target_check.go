@@ -19,7 +19,7 @@ import (
 // The judge calls an entry sent under 0.95 of its offer unmeasured.
 const mixUnservedShare = 0.05
 
-const mixTargetCheckTimeout = 15 * time.Minute
+const mixTargetCheckTimeout = time.Hour
 
 // mixTargetNeed is what the planned load asks of the copy for one entry under one kind of caller: its requests,
 // those that found no item to write or read, the items of its pool and those that this caller may write.
@@ -281,6 +281,10 @@ func mixTargetsCommand(args []string, stdout io.Writer) error {
 	dsn, err := os.ReadFile(*pgFile)
 	if err != nil {
 		return err
+	}
+	lg := newLogger("mix-targets")
+	s.listed = func(name string, rows int, took time.Duration) {
+		lg.Printf("read the list of %s: %d rows in %.1f s", name, rows, took.Seconds())
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), mixTargetCheckTimeout)
 	defer cancel()
