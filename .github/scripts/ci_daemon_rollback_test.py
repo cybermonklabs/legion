@@ -641,10 +641,12 @@ class WorkflowMoveTest(PlanJobCase):
         new_path = f".github/workflows/{self.new}"
         # 1. Add the new file, with a concurrency group of its own, and keep the old one: the base's wait reads
         # the old one. A group is shared across workflows, so the same group would cancel one of the two runs.
-        # The new group is the live one with a suffix of its own, so it differs whatever the live one is; GitHub
-        # compares group names without regard to case.
-        new_text, count = re.subn(r"(?m)^(  group: .*)$", r"\1-move-fixture", WORKFLOW_TEXT)
+        # The new group is the live one with a suffix of its own, put before any comment on its line, so it
+        # differs whatever the live one is; GitHub compares group names without regard to case.
+        new_text, count = re.subn(r"(?m)^(  group: .*?)(\s+#.*)?$", r"\1-move-fixture\2", WORKFLOW_TEXT)
         self.assertEqual(1, count)
+        live = yaml.safe_load(WORKFLOW_TEXT)["concurrency"]["group"]
+        self.assertEqual(f"{live}-move-fixture", yaml.safe_load(new_text)["concurrency"]["group"])
         self.assertNotEqual(self.group(WORKFLOW_TEXT).lower(), self.group(new_text).lower())
         self.assertIn("a concurrency group of its own", rollback.WORKFLOW_MOVE)
         first = self.stage({new_path: new_text})
