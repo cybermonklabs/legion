@@ -1,0 +1,15 @@
+# nats-role-storage-family-deny-skipped: FamilyDeny adds no deny to the grant of the role service's stores.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyGrants
+# must fail: TestEarlyFamilyServer
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -226,8 +226,6 @@
+ 		name = "DispatchListener"
+ 	case FamilyGrantEdge:
+ 		name = "Edge"
+-	case FamilyGrantRoleStorage:
+-		name = writerRoleStorage
+ 	case FamilyGrantCatchupStore:
+ 		name = writerCatchupStore
+ 	case FamilyGrantSessionMove:

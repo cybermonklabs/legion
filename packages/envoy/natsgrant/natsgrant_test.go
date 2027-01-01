@@ -1097,6 +1097,12 @@ func TestNamesSystemSubject(t *testing.T) {
 	widened.Publish = append(widened.Publish, "$SYS.REQ.SERVER.PING.CONNZ")
 	_, found := natsgrant.NamesSystemSubject(widened)
 	require.True(t, found, "the role storage grant with another system request passes")
+	_, found = natsgrant.NamesSystemSubject(natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage))
+	require.False(t, found, "the role storage grant with the denies of its hub is refused")
+	loosened := natsgrant.RoleStorage()
+	loosened.PublishDeny = nil
+	_, found = natsgrant.NamesSystemSubject(loosened)
+	require.True(t, found, "the role storage grant without its deny passes")
 }
 
 var tableProjects = []string{"PRIV"}

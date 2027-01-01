@@ -501,13 +501,12 @@ func sourceDetails(sources ...*nats.StreamSource) string {
 // id kept), a bucket by its program's own open (bus.EnsureKeyValue, which makes a missing one or
 // raises its copies) and, for the session bucket, its age (bus.SetKeyValueMaxAge), and any other
 // stream by a create when it is missing and a raise of its copies when it has fewer. A
-// copied bucket (Stream.Copied) it only opens and raises: bus.EnsureKeyValue makes none, but on a
-// connection a test fixture marked as its own (bus.CreateCopiedBucketsOn), and answers a missing
-// one bus.ErrBucketMissing, so the caller makes it first, as `envoy-infra buckets` does in a
-// deployment (bus.CreateCopiedBucket). conn must be a connection no client beside the auth service
-// owns (bus.StreamsOperatorMadeEnvVar), whose grant holds the creates and updates: the operator's
-// inside a hold (envoy-infra streams update), or a test's or a dev stack's own admin user. A
-// transient stream is the hold's own to make, and is refused.
+// copied bucket (Stream.Copied) it only opens and raises: bus.EnsureKeyValue never creates one and
+// answers a missing one bus.ErrBucketMissing, so the caller makes it first, as `envoy-infra buckets`
+// does in a deployment (bus.CreateCopiedBucket). conn must be a connection no client beside the auth
+// service owns (bus.StreamsOperatorMadeEnvVar), whose grant holds the creates and updates: the
+// operator's inside a hold (envoy-infra streams update), or a test's or a dev stack's own admin user.
+// A transient stream is the hold's own to make, and is refused.
 func Ensure(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stream Stream) error {
 	switch {
 	case stream.Transient:

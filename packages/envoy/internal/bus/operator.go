@@ -24,7 +24,7 @@ func NotificationStreamConfig(replicas int, maxBytes int64, allowMsgTTL bool) na
 // raised, its StreamIDMetadataKey and allow_batched kept, and a stream a newer build stamped left
 // as it is. It returns the subjects the stream carries afterwards. It reads whether conn's server
 // caps a stream with no consumer cap first, as a start does (connectedDefaultsAnUnsetCap), through
-// the read of the client that owns conn, natsversion.ConnectedVersion when none does (versionRead).
+// the read of the client that owns conn, natsversion.ConnectedVersion when none does.
 // It is the operator's make and raise of the stream (envoy-infra streams update), the one writer of
 // it beside the auth service; every other program there only reads it (readOperatorMadeStream). Its
 // lines go where the client that owns conn writes, or where slog.Default() points when none does
