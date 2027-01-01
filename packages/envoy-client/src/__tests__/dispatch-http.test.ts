@@ -601,11 +601,15 @@ describe("DispatchClient", () => {
       read(),
       read(),
       jsonResponse(
-        routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-          artifact_id: "artifact-1",
-          question: "The runbook is ready for readers. How should we publish it?",
-          urgency: "med",
-        })
+        routeAnswer(
+          "POST /api/v2/artifacts/{id}/asks",
+          {
+            artifact_id: "artifact-1",
+            question: "The runbook is ready for readers. How should we publish it?",
+            urgency: "med",
+          },
+          201
+        )
       ),
       read(),
       jsonResponse(
@@ -804,11 +808,15 @@ describe("DispatchClient", () => {
       read(),
       read(),
       jsonResponse(
-        routeAnswer("POST /api/v2/issues/{key}/asks", {
-          issue_key: "DSP-1",
-          question: "Choose",
-          urgency: "med",
-        })
+        routeAnswer(
+          "POST /api/v2/issues/{key}/asks",
+          {
+            issue_key: "DSP-1",
+            question: "Choose",
+            urgency: "med",
+          },
+          201
+        )
       ),
       jsonResponse(
         routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Review" })

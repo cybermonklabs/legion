@@ -252,9 +252,10 @@ export function leastAnswerFor(
   const route = routeOf(method, path);
   if (route === undefined) return undefined;
   const version = versionOf(route);
-  const first = answersOf(route)[0];
-  if (first === undefined) return undefined;
-  return { status: first.status, body: instance(first.schema, "least", 0, version.document) };
+  const answers = answersOf(route);
+  const least = answers.find(({ status }) => status === 201) ?? answers[0];
+  if (least === undefined) return undefined;
+  return { status: least.status, body: instance(least.schema, "least", 0, version.document) };
 }
 
 export function answerErrors(route: string, status: number, body: unknown): string[] {

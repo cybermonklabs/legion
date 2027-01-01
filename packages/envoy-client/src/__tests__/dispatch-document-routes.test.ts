@@ -127,13 +127,17 @@ async function dispatchAnswer(request: Request): Promise<Response> {
       );
     case "POST /api/v2/artifacts/runbook-3/asks":
       return Response.json(
-        routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-          id: "ask-1",
-          artifact_id: RUNBOOK.id,
-          issue_key: null,
-          question: (await request.json()).question,
-          urgency: "med",
-        }),
+        routeAnswer(
+          "POST /api/v2/artifacts/{id}/asks",
+          {
+            id: "ask-1",
+            artifact_id: RUNBOOK.id,
+            issue_key: null,
+            question: (await request.json()).question,
+            urgency: "med",
+          },
+          201
+        ),
         { status: 201 }
       );
     case "POST /api/v2/artifacts/runbook-3/comments":

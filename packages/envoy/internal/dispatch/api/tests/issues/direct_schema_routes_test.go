@@ -66,6 +66,9 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 		if _, held := routes[step.Route()]; !held {
 			continue
 		}
+		if step.Name == "dry run" {
+			continue
+		}
 		if step.Route() == "PATCH /api/v2/asks/{id}" && step.Status < http.StatusBadRequest && step.Name != "a reword" {
 			continue
 		}
