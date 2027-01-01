@@ -24,7 +24,9 @@ import {
   replaceInTextarea,
   replaceInTextareaOrNote,
   type TextareaEditor,
-} from "../conversation/textarea-edit";
+} from "../../lib/textarea-edit";
+import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
+import { card } from "../../theme/shell-classes";
 import { dateInsertion } from "../refs/date-mention";
 import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
 import { RefPickerNotes, RefRowBody } from "../refs/RefPickerList";
