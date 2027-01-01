@@ -28,6 +28,7 @@ import { z } from "zod";
 import { credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
+import { inInterestTurn } from "./interest-turns";
 import { machineID, machineLabel } from "./machine";
 import { taskSubagentOwner } from "./task-subagent-address";
 import type { TmuxPlace } from "./tmux-place";
@@ -83,7 +84,10 @@ const StringListWireSchema = z
   .nullish()
   .transform((list) => list ?? []);
 
-const RoleSetWireSchema = InterestWireSchema.extend({ warnings: StringListWireSchema });
+const RoleSetWireSchema = InterestWireSchema.extend({
+  warnings: StringListWireSchema,
+  holder_epoch: z.number().int().positive().optional(),
+});
 
 const SessionWireSchema = /* @__PURE__ */ lazySchema("SessionWireSchema", () =>
   z.object({
@@ -432,6 +436,7 @@ export type SubscribeInput = {
   readonly transcriptSources: TranscriptSources;
   readonly place?: TmuxPlace;
   readonly fenced?: () => boolean;
+  readonly onUnanswered?: () => void;
 };
 
 export function newClientInstanceID(): string {
@@ -447,6 +452,7 @@ export type UnsubscribeInput = {
   readonly shortRegistryKeys?: ReadonlyMap<string, string> | undefined;
   readonly exactShortKeys?: Iterable<string> | undefined;
   readonly clientInstanceID?: string;
+  readonly holderEpochs?: Readonly<Record<string, number>>;
 };
 
 export function expandSubscriptionTopics(
@@ -537,6 +543,7 @@ export type SetRoleResult =
       readonly claimed: true;
       readonly interest: Interest;
       readonly warnings: readonly string[];
+      readonly holderEpoch?: number;
     }
   | { readonly claimed: false; readonly holder: string; readonly conditioned?: true };
 
@@ -859,6 +866,7 @@ export function resolveCallTiming(
 export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const baseUrl = holdUrlUserinfo(withoutTrailingSlashes(config.baseUrl));
   const { timeoutMs, attempts, retryDelayMs } = resolveCallTiming(config);
+  const interestWaitMs = (attempts + 1) * timeoutMs + (attempts - 1) * retryDelayMs;
   const retryDraw = config.retryDraw ?? Math.random;
 
   const credential = config.credential;
@@ -1067,21 +1075,43 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     throw new Error("Envoy request exhausted retries");
   };
 
+  const postInit = (body: object, options?: RequestOptions): RequestInit => ({
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(options?.readsKeyTaken === true ? { [READS_HEADER]: READS_KEY_TAKEN } : {}),
+    },
+    body: JSON.stringify(body),
+    ...(options?.signal === undefined ? {} : { signal: options.signal }),
+  });
+
   const post = (call: EnvoyCall, path: string, body: object, options?: RequestOptions) =>
-    request(
-      call,
-      path,
+    request(call, path, postInit(body, options), options);
+
+  const postInTurn = (
+    call: "subscribe" | "unsubscribe",
+    sessionID: string,
+    body: object,
+    options: RequestOptions
+  ): Promise<string> => {
+    const path = `/v1/interests/${call}`;
+    const init = postInit(body, options);
+    const send = () => request(call, path, init, options);
+    if (config.stopping?.() === true) return send();
+    return inInterestTurn(
       {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(options?.readsKeyTaken === true ? { [READS_HEADER]: READS_KEY_TAKEN } : {}),
-        },
-        body: JSON.stringify(body),
-        ...(options?.signal === undefined ? {} : { signal: options.signal }),
+        call,
+        fetch: config.fetch,
+        sessionID,
+        waitMs: interestWaitMs,
+        waitedOut: () =>
+          new EnvoyUnreachedError(
+            `POST ${shown(`${baseUrl}${path}`)} was not sent: this session's earlier calls to the listener were not over after ${interestWaitMs} ms`
+          ),
       },
-      options
+      send
     );
+  };
 
   const subscribeBody = (input: SubscribeInput) => ({
     session_id: input.sessionID,
@@ -1121,27 +1151,27 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         }
       }
     }
-    await post(
-      call,
-      "/v1/interests/unsubscribe",
-      {
-        session_id: input.sessionID,
-        topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
-        ...(input.clientInstanceID === undefined
-          ? {}
-          : { client_instance_id: input.clientInstanceID }),
-      },
-      { actingSession: input.sessionID, busUnansweredStands: true }
-    );
+    const body = {
+      session_id: input.sessionID,
+      topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
+      ...(input.clientInstanceID === undefined
+        ? {}
+        : { client_instance_id: input.clientInstanceID }),
+      ...(input.holderEpochs === undefined ? {} : { holder_epochs: input.holderEpochs }),
+    };
+    const options = { actingSession: input.sessionID, busUnansweredStands: true };
+    if (call === "handBack") await post(call, "/v1/interests/unsubscribe", body, options);
+    else await postInTurn(call, input.sessionID, body, options);
   };
 
   const client: EnvoyClient = {
     subscribe: async (input) => {
       const body = answerJson(
-        await post("subscribe", "/v1/interests/subscribe", subscribeBody(input), {
+        await postInTurn("subscribe", input.sessionID, subscribeBody(input), {
           actingSession: input.sessionID,
           busUnansweredStands: true,
           ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
+          ...(input.onUnanswered === undefined ? {} : { onUnanswered: input.onUnanswered }),
           ...(input.registrationProof !== undefined && {
             registrationProof: input.registrationProof,
           }),
@@ -1413,10 +1443,17 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         }
         throw error;
       }
-      const { warnings, ...interest } = RoleSetWireSchema.parse(
-        answerJson(raw, "POST", "/v1/roles/set")
-      );
-      return { claimed: true, interest, warnings };
+      const {
+        warnings,
+        holder_epoch: holderEpoch,
+        ...interest
+      } = RoleSetWireSchema.parse(answerJson(raw, "POST", "/v1/roles/set"));
+      return {
+        claimed: true,
+        interest,
+        warnings,
+        ...(holderEpoch === undefined ? {} : { holderEpoch }),
+      };
     },
     getRole: async (role) =>
       RoleWireSchema.parse(
