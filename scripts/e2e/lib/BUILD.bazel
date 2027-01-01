@@ -139,21 +139,21 @@ tool_harness_test(
 )
 
 harness_test(
-    name = "parent_waits_junit_test",
+    name = "driver_junit_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "scripts/e2e/lib",
-        "parent_waits_junit_test",
+        "driver_junit_test",
     ],
     data = [
-        "parent-waits-junit.py",
-        "parent_waits_junit_test.py",
+        "driver-junit.py",
+        "driver_junit_test.py",
     ],
 )
 
 exports_files(
-    ["parent-waits-junit.py"],
+    ["driver-junit.py"],
     visibility = ["//scripts:__pkg__"],
 )
 

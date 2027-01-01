@@ -137,6 +137,7 @@ func TestHistoricalGeneratedProductionFailureUsesItsProtectedMerge(t *testing.T)
 		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull},
 	})
 	testserver.RecordHistoricalDefectTestDelivery(t, f, apitest.TaskWorkflowHead)
+	listAfterMergeCheck(t, f)
 	before := f.Workflow(t)
 	slotIndex := slices.IndexFunc(before.Tasks, func(slot workflowstore.TaskSlot) bool {
 		return slot.Role == "tester" && slot.Serves != nil
