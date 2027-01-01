@@ -162,6 +162,8 @@ export function useTitleGone(
         !narrow.matches &&
           lineBox !== undefined &&
           titleBox !== undefined &&
+          lineBox.height > 0 &&
+          titleBox.height > 0 &&
           titleBox.bottom <= lineBox.bottom
       );
     };
