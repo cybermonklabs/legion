@@ -4,9 +4,12 @@ body: |-
   once 5,000 saved items are noted in `search_items_unwritten`. Before, it did so at 200 items, after
   ten minutes and at its start, whatever the setting was. A write-out waits for the searches that read
   the index, and each new search of that index waits behind it, while no search reads the notes with
-  `kinds`. With `one` nothing changes. Set `one` for the role `worker` no later than for the others:
-  the first pass of a worker with `one` writes out at once what has gathered, and until then a search
-  scores up to 5,000 items by their text.
+  `kinds`. In a worker with `one` nothing changes. To turn `one` on, set it for the role `worker`
+  first, and for the other roles once the first pass of that worker has written the indexes out:
+  `search_items_unwritten` then holds the items of the last moments alone. To turn it off, set the role
+  `worker` last. While another role has `one` and the worker has `kinds`, a search can miss an item
+  that a key fill moved or that was saved before the migration `20261230080000_search_items_unwritten`,
+  and it scores up to 5,000 items one by one.
 time: 2027-01-01T01:31:47Z
 custom:
   Issue: INFRA-7302

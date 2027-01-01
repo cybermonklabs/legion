@@ -759,21 +759,23 @@ Only the job below clears the notes, so while no server of this release or a lat
 An update that changes no indexed column and leaves each row on its page gives no index an entry, so it is not noted; where one row of the statement moves, all its rows are.
 The trigger learns this from PostgreSQL's own counts of the session, so with `track_counts` off it notes every update.
 A key fill leaves no note, because its check before each commit refuses a write to any other table, in an earlier release too.
-Where a key fill moves rows, the trigger moves the sequence `search_items_moved` on, which that check does not count, and the job below writes the indexes out at its next pass.
+Where a key fill moves rows, the trigger moves the sequence `search_items_moved` on, which that check does not count, and in a worker with `DISPATCH_SEARCH_KEYWORD_LIST=one` the job below writes the indexes out at its next pass.
 Until then, about five seconds, the one keyword list can score such a row up to one ninth too low.
 A write-out writes the rows of an open transaction too, so the pass need not wait for the fill's commit (`TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass`).
 
 The job `search index compaction` writes every bm25 index of `search_items` out and then clears the notes (`store.WriteOutSearchIndexes`).
-It does so once 200 notes can be cleared, or ten minutes after it first saw one, or at once where `search_items_moved` has moved on, also between two steps of its joins.
-Without `DISPATCH_SEARCH_KEYWORD_LIST=one` no search reads the notes, and a write-out that waits for a long search makes each new search of that index wait behind it.
+In a worker with `DISPATCH_SEARCH_KEYWORD_LIST=one` it does so once 200 notes can be cleared, or ten minutes after it first saw one, or at once where `search_items_moved` has moved on, also between two steps of its joins.
+With `kinds` no search reads the notes, and a write-out that waits for a long search makes each new search of that index wait behind it.
 So the job then writes out only at 5,000 notes, whatever the sequence says, which keeps the table small (`store.SearchItemsUnwrittenKept`).
-Turn `one` on for the `worker` role no later than for the others: the first pass of a worker with `one` writes out at once what has gathered, and until then each search of the one keyword list scores up to 5,000 rows by their text.
+To turn `one` on, set it for the `worker` role first, and for the other roles once the first pass of that worker has ended, which writes out what has gathered: `search_items_unwritten` then holds the rows of the last moments alone.
+To turn it off, set `kinds` for the `worker` role last.
+While another role has `one` and the worker has `kinds`, a search can score a row without a note too low and miss it, such as one that a key fill moved or that was saved before the migration, and it scores up to 5,000 noted rows by their text.
 A note can be cleared once every transaction as old as its save has ended, so one transaction that stays open keeps the notes of all later saves, and searches score more rows by their text.
 A write-out that fails on one index goes on with the others.
 Where an index of the texts fails, every note stays, and the job logs `dispatch: writing the search indexes out failed; a later poll tries again`.
 Where only an index of the names fails, the notes are cleared all the same, since none stands for a name, and each write-out logs `dispatch: writing a search index of the names out failed; the next write-out tries again` with the index.
 The index builder writes a new bm25 index out before it goes on, because a concurrent build puts rows into its memory whose notes can be gone.
-Where that write-out fails, or where a build outlives the process that began it, nobody writes the new index out, and until the next write-out the one keyword list can score rows of that index too low: the write-out comes within ten minutes of the next save.
+Where that write-out fails, or where a build outlives the process that began it, nobody writes the new index out, and until the next write-out the one keyword list can score rows of that index too low: in a worker with `DISPATCH_SEARCH_KEYWORD_LIST=one` the write-out comes within ten minutes of the next save.
 On a database without the table, as the down file leaves it, the job writes nothing out and goes on with its joins.
 
 While no worker runs, nobody clears a note, and each search of the one keyword list scores every noted row by its text.
