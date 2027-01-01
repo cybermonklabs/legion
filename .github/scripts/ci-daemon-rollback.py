@@ -615,7 +615,7 @@ def holds(path, packages, modules, closure):
             return True
     if directory not in closure.directories or name.endswith("_test.go"):
         return False
-    return "testdata" not in posixpath.dirname(path)[len(directory):].split("/")
+    return True
 
 
 def read_text(path):
