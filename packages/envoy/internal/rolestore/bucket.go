@@ -3,6 +3,7 @@
 package rolestore
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -67,7 +68,7 @@ func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 // answer look old, and what another call has learned since makes an old one look right.
 //
 // With an error that says that the values are spoiled or older, the answer has the newest revision, for a write
-// of a record from elsewhere, and the older value.
+// of a record from elsewhere, and the older value. A bucket that looks alone gives the revision of the good value.
 func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
 	record, _, err := b.last(ctx, key)
 	return record, err
@@ -86,7 +87,7 @@ func (b *Bucket) last(ctx context.Context, key string) (record roleservice.Recor
 			}
 			if last.Revision == newest || b.looks {
 				covered = last.Kind == bus.LeaderPut && last.Revision != newest
-				return roleservice.Record{Found: last.Kind == bus.LeaderPut, Value: last.Value, Revision: newest}, nil
+				return roleservice.Record{Found: last.Kind == bus.LeaderPut, Value: last.Value, Revision: cmp.Or(last.Revision, newest)}, nil
 			}
 			var landed bool
 			if last.Kind == bus.LeaderPut {

@@ -101,7 +101,7 @@ func (r *GroupReader) ReadGroup(ctx context.Context, key string) (GroupRead, err
 	if joined[key].Group.Side != "" {
 		answer.Group = joined[key].Group
 	} else {
-		answer.Contradict = first.Said == roles.GroupGood && second.Said == roles.GroupGood
+		answer.Contradict = first.Said == roles.GroupGood && second.Said == roles.GroupGood && roles.JoinGroup(first.GroupAnswer, second.GroupAnswer).Group.Side == ""
 	}
 	return answer, nil
 }
@@ -110,7 +110,7 @@ func (r *GroupReader) hasRead(stores ...storedGroup) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, stored := range stores {
-		if stored.Said != roles.GroupAbsent && stored.Said != roles.GroupUnread {
+		if stored.Revision > 0 {
 			r.read = true
 		}
 	}
@@ -118,7 +118,11 @@ func (r *GroupReader) hasRead(stores ...storedGroup) bool {
 }
 
 func (s storedGroup) told() GroupStoreRead {
-	return GroupStoreRead{Said: s.Said, Number: s.Group.Number, Why: s.why}
+	told := GroupStoreRead{Said: s.Said, Why: s.why}
+	if s.Said == roles.GroupGood {
+		told.Number = s.Group.Number
+	}
+	return told
 }
 
 func noRoleService(first, second storedGroup) bool {
@@ -151,7 +155,7 @@ func looksAt(conn *nats.Conn, seen *Seen, unfit func(bucket string, config jetst
 		g.stores[i] = &groupStore{name: name, unfit: unfit, open: func(ctx context.Context) (*Bucket, error) {
 			bucket, err := openBucket(ctx, conn, name, nil, slog.New(slog.DiscardHandler))
 			if err == nil {
-				bucket.looks, bucket.ask = true, seen.groups[i].Ask
+				bucket.looks, bucket.ask = true, seen.judges(i)
 			}
 			return bucket, err
 		}}

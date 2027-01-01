@@ -249,7 +249,7 @@ The service reads both, and `roles.JoinGroup` says what counts:
 
 - The record with the higher `number` counts, and a record without a number is older than each one with a number.
   So where only the copy has a number, the copy counts, except for the case below.
-  `leases_lost_at` and `restored_at` count from whichever bucket has the later time.
+  `leases_lost_at` and `restored_at` count from whichever bucket has the later time, and a process keeps the latest of each that it has read.
 
 - Where one bucket is missing, does not answer, or has no good record or an older one, the other bucket counts.
   No role stops.
@@ -257,6 +257,7 @@ The service reads both, and `roles.JoinGroup` says what counts:
 - Nobody serves the group where nobody can know which record is the later one.
   That is so where both have one number and name different sides or `started_at` in one of them.
   It is also so where only the copy has a number and names the listener, and the first bucket names another side or has a `started_at`.
+  A process counts a bucket that does not answer with the last record that it gave.
   Write the right record into the first bucket with the next number.
 
 - Nobody serves the group while one bucket has a record of a later version than this release knows.
