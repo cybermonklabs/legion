@@ -633,7 +633,7 @@ func VisibleRow(alias, param string) string {
 // (authorIsOfRow) admits the reader as VisibleRow's does. Two reads use it. A write refuses a write
 // on a node it finds so 409 NODE_GONE (api's findWrittenNode), and answers a node the reader may not
 // see, gone or not, with the 404 every read answers it. The repeat of a keyed write that took a node
-// to gone replays its kept answer only to a reader the node's row admits (api/core's
+// to gone replays its kept answer only to a reader the node's row admits (api/graph/graphkit's
 // WithholdsStoredGraphNodes).
 func VisibleGoneRow(alias, param string) string {
 	return GoneOrStaleRow(alias) + ` and ` +

@@ -1388,12 +1388,13 @@ const RELATED_CHECK_RESULT =
   "If its search by meaning runs out of time, the dispatch command runs the check once more, for up to five seconds and writing nothing, and shows that list if it was searched by meaning. " +
   "The result lists matches, says none were found, or explains why the check could not run and suggests a dispatch search. Use dispatch related to check without writing.";
 
-const BLOCK_INDEX_OWED_RULE =
+const BLOCK_INDEX_OWED_READ_RULE =
   "Dispatch first checks document access and whether the command permits references from that issue or project. " +
   "If the newest version still needs indexing, a block reference without @vN can return BLOCK_INDEX_OWED, naming the document and version. " +
   "A visible decision or reading resolves if its state is not gone. Every other block ID returns BLOCK_INDEX_OWED, including hidden and unknown IDs. " +
-  "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind. " +
-  "The refusal is not kept, so a write retried under the same Idempotency-Key runs again, as one under a new key does";
+  "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind";
+
+const BLOCK_INDEX_OWED_RULE = `${BLOCK_INDEX_OWED_READ_RULE}. The refusal is not kept, so a write retried under the same Idempotency-Key runs again, as one under a new key does`;
 
 const NODE_UNDER_ISSUE =
   "the dispatch:// address of a node of the issue you may see: the issue itself " +
@@ -1651,6 +1652,7 @@ export {
   artifactProblem,
   askValidation,
   asOfArgument,
+  BLOCK_INDEX_OWED_READ_RULE,
   BLOCK_INDEX_OWED_RULE,
   BOARD_NEIGHBOUR_REFUSAL,
   BODY_BLOCK_RULE,

@@ -1,4 +1,4 @@
-import { BLOCK_INDEX_OWED_RULE, type DispatchToolSpec } from "./shared";
+import { BLOCK_INDEX_OWED_READ_RULE, type DispatchToolSpec } from "./shared";
 
 export function dispatch_lenses() {
   return {
@@ -13,7 +13,7 @@ export function dispatch_lenses() {
       "Each lens shows its address, kind, target, author, verdict when present, and state. " +
       "It includes its triggers, ranked findings and risks with their checks. Private entries say `for you alone`. " +
       "The command omits entries you cannot see. If NOT_FOUND names the target, check its address and your access. " +
-      `\n\nFor unpinned document block addresses: ${BLOCK_INDEX_OWED_RULE}.`,
+      `\n\nFor unpinned document block addresses: ${BLOCK_INDEX_OWED_READ_RULE}.`,
     arguments: (z) => ({
       on: z
         .string({ min: 1 })
