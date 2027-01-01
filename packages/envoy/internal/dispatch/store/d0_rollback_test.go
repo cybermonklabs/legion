@@ -7,10 +7,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // d0RollbackVersions are the migrations whose triggers add to the commits of other writes, newest
@@ -90,10 +91,19 @@ func registrationNotifies(t *testing.T, store *Store) bool {
 		values (gen_random_uuid(), '{fingerprint}', $1)`, OwnerLockProtocol); err != nil {
 		t.Fatalf("register a process: %v", err)
 	}
-	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	_, err = listener.Conn().WaitForNotification(wait)
-	return err == nil
+	const after = "after the registration"
+	if _, err := store.Pool.Exec(ctx, `select pg_notify('dispatch_server_processes', $1)`, after); err != nil {
+		t.Fatalf("notify after the registration: %v", err)
+	}
+	for notified := false; ; notified = true {
+		notification, err := listener.Conn().WaitForNotification(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("read the notifications, which PostgreSQL delivers in the order of their commits, through the one after the registration: %v", err)
+		}
+		if notification.Payload == after {
+			return notified
+		}
+	}
 }
 
 // The rollback scripts of D-0's trigger migrations, run by hand newest first as an operator runs

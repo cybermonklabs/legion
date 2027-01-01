@@ -25,6 +25,10 @@ func seen(age time.Duration) func(*rolelease.Facts) {
 	return func(f *rolelease.Facts) { f.Presence.Seen = ago(age) }
 }
 
+func takes(modes ...string) func(*rolelease.Facts) {
+	return func(f *rolelease.Facts) { f.Presence.Takes = rolelease.Modes{Known: true, Names: modes} }
+}
+
 func storeAge(age time.Duration) func(*rolelease.Facts) {
 	return func(f *rolelease.Facts) { f.Presence.Since = ago(age) }
 }

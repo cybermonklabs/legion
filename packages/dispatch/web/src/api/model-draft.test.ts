@@ -182,7 +182,7 @@ test("the end frame tells the caller the run ended and keeps the draft until the
 
 test("a second run of the same ask reads its own stream and never the first run's words", async () => {
   holdReads();
-  const path = "/api/v1/asks/a/rewrites/stream";
+  const path = "/api/v2/asks/a/rewrites/stream";
   const first = renderHook(({ run }) => useModelDraft<Draft>(path, undefined, run), {
     initialProps: { run: "2026-12-26T10:00:00Z" },
   });
@@ -211,7 +211,7 @@ test("a second run of the same ask reads its own stream and never the first run'
 
 test("the second run keeps its own reader while the first run's read is still out", async () => {
   holdReads();
-  const path = "/api/v1/asks/a/rewrites/stream";
+  const path = "/api/v2/asks/a/rewrites/stream";
   const landing = Promise.withResolvers<void>();
   const first = renderHook(() =>
     useModelDraft<Draft>(path, () => landing.promise, "2026-12-26T10:00:00Z")

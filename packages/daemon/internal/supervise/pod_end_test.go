@@ -8,7 +8,7 @@ import (
 
 const evictedPodEnd = "Evicted: The node was low on resource: ephemeral-storage. Container roles was using 48Gi, which exceeds its request of 0."
 
-func TestAFailedClaimKeepsThePodEndThatRanItsBudgetOut(t *testing.T) {
+func TestAnExhaustedClaimKeepsThePodEndThatRanItsBudgetOut(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -35,13 +35,13 @@ func TestAFailedClaimKeepsThePodEndThatRanItsBudgetOut(t *testing.T) {
 
 	evicted()
 
-	h.wantState(StateFailed)
+	h.wantState(StateExhausted)
 	stored := h.store.load(testToken)
-	if stored.State != StateFailed || stored.Failure == "" {
-		t.Fatalf("the stored claim is %s with failure %q, want it failed with the supervisor's sentence", stored.State, stored.Failure)
+	if stored.State != StateExhausted || stored.Failure == "" {
+		t.Fatalf("the stored claim is %s with failure %q, want it exhausted with the supervisor's sentence", stored.State, stored.Failure)
 	}
 	if stored.PodEnd != evictedPodEnd {
-		t.Fatalf("the failed claim holds pod end %q, want %q: it is what the workflow names the cause from after a restart",
+		t.Fatalf("the exhausted claim holds pod end %q, want %q: it is what the workflow names the cause from after a restart",
 			stored.PodEnd, evictedPodEnd)
 	}
 }

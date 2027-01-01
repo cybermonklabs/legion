@@ -41,7 +41,7 @@ func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	}
 	background := api.Register(http.NewServeMux(), t.Context(), apiDeps)
 	t.Cleanup(background.Wait)
-	deps.QueueUndelivered, deps.PostIssueMessage = background.QueueUndelivered, background.PostSystemMessage
+	deps.Undelivered, deps.PostIssueMessage = background.Undelivered, background.PostSystemMessage
 	return deps
 }
 
@@ -80,13 +80,15 @@ func endWindows(t *testing.T, database *store.Store, role string) {
 	}
 }
 
+const roleUndeliveredExpired = "expired"
+
 func seedOlderNote(t *testing.T, rig *roleRig, role, reference string) model.Event {
 	t.Helper()
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	if _, err := rig.database.Pool.Exec(context.Background(), `
 		insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, item_ref, window_opened_at)
 		values ($1, $2, 'T-1', $3, 3, $4, $5, now())
-	`, event.ID, role, event.Type, model.RoleUndeliveredExpired, reference); err != nil {
+	`, event.ID, role, event.Type, roleUndeliveredExpired, reference); err != nil {
 		t.Fatalf("write the note an older build left of event %d: %v", event.ID, err)
 	}
 	return event

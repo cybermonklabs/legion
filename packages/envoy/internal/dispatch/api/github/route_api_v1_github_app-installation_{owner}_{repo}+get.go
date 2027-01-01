@@ -3,6 +3,7 @@ package github
 import (
 	"net/http"
 
+	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -18,5 +19,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/repositories/{owner}/{repo}/app-installation"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI, WriteNote: "Writes nothing itself. When GitHub answers the installation lookup with a rate limit, the GitHub client records that limit in github_rate_limits on a context detached from the request (ratelimit.Record), as it does for every caller that reads GitHub: the row is GitHub's own state, not a fact of Dispatch's."},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: appInstallationResponse{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: githubwire.AppInstallationResponse{}},
 })

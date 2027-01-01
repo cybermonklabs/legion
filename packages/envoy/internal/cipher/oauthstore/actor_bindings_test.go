@@ -2,6 +2,7 @@ package oauthstore_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -89,8 +90,6 @@ func TestAnEndTurnsOffTheTokenOfAMintItWaitedOn(t *testing.T) {
 				ctx := context.Background()
 				s, pool := newStoreDefaulting(t, isolation)
 				b := registeredActorBinding(t, s)
-				// mintToken records an access token on the binding in the mint transaction ctx
-				// carries, after the mint's locking read, as a mint does.
 				mintToken := func(ctx context.Context, signature string) {
 					t.Helper()
 					locked, err := s.LockActorBinding(ctx, b.ID)
@@ -135,6 +134,12 @@ func TestAnEndTurnsOffTheTokenOfAMintItWaitedOn(t *testing.T) {
 				var active bool
 				if err := pool.QueryRow(ctx, `select active from oauth_access_tokens where signature = 'raced-token'`).Scan(&active); err != nil || active {
 					t.Errorf("the token the mint committed while the end waited is active=%t (%v); want it turned off", active, err)
+				}
+				if err := s.EndActorBinding(ctx, b); err != nil {
+					t.Fatalf("the end that is asked for again = %v; want it answered as the first one", err)
+				}
+				if left, want := storetest.EndedRights(t, pool), []string{"binding " + b.ID + " binding_ended"}; !slices.Equal(left, want) {
+					t.Errorf("the ended rights are %q; want %q", left, want)
 				}
 			})
 		}

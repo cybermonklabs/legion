@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // TestARequestsVersionOfAPrimaryDocumentQueuesItsIssueForSearch closes the search queue to requests, as its policy will,
@@ -12,6 +14,7 @@ import (
 func TestARequestsVersionOfAPrimaryDocumentQueuesItsIssueForSearch(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedQueueRows(t, database)
 	const write = `insert into artifact_versions (artifact_id, number) values ('@d1', 1)`
 	asRequest := func(run func(pgx.Tx), before ...string) {
@@ -48,6 +51,6 @@ func TestARequestsVersionOfAPrimaryDocumentQueuesItsIssueForSearch(t *testing.T)
 	}, "drop trigger artifact_versions_search_items_queue on artifact_versions")
 	asRequest(func(tx pgx.Tx) {
 		_, err := tx.Exec(t.Context(), queueSQL(write))
-		wantQueueRefusal(t, "the version while the trigger has the rights of its caller", err)
+		wantInsufficientPrivilege(t, "the version while the trigger has the rights of its caller", err)
 	}, "alter function public.artifact_versions_search_items_queue() security invoker")
 }

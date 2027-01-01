@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -39,8 +39,10 @@ func TestACountedAsOfReadReturnsAfterTheWorkItDetaches(t *testing.T) {
 		testwait.ReceiveInCleanup(t, "the counted read's answer", answered)
 	})
 	rig.Statements.Take()
+	reading := make(chan uint64, 1)
 	go func() {
 		defer close(answered)
+		reading <- goroutinetest.ID()
 		answered <- rig.Read(t, caller, "/api/v1/search?q=detachedwrites", true)
 	}()
 	testwait.UntilBeforeAnswer(t, "the search's record insert to wait on the share lock", "the counted read", answered, func() (error, bool) {
@@ -53,8 +55,12 @@ func TestACountedAsOfReadReturnsAfterTheWorkItDetaches(t *testing.T) {
 			  and lower(a.query) like '%insert into search_records%'`, holder).Scan(&waiting)
 		return err, err == nil && waiting > 0
 	})
-	testwait.Quiet(t, "the counted read's answer", answered, time.Second,
-		"the read cannot signal that it is still waiting for its detached insert blocked in PostgreSQL")
+	apitest.AwaitParked(t, "the counted read", <-reading, "select", "testserver.AwaitBackgroundWrites", func() string {
+		if len(answered) > 0 {
+			return "the counted read returned while the insert it detached still waited on the share lock"
+		}
+		return ""
+	})
 
 	if err := lock.Rollback(t.Context()); err != nil {
 		t.Fatalf("release the share lock: %v", err)

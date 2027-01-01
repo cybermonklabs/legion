@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,18 +18,40 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type Broker struct {
 	stream    *Stream[model.Event]
-	committed atomic.Pointer[metrics.Counter]
+	committed atomic.Pointer[committedCount]
+	// A nil logger means slog.Default at the time of each warning.
+	logger *slog.Logger
+	// recordsRecipients has each append write its event's static recipients and mark.
+	recordsRecipients bool
 }
 
 const brokerBuffer = 64
 
+// NewBroker returns a broker whose appends write no static recipient and no mark, unless
+// RecordRecipients says so: an outbox of a build that does not know the mark can still take the
+// publisher hold during a roll, and would send a marked event by its own lookups. The outbox looks
+// up the recipients of an event with no mark.
 func NewBroker() *Broker {
 	return &Broker{stream: NewStream[model.Event]()}
+}
+
+// RecordRecipients has b's appends write each event's static recipients and its mark, which go
+// together: a row of an event with no mark would list the event for a session that the outbox's
+// lookups may not choose. Call it before b's first append. It returns b.
+func (b *Broker) RecordRecipients() *Broker {
+	b.recordsRecipients = true
+	return b
+}
+
+func (b *Broker) log() *slog.Logger {
+	if b.logger == nil {
+		return slog.Default()
+	}
+	return b.logger
 }
 
 func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Event) error {
@@ -191,7 +214,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		lockEventOwner(batch, event, &event.Project)
 	}
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
-	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, ReachesNobody(e.Type, payload)}
+	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, ReachesNobody(e)}
 	if logins != nil {
 		loginsSQL, loginsArgs := logins.SQL(9)
 		storedPayload = `$6::jsonb || jsonb_build_object('thread_logins', (` + loginsSQL + `))`
@@ -243,6 +266,12 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			from (select ` + store.IssueUnmetBlockersOf("$1") + ` as unmet offset 0) stood)`
 		storedUnmet = `payload->'unmet_blockers'`
 	}
+	marked := ""
+	if b.recordsRecipients {
+		marked = `, marked as (
+			insert into event_recipients_written (event_id) select id from appended
+		)`
+	}
 	var ownerMetadata string
 	switch {
 	case e.IssueKey != nil:
@@ -274,7 +303,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 				case when $8::boolean then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
-		)`+ownerMetadata+`
+		)`+marked+ownerMetadata+`
 		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers, opened_event_id from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
@@ -328,7 +357,10 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			return nil
 		})
 	}
-	return nil
+	if !b.recordsRecipients {
+		return nil
+	}
+	return b.queueStaticRecipients(batch, e, payload)
 }
 
 func encodeEvent(e model.Event) (actor, payload []byte, err error) {
@@ -380,7 +412,8 @@ func (a *OwnerAppender) Queue(event model.Event, appended func(model.Event)) err
 // or more consecutive events of one owner with one statement. A run holds no ask.opened event, no
 // ask.anchor_refreshed whose payload names no opened event and no payload that takes a value from
 // its owner's row, which Queue writes one event at a time. A database error in a run's statement
-// fails the run before any of its callbacks.
+// fails the run before any of its callbacks. A broker that records recipients writes no run, since
+// Queue gives each event its mark and its recipients.
 func (a *OwnerAppender) QueueRun(events []model.Event, appended func(model.Event)) error {
 	if a == nil {
 		return fmt.Errorf("event broker required")
@@ -388,6 +421,7 @@ func (a *OwnerAppender) QueueRun(events []model.Event, appended func(model.Event
 	for start := 0; start < len(events); {
 		end := start + 1
 		owner, runs := runOwner(events[start])
+		runs = runs && (a.broker == nil || !a.broker.recordsRecipients)
 		for runs && end < len(events) {
 			if next, ok := runOwner(events[end]); !ok || next != owner {
 				break
@@ -440,7 +474,7 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 			return err
 		}
 		types[index], actors[index], payloads[index], notify[index] = event.Type, string(actor), string(payload), event.Notify
-		reachesNobody[index] = ReachesNobody(event.Type, payload)
+		reachesNobody[index] = ReachesNobody(*event)
 	}
 	first := written[0]
 	owner, _ := eventOwnerLock(first)
@@ -638,7 +672,7 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event, project *string) {
 		row = `select key, pg_current_xact_id() from projects where key = $1 for no key update`
 	}
 	store.QueueLockOwner(batch, owner)
-	batch.Queue("", row, owner.Key).QueryRow(func(row pgx.Row) error {
+	batch.QueueLockRows("", row, owner.Key).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(project, nil); err != nil {
 			return fmt.Errorf("lock %s for event: %w", what, err)
 		}
@@ -646,20 +680,16 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event, project *string) {
 	})
 }
 
-// ReachesNobody reports whether an event of eventType with the stored payload is sent to nobody:
+// ReachesNobody reports whether an event is sent to nobody:
 // a withdrawn message, and an agent's report that it ended its own subscription. Such an event is
 // stored as published, so the outbox never takes it up, and the write that made it names no
 // recipient.
-func ReachesNobody(eventType string, payload []byte) bool {
-	switch eventType {
+func ReachesNobody(e model.Event) bool {
+	switch e.Type {
 	case "message.withdrawn":
 		return true
 	case "subscription.removed":
-		stored, err := model.DecodeEventPayload(eventType, payload)
-		if err != nil {
-			return false
-		}
-		removal, err := model.SubscriptionRemoved.Payload(model.Event{Type: eventType, Payload: stored})
+		removal, err := model.SubscriptionRemoved.Payload(e)
 		return err == nil && removal.Reported
 	}
 	return false
@@ -670,7 +700,7 @@ func Quiet(e model.Event) bool {
 		return true
 	}
 	if e.Type == "message.created" || e.Type == "message.answered" {
-		if targetedMessage(model.DecodedEventPayload(e)) {
+		if message, decoded := model.DecodedEventPayload(e).(model.MessageEventPayload); decoded && message.Target != nil {
 			return true
 		}
 	}
@@ -681,7 +711,8 @@ func Quiet(e model.Event) bool {
 		update, err := model.IssueUpdated.Payload(e)
 		return err == nil && (resolvedPriorityOnly(update) || rankCaused(update))
 	case "project.updated":
-		return rankOrderOnly(e)
+		update, err := model.ProjectUpdated.Payload(e)
+		return err == nil && len(update.Changed) == 1 && update.Changed[0] == model.ProjectRankOrderField
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
@@ -690,7 +721,7 @@ func Quiet(e model.Event) bool {
 		"settings.project_default_assignee.updated", "settings.spec_source.updated",
 		"architecture.synced", "architecture.sync_failed", model.UserStateUpdatedEventType, model.UserAgentStateUpdatedEventType,
 		model.UserThreadStateUpdatedEventType, "decision.kept", model.PriorityUpdatedEventType,
-		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
+		"project.access_changed", "access_group.changed", "issue.role_holders_changed", model.IssueRoleFailedEventType, "project.controller_changed",
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", wireevents.GitHubRepositoryInvalidatedEvent,
 		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
 		return true
@@ -727,17 +758,6 @@ func (b *Broker) Notify(e model.Event) bool {
 	return e.Actor.Kind == "user"
 }
 
-func targetedMessage(payload any) bool {
-	switch message := payload.(type) {
-	case model.MessageEventPayload:
-		return message.Target != nil
-	case model.UndecodedEventPayload:
-		return model.StoredPayloadString(message, "target") != ""
-	default:
-		return false
-	}
-}
-
 func quietCheckState(e model.Event) bool {
 	state, err := model.CheckStateChanged.Payload(e)
 	return err == nil && state.Quiet
@@ -762,58 +782,11 @@ func rankCaused(update model.IssueEventPayload) bool {
 	return update.Cause != nil && update.Cause.Kind == model.IssueEventCauseRank
 }
 
-func rankOrderOnly(e model.Event) bool {
-	var changed []string
-	if stored, undecoded := e.Payload.(model.UndecodedEventPayload); undecoded {
-		var members map[string]json.RawMessage
-		_ = json.Unmarshal(stored, &members)
-		_ = json.Unmarshal(members["changed"], &changed)
-	} else if update, err := model.ProjectUpdated.Payload(e); err == nil {
-		changed = update.Changed
-	}
-	return len(changed) == 1 && changed[0] == model.ProjectRankOrderField
-}
-
 func resolvedPriorityField(field string) bool {
 	return field == "resolved_priority" || field == "priority_from"
 }
 
 func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subscribe(brokerBuffer) }
-
-// CommittedMetric is the counter of the events this process committed, by type.
-const CommittedMetric = "envoy_dispatch_events_committed_total"
-
-const otherEventType = "other"
-
-var committedTypes = func() []string {
-	types := append(slices.Clone(contracts.DispatchEventTypes), "access_group.changed")
-	slices.Sort(types)
-	return types
-}()
-
-func committedType(eventType string) string {
-	if _, known := slices.BinarySearch(committedTypes, eventType); known {
-		return eventType
-	}
-	return otherEventType
-}
-
-// Count registers CommittedMetric on registry and counts on it every event the broker is handed as
-// committed from then on (Committed). cmd/dispatch calls it before the boot's first commit.
-func (b *Broker) Count(registry *metrics.Registry) {
-	b.committed.Store(registry.NewCounter(CommittedMetric,
-		"Events this process committed to the event log, by type; other for a type Dispatch does not write"))
-}
-
-// Committed counts the events of one committed write without publishing them locally.
-// Each writer calls Committed or Publish once after its transaction commits.
-func (b *Broker) Committed(committed ...model.Event) {
-	if counter := b.committed.Load(); counter != nil {
-		for _, event := range committed {
-			counter.Inc([2]string{"type", committedType(event.Type)})
-		}
-	}
-}
 
 // Publish counts a committed event and fans it out to local subscribers.
 // The caller invokes it once after the appending transaction commits.

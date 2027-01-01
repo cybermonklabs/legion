@@ -1,9 +1,5 @@
-import {
-  type MutationKey,
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { Button } from "@legion/design/ui";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -17,23 +13,19 @@ import {
 } from "react";
 
 import { api, issueStateRequest } from "../../api/client";
+import { continuingRead } from "../../api/continued-read";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
-import { QueryError } from "../../components/QueryError";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
-import {
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-  textPrimaryOnSurfaceMuted,
-} from "../../theme/classes";
+import { textMutedOnCanvas, textPrimaryOnSurfaceMuted } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -50,7 +42,6 @@ import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
-import { standsFailed } from "../refs/reference-target";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
@@ -63,7 +54,7 @@ import {
   DrawnTurns,
   type TurnShared,
 } from "./ConversationTurns";
-import { type ReplyTarget, replyParentOf } from "./composer-model";
+import { issueComposerKey, type ReplyTarget, replyParentOf } from "./composer-model";
 import {
   activityFrontier,
   conversationCommentsQuery,
@@ -74,10 +65,10 @@ import {
   type Conversation,
   type ConversationFilter,
   focusConversation,
-  isUnread,
   listedReplies,
   matchesFilter,
 } from "./conversation-model";
+import { useFailedReadLine } from "./failed-read-line";
 import {
   redirectedReplyTarget,
   useHeldReplyTo,
@@ -87,9 +78,10 @@ import {
 import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
 import { MentionComposer } from "./MentionComposer";
-import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
+import { isUnread, TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
 import { useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
+import { useIssueDocumentQuote } from "./useQuoteIntake";
 
 interface ConversationTabProps {
   issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
@@ -117,29 +109,35 @@ export const ConversationTab = memo(function ConversationTab({
   visible,
 }: ConversationTabProps): ReactNode {
   const queryClient = useQueryClient();
-  const sendKey = useMemo<MutationKey>(() => ["conversation-composer", issueKey], [issueKey]);
+  const sendKey = useMemo(() => issueComposerKey(issueKey, false), [issueKey]);
   const { sending: composerSending, sendingNow } = useSending(sendKey);
   const store = useHeldSends();
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
   const viewer = useQuery(whoAmIQuery());
+  const asksKey = ["asks", issueKey, "thread"];
   const asks = useQuery({
-    queryKey: ["asks", issueKey, "thread"],
+    queryKey: asksKey,
     queryFn: () => api.listIssueAskThreads(issueKey, "all"),
   });
-  const comments = useInfiniteQuery(conversationCommentsQuery(issueKey));
+  const commentsQuery = conversationCommentsQuery(issueKey);
+  const comments = useInfiniteQuery(commentsQuery);
   const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;
   useEffect(() => {
     if (hasNextPage && !isFetching && !isFetchNextPageError)
-      void fetchNextPage({ cancelRefetch: false });
+      void continuingRead(queryClient, commentsQuery.queryKey, () =>
+        fetchNextPage({ cancelRefetch: false })
+      );
   });
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
+  const messagesKey = ["issue-messages", issueKey];
   const messages = useQuery({
-    queryKey: ["issue-messages", issueKey],
+    queryKey: messagesKey,
     queryFn: () => api.listIssueMessages(issueKey),
   });
+  const handoffsKey = ["handoffs", issueKey];
   const handoffs = useQuery({
-    queryKey: ["handoffs", issueKey],
+    queryKey: handoffsKey,
     queryFn: () => api.listHandoffs(issueKey),
   });
   const loading = ![asks, comments, messages, handoffs].every((read) => read.isFetched);
@@ -179,6 +177,11 @@ export const ConversationTab = memo(function ConversationTab({
     owner: { issueKey, kind: "issue" },
     sendKey,
     sendingNow,
+  });
+  const documentQuote = useIssueDocumentQuote(issueKey, false, () => {
+    if (!visible || loading) return false;
+    if (phone.id !== undefined) phone.hide();
+    return true;
   });
   const [openThreads, setOpenThreads] = useState<ReadonlySet<string>>(() => new Set());
   const setThreadOpen = useCallback((id: string, open: boolean) => {
@@ -289,13 +292,15 @@ export const ConversationTab = memo(function ConversationTab({
     const reply = firstFocusableIn(view, (control) => control.hasAttribute("data-comment-reply"));
     if (reply !== undefined) return reply;
     const back = phoneThreadBack.current;
-    if (back !== null && !back.disabled) return back;
+    if (back !== null && back.getAttribute("aria-disabled") !== "true") return back;
     return phoneThreadList.current;
   }, threadComposerClosed);
   const [ownSendCount, setOwnSendCount] = useState(0);
   const [replyTo, setReplyTo, replyKept] = useHeldReplyTo(sendKey);
+  const footerReply = documentQuote.active ? null : replyTo;
   const beginReply = (target: ReplyTarget): boolean => {
     if (sendingNow()) return false;
+    documentQuote.end();
     const reply = redirectedReplyTarget(store, sendKey, target);
     setReplyTo(reply);
     return reply.id === target.id;
@@ -332,19 +337,12 @@ export const ConversationTab = memo(function ConversationTab({
   }
   const newestShown = loading ? undefined : shown.at(0);
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
-  const commentsFailed = (comments.isError || standsFailed(comments)) && !isFetchNextPageError;
-  const commentsFailure = commentsFailed ? (
-    <QueryError
-      message="Could not load the comments."
-      onRetry={() => void comments.refetch({ cancelRefetch: false })}
-      retrying={isFetching}
-    />
-  ) : null;
+  const commentsFailure = useFailedReadLine("comments", commentsQuery.queryKey, comments);
   const failures = [
-    asks.isError ? "Could not load the questions." : undefined,
-    messages.isError ? "Could not load the messages." : undefined,
-    handoffs.isError ? "Could not load the handoffs." : undefined,
-  ].filter((failure) => failure !== undefined);
+    useFailedReadLine("questions", asksKey, asks),
+    useFailedReadLine("messages", messagesKey, messages),
+    useFailedReadLine("handoffs", handoffsKey, handoffs),
+  ].filter((failure) => failure !== null);
   const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
   const [turnList, setTurnList] = useState<HTMLElement | null>(null);
   const turnScroller = useMemo<RefObject<HTMLElement | null>>(
@@ -430,6 +428,7 @@ export const ConversationTab = memo(function ConversationTab({
   const registerNewest = useDwell({
     enabled:
       visible &&
+      handoffs.data !== undefined &&
       (phoneThread === undefined || phoneThreadIsNewest) &&
       newestId !== undefined &&
       headSeq > 0,
@@ -510,8 +509,8 @@ export const ConversationTab = memo(function ConversationTab({
       expanded: comment !== undefined && openThreads.has(comment.root.id),
       hideReplyComposer:
         comment !== undefined &&
-        replyTo?.parentKind === "comment" &&
-        replyTo.id === comment.root.id,
+        footerReply?.parentKind === "comment" &&
+        footerReply.id === comment.root.id,
       isPhoneViewport,
       issueKey,
       item,
@@ -531,6 +530,7 @@ export const ConversationTab = memo(function ConversationTab({
       ) : (
         <ViewportAnchor
           as="section"
+          // biome-ignore lint/plugin/literal-style: room for the composer and the button that stay over the end of the list
           className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
           enabled={() => visible && phoneThread === undefined && !follow.pinnedToTop()}
           item="data-turn"
@@ -544,20 +544,25 @@ export const ConversationTab = memo(function ConversationTab({
               box="conversation-composer"
               closed={isClosed}
               docked
-              intake={phone.dockedIntake}
+              intake={documentQuote.active ? undefined : phone.dockedIntake}
+              key={documentQuote.active ? "document-comment" : "issue-comment"}
               listed={listed}
-              mutationKey={sendKey}
+              mutationKey={documentQuote.active ? documentQuote.key : sendKey}
               notice={parkedNotice}
               onCancelReply={() => setReplyTo(null)}
-              onClose={() => setReplyTo(null)}
+              onClose={() => {
+                if (documentQuote.active) documentQuote.end();
+                else setReplyTo(null);
+              }}
               onSent={() => {
-                setReplyTo(null);
+                if (!documentQuote.active) setReplyTo(null);
                 setOwnSendCount((count) => count + 1);
               }}
               owner={{ issueKey, kind: "issue" }}
-              replyKept={replyKept}
-              replyParent={replyParentOf(replyTo, commentRows, messages.data ?? [])}
-              replyTo={replyTo}
+              quoteVisible={visible && phoneThread === undefined}
+              replyKept={!documentQuote.active && replyKept}
+              replyParent={replyParentOf(footerReply, commentRows, messages.data ?? [])}
+              replyTo={footerReply}
             />
           </div>
           {}
@@ -597,11 +602,7 @@ export const ConversationTab = memo(function ConversationTab({
           ) : null}
           {}
           {phoneThread === undefined ? commentsFailure : null}
-          {failures.map((failure) => (
-            <p className={`text-sm ${dangerText}`} key={failure} role="alert">
-              {failure}
-            </p>
-          ))}
+          {failures}
           <ol
             ref={setTurnList}
             aria-hidden={phoneThread === undefined ? undefined : true}
@@ -638,22 +639,24 @@ export const ConversationTab = memo(function ConversationTab({
               ref={phoneThreadDialog.containerRef}
               role="dialog"
             >
-              <header className={`flex items-center border-b px-4 py-3 ${borderDefault}`}>
-                <button
-                  className={`min-h-11 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${textPrimaryOnSurface}`}
-                  disabled={phone.cardReplySending}
-                  onClick={phone.leave}
-                  ref={phoneThreadBack}
-                  type="button"
-                >
-                  Back
-                </button>
+              <header className={`flex items-center border-b px-1 py-3 ${borderDefault}`}>
+                <div className="flex min-h-11 items-center">
+                  <Button
+                    onClick={phone.leave}
+                    pending={phone.cardReplySending}
+                    ref={phoneThreadBack}
+                    variant="ghost"
+                  >
+                    Back
+                  </Button>
+                </div>
               </header>
               {phoneThread === undefined || commentsFailure === null ? null : (
                 <div className="px-4 pt-4">{commentsFailure}</div>
               )}
               {phoneThread === undefined ? null : (
                 <ol
+                  // biome-ignore lint/plugin/literal-style: room for the reply box that stays over the end of the list
                   className="min-h-0 flex-1 overflow-y-auto px-4 pb-32"
                   ref={phoneThreadList}
                   tabIndex={-1}
@@ -724,7 +727,11 @@ export const ConversationTab = memo(function ConversationTab({
             </section>
           )}
           {}
-          {shown.length === 0 && !commentsFailed && failures.length === 0 && !hasNextPage ? (
+          {shown.length === 0 &&
+          commentsFailure === null &&
+          failures.length === 0 &&
+          !handoffs.isPending &&
+          !hasNextPage ? (
             <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
               No conversations yet.
             </p>

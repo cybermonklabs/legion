@@ -13,11 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestTheBackfillCausesACommentByTheEventThatStoredIt(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)
+	facts.LetRowsDiffer(t, writes.database.Pool)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	writes.createIssue(t, "CENS-1", 1, "U", alice)
 
@@ -109,6 +111,7 @@ func requireCommentCause(t *testing.T, database *store.Store, comment string, ca
 func TestTheBackfillStatesWhatAuthoredStatesOfEveryCommentAuthor(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)
+	facts.LetRowsDiffer(t, writes.database.Pool)
 	writes.createIssue(t, "CENS-1", 1, "U", model.Actor{Kind: "user", ID: "alice"})
 	bob := "bob"
 	authors := []model.Actor{

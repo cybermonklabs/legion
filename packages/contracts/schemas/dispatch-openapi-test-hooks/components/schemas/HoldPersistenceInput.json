@@ -5,9 +5,6 @@
     },
     "release": {
       "type": "boolean"
-    },
-    "until_flush": {
-      "type": "boolean"
     }
   },
   "type": "object"

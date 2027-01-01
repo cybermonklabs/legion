@@ -1,7 +1,9 @@
 package requests
 
 import (
+	"fmt"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -19,7 +21,7 @@ func shaped(parts ...string) string { return strings.Join(parts, "") }
 // well-known shape wherever it came from — a token an earlier release minted, a key the session
 // read from somewhere else — since the values this release handed out are not the only ones a
 // command can hold: GitHub tokens, AWS access key ids, Google OAuth access tokens, Slack tokens of
-// every xox prefix, Anthropic keys, signed JWTs and a PEM private key. A shape the client's cut ran
+// every xox prefix, Anthropic keys, Dispatch agent tokens, signed JWTs and a PEM private key. A shape the client's cut ran
 // through at the argument's end is redacted too, and so is each of two shapes with nothing between
 // them. Text that only begins like one of them, away from the cut, is left as written.
 func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
@@ -40,6 +42,7 @@ func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 	pem := shaped("-----BEGIN ", "RSA PRIVATE KEY-----\n", "NotASecret\n", "-----END RSA PRIVATE KEY-----")
 	pemCut := shaped("-----BEGIN ", "PRIVATE KEY-----\n", "NotASecret")
 	tailscale := shaped("ts", "key-", "api-kNotASecret0CNTRL-NotASecret")
+	dispatch := shaped("ds", "p_", strings.Repeat("NotA_Secret-", 4)[:43])
 	jwt := shaped("ey", "JhbGciOiJFUzI1NiJ9", ".", "eyJub3RlIjoiTm90QVNlY3JldCJ9", ".", strings.Repeat("NotA_Secret-", 8)[:86])
 	for _, row := range []struct {
 		name          string
@@ -60,10 +63,12 @@ func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 		{"a decoded Slack cookie the cut ran through", []string{"echo", strings.Repeat("a", 240) + cookieDecoded[:17]}, []string{"echo", strings.Repeat("a", 240) + "[redacted]"}},
 		{"an Anthropic token", []string{"curl", "-H", "Authorization: Bearer " + anthropic}, []string{"curl", "-H", "Authorization: Bearer [redacted]"}},
 		{"an Anthropic token the cut ran through", []string{"echo", strings.Repeat("a", 249) + anthropic[:7]}, []string{"echo", strings.Repeat("a", 249) + "[redact"}},
+		{"a Dispatch agent token", []string{"curl", "-H", "Authorization: Bearer " + dispatch}, []string{"curl", "-H", "Authorization: Bearer [redacted]"}},
+		{"a Dispatch agent token the cut ran through", []string{"echo", strings.Repeat("a", 240) + dispatch}, []string{"echo", strings.Repeat("a", 240) + "[redacted]"}},
 		{"a PEM private key", []string{"sh", "-c", "key=" + pem + " tail"}, []string{"sh", "-c", "key=[redacted] tail"}},
 		{"a PEM private key the cut ran through", []string{"printf", pemCut}, []string{"printf", "[redacted]"}},
 		{"a GitHub token the cut ran through", []string{"echo", strings.Repeat("a", 250) + classic[:6]}, []string{"echo", strings.Repeat("a", 250) + "[redac"}},
-		{"text that only begins like a credential", []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29", "tskey", "sk-ant"}, []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29", "tskey", "sk-ant"}},
+		{"text that only begins like a credential", []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29", "tskey", "sk-ant", "dsp_short"}, []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29", "tskey", "sk-ant", "dsp_short"}},
 		{"a signed JWT", []string{"curl", "-H", "Authorization: Bearer " + jwt, "https://example.com/v1.2/a?token=" + jwt + "&page=2"},
 			[]string{"curl", "-H", "Authorization: Bearer [redacted]", "https://example.com/v1.2/a?token=[redacted]&page=2"}},
 		{"a signed JWT the cut ran through, in its signature, its claims, after its header and in its header",
@@ -168,6 +173,45 @@ func TestALargeCommandCostsTheRedactionNoMoreThanItRecords(t *testing.T) {
 	}
 	if len(got) != record.MaxCommandArguments || got[0] != strings.Repeat("a", 256) || got[1] != strings.Repeat("a", 250)+"[redac" {
 		t.Errorf("logged %d arguments, the first two %d and %d bytes; want 32, 256 a's, then 250 a's and the marker's start", len(got), len(got[0]), len(got[1]))
+	}
+}
+
+// TestTheRedactionOfAnArgumentAllocatesNoMoreForManyMatches: a stored JSON value can hold one string
+// many times, or many strings that overlap in one argument, and each release redacts 32 arguments.
+// What the redaction of one argument allocates is bounded by the argument's length, whatever number
+// of values match in it and at whatever number of places.
+//
+//nolint:paralleltest // it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc) around the redaction, which every goroutine's allocations count in.
+func TestTheRedactionOfAnArgumentAllocatesNoMoreForManyMatches(t *testing.T) {
+	var differing strings.Builder
+	for i := range record.MaxCommandArgumentBytes / 4 {
+		fmt.Fprintf(&differing, "%04x", i*1031)
+	}
+	var overlapping []string
+	for from := range differing.Len() {
+		for to := from + minRedactedBytes; to <= differing.Len(); to++ {
+			overlapping = append(overlapping, differing.String()[from:to])
+		}
+	}
+	for _, row := range []struct {
+		name, arg string
+		values    []string
+	}{
+		{"1,024 equal values", strings.Repeat("a", record.MaxCommandArgumentBytes), repeated(1024, strings.Repeat("a", minRedactedBytes))},
+		{"every run of eight bytes or more of the argument", differing.String(), overlapping},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			got := redactArgument(row.arg, row.values)
+			runtime.ReadMemStats(&after)
+			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<10 {
+				t.Errorf("the redaction of %d bytes by %d values allocated %d bytes; want at most 64 KiB", len(row.arg), len(row.values), allocated)
+			}
+			if got != "[redacted]" {
+				t.Errorf("the argument is redacted as %q; want one mark", got)
+			}
+		})
 	}
 }
 

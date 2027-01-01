@@ -1,6 +1,6 @@
 import { describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
+import { ENVELOPE_SOURCES, type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { decode } from "@toon-format/toon";
@@ -30,6 +30,18 @@ const REPLY_TOKEN = fixtureSecret("dsp");
 const targetedDispatchPayload = readFileSync(
   new URL("../../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
   "utf8"
+);
+
+const sessionNames: {
+  readonly vectors: readonly {
+    readonly source_session: string;
+    readonly names_publisher: boolean;
+  }[];
+} = JSON.parse(
+  readFileSync(
+    new URL("../../../contracts/fixtures/envoy-native/source-session.json", import.meta.url),
+    "utf8"
+  )
 );
 
 const targetedMessageID = "11111111-1111-4111-8111-111111111111";
@@ -184,8 +196,79 @@ describe("inbound delivery policy", () => {
       "ses_human"
     );
     expect(senderLabel(envelope({ source: "github" }))).toBe("github");
+    expect(
+      senderLabel(envelope({ source: "agent", sender: { session_id: "legion-daemon:INFRA" } }))
+    ).toBe("legion-daemon:INFRA");
+    expect(senderLabel(envelope({ source: "agent", sender: { session_id: "github" } }))).toBe(
+      "agent"
+    );
     expect(senderLabel(envelope({ source: "agent" }))).toBe("agent");
     expect(senderLabel(envelope({ source: "human" }))).toBe("human");
+  });
+
+  test.each([
+    ["agent", "slack", "agent"],
+    ["agent", "GitHub", "agent"],
+    ["agent", " dispatch\t", "agent"],
+    ["slack", "dispatch", "slack"],
+    ["", "slack", "agent"],
+    [undefined, "slack", "agent"],
+  ])(
+    "a message of source %p that names the session %p is from %s",
+    (source, source_session, from) => {
+      const foreign = "01a03333-4444-7555-6666-777777777777";
+      const sent = {
+        ...envelope({ source_session, payload: `ask ${foreign}` }),
+        source,
+        expects_reply: "optional",
+      };
+      for (const raw of [sent, { ...sent, issued_at: "unreadable" }]) {
+        const { content, envelope: read } = renderInbound(JSON.stringify(raw), reader);
+        const card = (decode(content) as { envoy: Record<string, unknown> }).envoy;
+        expect(card["from"]).toBe(from);
+        expect(card["reply_with"]).toBeUndefined();
+        expect(card["note"]).toBe(`body names session ${foreign}; the sender is ${from}`);
+        expect(read?.source_session).toBeUndefined();
+        expect(read?.source).toBe(source ?? "");
+      }
+    }
+  );
+
+  test("the session a message names is a publisher's name as the shared rows say", () => {
+    const read = sessionNames.vectors.map(({ source_session, names_publisher }) => {
+      const raw = JSON.stringify(envelope({ source_session }));
+      const parsed = renderInbound(raw, reader).envelope;
+      expect(parsed).toBeDefined();
+      if (names_publisher) {
+        expect(parsed?.source_session).toBeUndefined();
+      } else {
+        expect(parsed?.source_session).toBe(source_session);
+      }
+      return { source_session, names_publisher: parsed?.source_session === undefined };
+    });
+    expect(read).toEqual([...sessionNames.vectors]);
+  });
+
+  test("each source of an envelope has a row that names it", () => {
+    const named = sessionNames.vectors.filter((row) => row.names_publisher);
+    expect(named.map((row) => row.source_session)).toEqual(
+      expect.arrayContaining([...ENVELOPE_SOURCES])
+    );
+  });
+
+  test.each([
+    ["agent", "legion-daemon:infra"],
+    ["agent", "ses_slack"],
+    [undefined, "ses_slack"],
+  ])("a message of source %p keeps the session it names, %p", (source, source_session) => {
+    const { content, envelope: read } = renderInbound(
+      JSON.stringify({ ...envelope({ source_session }), source }),
+      reader
+    );
+    expect((decode(content) as { envoy: Record<string, unknown> }).envoy["from"]).toBe(
+      source_session
+    );
+    expect(read?.source_session).toBe(source_session);
   });
 
   test("a card says when the listener kept the message, until when it holds and how urgent it is", () => {
@@ -1572,6 +1655,136 @@ describe("renderInbound dispatch events", () => {
       );
     });
 
+    describe("a mark that supersedes a branch", () => {
+      const mark = "dispatch://supersession/9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
+      const post = "dispatch://DSP-1/comment/3c2b1a09-8f7e-4d6c-9b5a-4a3b2c1d0e9f";
+      const ask = "dispatch://DSP-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c";
+      const markNode = (fields: Readonly<Record<string, unknown>>) =>
+        node({ address: mark, kind: "supersession", text: "", under: post, ...fields });
+      const made = { act: "proposed", state_before: null, state_after: "proposed", author: person };
+      const takenBack = { act: "proposed", state_before: "settled", state_after: "proposed" };
+      const rejected = { act: "rejected", state_after: "gone" };
+      const branch =
+        "The branch is that node with everything under it and the later posts that respond to it.";
+      const waits =
+        "It is superseded now, unless a requirement stands in it: then the mark waits until a person agrees.";
+      const superseded =
+        "Its requirements and checks are out of the spec: build on what takes its place, not on the branch.";
+      const place = `To find what takes its place: ${tree}`;
+      const answer = `To answer, while that node is there: dispatch comment --issue DSP-1 --under ${post} --body ...`;
+
+      test("a person's mark names the branch, and says when it holds and where to read on", () => {
+        expect(read(markNode(made)).content).toBe(
+          [
+            `On DSP-1, alice marked the branch at ${post} as superseded: the mark ${mark}.`,
+            branch,
+            waits,
+            place,
+          ].join("\n")
+        );
+      });
+
+      test("a person's agreement says that the branch is superseded, and what no longer counts", () => {
+        expect(read(markNode({})).content).toBe(
+          [
+            `On DSP-1, alice agreed to your mark ${mark}: the branch at ${post} is superseded.`,
+            branch,
+            superseded,
+            place,
+          ].join("\n")
+        );
+      });
+
+      test("a mark a person made and agreed to in one write says both", () => {
+        expect(read(markNode({ state_before: null, author: person })).content).toBe(
+          [
+            `On DSP-1, alice marked the branch at ${post} as superseded and agreed to it: the mark ${mark}.`,
+            branch,
+            superseded,
+            place,
+          ].join("\n")
+        );
+      });
+
+      test("a mark on an answer names the answer, never the ask as superseded", () => {
+        const ofAnswer = { under: ask, fields: { of: "answer" } };
+        expect(read(markNode({ ...made, ...ofAnswer })).content).toBe(
+          [
+            `On DSP-1, alice marked the branch at the answer to ${ask} as superseded: the mark ${mark}.`,
+            "The branch is that answer with everything under it and the later posts that respond to it.",
+            waits,
+            place,
+          ].join("\n")
+        );
+        expect(read(markNode(ofAnswer)).content.split("\n")[0]).toBe(
+          `On DSP-1, alice agreed to your mark ${mark}: the branch at the answer to ${ask} is superseded.`
+        );
+      });
+
+      test("an agreement taken back says when the branch waits again", () => {
+        expect(read(markNode(takenBack)).content).toBe(
+          [
+            `On DSP-1, alice took back the agreement to your mark ${mark} on the branch at ${post}.`,
+            branch,
+            waits,
+            answer,
+          ].join("\n")
+        );
+      });
+
+      test("a rejected or withdrawn mark says that it supersedes nothing", () => {
+        expect(read(markNode(rejected)).content).toBe(
+          [
+            `On DSP-1, alice rejected your mark ${mark}: it does not supersede the branch at ${post}.`,
+            answer,
+          ].join("\n")
+        );
+        expect(
+          read(markNode({ act: "withdrawn", state_after: "gone", author: person })).content
+        ).toBe(
+          `On DSP-1, alice withdrew the mark ${mark}: it does not supersede the branch at ${post}.`
+        );
+      });
+
+      test("a restored mark says whether it holds or may wait", () => {
+        const restored = { act: "restored", state_before: "gone" };
+        expect(read(markNode({ ...restored, state_after: "settled" })).content).toBe(
+          [
+            `On DSP-1, alice restored your mark ${mark}: the branch at ${post} is superseded.`,
+            branch,
+            superseded,
+            place,
+          ].join("\n")
+        );
+        expect(read(markNode({ ...restored, state_after: "proposed" })).content).toBe(
+          [
+            `On DSP-1, alice restored your mark ${mark} on the branch at ${post}.`,
+            branch,
+            waits,
+            place,
+          ].join("\n")
+        );
+      });
+
+      test("no act on a mark suggests a write that Dispatch refuses", () => {
+        for (const fields of [
+          made,
+          {},
+          { state_before: null, author: person },
+          takenBack,
+          rejected,
+          { act: "withdrawn", state_after: "gone" },
+          { act: "restored", state_before: "gone", state_after: "settled" },
+          { act: "restored", state_before: "gone", state_after: "proposed" },
+        ]) {
+          const { content } = read(markNode(fields));
+          expect(content).not.toContain(`--under ${mark}`);
+          expect(content).not.toMatch(/dispatch (?:requirement|check) /u);
+          expect(content).not.toContain("Words:");
+        }
+      });
+    });
+
     test("the server's own payload reads as the card", () => {
       const payload = JSON.parse(
         readFileSync(
@@ -1592,6 +1805,11 @@ describe("renderInbound dispatch events", () => {
           "",
           `On DSP-1, alice moved the ask dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c under dispatch://ACME-1.`,
           `Words: "Should writes keep their order?"`,
+          "",
+          `On DSP-1, alice agreed to the mark dispatch://supersession/9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b: the branch at the answer to dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c is superseded.`,
+          "The branch is that answer with everything under it and the later posts that respond to it.",
+          "Its requirements and checks are out of the spec: build on what takes its place, not on the branch.",
+          `To find what takes its place: ${tree}`,
         ].join("\n")
       );
     });
@@ -2146,7 +2364,7 @@ describe("renderInbound dispatch events", () => {
       expect(card(copy(owned), reader).envoy.note).toBeUndefined();
       const foreign = "01a04444-5555-7666-8777-888888888888";
       expect(card(copy({ ...owned, body: `Ask ${foreign} first.` }), reader).envoy.note).toBe(
-        `body names session ${foreign}; the sender is unknown`
+        `body names session ${foreign}; the sender is dispatch`
       );
     });
 
@@ -3293,6 +3511,119 @@ describe("renderInbound non-dispatch envelopes", () => {
     );
   });
 
+  test("preserves contradictory same-named check runs through generic TOON rendering", () => {
+    const rendered = renderInbound(
+      JSON.stringify(
+        envelope({
+          event_id: "github-same-name-checks",
+          source: "github",
+          source_event_id: "github.checks.43",
+          topic: "notifications.github.example-org.example-repo.pr.43.checks",
+          payload_summary: "Checks settled.",
+          payload: JSON.stringify({
+            kind: "checks",
+            repo: "example-org/example-repo",
+            number: "43",
+            sha: "3333333333333333333333333333333333333333",
+            check_runs: [{ name: "test", id: 102 }],
+            check_run_details: [
+              {
+                name: "test",
+                id: 101,
+                status: "completed",
+                conclusion: "failure",
+                group: "failed",
+                disposition: "current",
+                app_id: 15368,
+                check_suite_id: "501",
+                workflow: "experiment-tests",
+                workflow_path: ".github/workflows/experiment-tests.yaml",
+                workflow_event: "pull_request",
+                workflow_run_id: "701",
+                run_attempt: 1,
+                url: "https://example.invalid/example-org/example-repo/runs/101",
+              },
+              {
+                name: "test",
+                id: 102,
+                status: "completed",
+                conclusion: "success",
+                group: "passed",
+                disposition: "current",
+                app_id: 15368,
+                check_suite_id: "502",
+                workflow: "grade-tests",
+                workflow_path: ".github/workflows/grade-tests.yaml",
+                workflow_event: "pull_request",
+                workflow_run_id: "702",
+                run_attempt: 1,
+                url: "https://example.invalid/example-org/example-repo/runs/102",
+              },
+            ],
+            run_counts: {
+              passed: 1,
+              failed: 1,
+              cancelled: 0,
+              skipped: 0,
+              queued: 0,
+              running: 0,
+              unresolved: 0,
+            },
+          }),
+        })
+      ),
+      reader
+    );
+
+    const card = decode(rendered.content) as { envoy: { message: Record<string, unknown> } };
+    expect(rendered.skip).toBe(false);
+    expect(rendered.payloadShownAsText).toBeUndefined();
+    expect(card.envoy.message.check_runs).toEqual([{ name: "test", id: 102 }]);
+    expect(card.envoy.message.check_run_details).toEqual([
+      {
+        name: "test",
+        id: 101,
+        status: "completed",
+        conclusion: "failure",
+        group: "failed",
+        disposition: "current",
+        app_id: 15368,
+        check_suite_id: "501",
+        workflow: "experiment-tests",
+        workflow_path: ".github/workflows/experiment-tests.yaml",
+        workflow_event: "pull_request",
+        workflow_run_id: "701",
+        run_attempt: 1,
+        url: "https://example.invalid/example-org/example-repo/runs/101",
+      },
+      {
+        name: "test",
+        id: 102,
+        status: "completed",
+        conclusion: "success",
+        group: "passed",
+        disposition: "current",
+        app_id: 15368,
+        check_suite_id: "502",
+        workflow: "grade-tests",
+        workflow_path: ".github/workflows/grade-tests.yaml",
+        workflow_event: "pull_request",
+        workflow_run_id: "702",
+        run_attempt: 1,
+        url: "https://example.invalid/example-org/example-repo/runs/102",
+      },
+    ]);
+    expect(card.envoy.message.run_counts).toEqual({
+      passed: 1,
+      failed: 1,
+      cancelled: 0,
+      skipped: 0,
+      queued: 0,
+      running: 0,
+      unresolved: 0,
+    });
+  });
+
   describe("a payload the card cannot lay out", () => {
     const nested = `${'{"a":'.repeat(9_999)}1${"}".repeat(9_999)}`;
     const deeper = objectChainPastTheEncoder;
@@ -3829,6 +4160,32 @@ describe("renderInbound non-dispatch envelopes", () => {
 
     expect(rendered.content).toContain("  summary: A comment was created on issue 43.");
     expect(rendered.content).toContain("    body: A comment was created");
+  });
+
+  test.each([
+    ["the daemon that only the sign-in proves", "legion-daemon:INFRA", "legion-daemon:INFRA"],
+    ["the source where the stamp names no daemon", "github", "agent"],
+  ])("a note on a foreign session names %s", (_, stamp, from) => {
+    const foreign = "01a0cccc-dddd-7eee-ffff-0123456789ab";
+    const rendered = renderInbound(
+      JSON.stringify({
+        event_id: "daemon-notice-foreign-session",
+        source: "agent",
+        sender: { session_id: stamp },
+        topic: "notifications.role.reviewer",
+        dedupe_key: "legion-notice:foreign-session",
+        issued_at: Date.parse("2026-09-07T04:41:12Z"),
+        payload_summary: `Ask ${foreign} to confirm the release.`,
+      }),
+      reader
+    );
+
+    expect(decode(rendered.content)).toMatchObject({
+      envoy: {
+        from,
+        note: `body names session ${foreign}; the sender is ${from}`,
+      },
+    });
   });
 
   test("notes a foreign session named only in a payload", () => {

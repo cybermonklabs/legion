@@ -13,16 +13,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -159,7 +160,7 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			const original, revised = "Original ferry timetable", "Approved ferry timetable"
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, original)
 			before := w.Issues(t)
-			input := api.GoingRunInputForTest{Words: "Rename the ferry timetable"}
+			input := going.GoingRunInputForTest{Words: "Rename the ferry timetable"}
 			var started string
 			wantGrant := "sign_in"
 			var token apitest.AgentTokenResponse
@@ -441,7 +442,7 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry timetable")
 			before := w.Issues(t)
 			token := apitest.MintPersonalToken(t, w.Alice, "", "command starter", nil)
-			input := api.GoingRunInputForTest{Words: "Rename the ferry timetable"}
+			input := going.GoingRunInputForTest{Words: "Rename the ferry timetable"}
 			created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, input, token.Token)
 			apitest.RequireCommandStatus(t, "start token-origin run", created, http.StatusCreated)
 			id := apitest.DecodeBody[struct{ ID string }](t, created).ID
@@ -497,9 +498,8 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 			apitest.SeedExec(t, w.Db, "hide the approval generation column",
 				`alter table going_plans rename column approver_generation to approver_generation_unreadable`)
 			var generation int64
-			var pgErr *pgconn.PgError
 			if err := w.Db.Pool.QueryRow(ctx, `select approver_generation from going_plans where run_id = $1`, id).
-				Scan(&generation); !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.UndefinedColumn {
+				Scan(&generation); !store.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
 				t.Fatalf("planted approval read did not return a PostgreSQL undefined-column error: %v", err)
 			}
 			var fault error

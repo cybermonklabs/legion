@@ -93,7 +93,9 @@ function natsServerStamp(): string[] {
   const helper = path.join(root, "packages/envoy/scripts/nats-server-stamp.sh");
   const result = Bun.spawnSync([helper], { stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0)
-    throw new Error(`cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`);
+    throw new Error(
+      `cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`
+    );
   return result.stdout.toString().trim().split("\n");
 }
 
@@ -883,14 +885,14 @@ test.skipIf(skip)(
       expect(read("refusal-status.txt").trim()).toBe("1");
       expect(read("refusal.txt")).toContain("OAUTH_SCOPE_REQUIRED");
       const writesFile = path.join(run, "dispatch-writes.jsonl");
-      const previews = ["/api/v1/markdown/round-trip", "/api/v1/markdown/file-round-trip"];
+      const previews = ["/api/v2/markdown-round-trips", "/api/v2/markdown-file-round-trips"];
       const writes = readJsonLines<unknown>(writesFile)
         .map((value) => DispatchWriteLine.parse(value))
         .filter(({ method, path }) => method !== "POST" || !previews.includes(path));
       const issue = `/api/v1/issues/${x}`;
+      const uploads = `/api/v2/issues/${x}/artifacts`;
       const inlineId = writes.find(
-        ({ method, path, body }) =>
-          method === "POST" && path === `${issue}/artifacts` && body !== null
+        ({ method, path, body }) => method === "POST" && path === uploads && body !== null
       )?.answerId;
       expect(typeof inlineId).toBe("string");
       expect(writes).toEqual([
@@ -914,7 +916,7 @@ test.skipIf(skip)(
           }),
         }),
         expect.objectContaining({
-          path: `${issue}/artifacts`,
+          path: uploads,
           method: "POST",
           status: 201,
           code: null,
@@ -936,7 +938,7 @@ test.skipIf(skip)(
           },
         }),
         expect.objectContaining({
-          path: `${issue}/artifacts`,
+          path: uploads,
           method: "POST",
           status: 201,
           code: null,

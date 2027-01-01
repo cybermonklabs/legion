@@ -19,6 +19,7 @@ import (
 )
 
 type fakeHub struct {
+	volumes         []string
 	pods            []routes.Pod
 	podsErr         error
 	ids             map[string]string
@@ -54,6 +55,8 @@ func (h *fakeHub) Cluster(context.Context) (routes.Cluster, error) {
 	}
 	return routes.Cluster{Context: name, Server: server}, nil
 }
+
+func (h *fakeHub) Volumes(context.Context) ([]string, error) { return h.volumes, nil }
 
 func (h *fakeHub) Pods(context.Context) ([]routes.Pod, error) {
 	if h.podsErr != nil {
@@ -227,7 +230,7 @@ func authInfo(id string, required bool) string {
 }
 
 func cleanHub() *fakeHub {
-	h := &fakeHub{ids: map[string]string{}, routezIDs: map[string]string{}, routes: map[string][]routes.Route{}, logs: map[string]string{},
+	h := &fakeHub{volumes: []string{"config"}, ids: map[string]string{}, routezIDs: map[string]string{}, routes: map[string][]routes.Route{}, logs: map[string]string{},
 		infos: map[string]string{}, answers: map[string]string{}, refused: map[string]error{}, onLog: map[string]func(){}, unstamped: map[string]bool{},
 		listed: map[string][]listedRoute{}, routezReads: map[string]int{}}
 	for i := range 3 {

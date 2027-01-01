@@ -169,9 +169,11 @@ func (r *pacingLive) idleRole(n int, issue, tree string, role claim.Role, contra
 	return c
 }
 
+// stale is a claim on an older plugin that owes a task its process has not taken: an older plugin
+// alone moves no process, so only owed work gives the claim a plugin refresh.
 func (r *pacingLive) stale(n int, issue string) supervise.Claim {
 	r.t.Helper()
-	return r.idle(n, issue, podUpdateContract-1)
+	return r.owing(n, r.idle(n, issue, podUpdateContract-1))
 }
 
 func (r *pacingLive) owing(n int, c supervise.Claim) supervise.Claim {
@@ -521,7 +523,17 @@ func (r *pacingLive) judge(turn *pacingTurn) map[string]any {
 				t.Fatalf("%s names no laterThanDue duration: %v", where, line)
 			}
 			work = due.Add(time.Duration(later))
-			r.publishedWithin(where, turn, line, work, "dueAtJoin plus laterThanDue")
+			if !work.Equal(turn.at) {
+				t.Fatalf("%s puts its publish (dueAtJoin plus laterThanDue) at %s on the daemon clock, want the turn's moment %s: %v",
+					where, work.Format(time.RFC3339Nano), turn.at.Format(time.RFC3339Nano), line)
+			}
+			published := slices.DeleteFunc(linesOf(t, r.logs, "outbox notice published"), func(sent map[string]any) bool {
+				return sent["row"] != float64(w.row) || sent["kind"] != "catch-up" || sent["architect"] != string(w.key.claim)
+			})
+			if len(published) != 1 {
+				t.Fatalf("%s has %d publication lines for catch-up row %d, want one", where, len(published), w.row)
+			}
+			r.publishedWithin(where, turn, published[0], pacingTime(t, where, published[0], "time"), "the outbox publication line")
 		}
 	} else {
 		for _, field := range []string{"waitedFor", "dueAtJoin", "passedBy", "leftAhead", "laterThanDue"} {

@@ -19,7 +19,7 @@ func (c *readingCross) charge(units, children int) int {
 func (s *readingSearch) readCross() bool {
 	c := &s.cross
 	c.on, c.total = false, 0
-	if s.r.exhaustive {
+	if s.r.searchesWhole() {
 		return true
 	}
 	live, next := s.r.live, s.r.next

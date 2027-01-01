@@ -69,7 +69,7 @@ describe("a pause that the service named", () => {
   test("is a second at least and a day at most", () => {
     const DAY = 24 * 60 * MINUTE;
     expect(pause(1, 0, least, ask(1, 0, least)).until).toBe(SECOND);
-    expect(pause(30 * DAY, 0, least, ask(1, 0, least)).until).toBe(DAY);
+    for (const random of [least, most]) expect(pause(30 * DAY, 0, random).until).toBe(DAY);
   });
 
   test("P4: is not shortened by a new connection", () => {

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -32,7 +32,7 @@ func TestAForwardMergeWorkerHTTPErrorDoesNotExposeAClippedCredential(t *testing.
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d, want a not-read response", response.Code)
 	}
-	got := apitest.DecodeStrict[api.ForwardMergesResponseForTest](t, response)
+	got := apitest.DecodeStrict[delivery.ForwardMergesResponseForTest](t, response)
 	if got.Read || got.Reason == "" {
 		t.Fatal("worker HTTP error did not produce a not-read reason")
 	}

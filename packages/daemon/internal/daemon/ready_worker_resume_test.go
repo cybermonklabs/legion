@@ -700,6 +700,48 @@ func TestANewerPhaseEntryIsDeliveredAfterACompletedTask(t *testing.T) {
 	}
 }
 
+// A plan version that changes the running task moves the task's readiness revision and leaves
+// its attempt as granted: the working process keeps its launch and the brief it was given, and
+// the task's next attempt brings the changed definition.
+func TestAPlanEditOfTheRunningTaskStartsNoSecondProcess(t *testing.T) {
+	t.Parallel()
+	rig := newTaskReadyWorkerRig(t)
+	const editedTask = "Test it, and test its manual."
+	edited := readyWorkerAttemptOf(readyWorkerRevisedAttempt, rig.slot.TeamRun, editedTask)
+	changed := edited.Definition
+	changed.BlockID = readyWorkerTask
+	rig.snapshot.Plan = &dispatch.WorkflowPlan{ID: "selected", Generation: 1, Source: "owner", Tasks: []dispatch.WorkflowTask{changed}}
+	rig.slot.ReadinessRevision++
+	working, prompts, starts := rig.latest(), len(rig.conn.Prompts()), rig.starts()
+
+	rig.reconcile("read the edited plan while the tester works")
+
+	if l := rig.latest(); l.Launch != working.Launch || l.BindingID != working.BindingID || l.EndedAt != nil || rig.starts() != starts {
+		t.Fatalf("after the edit the latest launch is %+v after %d more starts, want launch %d under binding %s still open and no start",
+			l, rig.starts()-starts, working.Launch, working.BindingID)
+	}
+	if held := rig.claim().Pending; held == nil || held.ID != working.BindingID || strings.Contains(held.Task, editedTask) {
+		t.Fatalf("after the edit the tester holds %+v, want the task of launch %d as it was granted", held, working.Launch)
+	}
+	if got := len(rig.conn.Prompts()); got != prompts {
+		t.Fatalf("the edit sent the tester %d prompts, want none", got-prompts)
+	}
+
+	rig.workTheLaunch("completed")
+	rig.reportTheLaunch()
+	rig.current().Current = false
+	edited.Previous = readyWorkerAttempt
+	rig.snapshot.Attempts = append(rig.snapshot.Attempts, edited)
+	rig.slot.Attempt = readyWorkerRevisedAttempt
+	rig.observe(runtime.Gone, false)
+	rig.reconcile("start the tester for the next attempt")
+	rig.boot()
+	rig.retireNotice()
+	if held := rig.given(1); !strings.Contains(held.Task, editedTask) || held.TaskLaunch.Attempt != readyWorkerRevisedAttempt {
+		t.Fatalf("the next attempt's tester holds %+v, want the edited task of attempt %s", held, readyWorkerRevisedAttempt)
+	}
+}
+
 func bootAfterTask(t *testing.T, reported, missing, legacy bool) (rig *readyWorkerRig, prompts, starts int) {
 	t.Helper()
 	rig = newTaskReadyWorkerRig(t)

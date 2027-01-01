@@ -1,0 +1,10 @@
+# nats-mailrules-lacks-compares-old-log-number: an old-log base hides a returned right.
+# package: ./internal/catchup/mailrules/
+# must fail: TestReturnedRightsForgetNumbersUnderANewLogIdentity
+--- a/packages/envoy/internal/catchup/mailrules/list_rights.go
++++ b/packages/envoy/internal/catchup/mailrules/list_rights.go
+@@ -77,3 +77,3 @@
+-	since := returned != nil && (base == nil || base.LogID != entry.LogID || base.LogSeq == 0 || base.LogSeq < returned.After)
++	since := returned != nil && (base == nil || base.LogSeq == 0 || base.LogSeq < returned.After)
+ 	for _, project := range caller.Projects {
+ 		if !slices.Contains(entry.Rights.Projects, project) || (since && slices.Contains(returned.Projects, project)) {

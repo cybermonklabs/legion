@@ -1,0 +1,14 @@
+# nats-store-identity-never-from-a-leader-with-a-term: a hub of three servers never gives the store an identity, since the leader names the start of its term.
+# package: ./internal/topology/
+# must fail: TestAStoresIdentity/IsGivenOnceItsLeaderHasLedForAMinute
+--- a/packages/envoy/internal/topology/topology.go
++++ b/packages/envoy/internal/topology/topology.go
+@@ -139,7 +139,7 @@
+ }
+ 
+ func (h heldConfig) fromSettledLeader() bool {
+-	return h.Cluster.LeaderSince == nil || h.Now.Sub(*h.Cluster.LeaderSince) >= settledTerm
++	return h.Cluster.LeaderSince == nil
+ }
+ 
+ type UnansweredRead struct {

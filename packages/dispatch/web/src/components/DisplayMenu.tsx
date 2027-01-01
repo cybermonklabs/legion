@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
 
+import type { CountSignalLine } from "./CountSignal";
 import { CONTROL, type ControlSize } from "./control-names";
 import type { DisplayChoicesProps } from "./DisplayChoices";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 import { usePanelParts } from "./panel-parts-store";
 
 export interface DisplayMenuOption {
-  readonly detail?: ReactNode;
+  readonly detail?: CountSignalLine;
   readonly label: string;
   readonly value: string;
 }
@@ -22,15 +23,14 @@ export interface DisplayMenuSection {
 
 export interface DisplayMenuProps {
   readonly appearance?: PanelTriggerAppearance;
+  readonly children?: ReactNode;
   readonly closeOnChoice?: boolean;
   readonly label: string;
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
   readonly openOnArrow?: boolean;
-  readonly role?: "menuitem";
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
-  readonly trigger?: ReactNode;
   readonly triggerClassName?: string;
 }
 
@@ -41,31 +41,28 @@ function LoadedChoices(props: DisplayChoicesProps): ReactNode {
 
 export function DisplayMenu({
   appearance,
+  children,
   closeOnChoice = false,
   label,
   onOpenChange,
   open,
   openOnArrow,
-  role,
   sections,
   size,
-  trigger,
   triggerClassName,
 }: DisplayMenuProps): ReactNode {
+  const look =
+    appearance ??
+    (triggerClassName === undefined
+      ? undefined
+      : ({ className: triggerClassName, kind: "class" } as const));
   const face =
-    appearance?.kind === "bar"
-      ? { appearance, label }
-      : {
-          appearance:
-            appearance ??
-            (triggerClassName === undefined
-              ? undefined
-              : ({ className: triggerClassName, kind: "class" } as const)),
-          label: trigger ?? label,
-        };
+    look === undefined || look.kind === "bar"
+      ? { appearance: look, label }
+      : { appearance: look, label: children ?? label };
   return (
     <PanelTrigger
-      align={role === undefined ? "left" : "right"}
+      align={appearance?.kind === "item" ? "right" : "left"}
       {...face}
       control={CONTROL.displayMenu}
       handOffOnPress={!closeOnChoice}
@@ -73,7 +70,6 @@ export function DisplayMenu({
       open={open}
       openOnArrow={openOnArrow}
       panelLabel={label}
-      role={role}
       size={size}
     >
       {(close) => (

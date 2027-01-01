@@ -10,10 +10,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 )
 
 func init() { addTourSteps("workflow-tasks", taskWorkflowTourSteps) }
@@ -88,6 +88,20 @@ func taskWorkflowTourSteps() []TourStep {
 				return request
 			}})
 	}
+	steps = append(steps, TourStep{Method: http.MethodPost, Pattern: task + "/release/open", Name: "by a signed-in person", Status: http.StatusOK,
+		Missing: []TourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}, {Param: "task", Value: "unwritten", Code: apicode.RunReportMissing}},
+		Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+			issue := tour.Issue(t)
+			rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+			rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+			person, slot := TourPerson("alice"), apitest.TaskSlotIn(t, *ReadDependencyWorkflow(t, rig).TaskWorkflow, "work").Key
+			closed := apitest.DecodeBody[struct {
+				ID string `json:"release_id"`
+			}](t, apitest.WantStatus(t, "the person closes the toured task that no team took",
+				rig.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(slot)+"/release/close", person, map[string]any{}), http.StatusOK))
+			return TourRequest{Path: map[string]string{"key": issue.Key, "task": slot}, As: person,
+				Body: map[string]any{"release_id": closed.ID, "ended": []any{}}}
+		}})
 	return steps
 }
 
@@ -198,7 +212,7 @@ func workflowWaitTourSteps() []TourStep {
 				f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
 				answer := PeopleAskEvent(t, tour, f.Issue.Key, ask.ID, "ask.answered")
 				return TourRequest{Path: map[string]string{"key": f.Issue.Key, "id": declared}, As: f.Architect,
-					Body: api.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
+					Body: legion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
 			},
 			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.WorkflowWaitMissing}}},
 	}

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runreport"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -166,26 +165,4 @@ func KeepReportNotice(ctx context.Context, pool store.TxPool, records record.Sto
 		}
 		return records.Enqueue(ctx, tx, row)
 	})
-}
-
-func (s *server) cancelTaskReports(ctx context.Context, issue, task string) error {
-	client, ok := s.dispatch.(dispatch.RunReports)
-	if !ok {
-		return nil
-	}
-	var launches []record.ReportLaunch
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		launches, err = record.TaskReportLaunches(ctx, tx, issue, task)
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	for _, launch := range launches {
-		if err := runreport.Cancel(ctx, s.pool, client, launch); err != nil {
-			return err
-		}
-	}
-	return nil
 }

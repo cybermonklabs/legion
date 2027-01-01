@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -511,7 +511,7 @@
+ 		return nil, fmt.Errorf("copywrite: refused number %d is below known copy %d; recovery is required", at, known)
+ 	}
+ 	if numbered && at == 0 {
+-		return nil, bus.ExpectedEmptyRefusal(w.cfg.Stream, mailbox(session)+"*", failed)
++		return nil, nil
+ 	}
+ 	var newest *nats.RawStreamMsg
+ 	var err error

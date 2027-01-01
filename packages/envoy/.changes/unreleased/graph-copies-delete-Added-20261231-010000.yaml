@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-dispatch graph-copies` counts the rows in which blocks still repeat the project and visibility of their document, and `envoy-dispatch graph-copies --delete` deletes the ones that the document's own history still answers for. Only an operator runs it, by hand; the server never does. It works in small batches, goes on where it stopped, and at the end compares the database with what it had counted before.
+time: 2026-12-31T01:00:00Z
+custom:
+  Issue: INFRA-7288

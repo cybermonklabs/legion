@@ -257,6 +257,43 @@ test("Tab narrows the chip to the block the cursor is in and Backspace widens it
   }
 });
 
+// SLOW(>=2s): a document that draws a diagram is opened, and the bar is opened from two of its blocks.
+test("Tab narrows the chip to the code the cursor is in, and to a diagram by its source alone", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const document = await createProjectDocument("CORE", {
+    content:
+      "```js\nconst lantern = 1;\n```\n\n```mermaid\ngraph TD\n  Reader --> Writer\n```\n\nThe last paragraph.\n",
+    name: documentName,
+  });
+  const context = await asUser(browser, "alice");
+
+  try {
+    const page = await context.newPage();
+    await page.goto(`/projects/CORE/documents/${document.artifact.slug}`);
+    await expect(
+      documentEditor(page).getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+    ).toBeVisible();
+    for (const { caret, named } of [
+      { caret: "const lantern", named: "Acting on the block “const lantern = 1;”" },
+      { caret: "Reader -->", named: "Acting on the block “graph TD Reader --> Writer”" },
+    ]) {
+      await placeCaret(page, "after", caret);
+      await expect(documentEditor(page)).toBeFocused();
+      await openBar(page, [`${await modKey(page)}+k`]);
+      const box = bar(page).getByRole("combobox", { name: "Search" });
+      await expect(box).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(scope(page)).toContainText(named);
+      await expect(box).toBeFocused();
+      await closeBar(page);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): two items are opened before the bar is, so the browser has recent items to list.
 test("an empty input lists the person's recent items and the actions of that page @phone", async ({
   browser,

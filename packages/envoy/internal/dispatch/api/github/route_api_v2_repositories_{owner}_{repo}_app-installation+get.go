@@ -3,6 +3,7 @@ package github
 import (
 	"net/http"
 
+	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -20,8 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"key, 502 GITHUB_UNREADABLE naming the repository and none of GitHub's words on any other failure.",
 		Handler:  (&Server{Server: s}).getAppInstallation,
 		Resource: "app-installation", Kind: core.KindSingletonForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: appInstallationResponse{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.RepositoryPathInvalidRefusal, core.GitHubAppKeyMissingRefusal, core.GitHubReadFailedRefusal},
-		RefusalForm: core.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: githubwire.AppInstallationResponse{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.RepositoryPathInvalidRefusal, core.GitHubAppKeyMissingRefusal, core.GitHubReadFailedRefusal},
 	}
 })

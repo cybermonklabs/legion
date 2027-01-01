@@ -10,15 +10,17 @@ import (
 	"maps"
 	"net/http/httptest"
 	"regexp"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -99,10 +101,10 @@ func (p *PoolStatements) auditGap(t *testing.T, what string) {
 	}
 	statements := p.Since(p.Checked)
 	p.Checked += len(statements)
-	RequireReadsWrites(t, "", "between windows "+what, NonOracleStatements(statements))
+	RequireReadsWrites(t, "", "between windows "+what, nonOracleStatements(statements))
 }
 
-func NonOracleStatements(statements []DrivenStatement) []DrivenStatement {
+func nonOracleStatements(statements []DrivenStatement) []DrivenStatement {
 	checked := statements[:0]
 	for _, statement := range statements {
 		if !statement.oracle {
@@ -112,27 +114,44 @@ func NonOracleStatements(statements []DrivenStatement) []DrivenStatement {
 	return checked
 }
 
-const DriveCalibrationWindow = 2 * time.Second
+const driveWindowLabel = "dispatch_drive_window"
 
-const driveObservationWhy = "a background writer the server does not register is outside every completion barrier waitWork joins: no state of the server or the store shows that it is still to write, no later action's effect is ordered after its write, and synctest cannot hold a server that runs real Postgres statements, so the observation is the span in which such a writer is caught"
+var driveWindows atomic.Uint64
 
-func (p *PoolStatements) Window(t *testing.T, what string, observation time.Duration, send func()) []DrivenStatement {
+func (p *PoolStatements) Window(t *testing.T, what string, send func()) []DrivenStatement {
 	t.Helper()
 	p.auditGap(t, "before "+what)
 	from := p.Count()
 	if p.CheckGaps {
 		from = p.Checked
 	}
-	send()
-	p.Finish(t, what, from)
-	if observation > 0 {
-		testwait.Span(t, observation, driveObservationWhy)
-	}
+	p.Drive(t, what, send)
 	statements := p.Since(from)
 	if p.CheckGaps {
 		p.Checked = from + len(statements)
 	}
 	return statements
+}
+
+func (p *PoolStatements) Drive(t *testing.T, what string, send func()) {
+	t.Helper()
+	from := p.Count()
+	window := fmt.Sprintf("window %d", driveWindows.Add(1))
+	pprof.Do(t.Context(), pprof.Labels(driveWindowLabel, window), func(context.Context) {
+		if goroutinesOfWindow(window) == "" {
+			t.Fatalf("the goroutine traces do not show the label of the goroutine that sends %s, so they would show none that it starts", what)
+		}
+		send()
+	})
+	p.Finish(t, what, from)
+	testwait.Until(t, "each goroutine that "+what+" started to end", func() (string, bool) {
+		running := goroutinesOfWindow(window)
+		return running, running == ""
+	})
+}
+
+func goroutinesOfWindow(window string) string {
+	return strings.Join(goroutinetest.Labelled(driveWindowLabel, window, "github.com/sjawhar/envoy/"), "\n\n")
 }
 
 func (p *PoolStatements) Settle(t *testing.T, what string) {
@@ -186,7 +205,7 @@ func DriveWritesOf(statement string) ([]string, bool) {
 
 var continuedIssueLists = []string{"GET /api/v2/issues", "GET /api/v2/projects/{key}/issues"}
 
-func ReadMayWrite(row, verb, table, statement string) bool {
+func readMayWrite(row, verb, table, statement string) bool {
 	switch table {
 	case "dpop_proofs", "session_owners", "agent_sessions", "text_trees", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
@@ -230,7 +249,7 @@ func RequireReadsWrites(t *testing.T, row, what string, statements []DrivenState
 		for _, write := range statement.Writes {
 			written = append(written, write)
 			verb, table, _ := strings.Cut(write, " ")
-			if !ReadMayWrite(row, verb, table, statement.Sql) {
+			if !readMayWrite(row, verb, table, statement.Sql) {
 				t.Errorf("%s: the window holds %s %s, which a read may not write: %s", what, verb, table, oneLine(statement.Sql))
 			}
 		}

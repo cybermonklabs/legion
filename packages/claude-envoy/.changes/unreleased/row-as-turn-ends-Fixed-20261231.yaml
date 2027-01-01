@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A message that arrives in the moment in which a turn ends is quoted with the other waiting messages, in
+  one prompt after that end. Where an Escape ends the turn in that moment, the message starts no turn, and
+  the plugin writes it again if the Escape took it out of the conversation.
+time: 2026-12-31T08:20:00Z
+custom:
+  Issue: INFRA-8612

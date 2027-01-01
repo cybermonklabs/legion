@@ -80,7 +80,7 @@ func TestTheReleaseAfterAnAttemptLeavesACopyInItsWait(t *testing.T) {
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", notices: publisher, supervisor: sup, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runner.records = wakingRecords(runner)
 	lastCopy := mustOutboxRow(t, "LEGION-3", record.Notice{Kind: "phase-finished", Role: claim.RolePlanner, Phase: phase.Planning,
-		Resends: len(noticeReholdDelays), ResendOf: 1}, clock.Now().Add(noticeReholdDelays[len(noticeReholdDelays)-1]))
+		Resends: 3, ResendOf: 1}, clock.Now().Add(5*time.Minute))
 	publisher.midway = func() {
 		publisher.setAbsent()
 		if err := runner.releaseWaiting(context.Background(), architect); err != nil {

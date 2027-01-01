@@ -153,3 +153,38 @@ func TestAnEarlierLaunchersRestoreReportIsDroppedAndLeavesTheConnection(t *testi
 		t.Errorf("the daemon logged %d warnings, want one, for the restore that failed: %s", warned, logs.String())
 	}
 }
+
+func TestALaterGenerationProvesTheEarlierOneDrained(t *testing.T) {
+	t.Parallel()
+	r := &Runtime{launchers: testLaunchers(), bootTimeout: 5 * time.Second, terminationGrace: time.Second}
+	session := r.launchers.Accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	writer := shimwire.NewWriter(peer)
+	if err := writer.WriteFrame(shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 3, PID: 7}}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the launcher reports generation 3 running", func() bool {
+		state, ok := r.launchers.State(rootToken, "pod")
+		return ok && state.Child != nil
+	})
+	if !r.launchers.NativeScopeEnded(rootToken, "pod", 2, false) {
+		t.Error("generation 3 runs, so generation 2 of the same agent drained before it began, and still counts as running")
+	}
+	if r.launchers.NativeScopeEnded(rootToken, "pod", 3, false) {
+		t.Error("generation 3 runs, and counts as drained")
+	}
+	if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 3}}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the launcher reports generation 3 drained", func() bool {
+		return r.launchers.NativeScopeEnded(rootToken, "pod", 3, false)
+	})
+	if !r.launchers.NativeScopeEnded(rootToken, "pod", 2, false) {
+		t.Error("task B's generation 3 has started and drained, and task A still waits for generation 2 of the same agent")
+	}
+	if r.launchers.NativeScopeEnded(rootToken, "pod", 4, false) {
+		t.Error("generation 4 has not run, and counts as drained")
+	}
+}

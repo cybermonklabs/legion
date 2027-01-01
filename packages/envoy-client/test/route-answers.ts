@@ -11,7 +11,12 @@ interface OpenApiDocument {
       Readonly<
         Record<
           string,
-          { readonly responses: Readonly<Record<string, Schema>>; readonly requestBody?: Schema }
+          {
+            readonly parameters?: readonly { readonly in: string; readonly name: string }[];
+            readonly responses: Readonly<Record<string, Schema>>;
+            readonly requestBody?: Schema;
+            readonly "x-refusal-codes"?: Readonly<Record<string, unknown>>;
+          }
         >
       >
     >
@@ -105,7 +110,7 @@ export function instance(raw: Schema, extent: Extent, depth = 0, held = document
     const values = branchesOf(schema, held);
     if (values.length > 1) {
       throw new Error(
-        `a union of ${values.length} branches below an answer's top: an instance writes one of them, and answersOf splits only the top`
+        `a union of ${values.length} branches below an answer's members: an instance writes one of them, and answersOf splits only the top and its members`
       );
     }
     return values[0] === undefined ? null : instance(values[0], extent, depth, held);
@@ -152,15 +157,15 @@ export function instance(raw: Schema, extent: Extent, depth = 0, held = document
   }
 }
 
-function operationOf(route: string, version = V1) {
+function operationOf(route: string) {
   const [method, path] = route.split(" ") as [string, string];
-  const operation = version.document.paths[path]?.[method.toLowerCase()];
+  const operation = versionOf(route).document.paths[path]?.[method.toLowerCase()];
   if (operation === undefined) throw new Error(`the document holds no operation ${route}`);
   return { method: method.toLowerCase(), path, operation };
 }
 
-function answerSchema(route: string, status: number, version = V1): Schema {
-  const answer = operationOf(route, version).operation.responses[String(status)];
+function answerSchema(route: string, status: number): Schema {
+  const answer = operationOf(route).operation.responses[String(status)];
   const schema = (answer?.content as Record<string, { schema: Schema }> | undefined)?.[
     "application/json"
   ]?.schema;
@@ -168,20 +173,53 @@ function answerSchema(route: string, status: number, version = V1): Schema {
   return schema;
 }
 
-export function answersOf(
-  route: string,
-  version = V1
-): { status: number; branch: number; schema: Schema }[] {
-  const out: { status: number; branch: number; schema: Schema }[] = [];
-  const declared = Object.keys(operationOf(route, version).operation.responses).filter((status) =>
-    status.startsWith("2")
+export function readsKey(route: string): boolean {
+  return (operationOf(route).operation.parameters ?? []).some(
+    (parameter) => parameter.in === "header" && parameter.name === "Idempotency-Key"
+  );
+}
+
+function memberBranches(part: Schema, held: OpenApiDocument): Schema[] {
+  const schema = resolved(part, held);
+  const properties = (schema.properties ?? {}) as Record<string, Schema>;
+  const union = Object.entries(properties).find(
+    ([, member]) => branchesOf(member, held).length > 1
+  );
+  if (union === undefined) return [part];
+  const [name, member] = union;
+  const { anyOf, oneOf } = resolved(member, held);
+  const nulls = ((anyOf ?? oneOf) as Schema[]).filter(
+    (branch) => resolved(branch, held).type === "null"
+  );
+  return branchesOf(member, held).flatMap((branch) =>
+    memberBranches(
+      { ...schema, properties: { ...properties, [name]: { anyOf: [branch, ...nulls] } } },
+      held
+    )
+  );
+}
+
+export interface DeclaredAnswer {
+  readonly status: number;
+  readonly branch: number;
+  readonly schema: Schema;
+  readonly held: OpenApiDocument;
+}
+
+export function answersOf(route: string): DeclaredAnswer[] {
+  const { document: held } = versionOf(route);
+  const out: DeclaredAnswer[] = [];
+  const { responses } = operationOf(route).operation;
+  const declared = Object.keys(responses).filter(
+    (status) => status.startsWith("2") && responses[status]?.content !== undefined
   );
   for (const status of declared.map(Number)) {
-    const schema = answerSchema(route, status, version);
-    const top = resolved(schema, version.document);
+    const schema = answerSchema(route, status);
+    const top = resolved(schema, held);
     const branches = (top.anyOf ?? top.oneOf) as Schema[] | undefined;
-    for (const [branch, part] of (branches ?? [schema]).entries()) {
-      out.push({ status, branch, schema: part });
+    const parts = (branches ?? [schema]).flatMap((part) => memberBranches(part, held));
+    for (const [branch, part] of parts.entries()) {
+      out.push({ status, branch, schema: part, held });
     }
   }
   return out;
@@ -215,22 +253,55 @@ export function leastAnswerFor(
   const route = routeOf(method, path);
   if (route === undefined) return undefined;
   const version = versionOf(route);
-  const first = answersOf(route, version)[0];
+  const first = answersOf(route)[0];
   if (first === undefined) return undefined;
   return { status: first.status, body: instance(first.schema, "least", 0, version.document) };
 }
 
-export function answerErrors(route: string, status: number, body: unknown): string[] {
+function schemaErrors(route: string, part: string, value: unknown): string[] {
   const version = versionOf(route);
-  answerSchema(route, status, version);
-  const { method, path } = operationOf(route, version);
+  const { method, path } = operationOf(route);
   const pointer = path.replaceAll("~", "~0").replaceAll("/", "~1");
   const validate = version.ajv.getSchema(
-    `${version.id}#/paths/${pointer}/${method}/responses/${status}/content/application~1json/schema`
+    `${version.id}#/paths/${pointer}/${method}/${part}/content/application~1json/schema`
   );
-  if (validate === undefined) throw new Error(`Ajv holds no schema of ${route} ${status}`);
-  if (validate(body)) return [];
+  if (validate === undefined) throw new Error(`Ajv holds no schema of ${route} ${part}`);
+  if (validate(value)) return [];
   return (validate.errors ?? []).map((error) => `${error.instancePath || "/"} ${error.message}`);
+}
+
+export function answerErrors(route: string, status: number, body: unknown): string[] {
+  answerSchema(route, status);
+  return schemaErrors(route, `responses/${status}`, body);
+}
+
+export function refusesWith(route: string, codes: readonly string[]): boolean {
+  const refusals = operationOf(route).operation["x-refusal-codes"] ?? {};
+  return codes.some((code) => code in refusals);
+}
+
+export function requestErrors(
+  route: string,
+  query: Iterable<string>,
+  body: unknown
+): readonly string[] {
+  const { parameters = [], requestBody } = operationOf(route).operation;
+  const named = parameters.filter((parameter) => parameter.in === "query").map(({ name }) => name);
+  const errors = [...query]
+    .filter((name) => !named.includes(name))
+    .map((name) => `query ${name} is not declared`);
+  if (requestBody === undefined) {
+    return body === undefined ? errors : [...errors, "the route takes no body"];
+  }
+  const schema = (requestBody.content as Record<string, { schema: Schema }>)["application/json"]
+    ?.schema;
+  if (schema === undefined) throw new Error(`${route} declares no JSON request body`);
+  const stray = undeclaredMember(schema, body, "", versionOf(route).document);
+  return [
+    ...errors,
+    ...(stray === undefined ? [] : [`body ${stray} is not declared`]),
+    ...schemaErrors(route, "requestBody", body),
+  ];
 }
 
 function branchesOf(raw: Schema, held = document): Schema[] {
@@ -242,10 +313,12 @@ function branchesOf(raw: Schema, held = document): Schema[] {
     .flatMap((branch) => branchesOf(branch, held));
 }
 
-function objectParts(branch: Schema | undefined): Schema[] {
+function objectParts(branch: Schema | undefined, held: OpenApiDocument): Schema[] {
   if (branch === undefined) return [];
-  const schema = resolved(branch);
-  if (Array.isArray(schema.allOf)) return (schema.allOf as Schema[]).flatMap(objectParts);
+  const schema = resolved(branch, held);
+  if (Array.isArray(schema.allOf)) {
+    return (schema.allOf as Schema[]).flatMap((part) => objectParts(part, held));
+  }
   return [schema];
 }
 
@@ -255,45 +328,55 @@ function declaredIn(parts: readonly Schema[], name: string): Schema | undefined 
     .find((declared) => declared !== undefined);
 }
 
-function branchFor(raw: Schema, value: unknown): Schema | undefined {
-  const branches = branchesOf(raw);
+function branchFor(raw: Schema, value: unknown, held: OpenApiDocument): Schema | undefined {
+  const branches = branchesOf(raw, held);
   if (branches.length <= 1) return branches[0];
-  const fits = branches.find((branch) => undeclaredIn(branch, value, "") === undefined);
+  const fits = branches.find((branch) => undeclaredIn(branch, value, "", held) === undefined);
   if (fits !== undefined) return fits;
   const own =
     typeof value === "object" && value !== null && !Array.isArray(value) ? Object.keys(value) : [];
   const declared = branches.map((branch) => {
-    const parts = objectParts(branch);
+    const parts = objectParts(branch, held);
     return own.filter((name) => declaredIn(parts, name) !== undefined).length;
   });
   return branches[declared.indexOf(Math.max(...declared))];
 }
 
-function laidOver(raw: Schema, members: unknown): unknown {
+function laidOver(raw: Schema, members: unknown, held: OpenApiDocument): unknown {
   if (typeof members !== "object" || members === null || Array.isArray(members)) return members;
-  const parts = objectParts(branchFor(raw, members));
+  const parts = objectParts(branchFor(raw, members, held), held);
   const out: Record<string, unknown> = Object.assign(
     {},
-    ...parts.map((part) => instance({ ...part, type: "object" }, "least") as object)
+    ...parts.map((part) => instance({ ...part, type: "object" }, "least", 0, held) as object)
   );
   for (const [name, value] of Object.entries(members)) {
     const member = declaredIn(parts, name);
-    out[name] = member === undefined ? value : laidOver(member, value);
+    out[name] = member === undefined ? value : laidOver(member, value, held);
   }
   return out;
 }
 
-function undeclaredMember(raw: Schema, value: unknown, at: string): string | undefined {
-  return undeclaredIn(branchFor(raw, value), value, at);
+function undeclaredMember(
+  raw: Schema,
+  value: unknown,
+  at: string,
+  held: OpenApiDocument
+): string | undefined {
+  return undeclaredIn(branchFor(raw, value, held), value, at, held);
 }
 
-function undeclaredIn(branch: Schema | undefined, value: unknown, at: string): string | undefined {
-  const parts = objectParts(branch);
+function undeclaredIn(
+  branch: Schema | undefined,
+  value: unknown,
+  at: string,
+  held: OpenApiDocument
+): string | undefined {
+  const parts = objectParts(branch, held);
   if (Array.isArray(value)) {
     const items = parts.find((part) => part.items !== undefined)?.items as Schema | undefined;
     if (items === undefined) return undefined;
     for (const [index, item] of value.entries()) {
-      const found = undeclaredMember(items, item, `${at}.${index}`);
+      const found = undeclaredMember(items, item, `${at}.${index}`, held);
       if (found !== undefined) return found;
     }
     return undefined;
@@ -309,7 +392,7 @@ function undeclaredIn(branch: Schema | undefined, value: unknown, at: string): s
     const path = at === "" ? name : `${at}.${name}`;
     const declared = declaredIn(parts, name);
     if (declared === undefined) return path;
-    const found = undeclaredMember(declared, member, path);
+    const found = undeclaredMember(declared, member, path, held);
     if (found !== undefined) return found;
   }
   return undefined;
@@ -327,12 +410,13 @@ export function routeAnswer<T = Record<string, unknown>>(
       `${route} declares the 2xx statuses ${statuses.join(", ")}: name the one served`
     );
   }
+  const held = versionOf(route).document;
   const schema = answerSchema(route, declared);
-  const stray = undeclaredMember(schema, members, "");
+  const stray = undeclaredMember(schema, members, "", held);
   if (stray !== undefined) {
     throw new Error(`a stub's answer to ${route} names ${stray}, which the route does not declare`);
   }
-  const answer = laidOver(schema, members);
+  const answer = laidOver(schema, members, held);
   const errors = answerErrors(route, declared, answer);
   if (errors.length > 0) {
     throw new Error(

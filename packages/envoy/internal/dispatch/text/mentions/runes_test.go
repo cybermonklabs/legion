@@ -126,6 +126,8 @@ func TestHeadRefsOfPieceReadsTheLeadingMarkAsText(t *testing.T) {
 	}
 }
 
+func headWork() uint64 { return headBytes.Load() }
+
 func TestHeadRefsCostsTheSameOnABodyOfAnyLength(t *testing.T) {
 	keys := strings.Repeat("CORE-1 ", (1<<20)/len("CORE-1 "))
 	const link = "[x](dispatch://CORE-1)"

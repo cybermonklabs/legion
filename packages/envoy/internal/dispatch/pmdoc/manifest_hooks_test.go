@@ -94,7 +94,7 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 
 	_, err = ParseForWrite(markdown, nil)
 	refusesFuture(t, "write markdown holding future", err)
-	_, err = ParseFragment(markdown, false, NewWriteBudget())
+	_, err = ParseFragment(markdown, NewWriteBudget())
 	refusesFuture(t, "write a fragment holding future", err)
 	plain, err := Parse("Question?\n")
 	if err != nil {
@@ -181,12 +181,12 @@ func manifestWithImageAttributes(t *testing.T, change func(held map[string]Block
 }
 
 //nolint:paralleltest // it installs the process-wide manifest as of the version before.
-func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAtNAndCreatedAtTheNext(t *testing.T) {
+func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN(t *testing.T) {
 	const raises = 26
 	for _, name := range []string{"link", "linkTitle"} {
 		attribute := Element{Kind: NodeAttributeElement, Block: "image", Name: name}
-		if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: raises, CreatableSince: raises + 1}) {
-			t.Errorf("%s = %+v, %t; want it declared, read from version %d and created from the next", attribute, versions, declared, raises)
+		if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: raises, CreatableSince: raises}) {
+			t.Errorf("%s = %+v, %t; want it declared, read and created from version %d", attribute, versions, declared, raises)
 		}
 		if got, want := attribute.String(), `node attribute "image.`+name+`"`; got != want {
 			t.Errorf("the image's %s is named %q, want %q", name, got, want)
@@ -203,7 +203,7 @@ func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAtNAndCreatedAtTheNext(t 
 		t.Fatal("this build declares no check branches")
 	}
 	if got := SchemaCreatable(); got != branches.Since {
-		t.Errorf("SchemaCreatable() = %d, want %d, the since of check's branches: this build does not create the image's link yet", got, branches.Since)
+		t.Errorf("SchemaCreatable() = %d, want %d, the since of check's branches: it leaves out the image's link, which this build creates from %d", got, branches.Since, raises)
 	}
 	linked, err := ParseForWrite(linkedImageMarkdown, nil)
 	if err != nil {
@@ -242,7 +242,7 @@ func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAtNAndCreatedAtTheNext(t 
 		t.Errorf("a build at version %d declares the image's link at %+v, which version %d adds", raises-1, versions, raises)
 	}
 	if got := SchemaCreatable(); got != branches.Since {
-		t.Errorf("a build at version %d creates up to %d, want %d, the since of check's branches", raises-1, got, branches.Since)
+		t.Errorf("a build at version %d creates up to %d, want %d as this build does, which adds the image's link alone", raises-1, got, branches.Since)
 	}
 	if got := LiveDocumentSince(linked); got != 1 {
 		t.Errorf("a build at version %d: LiveDocumentSince(a linked image) = %d, want 1: it declares no image attribute", raises-1, got)
@@ -250,8 +250,12 @@ func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAtNAndCreatedAtTheNext(t 
 	restore()
 }
 
+// A node's attribute counts toward the creatable version where this build creates it. A picture's
+// link and link title are left out whether it creates them or not, and no other attribute of an
+// image is.
+//
 //nolint:paralleltest // it installs the process-wide manifest.
-func TestANodeAttributeCountsTowardTheCreatableVersionOnlyWhereCreated(t *testing.T) {
+func TestANodeAttributeCountsTowardTheCreatableVersionWhereCreatedButForAPicturesLink(t *testing.T) {
 	version := SchemaVersion()
 	branches, declared := Element{Kind: AttributeElement, Block: "check", Name: "branches"}.Versions()
 	if !declared || branches.Since >= version || branches.CreatableSince > version {
@@ -261,25 +265,24 @@ func TestANodeAttributeCountsTowardTheCreatableVersionOnlyWhereCreated(t *testin
 	if err != nil {
 		t.Fatalf("this build writes a linked image: %v", err)
 	}
-	t.Cleanup(CreateImageLinksForTest(false))
-	createdFrom := func(creatable int) func(map[string]BlockElementVersions) map[string]BlockElementVersions {
-		return func(held map[string]BlockElementVersions) map[string]BlockElementVersions {
-			for name := range held {
-				held[name] = BlockElementVersions{Since: version, CreatableSince: creatable}
-			}
-			return held
-		}
-	}
 	for _, c := range []struct {
 		name      string
 		change    func(map[string]BlockElementVersions) map[string]BlockElementVersions
 		creatable int
-		stored    string
+		refused   bool
 	}{
-		{name: "the image gives no attribute versions", creatable: branches.Since, stored: linkedImageMarkdown,
-			change: func(map[string]BlockElementVersions) map[string]BlockElementVersions { return nil }},
-		{name: "the image's link and link title are created from the next version", creatable: branches.Since, stored: plainImageMarkdown, change: createdFrom(version + 1)},
-		{name: "the image's link and link title are created from this version", creatable: version, stored: linkedImageMarkdown, change: createdFrom(version)},
+		{name: "the image gives no attribute versions", creatable: branches.Since, change: func(map[string]BlockElementVersions) map[string]BlockElementVersions { return nil }},
+		{name: "the image's link and link title are created from this version", creatable: branches.Since, change: func(held map[string]BlockElementVersions) map[string]BlockElementVersions { return held }},
+		{name: "the image's link and link title are created from the next version", creatable: branches.Since, refused: true, change: func(held map[string]BlockElementVersions) map[string]BlockElementVersions {
+			for name := range held {
+				held[name] = BlockElementVersions{Since: version, CreatableSince: version + 1}
+			}
+			return held
+		}},
+		{name: "another attribute of the image is created from this version", creatable: version, change: func(held map[string]BlockElementVersions) map[string]BlockElementVersions {
+			held["width"] = BlockElementVersions{Since: version, CreatableSince: version}
+			return held
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			restore, err := UseManifestForTest(manifestWithImageAttributes(t, c.change))
@@ -293,8 +296,13 @@ func TestANodeAttributeCountsTowardTheCreatableVersionOnlyWhereCreated(t *testin
 			if _, err := ParseForWrite(plainImageMarkdown, nil); err != nil {
 				t.Errorf("a write of a plain image = %v, want it taken", err)
 			}
-			if written, err := ParseForWrite(linkedImageMarkdown, nil); err != nil || mustRender(t, written) != c.stored {
-				t.Errorf("a write of a linked image into no document = %v (%v), want it stored as %q", written, err, c.stored)
+			_, err = ParseForWrite(linkedImageMarkdown, nil)
+			refusal := "this Dispatch build reads " + (Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}).String() + " but cannot write it yet"
+			if c.refused && (!errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal)) {
+				t.Errorf("a write of a linked image into no document = %v, want ErrSchema saying %q", err, refusal)
+			}
+			if !c.refused && err != nil {
+				t.Errorf("a write of a linked image into no document = %v, want it taken", err)
 			}
 			if _, err := ParseForWrite(linkedImageMarkdown+"\nMore.\n", held); err != nil {
 				t.Errorf("a write into a document that holds the linked image already = %v, want it taken", err)
@@ -470,7 +478,7 @@ func TestTheManifestAsOfAnEarlierVersionDropsALaterChoiceAndItsVersions(t *testi
 // TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion,
 // TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack,
 // TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion,
-// TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAtNAndCreatedAtTheNext).
+// TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN).
 func TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore(t *testing.T) {
 	const adds = 3
 	added := []string{"requirement", "plan_task", "check"}
@@ -997,7 +1005,7 @@ func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
 		name, value string
 	}{
 		{"skills", "[&#x22;developing-ci&#x22;]"},
-		{"docs", "[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]"},
+		{"docs", "[&#x22;README.md&#x22;,&#x22;CONTRIBUTING.md&#x22;]"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			element := Element{Kind: AttributeElement, Block: "plan_task", Name: row.name}

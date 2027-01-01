@@ -26,8 +26,8 @@
 # natscli row of .github/ci-tools.yaml, with scripts/fetch-ci-tool.sh). Every listener and NATS
 # server it starts listens on loopback alone.
 #
-# A listener of a commit whose tree holds packages/envoy/internal/testnats/cmd/fixturebuckets
-# creates none of the buckets it copies, and keeps its /v1 shut until its NATS server holds them.
+# A listener of a commit with packages/envoy/internal/testnats/cmd/fixturebuckets keeps
+# /v1 shut until its NATS server holds the required operator-managed buckets.
 # For such a commit the script builds that command too, in the listener's worktree, from the same
 # commit, and runs it on each NATS server before the first listener there (provision_buckets); it
 # needs nothing but go to build. A listener of an older commit, such as either above, creates its
@@ -263,7 +263,7 @@ nats_login_url() {
 }
 
 # provision_buckets <server> <NATS URL> creates on that server, before the first listener starts
-# on it, the buckets a listener copies, in one copy each, the copies of every listener this script
+# on it, the operator-managed buckets, in one copy each, the copies of every listener this script
 # starts (none sets ENVOY_NATS_REPLICAS), and the marker of a fixture's server, with the
 # fixturebuckets built at the listener's commit. A listener of that commit creates none of them and
 # opens no /v1 without them; where the commit's tree holds no fixturebuckets, its listener creates
@@ -289,7 +289,7 @@ provision_buckets() {
 		if grep -qF 'usage: fixturebuckets -url' "$log" && ! grep -qF FIXTUREBUCKETS_URL "$log"; then
 			die "fixturebuckets did not provision $name: the fixturebuckets of listener commit $listener_commit cannot read FIXTUREBUCKETS_URL, and this script gives no fixturebuckets a server's URL in its arguments, where a URL's login is open to every user of the machine; capture a listener commit whose fixturebuckets reads FIXTUREBUCKETS_URL (its output, kept in $log: $(cat "$log"))"
 		fi
-		die "fixturebuckets did not provision $name with the buckets a listener copies: $(cat "$log")"
+		die "fixturebuckets did not provision $name with the operator-managed buckets: $(cat "$log")"
 	fi
 }
 

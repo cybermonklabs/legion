@@ -16,7 +16,7 @@ import (
 func serviceAnswers(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	answers := map[string][]natsgrant.Permissions{}
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
 		if kind != config.NATSOperator {
 			answers[string(kind)] = admittedServiceGrants(t, kind, nil)
 			continue
@@ -39,11 +39,12 @@ func TestOnlyTheStreamOwnersTheServiceAdmitsMayCreateUpdateOrRestoreAStream(t *t
 	t.Parallel()
 	held := string(config.NATSOperator) + "(" + string(natsgrant.OperatorPhaseHeld) + ")"
 	owners := map[string]bool{
-		string(config.NATSDispatch):        true,
-		string(config.NATSListener):        true,
-		string(config.NATSWebhookListener): true,
-		string(config.NATSTopology):        true,
-		held:                               true,
+		string(config.NATSDispatch):         true,
+		string(config.NATSDispatchListener): true,
+		string(config.NATSListener):         true,
+		string(config.NATSWebhookListener):  true,
+		string(config.NATSTopology):         true,
+		held:                                true,
 	}
 	answers := serviceAnswers(t)
 	for name := range owners {

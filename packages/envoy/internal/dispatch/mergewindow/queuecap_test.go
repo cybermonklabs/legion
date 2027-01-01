@@ -1008,6 +1008,97 @@ func TestQueueCapKeepsThePlaceOfAPullRequestOnItsWayIntoTheQueue(t *testing.T) {
 	requireKept(t, recorded, 50)
 }
 
+// A pull request with no approval is no subject of the window without the merge bot, so the cap
+// gives it no place even while its queue move waits for a read and the recorded queue does not
+// name it, as after GitHub queued it. Where one place is left, #10 is Not judged, naming #11's
+// queue place: read as not queued, #10 passes, and read as queued, #11 fills the queue and #10
+// waits. With room for #10 whatever #11's queue place reads, and with no cap, #10 passes and the
+// replay tries nothing. Forty such queue places are one replayed fact, all of them queued against
+// none: #10 keeps the place it has in both, and #20, below it, is Not judged, naming each.
+// A queue place at #10's own head or in a lower layer of its stack is tried alone, since read as
+// queued it frees #10, which waits for the cap or for its layer while the place reads as outside.
+func TestQueueCapReadsTheUnreadQueuePlaceOfAPullRequestWithNoPlace(t *testing.T) {
+	t.Parallel()
+	subject := pull(10, issueAt("ACME", 25))
+	other := func(n int, edit func(*mergewindow.PullRequest)) mergewindow.PullRequest {
+		return pull(n, issueAt("ACME", n), func(p *mergewindow.PullRequest) { p.Approvals = nil }, edit)
+	}
+	moving := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} }
+	replays := func(t *testing.T, s mergewindow.Snapshot, want ...string) {
+		t.Helper()
+		if got := mergewindow.ReplayedFacts(s, answer(s), 10); !slices.Equal(got, want) {
+			t.Fatalf("the replay for #10 tries %q, want %q", got, want)
+		}
+	}
+	t.Run("one place left", func(t *testing.T) {
+		s := capped(1, nil, subject, other(11, moving))
+		requireKind(t, evaluate(s).Heads, 10, mergewindow.NotJudged, "Not judged: #10 waits for the queue of #11")
+		replays(t, s, "the queue of #11")
+	})
+	t.Run("read as not queued", func(t *testing.T) {
+		requireKind(t, evaluate(capped(1, nil, subject, other(11, func(*mergewindow.PullRequest) {}))).Heads, 10, mergewindow.Free, freeTitle(10))
+	})
+	t.Run("read as queued", func(t *testing.T) {
+		requireWait(t, evaluate(capped(1, inQueue(11), subject, other(11, queued))).Heads, 10, 1, 1, 0)
+	})
+	t.Run("room for every reading", func(t *testing.T) {
+		s := capped(2, nil, subject, other(11, moving))
+		requireKind(t, evaluate(s).Heads, 10, mergewindow.Free, freeTitle(10))
+		replays(t, s)
+	})
+	t.Run("no cap", func(t *testing.T) {
+		s := window(subject, other(11, moving))
+		requireKind(t, evaluate(s).Heads, 10, mergewindow.Free, freeTitle(10))
+		replays(t, s)
+	})
+	t.Run("forty unread queue places", func(t *testing.T) {
+		prs := []mergewindow.PullRequest{subject, pull(20, issueAt("ACME", 45))}
+		var want []string
+		for n := 31; n <= 70; n++ {
+			prs = append(prs, other(n, moving))
+			want = append(want, fmt.Sprintf("the queue of #%d", n))
+		}
+		s := capped(41, nil, prs...)
+		e := evaluate(s)
+		requireKind(t, e.Heads, 10, mergewindow.Free, freeTitle(10))
+		if _, v := verdictOf(t, e.Heads, 20); v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, want) {
+			t.Fatalf("#20 = kind %d on %q; want Not judged on the queue places of #31 to #70", v.Kind, v.Unread)
+		}
+		replays(t, s, "the queue of #31")
+	})
+	unread := func(t *testing.T, s mergewindow.Snapshot, want string) {
+		t.Helper()
+		if _, v := verdictOf(t, evaluate(s).Heads, 10); v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, []string{want}) {
+			t.Fatalf("#10 = kind %d on %q; want Not judged on %s", v.Kind, v.Unread, want)
+		}
+		replays(t, s, want)
+	}
+	kind := func(t *testing.T, s mergewindow.Snapshot, want mergewindow.VerdictKind) {
+		t.Helper()
+		if _, v := verdictOf(t, evaluate(s).Heads, 10); v.Kind != want {
+			t.Fatalf("#10 = kind %d on %q; want kind %d", v.Kind, v.Unread, want)
+		}
+	}
+	t.Run("a place at its own head", func(t *testing.T) {
+		shared := func(edit func(*mergewindow.PullRequest)) mergewindow.PullRequest {
+			return other(30, func(p *mergewindow.PullRequest) { atHead(headOf(10))(p); edit(p) })
+		}
+		unread(t, capped(1, nil, subject, pull(11, issueAt("ACME", 10)), shared(moving)), "the queue of #30")
+		kind(t, capped(1, nil, subject, pull(11, issueAt("ACME", 10)), shared(func(*mergewindow.PullRequest) {})), mergewindow.WaitsForCap)
+		entries := []mergewindow.QueueEntry{{Number: 30, Head: headOf(10), Position: 1}}
+		kind(t, capped(1, entries, subject, pull(11, issueAt("ACME", 10)), shared(queued)), mergewindow.Free)
+	})
+	t.Run("a place in a lower layer", func(t *testing.T) {
+		top := pull(10, issueAt("ACME", 20), layerOf(9, "b30"))
+		lower := func(edit func(*mergewindow.PullRequest)) mergewindow.PullRequest {
+			return other(30, func(p *mergewindow.PullRequest) { layerOf(9, "main")(p); edit(p) })
+		}
+		unread(t, capped(2, nil, top, lower(moving)), "the queue of #30")
+		kind(t, capped(2, nil, top, lower(func(*mergewindow.PullRequest) {})), mergewindow.WaitsForLayer)
+		kind(t, capped(2, inQueue(30), top, lower(queued)), mergewindow.Free)
+	})
+}
+
 // A pull request at a queued one's head takes a place first, so another head waits even though
 // the recorded queue is below its cap. The wait names that charged pull request, not the queued one.
 func TestQueueCapNamesThePlaceTakenAtAQueuedHead(t *testing.T) {

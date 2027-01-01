@@ -11,7 +11,7 @@ func requireWalk(t *testing.T, sql, called, unresolved string) {
 	t.Helper()
 	var calls, reasons []string
 	if err := Walk(sql, Visitor{
-		SQLNode: func(kind string, body json.RawMessage, _ string, _ int) error {
+		SQLNode: func(kind string, body json.RawMessage, _ string) error {
 			if kind == "FuncCall" {
 				fields, _ := objectFields(body)
 				name := functionName(fields["funcname"])
@@ -117,6 +117,11 @@ $$`, "", ""},
 		{"a format a for loop executes is dynamic", `do $$ declare n integer := 1; r record; begin for r in execute format('select %s', n) loop end loop; end $$`, "", "a PL/pgSQL record variable's default; execute"},
 		{"a format of integer bounds with a where clause is dynamic", `do $$ declare h integer := 1; begin execute format('select %s', h) where nextval('public.planted_seq') is not null; end $$`, "", "execute"},
 		{"a constant execute with a where clause is dynamic", `do $$ begin execute 'select 1' where nextval('public.planted_seq') is not null; end $$`, "", "execute"},
+		{"a row type in a later statement's routine is read", `select 1;
+
+    create function f() returns void language plpgsql as $$
+declare made events%rowtype;
+begin made.id := nextval('events_id_seq'); end $$`, "nextval", ""},
 		{"a PL/pgSQL return is read for a draw", `create function f() returns bigint language plpgsql as $$ begin return nextval('events_id_seq'); end $$`, "nextval", ""},
 		{"ts_stat runs its constant query", `select ts_stat('select nextval(''events_id_seq'')::text::tsvector')`, "nextval", ""},
 		{"ts_stat of a built query is dynamic", `select * from ts_stat(format($2::text, $1::text))`, "", "ts_stat"},

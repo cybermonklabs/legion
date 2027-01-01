@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -132,7 +134,7 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 // which authTime reads (slowIntrospectTransport). The upgrade is answered 101 and observed once,
 // under broker_token, with at least that half second.
 //
-// Control: decideBrokerToken ending its span before the verification (brokerTokenActor) runs
+// Control: DecideBrokerToken ending its span before the verification (brokerTokenActor) runs
 // leaves the held ask out of both upgrades' observations, and both subtests fail at the observed
 // time.
 func TestABrokerUpgradesFreshAskIsInItsObservedAuthTime(t *testing.T) {
@@ -191,7 +193,7 @@ func TestABrokerUpgradesFreshAskIsInItsObservedAuthTime(t *testing.T) {
 // one. The model's reply is held, so the stream cannot end before the test has read the series.
 //
 // Controls: checkDefinitionAccess without its span is observed under the hold; streamDefinition
-// leaving its timer to timeAuth is observed only as the stream ends, once the held call has timed
+// leaving its timer to TimeAuth is observed only as the stream ends, once the held call has timed
 // out and failed the run, and the row finds the run over.
 func TestADefinitionsStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 	t.Parallel()
@@ -201,13 +203,13 @@ func TestADefinitionsStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 	rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{Metrics: registry, Tracer: admission, Rules: []modeltest.Rule{{Contains: apitest.DefineMarker, Reply: modeltest.Reply{
 		Text: `{"definitions":[{"words":"store","meaning":"The database.","links":[]}]}`, Hold: hold,
 	}}}})
-	created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions",
+	created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions",
 		map[string]any{"ask_id": rig.Ask("The store keeps the deploy record."), "words": []string{"store"}}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("Define POST = %d %s, want 201", created.Code, created.Body)
 	}
-	definition := apitest.DecodeBody[core.DefinitionReadForTest](t, created)
-	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/definitions/"+definition.ID+"/stream", nil, "alice")
+	definition := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, created)
+	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/definitions/"+definition.ID+"/stream", nil, "alice")
 	apitest.WaitUntil(t, "the definition's run to reach the model, past its own read of the definition", func() bool { return len(rig.Stand.Requests()) == 1 })
 	before, spent := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthHeaderForTest)
 
@@ -240,7 +242,7 @@ func TestADefinitionsStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 
 // A Rewrite's stream is observed while it is open, as a definition's is, and its end adds nothing.
 //
-// Control: AskKit.Stream leaving its timer to timeAuth is observed only as the stream ends, and
+// Control: AskKit.Stream leaving its timer to TimeAuth is observed only as the stream ends, and
 // the row finds the run over.
 func TestARewritesStreamIsObservedWhileItIsOpen(t *testing.T) {
 	t.Parallel()
@@ -252,7 +254,7 @@ func TestARewritesStreamIsObservedWhileItIsOpen(t *testing.T) {
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
 	before := testserver.AuthCounts(t, registry)
-	streamed := apitest.StartResultRequest(rig.Handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/asks/"+id+"/rewrites/stream", nil, "alice"))
+	streamed := apitest.StartResultRequest(rig.Handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/asks/"+id+"/rewrites/stream", nil, "alice"))
 	apitest.WaitUntil(t, "the stream's observation", func() bool {
 		return testserver.AuthCounts(t, registry)[core.AuthHeaderForTest] > before[core.AuthHeaderForTest]
 	})
@@ -274,7 +276,7 @@ func TestARewritesStreamIsObservedWhileItIsOpen(t *testing.T) {
 // poll of an answer that cites an item reads its reader's grants again (canReplayShortCard), and the
 // row holds that read, by which time the observation is made and after which it is unchanged.
 //
-// Control: a stream that leaves its timer to timeAuth has no observation at either point.
+// Control: a stream that leaves its timer to TimeAuth has no observation at either point.
 func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 	t.Parallel()
 	open := func(handler http.Handler, path string) (*apitest.GoingStreamSink, <-chan struct{}) {
@@ -303,11 +305,11 @@ func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 		}
 		frames := apitest.QuotingFrames("comment", comment.ID, phrase)
 		for _, frame := range frames[:2] {
-			if _, err := api.AppendGoingEventForTest(t.Context(), database.Pool, run.ID, frame); err != nil {
+			if _, err := going.AppendGoingEventForTest(t.Context(), database.Pool, run.ID, frame); err != nil {
 				t.Fatalf("append %s: %v", frame.Name, err)
 			}
 		}
-		if _, err := api.EndGoingRunForTest(t.Context(), database.Pool, run.ID, frames[2]); err != nil {
+		if _, err := going.EndGoingRunForTest(t.Context(), database.Pool, run.ID, frames[2]); err != nil {
 			t.Fatalf("end the run: %v", err)
 		}
 		before := testserver.AuthCounts(t, registry)

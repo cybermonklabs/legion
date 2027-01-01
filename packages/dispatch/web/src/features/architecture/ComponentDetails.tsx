@@ -28,17 +28,20 @@ import {
   dangerText,
   linkHoverText,
   linkText,
+  pressClearance,
   surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { classifyIssueQueryParagraph } from "../doc/document-paragraphs";
 import { placeInView } from "../doc/readers-place";
 import { GitHubLink } from "../issue/GitHubLink";
 import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
+import { StandaloneParagraphClassifier } from "../refs/standalone-paragraphs";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { expansionStorageKey, placeChild, splitWork } from "./logic/architecture-model";
 
@@ -186,13 +189,16 @@ export function ComponentDetails({
       ) : (
         <div className={`mt-1 text-sm ${textSecondaryOnSurface}`}>
           {}
-          <MarkdownBody
-            taskComments={WHOLE_TEXT}
-            markdown={component.prose}
-            surface="component-prose"
-            tree={component.prose_tree}
-            wholeText
-          />
+          <StandaloneParagraphClassifier.Provider value={classifyIssueQueryParagraph}>
+            <MarkdownBody
+              taskComments={WHOLE_TEXT}
+              markdown={component.prose}
+              standaloneParagraphs
+              surface="component-prose"
+              tree={component.prose_tree}
+              wholeText
+            />
+          </StandaloneParagraphClassifier.Provider>
         </div>
       )}
       <dl
@@ -344,7 +350,9 @@ function WorkRow({
 }): ReactNode {
   return (
     <li className={`rounded-lg border ${borderDefault}`} data-testid={`work-${issue.key}`}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 xl:any-pointer-coarse:py-2">
+      <div
+        className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 xl:any-pointer-coarse:py-2 ${pressClearance}`}
+      >
         <IconButton
           aria-expanded={expanded}
           icon={expanded ? "chevron-down" : "chevron-right"}

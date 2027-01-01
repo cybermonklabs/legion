@@ -74,7 +74,7 @@ func writeAskAnswer(t *testing.T, tx pgx.Tx, ask *model.Ask, user string, select
 		t.Fatalf("encode the ask's answer: %v", err)
 	}
 	if _, err := tx.Exec(context.Background(), `
-		update asks set answer = $2, state = 'answered' where id = $1::uuid
+		select by_hand.settle($1::uuid, 'answered', $2)
 	`, ask.ID, encoded); err != nil {
 		t.Fatalf("write the ask's answer: %v", err)
 	}
@@ -465,7 +465,7 @@ func TestTheReconciliationIndexesAnAskOwedItsParts(t *testing.T) {
 	if want := []OwedItemBlock{{Kind: ItemAsk, ID: askID}}; !slices.Equal(owed, want) {
 		t.Fatalf("the items owed a block index = %v, want %v", owed, want)
 	}
-	indexed, err := IndexOwedItemBlocks(ctx, database.Pool, owed[0], testOrigins)
+	indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, owed[0], testOrigins)
 	if err != nil || !indexed {
 		t.Fatalf("index the owed ask = %v, %v; want it indexed", indexed, err)
 	}
@@ -476,7 +476,7 @@ func TestTheReconciliationIndexesAnAskOwedItsParts(t *testing.T) {
 	if again, err := OwedItemBlocks(ctx, database.Pool, 10); err != nil || len(again) != 0 {
 		t.Fatalf("the items owed after the index = %v, %v; want none", again, err)
 	}
-	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool, owed[0], testOrigins); err != nil || indexed {
+	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, owed[0], testOrigins); err != nil || indexed {
 		t.Fatalf("index the ask again = %v, %v; want nothing indexed", indexed, err)
 	}
 }
@@ -521,7 +521,19 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 	spec := insertScopeDocument(t, tx.Tx, "ACME-1", "spec", true)
 	settled := insertScopeBlockAsk(t, tx.Tx, "ACME-1", spec, "q1")
 	insertScopeVersion(t, tx.Tx, spec, 1, ":::ask{#q1}\nWhich transport?\n:::\n")
-	ask := insertAsk(t, tx.Tx, "ACME-1", "Does #q1 still hold?", model.AskOption{Label: "Yes, as #q1 says"})
+	options := []model.AskOption{{Label: "Yes, as #q1 says"}}
+	named := []Target{{Kind: "ask", ID: settled}, {Kind: "ask", ID: settled}}
+	for number := 2; number <= 6; number++ {
+		key := fmt.Sprintf("ACME-%d", number)
+		insertResolverIssue(t, tx.Tx, key, number)
+		options = append(options, model.AskOption{Label: "As " + key + " says"})
+		named = append(named, Target{Kind: "issue", ID: key})
+	}
+	ask := insertAsk(t, tx.Tx, "ACME-1", "Does #q1 still hold?", options...)
+	insertResolverIssue(t, tx.Tx, "ACME-7", 7)
+	said := "As ACME-7 says"
+	ask.Answer = &model.AskAnswer{User: "bob", Text: &said, At: time.Date(2026, 10, 30, 11, 0, 0, 0, time.UTC)}
+	named = append(named, Target{Kind: "issue", ID: "ACME-7"})
 
 	tx.queries = nil
 	reader := NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins)
@@ -541,6 +553,9 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plan the ask's parts: %v", err)
 	}
+	if got := tx.reads("select key from issues where key = any"); got != 1 {
+		t.Errorf("the plan of the ask's parts read the issues that its options and its answer name %d times; want once", got)
+	}
 	if _, err := CountedChanges(ctx, tx, indexing.Moved()); err != nil {
 		t.Fatalf("count what the ask's parts moved: %v", err)
 	}
@@ -558,12 +573,11 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 	if got := tx.reads(`k.block_artifact_id = d.id and k.block_id is not null`); got != 1 {
 		t.Errorf("the write read the document's question blocks %d times; want once", got)
 	}
-	settledAsk := Target{Kind: "ask", ID: settled}
-	if got := storedRefs(t, tx.Tx, "ask", ask.ID); !slices.Equal(got, []Target{settledAsk}) {
-		t.Errorf("the ask's question stored %v; want %v", got, settledAsk)
+	if got := storedRefs(t, tx.Tx, "ask", ask.ID); !slices.Equal(got, named[:1]) {
+		t.Errorf("the ask's question stored %v; want %v", got, named[:1])
 	}
-	if got := askPartTargets(t, tx.Tx, ask.ID); !slices.Equal(got, []Target{settledAsk, settledAsk}) {
-		t.Errorf("the ask's parts stored %v; want %v twice", got, settledAsk)
+	if got := askPartTargets(t, tx.Tx, ask.ID); !slices.Equal(got, named) {
+		t.Errorf("the ask's parts stored %v; want %v", got, named)
 	}
 }
 

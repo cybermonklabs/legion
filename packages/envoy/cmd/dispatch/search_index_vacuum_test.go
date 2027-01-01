@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -25,7 +24,7 @@ import (
 //nolint:paralleltest // it needs the server that starts automatic VACUUMs every second, one test at a time.
 func TestASearchIndexStepLetsAnAutomaticVacuumFinish(t *testing.T) {
 	const index, pauseSetting = "search_items_bm25_message", "pg_textsearch.debug_segment_graph_snapshot_pause_ms"
-	ctx := testwait.Context(t)
+	ctx := testwait.ReadingContext(t)
 	database := storetest.Open(t)
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -70,9 +69,18 @@ func TestASearchIndexStepLetsAnAutomaticVacuumFinish(t *testing.T) {
 	exec(`select pg_stat_force_next_flush()`)
 	exec(`select 1`)
 
+	autovacuum := lazyText(func() (state string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select format('autovacuum is %s and looks every %s; the table has the options %s, %s dead rows and %s finished automatic VACUUMs',
+			current_setting('autovacuum'), current_setting('autovacuum_naptime'), c.reloptions, pg_stat_get_dead_tuples(c.oid), pg_stat_get_autovacuum_count(c.oid))
+			from pg_class c where c.oid = 'search_items'::regclass`).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	})
 	before := finished()
 	var pid int32
-	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
+	testwait.Until(t, "an automatic VACUUM to hold the lock of "+index, func() (lazyText, bool) {
 		err := database.Pool.QueryRow(ctx, `select a.pid from pg_stat_activity a join pg_locks l on l.pid = a.pid
 			where a.backend_type = 'autovacuum worker' and l.locktype = 'object' and l.classid = 'pg_am'::regclass
 			  and l.objid = $1::text::regclass and l.granted and l.database = (select oid from pg_database where datname = current_database())
@@ -80,16 +88,8 @@ func TestASearchIndexStepLetsAnAutomaticVacuumFinish(t *testing.T) {
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatal(err)
 		}
-		return err == nil
-	}) {
-		var state string
-		if err := database.Pool.QueryRow(ctx, `select format('autovacuum is %s and looks every %s; the table has the options %s, %s dead rows and %s finished automatic VACUUMs',
-			current_setting('autovacuum'), current_setting('autovacuum_naptime'), c.reloptions, pg_stat_get_dead_tuples(c.oid), pg_stat_get_autovacuum_count(c.oid))
-			from pg_class c where c.oid = 'search_items'::regclass`).Scan(&state); err != nil {
-			t.Fatal(err)
-		}
-		t.Fatalf("no automatic VACUUM held the lock of %s within a minute: %s", index, state)
-	}
+		return autovacuum, err == nil
+	})
 	if step, err := database.CompactSearchIndex(ctx, index); !errors.Is(err, store.ErrSearchIndexStepBesideVacuum) || step.Ran {
 		t.Errorf("beside the VACUUM the step answers %+v, %v, want %v", step, err, store.ErrSearchIndexStepBesideVacuum)
 	}

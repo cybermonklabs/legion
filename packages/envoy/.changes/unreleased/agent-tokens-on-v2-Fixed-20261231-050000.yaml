@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Settings no longer shows an agent token as revoked when Dispatch refused the revoke. If the first
+  answer to a revoke is lost, the page repeats it under the same key, and an answer that you hold no
+  such token now shows as "Not saved". Settings reads, creates, changes and revokes agent tokens
+  through `/api/v2/me/agent-tokens`.
+time: 2026-12-31T05:00:00Z
+custom:
+  Issue: INFRA-10470

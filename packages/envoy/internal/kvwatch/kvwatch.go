@@ -31,7 +31,7 @@ type Read struct {
 	MaxAge     time.Duration
 	Stream     time.Time
 	LastSeq    uint64
-	StreamRead uint64
+	lostFences bool
 }
 
 type Watcher struct {
@@ -84,8 +84,9 @@ type Watcher struct {
 	bound           time.Duration
 	applied         uint64
 	appliedChanged  chan struct{}
-	streamReads     uint64
 	waitSince       time.Time
+	waitOwed        bool
+	fenceDrops      uint64
 	incompleteSince time.Time
 	incompleteRuns  int
 	incompleteErr   error
@@ -229,12 +230,6 @@ func (w *Watcher) Epoch() uint64 {
 	return w.epoch
 }
 
-func (w *Watcher) StreamReads() uint64 {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	return w.streamReads
-}
-
 func (w *Watcher) Err() error {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
@@ -267,9 +262,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	} else {
 		w.watching++
 	}
-	disconnects := w.disconnects
-	w.streamReads++
-	streamRead := w.streamReads
+	disconnects, fenceDrops := w.disconnects, w.fenceDrops
 	w.mu.Unlock()
 	if stopped {
 		return nil
@@ -349,9 +342,14 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	idleSince := w.now()
 	w.armIdle(w.scanIdle, idle)
 	w.waitSince = time.Time{}
-	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, Stream: stream, LastSeq: state.LastSeq, StreamRead: streamRead}
+	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, Stream: stream, LastSeq: state.LastSeq, lostFences: recreated || w.fenceDrops != fenceDrops}
 	w.mu.Unlock()
 	w.cache.BeginRead(read)
+	if recreated {
+		w.mu.Lock()
+		w.fenceDrops++
+		w.mu.Unlock()
+	}
 	w.applyMu.Unlock()
 	if recreated {
 		w.logger().Info(w.name+" bucket was recreated; its cache is re-read from the new bucket and kept until the read completes",
@@ -375,8 +373,8 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 func (w *Watcher) consume(sub *subscription, generation uint64, read Read, started time.Time, idle chan struct{}, since time.Time) {
 	var scan KeyScan
 	scanning := true
-	var settle uint64
-	last := since
+	waits := false
+	got := newDeliveries(since)
 	updates := sub.watcher.Updates()
 	for {
 		var delivered jetstream.KeyValueEntry
@@ -389,21 +387,20 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			delivered = entry
 		case <-idle:
 			switch {
-			case scanning && w.idleExpired(generation, last, idle):
+			case scanning && w.idleExpired(generation, got.heard, idle):
 				scanning = false
-				settle = w.endScan(generation, read, scan, started, true, idle)
-			case settle != 0 && w.idleExpired(generation, last, idle):
-				w.expireWait(generation, read, settle)
-				settle = 0
-				w.readEnded(generation)
+				waits = w.endScan(generation, read, scan, started, true, idle, got)
+			case waits && w.idleExpired(generation, got.heard, idle):
+				waits = false
+				w.expireWait(generation, read, got)
+				w.readEnded(generation, got)
 			}
 			continue
 		}
 		if delivered == nil {
 			if scanning {
 				scanning = false
-				last = w.now()
-				settle = w.endScan(generation, read, scan, started, false, idle)
+				waits = w.endScan(generation, read, scan, started, false, idle, got)
 			}
 			continue
 		}
@@ -411,21 +408,21 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 		if scanning {
 			w.hooks.scanDelivered(read)
 			scan.count(entry)
-			last = w.now()
+			got.heard = w.now()
 		}
 		w.applyCurrent(entry, generation, read)
-		if settle != 0 {
-			last = w.now()
-			if entry.Revision >= settle {
-				settle = 0
-				w.finishWaitedRead(generation, read)
-				w.readEnded(generation)
-			}
+		got.take(entry)
+		if !waits {
+			continue
+		}
+		got.heard = w.now()
+		if waits = w.advanceWait(generation, read, idle, got); !waits {
+			w.readEnded(generation, got)
 		}
 	}
 }
 
-func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool, idle chan<- struct{}) uint64 {
+func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool, idle chan<- struct{}, got *deliveries) (waits bool) {
 	w.mu.Lock()
 	current := generation == w.generation
 	if current {
@@ -435,22 +432,22 @@ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started ti
 	if current {
 		w.logWarmUp(scan, time.Since(started), timedOut)
 	}
-	var settle uint64
 	if timedOut {
 		w.mu.Lock()
 		w.readAgainLater(generation, w.rereadDelay(false), timedOutCause)
 		w.mu.Unlock()
 	} else {
 		w.tellScanEnded(generation, read)
-		settle = w.completeRead(generation, read, idle)
+		waits = w.completeRead(generation, read, idle, got)
 	}
-	if settle == 0 {
-		w.readEnded(generation)
+	if !waits {
+		w.readEnded(generation, got)
 	}
-	return settle
+	return waits
 }
 
-func (w *Watcher) readEnded(generation uint64) {
+func (w *Watcher) readEnded(generation uint64, got *deliveries) {
+	got.end()
 	if w.current(generation) {
 		w.signalReady()
 	}

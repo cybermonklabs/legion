@@ -24,7 +24,10 @@ function packageName(value: unknown): string {
   if (
     typeof value !== "string" ||
     !/^(@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]+$/.test(value) ||
-    value.replace(/^@/, "").split("/").some((part) => part === "." || part === "..")
+    value
+      .replace(/^@/, "")
+      .split("/")
+      .some((part) => part === "." || part === "..")
   ) {
     throw new Error(`invalid bundled package name: ${JSON.stringify(value)}`);
   }

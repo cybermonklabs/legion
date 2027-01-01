@@ -47,7 +47,7 @@ func TestRoleLaneSubscribesInTheSharedQueueGroup(t *testing.T) {
 	if queue != bus.RoleLaneQueue {
 		t.Fatalf("the role lane subscribed in %q, want %q", queue, bus.RoleLaneQueue)
 	}
-	if !lane.CoreSubOK() {
+	if !lane.CoreSubOK("notifications.role.>") {
 		t.Fatal("CoreSubOK is false for the accepted role lane")
 	}
 	requireRoleMessage(t, uri, received)
@@ -68,7 +68,7 @@ func TestRoleLaneFallsBackToTheMachinesQueueGroupWhenTheSharedOneIsRefused(t *te
 	if queue != machineQueue {
 		t.Fatalf("the role lane subscribed in %q, want the machine's %q", queue, machineQueue)
 	}
-	if !lane.CoreSubOK() {
+	if !lane.CoreSubOK("notifications.role.>") {
 		t.Fatal("CoreSubOK is false for the role lane in the machine's group")
 	}
 	requireRoleMessage(t, uri, received)

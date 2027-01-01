@@ -184,10 +184,13 @@ async function seedDismissedRows(expected: number) {
 }
 
 for (const action of ["Dismiss", "Move to Inbox"] as const) {
-  for (const surface of ["list", "reading pane"] as const) {
+  for (const surface of ["list", "reading pane", "card head at the split width"] as const) {
     for (const position of ["next row", "previous row", "empty list"] as const) {
-      const label = `${action} in the Inbox ${surface} with ${position}`;
+      const atSplit = surface === "card head at the split width";
+      const where = atSplit ? `card head at ${SPLIT_WIDTH} px` : surface;
+      const label = `${action} in the Inbox ${where} with ${position}`;
       test(`${label} hands off focus`, async ({ page }) => {
+        if (atSplit) await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
         await setLiveSessions([THREAD_SESSION]);
         await createProject({ key: "CORE", name: "Core" });
         const issue = await createIssue({ project: "CORE", title: "Replay budget" });
@@ -213,7 +216,8 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
             ? page.getByRole("region", { name: "Inbox list" })
             : inboxRow(page, id === first ? second : first);
         await selectRow(page, id);
-        const surfaceRoot = surface === "list" ? inboxList(page) : inboxPane(page);
+        const column = surface === "list" ? inboxList(page) : inboxPane(page);
+        const surfaceRoot = atSplit ? await headControls(page) : column;
         const button = surfaceRoot.locator(`[data-inbox-dismiss="${id}"]`);
         await expect(button, `${label}: row action is visible`).toHaveText(action);
         await page.mouse.move(0, 0);
@@ -406,11 +410,13 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         const count = position === "empty list" ? 1 : 2;
         const firstSubject = "How far back?";
         const secondSubject = "Which mirror?";
-        const first = replyRowId(await seedCommentThread(issue.key, firstSubject, "One hour."));
-        const second =
+        const firstThread = await seedCommentThread(issue.key, firstSubject, "One hour.");
+        const first = replyRowId(firstThread);
+        const secondThread =
           count === 1
-            ? first
-            : replyRowId(await seedCommentThread(issue.key, secondSubject, "The first mirror."));
+            ? firstThread
+            : await seedCommentThread(issue.key, secondSubject, "The first mirror.");
+        const second = replyRowId(secondThread);
         const restore = action === "Move to Inbox";
         if (restore) await seedDismissedRows(count);
         await page.goto(restore ? "/?show=dismissed" : "/");
@@ -425,7 +431,17 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         const other = id === first ? second : first;
         const row = inboxRow(page, id);
         const scroller = paneScroller(page);
-        const subject = scroller.locator("[data-inbox-thread-subject]");
+        const expectPaneThread = async (rowId: string, message: string) => {
+          const thread = rowId === first ? firstThread : secondThread;
+          await expect(
+            inboxPane(page).locator(`article[data-inbox-thread-card="${thread}"]`),
+            `${message}: the card is the thread's`
+          ).toBeVisible();
+          await expect(
+            scroller.locator(`[data-inbox-thread-turn="${thread}"]`),
+            `${message}: the root turn reads the subject`
+          ).toContainText(rowId === first ? firstSubject : secondSubject);
+        };
         const view = readingView(page);
 
         if (inReadingPane && index === 1) {
@@ -439,9 +455,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         await expect(row, `${label}: the thread row has focus before Enter`).toBeFocused();
         await page.keyboard.press("Enter");
         if (inReadingPane) {
-          await expect(subject, `${label}: the pane shows the thread`).toHaveText(
-            id === first ? firstSubject : secondSubject
-          );
+          await expectPaneThread(id, `${label}: the pane shows the thread`);
           await page.keyboard.press("l");
         } else {
           await expect(view, `${label}: the view opens the thread`).toHaveAttribute(
@@ -467,9 +481,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
             await expectHandoff(page, fallback, label);
           } else {
             if (inReadingPane) {
-              await expect(subject, `${label}: the pane shows the surviving thread`).toHaveText(
-                other === first ? firstSubject : secondSubject
-              );
+              await expectPaneThread(other, `${label}: the pane shows the surviving thread`);
             } else {
               await expect(view, `${label}: the view opens the surviving thread`).toHaveAttribute(
                 "data-inbox-reading-row",

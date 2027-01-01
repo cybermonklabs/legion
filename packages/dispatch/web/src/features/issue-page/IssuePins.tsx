@@ -4,10 +4,11 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
-import type { DispatchEvent, DisplayTree } from "../../api/types";
+import type { Actor, DispatchEvent, DisplayTree } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { ListMoreControl } from "../../components/ShowMore";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { shownEvents } from "../activity/activity-model";
 import { EventEditedMark } from "../activity/EventBody";
 import { SentenceParts } from "../activity/SentenceParts";
 import { eventDescription } from "../issue/event-description";
@@ -27,7 +28,7 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
-import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
+import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
@@ -62,8 +63,7 @@ export function IssuePins({
     queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, eventPins),
     queryKey: ["events", issueKey, "margin-pinned", eventPins],
   });
-  const events =
-    fetchedEventPins.data === undefined ? logEvents : [...logEvents, ...fetchedEventPins.data];
+  const events = shownEvents([...logEvents, ...(fetchedEventPins.data ?? [])]);
   const pinRecord = (kind: ConversationPinKind, id: string): PinnedRecord | undefined => {
     if (kind === "ask") {
       const ask = asks.data?.find((one) => one.id === id);
@@ -88,6 +88,7 @@ export function IssuePins({
     return post === undefined
       ? undefined
       : {
+          authorKind: post.author.kind,
           deleted: postDeletion(post),
           edited: post.edited_at,
           questionDocument: post.question_document,
@@ -139,7 +140,7 @@ export function IssuePins({
         </p>
       ) : (
         <>
-          <ul className="mt-1 flex min-w-0 flex-col gap-0.5" ref={pages.list}>
+          <ul className="mt-1 flex min-w-0 flex-col gap-1" ref={pages.list}>
             {drawnPins.map((pin) => {
               const id = conversationItemId(pin.kind, pin.id);
               const record = pinRecord(pin.kind, pin.id);
@@ -207,6 +208,7 @@ export function IssuePins({
 }
 
 interface PinnedRecord {
+  readonly authorKind?: Actor["kind"];
   readonly deleted: PostDeletion | null;
   readonly edited: string | null | undefined;
   readonly questionDocument: string | null | undefined;
@@ -225,10 +227,16 @@ function PinLine({
   kind: ConversationPinKind;
   record: PinnedRecord;
 }): ReactNode {
-  const { line, reads } = useNodeLine(
+  const title = useNodeLine(
     {
       id,
-      source: textSourceOf(textSourceKind(kind), id, issueKey, record.questionDocument),
+      source: textSourceOf(
+        textSourceKind(kind),
+        id,
+        issueKey,
+        record.questionDocument,
+        record.authorKind
+      ),
       text: record.text,
       tree: record.tree,
       type: kind,
@@ -237,8 +245,10 @@ function PinLine({
   );
   return (
     <>
-      {reads}
-      <span {...(line === "" ? pageChrome : authorText)}>{lineOrKindWord(line, kind)}</span>
+      {title.reads}
+      <span {...(title.line === "" ? pageChrome : authorText)}>
+        {renderNodeLineName(title, kind)}
+      </span>
     </>
   );
 }

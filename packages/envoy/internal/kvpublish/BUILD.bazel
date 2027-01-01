@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "kvpublish",
@@ -8,5 +8,23 @@ go_library(
     deps = [
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "kvpublish_test",
+    size = "small",
+    srcs = [
+        "confirmation_test.go",
+        "headers_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":kvpublish",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
     ],
 )

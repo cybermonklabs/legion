@@ -19,6 +19,9 @@ export const IDS = {
   reply2: "c-reply-2",
 } as const;
 
+export const nodeId = (made: number): string =>
+  `00000000-0000-4000-8000-${String(made).padStart(12, "0")}`;
+
 const parentOf = (node: ConversationNode): ConversationNode["parent"] => ({
   first_line: node.text.split("\n")[0] ?? "",
   id: node.id,
@@ -281,4 +284,36 @@ export function askReadOf(asks: readonly IssueAskRow[], id: string): AskRead | u
     route_status: null,
     route_status_reason: null,
   };
+}
+
+export async function withShortWait<Value>(
+  waitMs: number,
+  shortMs: number,
+  body: () => Promise<Value>
+): Promise<{ readonly armed: number; readonly value: Value }> {
+  const original = window.setTimeout;
+  const realTimeout = original.bind(window);
+  let armed = 0;
+  window.setTimeout = ((handler: TimerHandler, delay?: number, ...rest: unknown[]) => {
+    if (delay !== waitMs) return realTimeout(handler, delay, ...rest);
+    armed += 1;
+    return realTimeout(handler, shortMs, ...rest);
+  }) as typeof window.setTimeout;
+  let value: Value;
+  try {
+    value = await body();
+  } finally {
+    window.setTimeout = original;
+  }
+  return { armed, value };
+}
+
+export async function onShortWait<Value>(
+  waitMs: number,
+  shortMs: number,
+  body: () => Promise<Value>
+): Promise<Value> {
+  const { armed, value } = await withShortWait(waitMs, shortMs, body);
+  if (armed === 0) throw new Error(`nothing armed a wait of ${waitMs} ms`);
+  return value;
 }
