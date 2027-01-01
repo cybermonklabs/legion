@@ -169,7 +169,7 @@ func TestSearchHandsTheParserNoRunJoinedAcrossAnAskBlock(t *testing.T) {
 
 	conn, take := recordParserInput(t, ctx, database)
 
-	text := strings.Repeat(strings.Repeat("a_", 15)+":::ask{}:::", 40) + "\n\n" + strings.Repeat("a_", 600)
+	text := strings.Repeat(strings.Repeat("a_", 15)+"\n:::ask{}\n:::\n", 40) + "\n\n" + strings.Repeat("a_", 600)
 	retitled := "Parser input, retitled " + strings.Repeat("a_", 400)
 	const insertVersion = `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, $2, '[]')`
 	for _, row := range []struct {

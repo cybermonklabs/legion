@@ -69,6 +69,7 @@ test("rights R3: an unpaid foreign-rights list stops no read receipt or live cop
 
 test("rights R4: start survives changed and refresh until its stored", () => {
   const rig = new Rig().event({ kind: "up", under: own }).run().answer("list", changed(2n));
+  saveAll(rig);
   expect(signIns(rig)).toBe(1);
   signedIn(rig);
   expect(rig.last("list").request).toMatchObject({ request: { start: true, add: [] } });

@@ -29,7 +29,7 @@ func TestTheRelatedCheckReachesItsNearestIssueAtItsOneProjectDepth(t *testing.T)
 		Embedder: embedder, MeaningVectorArms: true, MeaningVectorExactWindows: 1,
 	})
 	apitest.CreateSuggestionProject(t, handler, project)
-	served.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+	served.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 		if kind.Key == "issue" {
 			kind.L, kind.D, kind.OneProjectDepth = 5, 5, 15
 		}

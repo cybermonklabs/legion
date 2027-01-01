@@ -130,7 +130,7 @@ func requiredDeliveryMerges(workflow *workflowstore.TaskWorkflow) map[string]boo
 		}
 	default:
 		for _, task := range workflow.Plan.Tasks {
-			if !workflow.SeparatelyMerges(task) {
+			if !workflow.EffectiveSeparatelyMerges(task) {
 				continue
 			}
 			if slot := workflow.Slot(task.TaskKey()); slot == nil || !slot.Cancelled {

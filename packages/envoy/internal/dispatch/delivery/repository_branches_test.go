@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,7 +37,7 @@ func TestRepositoryBranchRefreshWaitsForTheHeadFinalization(t *testing.T) {
 	if _, err := upsertPullRequestHeadInTx(ctx, tx, broker, head); err != nil {
 		t.Fatal(err)
 	}
-	pid := int(store.BackendPID(tx))
+	pid := int(storetest.ConnOf(tx).PgConn().PID())
 	observed := time.Now()
 	done := make(chan error, 1)
 	go func() {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -240,10 +241,7 @@ type MeAnswer struct {
 	SignInRequired *bool    `json:"sign_in_required"`
 }
 
-type RefusalAnswer struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
-}
+type RefusalAnswer = refusalform.ErrorBody
 
 func RequireSessionProven(t *testing.T, what string, actor model.Actor, want bool) {
 	t.Helper()

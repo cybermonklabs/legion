@@ -97,17 +97,17 @@ func filteredCleanupHook(gate *filteredGate, injected string) filteredAdmissionH
 func TestFilteredSearchAdmissionCoversBothKindsAndReleases(t *testing.T) {
 	t.Parallel()
 	w := newFilteredWorld(t)
-	w.served.MeaningQueueHelpers = 1
+	w.served.Hooks.MeaningQueueHelpers = 1
 	w.served.MeaningArmsAcquire = time.Minute
 	var passEnds atomic.Int64
-	recorded := w.served.MeaningFilteredSeen
-	w.served.MeaningFilteredSeen = func(event core.MeaningFilteredEventForTest) {
+	recorded := w.served.Hooks.MeaningFilteredSeen
+	w.served.Hooks.MeaningFilteredSeen = func(event core.MeaningFilteredEventForTest) {
 		if core.MeaningFilteredEventPathForTest(&event) == searchkit.MeaningFilteredPassForTest && !core.MeaningFilteredEventStartedForTest(&event) {
 			passEnds.Add(1)
 		}
 		recorded(event)
 	}
-	w.served.BeforeMeaningItem = func(ctx context.Context, seen core.MeaningItemSeenForTest) []string {
+	w.served.Hooks.BeforeMeaningItem = func(ctx context.Context, seen core.MeaningItemSeenForTest) []string {
 		if hook, ok := ctx.Value(filteredAdmissionKey{}).(filteredAdmissionHook); ok {
 			return hook(ctx, seen)
 		}

@@ -72,8 +72,8 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 		return false, err
 	}
 	if found {
-		if held.RefusedForChecks() {
-			return s.judgeCheckRefusalAgain(ctx, tx, before, c, read, held)
+		if held.RecheckableRefusal() {
+			return s.judgeRefusalAgain(ctx, tx, before, c, read, held)
 		}
 		c.Record = &held
 		return true, nil
@@ -120,11 +120,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 	return true, nil
 }
 
-// judgeCheckRefusalAgain answers a repeat of a request that was refused for the issue's checks. When
-// the issue is still open at the revision the request expected and nothing blocks the close now, it
-// deletes the refusal and lets the close go ahead, and the close's own record replaces the refusal in
-// the same transaction. Otherwise the first answer stands.
-func (s *Server) judgeCheckRefusalAgain(ctx context.Context, tx pgx.Tx, before model.Issue, c *core.IssueCloseRequest,
+func (s *Server) judgeRefusalAgain(ctx context.Context, tx pgx.Tx, before model.Issue, c *core.IssueCloseRequest,
 	read *verifiedCloseCheckRead, held core.IssueCloseRecord,
 ) (bool, error) {
 	if before.Status != "done" && c.Expected == int64(before.LastSeq) {
@@ -203,8 +199,11 @@ func (s *Server) closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue
 		}
 	}
 	if len(open) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.ClosePullRequestOpen, keys: open,
-			reason: fmt.Sprintf("%s stays open: its pull requests %s are still open.", before.Key, strings.Join(open, ", "))})
+		reason := fmt.Sprintf("%s stays open: its pull requests %s are still open.", before.Key, strings.Join(open, ", "))
+		if refusals := workflow.MergeBindingRefusals(); len(refusals) != 0 {
+			reason += " " + strings.Join(refusals, " ")
+		}
+		blocks = append(blocks, closeBlock{code: apicode.ClosePullRequestOpen, keys: open, reason: reason})
 	}
 	missing, deliveryReasons := undeliveredPlannedMerges(workflow)
 	branchWaits, err := closeBranchWaits(ctx, q, before.Key, workflow, delivered)
@@ -326,7 +325,7 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 	}
 	var absent []string
 	for _, task := range workflow.Plan.Tasks {
-		if !workflow.SeparatelyMerges(task) {
+		if !workflow.EffectiveSeparatelyMerges(task) {
 			continue
 		}
 		slot := workflow.Slot(task.TaskKey())
@@ -821,7 +820,7 @@ func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow, mergeOf func
 	var merges []closeCheckMerge
 	seen := make(map[[2]string]bool)
 	for _, task := range workflow.Plan.Tasks {
-		if !workflow.SeparatelyMerges(task) {
+		if !workflow.EffectiveSeparatelyMerges(task) {
 			continue
 		}
 		slot := workflow.Slot(task.TaskKey())

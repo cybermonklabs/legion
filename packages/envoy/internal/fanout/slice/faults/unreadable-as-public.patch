@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -136,7 +136,7 @@
+@@ -144,7 +144,7 @@
  	if p.State == ListWhole {
  		return p.Projects, true
  	}

@@ -385,14 +385,14 @@ func TestAReadMayTakeTwiceItsLongestLoggedTime(t *testing.T) {
 		{"/api/v1/issues/" + issue + "/artifacts/" + document.Slug + "/versions/1", versionStatement, "# Slow", 29345 * time.Millisecond},
 		{"/api/v1/artifacts/" + document.ID + "/text?as_of=" + past, "from artifact_versions v where v.artifact_id = $1 and", "# Slow", 26795 * time.Millisecond},
 		{"/api/v1/issues/" + issue, "from design_gates where issue = $1", document.ID, 33927 * time.Millisecond},
-		{"/api/v1/people/alice/nodes", "select 1 from ties tie", "alice", 27470 * time.Millisecond},
+		{"/api/v1/people/alice/nodes", "select 1 from placed counted", "alice", 27470 * time.Millisecond},
 		{"/api/v1/references?to=" + url.QueryEscape("dispatch://"+issue), "from graph_edges g where g.to_kind = ", "", 28787 * time.Millisecond},
 		{"/api/v2/artifacts/" + document.ID + "/versions/1", versionStatement, "# Slow", 36985 * time.Millisecond},
 		{"/api/v2/artifacts/" + document.ID + "?include=text&as_of=" + past, "from artifact_versions v where v.artifact_id = $1 and", "# Slow", 26795 * time.Millisecond},
 		{"/api/v2/issues/" + issue + "?include=design_gates", "from design_gates where issue = $1", document.ID, 33927 * time.Millisecond},
 		{"/api/v2/issues?as_of=" + past, "matched) as total, i.in_page", `"items":`, 38 * time.Second},
 		{"/api/v2/projects/" + strings.SplitN(issue, "-", 2)[0] + "/issues?as_of=" + past, "matched) as total, i.in_page", `"items":`, 38 * time.Second},
-		{"/api/v2/nodes?person=alice", "select 1 from ties tie", `"items":`, 27470 * time.Millisecond},
+		{"/api/v2/nodes?person=alice", "select 1 from placed counted", `"items":`, 27470 * time.Millisecond},
 		{"/api/v2/references?to=" + url.QueryEscape("dispatch://"+issue), "from graph_edges g where g.to_kind = ", "", 28787 * time.Millisecond},
 	} {
 		request := apitest.NewDispatchRequest(t, http.MethodGet, row.path, nil, "alice")

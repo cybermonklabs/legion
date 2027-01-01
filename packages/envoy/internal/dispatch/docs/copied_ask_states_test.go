@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -78,7 +79,7 @@ func settleAskOnItsNode(t *testing.T, service *Service, askID string, change ask
 		t.Fatalf("begin the answer state's write: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := asks.SettleAtOnce(ctx, tx, askID, change); err != nil {
+	if _, err := askstest.SettleAtOnce(ctx, tx, askID, change); err != nil {
 		t.Fatalf("write the answer state of ask %s: %v", askID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

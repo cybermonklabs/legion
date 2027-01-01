@@ -442,7 +442,7 @@ type BlockIndexing struct {
 // block index holds: one ReadBlockIndex read, or the Held of the caller's own earlier indexing of
 // the document that is not written yet. form is the database's form - versions.HeadForm for the
 // server, which serves a migrated database, and the form the seed read from the catalogue
-// (versions.ReadForm), which on --no-migrate can be the previous release's - and every read of a
+// (versionstest.ReadForm), which on --no-migrate can be the previous release's - and every read of a
 // stored version the pass makes, here and in KeepRespelled, goes through it (textSince,
 // respelledBlocks). rule is the marking rule of the build planning it (BlockIndexMarkingRule, or
 // the rule a docs.Service carries), which the fence reads (queueStand).
