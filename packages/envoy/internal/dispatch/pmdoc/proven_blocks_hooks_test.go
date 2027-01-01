@@ -63,7 +63,11 @@ func readByAnEdit(t *testing.T, start *RenderedDocument, steps []editStep, kept 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if start.ReadChanges(edited, markdown, layout, start.RunsTo(edited), kept).Known() {
+	last := kept
+	if kept.proven == nil {
+		last = nil
+	}
+	if start.ReadChanges(edited, markdown, layout, start.RunsTo(edited), last).Known() {
 		return edited, read
 	}
 	if verdict, err := RefuseMisreadStored(start.Tree, start.Markdown, edited, markdown, kept); err != nil || verdict.Refusal != nil {
@@ -129,6 +133,11 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 		list.Children = slices.Replace(slices.Clone(list.Children), 0, 1, &first)
 		doc.Children[1] = &list
 	}}
+	lineBreak := func(at int) editStep {
+		return editStep{change: func(doc *Node) {
+			doc.Children = slices.Insert(doc.Children, at, &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("line-break")}, Children: []*Node{{Type: "hardbreak"}}})
+		}}
+	}
 	insertedEach := func(step int) (steps []editStep) {
 		for at := 39; at > 0; at -= step {
 			steps = append(steps, insert(at, "Added.\n"))
@@ -160,6 +169,7 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 		{"a word in a large paragraph, then an item in a large list", "Before.\n\n" + long + paragraphs(5) + items("-", 32) + paragraphs(18), []editStep{word(1), item(7)}, 1, false},
 		{"a word in a paragraph, then an item in a list", paragraphs(40) + items("-", 5) + paragraphs(5), []editStep{word(3), item(40)}, 0, true},
 		{"an item in each of two lists", items("-", 31) + long + items("-", 65) + "End.\n", []editStep{item(0), item(2)}, 1, true},
+		{"an item behind a paragraph of a line break", paragraphs(40) + items("-", 5) + paragraphs(5), []editStep{lineBreak(3), item(41)}, 1, false},
 		{"an item beside one that has lost its second paragraph", "Before.\n\n- One.\n\n  Two.\n- Three.\n- Four.\n\n" + paragraphs(30), []editStep{cutSecondParagraph, item(1)}, 3, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {

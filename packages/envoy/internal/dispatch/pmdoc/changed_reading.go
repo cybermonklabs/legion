@@ -84,11 +84,11 @@ func (l *Layout) WithReading(reading TextReading) *Layout {
 // sides, and answers what a read of the whole text would. runs is what RunsTo answers for after, and
 // markdown and layout are what after was rendered as. kept is what ReadBacksOf answered for the edit,
 // or nil: a part that its last operation has read is not read again. The answer says nothing where
-// the changed blocks cannot decide, where they hold half of d's text or more, where the marker of a
-// kept list turns with the list before it, and where one of them reads back otherwise. Only a read of
-// the whole text answers then.
+// kept holds the whole text read back, where the changed blocks cannot decide, where they hold half
+// of d's text or more, where the marker of a kept list turns with the list before it, and where one
+// of them reads back otherwise. Only a read of the whole text answers then.
 func (d *RenderedDocument) ReadChanges(after *Node, markdown string, layout *Layout, runs []BlockRun, kept *WrittenReadBack) TextReading {
-	if d.Layout == nil || layout == nil || !d.Layout.reading.Known() || d.Layout.reading.schema != ServedSchema() {
+	if d.Layout == nil || layout == nil || !d.Layout.reading.Known() || d.Layout.reading.schema != ServedSchema() || kept.holds(markdown, ServedSchema()) {
 		return TextReading{}
 	}
 	from, to := laidOutOf(d), laidOut{after, markdown, layout}
