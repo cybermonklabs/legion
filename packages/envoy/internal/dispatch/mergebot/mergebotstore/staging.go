@@ -306,7 +306,8 @@ func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after
 		if push.Reason == mergebot.PushRetry || push.HasRetry {
 			return false, errors.New("the merge bot does not start keyed retries")
 		}
-		if (len(push.Named) == 0) != (push.NamedOf == 0) || push.NamedOf >= push.N {
+		if (len(push.Named) == 0) != (push.NamedOf == 0) || push.NamedOf < 0 || push.NamedOf >= push.N ||
+			(push.Reason == mergebot.PushSecondRun && len(push.Named) == 0) {
 			return false, errors.New("a named-test run names its targets and an earlier push of the staging")
 		}
 		var named []string

@@ -11,6 +11,9 @@
 -- named targets run again. When this release started the named plan, that release refuses the
 -- plan, and the push it starts again names no targets; this release judges that full run as one
 -- after the second run, with no third run.
+-- The schema rolls beside the release before; second runs do not: keep
+-- DISPATCH_MERGE_BOT_SECOND_RUN off while any pod runs that release, and follow the setting's
+-- rollback steps before a return to it (docs/site/src/content/docs/dispatch/merge-bot.md).
 set local lock_timeout = '3s';
 alter table public.merge_bot_staging_pushes add column named text[], add column named_of bigint;
 do $$

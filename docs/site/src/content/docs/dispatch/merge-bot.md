@@ -586,28 +586,32 @@ So turn the setting on only after every Dispatch pod runs a version that reads i
 Second runs are on once every pod that moves stagings forward has restarted with `on`; until then, a pod with the setting off judges a first failure at once.
 To roll back to an earlier version:
 
-1. Set the setting off on every pod, and read that each pod restarted with it off.
+1. Set the setting off (`off`, empty or unset) on every pod, and read that each pod restarted with it off.
 2. Wait until every staging that was open when the last pod restarted has ended, its landing included. Such a staging can hold a second run, or the first run's interim journal entry before the second run starts, and the earlier version judges both wrongly; a staging that opens later gets neither.
 3. Only then start the earlier version.
 
 A failure that the base already has, where the bot leaves it out of the verdict as below, does not run again.
-When a second run follows, the bot journals only the comparison with the base until that run and reads no earlier unknown ends; it reads the members' changes only when a failed-target file marks an infrastructure failure, which can leave the run with no result.
-If the bot finds that journal entry again when no second run is due, for example after a restart and a member that is no longer ready, it judges the first run against the same base runs, so a failure that the base already has stays out.
+When a second run follows, the bot journals only the comparison with the base until that run and reads no earlier unknown ends; it reads the members' changes only when a failed-target file marks an infrastructure failure of the build service (exit 32, 34, 36, 38 or 39) and lists the files its build ran, which can leave the run with no result.
+If the bot finds that journal entry again when no second run is due, for example after a restart and a member that is no longer ready, or on a pod with the setting off, it judges the first run against the same base runs, so a failure that the base already has stays out, and journals that cause after the entry, so the record worker and each later read use it.
 It reads those base runs again from the journal, not from `main`'s list of full runs.
 If they stay unreadable, are gone, or no longer give the failures that the entry left out, for 30 minutes after the result, the staging ends as stalled, and no member is judged.
 The bot checks those base runs, and the failures that they give, before it reads the members' changes, so such a staging stalls also while the members' changes cannot be read.
+A cause that the journal already holds for the run, from any pod, stays the verdict, and no second run follows it.
 The result journals each test with missing output.
 If any of them is outside the targets that run again, after the base's failures are left out, the group runs again in full instead, also when no failed target is left to run again.
 A failed result that an earlier version recorded with only one missing output also runs again in full, because it does not list the other tests with missing output.
+So does a failed result with a failed Job that lists no failed or blocked target, for example one with an unreadable failed-target file, or one that an earlier version recorded without those lists: a second run of the listed targets alone could pass while that Job's failures stay untested.
 The second run is the staging's next push, with the reason `second_run`, the targets in `named` and the first run's push in `named_of`.
-Its plan Job's journal intent holds the targets and the commit before the Job starts, and each Job of the run tests only those targets (`MB_TARGETS`).
+Its plan Job's journal intent holds the targets, the commit and the base's full run on `main` that the first run's comparison read (`base`, absent when the bot read none) before the Job starts, and each Job of the run tests only those targets (`MB_TARGETS`), with `--nocache_test_results`, so that a cached pass of the first run cannot stand for the second run.
 The plan must list exactly those targets.
 A push takes a result only from a plan Job whose intent names the push's targets and, for a second run, the staging commit; otherwise the run has no result, and the same targets run again.
+The bot judges each push by the first result that the journal records for it, also when another pod records a different result later.
 A flaky test is a test with a test attempt of status `FAILED` or `TIMEOUT` on the first run that passes on the second run.
 The record worker writes each flaky test on the same document, with the second run, the staging commit, the link to the first run's evidence object and the owner of its fix read at the staging's base, in stage, drain and land mode.
 A test that failed to build in another configuration of the first run is flaky by the same rule.
 A target that Bazel blocked on the first run, a test with no such attempt, for example one that only failed to build, and a target that is not a test run again but are never flaky.
-A second run with missing test output writes no flaky test.
+A test with missing output on the second run is not flaky; another test of that run that passes with its output still is.
+A second run that an earlier version recorded with only one missing output writes no flaky test, because it does not list the other tests with missing output.
 The bot judges the failures of the second run and of each later push by the rules below, and a result that the bot judges schedules no further named run.
 A second run with no result runs again with the same targets, and the first of those runs with a result decides the group.
 When the second run passes, the group merges; the landing proves each check from the second run where it ran that target, and from the first run otherwise.

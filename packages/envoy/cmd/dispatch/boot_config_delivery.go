@@ -98,11 +98,11 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 		}
 	}
 	switch strings.TrimSpace(env.get("DISPATCH_MERGE_BOT_SECOND_RUN")) {
-	case "":
+	case "", "off":
 	case "on":
 		boot.MergeBotSecondRun = true
 	default:
-		problems.invalid("DISPATCH_MERGE_BOT_SECOND_RUN", errors.New(`DISPATCH_MERGE_BOT_SECOND_RUN must be unset, empty or "on"`))
+		problems.invalid("DISPATCH_MERGE_BOT_SECOND_RUN", errors.New(`DISPATCH_MERGE_BOT_SECOND_RUN must be unset, empty, "off" or "on"`))
 	}
 	if mergeWindowReposValid {
 		boot.MergeWindowCIGate, err = mergeWindowCIGate(env, boot.MergeWindowRepos)

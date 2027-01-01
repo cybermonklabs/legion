@@ -826,7 +826,7 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 				id := e.ID.TestResult
 				cached := e.TestResult.CachedLocally || e.TestResult.ExecutionInfo.CachedRemotely
 				t.cached, t.ran = t.cached || cached, t.ran || !cached
-				t.failedAttempt = t.failedAttempt || e.TestResult.Status == "FAILED" || e.TestResult.Status == "TIMEOUT"
+				t.failedAttempt = t.failedAttempt || failedTestAttempt(e.TestResult.Status)
 				if t.positions == nil {
 					t.positions = map[buildTestPosition]bool{}
 				}
@@ -954,13 +954,13 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 	for _, label := range want {
 		hasTest = hasTest || tests[label]
 		target := results[label]
-		switch target.result(tests[label]) {
+		switch result := target.result(tests[label]); result {
 		case 0:
 			return buildPartOutcome{}, fmt.Sprintf("target %s of part %d has no result", label, part.Part)
 		case buildTargetFailed, buildTargetBlocked:
 			out.failed = append(out.failed, label)
 			switch {
-			case target.result(tests[label]) == buildTargetBlocked:
+			case result == buildTargetBlocked:
 				out.blocked = append(out.blocked, label)
 			case tests[label] && target.failedAttempt:
 				out.attempted = append(out.attempted, label)

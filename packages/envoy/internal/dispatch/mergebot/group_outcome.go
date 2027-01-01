@@ -19,11 +19,12 @@ import (
 // Failed is each target the run shows failed or blocked, where its tester can run a named list of
 // tests (the build service); a failed run's failed targets then run once more at the same commit,
 // less the failures that the group's base already has (R5). SecondRun marks a run at or after
-// that second run, or a run of a tester with second runs off: its failures are judged, and its
-// result schedules no second run. MissingOutput is each test of the run with missing output, and
-// MissingUnlisted marks a result that names one such test and does not list them all. A failed
-// first run with missing output that its second run would not cover, or with an unlisted one,
-// runs again in full instead.
+// that second run, a run of a tester with second runs off, or a run with a final cause. Its result
+// schedules no second run. MissingOutput is each test of the run with missing output, and
+// MissingUnlisted marks a result that names one such test and does not list them all.
+// TargetsUnlisted marks a result without a complete list of failed and blocked targets.
+// A failed first run with either gap, or with missing output that its second run would not
+// cover, runs again in full instead.
 type GroupResult struct {
 	Push            StagingPush
 	Attempt         int
@@ -41,6 +42,7 @@ type GroupResult struct {
 	SecondRun       bool
 	MissingOutput   []string
 	MissingUnlisted bool
+	TargetsUnlisted bool
 }
 
 // GroupOutcome is the one decision of a group's run. Left holds each departure with the stack
@@ -72,9 +74,9 @@ type GroupOutcome struct {
 // jobs that gave no result beside its cancelled ones, or CancelledInFailedTargetsWork when only its
 // failed targets name a cancel. Any other failed first run with each member ready, of a tester
 // with second runs on, runs its failed targets once more at the same commit, less the failures the
-// base already has (secondRunPlan), or runs again in full when a test outside them has missing
-// output or its result does not list its missing outputs; the second run is judged, and its
-// result schedules no further second run. A passed run, or a failure that no member can have
+// base already has (secondRunPlan). It runs again in full when the failure list is incomplete,
+// a test outside the list has missing output, or the record omits a test with missing output.
+// The second run is judged and schedules no further second run. A passed run, or a failure that no member can have
 // caused, merges the group. Each member that a failed test proves as its only possible cause
 // leaves, and the others run again together. With no proven cause the group splits in two, in
 // board order. A group of one unit cannot split: with no proven cause it runs once more alone on
@@ -189,11 +191,14 @@ func secondRunPlan(s Staging, r GroupResult) ([]string, bool) {
 	if verdict, _ := r.Cause.Verdict(); verdict == CauseRunsAgain {
 		return nil, false
 	}
+	if r.TargetsUnlisted || r.MissingUnlisted {
+		return nil, true
+	}
 	tests := slices.DeleteFunc(slices.Clone(r.Failed), func(label string) bool {
 		return slices.ContainsFunc(r.Cause.Omitted, func(o OmittedTarget) bool { return o.Label == label })
 	})
 	tests = slices.Compact(slices.Sorted(slices.Values(tests)))
-	if r.MissingUnlisted || slices.ContainsFunc(r.MissingOutput, func(label string) bool { return !slices.Contains(tests, label) }) {
+	if slices.ContainsFunc(r.MissingOutput, func(label string) bool { return !slices.Contains(tests, label) }) {
 		return nil, true
 	}
 	return tests, false

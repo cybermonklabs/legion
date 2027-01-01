@@ -59,7 +59,8 @@ const (
 
 // BuildRead is a run's state after one step. MissingTestOutputs is each test of the run with
 // missing output, and MissingTestOutput the first of them; a result recorded before results listed
-// them gives only the one. ResultAt is when a replayed result was recorded.
+// them gives only the one. TargetsUnlisted marks an older result without a complete list of
+// failed and blocked targets. ResultAt is when a replayed result was recorded.
 type BuildRead struct {
 	State              BuildReadState
 	Moved              bool
@@ -70,6 +71,7 @@ type BuildRead struct {
 	Cause              *Cause
 	MissingTestOutput  string
 	MissingTestOutputs []string
+	TargetsUnlisted    bool
 	Replayed           bool
 	ReadAgainAt        time.Time
 	ResultAt           time.Time
@@ -92,7 +94,9 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 			read.State = BuildPassed
 		case "failed":
 			read.State = BuildFailed
+			read.TargetsUnlisted = len(e.FailedParts) == 0
 			for _, part := range e.FailedParts {
+				read.TargetsUnlisted = read.TargetsUnlisted || len(part.Failed)+len(part.Blocked) == 0
 				evidence := FailedTargetEvidence{File: part.File}
 				if part.DecodeError != "" {
 					evidence = FailedTargetEvidence{DecodeError: errors.New(part.DecodeError)}
@@ -102,8 +106,13 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 			}
 			for _, recorded := range events[i+1:] {
 				if recorded.Kind == BuildEvidence && recorded.Job == "" && recorded.Cause != nil {
-					read.Cause = recorded.Cause
-					break
+					if recorded.Cause.Unknown != BuildCausePendingSecondRun {
+						read.Cause = recorded.Cause
+						break
+					}
+					if read.Cause == nil {
+						read.Cause = recorded.Cause
+					}
 				}
 			}
 		default:
@@ -203,6 +212,11 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	plan := run.plan()
 	if plan == nil {
 		job := preparedBuildJob{req: buildJobRequest{Role: BuildRolePlan, Arch: "amd64", Named: push.Named}}
+		if len(push.Named) > 0 {
+			if job.req.NamedBase, err = t.namedRunBase(ctx, s, push); err != nil {
+				return BuildRead{}, err
+			}
+		}
 		if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
 			return BuildRead{}, err
 		}
@@ -475,11 +489,24 @@ func (t *BuildTester) jobLimit(jobs []*buildJobState, seen map[string]BuildJob, 
 	return at
 }
 
+func (t *BuildTester) namedRunBase(ctx context.Context, s Staging, push StagingPush) (*BuildRunRef, error) {
+	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.NamedOf)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range events {
+		if e.Kind == BuildEvidence && e.Job == "" && e.Cause != nil && e.Cause.Unknown == BuildCausePendingSecondRun {
+			return e.Base, nil
+		}
+	}
+	return nil, nil
+}
+
 func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *preparedBuildJob, now time.Time) error {
 	req := &job.req
 	intent := BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now}
 	if len(req.Named) > 0 {
-		intent.Named, intent.Commit = req.Named, req.Commit
+		intent.Named, intent.Commit, intent.Base = req.Named, req.Commit, req.NamedBase
 	}
 	if err := t.append(ctx, s, push, intent); err != nil {
 		if errors.Is(err, ErrBuildJobIntentExists) {
@@ -789,6 +816,13 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	if read.State != BuildPassed && read.State != BuildFailed && read.State != BuildNoResult {
 		return read.Moved, nil
 	}
+	if !read.Replayed {
+		read, err = t.Read(ctx, s, push, dbNow)
+		if err != nil {
+			return false, err
+		}
+		read = read.forDecision()
+	}
 	notReady, _, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run)
 	if pending {
 		return false, errPeerReadPending
@@ -797,7 +831,8 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 		return false, nil
 	}
 	result := GroupResult{Push: push, Attempt: push.N, At: dbNow, NotReady: notReady, Passed: read.State == BuildPassed,
-		SecondRun: !t.SecondRuns || secondRunPushed(s, push), MissingOutput: read.MissingTestOutputs, MissingUnlisted: read.missingUnlisted()}
+		SecondRun: !t.SecondRuns || secondRunPushed(s, push), MissingOutput: read.MissingTestOutputs, MissingUnlisted: read.missingUnlisted(),
+		TargetsUnlisted: read.TargetsUnlisted}
 	if read.State != BuildPassed {
 		result.RunAgain, result.RunAgainNamed = []string{BuildServiceWork}, []int{}
 	}
@@ -813,7 +848,12 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 		} else if err != nil {
 			return false, err
 		}
-		if !secondRunDue(s, result) {
+		if result.Cause.Unknown == BuildCausePendingSecondRun {
+			if !secondRunDue(s, result) {
+				return false, errPeerReadPending
+			}
+		} else {
+			result.SecondRun = true
 			if result.PriorUnknown, err = b.priorUnknown(ctx, s); err != nil {
 				return false, err
 			}
@@ -840,11 +880,10 @@ func pinnedBaseError(err error, age time.Duration) error {
 }
 
 func sameOmissions(a, b []OmittedTarget) bool {
-	key := func(o OmittedTarget) string { return o.Job + "\x00" + o.Label }
 	keys := func(list []OmittedTarget) []string {
 		out := make([]string, len(list))
 		for i, o := range list {
-			out[i] = key(o)
+			out[i] = o.Job + "\x00" + o.Label
 		}
 		return slices.Compact(slices.Sorted(slices.Values(out)))
 	}
@@ -864,17 +903,18 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 		age = dbNow.Sub(read.ResultAt)
 	}
 	var base []BaseFile
+	var baseBuild *BuildRunRef
 	if read.Failures.hasFailureRecords() {
 		var err error
 		if placeholder {
 			var unread []BuildRunRef
-			if base, unread, err = t.baseFilesAt(ctx, s, read.Cause.BaseBuilds); err == nil && len(unread) > 0 {
+			if base, baseBuild, unread, err = t.baseFilesAt(ctx, s, read.Cause.BaseBuilds); err == nil && len(unread) > 0 {
 				err = fmt.Errorf("the full build on main at the base %s (staging %s, push %d) that the first run's cause compared gives no result there", s.BaseSHA, unread[0].Staging, unread[0].Push)
 			}
 			if err != nil {
 				return Cause{}, pinnedBaseError(err, age)
 			}
-		} else if base, err = t.buildBaseFiles(ctx, s); err != nil {
+		} else if base, baseBuild, err = t.buildBaseFiles(ctx, s); err != nil {
 			if age < StagingStallAfter {
 				return Cause{}, err
 			}
@@ -921,15 +961,13 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 		}
 		cause = causeOf()
 	}
-	if placeholder {
-		return cause, nil
-	}
-	return t.Journal.RecordBuildCause(ctx, BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push.N, Cause: &cause, At: dbNow})
+	return t.Journal.RecordBuildCause(ctx, BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push.N, Cause: &cause, Base: baseBuild, At: dbNow,
+		FinalizesCause: placeholder})
 }
 
 func (f RunFailures) noResultNeedsMembers() bool {
 	return slices.ContainsFunc(f.Jobs, func(job FailedJob) bool {
 		file := job.Evidence.File
-		return file != nil && file.Infrastructure != "" && !file.TargetsOnly
+		return file != nil && file.noResultReadsMembers()
 	})
 }

@@ -193,8 +193,8 @@ func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergeb
  where c.repo=$1 and c.kind='job_created' and c.payload->>'Name'=$2 order by c.id limit 1), $2)) order by id`, repo, name)
 }
 
-// RecordBuildCause returns the first cause recorded for an accepted failed run, as the journal
-// keeps it, the first time too.
+// RecordBuildCause returns the first final cause of an accepted failed run, as the journal keeps
+// it, or its interim cause until a worker finalizes it using the pinned base.
 func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (mergebot.Cause, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -216,14 +216,18 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 	}
 	var data []byte
 	err = tx.QueryRow(ctx, `select payload->'Cause' from merge_bot_build_journal
- where repo=$1 and staging=$2 and push=$3 and id>$4 and kind='evidence' and job='' and payload ? 'Cause' order by id limit 1`,
-		e.Repo, e.Staging, e.Push, resultID).Scan(&data)
+ where repo=$1 and staging=$2 and push=$3 and id>$4 and kind='evidence' and job='' and payload ? 'Cause'
+ order by coalesce(payload->'Cause'->>'Unknown'=$5,false), id limit 1`,
+		e.Repo, e.Staging, e.Push, resultID, mergebot.BuildCausePendingSecondRun).Scan(&data)
 	if err == nil {
 		var cause mergebot.Cause
-		err = json.Unmarshal(data, &cause)
-		return cause, err
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+		if err := json.Unmarshal(data, &cause); err != nil {
+			return mergebot.Cause{}, err
+		}
+		if !e.FinalizesCause || cause.Unknown != mergebot.BuildCausePendingSecondRun {
+			return cause, nil
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return mergebot.Cause{}, err
 	}
 	e.Kind, e.Job = mergebot.BuildEvidence, ""
