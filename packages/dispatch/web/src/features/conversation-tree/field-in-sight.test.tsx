@@ -164,6 +164,40 @@ test("after the reader's own finger scroll, a keyboard that grows taller moves n
   }
 });
 
+test("after the reader's own scroll and the keyboard put away, a second tap on the same field brings its caret above the keyboard again", async () => {
+  const drawn = phone();
+  try {
+    await drawn.keyboard(500);
+    window.dispatchEvent(new Event("touchmove"));
+    await drawn.keyboard(664);
+    document.querySelector("textarea")?.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await drawn.keyboard(345);
+    expect(drawn.page()).toBe(488 + LINE - 345);
+  } finally {
+    drawn.hook.unmount();
+  }
+});
+
+test("after the reader's own scroll and the keyboard put away, the next field opened in the tree comes above the keyboard", async () => {
+  const drawn = phone();
+  try {
+    await drawn.keyboard(500);
+    window.dispatchEvent(new Event("touchmove"));
+    await drawn.keyboard(664);
+    const next = document.createElement("textarea");
+    document.querySelector("textarea")?.parentElement?.append(next);
+    next.getBoundingClientRect = () => {
+      const top = 600 - drawn.page();
+      return { bottom: top + LINE, top } as DOMRect;
+    };
+    next.focus();
+    await drawn.keyboard(345);
+    expect(drawn.page()).toBe(600 + LINE - 345);
+  } finally {
+    drawn.hook.unmount();
+  }
+});
+
 test("a field outside the tree is left to its own page", async () => {
   const drawn = phone({ inTree: false });
   try {
