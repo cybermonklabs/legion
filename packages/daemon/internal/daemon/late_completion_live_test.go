@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -240,6 +241,9 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		proof = newLiveProof(t, "scripts/e2e/late-completion.sh")
 	}
 	if inputs == nil {
+		if err := sqlcheck.Load(t.Context(), proof.st.Pool()); err != nil {
+			t.Fatalf("load the current SQL fences before booting the retained database: %v", err)
+		}
 		st, dsn := storeOfTheReleaseBefore(t)
 		proof.st, proof.cfg.PostgresDSN = st, dsn
 	}
