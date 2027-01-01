@@ -57,6 +57,7 @@ export interface FakeOptions {
   readonly world: World;
   readonly port?: number;
   readonly hostname?: string;
+  readonly idleTimeout?: number;
   readonly log?: (line: string) => void;
   readonly token?: string;
   readonly sleep?: (ms: number) => Promise<void>;
@@ -757,6 +758,7 @@ export function startFake(options: FakeOptions): Fake {
       return refusal("FAKE_FAILED", `the fake failed to answer: ${error.message}`, 500);
     },
     hostname,
+    ...(options.idleTimeout === undefined ? {} : { idleTimeout: options.idleTimeout }),
     port: options.port ?? 0,
     websocket: {
       message(socket: ServerWebSocket<undefined>, sent) {

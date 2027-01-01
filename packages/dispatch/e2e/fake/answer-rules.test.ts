@@ -15,7 +15,10 @@ afterEach(async () => {
   await Promise.all(started.splice(0).map((fake) => fake.stop()));
 });
 
-function fake(scenario = shellScenario(), more: Pick<FakeOptions, "log" | "sleep"> = {}): Fake {
+function fake(
+  scenario = shellScenario(),
+  more: Pick<FakeOptions, "idleTimeout" | "log" | "sleep"> = {}
+): Fake {
   const running = startFake({
     endpoints: scenario.endpoints,
     log: () => {},
@@ -71,9 +74,10 @@ function noting(): { slept: number[]; sleep: (ms: number) => Promise<void> } {
 
 function pending(held: Promise<Response>): () => boolean {
   let settled = false;
-  void held.finally(() => {
+  const markSettled = () => {
     settled = true;
-  });
+  };
+  void held.then(markSettled, markSettled);
   return () => !settled;
 }
 
@@ -213,22 +217,24 @@ test("a reply held by a delay and then refused holds no other request", async ()
   expect(await refused.json()).toEqual({ code: refuse.code, error: refuse.error });
 });
 
-// SLOW(>=2s): The delayed answer must outlast Bun's idle timeout.
+// SLOW(>=2s): The hold must outlast Bun's four-second idle timer.
 test("a long-held request keeps its refusal while later requests use changed rules", async () => {
   const path = `/api/v1/asks/${LEASE_ASK}`;
   const entered = Promise.withResolvers<void>();
+  const delayMs = 4_250;
   const running = fake(shellScenario(), {
+    idleTimeout: 1,
     log: (line) => {
       if (line.startsWith(`fake: delaying GET ${path} `)) entered.resolve();
     },
   });
   const url = `${running.url}${path}`;
   const refuse = { code: "CONFLICT", error: "after a long wait", status: 409 };
-  const install = await rule(running, { delay_ms: 15_000, method: "GET", path, refuse });
+  const install = await rule(running, { delay_ms: delayMs, method: "GET", path, refuse });
   expect(install.status).toBe(201);
 
   const began = performance.now();
-  const held = fetch(url);
+  const held = fetch(url, { keepalive: false });
   const stillHeld = pending(held);
   await Promise.race([
     entered.promise,
@@ -247,9 +253,9 @@ test("a long-held request keeps its refusal while later requests use changed rul
     const response = await held;
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ code: refuse.code, error: refuse.error });
-    expect(performance.now() - began).toBeGreaterThanOrEqual(14_990);
+    expect(performance.now() - began).toBeGreaterThanOrEqual(delayMs - 10);
   }
-}, 25_000);
+});
 
 test("a refused reply gets Dispatch's refusal form, checked against the contract, and is not kept", async () => {
   const running = fake();
