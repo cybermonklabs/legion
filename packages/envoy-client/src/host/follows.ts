@@ -1,12 +1,15 @@
 import {
+  AGENT_TOPIC_PREFIX,
   githubNamedOnlyKind,
   legacyAgentSubject,
+  legacyTwin,
   perSessionForm,
   topicForms,
   topicNamesGithubKind,
   underPerSessionFormPrefix,
 } from "@legion/contracts";
 import { subjectsOverlap } from "../stream-topics";
+import { isTaskSubagentAddress } from "../task-subagent-address";
 
 export const FOLLOW_CLOCK_ALLOWANCE_MS = 2_000;
 
@@ -26,6 +29,15 @@ export function isOwnSubject(sessionID: string, subject: string): boolean {
   return (
     topicForms(subject).includes(legacyAgentSubject(sessionID)) ||
     perSessionForm(subject)?.session === sessionID
+  );
+}
+
+export function isOtherSessionsSubject(sessionID: string, subject: string): boolean {
+  const topic = legacyTwin(subject) ?? subject;
+  return (
+    topic.startsWith(AGENT_TOPIC_PREFIX) &&
+    !isTaskSubagentAddress(topic.slice(AGENT_TOPIC_PREFIX.length)) &&
+    !isOwnSubject(sessionID, subject)
   );
 }
 
