@@ -1,0 +1,14 @@
+# nats-people-together-error-is-lost: a read that failed answers that nothing has ended.
+# package: ./internal/cipher/logindb/
+# must fail: TestAFailedReadGivesItsErrorToEachQuestionInIt
+--- a/packages/envoy/internal/cipher/logindb/together.go
++++ b/packages/envoy/internal/cipher/logindb/together.go
+@@ -139,7 +139,7 @@
+ func (b *batch[Q, A]) answer(answers []A, err error) {
+ 	b.end()
+ 	for i, one := range b.asked {
+-		got := answered[A]{err: err}
++		got := answered[A]{}
+ 		if err == nil {
+ 			got.answer = answers[i]
+ 		}
