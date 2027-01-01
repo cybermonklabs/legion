@@ -203,8 +203,11 @@ func TestStagingSetupDoesNotEraseTestFailureAuthority(t *testing.T) {
 			} else if st.Verdict == mergebot.StagingPassed || st.Verdict == mergebot.StagingLands {
 				t.Fatalf("incomplete setup work authorized landing: %+v", st)
 			}
-			if kind == "unexplained" && (st.Verdict != mergebot.StagingSplits || len(st.Pushes) != 1) {
-				t.Fatalf("a setup recovery or retry erased the unexplained test failure: %+v; %s", st, r.logs.String())
+			if kind == "unexplained" {
+				left := recoveryLeft(t, r)
+				if st.Verdict != mergebot.StagingLeaves || len(st.Pushes) != 1 || len(left) != 1 || left[0].Number != 2 || left[0].Reason != mergebot.LeftOwnFailure {
+					t.Fatalf("a setup recovery or retry erased the test failure, or the unexplained job hid #2, whom //pkg:x_test proves: %+v %+v; %s", st, left, r.logs.String())
+				}
 			}
 			if kind == "flaky" && (len(st.Pushes) != 1 || st.Verdict != mergebot.StagingLeaves) {
 				t.Fatalf("a failed input key alone started a retry or erased blame: %+v", st)

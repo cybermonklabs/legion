@@ -3,11 +3,18 @@ package mergebot_test
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
+
+type allReachedStagingChanges struct{ *stagingReads }
+
+func (g allReachedStagingChanges) Changes(_ context.Context, _ string, n int, _ string) (mergebot.MemberChange, error) {
+	return mergebot.MemberChange{Number: n, Files: []string{"pkg/x.go"}}, nil
+}
 
 func TestStagingUnknownUnitNeverInventsBlame(t *testing.T) {
 	t.Parallel()
@@ -84,7 +91,7 @@ func requireUnknownStaging(t *testing.T, r *stagingRig, count int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(left) != 0 {
+	if slices.ContainsFunc(left, func(row mergebot.StagingLeftTold) bool { return row.Staging == all[count-1].ID }) {
 		t.Fatalf("unknown result wrote departure rows: %+v", left)
 	}
 	excluded, err := r.s.ExcludedHeads(t.Context(), stagingRepo, all[count-1].Members)
@@ -93,104 +100,85 @@ func requireUnknownStaging(t *testing.T, r *stagingRig, count int) {
 	}
 }
 
-func TestStagingUnknownUnitHoldsTheBaseThenStopsAfterThree(t *testing.T) {
-	t.Parallel()
-	r := newStagingRig(t)
-	r.group.Members = r.group.Members[:1]
-	r.recordGroup(t)
-	r.g.everyRun(redStagingJobs())
-	for n := range 3 {
-		r.group.BaseSHA = string(rune('a' + n))
-		r.recordGroup(t)
-		r.step(t)
-		requireUnknownStaging(t, r, n+1)
-		for range 4 {
-			r.step(t)
-		}
-		requireUnknownStaging(t, r, n+1)
+func requireFailedAloneStaging(t *testing.T, r *stagingRig, count int) {
+	t.Helper()
+	all := r.all(t)
+	if len(all) != count || all[count-1].Verdict != mergebot.StagingLeaves {
+		t.Fatalf("the unit's run alone did not leave it: %+v; %s", all, r.logs.String())
 	}
-	r.group.BaseSHA = "fourth-base"
-	r.recordGroup(t)
-	for range 4 {
-		r.step(t)
+	excluded, err := r.s.ExcludedHeads(t.Context(), stagingRepo, all[count-1].Members)
+	if err != nil || len(excluded) != len(all[count-1].Members) {
+		t.Fatalf("a unit that failed alone kept its heads in later groups: %+v, %v", excluded, err)
 	}
-	requireUnknownStaging(t, r, 3)
-	r.group.Members[0].Head = "new-head"
-	r.recordGroup(t)
-	r.step(t)
-	requireUnknownStaging(t, r, 4)
 }
 
-func TestStagingUnknownUnitHoldSurvivesAnotherUnit(t *testing.T) {
+func TestStagingUnknownUnitRunsOnceMoreAlone(t *testing.T) {
 	t.Parallel()
-	r := newStagingRig(t)
-	r.group.Members = r.group.Members[:1]
-	r.recordGroup(t)
-	r.g.everyRun(redStagingJobs())
-	r.step(t)
-	requireUnknownStaging(t, r, 1)
-	r.group.Members = []mergebot.Member{{Number: 9, Head: "head-9"}}
-	r.recordGroup(t)
-	r.g.everyRun(greenStagingJobs())
-	r.step(t)
-	r.group.Members = []mergebot.Member{{Number: 1, Head: "head-1"}}
-	r.recordGroup(t)
-	r.g.everyRun(redStagingJobs())
-	for range 4 {
-		r.step(t)
-	}
-	if got := len(r.all(t)); got != 2 {
-		t.Fatalf("unchanged unknown unit restaged after another unit: %d", got)
-	}
-	r.group.BaseSHA = "new-main"
-	r.recordGroup(t)
-	r.step(t)
-	requireUnknownStaging(t, r, 3)
-}
-
-type allReachedStagingChanges struct{ *stagingReads }
-
-func (g allReachedStagingChanges) Changes(_ context.Context, _ string, n int, _ string) (mergebot.MemberChange, error) {
-	return mergebot.MemberChange{Number: n, Files: []string{"pkg/x.go"}}, nil
-}
-
-func TestStagingUnknownUnitHoldAppliesInsideLargerCandidates(t *testing.T) {
-	t.Parallel()
-	t.Run("singleton_keeps_other_unit_ready", func(t *testing.T) {
+	t.Run("leaves_when_that_run_fails", func(t *testing.T) {
 		r := newStagingRig(t)
 		r.group.Members = r.group.Members[:1]
 		r.recordGroup(t)
-		r.g.jobs[100] = redStagingJobs()
+		r.g.everyRun(redStagingJobs())
+		r.step(t)
+		requireUnknownStaging(t, r, 1)
+		r.step(t)
+		requireFailedAloneStaging(t, r, 2)
+		for range 4 {
+			r.step(t)
+		}
+		if got := len(r.all(t)); got != 2 {
+			t.Fatalf("a unit that failed alone was staged again at its heads: %d", got)
+		}
+		r.group.Members[0].Head = "new-head"
+		r.recordGroup(t)
+		r.step(t)
+		requireUnknownStaging(t, r, 3)
+	})
+	t.Run("passes_when_that_run_passes", func(t *testing.T) {
+		r := newStagingRig(t)
+		r.group.Members = r.group.Members[:1]
+		r.recordGroup(t)
+		r.g.everyRun(redStagingJobs())
+		r.step(t)
+		requireUnknownStaging(t, r, 1)
+		r.g.everyRun(greenStagingJobs())
+		r.step(t)
+		if all := r.all(t); len(all) != 2 || all[1].Verdict != mergebot.StagingPassed {
+			t.Fatalf("the unit's passing run alone did not pass: %+v", all)
+		}
+	})
+	t.Run("runs_alone_out_of_a_larger_group", func(t *testing.T) {
+		r := newStagingRig(t)
+		r.group.Members = r.group.Members[:1]
+		r.recordGroup(t)
+		r.g.everyRun(redStagingJobs())
 		r.step(t)
 		requireUnknownStaging(t, r, 1)
 		r.group.Members = append(r.group.Members, mergebot.Member{Number: 2, Head: "head-2"})
 		r.recordGroup(t)
-		r.g.jobs[100] = greenStagingJobs()
+		r.g.everyRun(greenStagingJobs())
 		r.step(t)
 		all := r.all(t)
-		if len(all) != 2 || len(all[1].Members) != 1 || all[1].Members[0].Number != 2 {
-			t.Fatalf("held singleton was retested in a larger group: %+v", all)
+		if len(all) != 2 || len(all[1].Members) != 1 || all[1].Members[0].Number != 1 {
+			t.Fatalf("the unknown unit did not run alone before the larger group: %+v", all)
 		}
 	})
-	t.Run("held_chain_stops_new_upper_layer", func(t *testing.T) {
+	t.Run("another_unit_between_keeps_the_count", func(t *testing.T) {
 		r := newStagingRig(t)
-		r.group.Members = r.group.Members[:2]
-		r.group.Members[1].Lower = 1
+		r.group.Members = r.group.Members[:1]
 		r.recordGroup(t)
-		r.g.jobs[100] = redStagingJobs()
+		r.g.everyRun(redStagingJobs())
 		r.step(t)
 		requireUnknownStaging(t, r, 1)
-		r.group.Members = append(r.group.Members, mergebot.Member{Number: 3, Head: "head-3", Lower: 2})
+		r.group.Members = []mergebot.Member{{Number: 9, Head: "head-9"}}
 		r.recordGroup(t)
+		r.g.everyRun(greenStagingJobs())
 		r.step(t)
-		requireUnknownStaging(t, r, 1)
-		r.group.BaseSHA = "new-main"
+		r.group.Members = []mergebot.Member{{Number: 1, Head: "head-1"}}
 		r.recordGroup(t)
-		r.g.jobs[100] = greenStagingJobs()
+		r.g.everyRun(redStagingJobs())
 		r.step(t)
-		if all := r.all(t); len(all) != 2 || len(all[1].Members) != 3 {
-			t.Fatalf("main move did not release the chain: %+v", all)
-		}
+		requireFailedAloneStaging(t, r, 3)
 	})
 	t.Run("strict_part_is_different_work", func(t *testing.T) {
 		r := newStagingRig(t)

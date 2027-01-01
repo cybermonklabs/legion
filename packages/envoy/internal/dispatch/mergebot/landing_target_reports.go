@@ -52,7 +52,7 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 		return false, errors.New("the bot has no group target report reader")
 	}
 	push, run := stagingPushPosition(l.s.Pushes)
-	evidence, err := l.b.GroupTargets(ctx, l.s, push)
+	evidence, err := l.groupTargetEvidence(ctx, push)
 	if err != nil || evidence == nil {
 		return false, err
 	}
@@ -75,10 +75,33 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 	if len(departures) == 0 {
 		return true, nil
 	}
-	for _, left := range withLayersAbove(l.s, departures, run) {
-		if err := l.store.RecordLandingDeparture(ctx, left); err != nil {
-			return false, err
-		}
+	if err := l.store.RecordLandingDepartures(ctx, l.withLayersAbove(departures, run)); err != nil {
+		return false, err
 	}
 	return false, l.fail(ctx, "the staging run did not prove "+strings.Join(failures, ", "))
+}
+
+func (l *landing) groupTargetEvidence(ctx context.Context, push int) (GroupTargetEvidence, error) {
+	evidence, err := l.b.GroupTargets(ctx, l.s, push)
+	if err != nil || evidence == nil {
+		return nil, err
+	}
+	at := slices.IndexFunc(l.s.Pushes, func(p StagingPush) bool { return p.N == push })
+	if at < 0 || len(l.s.Pushes[at].Named) == 0 {
+		return evidence, nil
+	}
+	first, err := l.b.GroupTargets(ctx, l.s, l.s.Pushes[at].NamedOf)
+	if err != nil || first == nil {
+		return nil, err
+	}
+	return namedRunEvidence{named: evidence, first: first}, nil
+}
+
+type namedRunEvidence struct{ named, first GroupTargetEvidence }
+
+func (e namedRunEvidence) Proves(number int, head string, check GroupTargetCheck) (selected, passed bool) {
+	if selected, passed := e.named.Proves(number, head, check); selected {
+		return true, passed
+	}
+	return e.first.Proves(number, head, check)
 }

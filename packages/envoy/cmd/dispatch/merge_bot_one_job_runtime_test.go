@@ -36,7 +36,7 @@ func TestMergeBotOneJobLandReadOfAFailedTestOrNoArtifact(t *testing.T) {
 		{"unrelated_package", "unrelated", runtimeOOMUnchanged, "//outsider:failed_test", "splits", 3, mergebot.StagingSplits},
 		{"multiple_members_without_counts", "one", "", runtimeBEPFailedLabel, "unknown", 3, mergebot.StagingSplits},
 		{"missing_artifact", "missing", "", "", "unknown", 3, mergebot.StagingSplits},
-		{"singleton_with_label", "one", runtimeOOMUnchanged, runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
+		{"singleton_with_label", "one", runtimeOOMUnchanged, runtimeBEPFailedLabel, "splits", 1, mergebot.StagingUnknown},
 		{"singleton_test_killed", "test-killed", runtimeOOMUnchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_test_oom_count_rose", "one", runtimeOOMRise, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_test_without_oom_counts", "one", "", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
@@ -48,7 +48,7 @@ func TestMergeBotOneJobLandReadOfAFailedTestOrNoArtifact(t *testing.T) {
 func TestMergeBotOneJobLandReadOfAFailedBuild(t *testing.T) {
 	t.Parallel()
 	runtimeOneJobLandRead(t, []runtimeOneJobRow{
-		{"singleton_failed_build", "failed-build", runtimeOOMUnchanged, runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
+		{"singleton_failed_build", "failed-build", runtimeOOMUnchanged, runtimeBEPFailedLabel, "splits", 1, mergebot.StagingUnknown},
 		{"singleton_mixed_build_and_killed_test", "failed-build-test-killed", runtimeOOMUnchanged, runtimeBEPFailedLabel + " " + runtimeBEPMixedTestLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_mixed_build_and_killed_test_without_summary", "failed-build-test-killed-no-summary", runtimeOOMUnchanged, runtimeBEPFailedLabel + " " + runtimeBEPMixedTestLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_build_killed", "build-killed", runtimeOOMUnchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},

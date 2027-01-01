@@ -52,7 +52,11 @@ func TestStagingCIOKOwnTimeoutKeepsAttributionUnknown(t *testing.T) {
 	}
 	cause := mergebot.FindCause(failures.Jobs, []mergebot.MemberChange{{Number: 2, Files: []string{"a/a.go"}}})
 	verdict, named := cause.Verdict()
-	if cause.Unknown == "" || verdict != mergebot.CauseSplits || len(named) != 0 {
+	if cause.Unknown == "" || verdict != mergebot.CauseLeaves || !slices.Equal(named, []int{2}) {
+		t.Fatalf("timed-out aggregator became known or hid #2, whom //a:a_test proves: %+v, %s, %v", cause, verdict, named)
+	}
+	cause = mergebot.FindCause(failures.Jobs, []mergebot.MemberChange{{Number: 2, Files: []string{"b/b.go"}}})
+	if verdict, named := cause.Verdict(); cause.Unknown == "" || verdict != mergebot.CauseSplits || len(named) != 0 {
 		t.Fatalf("timed-out aggregator became known blame: %+v, %s, %v", cause, verdict, named)
 	}
 }
@@ -90,8 +94,8 @@ func TestStagingFailedTargetFilesRequireExactFailureInBothPlaces(t *testing.T) {
 			if run != 42 {
 				cause := mergebot.FindCause(failures.Jobs, []mergebot.MemberChange{{Number: 7, Files: []string{"a/a.go"}}})
 				verdict, named := cause.Verdict()
-				if cause.Unknown == "" || verdict != mergebot.CauseSplits || len(named) != 0 {
-					t.Fatalf("staging explained ambiguous work: %+v, %s, %v", cause, verdict, named)
+				if cause.Unknown == "" || verdict != mergebot.CauseLeaves || !slices.Equal(named, []int{7}) {
+					t.Fatalf("staging explained ambiguous work or hid #7, whom job 7001 proves: %+v, %s, %v", cause, verdict, named)
 				}
 			}
 		})

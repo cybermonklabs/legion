@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -188,35 +189,56 @@ func testWholeTreeBuildBase(t *testing.T) {
 			} else {
 				tester.MainRunsAt = r.s.MainBuildRunsAt
 			}
+			var failed []string
+			for _, target := range group.Targets {
+				failed = append(failed, target.Label)
+			}
 			appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: staging.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed", Bound: true,
-				TargetReportsDigest: "c4f4cf9ca930cc49fa45fc6b5f3f0c0a65f12ba4d91ece0eaa762287b80126a2",
-				FailedParts:         []mergebot.BuildFailedPart{{Job: currentJob, File: group}}})
+				TargetReportsDigest: wholeTreeReportsDigest,
+				FailedParts:         []mergebot.BuildFailedPart{{Job: currentJob, File: group, Failed: failed}}})
 			journaled := lastBuildJournalRow(t, r)
 			r.step(t)
+			pushes := 1
+			if !tc.lands && !tc.incomplete {
+				finishWholeTreeSecondRun(t, r, staging, currentJob, group)
+				pushes = 2
+			}
 			switch {
 			case tc.lands:
 				requireDepartures(t, r, mergebot.StagingLands)
 			case tc.incomplete:
-				requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftFailedAlone, "", 1)
+				if s := r.first(t); s.Verdict != mergebot.StagingUnknown || len(recoveryLeft(t, r)) != 0 {
+					t.Fatalf("the staging ended %q with departures %+v; want it unknown, to run once more alone on main", s.Verdict, recoveryLeft(t, r))
+				}
 			default:
 				requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, group.Targets[0].Label, 1)
 			}
-			starts := []string{mergebot.BuildJobIntent, mergebot.BuildJobCreated, mergebot.BuildJobUnknown, mergebot.BuildMainIntent}
+			ended := r.first(t)
+			push := ended.Pushes
+			second := 0
+			if pushes == 2 && len(push) == 2 {
+				second = push[1].N
+			}
+			starts := []string{mergebot.BuildJobIntent, mergebot.BuildJobCreated, mergebot.BuildJobUnknown}
 			for _, row := range buildJournalRowsAfter(t, r, journaled) {
-				if row.Repo != stagingRepo || row.Staging != staging.ID.String() || row.Push != 1 || slices.Contains(starts, row.Kind) {
-					t.Errorf("the step wrote build journal row %+v: a Job or main build start, or a write to a run other than staging %s push 1; want no run started for the base %s",
+				own := row.Repo == stagingRepo && row.Staging == staging.ID.String() && (row.Push == 1 || row.Push == int64(second))
+				if !own || row.Kind == mergebot.BuildMainIntent || (row.Push == 1 && slices.Contains(starts, row.Kind)) {
+					t.Errorf("the step wrote build journal row %+v: a main build start, a Job start for push 1, or a write to a run other than staging %s push 1 or its second run; want no run started for the base %s",
 						row, staging.ID, staging.BaseSHA)
 				}
 			}
-			if created := mergebot.BuildJobCreatesForTest(t, tester); len(created) != 0 {
-				t.Errorf("the manager created Jobs %v; want none: the staging's run has its result, and the bot starts no run for the base %s",
-					created, staging.BaseSHA)
+			for _, name := range mergebot.BuildJobCreatesForTest(t, tester) {
+				if ref, _ := mergebot.BuildPlanCheckoutForTest(t, tester, name); second == 0 || ref != ended.SHA {
+					t.Errorf("the manager created Job %s at %q; want only Jobs of the staging's second run, at its commit %s, and none for the base %s",
+						name, ref, ended.SHA, staging.BaseSHA)
+				}
 			}
-			ended := r.first(t)
-			push := ended.Pushes
-			if len(push) != 1 || push[0].Run != 0 || push[0].SentAt.IsZero() ||
-				len(r.builder.sent) != 1 || r.builder.sent[0].Ref != push[0].Ref || r.builder.sent[0].Base != staging.BaseSHA {
-				t.Fatalf("pushes %+v, worker pushes %+v; want only the tested staging push", push, r.builder.sent)
+			if len(push) != pushes || push[0].Run != 0 || push[0].SentAt.IsZero() ||
+				len(r.builder.sent) != pushes || r.builder.sent[0].Ref != push[0].Ref || r.builder.sent[0].Base != staging.BaseSHA {
+				t.Fatalf("pushes %+v, worker pushes %+v; want the tested staging push and only a second run of a new failure", push, r.builder.sent)
+			}
+			if second != 0 && (push[1].Reason != mergebot.PushSecondRun || r.builder.sent[1].Ref != push[1].Ref || r.builder.sent[1].Base != staging.BaseSHA) {
+				t.Fatalf("second push %+v, worker push %+v; want the staging's second run, at its own commit", push[1], r.builder.sent[1])
 			}
 			if len(push[0].BaseRuns) != 0 {
 				t.Fatalf("the push named the GitHub base runs %+v", push[0].BaseRuns)
@@ -233,6 +255,17 @@ func testWholeTreeBuildBase(t *testing.T) {
 	}
 }
 
+const wholeTreeReportsDigest = "c4f4cf9ca930cc49fa45fc6b5f3f0c0a65f12ba4d91ece0eaa762287b80126a2"
+
+func finishWholeTreeSecondRun(t *testing.T, r *stagingRig, staging mergebot.Staging, job string, group *mergebot.FailedTargetsFile) {
+	t.Helper()
+	finishSecondRun(t, r, func(s mergebot.Staging, failed *mergebot.FailedTargetsFile) {
+		appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: s.ID, Push: s.Pushes[1].N, Kind: mergebot.BuildResult, Result: "failed", Bound: true,
+			TargetReportsDigest: wholeTreeReportsDigest, FailedParts: []mergebot.BuildFailedPart{{Job: job, File: failed}}})
+	}, staging, group)
+	r.step(t)
+}
+
 func recordedBaseBuilds(t *testing.T, r *stagingRig, staging uuid.UUID) []mergebot.BuildRunRef {
 	t.Helper()
 	events, err := r.s.BuildEvents(t.Context(), stagingRepo, staging, 1)
@@ -240,11 +273,11 @@ func recordedBaseBuilds(t *testing.T, r *stagingRig, staging uuid.UUID) []mergeb
 		t.Fatal(err)
 	}
 	for _, e := range events {
-		if e.Kind == mergebot.BuildEvidence && e.Job == "" && e.Cause != nil {
-			return e.Cause.BaseBuilds
+		if compared := cmp.Or(e.Cause, e.BaseComparison); e.Kind == mergebot.BuildEvidence && e.Job == "" && compared != nil {
+			return compared.BaseBuilds
 		}
 	}
-	t.Fatalf("the journal of staging %s holds no recorded cause, so it names no base build either way", staging)
+	t.Fatalf("the journal of staging %s holds no recorded cause or comparison, so it names no base build either way", staging)
 	return nil
 }
 
