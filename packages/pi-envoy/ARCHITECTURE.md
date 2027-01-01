@@ -40,7 +40,7 @@ claude-envoy is the same design for Claude Code.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted or the tool answers that its own one failed; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
   The session's records name a new follow before its registration is sent, so neither a crash nor a failed registration loses it.
   A follow of a topic that the process follows already is saved too, always: another process of the session can have ended the topic, and this one reads only its own copy of the transcript.
-  The topic's first time is saved with it, since the other process's relay position no longer names it.
+  The whole relay position is saved with it: the other process's position no longer names the topic's first time, and a topic that a role left behind has its time there alone.
   A change of session saves the list without the topics that are still tagged, so returning to a session restores only a topic that the tool's answer named.
   The same save names the topic as an owed unfollow, unless a role or a notice still holds it: the registration can land after a restart, and the next start then takes the topic off the row again.
   When another extension cancels that change, the list gets the topic back and owes nothing for it at the end of its tag, also where the registration failed, since the session goes on following it.
