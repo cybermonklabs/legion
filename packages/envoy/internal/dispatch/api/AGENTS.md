@@ -106,8 +106,11 @@ People and agents can lack access to a project, and then it stays hidden from th
 - `SightOwn`: the caller gets their own things alone, which the handler sees to.
 
 - `SightOpenOnly`: only full members get an answer, and a restricted member gets `403`.
+  The handler still leaves out the rows of a project that the caller does not see.
 
-Where the query or the body names an issue, a project or a document, as `GET /votes?issue=CORE-1` does, give the route `Cases` (`api/core/route_cases.go`): the server then checks it as it would in the address.
+A filter that names an issue or a project, as `GET /votes?issue=CORE-1` does, needs nothing more than the clause below: a hidden issue gives the same empty list as a missing one.
+Where the body of a write names an issue, answer a hidden one as you answer a missing one: `s.RequireIssueV2` does that.
+`Scope: routing.ScopeProjectInBody` in the row says that the handler checks the project itself, also for a token that holds one project, as in `api/issues/route_api_v2_issues+post.go`.
 
 In a list over several projects, the handler reads what the caller may see in the transaction that reads the rows:
 
