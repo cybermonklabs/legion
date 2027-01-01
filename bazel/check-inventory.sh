@@ -24,7 +24,7 @@ main_push=false
 if [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/main && ${LEGION_BASE_KIND:-} == merged-range ]]; then
   main_push=true
 fi
-# On a push to main the inventory has a base of its own (main-cache.yaml, Find the comparison base).
+# On a push to main the inventory has a base of its own (.github/scripts/main-cache-inventory-base.sh).
 if [[ $main_push == true && -n ${LEGION_INVENTORY_BASE_SHA:-} ]]; then
   inventory_base=$(git rev-parse --verify "$LEGION_INVENTORY_BASE_SHA^{commit}")
   if [[ $inventory_base != "$base" ]]; then

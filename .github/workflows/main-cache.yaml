@@ -139,41 +139,7 @@ jobs:
           if [[ -n "$select_all" ]]; then
             printf '::warning::Test every target: %s.\n' "$select_all"
           fi
-          # The inventory step has a base of its own: the newest first-parent commit whose latest run attempt
-          # passed that step, whatever else failed in the run. On a push the step passes only when it has judged
-          # everything since its own base, so a failed, cut or dropped run leaves its commits to the next run.
-          # History gives the order, so a run that ends late changes nothing. Job 163043663584 judged the
-          # inventory up to proved: older passes, unread runs and a renamed step end there.
-          proved=d421c85aaeabe0c07d3c52abf135f598853f5961
-          declare -A failed_runs=()
-          if answer=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/main-cache.yaml/runs?branch=main&event=push&status=failure&per_page=100" \
-               --jq '.workflow_runs[] | select(.conclusion == "failure") | "\(.head_sha) \(.id)/attempts/\(.run_attempt)"'); then
-            while read -r commit run; do
-              if [[ -n "$commit" ]]; then failed_runs[$commit]=$run; fi
-            done <<< "$answer"
-          else
-            echo "::warning::The inventory's base comes from the passed runs alone: this workflow's failed runs on main could not be read."
-          fi
-          inventory_base=$base
-          inventory_reason='no pass of the inventory step was found'
-          while read -r commit; do
-            if [[ "$commit" == "$tested" ]]; then
-              inventory_base=$commit inventory_reason='its whole run passed'
-              break
-            elif [[ "$commit" == "$proved" ]]; then
-              inventory_base=$commit inventory_reason='no newer pass of the inventory step was found'
-              break
-            fi
-            run=${failed_runs[$commit]:-}
-            if [[ -n "$run" ]] &&
-               step=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
-                 --jq '.jobs[] | select(.name == "select") | .steps[] | select(.name == "Check test inventory against the comparison base") | .conclusion') &&
-               [[ "$step" == success ]]; then
-              inventory_base=$commit inventory_reason="run $run passed the inventory step"
-              break
-            fi
-          done < <(git rev-list --first-parent "$PUSH_BEFORE")
-          printf 'The inventory is compared with %s: %s.\n' "$inventory_base" "$inventory_reason"
+          inventory_base=$(bash .github/scripts/main-cache-inventory-base.sh "$PUSH_BEFORE" "$tested")
           kind=merged-range
           registry_mode=merged-range
           printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
