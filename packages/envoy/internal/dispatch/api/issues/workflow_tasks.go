@@ -183,7 +183,10 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if err != nil {
 			return err
 		}
-		repository, err = taskLaunchRepository(workflow, workflowstore.PlanTask(attempt.Definition), requested)
+		if source := workflow.MergerSource(attempt); source != nil && workflowstore.ResultPullRequest(source) != nil {
+			return nil
+		}
+		repository, err = taskLaunchRepository(workflow, attempt, requested)
 		if err == nil && workflow.Plan != nil && workflow.Plan.MergeMode == workflowstore.ExplicitMerges &&
 			taskInputCheckout(attempt, repository) != "" {
 			repository = ""
@@ -320,7 +323,11 @@ func importedTaskWorktreePlacement(ctx context.Context, tx pgx.Tx, issue, attemp
 	return imported, err
 }
 
-func taskLaunchRepository(workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, requested string) (string, error) {
+func taskLaunchRepository(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, requested string) (string, error) {
+	if selected := workflow.Plan.TaskByKey(attempt.TaskKey); selected != nil && selected.MergeOf != "" {
+		return strings.ToLower(requested), nil
+	}
+	task := attempt.Definition
 	if task.Repository != "" {
 		if requested != "" && !strings.EqualFold(requested, task.Repository) {
 			return "", core.ErrReportStale
@@ -335,16 +342,19 @@ func taskLaunchRepository(workflow *workflowstore.TaskWorkflow, task workflowsto
 
 func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, requested string) (string, error) {
 	capability := attempt.Authority.Capability
-	if capability == nil {
+	_, task := workflow.MatchTask(attempt.TaskKey)
+	if capability == nil && (task == nil || task.MergeOf == "") {
 		return requested, nil
 	}
-	_, task := workflow.MatchTask(attempt.TaskKey)
-	if task == nil || task.TaskKey() != attempt.TaskKey || task.Role != capability.Role ||
-		!strings.EqualFold(workflow.TaskSourceRepository(*task), capability.Repository) ||
-		requested != "" && !strings.EqualFold(requested, capability.Repository) {
+	if task == nil || task.TaskKey() != attempt.TaskKey {
 		return "", core.ErrReportStale
 	}
-	return capability.Repository, nil
+	repository := workflow.TaskSourceRepository(*task)
+	if repository == "" || requested != "" && !strings.EqualFold(requested, repository) ||
+		capability != nil && (task.Role != capability.Role || !strings.EqualFold(repository, capability.Repository)) {
+		return "", core.ErrReportStale
+	}
+	return repository, nil
 }
 
 func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
@@ -544,6 +554,9 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if source != nil {
 		assigned = workflowstore.ResultPullRequest(source)
 		if assigned != nil {
+			if a.Authority.Capability != nil && !strings.EqualFold(requested, assigned.Repository) {
+				return nil, core.ErrReportStale
+			}
 			requested = assigned.Repository
 		}
 	}
@@ -644,7 +657,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	repo := input.Repository
 	if !production {
-		repo, err = taskLaunchRepository(workflow, workflowstore.PlanTask(a.Definition), input.Repository)
+		repo, err = taskLaunchRepository(workflow, a, input.Repository)
 		if err != nil {
 			return nil, err
 		}

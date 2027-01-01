@@ -1413,7 +1413,11 @@ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot d
 	}
 	launch.ImportedWorktree = name
 	if launch.Outside && w.defaultBranches != nil {
-		repo, err := outsideTaskRepository(snapshot, attempt.Definition)
+		repository := ""
+		if attempt.Definition.MergeOf != "" {
+			repository = placement.Repository
+		}
+		repo, err := outsideTaskRepository(snapshot, attempt.Definition, repository)
 		if err != nil {
 			return taskLaunchSpec{}, err
 		}
@@ -1591,6 +1595,10 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		return b
 	}
 	if legacyProductionTask(slot.Key) {
+		return b
+	}
+	if attempt.Definition.MergeOf != "" {
+		b.Repository = slot.TakeRepository
 		return b
 	}
 	b.Repository, b.PullRequest = attempt.Definition.Repository, attempt.Definition.PullRequest

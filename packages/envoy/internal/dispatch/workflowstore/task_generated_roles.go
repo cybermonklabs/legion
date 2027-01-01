@@ -198,7 +198,8 @@ func takenFor(attempt *TaskAttempt, source string) bool {
 func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
 	slots := make([]TaskSlot, 0, len(w.Tasks))
 	for _, slot := range w.Tasks {
-		if duty, generated := generatedTaskOf(slot.Key); generated {
+		duty, generated := generatedTaskOf(slot.Key)
+		if generated {
 			if duty.role == generatedProduction && w.ReleaseOwner(&slot) == nil {
 				continue
 			}
@@ -206,14 +207,14 @@ func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
 				(slot.DeliveryReady == nil || !*slot.DeliveryReady) {
 				continue
 			}
-			if includeTakeRepository && (slot.Ready || slot.Attempt != "") {
-				task := w.Plan.TaskByKey(slot.Key)
-				if task == nil {
-					task = w.generatedPlanTask(slot.ID)
-				}
-				if task != nil {
-					slot.TakeRepository = w.TaskSourceRepository(*task)
-				}
+		}
+		if includeTakeRepository && (generated || slot.Role == generatedMerger) && (slot.Ready || slot.Attempt != "") {
+			task := w.Plan.TaskByKey(slot.Key)
+			if task == nil && generated {
+				task = w.generatedPlanTask(slot.ID)
+			}
+			if task != nil && (generated || task.MergeOf != "") {
+				slot.TakeRepository = w.TaskSourceRepository(*task)
 			}
 		}
 		slots = append(slots, slot)

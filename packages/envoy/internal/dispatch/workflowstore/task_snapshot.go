@@ -1965,6 +1965,24 @@ func (w *TaskWorkflow) acceptanceNeedsCheckedTask(task PlanTask, key string) boo
 
 // TaskSourceRepository resolves the repository Dispatch requires for Take and launch.
 func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
+	if task.MergeOf != "" {
+		if w.Plan == nil {
+			return ""
+		}
+		source := w.Plan.taskByID(task.MergeOf)
+		if source == nil {
+			return ""
+		}
+		if attempt := w.TaskResultAttempt(w.Slot(source.TaskKey())); attempt != nil && attempt.Report != nil {
+			if pull := ResultPullRequest(attempt); pull != nil {
+				return pull.Repository
+			}
+			if launch := receiptLaunch(attempt); launch != nil && launch.Placement != nil && launch.Placement.Repository != "" {
+				return launch.Placement.Repository
+			}
+		}
+		task = *source
+	}
 	if task.Repository != "" {
 		return task.Repository
 	}

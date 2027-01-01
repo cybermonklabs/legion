@@ -382,7 +382,7 @@ Review the change independently.
 `
 	document := testserver.CreateIssueDocument(t, f.Handler, issue.Key, "plan.md", initial)
 	planID := uuid.NewString()
-	workTask := map[string]any{"id": "work", "role": "implementer"}
+	workTask := map[string]any{"id": "work", "role": "implementer", "repository": repo}
 	reviewTask := map[string]any{"id": "review", "role": "reviewer", "needs": []string{"work"}, "attests": []string{"work"}}
 	selectVersion := func(version int, mode string, tasks ...map[string]any) model.PlanRecord {
 		t.Helper()
@@ -473,6 +473,10 @@ Use the work's report.
 	if len(obtained.Definition.DependencyInputs) != 1 || obtained.Definition.DependencyInputs[0] != want {
 		t.Fatalf("a fresh explicit attempt froze %+v, want its named result %+v", obtained.Definition.DependencyInputs, want)
 	}
+	const issueRepo = "acme/issue"
+	f.ServeRepositoryRead(issueRepo)
+	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(issue.Key), issueRepo)
+	requireOutsideNamedMergerRepository(t, f, "deliver", deliver.Key, issueRepo, repo, head, number)
 }
 
 //nolint:paralleltest // The document fixture enables staged attribute authoring.
