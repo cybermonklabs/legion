@@ -3281,7 +3281,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// without a row. Any other start would retry the claim on a new budget, and its next end would ask the
 			// person a second question (workflow's askRootRanOut). The start launches nothing, and it does nothing a
 			// launch needs first: it waits for no pod and reopens no tree for a retro.
-			if payload.WaitID != "" {
+			if false && payload.WaitID != "" {
 				// A person's wait ended, and its task exists only in this row: a failed claim takes no task
 				// (supervise's deliver ignores it), and an architect entry would replace the architect's own task.
 				// The row waits, and the architect a person or the controller brings back takes it.
