@@ -136,6 +136,7 @@ func sightOfAttempt(ctx context.Context, q Queryer, messageID string, attempt in
 	if _, _, admitted := AdmittedCallerIn(ctx); !admitted || seesEveryRow(ctx) {
 		return attemptSight{}, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	credential, err := CredentialArgumentIn(ctx)
 	if err != nil {
 		return attemptSight{}, err
@@ -180,6 +181,7 @@ func AttemptsWithheld(ctx context.Context, q Queryer, ids ...string) (bool, erro
 	if seesEveryRow(ctx) {
 		return false, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	credential, err := CredentialArgumentIn(ctx)
 	if err != nil {
 		return false, err

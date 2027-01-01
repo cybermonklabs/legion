@@ -4,12 +4,12 @@
 # must fail: TestAWholeListKeepsAFollowedTopicThatWaits/handover
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -157,9 +157,6 @@
+@@ -165,9 +165,6 @@
  	}
  	next := List{LogID: f.LogID, Kind: "list", CameBy: f.CameBy}
- 	var followed []string
+ 	var followed map[string]bool
 -	if r.Whole && !f.FirstAfterMove && countingList(f.Current) {
--		followed = f.Current.Topics
+-		followed = setOf(f.Current.Topics)
 -	}
  	if prior := f.Current; prior != nil && !prior.BeforeMove {
  		next.CameBy = prior.CameBy

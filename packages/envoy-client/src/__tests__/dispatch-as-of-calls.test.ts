@@ -525,6 +525,7 @@ const TABLE: readonly TableRow[] = [
     calledAtThePresentBy: ["doc-read: --version"],
   },
   { routes: ["GET /api/v1/issues/{key}/references"], kind: "no history" },
+  { routes: ["GET /api/v2/issues/{key}/reference-summary"], kind: "no history" },
   { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
   { routes: ["GET /api/v1/agents"], kind: "no history" },
   {
