@@ -145,6 +145,10 @@ func (f *directPostSight) copied(t *testing.T) directPostOfHidden {
 	return post
 }
 
+// withEvents is the posts of the person that a read at a past time can tell of: one that the fixture writes
+// straight into comments has no event.
+func (f *directPostSight) withEvents() []directPostOfHidden { return f.posts[:3] }
+
 func (f *directPostSight) oldMessages(t *testing.T, uncopied bool, posts ...directPostOfHidden) {
 	t.Helper()
 	execute := func(what, statement string, args ...any) {
@@ -380,7 +384,8 @@ func (f *directPostSight) requireHidden(t *testing.T, callers []directCaller, po
 // post and for its answer as for a random id; search and a comment of a public project that names
 // the posts show none of their words. The person who wrote the posts, a member of the project and
 // the agent itself each read them, and once the project is public the outsider does too, so every
-// row reads something.
+// row reads something. A read of a post at a past time, by both spellings of its address, answers by
+// the same rule.
 //
 // Production changes that fail it: agentCommentRootsCTE listing a post of no issue and no document
 // with no condition of its own, and access.CommentClause passing such a post without
@@ -424,7 +429,26 @@ func TestADirectPostOfAPrivateProjectsAgentReadsAsAPostNobodyHolds(t *testing.T)
 		}
 	}
 
-	f.requireHidden(t, f.callersOutside(t), posts)
+	outside := f.callersOutside(t)
+	f.requireHidden(t, outside, posts)
+	t.Run("at a past time", func(t *testing.T) {
+		cut := apitest.DatabaseCut(t, f.Rig.Database)
+		for _, path := range []string{"/api/v1/comments/", "/api/v2/comments/", "/api/v1/messages/", "/api/v2/messages/"} {
+			at := func(id string) string { return testserver.WithAsOf(t, path+id, cut) }
+			for _, caller := range outside {
+				unknown := caller.do(t, http.MethodGet, at(uuid.NewString()), "", nil)
+				for _, post := range f.withEvents() {
+					for _, id := range []string{post.id, post.answer} {
+						requireDirectAnswersAlike(t, caller.name+": GET "+path+"{id}?as_of= of "+post.name, caller.do(t, http.MethodGet, at(id), "", nil), unknown)
+					}
+				}
+			}
+			for _, post := range f.withEvents() {
+				requireDirectHolds(t, "the person who wrote the posts: GET "+path+"{id}?as_of=", f.get(t, at(post.id), apitest.BrokerTestPerson), " post: "+post.name)
+				requireDirectHolds(t, "the person who wrote the posts: GET "+path+"{id}?as_of=", f.get(t, at(post.answer), apitest.BrokerTestPerson), " answer: "+post.name)
+			}
+		}
+	})
 	for who, read := range readers {
 		t.Run(who, func(t *testing.T) {
 			requireListed(t, who, read)
