@@ -67,6 +67,7 @@ go_test(
         anchored(PLAIN_CASES + SIDES_CASES.values()),
     ],  # keep
     embed = [":server"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/bus",

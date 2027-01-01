@@ -1,3 +1,4 @@
+import { Chip } from "@legion/design/ui";
 import type { Table } from "@tanstack/react-table";
 import {
   type ReactNode,
@@ -8,8 +9,8 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { Chip } from "../../components/Chip";
 import { ColumnsMenu } from "../../components/ColumnsMenu";
+import { CONTROL } from "../../components/control-names";
 import {
   columnFilterChip,
   columnFilterPicks,
@@ -360,9 +361,13 @@ export function IssueTableToolbar({
           children: () => (
             <>
               <IssueFlagChips size="compact" />
-              <Chip onClick={() => setUnclaimed(!unclaimed)} selected={unclaimed} size="compact">
-                Unclaimed
-              </Chip>
+              <Chip
+                data-control={CONTROL.chip}
+                label="Unclaimed"
+                onClick={() => setUnclaimed(!unclaimed)}
+                selected={unclaimed}
+                size="compact"
+              />
             </>
           ),
           count: flagged.length + columned.length,

@@ -98,7 +98,8 @@ func mailRunsChanges(changes []sessionmailruns.Change) []nativeclient.TopicChang
 }
 
 func (c *mailRunsClient) rightsCalled(name string) nativeclient.Rights {
-	return nativeclient.Rights{Context: c.out.ContextID(name), Authority: name, Projects: c.out.Authority(name).Projects()}
+	seen := c.out.Authority(name)
+	return nativeclient.Rights{Context: c.out.ContextID(name), Authority: name, Projects: seen.Projects(), NamesProjects: seen.Scope() == native.RoleScopeNamed}
 }
 
 type mailRunsConnection struct {
@@ -257,7 +258,15 @@ func (c *mailRunsClient) Save(_ context.Context, news nativeclient.SessionNews, 
 		saves.Refused = append(saves.Refused, sessionmailruns.TopicWord(no))
 	}
 	for _, m := range news.Missing {
-		saves.Missing = append(saves.Missing, sessionmailruns.Missing(m))
+		isOfTheProject := func(project string) bool { return project == m.Project }
+		switch isStillGone := m.Until.IsZero() && !m.Since.IsZero(); {
+		case isStillGone:
+			c.record.gone = append(c.record.gone, m.Project)
+		case slices.ContainsFunc(c.record.gone, isOfTheProject):
+			c.record.gone = slices.DeleteFunc(c.record.gone, isOfTheProject)
+		default:
+			saves.Missing = append(saves.Missing, sessionmailruns.Missing(m))
+		}
 	}
 	if l := news.List; l != nil {
 		if !isTheSavedListWithout(news.TakenOff, l, list) {
@@ -373,7 +382,7 @@ func (c *mailRunsClient) Tell(w nativeclient.Word) {
 		return
 	case nativeclient.WordHeartbeatRefused:
 		told.Kind, told.Call = sessionmailruns.ToldCallUnfit, native.HeartbeatVerb
-	case nativeclient.WordStill, nativeclient.WordMoves:
+	case nativeclient.WordStill, nativeclient.WordMoves, nativeclient.WordProjectGone:
 		return
 	default:
 		panic(fmt.Sprintf("the runs cannot bring about the word %q", w.Kind))
@@ -429,6 +438,7 @@ func (c *mailRunsClient) Crash() { go c.session.Close() }
 type mailRunsRecord struct {
 	alsoNames             string
 	swallowsTheStandstill bool
+	gone                  []string
 
 	mu       sync.Mutex
 	session  string

@@ -291,8 +291,7 @@ export function useListFocus<Row extends ListRow>({
     const followFocus = () => {
       // `focusin` fires once the focus has landed, so the document already names where.
       const focused = document.activeElement;
-      const region = regionRef.current;
-      const control = region === null ? focused : controlBehind(region, focused);
+      const control = controlBehind(regionRef.current, focused);
       rowFocus.current = rowAround(control);
       rowFocusPlace.current =
         modeNow.current === "list" ? placeAmongRows(listScroller.current, rowFocus.current) : -1;
@@ -602,7 +601,7 @@ export function useListFocus<Row extends ListRow>({
     if (noted?.isConnected === false && paneScroller() === null) {
       focusEmptyList(list, leaves || (id !== undefined && readerTook(id)));
     }
-    rowFocus.current = rowAround(document.activeElement);
+    rowFocus.current = rowAround(controlBehind(regionRef.current, document.activeElement));
     rowFocusPlace.current = mode === "list" ? placeAmongRows(list, rowFocus.current) : -1;
   });
   return {

@@ -358,7 +358,8 @@
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401,
-      "WORKFLOW_NOT_SHOWN": 409
+      "WORKFLOW_NOT_SHOWN": 409,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

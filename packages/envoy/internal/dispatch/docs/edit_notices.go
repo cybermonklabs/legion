@@ -304,6 +304,9 @@ func (s *Service) sendEditNoticeTx(ctx context.Context, tx pgx.Tx, artifactID st
 		return false, tx.Commit(ctx)
 	}
 	notice.payload.Name = owner.Name
+	for _, editor := range notice.payload.Editors {
+		notice.actor = notice.actor.After(model.Actor{Kind: "user", ID: editor})
+	}
 	event := documentOwnerEvent(model.ArtifactHumanEdited, owner, artifactID, notice.actor, notice.payload)
 	var appended model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {

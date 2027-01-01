@@ -299,7 +299,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 	}
 	var refreshAfterPass bool
 	pass := func(ctx context.Context) {
-		whole, err := r.Sweep(ctx, false)
+		whole, err := r.Sweep(ctx)
 		refreshAfterPass = err != nil || !whole
 		if err != nil {
 			r.logger.Error("dispatch: merge window reconcile", "error", err)
@@ -1334,6 +1334,9 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 	}
 	read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, nil, repo.gitHubName(), p.Number, r.clock.Now(), headReadMode{ownPullRequest: true})
 	failure := errors.Join(err, read.refusal)
+	if failure == nil && read.refused {
+		failure = errors.New("the head row kept its stored facts against GitHub's answer")
+	}
 	if failure != nil {
 		marked := false
 		if open {

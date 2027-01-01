@@ -258,6 +258,66 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 	}
 }
 
+// A comment's event is earlier than the comment, since it has the start of their transaction. An
+// answer's event and a message's have the time of their item.
+func TestAnItemIsListedFromItsOwnTime(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	ctx := t.Context()
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	f.issue("AN-1", 1, "An agent's question", nil, nil)
+	posted := f.now.Add(-2 * time.Hour)
+	asked := func() *fixtureAsk { return f.ask(issueOwner("AN-1"), reader, "Which pool?", posted.Add(-time.Hour)) }
+	open, toReader := asked(), agentTopic(answersReader)
+	var touches []func()
+	want := itemSet()
+	for _, row := range []struct {
+		kind  string
+		write func(at time.Time) string
+	}{
+		{model.SessionAnswerKindComment, func(at time.Time) string {
+			reply := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The large one.", ask: open, at: at})
+			f.event(reply.owner, "comment.created", alice, f.commentPayload(reply), at.Add(-8*time.Millisecond), toReader)
+			touches = append(touches, func() { f.editComment(reply, "The large one, by the window.", f.now) })
+			return reply.ID
+		}},
+		{model.SessionAnswerKindAnswer, func(at time.Time) string {
+			ask := asked()
+			f.answer(ask, alice, "The large one.", at, toReader)
+			touches = append(touches, func() { f.rewordAsk(ask, "Which of the two pools?", f.now) })
+			return ask.ID
+		}},
+		{model.SessionAnswerKindMessage, func(at time.Time) string {
+			message := f.message(fixtureMessage{issue: "AN-1", author: alice, body: "Take the large one.", at: at})
+			f.messageCreated(message, toReader)
+			touches = append(touches, func() { f.editMessage(message, "Take the large one, by the window.", f.now) })
+			return message.ID
+		}},
+	} {
+		row.write(posted.Add(-time.Microsecond))
+		want[answerItem{row.kind, row.write(posted)}] = true
+	}
+	f.send()
+
+	requireListedItems(t, "the list at the present", listItems(t, ctx, f, answersReader, posted), want)
+	requireListedItems(t, "the list at a past time", listItems(t, asof.WithCut(ctx, asof.CutAt(posted.Add(time.Hour))), f, answersReader, posted), want)
+	position, items, err := ListAsOf(ctx, f.database.Pool, *model.ServerViewer, answersReader, f.newest(t), posted, posted, false)
+	if err != nil {
+		t.Fatalf("list as of the newest event: %v", err)
+	}
+	requireListedItems(t, "the list as of a position", listedItems(items), want)
+
+	for _, touch := range touches {
+		touch()
+	}
+	f.send()
+	change, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, false, position, f.newest(t), posted, false)
+	if err != nil {
+		t.Fatalf("read the changes after %+v: %v", position, err)
+	}
+	requireListedItems(t, "the changes after a position", listedItems(change.Changed), want)
+}
+
 // A message stays in the list through a Retry in another mode: its own intent lists it while its
 // attempt has no receipt, and still once that receipt is a superseded one, until a later attempt
 // has a receipt that is not. A command's outcome follows the mode of its newest attempt. Each case

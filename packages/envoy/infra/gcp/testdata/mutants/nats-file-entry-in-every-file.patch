@@ -2,6 +2,7 @@
 # package: ./infra/gcp/
 # must fail: TestLoginLevelClusteredHubRendersCoresText
 # must fail: TestLoginLevelClusteredHubReachesEachRender
+# must fail: TestHubFileReload
 --- a/packages/envoy/infra/gcp/clusteredhub.go
 +++ b/packages/envoy/infra/gcp/clusteredhub.go
 @@ -561,7 +561,7 @@

@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { Interrupted } from "./local-instance-support";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
-import type { ReviewSeed, VisualSeed } from "./review-routes";
+import type { ReviewSeed, VisualSeed } from "./review-kit";
 import { seedReviewRoutes } from "./review-seed";
 import { midnightToSeedAfter } from "./visual-day";
 

@@ -280,7 +280,7 @@ func TestACallOfTheRunnerLeavesWhenItsCallerSays(t *testing.T) {
 	defer cancel()
 	answered := make(chan error, 1)
 	go func() {
-		_, err := m.agentCall(ctx, "a-call-nobody-reads", shimwire.LauncherStartTask{ID: "a-call-nobody-reads", Generation: 7, Session: "ses-1"})
+		_, err := m.agentCall(ctx, "a-call-nobody-reads", endedTurn("a-call-nobody-reads", 7))
 		answered <- err
 	}()
 	select {
@@ -332,7 +332,7 @@ func TestASlowDaemonThatKeepsReadingDoesNotLoseItsConnection(t *testing.T) {
 	defer cancel()
 	answered := make(chan error, 1)
 	go func() {
-		_, err := m.agentCall(ctx, "slow-daemon", shimwire.LauncherStartTask{ID: "slow-daemon", Generation: 7, Session: "conversation-of-a-healthy-slow-daemon"})
+		_, err := m.agentCall(ctx, "slow-daemon", endedTurn("slow-daemon", 7))
 		answered <- err
 	}()
 	testwait.Receive(t, "the daemon reads the first bytes", progress)
@@ -357,7 +357,7 @@ func TestAnUnwrittenCallClosesItsConnectionAtTheRunEndBound(t *testing.T) {
 	start := time.Now()
 	answered := make(chan error, 1)
 	go func() {
-		_, err := m.agentCall(ctx, "unread-at-the-bound", shimwire.LauncherStartTask{ID: "unread-at-the-bound", Generation: 7, Session: "ses-1"})
+		_, err := m.agentCall(ctx, "unread-at-the-bound", endedTurn("unread-at-the-bound", 7))
 		answered <- err
 	}()
 	if err := testwait.Receive(t, "the call's cancelled caller", answered); !errors.Is(err, context.DeadlineExceeded) {
@@ -388,7 +388,7 @@ func TestACallMadeAfterTheReaderEndedIsRefused(t *testing.T) {
 	refused := make(chan error, 1)
 	go func() {
 		_, err := m.agentCall(context.Background(), "a-call-after-the-reader",
-			shimwire.LauncherStartTask{ID: "a-call-after-the-reader", Generation: 7, Session: "ses-1"})
+			endedTurn("a-call-after-the-reader", 7))
 		refused <- err
 	}()
 	select {
@@ -427,7 +427,7 @@ func TestAnAnswerOfAnEndedConnectionReachesNoCallOfTheNextOne(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	go func() {
-		answer, err := m.agentCall(ctx, id, shimwire.LauncherStartTask{ID: id, Generation: 8, Session: "ses-2"})
+		answer, err := m.agentCall(ctx, id, endedTurn(id, 8))
 		if err != nil {
 			t.Errorf("the call of the connection that is up: %v", err)
 		}
@@ -445,17 +445,17 @@ func TestAnAnswerOfAnEndedConnectionReachesNoCallOfTheNextOne(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	m.agentAnswerFrame(earlier)(shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait, Reason: "the answer of the connection that ended"})
+	m.agentAnswerFrame(earlier)(shimwire.LauncherTurnEndedAnswer{ID: id, Error: "the answer of the connection that ended"})
 	select {
 	case answer := <-answered:
 		t.Fatalf("the call of the connection that is up was answered with %#v, which came over the connection that had ended", answer)
 	case <-time.After(200 * time.Millisecond):
 	}
-	m.agentAnswerFrame(now)(shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait, Reason: "the answer of this connection"})
+	m.agentAnswerFrame(now)(shimwire.LauncherTurnEndedAnswer{ID: id, Error: "the answer of this connection"})
 	select {
 	case answer := <-answered:
-		said, ok := answer.(shimwire.LauncherStartTaskAnswer)
-		if !ok || said.Reason != "the answer of this connection" {
+		said, ok := answer.(shimwire.LauncherTurnEndedAnswer)
+		if !ok || said.Error != "the answer of this connection" {
 			t.Fatalf("the call was answered with %#v, want the answer of the connection that is up", answer)
 		}
 	case <-time.After(10 * time.Second):
@@ -505,7 +505,7 @@ func TestTheEndOfTheConnectionEndsEveryCallOfTheRunner(t *testing.T) {
 	answered := make(chan error, 1)
 	go func() {
 		_, err := m.agentCall(context.Background(), "a-call-of-the-runner",
-			shimwire.LauncherStartTask{ID: "a-call-of-the-runner", Generation: 1, Session: "ses-1"})
+			endedTurn("a-call-of-the-runner", 1))
 		answered <- err
 	}()
 	for waiting := true; waiting; {
@@ -514,7 +514,7 @@ func TestTheEndOfTheConnectionEndsEveryCallOfTheRunner(t *testing.T) {
 			if !open {
 				t.Fatal("the connection ended before the call of the runner reached it")
 			}
-			_, carries := frame.(shimwire.LauncherStartTask)
+			_, carries := frame.(shimwire.LauncherTurnEnded)
 			waiting = !carries
 		case err := <-answered:
 			t.Fatalf("the call of the runner ended before it reached the connection: %v", err)
