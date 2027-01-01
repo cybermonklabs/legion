@@ -86,7 +86,9 @@ test(
     );
     expect(filter.stdout.trim()).toBe("tree:0");
 
-    const third = await repo.commit("third");
+    const [third = ""] = await repo.importCommits([
+      { ref: "refs/heads/main", message: "third", from: repo.merged },
+    ]);
     const again = await refreshMirror(
       repo.git,
       {
@@ -350,9 +352,10 @@ test(
   async () => {
     useRowGuard(gitRowGuardMs);
     const repo = await origin();
-    await repo.run("switch", "-q", "-c", "topic");
-    const topic = await repo.commit("topic work");
-    await repo.run("switch", "-q", "main");
+    const topicRef = "refs/heads/topic";
+    const [topic = ""] = await repo.importCommits([
+      { ref: topicRef, message: "topic work", from: repo.merged },
+    ]);
     const data = await temp();
     const model = openModel(join(data, "activity.sqlite"), migrations);
     const step = mirrorStep({
@@ -368,8 +371,9 @@ test(
     await model.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal, [step]);
     expect(read()).toMatchObject({ contained: 3, checked: 3, current: true, present: true });
 
-    await repo.run("branch", "-q", "-D", "topic");
-    await repo.commit("fourth");
+    await repo.importCommits([{ ref: "refs/heads/main", message: "fourth", from: repo.merged }], {
+      discard: [topicRef],
+    });
     await model.refresh(empty, { from: 1, to: 2, observedAt: 4 }, signal, [step]);
     const refs = await repo.git(
       ["-C", mirrorPath(join(data, "change-effect-mirrors"), "example/project"), "for-each-ref"],

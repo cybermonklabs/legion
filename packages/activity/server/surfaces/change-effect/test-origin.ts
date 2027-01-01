@@ -1,16 +1,41 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
-import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { createHash } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { deflateSync } from "node:zlib";
+import {
+  versionControlEnvironment,
+  versionControlIdentity,
+} from "@legion/test-fixtures/version-control-environment";
 import { systemGit } from "./mirror";
-
-const signal = new AbortController().signal;
 
 type FixtureCommit = {
   ref: string;
-  message: string;
+  /** The first parent: a mark such as `:1` (this call's first commit) or a commit ID. */
   from?: string;
   merge?: string;
+  message: string;
 };
+
+type ImportOptions = {
+  /** Refs to point at a mark or commit once the commits are made. */
+  refs?: Readonly<Record<string, string>>;
+  /** Refs to delete. */
+  discard?: readonly string[];
+};
+
+/** The bytes git keeps, before compression, for an object of `type` that holds `body`. */
+const objectBytes = (type: string, body: string) =>
+  Buffer.concat([Buffer.from(`${type} ${Buffer.byteLength(body)}\0`), Buffer.from(body)]);
+
+/** Writes a loose object of `type` that holds `body` into the bare repository at `directory`. */
+function writeObject(directory: string, type: string, body: string) {
+  const bytes = objectBytes(type, body);
+  const id = createHash("sha1").update(bytes).digest("hex");
+  mkdirSync(join(directory, "objects", id.slice(0, 2)), { recursive: true });
+  writeFileSync(join(directory, "objects", id.slice(0, 2), id.slice(2)), deflateSync(bytes));
+  return id;
+}
 
 /**
  * A small origin repository for mirror tests, in `root`:
@@ -19,56 +44,83 @@ type FixtureCommit = {
  * - refs/pull/7/head: `pull`, a commit on second;
  * - refs/pull/8/head: `synced`, which holds main only through its second parent;
  * - `lost`: a commit that no ref reaches.
+ *
+ * The origin is a bare repository written file by file, with no git process: on a busy machine
+ * each process start costs a row hundreds of milliseconds, and the rows test the mirror's git,
+ * not the origin's. Its commits have the empty tree and fixed times, as `git fast-import` made
+ * them before; the mirror reads the origin with git, through upload-pack, as it reads GitHub.
  */
 export async function origin(root: string) {
   const env = { ...process.env, ...versionControlEnvironment(join(root, "home")) };
   const work = join(root, "origin");
-  const git = systemGit(env);
-  const execute = async (args: readonly string[], input?: string) => {
-    const result = await git(args, signal, input);
-    if (result.code !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
-    return result.stdout.trim();
-  };
-  const run = (...args: string[]) => execute(["-C", work, ...args]);
-  const commit = async (message: string) => {
-    await run("commit", "--allow-empty", "-q", "-m", message);
-    return run("rev-parse", "HEAD");
-  };
-  const importCommits = async (
-    commits: readonly FixtureCommit[],
-    discard: readonly string[] = []
-  ) => {
-    const stream = commits.map(({ ref, message, from, merge }, index) => {
-      const mark = `:${index + 1}`;
-      const lines = [
-        `commit ${ref}`,
-        `mark ${mark}`,
-        "committer Legion Test <legion-test@example.invalid> 0 +0000",
-        `data ${Buffer.byteLength(message)}`,
-        message,
-      ];
-      if (from !== undefined) lines.push(`from ${from}`);
-      if (merge !== undefined) lines.push(`merge ${merge}`);
-      return [...lines, "", `get-mark ${mark}\n`].join("\n");
-    });
-    for (const ref of discard) stream.push(`reset ${ref}\n\n`);
-    stream.push("done\n");
-    const ids = (await execute(["-C", work, "fast-import", "--quiet"], stream.join(""))).split(
-      "\n"
-    );
-    assert(
-      ids.length === commits.length && ids.every((id) => /^[0-9a-f]{40}$/.test(id)),
-      "git fast-import did not return an ID for each commit"
-    );
-    return ids;
-  };
-  await execute(["init", "-q", "-b", "main", work]);
-  await run("config", "user.name", "Legion Test");
-  await run("config", "user.email", "legion-test@example.invalid");
+  mkdirSync(join(work, "objects"), { recursive: true });
+  mkdirSync(join(work, "refs", "heads"), { recursive: true });
+  writeFileSync(join(work, "HEAD"), "ref: refs/heads/main\n");
   // A file:// remote goes through upload-pack, which serves the treeless filter only when allowed.
   // Allowing any object to be asked for lets a lazy fetch succeed, so a test can see one happen.
-  await run("config", "uploadpack.allowFilter", "true");
-  await run("config", "uploadpack.allowAnySHA1InWant", "true");
+  writeFileSync(
+    join(work, "config"),
+    [
+      "[core]",
+      "\trepositoryformatversion = 0",
+      "\tbare = true",
+      "[uploadpack]",
+      "\tallowFilter = true",
+      "\tallowAnySHA1InWant = true",
+      "",
+    ].join("\n")
+  );
+  const tree = writeObject(work, "tree", "");
+  const { JJ_USER: name, JJ_EMAIL: email } = versionControlIdentity;
+  const setRef = (ref: string, commit: string | null) => {
+    const path = join(work, ref);
+    if (commit === null) {
+      rmSync(path, { force: true });
+      return;
+    }
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${commit}\n`);
+  };
+  /**
+   * Makes `commits` as `git fast-import` would: a commit with no `from` follows the last commit
+   * of its ref in this call, or starts a history of its own. Each ref then names its last commit.
+   */
+  const importCommits = async (
+    commits: readonly FixtureCommit[],
+    { refs = {}, discard = [] }: ImportOptions = {}
+  ) => {
+    const ids: string[] = [];
+    const tips = new Map<string, string>();
+    const resolve = (name: string) => {
+      const id = name.startsWith(":") ? ids[Number(name.slice(1)) - 1] : name;
+      assert(id && /^[0-9a-f]{40}$/.test(id), `No commit is named ${name}.`);
+      return id;
+    };
+    for (const { ref, message, from, merge } of commits) {
+      const first = from === undefined ? tips.get(ref) : resolve(from);
+      const parents = [first, merge === undefined ? undefined : resolve(merge)].filter(
+        (parent): parent is string => parent !== undefined
+      );
+      const id = writeObject(
+        work,
+        "commit",
+        [
+          `tree ${tree}`,
+          ...parents.map((parent) => `parent ${parent}`),
+          `author ${name} <${email}> 0 +0000`,
+          `committer ${name} <${email}> 0 +0000`,
+          "",
+          `${message}\n`,
+        ].join("\n")
+      );
+      ids.push(id);
+      tips.set(ref, id);
+    }
+    for (const [ref, tip] of tips) setRef(ref, tip);
+    for (const [ref, to] of Object.entries(refs)) setRef(ref, resolve(to));
+    for (const ref of discard) setRef(ref, null);
+    return ids;
+  };
   const main = "refs/heads/main";
   const featureRef = "refs/heads/feature";
   const lostRef = "refs/heads/lost";
@@ -84,16 +136,14 @@ export async function origin(root: string) {
       { ref: syncRef, message: "sync work", from: ":1" },
       { ref: "refs/pull/8/head", message: "merge main", from: ":7", merge: ":4" },
     ],
-    [featureRef, lostRef, syncRef]
+    { discard: [featureRef, lostRef, syncRef] }
   );
   assert(first && feature && second && merged && pull && lost && synced);
   const remote = `file://${work}`;
   return {
     root,
     remote,
-    git,
-    run,
-    commit,
+    git: systemGit(env),
     importCommits,
     first,
     second,
