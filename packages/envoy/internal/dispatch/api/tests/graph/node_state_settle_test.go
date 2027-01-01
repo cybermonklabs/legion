@@ -16,7 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -108,7 +109,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	if lensWritten.Code != http.StatusCreated {
 		t.Fatalf("write alice's hidden lens: status=%d body=%s", lensWritten.Code, lensWritten.Body.String())
 	}
-	hidden := apitest.DecodeBody[api.LensInvokedForTest](t, lensWritten)
+	hidden := apitest.DecodeBody[issues.LensInvokedForTest](t, lensWritten)
 	if response := apitest.WriteStateAs(t, rig.Handler, issue.Key, hidden.Address, graphstore.StateProposed, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("mark alice's hidden lens proposed: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -289,7 +290,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		t.Fatalf("the first agent's move of its own settled %s to live: status=%d body=%s, want 200",
 			requirement("r-first"), moved.Code, moved.Body.String())
 	}
-	if written := apitest.DecodeBody[api.NodeStateWrittenForTest](t, moved); written.Previous != graphstore.StateSettled || written.Node.State != graphstore.StateLive {
+	if written := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, moved); written.Previous != graphstore.StateSettled || written.Node.State != graphstore.StateLive {
 		t.Fatalf("the first agent's move of its own settled proposal answers %+v, want it moved from settled to live", written)
 	}
 	requireNodeState(t, rig.Handler, requirement("r-first"), graphstore.StateLive)
@@ -298,14 +299,14 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		t.Fatalf("r-first's newest state tuple is %s written by %+v, want live written by the first agent", newest.ToID, newest.Who)
 	}
 
-	agentLens := func(body map[string]any) api.LensInvokedForTest {
+	agentLens := func(body map[string]any) issues.LensInvokedForTest {
 		t.Helper()
 		body["on"], body["kind"] = spec, graphstore.LensKindPreMortem
 		written := asFirst(http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", body)
 		if written.Code != http.StatusCreated {
 			t.Fatalf("the first agent's pre-mortem: status=%d body=%s", written.Code, written.Body.String())
 		}
-		return apitest.DecodeBody[api.LensInvokedForTest](t, written)
+		return apitest.DecodeBody[issues.LensInvokedForTest](t, written)
 	}
 	ownOnly := agentLens(map[string]any{"findings": []string{"The first agent's own finding."}})
 	holding := agentLens(map[string]any{})
@@ -316,14 +317,14 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	if reserved.Code != http.StatusCreated {
 		t.Fatalf("alice's risk reserved for her under the first agent's lens: status=%d body=%s", reserved.Code, reserved.Body.String())
 	}
-	aliceRisk := apitest.DecodeBody[api.RiskWrittenForTest](t, reserved)
+	aliceRisk := apitest.DecodeBody[issues.RiskWrittenForTest](t, reserved)
 	lensStateTuples := func() int64 {
 		return apitest.CountRows(t, rig.Database, `select count(*) from graph_tuples where kind = $1 and from_kind = $2`,
 			graphstore.AttributeState, graphstore.KindLens)
 	}
 	before := lensStateTuples()
 	answered := map[string]string{}
-	for _, lens := range []api.LensInvokedForTest{ownOnly, holding} {
+	for _, lens := range []issues.LensInvokedForTest{ownOnly, holding} {
 		response := asFirst(http.MethodPost, apitest.StatePath(issue.Key, lens.Address, "state"), toState(graphstore.StateGone))
 		apitest.RequireRefusedNaming(t, "the first agent's gone on its own lens "+lens.Address, response, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), lens.Address)
 		answered[lens.ID] = strings.ReplaceAll(response.Body.String(), lens.ID, "<lens>")
@@ -382,7 +383,7 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 		if written.Code != http.StatusCreated {
 			t.Fatalf("%s's %s lens: status=%d body=%s", by.name, visibility, written.Code, written.Body.String())
 		}
-		lens := apitest.DecodeBody[api.LensInvokedForTest](t, written)
+		lens := apitest.DecodeBody[issues.LensInvokedForTest](t, written)
 		node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, database.Pool, graphstore.KindLens, lens.ID)
 		if err != nil || !held || !node.MadeBy.SameCredential(madeBy) || node.MadeBy.Proven {
 			t.Fatalf("%s's %s lens is made by %+v (held %t, %v), want %+v", by.name, visibility, node.MadeBy, held, err, madeBy)

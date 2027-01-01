@@ -1900,3 +1900,17 @@ func (s *Server) Standing(ctx context.Context, email string) (identity.Standing,
 	}
 	return s.Deps.Standing.Standing(ctx, email)
 }
+
+func (s *Server) SettingsWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
+	if s.CallerHoldsScope(r, model.ScopePerson) {
+		return s.ActingPerson(w, r)
+	}
+	if !ActorNamesWriter(supplied) {
+		sent := RequestSessionSent(r)
+		apiform.WarnLoneCR(r.Context(), "session", sent)
+		if session := strings.TrimSpace(sent); session != "" {
+			supplied = &model.Actor{Kind: "session", ID: session}
+		}
+	}
+	return s.RequireActor(w, r, supplied)
+}

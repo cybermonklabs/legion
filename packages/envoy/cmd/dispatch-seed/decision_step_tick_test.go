@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -84,12 +84,12 @@ func assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t *test
 		t.Errorf("the decisions step's first tick rewrote the seeded ask_followers rows: digested %s, then %s",
 			footprint.followersDigest, afterFootprint.followersDigest)
 	}
-	closedWithOpen, openWithWithdrawn, err := api.IssueAsksOwed(ctx, database)
+	closedWithOpen, openWithWithdrawn, err := usecases.IssueAsksOwed(ctx, database)
 	if err != nil {
-		t.Fatalf("ask api.IssueAsksOwed after the tick: %v", err)
+		t.Fatalf("ask usecases.IssueAsksOwed after the tick: %v", err)
 	}
 	if closedWithOpen != 0 || openWithWithdrawn != 0 {
-		t.Errorf("after the decisions step's first tick api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, which the repair's interval pass reads and logs",
+		t.Errorf("after the decisions step's first tick usecases.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, which the repair's interval pass reads and logs",
 			closedWithOpen, openWithWithdrawn)
 	}
 }

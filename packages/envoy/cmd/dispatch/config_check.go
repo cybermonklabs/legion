@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -167,7 +168,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		problems.invalid("DISPATCH_FILE_STORE_BUCKET", files.CheckGCSBucket(bucket))
 	}
 	if boot.SpecRoots != "" {
-		_, err := api.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
+		_, err := documents.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
 		problems.invalid("DISPATCH_SPEC_ROOTS", err)
 	}
 	cfg := collectEnvoyConfig(env, &problems)

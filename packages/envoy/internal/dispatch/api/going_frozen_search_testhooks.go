@@ -4,20 +4,16 @@ package api
 
 import (
 	"bufio"
-	"context"
+
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
-	"sync/atomic"
 
-	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
-
-var errGoingQuestionNotFrozen = errors.New("the frozen search holds no answer for this question")
 
 type goingFrozenLine struct {
 	Project string `json:"project"`
@@ -75,26 +71,4 @@ func LoadGoingFrozenSearch(path string) (*core.GoingFrozenSearch, error) {
 		return nil, errors.New("the file holds no question")
 	}
 	return frozen, nil
-}
-
-func (s *server) goingSeed(requestID, project, words string, local func(context.Context, string) (going.Found, error)) func(context.Context, string) (going.Found, error) {
-	frozen := s.Deps.TestHooks.FrozenSearch
-	if frozen == nil {
-		return local
-	}
-	var seeded atomic.Bool
-	return func(ctx context.Context, q string) (going.Found, error) {
-		if q != words || !seeded.CompareAndSwap(false, true) {
-			return local(ctx, q)
-		}
-		found, number, took, held := frozen.Next(project, words)
-		if !held {
-			return going.Found{}, errGoingQuestionNotFrozen
-		}
-		if err := s.Clock().Sleep(ctx, took); err != nil {
-			return going.Found{}, err
-		}
-		s.Log().Info("dispatch going: the frozen seed", "run", requestID, "read", number, "took_ms", took.Milliseconds())
-		return going.Found{Hits: goingHits(found)}, nil
-	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 type relatedMatchSends struct {
@@ -57,7 +58,7 @@ func TestARelatedCheckWhoseKeywordMatchFailsAnswersByMeaningAlone(t *testing.T) 
 	meaning := apitest.CreateSearchIssue(t, handler, "MALONE", title, spec)
 	apitest.ProcessAllPending(t, database, embedder)
 	srv := onHeldClock(testserver.DirectServer(deps))
-	input := *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MALONE", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)})
+	input := *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MALONE", Text: text, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer)})
 	checked := core.WithHeldViewerForTest(t.Context(), apitest.EveryProjectViewer)
 
 	working, _ := api.ServerRunRelatedCheckForTest(srv, checked, input, api.ServerClockForTest(srv).Now())
@@ -104,7 +105,7 @@ func TestARelatedCheckMatchesItsKeywordsOnceForBothStages(t *testing.T) {
 	before := sends.sent.Load()
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(testserver.DirectServer(deps)),
-		*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "ONCE", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+		*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "ONCE", Text: text, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if suggestions.Outcome != core.RelatedFoundForTest || suggestions.Search != core.RelatedMeaningAndKeywordsForTest {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords, so that both stages ran", suggestions)
 	}

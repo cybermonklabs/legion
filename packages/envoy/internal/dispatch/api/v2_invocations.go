@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const (
@@ -48,7 +49,7 @@ func (s *server) getInvocationV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	digest, steps, err := s.readInvocationSteps(r.Context(), requestKeyLogin(actor, human), id, nil)
+	digest, steps, err := s.readInvocationSteps(r.Context(), core.RequestKeyLogin(actor, human), id, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -81,7 +82,7 @@ func (s *server) readInvocationSteps(ctx context.Context, owner, id string, refu
 		left join lateral (
 			select s.step_key, k.status,
 			       k.status is null and coalesce(k.leased_at >= statement_timestamp() - make_interval(secs => $3), false) as live_lease,
-			       k.recovery is not null and not (k.recovery ? '`+pointOutside+`' and k.committed_at is not null) as has_recovery,
+			       k.recovery is not null and not (k.recovery ? '`+apiMoveCore.PointOutside+`' and k.committed_at is not null) as has_recovery,
 			       k.committed_at is not null as committed
 			from request_invocation_steps s
 			join request_keys k on k.login = s.login and k.idempotency_key = s.physical_key

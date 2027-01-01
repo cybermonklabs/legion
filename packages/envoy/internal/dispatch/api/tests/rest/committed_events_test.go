@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -44,7 +45,7 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 	relayRegistry := metrics.New()
 	relayDeps.Events.Count(relayRegistry)
 	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(relayDeps), t.Context())
-	subscription, err := relay.Subscribe(t.Context(), api.LiveEventsBufferForTest)
+	subscription, err := relay.Subscribe(t.Context(), access.LiveEventsBufferForTest)
 	if err != nil {
 		t.Fatalf("subscribe to the second server's relay: %v", err)
 	}

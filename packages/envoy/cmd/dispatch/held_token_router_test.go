@@ -13,7 +13,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,11 +28,11 @@ func personalTokenOf(t *testing.T, database *store.Store, owner string) string {
 	if _, err := rand.Read(random); err != nil {
 		t.Fatal(err)
 	}
-	plaintext := api.PersonalAgentTokenPrefix + base64.RawURLEncoding.EncodeToString(random)
+	plaintext := access.PersonalAgentTokenPrefix + base64.RawURLEncoding.EncodeToString(random)
 	hash := sha256.Sum256([]byte(plaintext))
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into agent_tokens (owner, name, token_hash, prefix, scopes) values ($1, 'probe', $2, $3, '{person}')
-	`, owner, hash[:], plaintext[len(api.PersonalAgentTokenPrefix):len(api.PersonalAgentTokenPrefix)+8]); err != nil {
+	`, owner, hash[:], plaintext[len(access.PersonalAgentTokenPrefix):len(access.PersonalAgentTokenPrefix)+8]); err != nil {
 		t.Fatalf("write a personal token of %s: %v", owner, err)
 	}
 	return plaintext

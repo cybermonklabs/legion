@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -359,7 +360,7 @@ func planWriteAfterGitHubWait(t *testing.T, rig testserver.TaskWorkflowRig, path
 		rig.BrokerTokens.Says(rig.Daemon.Token, ciphertoken.Introspection{Active: false})
 	}
 	fake.Advance(apitest.RevokedWithin)
-	testwait.Span(t, api.DefaultCredentialCheckForTest+time.Millisecond, "the server's credential resolution must be older than one second")
+	testwait.Span(t, access.DefaultCredentialCheckForTest+time.Millisecond, "the server's credential resolution must be older than one second")
 	checking.Store(true)
 	released := time.Now()
 	release()
