@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -216,12 +217,14 @@ func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testin
 				state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
 			}
 			untouched := []roleAttempt{
-				{attempt: 2, delivery: "steer", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateSent, failure: sqlNull, expiryEnvelope: sqlNull},
+				{attempt: 2, delivery: "steer", session: "ses_replied", envelope: envelope, state: model.DeliveryStateSent, failure: sqlNull, expiryEnvelope: sqlNull},
 				{attempt: 3, delivery: "steer", session: "ses_kept_holder", envelope: envelope, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull},
 				{attempt: 4, delivery: "steer", session: kind.unpinned, envelope: "another-copy", state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull},
 				{attempt: 5, delivery: "steer", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateFailed, failure: contracts.NoLiveSession, expiryEnvelope: sqlNull},
+				{attempt: 6, delivery: "steer", session: "ses_other_copy", envelope: "another-copy", state: model.DeliveryStateSent, failure: sqlNull, expiryEnvelope: sqlNull},
 			}
 			seedRoleAttempts(t, rig.database, post, role, append([]roleAttempt{carried}, untouched...)...)
+			replyToAttempt(t, rig.database, post, 2)
 			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			subscription, unsubscribe := rig.broker.Subscribe()
 			defer unsubscribe()
@@ -236,6 +239,83 @@ func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testin
 				t.Fatalf("the expiry cursor is %d, want it at the notice's sequence %d", cursor, notice)
 			}
 		})
+	}
+}
+
+// The end of a copy that Envoy took back from the session that held its role when that one gave the
+// role up fails the attempt sent to that session: no read of it was recorded
+// (rolesend.UnreadCause). A confirmed forward of that copy reached a session, whichever of the two
+// notices the outbox reads first: read first, the end leaves the attempt sent and posts no comment,
+// and read after, it settles the attempt sent to the forward's session. With the outbox's read of
+// the forward taken away, the row of the forward read first fails.
+func TestAKeptDeliverysExpiryEndsTheSendToTheSessionThatHeldItsRole(t *testing.T) {
+	const holder = "ses_took_the_role"
+	for _, kind := range keptDeliveryKinds {
+		for _, tc := range []struct {
+			name                           string
+			forward                        bool
+			forwardedFirst, forwardedAfter bool
+		}{
+			{"no later forward was claimed", false, false, false},
+			{"a later forward may have reached a holder", true, false, false},
+			{"a confirmed forward of the copy was read first", false, true, false},
+			{"a confirmed forward of the copy is read after its end", false, false, true},
+		} {
+			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
+				rig := newRoleRig(t)
+				role := "kept-delivery-sent-" + kind.post
+				seedIssue(t, rig.database, "T-1", nil)
+				post := seedRolePost(t, rig.database, kind.post, role)
+				moved := keepDelivery(t, rig, role, post)
+				sent := roleAttempt{
+					attempt: 1, delivery: "aside", session: "ses_held_the_role", envelope: envelopeOf(t, moved).EventID,
+					state: model.DeliveryStateSent, failure: sqlNull, expiryEnvelope: sqlNull,
+				}
+				seedRoleAttempts(t, rig.database, post, role, sent)
+				if tc.forwardedFirst {
+					copied := store.KeptDeliveryCopy{EnvelopeID: sent.envelope, Role: role, PostKind: post.Kind, PostID: post.ID}
+					if err := pgx.BeginFunc(context.Background(), rig.database.Pool, func(tx pgx.Tx) error {
+						return store.RecordKeptDeliveryForward(context.Background(), tx, copied, holder)
+					}); err != nil {
+						t.Fatalf("record the forward of the copy: %v", err)
+					}
+				}
+				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+				subscription, unsubscribe := rig.broker.Subscribe()
+				defer unsubscribe()
+				notice := expiryNoticeOf(t, role, moved)
+				notice.ForwardUnconfirmed = tc.forward
+				if err := rig.client.PublishKeptCopyExpiry(context.Background(), notice); err != nil {
+					t.Fatalf("store the expiry notice: %v", err)
+				}
+
+				passExpiries(t, outbox)
+
+				comments := undeliveredComments(t, rig.database)
+				if tc.forwardedFirst {
+					checkKeptDeliverySettledWith(t, rig, subscription, post, role, []roleAttempt{sent}, nil, rolesend.UnreadCause)
+					if len(comments) != 0 {
+						t.Errorf("the undelivered comments are %+v, want none for a copy that reached a session", comments)
+					}
+					return
+				}
+				checkKeptDeliverySettledWith(t, rig, subscription, post, role,
+					[]roleAttempt{expiredAttemptWith(sent, rolesend.UnreadCause)}, []roleAttempt{sent}, rolesend.UnreadCause)
+				if len(comments) != 1 || !strings.HasPrefix(comments[0].body, noReadSeen) || !strings.Contains(comments[0].body, lookFirst) {
+					t.Errorf("the undelivered comments are %+v, want one that opens with %q and says %q", comments, noReadSeen, lookFirst)
+				}
+				if !tc.forwardedAfter {
+					return
+				}
+				forward(t, rig.client, role, holder, moved)
+
+				passExpiries(t, outbox)
+
+				if got, want := roleAttempts(t, rig.database, post), []roleAttempt{deliveredAttempt(sent, holder)}; !slices.Equal(got, want) {
+					t.Fatalf("after the forward the attempts are %+v, want %+v", got, want)
+				}
+			})
+		}
 	}
 }
 

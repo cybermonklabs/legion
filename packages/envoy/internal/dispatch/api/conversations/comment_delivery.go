@@ -44,7 +44,9 @@ type ResolvedMention struct {
 
 	title            string
 	attemptSessionID string
+	holderEpoch      uint64
 	redirect         *handoffRedirect[ResolvedMention]
+	nobodyHolds      bool
 	// reachHeld carries deliveryTarget.reachHeld: Dispatch's own checks of a Legion role gave this
 	// ResolveError, so no path sends this post to the role.
 	reachHeld bool
@@ -64,7 +66,8 @@ func (s *Server) resolveMentionTarget(ctx context.Context, writer PostWriter, ta
 func resolvedMention(target, delivery string, found DeliveryTarget) ResolvedMention {
 	item := ResolvedMention{
 		Target: target, Delivery: delivery, ResolveError: found.resolveError,
-		title: found.title, attemptSessionID: found.sessionID, reachHeld: found.reachHeld,
+		title: found.title, attemptSessionID: found.sessionID, holderEpoch: found.holderEpoch,
+		nobodyHolds: found.nobodyHolds, reachHeld: found.reachHeld,
 	}
 	if found.redirect != nil {
 		item.redirect = &handoffRedirect[ResolvedMention]{
@@ -439,7 +442,7 @@ func commentDeliveryReceipt(
 
 const (
 	untriedSupersededText      = "not sent: a later attempt of this mention superseded it"
-	possiblySentSupersededText = "superseded by a later attempt of this mention; it may already have been delivered"
+	possiblySentSupersededText = "superseded by a later attempt of this mention; it " + rolesend.PossiblyDeliveredWords
 )
 
 func mentionSupersededText(untried bool) string {

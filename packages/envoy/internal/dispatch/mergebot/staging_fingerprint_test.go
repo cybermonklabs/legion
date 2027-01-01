@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -80,7 +81,7 @@ func TestStagingWaitsForItsChangedInputThenUsesTheNewFacts(t *testing.T) {
 			r.readiness.Evaluation.InputFingerprint = "new-window-input"
 			want := mergebot.StagingPassed
 			if !ready {
-				r.readiness.Snapshot.PullRequests[0].SuccessfulChecks = nil
+				observedCheck(&r.readiness.Snapshot.PullRequests[0], mergebot.CIOKCheck).Conclusion = "FAILURE"
 				want = mergebot.StagingNotReady
 			}
 			r.step(t)
@@ -106,9 +107,7 @@ func TestReplicaCatchesUpItsStagingAfterAnotherReplicaJudgesChangedInput(t *test
 		if failed {
 			for i := range snapshot.PullRequests {
 				if snapshot.PullRequests[i].Number == 1 {
-					snapshot.PullRequests[i].SuccessfulChecks = nil
-					snapshot.PullRequests[i].PassedChecks = nil
-					snapshot.PullRequests[i].FailedChecks = []string{mergebot.CIOKCheck}
+					observedCheck(&snapshot.PullRequests[i], mergebot.CIOKCheck).Conclusion = "FAILURE"
 				}
 			}
 		}
@@ -148,4 +147,87 @@ func TestReplicaCatchesUpItsStagingAfterAnotherReplicaJudgesChangedInput(t *test
 	if err != nil || !found || ended.ID != staged.ID || ended.Verdict != mergebot.StagingNotReady {
 		t.Fatalf("refreshed facts did not end the original staging normally: %+v %t %v", ended, found, err)
 	}
+}
+
+// A replica whose bot holds a judgment of the window's input starts the group after another
+// replica judged the same input again and left. The store starts a group only for a bot that holds
+// the current judgment (TestMergeBotStartsAReusedGroupOnlyUnderTheCurrentJudgement), so the
+// replica's window judges the unchanged input again once the recorded judgment is not the one it
+// gave its bot; its bot then holds the current judgment and starts the staging. The replica judges
+// it once: its next pass of the same input finds its own judgment recorded. The other replica's
+// evaluator is the owner's configuration, each exported field of it (replicaOf), its reader of the
+// rules among them, so the two judge the same input.
+//
+// Fails where a replica judges again only an input that changed: its bot then holds a judgment the
+// store no longer answers to, and starts nothing for as long as the input stays the same.
+func TestAReplicaStartsItsStagingAfterAnotherReplicaJudgedTheSameInputAndLeft(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	w := newBotWindow(t, mergebot.ModeStage)
+	builder := &stagingBuilder{runs: &stagingPushRuns{}}
+	reads := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{100: {{Name: "shard", Status: "in_progress"}}}}
+	// The bot records the group of its judgment and, with no builder yet, starts no staging.
+	w.bot.Stagings, w.bot.StagingGitHub, w.bot.Tokens = w.store, reads, &stagingTokens{}
+	owner := w.h.Evaluator
+	w.h.Pass()
+	w.bot.Step(ctx)
+	w.requireHooked(t, "owner judgement", 1)
+	held, err := w.store.LatestJudgement(ctx, mergewindowtest.Repo)
+	if err != nil || held <= 0 {
+		t.Fatalf("setup: the owner's bot recorded the judgement %d, %v", held, err)
+	}
+	if _, _, active, err := w.store.InFlightStaging(ctx, mergewindowtest.Repo); err != nil || active {
+		t.Fatalf("setup: with no builder the owner's bot started a staging (%t, %v)", active, err)
+	}
+	// Another replica, new to the repository, judges the same input, records the same group under
+	// its later judgment, and leaves.
+	peerBot := &mergebot.Bot{Modes: w.bot.Modes, GroupSizes: w.bot.GroupSizes, Store: w.store, GitHub: w.gh, Now: w.h.Clock.Now,
+		Results: w.bot.Results, Stagings: w.store, StagingGitHub: reads, Tokens: &stagingTokens{}}
+	peer := replicaOf(t, owner)
+	peer.WantsJudgement, peer.OnEvaluation, peer.OnPass = peerBot.WantsJudgement, peerBot.OnEvaluation, peerBot.OnPass
+	w.h.Evaluator = peer
+	w.h.Pass()
+	peerBot.Step(ctx)
+	current, err := w.store.LatestJudgement(ctx, mergewindowtest.Repo)
+	if err != nil || current <= held {
+		t.Fatalf("setup: after the peer's judgement the store's latest judgement is %d, %v; want one after the owner's %d", current, err, held)
+	}
+	if groups := w.groups(t); len(groups) != 1 || groups[0].Judgement != held {
+		t.Fatalf("setup: the peer's judgement of the same input recorded the groups %+v; want the owner's one group, kept", groups)
+	}
+	w.h.Evaluator = owner
+	w.bot.Builder = builder
+	w.h.Clock.Advance(time.Second)
+	w.h.Pass()
+	w.bot.Step(ctx)
+	mergebot.StagingStepForTest(ctx, w.bot, mergewindowtest.Repo)
+	if _, _, active, err := w.store.InFlightStaging(ctx, mergewindowtest.Repo); err != nil || !active {
+		t.Fatalf("after another replica judged the same input and left, the owner's bot started no staging (%t, %v): its window judged %d times",
+			active, err, w.hooked.Load())
+	}
+	w.h.Clock.Advance(time.Second)
+	w.h.Pass()
+	w.requireHooked(t, "the owner's pass of an input it judged last", 2)
+}
+
+// replicaOf is the evaluator of another replica of owner's window: a new Evaluator that holds each
+// exported field of owner, its configuration, and none of its state. The caller wires the hooks of
+// the replica's own bot (OnEvaluation, OnPass, WantsJudgement). It fails the test where owner reads
+// no rules, as a replica that judges under other rules judges another input.
+func replicaOf(t *testing.T, owner *mergewindow.Evaluator) *mergewindow.Evaluator {
+	t.Helper()
+	if owner.Rules == nil {
+		t.Fatal("setup: the owner's evaluator reads no rules of the default branch")
+	}
+	peer := &mergewindow.Evaluator{}
+	from, to := reflect.ValueOf(owner).Elem(), reflect.ValueOf(peer).Elem()
+	for i := range from.NumField() {
+		if from.Type().Field(i).IsExported() {
+			to.Field(i).Set(from.Field(i))
+		}
+	}
+	if peer.Rules != owner.Rules {
+		t.Fatal("setup: the replica's evaluator holds another reader of the rules than the owner's")
+	}
+	return peer
 }

@@ -47,7 +47,7 @@ func (s *Server) ResolveDeliveryTarget(ctx context.Context, writer PostWriter, r
 	if route.Kind == "role" {
 		target, err = s.Deps.Envoy.Role(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
-			return s.unheldRoleTarget(ctx, role, DeliveryTarget{resolveError: deliveryErrorText(err)}, true)
+			return s.unheldRoleTarget(ctx, role, DeliveryTarget{resolveError: deliveryErrorText(err), nobodyHolds: true}, true)
 		}
 	} else {
 		target, err = s.Deps.Envoy.SessionIncludingStopped(ctx, route.ID)
@@ -58,16 +58,15 @@ func (s *Server) ResolveDeliveryTarget(ctx context.Context, writer PostWriter, r
 	if err != nil {
 		return s.unheldRoleTarget(ctx, role, DeliveryTarget{resolveError: deliveryErrorText(err)}, false)
 	}
-	if target.State == dispatchenvoy.StateGone {
-		return s.unheldRoleTarget(ctx, role, DeliveryTarget{
-			sessionID: target.SessionID, title: target.Title, resolveError: contracts.NoLiveSession + " " + target.SessionID,
-		}, true)
+	found := DeliveryTarget{sessionID: target.SessionID, title: target.Title, holderEpoch: target.HolderEpoch}
+	switch {
+	case target.State == dispatchenvoy.StateGone:
+		found.resolveError = contracts.NoLiveSession + " " + target.SessionID
+		return s.unheldRoleTarget(ctx, role, found, true)
+	case !apiaccess.AdvertisesDelivery(target, delivery):
+		found.resolveError = modeRefusalText(target.SessionID, target.Title, delivery)
 	}
-	if !apiaccess.AdvertisesDelivery(target, delivery) {
-		return DeliveryTarget{sessionID: target.SessionID, title: target.Title,
-			resolveError: modeRefusalText(target.SessionID, target.Title, delivery)}
-	}
-	return DeliveryTarget{sessionID: target.SessionID, title: target.Title}
+	return found
 }
 
 func modeRefusalText(sessionID, title, delivery string) string {
@@ -81,7 +80,9 @@ type PostWriter struct {
 
 type DeliveryTarget struct {
 	sessionID, title, resolveError string
+	holderEpoch                    uint64
 	redirect                       *handoffRedirect[DeliveryTarget]
+	nobodyHolds                    bool
 	// reachHeld marks a resolveError that Dispatch's own checks of a Legion role gave before any
 	// send: the writer may not reach the role's project, the role is no Legion role that Dispatch
 	// holds, or a read one of those checks needs did not answer. Nothing of the post goes to the
@@ -291,7 +292,10 @@ func (s *Server) postProject(ctx context.Context, writer PostWriter) (string, er
 }
 
 func keptForRole(role legionRole, answer DeliveryTarget) DeliveryTarget {
-	return DeliveryTarget{redirect: &handoffRedirect[DeliveryTarget]{keepForRole: role.token, listenerAnswer: answer}}
+	return DeliveryTarget{
+		nobodyHolds: answer.nobodyHolds,
+		redirect:    &handoffRedirect[DeliveryTarget]{keepForRole: role.token, listenerAnswer: answer},
+	}
 }
 
 const listenerNotConfiguredText = "envoy listener: ENVOY_URL is not configured"

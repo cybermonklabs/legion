@@ -79,8 +79,9 @@ func countInWords(n int, unit string) string {
 // the attempt again (KeptForwardSettlesSQL). Only a copy's expiry writes that column: here, and
 // in the API's settle of an attempt whose copy's end the outbox read first (keptDeliveryEnded in
 // internal/dispatch/api), which leaves the row the same. So no failure of another cause is
-// found by it, whatever its error says.
-const KeptExpiryMoveSQL = `kept_expiry_envelope_id = envelope_id, envelope_id = null`
+// found by it, whatever its error says. The update names the attempt's row d, since the settle reads
+// the row as it was before the update under another name.
+const KeptExpiryMoveSQL = `kept_expiry_envelope_id = d.envelope_id, envelope_id = null`
 
 // KeptForwardSettlesSQL is true of an attempt that a confirmed forward of the copy whose envelope
 // param names settles sent (settleKeptForward in internal/dispatch/outbox): one queued under that

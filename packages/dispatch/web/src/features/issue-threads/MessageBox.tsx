@@ -11,6 +11,7 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { resetTextareaHistory, useTextareaHistory } from "../../hooks/textarea-history";
 import { useSending } from "../../hooks/useSending";
+import { ownWords } from "../../lib/own-words";
 import { pageComposer, pageFailedText, pageLineField } from "../../theme/classes";
 import { composerNameOf } from "../conversation/composer-names";
 import { deliveryCapabilities, deliveryModesOf } from "../conversation/delivery";
@@ -26,7 +27,7 @@ import {
 } from "../refs/agent-registry";
 import { partyOfAddress } from "../refs/party-mention";
 import { roleHolders } from "../refs/role-holders";
-import { ownWords, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
+import { useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../threads/thread-message-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { MESSAGE_WORDS } from "./message-words";

@@ -3,7 +3,7 @@
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-A library that makes the run for its proofs sources it for them, as [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh), [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh), [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) and [`lib/dispatch-live-test.sh`](./dispatch-live-test.md#libdispatch-live-testsh) do.
+A library that makes the run for its proofs sources it for them, as [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh), [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) and [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) do.
 Every other proof sources it itself.
 
 ```sh

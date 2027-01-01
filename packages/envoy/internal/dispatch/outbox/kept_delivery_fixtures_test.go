@@ -165,6 +165,20 @@ func seedRoleAttempts(t *testing.T, database *store.Store, post listenerwire.Dis
 	}
 }
 
+func replyToAttempt(t *testing.T, database *store.Store, post listenerwire.DispatchPost, attempt int) {
+	t.Helper()
+	seed, author := seedComment, model.Actor{Kind: "session", ID: "ses_replied"}
+	if post.Kind == listenerwire.DispatchPostMessage {
+		seed = seedMessage
+	}
+	reply := seed(t, database, "T-1", author, "Done.", &post.ID)
+	table, column := deliveryTable(post)
+	if _, err := database.Pool.Exec(context.Background(),
+		`update `+table+` set reply_id = $3 where `+column+` = $1 and attempt = $2`, post.ID, attempt, reply); err != nil {
+		t.Fatalf("reply to attempt %d of %s %s: %v", attempt, post.Kind, post.ID, err)
+	}
+}
+
 func roleAttempts(t *testing.T, database *store.Store, post listenerwire.DispatchPost) []roleAttempt {
 	t.Helper()
 	table, column := deliveryTable(post)
@@ -277,12 +291,12 @@ func expiredReceipt(post listenerwire.DispatchPost, role string, attempt roleAtt
 	if post.Kind == listenerwire.DispatchPostMessage {
 		return model.MessageDeliveryEventPayload{
 			MessageID: post.ID, Attempt: attempt.attempt, Delivery: attempt.delivery, Target: "role:" + role,
-			State: model.DeliveryStateFailed, Error: failure,
+			SessionID: attempt.session, State: model.DeliveryStateFailed, Error: failure,
 		}
 	}
 	return model.CommentDeliveryEventPayload{
 		CommentID: post.ID, Target: "role:" + role, Attempt: attempt.attempt, Delivery: attempt.delivery,
-		State: model.DeliveryStateFailed, Error: failure,
+		SessionID: columnValue(attempt.session), State: model.DeliveryStateFailed, Error: failure,
 	}
 }
 
