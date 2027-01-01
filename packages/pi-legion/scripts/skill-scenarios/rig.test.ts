@@ -642,6 +642,7 @@ test("batch-scored compiles only matching prebuilt controller texts and runs his
   const fixture = [
     "#!/usr/bin/env bash",
     `name=\${2#^}; name=\${name%\\$}`,
+    '[ "$1" != -test.list ] || { printf "%s\\n" "$name"; exit 0; }',
     'touch "$RIG_TEXTS_TESTED/$name"',
     'printf -- "--- PASS: %s (0.00s)\\n" "$name"',
     "",
@@ -669,6 +670,7 @@ test("batch-scored compiles only matching prebuilt controller texts and runs his
           "require_binary",
           "require_pass",
           "test_binary_env",
+          "check_built_tests",
           "run_go_case",
           "run_test",
           "build",
@@ -1608,7 +1610,7 @@ const givenServices = [
   "release_nats_host() { :; }",
 ];
 const runPids =
-  "omp_pid entry_pid daemon_pid proxy_pid model_pid dispatch_pid broker_pid holder_pid command_pid";
+  "omp_pid entry_pid daemon_pid proxy_pid model_pid dispatch_pid broker_pid github_pid holder_pid command_pid";
 
 test.each([
   [

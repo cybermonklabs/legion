@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"io/fs"
 	"os"
@@ -13,8 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-var updateContentRowSecurity = flag.Bool("update-content-row-security", false, "Write fixed content row-security migration SQL")
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
@@ -94,24 +93,6 @@ func matchCheckInRowSecurity(t *testing.T) {
 	matchContentMigration(t, path, written+checkInRowSecurityStart+protection+checkInKeyFillDone)
 }
 
-func matchContentMigration(t *testing.T, path, rendered string) {
-	t.Helper()
-	if *updateContentRowSecurity {
-		if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	held, err := migrationFiles.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(held) != rendered {
-		writer, _, _ := strings.Cut(t.Name(), "/")
-		t.Errorf("%s differs from its renderer. A migration that main holds is never written again: put the change into a new one. Only a file that no release has can be regenerated, with -run '^%s$' -update-content-row-security", path, writer)
-	}
-}
-
 func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	t.Helper()
 	var files fs.FS = migrationFiles
@@ -131,24 +112,11 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 			continue
 		}
 		if !*updateContentRowSecurity {
-			t.Errorf("%s has no renderer. A migration that main holds stays: keep its renderer. Only a file that no release has can be removed, with -run '^%s$' -update-content-row-security", path, t.Name())
+			t.Errorf("%s has no renderer. A migration that main holds stays: keep its renderer. Only a file that no release has can be removed, with -tags testhooks -run '^%s$' -update-content-row-security", path, t.Name())
 		} else if err := os.Remove(path); err != nil {
 			t.Fatal(err)
 		}
 	}
-}
-
-func heldMigration(t *testing.T, path string) string {
-	t.Helper()
-	read := migrationFiles.ReadFile
-	if *updateContentRowSecurity {
-		read = os.ReadFile
-	}
-	held, err := read(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(held)
 }
 
 func matchCoverageStamps(t *testing.T) {

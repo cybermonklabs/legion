@@ -38,7 +38,7 @@ type unseenCopy struct {
 // Numbers is what record says of the mailbox of session. Each position names its log, also where the stored one leaves
 // it to the record.
 func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, error) {
-	numbers := mailrules.MailboxNumbers{MailboxID: record.MailboxID, Place: position(record.Place, record.LogID)}
+	numbers := mailrules.MailboxNumbers{MailboxID: record.MailboxID, Place: position(record.Place, record.LogID), MoveLost: record.MoveLost}
 	fail := func(name string, err error) (mailrules.MailboxNumbers, error) {
 		return mailrules.MailboxNumbers{}, unread(name, err)
 	}
@@ -116,7 +116,7 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 // first, or the older numbers would count under it.
 func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error {
 	out := *record
-	out.MailboxID = numbers.MailboxID
+	out.MailboxID, out.MoveLost = numbers.MailboxID, numbers.MoveLost
 	out.Place = placed(record.Place, numbers.Place, record.LogID)
 	var others *mailrules.Position
 	if numbers.OthersPlace != (mailrules.Position{}) {
