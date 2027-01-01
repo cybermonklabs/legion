@@ -50,6 +50,8 @@ func (publishOnly) PublishStoredAsync(subject string, _ contracts.Envelope, _ st
 	return answered(fmt.Errorf("test publisher serves no stored publish (to %q)", subject))
 }
 
+func (publishOnly) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
+
 func (publishOnly) Probe(time.Duration) error { return nil }
 
 func (publishOnly) Connected() bool { return true }

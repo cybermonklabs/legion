@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -22,9 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // shortBound is the bound a row that reads past it gives the proxy in place of
@@ -345,23 +348,28 @@ func TestAHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	countedOnceAs(t, registry, hold.CodeUncheckable, "failed", "cancelled")
 }
 
-// rigCarriedCall is the connection and the pair of a call the proxy carries for the rig's grant.
-func rigCarriedCall(grant requests.AirlockConnection) (connInfo, pair) {
-	return connInfo{password: workerPlaceholder, grant: grant}, pair{name: workerName, slot: requests.SlotValue}
-}
-
-// checkInBackground runs one watch read of the rig's grant for a call it carries, and that call's
-// check against the reading, on a goroutine of its own, as a grant's watch does (watchGrant), and
-// answers the channel the check's answer arrives on. watch is the context of the grant's watch,
-// which the end of the grant's last call ends.
-func checkInBackground(s *Server, watch context.Context, grant requests.AirlockConnection) <-chan *cutCall {
+// checkInBackground makes one reading of grant, the rig's, for a call it carries, as the grant's watch
+// makes one (readWatched), on a goroutine of its own, and answers the channel that what the reading
+// ended the call with arrives on, nil for nothing. ctx is what its connection read and its question on
+// the hold run on.
+func checkInBackground(t *testing.T, s *Server, ctx context.Context, grant requests.AirlockConnection) <-chan *cutCall {
+	t.Helper()
+	call, _, _ := joinedCall(t, s, grant, grant, pair{name: workerName, slot: requests.SlotValue}, workerPlaceholder, "", func(*cutCall) {})
 	done := make(chan *cutCall, 1)
-	info, chosen := rigCarriedCall(grant)
 	go func() {
-		reading := s.readCarried(watch, info.password, grant.Operator, true)
-		done <- s.carryRefusal(s.clock.Now(), info, chosen, reading, reading)
+		s.readWatched(ctx, ctx, call.presented, s.carried.begin(s.clock.Now()), grant.Operator)
+		done <- whyEnded(s, call)
 	}()
 	return done
+}
+
+// watchBound is the bound of one reading of the watch on fake (watchGrant), and the move of fake past
+// it.
+func watchBound(t *testing.T, fake *clocktest.Fake) (ctx context.Context, pass func()) {
+	t.Helper()
+	ctx, end := fake.WithTimeout(t.Context(), watchReadBound)
+	t.Cleanup(end)
+	return ctx, func() { fake.Advance(watchReadBound) }
 }
 
 // TestACarriedCallsCheckWhoseCallEndedWritesNoError: a watch read for a carried call whose
@@ -377,7 +385,7 @@ func TestACarriedCallsCheckWhoseCallEndedWritesNoError(t *testing.T) {
 	s := New(Options{Grants: grants, Log: slog.New(logs)})
 	watch, end := context.WithCancel(t.Context())
 	defer end()
-	done := checkInBackground(s, watch, testConnection())
+	done := checkInBackground(t, s, watch, testConnection())
 	testwait.Receive(t, "the check's connection read to start", grants.stalled)
 	end()
 	if cut := testwait.Receive(t, "the check to return", done); cut != nil {
@@ -388,22 +396,334 @@ func TestACarriedCallsCheckWhoseCallEndedWritesNoError(t *testing.T) {
 }
 
 // TestACarriedCallsCheckPastItsBoundWritesItsError: a watch read for a carried call whose
-// connection read outlasts the read's own bound returns, though the watch goes on, ends nothing,
-// and writes the read's ERROR line, naming the read and the bound's end, and no caller-ended line.
+// connection read outlasts watchReadBound on the proxy's clock returns, though the watch goes on,
+// ends nothing, and writes the read's ERROR line, naming the read and the bound's end, and no
+// caller-ended line.
 //
-// The control: readCarried reading on the watch's own context, with no bound; the read never
+// The control: readWatched reading on the watch's own context, with no bound; the read never
 // returns, and the row fails at the shared wait.
 // If this test fails because it is brittle, delete it.
 func TestACarriedCallsCheckPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
 	grants := newStalledGrants(0)
 	logs := newLogCapture()
-	s := New(Options{Grants: grants, Log: slog.New(logs)})
-	s.grantReadBound = shortBound
-	if cut := testwait.Receive(t, "the check to return at its bound", checkInBackground(s, t.Context(), testConnection())); cut != nil {
+	fake := fakeClock()
+	s := New(Options{Grants: grants, Clock: fake, Log: slog.New(logs)})
+	ctx, pass := watchBound(t, fake)
+	done := checkInBackground(t, s, ctx, testConnection())
+	testwait.Receive(t, "the check's connection read to start", grants.stalled)
+	pass()
+	if cut := testwait.Receive(t, "the check to return at its bound", done); cut != nil {
 		t.Fatalf("the check whose read outlasted its bound cut the call with %+v; want nothing", cut)
 	}
 	wantOneLine(t, lineOf(t, logs, grantReadCallerEnded, grantReadFailed), grantReadFailed, slog.LevelError, context.DeadlineExceeded, "read", "connection")
+}
+
+// timedCut is what the watch ended a call with, and when by the proxy's clock.
+type timedCut struct {
+	cut *cutCall
+	at  time.Time
+}
+
+// heldPersonsCall has a call of holdPerson's grant, heldConnection, join the watch of s now, and
+// answers the channel its end arrives on.
+func heldPersonsCall(t *testing.T, s *Server, clk *clocktest.Fake) <-chan timedCut {
+	t.Helper()
+	cuts := make(chan timedCut, 1)
+	joinedCall(t, s, heldConnection(), heldConnection(), pair{name: workerName, slot: requests.SlotValue}, workerPlaceholder, "",
+		func(cut *cutCall) { cuts <- timedCut{cut, clk.Now()} })
+	return cuts
+}
+
+// heldBy fails t unless the watch ends the call of cuts for the hold by deadline.
+func heldBy(t *testing.T, cuts <-chan timedCut, deadline time.Time) {
+	t.Helper()
+	got := testwait.Receive(t, "the held person's call to be ended", cuts)
+	if got.cut.status != http.StatusForbidden || got.cut.code != hold.CodeHeld || got.at.After(deadline) {
+		t.Fatalf("the call was ended %s after its deadline with %+v; want 403 %s by it", got.at.Sub(deadline), got.cut, hold.CodeHeld)
+	}
+}
+
+// servedGate is a hold gate on clk over dispatch, asked through transport, which serves holdPerson
+// now, and its client.
+func servedGate(t *testing.T, clk *clocktest.Fake, dispatch *projectaccesstest.Server, transport http.RoundTripper, keep func(*projectaccess.Client)) *hold.Gate {
+	t.Helper()
+	client := projectaccess.New(dispatch.URL, dispatch.Account, &http.Client{Transport: transport})
+	client.UseClock(clk.Now)
+	keep(client)
+	gate := hold.New(hold.Config{Access: client, Now: clk.Now, Clock: clk, AskTimeout: holdAsk})
+	if got := gate.Decide(t.Context(), holdPerson); got.Kind != hold.Served {
+		t.Fatalf("before the hold: verdict = %+v, want served", got)
+	}
+	return gate
+}
+
+// holdAsk is how long a question of these tests on the hold may take.
+const holdAsk = 3 * time.Second
+
+func notKept(*projectaccess.Client) {}
+
+// TestACarriedCallCutsAHeldPersonBeforeSlowGrantReads: the watch asks the hold of a carried call's
+// person beside its other reads, so a person whom Dispatch holds loses the call one interval and one
+// reading after the broker's answer in memory has run out, while the connection read of that reading
+// stalls, and while another request holds the lock of the grant's values.
+//
+// The controls: service-end-watch-hold-after-connection, the hold asked after the connection read,
+// and the first row is never asked; service-end-watch-waits-for-values, the values read before the
+// reading ends, and the second row's watch makes no second reading.
+func TestACarriedCallCutsAHeldPersonBeforeSlowGrantReads(t *testing.T) {
+	t.Parallel()
+	t.Run("held before the wake", heldBeforeGrantReads)
+	t.Run("another call is already reading values", heldDuringAnotherValuesRead)
+}
+
+func heldBeforeGrantReads(t *testing.T) {
+	asked := time.Now()
+	expires := asked.Add(projectaccess.CacheTTL)
+	clk := clocktest.New(asked)
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{holdPerson: projectaccess.MemberFull})
+	askedAgain, releaseAnswer := make(chan struct{}), make(chan struct{})
+	gate := servedGate(t, clk, dispatch, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+		if !clk.Now().Before(expires) {
+			close(askedAgain)
+			select {
+			case <-releaseAnswer:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	}), notKept)
+	clk.Set(expires)
+	s := New(Options{Grants: newStalledGrants(0), Hold: gate, Clock: clk})
+	cuts := heldPersonsCall(t, s, clk)
+	wake := expires.Add(watchInterval)
+	clk.AwaitArmedAt(t, "the first watch after the answer in memory has run out", wake)
+	dispatch.SetHeld(holdPerson, true)
+	clk.Set(wake)
+	testwait.Receive(t, "the watch to ask whether the person is held", askedAgain)
+	clk.Set(wake.Add(2 * time.Second))
+	close(releaseAnswer)
+	heldBy(t, cuts, wake.Add(watchReadBound))
+}
+
+// stalledValueGrants is a fake grant source whose values reads wait until their context ends.
+// reading closes as the first begins, and watcher at the third look at the policy's version: a
+// request's read takes the first two.
+type stalledValueGrants struct {
+	*fakeGrants
+	reading chan struct{}
+	watcher chan struct{}
+	checks  atomic.Int32
+	once    sync.Once
+}
+
+func (g *stalledValueGrants) PolicyVersion() string {
+	if g.checks.Add(1) == 3 {
+		close(g.watcher)
+	}
+	return g.fakeGrants.PolicyVersion()
+}
+
+func (g *stalledValueGrants) AirlockValues(ctx context.Context, _ string) (map[string]requests.AirlockSecret, string, error) {
+	g.once.Do(func() { close(g.reading) })
+	<-ctx.Done()
+	return nil, "", ctx.Err()
+}
+
+func heldDuringAnotherValuesRead(t *testing.T) {
+	asked := time.Now()
+	expires := asked.Add(projectaccess.CacheTTL)
+	clk := clocktest.New(asked)
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{holdPerson: projectaccess.MemberFull})
+	gate := servedGate(t, clk, dispatch, http.DefaultTransport, notKept)
+
+	grants := &stalledValueGrants{fakeGrants: newFakeGrants(), reading: make(chan struct{}), watcher: make(chan struct{})}
+	grants.setConnection(workerPlaceholder, heldConnection())
+	s := New(Options{Grants: grants, Hold: gate, Clock: clk})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = s.valuesFor(ctx, heldConnection())
+	}()
+	defer func() { cancel(); <-done }()
+	testwait.Receive(t, "a request's read of the values to stall while it holds their lock", grants.reading)
+
+	wake := expires.Add(-time.Millisecond)
+	clk.Set(wake.Add(-watchInterval))
+	cuts := heldPersonsCall(t, s, clk)
+	clk.AwaitArmedAt(t, "the watch just before the answer in memory runs out", wake)
+	clk.Set(wake)
+	testwait.Receive(t, "that watch to reach the busy values", grants.watcher)
+
+	dispatch.SetHeld(holdPerson, true)
+	clk.Set(wake.Add(watchInterval))
+	heldBy(t, cuts, expires.Add(watchInterval+watchReadBound))
+}
+
+// watchValueGrants is a fake grant source whose values reads wait for release where they are
+// detached, whatever becomes of their context, and else until that ends.
+type watchValueGrants struct {
+	*fakeGrants
+	detached bool
+	started  chan struct{}
+	release  chan struct{}
+	reads    atomic.Int32
+}
+
+func (g *watchValueGrants) AirlockValues(ctx context.Context, id string) (map[string]requests.AirlockSecret, string, error) {
+	if g.reads.Add(1) == 1 {
+		close(g.started)
+	}
+	if g.detached {
+		<-g.release
+		return g.fakeGrants.AirlockValues(context.WithoutCancel(ctx), id)
+	}
+	<-ctx.Done()
+	return nil, "", ctx.Err()
+}
+
+// TestACarriedCallsOwnValueReadDoesNotDelayTheHoldCut: the watch's own read of the values, which can
+// outlast every bound, holds up no later question on the hold, and no second read of the values
+// starts beside it.
+//
+// The control: service-end-watch-waits-for-values, whose watch makes no reading while that one runs.
+func TestACarriedCallsOwnValueReadDoesNotDelayTheHoldCut(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		detached bool
+	}{
+		{"the read honours its deadline", false},
+		{"the read ignores its deadline", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			asked := time.Now()
+			expires := asked.Add(projectaccess.CacheTTL)
+			clk := clocktest.New(asked)
+			dispatch := projectaccesstest.NewServer(t, nil, map[string]string{holdPerson: projectaccess.MemberFull})
+			gate := servedGate(t, clk, dispatch, http.DefaultTransport, notKept)
+			grants := &watchValueGrants{fakeGrants: newFakeGrants(), detached: row.detached, started: make(chan struct{}), release: make(chan struct{})}
+			defer close(grants.release)
+			grants.setConnection(workerPlaceholder, heldConnection())
+			s := New(Options{Grants: grants, Hold: gate, Clock: clk})
+			wake := expires.Add(-time.Millisecond)
+			clk.Set(wake.Add(-watchInterval))
+			cuts := heldPersonsCall(t, s, clk)
+			clk.AwaitArmedAt(t, "the last watch before the answer in memory runs out", wake)
+			clk.Set(wake)
+			testwait.Receive(t, "the watch's own read of the values to start", grants.started)
+			dispatch.SetHeld(holdPerson, true)
+			clk.Set(wake.Add(watchInterval))
+			heldBy(t, cuts, expires.Add(watchInterval+watchReadBound))
+			if reads := grants.reads.Load(); reads != 1 {
+				t.Fatalf("the watch read the values %d times while the first read ran; want that one alone", reads)
+			}
+		})
+	}
+}
+
+// TestACarriedCallCutsForATimelyReplyToAnOlderAsk: somebody else's question on the person is on its
+// way to Dispatch when the watch wakes. The watch goes by the broker's kept answer meanwhile, and ends
+// the call at its next reading by the reply, which it finds without a question of its own, also where
+// the reply came too late for the one who asked. Without a reply, nothing ends the call.
+//
+// The control: an interval of thirteen seconds, whose next reading comes after the call's deadline.
+func TestACarriedCallCutsForATimelyReplyToAnOlderAsk(t *testing.T) {
+	t.Run("timely held reply", func(t *testing.T) { carriedCallWithOlderAsk(t, holdAsk-100*time.Millisecond) })
+	t.Run("no reply by the older ask's deadline", func(t *testing.T) { carriedCallWithOlderAsk(t, 0) })
+	t.Run("a late held reply is saved for the next check", func(t *testing.T) { carriedCallWithOlderAsk(t, holdAsk+time.Second) })
+}
+
+// carriedCallWithOlderAsk is one row: the older question is asked at R+54.3s, the watch wakes at
+// R+56.49s, and the reply, where replyAfter is not 0, comes replyAfter after the question.
+func carriedCallWithOlderAsk(t *testing.T, replyAfter time.Duration) {
+	t.Helper()
+	refresh := time.Now()
+	start := refresh.Add(54*time.Second + 300*time.Millisecond)
+	wake := refresh.Add(56*time.Second + 490*time.Millisecond)
+	clk := clocktest.New(refresh.Add(15*time.Second - time.Millisecond))
+
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{holdPerson: projectaccess.MemberFull})
+	asked, release := make(chan struct{}), make(chan struct{})
+	reply := sync.OnceFunc(func() { close(release) })
+	defer reply()
+	var asks atomic.Int32
+	st := storetest.Open(t)
+	gate := servedGate(t, clk, dispatch, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+		if asks.Add(1) == 2 {
+			close(asked)
+			select {
+			case <-release:
+				if replyAfter == 0 {
+					return nil, context.DeadlineExceeded
+				}
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	}), func(client *projectaccess.Client) { client.Keep(st, slog.New(slog.DiscardHandler), nil) })
+	testwait.Until(t, "the not-held answer to be kept", func() (struct{}, bool) {
+		kept, found, err := st.PersonStanding(t.Context(), holdPerson)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return struct{}{}, found && !kept.Held
+	})
+
+	clk.Set(wake.Add(-watchInterval))
+	grants := newFakeGrants()
+	grants.setConnection(workerPlaceholder, heldConnection())
+	s := New(Options{Grants: grants, Hold: gate, Clock: clk})
+	cuts := heldPersonsCall(t, s, clk)
+	clk.AwaitArmedAt(t, "the watch at R+56.49s", wake)
+	clk.Set(start)
+	first := make(chan hold.Verdict, 1)
+	go func() { first <- gate.Decide(t.Context(), holdPerson) }()
+	testwait.Receive(t, "the older question to reach Dispatch", asked)
+
+	clk.Set(wake)
+	next := wake.Add(watchInterval)
+	clk.AwaitArmedAt(t, "the watch to arm its next reading", next)
+	if replyAfter == 0 || replyAfter > holdAsk {
+		clk.Set(start.Add(holdAsk))
+		if got := testwait.Receive(t, "the older question to fall back to the kept answer", first); got.Kind != hold.Served {
+			t.Fatalf("the unanswered question gave %+v; want the kept answer, served", got)
+		}
+	}
+	if replyAfter == 0 {
+		clk.Set(next)
+		testwait.Until(t, "the readings without a reply to end", func() (struct{}, bool) {
+			return struct{}{}, watchHasRead(s, testGrantID, clk)
+		})
+		select {
+		case got := <-cuts:
+			t.Fatalf("the watch ended the call on a question without a reply: %+v", got.cut)
+		default:
+		}
+		return
+	}
+	clk.Set(start.Add(replyAfter))
+	dispatch.SetHeld(holdPerson, true)
+	reply()
+	testwait.Until(t, "the held reply to be kept", func() (struct{}, bool) {
+		kept, found, err := st.PersonStanding(t.Context(), holdPerson)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return struct{}{}, found && kept.Held
+	})
+	if replyAfter < holdAsk {
+		if got := testwait.Receive(t, "the older question to take its reply", first); got.Kind != hold.Held {
+			t.Fatalf("the older question gave %+v; want held, by the reply that came in its time", got)
+		}
+	}
+	clk.Set(next)
+	heldBy(t, cuts, refresh.Add(61*time.Second))
+	if n := asks.Load(); n != 2 {
+		t.Fatalf("Dispatch was asked %d times; want the first question and the older one alone", n)
+	}
 }
 
 // TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError: the hold check of a watch read for
@@ -432,22 +752,26 @@ func TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError(t *testing.T) {
 }
 
 // TestACarriedCallsHoldCheckPastItsBoundWritesItsError: a watch read for a carried call whose hold
-// check outlasts the read's own bound returns, leaves the call to the checks after it, which carry
-// it, and writes holdUnreadable at ERROR, naming the person and the bound's end, and no
+// check outlasts watchReadBound on the proxy's clock returns, leaves the call to the other checks,
+// which carry it, and writes holdUnreadable at ERROR, naming the person and the bound's end, and no
 // caller-ended line.
 //
-// The control: readCarried asking the hold on the watch's own context, with no bound; the read
+// The control: readWatched asking the hold on the watch's own context, with no bound; the read
 // never returns, and the row fails at the shared wait.
 // If this test fails because it is brittle, delete it.
 func TestACarriedCallsHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
-	gate, _ := stalledHold(t)
+	gate, keeper := stalledHold(t)
 	grants := newFakeGrants()
 	grants.setConnection(workerPlaceholder, heldConnection())
 	logs := newLogCapture()
-	s := New(Options{Grants: grants, Hold: gate, Log: slog.New(logs)})
-	s.grantReadBound = shortBound
-	if cut := testwait.Receive(t, "the check to return at its bound", checkInBackground(s, t.Context(), heldConnection())); cut != nil {
+	fake := fakeClock()
+	s := New(Options{Grants: grants, Hold: gate, Clock: fake, Log: slog.New(logs)})
+	ctx, pass := watchBound(t, fake)
+	done := checkInBackground(t, s, ctx, heldConnection())
+	testwait.Receive(t, "the hold check to start", keeper.stalled)
+	pass()
+	if cut := testwait.Receive(t, "the check to return at its bound", done); cut != nil {
 		t.Fatalf("the check whose hold check outlasted its bound cut the call with %+v; want nothing", cut)
 	}
 	wantOneLine(t, lineOf(t, logs, holdCallerEnded, holdUnreadable), holdUnreadable, slog.LevelError, context.DeadlineExceeded, "person", holdPerson)

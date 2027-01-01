@@ -1342,7 +1342,8 @@ them with its own traded token, never with the file's. Nor may a personal token 
 that now acts for another person: when a secrets-broker token proves a session, Dispatch records whose it is
 (`session_owners`), and a request that names one in its body's `actor`, its `session` parameter or,
 under the person scope, a follower or subscriber route's path is `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `server.go`). The owner's own
-token names it from any machine. The shared token and a service token name no person, so this rule
+token names it from any machine. No personal token may name a Legion daemon's session, its owner's included.
+The shared token and a service token name no person, so this rule
 does not judge them. `dispatch whoami` in a Claude Code pane tells a shared
 token from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`
@@ -2419,13 +2420,17 @@ followed.
 
 A pane's `LEGION_STATE_DIR` points to `<state_dir>/panes`, where the pane user can write attribution files.
 A pane carries the pane user's `HOME`, `USER` and `LOGNAME`, and none of the daemon account's own
-names: `TMPDIR`, `MAIL`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK` and every `XDG_*` are
-dropped, since each names a resource of the daemon's user that the pane user cannot use.
-`pane_env` may set `MAIL`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK` and any `XDG_*` name for
-the pane user, but not `TMPDIR`: the dynamic linker drops `TMPDIR` from the environment of the
-pane's own `sudo`, a set-user-ID program, before sudo runs, so no value written there reaches a
-pane, and the boot and `legion config check` refuse it as a name sudo dropped.
-A pane with no `TMPDIR` makes its temporary files under `/tmp`.
+names: `TMPDIR`, `MAIL`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GOCACHE`, `GOMODCACHE`,
+`BUN_INSTALL_CACHE_DIR` and every `XDG_*` are dropped, since each names a resource of the
+daemon's user that the pane user cannot use.
+`pane_env` may set `MAIL`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GOCACHE`, `GOMODCACHE`,
+`BUN_INSTALL_CACHE_DIR` and any `XDG_*` name for the pane user, but not `TMPDIR`: the dynamic
+linker drops `TMPDIR` from the environment of the pane's own `sudo`, a set-user-ID program,
+before sudo runs, so no value written there reaches a pane, and the boot and
+`legion config check` refuse it as a name sudo dropped.
+A pane with no `TMPDIR` makes its temporary files under `/tmp`, and one with none of the three
+cache names keeps Go's and bun's caches under the pane user's own home, where each puts them by
+default; an operator who shares a cache among panes names it in `pane_env`.
 It may set none of `HOME`, `USER` and `LOGNAME` while `pane_user` is set, and the boot and
 `legion config check` refuse each as a name the runtime sets on every pane itself: the pane's
 own `sudo -H -u` gives its process the account's three whatever `pane_env` says, so a value
