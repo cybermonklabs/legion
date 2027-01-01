@@ -341,6 +341,28 @@ func TestAPreparationTakesTheBoundsOfItsCost(t *testing.T) {
 	}
 }
 
+func TestTheCampaignMarksAReadyCopyAlone(t *testing.T) {
+	t.Parallel()
+	for name, outcomes := range map[string]map[string][]string{"ready": nil, "failed": {tableCopyPrepared: {"job-fails"}}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, outcomes)
+			tc.cluster.crashWhen = func(st *campaignState) bool {
+				return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.State == jobCreating })
+			}
+			err := tc.run(tc.start...)
+			st := tc.stateNow()
+			cp, want := st.Dumps[0].Copies[0], ""
+			if name == "ready" {
+				want = fmt.Sprintf("%s %.2f", cp.Instance, st.CopyHourUSD[cp.Key])
+			}
+			if got := tc.cluster.jobs[cp.Job].ready; got != want || (cp.Instance != "") != (name == "ready") {
+				t.Errorf("the %s copy's Job is marked %q on the instance %q, want %q; the campaign ended with %v", name, got, cp.Instance, want, err)
+			}
+		})
+	}
+}
+
 func TestCampaignKeepsOneCopyAlone(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, nil)

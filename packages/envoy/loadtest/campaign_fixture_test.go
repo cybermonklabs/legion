@@ -587,6 +587,11 @@ func (f *fakeCampaignCluster) Paused(_ context.Context, name string) (bool, erro
 	return f.paused(f.jobs[name]), nil
 }
 
+func (f *fakeCampaignCluster) MarkReady(_ context.Context, name, instance string, hourUSD float64) error {
+	f.jobs[name].ready = fmt.Sprintf("%s %.2f", instance, hourUSD)
+	return nil
+}
+
 func (f *fakeCampaignCluster) Resume(_ context.Context, name string) error {
 	f.holds("a resume", name, func(j *campaignJob) bool { return j.ResumeAsked })
 	if !f.paused(f.jobs[name]) {
@@ -920,6 +925,7 @@ type fakeCampaignJob struct {
 	swapPolls   int
 	swapEnded   string
 	fetchedOnce bool
+	ready       string
 }
 
 func (j *fakeCampaignJob) claim() (float64, int) {
