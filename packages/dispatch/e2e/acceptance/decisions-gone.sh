@@ -296,7 +296,7 @@ statement_end_line() {
 }
 
 query_key_line() {
-  local rest="$1" key="(queryKey: |QueryData(<[A-Za-z]+>)?\\()\\[${quoted_word}, "
+  local rest="$1" key="(queryKey: |QueryData(<[A-Za-z]+>)?\\()\\[${quoted_word}(, |\\])"
   [[ "$rest" =~ $key ]] || return 1
   while [[ "$rest" =~ $key ]]; do
     rest="${rest/"${BASH_REMATCH[0]}"/}"
