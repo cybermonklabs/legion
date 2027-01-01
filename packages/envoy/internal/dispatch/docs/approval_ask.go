@@ -2,6 +2,8 @@ package docs
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -76,4 +78,29 @@ func lockedAsks(ctx context.Context, tx pgx.Tx, artifactID string) (*asks.Unsent
 
 func appendAskEvent(ctx context.Context, tx pgx.Tx, broker *events.Broker, event *asks.Event) error {
 	return write(ctx, tx, func(b *store.WriteBatch) error { return event.Append(b, broker, eventSink(ctx)) })
+}
+
+// LockApprovalVersion holds the document's room lock through transaction end and
+// checks that the named version is still the latest with no later stored content edits.
+func LockApprovalVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int) (bool, error) {
+	if err := LockDocumentRoom(ctx, tx, artifactID); err != nil {
+		return false, err
+	}
+	var current int
+	var cursor int64
+	err := tx.QueryRow(ctx, `
+		select number, doc_update_version from artifact_versions
+		where artifact_id = $1 order by number desc limit 1
+	`, artifactID).Scan(&current, &cursor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the current approval version: %w", err)
+	}
+	if current != version {
+		return false, nil
+	}
+	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, cursor)
+	return !changed, err
 }
