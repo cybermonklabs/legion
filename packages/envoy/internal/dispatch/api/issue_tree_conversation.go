@@ -139,20 +139,35 @@ func addFailedMentions(ctx context.Context, tx pgx.Tx, nodes []displaymodel.Issu
 		return err
 	}
 	viewer, _ := core.ViewerFrom(ctx)
-	failed := map[string][]model.CommentDelivery{}
+	var attempts []model.CommentDelivery
 	for rows.Next() {
 		attempt, err := conversationkit.ScanCommentDelivery(rows)
 		if err != nil {
 			rows.Close()
 			return err
 		}
-		if access.ReadsDelivery(viewer, attempt.Target, core.Deref(attempt.SessionID)) {
-			failed[attempt.CommentID] = append(failed[attempt.CommentID], attempt)
-		}
+		attempts = append(attempts, attempt)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	refusals := make([]core.RoleAttempt, 0, len(attempts))
+	for _, attempt := range attempts {
+		if attempt.SessionID == nil {
+			refusals = append(refusals, core.RoleAttempt{Post: attempt.CommentID, Target: attempt.Target, Attempt: attempt.Attempt})
+		}
+	}
+	refused, err := core.StoredRefusals(ctx, tx, []model.Viewer{viewer}, refusals)
+	if err != nil {
+		return err
+	}
+	failed := map[string][]model.CommentDelivery{}
+	for _, attempt := range attempts {
+		reads := access.ReadsDelivery(viewer, attempt.Target, core.Deref(attempt.SessionID))
+		if reads || refused(core.RoleAttempt{Post: attempt.CommentID, Target: attempt.Target, Attempt: attempt.Attempt}) {
+			failed[attempt.CommentID] = append(failed[attempt.CommentID], attempt)
+		}
 	}
 	var timed []conversationkit.FailedAttempt
 	for index := range nodes {

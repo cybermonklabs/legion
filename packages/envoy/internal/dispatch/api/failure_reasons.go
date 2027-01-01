@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func answerTypes(route core.ApiRoute) map[reflect.Type]bool {
@@ -80,13 +81,23 @@ func (s *server) withoutHiddenDeliveries(ctx context.Context, header http.Header
 	}
 	ctx = asof.WithoutCut(ctx)
 	untargeted := readMessageTargets(ctx, s.Database(), readers, attempts)
-	waits := func(attempt answeredAttempt) bool {
+	untold := func(attempt answeredAttempt) bool {
 		return attempt.untargeted() || slices.ContainsFunc(readers, func(reader model.Viewer) bool {
 			return !access.ReadsDelivery(reader, attempt.target, attempt.session)
 		})
 	}
+	var failed []core.RoleAttempt
+	for _, attempt := range attempts {
+		if untold(attempt) && attempt.refused() {
+			failed = append(failed, attempt.roleAttempt())
+		}
+	}
+	refused, unchecked := core.StoredRefusals(ctx, s.Database(), readers, failed)
+	waits := func(attempt answeredAttempt) bool {
+		return untold(attempt) && !(attempt.refused() && refused(attempt.roleAttempt()))
+	}
 	hidesReasons, unasked := s.hiddenReasons(ctx, readers, slices.DeleteFunc(slices.Clone(attempts), waits))
-	if err := errors.Join(unread, untargeted, unasked); err != nil {
+	if err := errors.Join(unread, untargeted, unchecked, unasked); err != nil {
 		s.Log().WarnContext(ctx, "dispatch: an answer leaves without what became of its deliveries, since it could not be read which agents or which roles its caller sees",
 			append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 		header.Del("ETag")
@@ -155,6 +166,8 @@ const hiddenReasonJSON = `"` + contracts.HiddenDeliveryCause + `"`
 // of its message as long as its target is not read.
 type answeredAttempt struct {
 	session, target, message string
+	post, state, failure     string
+	number                   int
 	span                     jsonSpan
 	reasons                  []jsonSpan
 }
@@ -163,6 +176,16 @@ type jsonSpan struct{ start, end int }
 
 func (attempt answeredAttempt) untargeted() bool {
 	return attempt.target == "" && attempt.message != ""
+}
+
+func (attempt answeredAttempt) refused() bool {
+	role, routed := strings.CutPrefix(attempt.target, "role:")
+	return routed && attempt.post != "" && attempt.session == "" && attempt.state == model.DeliveryStateFailed &&
+		attempt.failure == listenerwire.NoRoleHolderError(role)
+}
+
+func (attempt answeredAttempt) roleAttempt() core.RoleAttempt {
+	return core.RoleAttempt{Post: attempt.post, Target: attempt.target, Attempt: attempt.number}
 }
 
 func (attempt answeredAttempt) agent() string {
@@ -258,21 +281,29 @@ func (r *attemptReader) object() error {
 		}
 		switch name.String() {
 		case "attempt":
-			attempt, err = true, r.decoder.SkipValue()
+			attempt = true
+			own.number, err = r.number()
 		case "envelope_id":
 			envelope, err = true, r.decoder.SkipValue()
 		case "delivery":
 			mode, err = true, r.decoder.SkipValue()
 		case "id":
 			id, err = r.text()
+		case "comment_id":
+			own.post, err = r.text()
 		case "message_id":
 			own.message, err = r.text()
+			own.post = own.message
 		case "session_id":
 			own.session, err = r.text()
+		case "state":
+			own.state, err = r.text()
 		case "target":
 			own.target, err = r.text()
-		case "error", "resolve_error":
-			err = r.reason(&own)
+		case "error":
+			own.failure, err = r.reason(&own)
+		case "resolve_error":
+			_, err = r.reason(&own)
 		default:
 			err = r.value()
 		}
@@ -307,17 +338,33 @@ func (r *attemptReader) text() (string, error) {
 	return token.String(), nil
 }
 
-func (r *attemptReader) reason(of *answeredAttempt) error {
+func (r *attemptReader) number() (int, error) {
+	if r.decoder.PeekKind() != '0' {
+		return 0, r.decoder.SkipValue()
+	}
+	token, err := r.decoder.ReadToken()
+	if err != nil {
+		return 0, err
+	}
+	number, err := token.Int()
+	return int(number), err
+}
+
+func (r *attemptReader) reason(of *answeredAttempt) (string, error) {
 	if r.decoder.PeekKind() != '"' {
-		return r.value()
+		return "", r.value()
 	}
 	text, err := r.decoder.ReadValue()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(text) > len(`""`) && string(text) != hiddenReasonJSON {
 		end := int(r.decoder.InputOffset())
 		of.reasons = append(of.reasons, jsonSpan{start: end - len(text), end: end})
 	}
-	return nil
+	var said string
+	if json.Unmarshal(text, &said) != nil {
+		return "", nil
+	}
+	return said, nil
 }

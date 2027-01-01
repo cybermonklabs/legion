@@ -455,6 +455,15 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		}
 	}
 	hides, err := s.HiddenAgents(ctx, viewer, agents)
+	var failed []RoleAttempt
+	for _, item := range gathered {
+		for _, attempt := range item.Attempts {
+			if attempt.SessionID == nil && attempt.State == model.DeliveryStateFailed {
+				failed = append(failed, RoleAttempt{Post: attempt.ItemID, Target: attempt.Target, Attempt: attempt.Attempt})
+			}
+		}
+	}
+	refused, unread := StoredRefusals(ctx, s.Database(), []model.Viewer{viewer}, failed)
 	shown := make([]gatheredRecipient, 0, len(gathered))
 	for _, item := range gathered {
 		untold := func(session *string) bool {
@@ -475,7 +484,7 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		}
 		for index := range item.Attempts {
 			attempt := &item.Attempts[index]
-			if untold(attempt.SessionID) {
+			if untold(attempt.SessionID) && !refused(RoleAttempt{Post: attempt.ItemID, Target: attempt.Target, Attempt: attempt.Attempt}) {
 				attempt.State, attempt.Kept = model.DeliveryStateQueued, true
 			}
 			if unnamed(attempt.SessionID) {
@@ -484,7 +493,7 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		}
 		shown = append(shown, item)
 	}
-	return shown, err
+	return shown, errors.Join(err, unread)
 }
 
 var inboxRecipientPersonQuery = `select a.person from ` + askrows.Judged(askrows.ID, askrows.Person, askrows.Open, askrows.IssueOpen) + ` a
