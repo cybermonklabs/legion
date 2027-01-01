@@ -204,6 +204,9 @@ func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID st
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if err := w.readOrderForMovedBlockers(ctx); err != nil {
+		return intake.Result{}, err
+	}
 	if work.PromoteMember {
 		return intake.ApplyFact(ctx, w.pool, owedPassSource, eventID, fact, w.handlers...)
 	}

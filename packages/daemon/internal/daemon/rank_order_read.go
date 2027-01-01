@@ -2,122 +2,113 @@ package daemon
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-const defaultRankOrderWait = 4 * time.Second
-
-type orderNeed int
-
-const (
-	orderUnneeded orderNeed = iota
-	orderWanted
-	orderRequired
-)
-
-func orderNeedOf(hint intake.IssueHint) orderNeed {
-	switch hint.Kind {
-	case report.TaskDependencyChangedEvent, "plan.recorded", "pull_request.finalized", "issue.pull_request_attribution_changed":
-		return orderRequired
-	}
-	if hint.Kind == "issue.closed" || hint.Lifecycle || hint.Blockers {
-		return orderWanted
-	}
-	return orderUnneeded
-}
-
-func (q *taskIssueQueue) readOrderFor(ctx context.Context, issue string, need orderNeed) error {
-	if need == orderUnneeded || q.work.admission == nil {
-		return nil
-	}
-	life := ctx
-	if q.life != nil {
-		life = pg.Worker(q.life, pg.ClassFacts)
-	}
-	read := q.orders.join(life, q.work.readRankOrder)
-	if need == orderRequired {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-read.done:
-			return read.err
-		}
-	}
-	limit := q.work.rankReadClock().NewTimer(q.rankOrderWait)
-	defer limit.Stop()
-	var err error
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-read.done:
-		err = read.err
-	case <-limit.C():
-		err = fmt.Errorf("no answer from Dispatch within %s", q.rankOrderWait)
-	}
-	if err != nil && ctx.Err() == nil {
-		q.work.log.Warn("could not read Dispatch's committed order before an issue event, so the event is applied with the order the daemon has",
-			"issue", issue, "error", err)
-	}
-	return ctx.Err()
-}
-
-type orderRead struct {
-	done chan struct{}
-	err  error
-}
+var errOrderLate = errors.New("Dispatch did not give the order in time")
 
 type orderReads struct {
-	mu      sync.Mutex
-	work    sync.WaitGroup
-	closed  bool
-	running bool
-	next    *orderRead
+	work  *workflowRuntime
+	limit time.Duration
+	gate  sharedGate
+
+	mu     sync.Mutex
+	closed bool
+	onTime context.Context
+	late   context.CancelFunc
+	again  sync.WaitGroup
 }
 
-func (r *orderReads) join(life context.Context, load func(context.Context) error) *orderRead {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed {
-		ended := &orderRead{done: make(chan struct{}), err: context.Canceled}
-		close(ended.done)
-		return ended
-	}
-	if r.next == nil {
-		r.next = &orderRead{done: make(chan struct{})}
-	}
-	joined := r.next
-	if !r.running {
-		r.running = true
-		r.work.Go(func() { r.run(life, load) })
-	}
-	return joined
+func newOrderReads(w *workflowRuntime, ackWait time.Duration) *orderReads {
+	o := &orderReads{work: w, limit: ackWait * 4 / 5}
+	o.onTime, o.late = context.WithCancel(context.Background())
+	o.gate.gate = func(ctx context.Context) error { return w.readRankOrder(pg.Worker(ctx, pg.ClassFacts)) }
+	return o
 }
 
-func (r *orderReads) run(life context.Context, load func(context.Context) error) {
-	for {
-		r.mu.Lock()
-		current := r.next
-		r.next = nil
-		r.running = current != nil
-		r.mu.Unlock()
-		if current == nil {
+func (o *orderReads) readBefore(ctx context.Context, issues ...string) {
+	if o == nil || len(issues) == 0 {
+		return
+	}
+	if err := o.read(ctx); err != nil && ctx.Err() == nil {
+		o.work.log.Warn("could not read Dispatch's committed order before a change that can free a slot or move the line, so the daemon goes by the order it has",
+			"issue", strings.Join(issues, ","), "error", err)
+	}
+}
+
+func (o *orderReads) read(ctx context.Context) error {
+	o.mu.Lock()
+	onTime := o.onTime
+	o.mu.Unlock()
+	if onTime.Err() != nil {
+		return errOrderLate
+	}
+	timed, cancel := o.work.rankReadClock().WithTimeoutCause(ctx, o.limit, errOrderLate)
+	defer cancel()
+	waiting, leave := context.WithCancelCause(timed)
+	defer leave(nil)
+	defer context.AfterFunc(onTime, func() { leave(errOrderLate) })()
+	err := o.gate.run(waiting)
+	if errors.Is(context.Cause(waiting), errOrderLate) {
+		o.passLimit(onTime)
+	}
+	return err
+}
+
+func (o *orderReads) passLimit(onTime context.Context) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.closed || onTime != o.onTime || onTime.Err() != nil {
+		return
+	}
+	o.late()
+	o.again.Go(o.readUntilAnswered)
+}
+
+func (o *orderReads) readUntilAnswered() {
+	clock := o.work.rankReadClock()
+	for o.work.life.Err() == nil {
+		bounded, cancel := clock.WithTimeoutCause(o.work.life, o.limit, errOrderLate)
+		err := o.gate.run(bounded)
+		cancel()
+		if err == nil {
+			o.mu.Lock()
+			o.onTime, o.late = context.WithCancel(context.Background())
+			o.mu.Unlock()
 			return
 		}
-		current.err = load(life)
-		close(current.done)
+		if clock.Sleep(o.work.life, rankRetryBase) != nil {
+			return
+		}
 	}
 }
 
-func (r *orderReads) close() {
-	r.mu.Lock()
-	r.closed = true
-	r.mu.Unlock()
-	r.work.Wait()
+func (o *orderReads) close() {
+	o.mu.Lock()
+	o.closed = true
+	o.mu.Unlock()
+	o.again.Wait()
+	o.gate.close()
+}
+
+func (w *workflowRuntime) readOrderForMovedBlockers(ctx context.Context) error {
+	if w.orders == nil {
+		return nil
+	}
+	moved, err := store.ReadOnly(ctx, w.pool, "read which blockers moved since the last admission pass", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		return w.admission.MovedBlockers(ctx, tx)
+	})
+	if err != nil {
+		return err
+	}
+	w.orders.readBefore(ctx, moved...)
+	return nil
 }

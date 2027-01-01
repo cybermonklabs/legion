@@ -42,7 +42,7 @@ import (
 type taskHintRead struct {
 	hint            intake.IssueHint
 	discoverOutside bool
-	order           orderNeed
+	refreshRank     bool
 	complete        []func(error)
 }
 
@@ -77,8 +77,6 @@ type taskIssueQueue struct {
 	pass            *rosterPass
 	retryReplays    []listedReplay
 	retryAdmissions map[string]bool
-	orders          orderReads
-	rankOrderWait   time.Duration
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
 	offerClosedChildCheckNotice func(context.Context, pgx.Tx, string, record.ClosedChildCheckNotice) error
@@ -90,8 +88,7 @@ func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskIssueClient, appl
 		return nil, err
 	}
 	return &taskIssueQueue{engine: workers, work: w, client: client, apply: apply, issues: make(map[string]*pendingTaskIssue),
-		outside: make(taskIssueLinks), teamSources: make(taskIssueLinks), room: make(chan struct{}), roster: make(chan struct{}, 1),
-		rankOrderWait: defaultRankOrderWait}, nil
+		outside: make(taskIssueLinks), teamSources: make(taskIssueLinks), room: make(chan struct{}), roster: make(chan struct{}, 1)}, nil
 }
 
 func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
@@ -109,14 +106,12 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 	}
 	local := claim.KeyOfProject(q.work.dispatchProject, hint.Issue)
 	discoverOutside := local && hint.Kind == report.TaskDependencyChangedEvent
-	order := orderUnneeded
-	if local {
-		order = orderNeedOf(hint)
-	}
+	refreshRank := local && (discoverOutside || hint.Kind == "plan.recorded" || hint.Kind == "pull_request.finalized" ||
+		hint.Kind == "issue.pull_request_attribution_changed")
 	coalesce := hint.Reload && replayGuard == nil
 	if coalesce && pending.reload != nil {
 		pending.reload.discoverOutside = pending.reload.discoverOutside || discoverOutside
-		pending.reload.order = max(pending.reload.order, order)
+		pending.reload.refreshRank = pending.reload.refreshRank || refreshRank
 		if hint.Revision > pending.reload.hint.Revision {
 			pending.reload.hint = hint
 		}
@@ -130,7 +125,7 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 		q.mu.Unlock()
 		return false
 	}
-	item := &taskHintRead{hint: hint, discoverOutside: discoverOutside, order: order}
+	item := &taskHintRead{hint: hint, discoverOutside: discoverOutside, refreshRank: refreshRank}
 	if complete != nil {
 		item.complete = append(item.complete, complete)
 	}
@@ -141,7 +136,7 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 			if pending.reload == item {
 				pending.reload = nil
 			}
-			current, discoverOutside, order := item.hint, item.discoverOutside, item.order
+			current, discoverOutside, refreshRank := item.hint, item.discoverOutside, item.refreshRank
 			q.mu.Unlock()
 			ctx = pg.ForConcurrentWorker(ctx)
 			if q.ready != nil {
@@ -156,8 +151,10 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 					return err
 				}
 			}
-			if err := q.readOrderFor(ctx, current.Issue, order); err != nil {
-				return err
+			if refreshRank && q.work.admission != nil {
+				if err := q.work.readRankOrder(ctx); err != nil {
+					return err
+				}
 			}
 			err := q.reconcile(ctx, current)
 			if discoverOutside && ctx.Err() == nil {
@@ -945,9 +942,6 @@ func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
 	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
 	spec.ReplayIssue = q.offerIssue
-	if spec.AckWait > 0 {
-		q.rankOrderWait = spec.AckWait * 4 / 5
-	}
 	spec.DispatchGap = func() {
 		q.requestRoster()
 		q.work.wakeIssueRelist()

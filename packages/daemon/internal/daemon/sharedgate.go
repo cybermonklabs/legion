@@ -9,6 +9,8 @@ type sharedGate struct {
 	gate          func(ctx context.Context) error
 	mu            sync.Mutex
 	running, next *gateRun
+	closed        bool
+	runs          sync.WaitGroup
 }
 
 type gateRun struct {
@@ -26,12 +28,16 @@ func newGateRun() *gateRun {
 
 func (s *sharedGate) run(ctx context.Context) error {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return context.Canceled
+	}
 	r := s.next
 	switch {
 	case s.running == nil:
 		r = newGateRun()
 		s.running = r
-		go s.runFrom(r)
+		s.runs.Go(func() { s.runFrom(r) })
 	case r == nil:
 		r = newGateRun()
 		s.next = r
@@ -64,4 +70,11 @@ func (s *sharedGate) runFrom(r *gateRun) {
 		r, s.running, s.next = s.next, s.next, nil
 		s.mu.Unlock()
 	}
+}
+
+func (s *sharedGate) close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.runs.Wait()
 }

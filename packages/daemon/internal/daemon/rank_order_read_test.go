@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,7 +30,6 @@ type lateOrderRig struct {
 	running, earlier, first string
 	order                   atomic.Pointer[dispatch.RankOrder]
 	orderReads              atomic.Int64
-	answerOrder             atomic.Pointer[http.HandlerFunc]
 }
 
 func newLateOrderRig(t *testing.T) *lateOrderRig {
@@ -41,19 +42,11 @@ func newLateOrderRig(t *testing.T) *lateOrderRig {
 	}
 	r.commit(1, r.running, r.earlier, r.first)
 	cutoverBoard(r.busRig, func(w http.ResponseWriter, req *http.Request) bool {
-		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/projects/"+r.cfg.Project+"/rank-order" {
+		served := serveRankOrder(t, w, req, *r.order.Load())
+		if served {
 			r.orderReads.Add(1)
-			if answer := r.answerOrder.Load(); answer != nil {
-				(*answer)(w, req)
-				return true
-			}
-			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(r.order.Load()); err != nil && !clientGone(req, err) {
-				t.Errorf("write the committed order: %v", err)
-			}
-			return true
 		}
-		return false
+		return served
 	})
 	r.boot()
 	return r
@@ -88,20 +81,11 @@ func (r *lateOrderRig) granted() []string {
 	return issues
 }
 
-func (r *lateOrderRig) slotted() []string {
-	r.t.Helper()
-	var issues []string
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select coalesce(array_agg(issue order by issue), '{}') from slots`).Scan(&issues); err != nil {
-		r.t.Fatalf("read the slots: %v", err)
-	}
-	return issues
-}
-
 func (r *lateOrderRig) start(key string) {
 	r.t.Helper()
 	r.todo(key)
 	testwait.Eventually(r.t, key+" to take the only slot", func() bool {
-		return slices.Equal(r.granted(), []string{key}) && slices.Equal(r.slotted(), []string{key})
+		return slices.Equal(r.granted(), []string{key}) && slices.Equal(slotHolders(r.t, r.st.Pool()), []string{key})
 	})
 }
 
@@ -117,7 +101,8 @@ func (r *lateOrderRig) publishOrder() {
 	r.t.Helper()
 	order := r.order.Load()
 	var event map[string]any
-	if err := json.Unmarshal(r.projectUpdate(r.freshID(), order.Revision), &event); err != nil {
+	id := r.freshID()
+	if err := json.Unmarshal(r.projectUpdate(id, order.Revision), &event); err != nil {
 		r.t.Fatal(err)
 	}
 	event["payload"] = map[string]any{"key": r.cfg.Project, "changed": []string{"rank_order"},
@@ -126,7 +111,11 @@ func (r *lateOrderRig) publishOrder() {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	r.handled(r.publishProjectUpdate(r.nextID, raw))
+	r.board.storeEvent("", id, raw)
+	r.handled(r.publishProjectUpdate(id, raw))
+	if !r.processedAs("dispatch", intake.DispatchEventID(id)) {
+		r.t.Fatalf("the daemon did not take the order's own event %d", id)
+	}
 }
 
 func (r *lateOrderRig) wantSecondGrant(key string) {
@@ -136,7 +125,7 @@ func (r *lateOrderRig) wantSecondGrant(key string) {
 		r.t.Fatalf("the freed slot went to %s, want %s, which is first in the order Dispatch committed: %v", got, key, r.order.Load().Keys)
 	}
 	r.publishOrder()
-	if granted, slotted := r.granted(), r.slotted(); len(granted) != 2 || !slices.Equal(slotted, []string{key}) {
+	if granted, slotted := r.granted(), slotHolders(r.t, r.st.Pool()); len(granted) != 2 || !slices.Equal(slotted, []string{key}) {
 		r.t.Fatalf("once the order's own event came, the daemon had started %v and slotted %v, want no grant after that of %s", granted, slotted, key)
 	}
 }
@@ -165,6 +154,49 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 		r.save(r.running, "issue.updated", "in_progress", map[string]any{"changed": []string{"blocked_by"}, "blocked_by": []string{r.first}})
 		r.wantSecondGrant(r.first)
 	})
+	t.Run("a blocker that another event of the issue finds", func(t *testing.T) {
+		t.Parallel()
+		r := newLateOrderRig(t)
+		r.start(r.running)
+		r.todo(r.earlier)
+		r.todo(r.first)
+		r.commit(2, r.first, r.running, r.earlier)
+		r.openGate(r.running)
+		r.board.block(r.running, []string{r.first})
+		r.save(r.running, report.TaskChangedEvent, "in_progress", nil)
+		r.wantSecondGrant(r.first)
+	})
+	t.Run("a stop of an issue above it", func(t *testing.T) {
+		t.Parallel()
+		r := newLateOrderRig(t)
+		r.start(r.running)
+		r.todo(r.earlier)
+		r.todo(r.first)
+		r.commit(2, r.first, r.earlier)
+		r.publish(r.storeNext(r.running, func(seq int64) busEvent {
+			return r.event(r.running, intake.StopReachedEventType, seq, busPerson, map[string]any{"by": "OTHER-9", "by_seq": 5, "cause": "backlog"})
+		}))
+		r.wantSecondGrant(r.first)
+	})
+	t.Run("a comment that comes before the move to the backlog", func(t *testing.T) {
+		t.Parallel()
+		r := newLateOrderRig(t)
+		r.start(r.running)
+		r.todo(r.earlier)
+		r.todo(r.first)
+		comment := r.storeNext(r.running, func(seq int64) busEvent {
+			return r.event(r.running, "comment.created", seq, busPerson, map[string]any{"id": "c-1", "issue_key": r.running, "body": "Stop this.", "author": busPerson})
+		})
+		r.commit(2, r.first, r.earlier)
+		r.board.show(r.running, "backlog")
+		move := r.storeNext(r.running, func(seq int64) busEvent { return r.issueUpdated(r.running, "backlog", seq) })
+		r.publish(comment)
+		r.wantSecondGrant(r.first)
+		r.handled(r.publish(move))
+		if got := slotHolders(t, r.st.Pool()); !slices.Equal(got, []string{r.first}) {
+			t.Fatalf("after the move's own event %v holds the slot, want %s", got, r.first)
+		}
+	})
 	t.Run("two issues that went to todo before the slot was free", func(t *testing.T) {
 		t.Parallel()
 		r := newLateOrderRig(t)
@@ -190,6 +222,30 @@ func (d orderedStopDispatch) RankOrder(ctx context.Context, project string) (dis
 	return d.order.RankOrder(ctx, project)
 }
 
+func (r *backlogStopRig) readOrderFrom(t *testing.T, serve http.HandlerFunc) *clocktest.Clock {
+	t.Helper()
+	server := httptest.NewServer(serve)
+	transport := &http.Transport{}
+	t.Cleanup(func() {
+		transport.CloseIdleConnections()
+		server.Close()
+	})
+	clock := clocktest.New(time.Unix(1, 0))
+	r.w.rankClock = clock
+	r.w.dispatch = orderedStopDispatch{r.client, dispatch.New(server.URL, 0, transport)}
+	life, end := context.WithCancel(r.w.life)
+	r.w.life = life
+	r.w.orders = newOrderReads(r.w, 5*time.Second)
+	r.w.admission.UseOrderRead(r.w.orders.readBefore)
+	t.Cleanup(func() {
+		end()
+		r.w.orders.close()
+	})
+	return clock
+}
+
+func hangs(_ http.ResponseWriter, req *http.Request) { <-req.Context().Done() }
+
 func TestAFailedOrderReadHoldsNoEventBack(t *testing.T) {
 	t.Parallel()
 	const waitingFirst = "CAPTURE-972"
@@ -205,7 +261,7 @@ func TestAFailedOrderReadHoldsNoEventBack(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"project":"CAPTURE","revision":null,"keys":null,"unread":{"code":"RANK_BOUND","reason":"the project holds more issues than one order places"}}`)
 		}},
-		{name: "no answer", hangs: true, serve: func(_ http.ResponseWriter, req *http.Request) { <-req.Context().Done() }},
+		{name: "no answer", hangs: true, serve: hangs},
 	}
 	events := []struct {
 		name, issue, changed string
@@ -228,21 +284,13 @@ func TestAFailedOrderReadHoldsNoEventBack(t *testing.T) {
 					dispatch.IssueSummary{Key: waitingFirst, Title: waitingFirst, ResolvedRepo: "acme/widgets", Status: "todo", Rank: "C", HandedOver: true, LastSeq: 1},
 					dispatch.IssueSummary{Key: "CAPTURE-973", Title: "CAPTURE-973", ResolvedRepo: "acme/widgets", Status: "backlog", Rank: "D", HandedOver: true, LastSeq: 1})
 				var failing atomic.Bool
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				clock := rig.readOrderFrom(t, func(w http.ResponseWriter, req *http.Request) {
 					if failing.Load() {
 						answer.serve(w, req)
 						return
 					}
 					serveFixtureRankOrder(t, w, req, "CAPTURE", []string{backlogStopRoot, waitingFirst, backlogStopWaiting})
-				}))
-				transport := &http.Transport{}
-				t.Cleanup(func() {
-					transport.CloseIdleConnections()
-					server.Close()
 				})
-				rig.w.dispatch = orderedStopDispatch{rig.client, dispatch.New(server.URL, 0, transport)}
-				clock := clocktest.New(time.Unix(1, 0))
-				rig.w.rankClock = clock
 				if err := rig.w.readRankOrder(t.Context()); err != nil {
 					t.Fatalf("read the order before it fails: %v", err)
 				}
@@ -258,13 +306,13 @@ func TestAFailedOrderReadHoldsNoEventBack(t *testing.T) {
 					t.Fatalf("the queue refused %s", event.name)
 				}
 				if answer.hangs {
-					clock.AwaitArmedAt(t, "the wait for the order", clock.Now().Add(defaultRankOrderWait))
+					clock.AwaitArmedAt(t, "the wait for the order", clock.Now().Add(rig.w.orders.limit))
 					select {
 					case err := <-acknowledged:
 						t.Fatalf("%s was settled with %v before the wait for the order ended", event.name, err)
 					default:
 					}
-					clock.Advance(defaultRankOrderWait)
+					clock.Advance(rig.w.orders.limit)
 				}
 				if err := testwait.Receive(t, event.name+" to be settled without the order", acknowledged); err != nil {
 					t.Fatalf("%s came back for another delivery: %v", event.name, err)
@@ -286,7 +334,7 @@ func TestAFailedOrderReadHoldsNoEventBack(t *testing.T) {
 						t.Errorf("after %s %s holds a slot = %t, want the only slot at %s, by the last order the daemon read", event.name, key, got.Slot, holder)
 					}
 				}
-				lines := loggedMessages(t, rig.logs.String(), "could not read Dispatch's committed order before an issue event")
+				lines := loggedMessages(t, rig.logs.String(), "could not read Dispatch's committed order before a change")
 				if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["issue"] != event.issue || lines[0]["error"] == "" {
 					t.Errorf("warnings about the order = %v, want one for %s with its error", lines, event.issue)
 				}
@@ -308,51 +356,77 @@ func TestOnlyAnEventThatMovesTheOrderReadsIt(t *testing.T) {
 	}{
 		{"a new title", r.earlier, "todo", map[string]any{"changed": []string{"title"}, "title": "Another title"}, 0},
 		{"a move to the backlog", r.earlier, "backlog", nil, 1},
+		{"a close", r.running, record.DoneStatus, map[string]any{"closed_at": time.Now().UTC()}, 1},
 		{"a removed legion label", r.first, "todo", map[string]any{"changed": []string{"labels"}, "labels": []string{}, "legion_label_change": "removed"}, 1},
+		{"a comment", r.first, "", map[string]any{"id": "c-1", "issue_key": r.first, "body": "A question.", "author": busPerson}, 0},
 	} {
 		before := r.orderReads.Load()
-		r.handled(r.save(row.issue, "issue.updated", row.status, row.payload))
+		if row.status == "" {
+			r.handled(r.publish(r.storeNext(row.issue, func(seq int64) busEvent {
+				return r.event(row.issue, "comment.created", seq, busPerson, row.payload)
+			})))
+		} else {
+			r.handled(r.save(row.issue, "issue.updated", row.status, row.payload))
+		}
 		if got := r.orderReads.Load() - before; got != row.reads {
 			t.Errorf("%s made %d reads of the order, want %d", row.name, got, row.reads)
 		}
 	}
 }
 
-func TestCallersThatArriveDuringAnOrderReadShareTheNextOne(t *testing.T) {
+func TestAnOrderThatHangsHoldsTheQueueOnce(t *testing.T) {
 	t.Parallel()
-	var reads orderReads
-	var loads atomic.Int64
-	started, release := make(chan struct{}, 2), make(chan struct{})
-	load := func(context.Context) error {
-		loads.Add(1)
-		started <- struct{}{}
-		<-release
-		return nil
+	rig := newBacklogStopRig(t, true)
+	others := make([]string, 24)
+	for i := range others {
+		others[i] = fmt.Sprintf("CAPTURE-%d", 2000+i)
+		rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: others[i], Title: others[i], ResolvedRepo: "acme/widgets",
+			Status: "backlog", Rank: "D", HandedOver: true, LastSeq: 1})
 	}
-	first := reads.join(t.Context(), load)
-	testwait.Receive(t, "the first read to start", started)
-	later := make([]*orderRead, 10)
-	for i := range later {
-		later[i] = reads.join(t.Context(), load)
-	}
-	close(release)
-	for _, read := range append(later, first) {
-		testwait.Receive(t, "a joined read to end", read.done)
-		if read.err != nil {
-			t.Errorf("a joined read ended with %v", read.err)
+	clock := rig.readOrderFrom(t, hangs)
+	settled := make(chan string, len(others)+1)
+	offer := func(issue, status string) {
+		moved := rig.client.move(t, issue, "status", backlogStopPerson, backlogStopTo(status))
+		if !rig.w.taskIssues.offer(t.Context(), intake.IssueHint{Issue: issue, Event: 1000 + moved.Seq, Revision: moved.Seq, Kind: "issue.updated", Lifecycle: true}, func(err error) {
+			if err != nil {
+				t.Errorf("%s came back for another delivery: %v", issue, err)
+			}
+			settled <- issue
+		}) {
+			t.Fatalf("the queue refused the move of %s", issue)
 		}
 	}
-	reads.close()
-	if got := loads.Load(); got != 2 {
-		t.Errorf("one caller and ten during its read made %d reads, want 2", got)
+	for _, issue := range others {
+		offer(issue, "todo")
 	}
-	ended := reads.join(t.Context(), load)
-	select {
-	case <-ended.done:
-	default:
-		t.Fatal("a caller after the close waits for an answer")
+	offer(backlogStopRoot, "backlog")
+	clock.AwaitArmedAt(t, "the wait for the order", clock.Now().Add(rig.w.orders.limit))
+	clock.Advance(rig.w.orders.limit)
+	for range len(others) + 1 {
+		testwait.Receive(t, "every event to be settled once the order is late by one limit", settled)
 	}
-	if ended.err == nil || loads.Load() != 2 {
-		t.Errorf("a caller after the close got %v and there were %d reads, want an error and no third read", ended.err, loads.Load())
+	if got := readIssue(t, rig.w.pool, backlogStopRoot); got == nil || got.DispatchStatus != "backlog" {
+		t.Fatalf("the stop behind %d events left %s at %+v, want it in the backlog", len(others), backlogStopRoot, got)
 	}
+}
+
+func TestTheDaemonWaitsForTheOrderAgainOnceDispatchGivesIt(t *testing.T) {
+	t.Parallel()
+	rig := newBacklogStopRig(t, true)
+	var asked atomic.Int64
+	clock := rig.readOrderFrom(t, func(w http.ResponseWriter, req *http.Request) {
+		if asked.Add(1) == 1 {
+			hangs(w, req)
+			return
+		}
+		serveFixtureRankOrder(t, w, req, "CAPTURE", []string{backlogStopRoot, backlogStopWaiting})
+	})
+	first := make(chan error, 1)
+	go func() { first <- rig.w.orders.read(t.Context()) }()
+	clock.AwaitArmedAt(t, "the wait for the order", clock.Now().Add(rig.w.orders.limit))
+	clock.Advance(rig.w.orders.limit)
+	if err := testwait.Receive(t, "the first wait to end at its limit", first); !errors.Is(err, errOrderLate) {
+		t.Fatalf("a wait for an order that never came ended with %v, want %v", err, errOrderLate)
+	}
+	testwait.Eventually(t, "a caller to get the order again", func() bool { return rig.w.orders.read(t.Context()) == nil })
 }

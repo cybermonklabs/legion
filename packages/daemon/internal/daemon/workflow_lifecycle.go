@@ -153,8 +153,8 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		if w.endLife != nil {
 			w.endLife()
 		}
-		if w.taskIssues != nil {
-			w.taskIssues.orders.close()
+		if w.orders != nil {
+			w.orders.close()
 		}
 	}()
 	group, running := errgroup.WithContext(ctx)

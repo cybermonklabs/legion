@@ -34,7 +34,6 @@ type IssueHint struct {
 	Labelled      bool
 	Lifecycle     bool
 	Priority      bool
-	Blockers      bool
 	ParentChanged bool
 }
 
@@ -1337,7 +1336,6 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 			hint.Labelled = payload.labelsTriageIssue()
 			hint.Lifecycle = payload.canChangeWork()
 			hint.Priority = payload.changesPriority()
-			hint.Blockers = slices.Contains(payload.Changed, "blocked_by")
 		}
 	}
 	return hint, nil

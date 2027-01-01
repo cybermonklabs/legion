@@ -267,6 +267,9 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	if err != nil {
 		return err
 	}
+	if err := w.readOrderForMovedBlockers(ctx); err != nil {
+		return err
+	}
 	ctx = blockers.WithNativeAdmission(ctx, w.admission.UsesTypedAdmission)
 	for i := range candidates {
 		if w.admission.UsesTypedAdmission(ctx, candidates[i].Key) {
