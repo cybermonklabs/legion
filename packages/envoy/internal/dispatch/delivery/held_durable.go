@@ -164,7 +164,7 @@ const takeOverStepRetried = "dispatch delivery: take-over step failed; trying it
 var takeOverBackoff = retry.Backoff{Base: takeOverFirstRetry, Cap: takeOverLastRetry}
 
 func (d *heldDurable) run(ctx context.Context) {
-	stopping, arm, release := stopContext(ctx, d.clock, d.tuning.stopBudget)
+	stopping, arm, release := clock.Outlast(d.clock, ctx, d.tuning.stopBudget)
 	defer release()
 	defer func() {
 		arm()

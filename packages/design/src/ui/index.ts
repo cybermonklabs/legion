@@ -72,6 +72,7 @@ export {
   type DialogTriggerProps,
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
+export { DragHandle, type DragHandleProps } from "./DragHandle";
 export type { DialogPlacement } from "./dialog-look";
 export { EarlyDialogPopup, type EarlyDialogPopupProps } from "./EarlyDialogPopup";
 export {
@@ -95,6 +96,8 @@ export {
   Listbox,
   ListboxAction,
   type ListboxActionProps,
+  ListboxGroup,
+  type ListboxGroupProps,
   type ListboxMark,
   ListboxOption,
   type ListboxOptionProps,

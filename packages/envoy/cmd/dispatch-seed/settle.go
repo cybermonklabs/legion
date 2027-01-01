@@ -95,13 +95,25 @@ func (r *seedRun) checkNoObjectsOwed(ctx context.Context) error {
 	return nil
 }
 
+// issueAsksOwed counts the issues whose asks a server's ask repair (usecases.RunIssueAskRepair) would
+// act on.
+func issueAsksOwed(ctx context.Context, database *store.Store) (closedWithOpen, openWithWithdrawn int, err error) {
+	if err = database.Pool.QueryRow(ctx, `
+	select (select count(*) from issues i where `+usecases.ClosedIssueHoldingOpenAsk+`),
+	       (select count(*) from issues i where `+usecases.OpenIssueHoldingWithdrawnAsk+`)
+`).Scan(&closedWithOpen, &openWithWithdrawn); err != nil {
+		return 0, 0, fmt.Errorf("count the issues whose asks a repair would withdraw or restore: %w", err)
+	}
+	return closedWithOpen, openWithWithdrawn, nil
+}
+
 func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
-	closedWithOpen, openWithWithdrawn, err := usecases.IssueAsksOwed(ctx, r.database)
+	closedWithOpen, openWithWithdrawn, err := issueAsksOwed(ctx, r.database)
 	if err != nil {
-		return fmt.Errorf("ask usecases.IssueAsksOwed whether the seed left an issue whose asks a repair would withdraw or restore: %w", err)
+		return fmt.Errorf("ask issueAsksOwed whether the seed left an issue whose asks a repair would withdraw or restore: %w", err)
 	}
 	if closedWithOpen > 0 || openWithWithdrawn > 0 {
-		return fmt.Errorf("the seed left asks a server's repair would act on: usecases.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's ask repair (usecases.RunIssueAskRepair) would act on them while it served",
+		return fmt.Errorf("the seed left asks a server's repair would act on: issueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's ask repair (usecases.RunIssueAskRepair) would act on them while it served",
 			closedWithOpen, openWithWithdrawn)
 	}
 	return nil
