@@ -1640,7 +1640,7 @@ func (c *Current) mayCheck(check appCheck, name string, cause readCause, passed 
 	}
 	if !run.parkedAt.IsZero() && run.names[name] {
 		switch {
-		case passed:
+		// MUTANT: a check of the same App and key version that passed elsewhere wakes no parked check.
 		case cause.activation != nil:
 			if cause.activation[check] {
 				return false
