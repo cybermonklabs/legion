@@ -225,16 +225,17 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if again != "" {
 		made, err := goingrun.Read(ctx, tx, again, asker)
-		if err != nil {
+		if err == nil {
+			err = tx.Commit(ctx)
+			if err == nil {
+				core.WriteJSON(w, http.StatusOK, made)
+				return
+			}
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := tx.Commit(ctx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		core.WriteJSON(w, http.StatusOK, made)
-		return
 	}
 	started, err := goingrun.Create(ctx, tx, run, goingrun.Grant{Kind: grant.Kind, Login: grant.Login,
 		Generation: grant.Generation, Expires: grant.Expires, Token: grant.Token})
