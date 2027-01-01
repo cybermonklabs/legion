@@ -62,7 +62,7 @@ type pathAnswer struct {
 	matched int64
 }
 
-func readPathAnswer(t *testing.T, database *store.Store, parameters searchkit.SearchParametersForTest) pathAnswer {
+func readPathAnswer(t *testing.T, database *store.Store, parameters searchkit.SearchParameters) pathAnswer {
 	t.Helper()
 	var answer pathAnswer
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
@@ -87,14 +87,14 @@ func TestHiddenRowsDoNotChooseTheWayASearchIsRead(t *testing.T) {
 	database := pathFlipWorld(t, serverOnLists(oneList))
 	apitest.DrainThenAnalyze(t, context.Background(), database, "analyze search_items")
 	home := searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME"}
-	search := func(lists searchkit.SearchKeywordListsForTest, wideRows int) searchkit.SearchParametersForTest {
+	search := func(lists searchkit.SearchKeywordLists, wideRows int) searchkit.SearchParameters {
 		fields := home
 		fields.WideRows = wideRows
 		return keywordListSearch{fields: fields}.parameters(t, lists)
 	}
 	rows := []struct {
 		name       string
-		parameters searchkit.SearchParametersForTest
+		parameters searchkit.SearchParameters
 		path       string
 		flips      bool
 	}{
@@ -105,9 +105,9 @@ func TestHiddenRowsDoNotChooseTheWayASearchIsRead(t *testing.T) {
 			parameters: search(oneList, pathFlipRows+50)},
 		{name: "a list for each kind", parameters: search(kindLists, 0), path: "wide", flips: true},
 		{name: "a list for each kind by the reader's rows, as many as the wide read takes", path: "wide",
-			parameters: search(searchkit.SearchKindListsByOwnRowsForTest, pathFlipRows)},
+			parameters: search(searchkit.SearchKindListsByOwnRows, pathFlipRows)},
 		{name: "a list for each kind by the reader's rows, fewer than the wide read takes", path: "narrow",
-			parameters: search(searchkit.SearchKindListsByOwnRowsForTest, 0)},
+			parameters: search(searchkit.SearchKindListsByOwnRows, 0)},
 	}
 	share := func() (held float64) {
 		t.Helper()
@@ -156,7 +156,7 @@ func TestTheRowsOfASearchsProjectsAreCountedInAnIndexAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		var raw []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, format json) "+searchkit.SearchKeywordListRowsReachedForTest, []string{"HOME"}, 100).Scan(&raw); err != nil {
+		if err := tx.QueryRow(ctx, "explain (analyze, format json) "+searchkit.SearchKeywordListRowsReached, []string{"HOME"}, 100).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}
 		scans := explaintest.ScanReads(t, explaintest.OnePlan(t, json.RawMessage(raw)))
@@ -198,7 +198,7 @@ func TestOnlyTheSettingOfOneListTakesTheWayOfAListForEachKindFromTheReadersRows(
 		}
 		api.ServerDetachedForTest(served).Wait()
 		record := oneSearchRecord(t, database, "id = $1::uuid", apitest.SearchIDOf(t, setting, response))
-		read := slices.IndexFunc(record.Steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepBM25ReadForTest })
+		read := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepBM25ReadForTest })
 		if read < 0 || record.Steps[read].Path != path {
 			t.Errorf("%s: a search of one project took the steps %+v, want %s on %s", setting, record.Steps, searchkit.SearchStepBM25ReadForTest, path)
 		}
