@@ -150,6 +150,25 @@ processRow(
     const warm = [...spawned];
     const started = (prefix: string) =>
       readdirSync(directory).filter((name) => name.startsWith(prefix));
+    // Each read the pool sends a warm worker and each signal it sends one, in order. The row
+    // watches them from before its first read and waits for the pool's sends, never for a worker
+    // to start a read: a stuck read's worker that runs late is killed at the deadline all the same.
+    const events: string[] = [];
+    for (const worker of warm) {
+      const send = worker.send.bind(worker);
+      spyOn(worker, "send").mockImplementation((message) => {
+        if (message.type === "request")
+          events.push(`${new URL(message.url).pathname} ${worker.pid}`);
+        send(message);
+      });
+      const kill = worker.kill.bind(worker);
+      spyOn(worker, "kill").mockImplementation((signal) => {
+        events.push(`${signal} ${worker.pid}`);
+        kill(signal);
+      });
+    }
+    const sentTo = (route: FixturePoolRoute) =>
+      events.find((event) => event.startsWith(`${route} `))?.split(" ")[1];
     try {
       const handle = (deadlineMs: number, route: FixturePoolRoute, query = "") => {
         const url = new URL(route, "http://localhost");
@@ -159,20 +178,17 @@ processRow(
       const store = handle(10_000, "/api/fixture/store", "id=a");
       const storeMarker = await until("the store read to start", () => started("store-")[0]);
       const slow = handle(10_000, "/api/fixture/slow");
-      const slowMarker = await until("the slow read to start", () => started("slow-")[0]);
+      const slowWorker = await until("the pool to send the slow read", () =>
+        sentTo("/api/fixture/slow")
+      );
       const stuck = handle(1_000, "/api/fixture/stuck");
-      const stuckMarker = await until("the stuck read to start", () => started("stuck-")[0]);
-      const killed = warm.find(({ pid }) => `stuck-${pid}` === stuckMarker);
-      if (!killed) throw new Error("No worker ran the stuck read.");
-      const spare = warm.find(({ pid }) => pid !== killed.pid && `slow-${pid}` !== slowMarker);
+      const stuckWorker = await until("the pool to send the stuck read", () =>
+        sentTo("/api/fixture/stuck")
+      );
+      const killed = warm.find(({ pid }) => String(pid) === stuckWorker);
+      if (!killed) throw new Error("No warm worker got the stuck read.");
+      const spare = warm.find(({ pid }) => pid !== killed.pid && String(pid) !== slowWorker);
       if (!spare) throw new Error("No warm spare worker started.");
-      const kill = spyOn(killed, "kill");
-      const send = spare.send.bind(spare);
-      let sentKillBeforeDispatch = false;
-      spyOn(spare, "send").mockImplementation((message) => {
-        sentKillBeforeDispatch = kill.mock.calls.some(([signal]) => signal === "SIGKILL");
-        send(message);
-      });
       const next = handle(10_000, "/api/fixture/fast");
       const overdue = await stuck;
       expect(overdue.status).toBe(503);
@@ -180,7 +196,9 @@ processRow(
       expect(response.status).toBe(200);
       const { pid } = await response.json();
       expect(pid).toBe(spare.pid);
-      expect(sentKillBeforeDispatch).toBe(true);
+      // The pool killed the stuck read's worker before it sent the next read to the spare.
+      const killThenSend = [`SIGKILL ${killed.pid}`, `/api/fixture/fast ${spare.pid}`];
+      expect(events.filter((event) => killThenSend.includes(event))).toEqual(killThenSend);
       expect([overdue.headers.get("Retry-After"), (await overdue.json()).error.code]).toEqual([
         "2",
         "busy",
