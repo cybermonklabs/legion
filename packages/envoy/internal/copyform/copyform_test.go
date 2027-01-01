@@ -97,7 +97,7 @@ func TestStoredMessages(t *testing.T) {
 			if row.Shown == nil {
 				got, err = form.Whole()
 			} else {
-				got, err = form.Cut([]byte(full.Replace(*row.Shown)))
+				got, err = form.Cut([]byte(full.Replace(*row.Shown)), nil)
 			}
 			if err != nil {
 				t.Fatalf("stored message %q: no copy: %v", row.Name, err)
@@ -210,7 +210,7 @@ func TestEachCopyNamesTheProjectsThatProtectItsMessage(t *testing.T) {
 		require.NoError(t, err)
 		whole, err := form.Whole()
 		require.NoError(t, err)
-		cut, err := form.Cut([]byte(envelopeText(t, subject, strings.Repeat("x", row.pad), nil)))
+		cut, err := form.Cut([]byte(envelopeText(t, subject, strings.Repeat("x", row.pad), nil)), nil)
 		require.NoError(t, err)
 		for _, got := range []Copy{whole, cut} {
 			require.Equal(t, row.kind, got.Kind)
