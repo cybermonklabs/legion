@@ -131,7 +131,10 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	       ''::text as command_outcome,
 	       false as targeted
 	from answer_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.State, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + withdrawalJoin + `
+	join lateral (
+		select a.* from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.State, askrows.Answer, askrows.RowAnswer) + ` a
+		where a.id::text = x.id offset 0
+	) a on true` + postOwnerJoins("a", viewer, atCut) + withdrawalJoin + `
 	cross join lateral (select ` + answer + ` as answer) shown
 	where shown.answer is not null and (shown.answer->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut) + `
