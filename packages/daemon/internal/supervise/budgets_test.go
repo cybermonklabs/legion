@@ -419,7 +419,7 @@ func TestExactTaskCheckoutSetupFailuresExhaustTheLaunchBudget(t *testing.T) {
 
 	limit := h.deps.Limits.LaunchFailures
 	for n := 1; n <= limit; n++ {
-		if err := h.m.StartTaskProcess(h.ctx, "", false, nil); err != nil {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
 			t.Fatalf("start task for checkout failure %d: %v", n, err)
 		}
 		loc := h.locator()
@@ -434,7 +434,7 @@ func TestExactTaskCheckoutSetupFailuresExhaustTheLaunchBudget(t *testing.T) {
 	}
 	h.wantState(StateExhausted)
 	h.wantCalls("Spawn", limit)
-	if err := h.m.StartTaskProcess(h.ctx, "", false, nil); err == nil {
+	if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err == nil {
 		t.Fatal("task start was accepted after the checkout failure budget was exhausted")
 	}
 	h.wantCalls("Spawn", limit)
@@ -454,7 +454,7 @@ func taskProcessHarness(t *testing.T) (h *harness, dies func(), told *[]RoleFail
 	h.start(c)
 	dies = func() {
 		t.Helper()
-		if err := h.m.StartTaskProcess(h.ctx, "", false, nil); err != nil {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
 			t.Fatalf("start the task's process: %v", err)
 		}
 		h.wantState(StateLaunching)
@@ -479,7 +479,7 @@ func TestATaskProcessThatDiesBeforeItsAgentIsReadyIsAFailedStart(t *testing.T) {
 	if c := h.claim(); c.FailureCause != CauseDied {
 		t.Errorf("the claim failed for %q, want %q", c.FailureCause, CauseDied)
 	}
-	if err := h.m.StartTaskProcess(h.ctx, "", false, nil); err == nil {
+	if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err == nil {
 		t.Error("the task's process starts again after its starts ran out")
 	}
 	h.wantCalls("Spawn", limit)
@@ -509,7 +509,7 @@ func TestATaskProcessThatDiesAtOnceStartsThreeTimesInAMinuteAndNotFourTimesASeco
 	h, _, _ := taskProcessHarness(t)
 	starts := 0
 	for passed := time.Duration(0); passed < time.Minute; passed += 250 * time.Millisecond {
-		if h.m.StartTaskProcess(h.ctx, "", false, nil) == nil {
+		if h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil) == nil {
 			starts++
 			h.observe(runtime.Gone)
 		}
@@ -526,7 +526,7 @@ func TestAFinishedTurnStartsTheFailedStartsOfATaskProcessOver(t *testing.T) {
 	for range limit - 1 {
 		dies()
 	}
-	if err := h.m.StartTaskProcess(h.ctx, "", false, nil); err != nil {
+	if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
 		t.Fatal(err)
 	}
 	h.reach(StateIdle)

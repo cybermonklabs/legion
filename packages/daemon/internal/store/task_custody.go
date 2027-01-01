@@ -891,6 +891,17 @@ func (s *Store) BindTaskProcess(ctx context.Context, saved SavedTaskLaunch, gene
 	return s.bindTaskProcess(ctx, saved, generation, nil, nil)
 }
 
+// BindTaskProcessSeen binds the launch to generation and to the process seen at that generation before the
+// caller confirmed the launch, where the launch holds none yet. An end that clears the claim's locator after
+// that read leaves the launch the process it confirmed, which a probe of the launch then ends. A nil seen
+// binds as BindTaskProcess does.
+func (s *Store) BindTaskProcessSeen(ctx context.Context, saved SavedTaskLaunch, generation uint64, seen *runtime.Locator) error {
+	if seen != nil && seen.Claim != saved.Claim {
+		return ErrTaskCustodyChanged
+	}
+	return s.bindTaskProcess(ctx, saved, generation, seen, nil)
+}
+
 func (s *Store) BindTaskProcessAt(ctx context.Context, saved SavedTaskLaunch, loc runtime.Locator) error {
 	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || loc.Sandbox == nil {
 		return ErrTaskCustodyChanged
