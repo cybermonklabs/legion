@@ -399,37 +399,31 @@ func TestThePartsOfStoringAVersion(t *testing.T) {
 
 var _ = pmdoc.Parse
 
-func changePlaces(markdown string, tree *pmdoc.Node, wanted int) (phrases []string) {
-	var paragraphs [][]string
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "paragraph" {
-			return true
+const builtParagraphs = 400
+
+func builtDocument(words []string, size int) string {
+	each := size / builtParagraphs
+	var built strings.Builder
+	built.WriteString("# A document of many paragraphs\n\n")
+	for number, at := 0, 0; number < builtParagraphs; number++ {
+		start := built.Len()
+		fmt.Fprintf(&built, "Place%d stands here", number)
+		for built.Len()-start < each {
+			built.WriteString(" " + words[(at*7919)%len(words)])
+			at++
 		}
-		text := plainTextOf(node)
-		fields := strings.Fields(text)
-		var own []string
-		for first := 0; first+4 <= len(fields); first++ {
-			if phrase := strings.Join(fields[first:first+4], " "); strings.Contains(text, phrase) && strings.Count(markdown, phrase) == 1 {
-				own, first = append(own, phrase), first+5
-			}
-		}
-		if len(own) > 0 {
-			paragraphs = append(paragraphs, own)
-		}
-		return true
-	})
-	for round := 0; len(phrases) < wanted; round++ {
-		before := len(phrases)
-		for _, own := range paragraphs {
-			if round < len(own) && len(phrases) < wanted {
-				phrases = append(phrases, own[round])
-			}
-		}
-		if len(phrases) == before {
-			break
+		built.WriteString(".\n\n")
+	}
+	return built.String()
+}
+
+func plainWords(text string) (words []string) {
+	for _, word := range strings.Fields(text) {
+		if !strings.ContainsFunc(word, func(letter rune) bool { return letter < 'a' || letter > 'z' }) {
+			words = append(words, word)
 		}
 	}
-	return phrases
+	return words
 }
 
 //nolint:paralleltest // it times the work of the whole process.
@@ -443,14 +437,17 @@ func TestAnEditOfManyChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	const shape = "small-180KB"
-	database := storetest.OpenFilled(t, givenDocumentOf(t, shape, "", shortened(t, withoutTypedBlocks(string(text)), 180_000)))
+	database := storetest.OpenFilled(t, givenDocumentOf(t, shape, "", builtDocument(plainWords(string(text)), 180_000)))
 	tracer := &editTracer{}
 	recorder := &partsTracer{editTracer: tracer}
 	rig := newEditRigOn(newEditServer(t, database, recorder), newEditServer(t, database, nil), tracer)
 	warmUp(t, rig, rig.named(t, warmUpDocument))
 	given := rig.given(t)
 	tree := treeOf(t, decodedState(t, rig.stored(t, given)))
-	phrases := changePlaces(markdownOf(t, tree), tree, 150)
+	var phrases []string
+	for number := range 150 {
+		phrases = append(phrases, fmt.Sprintf("Place%d stands here", number*builtParagraphs/150))
+	}
 	fmt.Printf("PARTS-PLACES shape=%s blocks=%d places=%d\n", shape, len(tree.Children), len(phrases))
 	if _, err := database.Pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
 		t.Fatal(err)
