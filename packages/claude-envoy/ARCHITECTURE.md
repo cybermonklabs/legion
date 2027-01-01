@@ -112,6 +112,19 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Where the listener leaves one of these requests without an answer, nothing is decided, and the next heartbeat asks again.
   A heartbeat first moves a role that is still to move from the older session id, and only then checks the role that it holds.
 
+- On Codex each thread has a plugin server of its own, and only one of them serves the Codex process at a time.
+  After a `/new` or `/resume` the server of the older thread can end before it has moved the role, or still be registered while the next server asks for it.
+  So the hook that records the move also notes which thread the process left (`leftSessionFile`), and a server that starts in the new thread moves the role from there (`leftSession`).
+  Where another process still has the older session registered, the role stays with it, and the server asks again at each heartbeat (`waitsForLeftRole`) until that registration ends or expires.
+  Until then the session counts as having no role, and the claim, the registration and the role record of the older session stay as they are.
+  After `ROLE_CLAIM_WAIT_MS`, which is longer than the registration of a killed process lasts, the older session runs on elsewhere, so the agent is told once who has the role, and told again only if the role comes after all.
+  Where the person moves on to a third thread while the role is still with the older session, the wait goes on there, and the time until the agent is told starts again.
+  For that the server follows the notes from thread to thread up to the first one that has a role record or a noted request for a role (`threadsLeft`), whether it moved on itself or started in the third thread.
+  In the older thread itself, that thread's own role record decides.
+  The wait ends where the session takes another role, and where the older session no longer has that role.
+  A note goes once the move of the role to its thread is settled, so a server that starts after a stop waits on.
+  Claude Code asks once, since there another process with the older session is another terminal.
+
 - A claim that the listener took up before the `/clear` can register the older id again after it.
   That registration carries no client instance id, so the listener also grants the role to the process that starts after a kill.
   A process that takes the role from an older id, or gives back its own claim under one, ends that registration too.
