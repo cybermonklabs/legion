@@ -1,0 +1,264 @@
+package docs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+type probeCopy struct {
+	calls   []string
+	fill    func(ctx context.Context, tx pgx.Tx, place string) (next string, texts int, done bool, err error)
+	again   func(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) error
+	compare func(place string) (store.TableCopyCompared, error)
+}
+
+func (c *probeCopy) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessage) (json.RawMessage, int, bool, error) {
+	c.calls = append(c.calls, "fill "+string(place))
+	next, texts, done, err := c.fill(ctx, tx, string(place))
+	return json.RawMessage(next), texts, done, err
+}
+
+func (c *probeCopy) Again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) error {
+	c.calls = append(c.calls, "again "+item.ID)
+	return c.again(ctx, tx, item)
+}
+
+func (c *probeCopy) Compare(_ context.Context, _ pgx.Tx, place json.RawMessage) (store.TableCopyCompared, error) {
+	c.calls = append(c.calls, "compare "+string(place))
+	return c.compare(string(place))
+}
+
+type tableCopyProbe struct {
+	*probeCopy
+	t        *testing.T
+	database *store.Store
+	now      *clocktest.Fake
+	logged   *bytes.Buffer
+	job      *tableCopyJob
+}
+
+func newTableCopyProbe(t *testing.T) *tableCopyProbe {
+	t.Helper()
+	probe := &tableCopyProbe{
+		t: t, database: storetest.Open(t), now: clocktest.New(time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)), logged: &bytes.Buffer{},
+		probeCopy: &probeCopy{
+			fill:    func(context.Context, pgx.Tx, string) (string, int, bool, error) { return `"end"`, 0, true, nil },
+			again:   func(context.Context, pgx.Tx, store.OpenTableCopyItem) error { return nil },
+			compare: func(string) (store.TableCopyCompared, error) { return store.TableCopyCompared{Done: true}, nil },
+		},
+	}
+	probe.exec(`create table probe (id int primary key)`)
+	probe.exec(`insert into table_copies (copy) values ('probe')`)
+	service := &Service{store: probe.database, logger: slog.New(slog.NewTextHandler(probe.logged, nil))}
+	probe.job = service.newTableCopyJob("probe", probe.probeCopy, probe.now, 0)
+	return probe
+}
+
+func (p *tableCopyProbe) exec(sql string, arguments ...any) {
+	p.t.Helper()
+	if _, err := p.database.Pool.Exec(p.t.Context(), sql, arguments...); err != nil {
+		p.t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func (p *tableCopyProbe) tick(what string, wait time.Duration, calls ...string) {
+	p.t.Helper()
+	p.calls = nil
+	if got := p.job.tick(p.t.Context()); got != wait || !reflect.DeepEqual(p.calls, calls) {
+		p.t.Fatalf("%s: the tick called %q and waits %s, want %q and %s\n%s", what, p.calls, got, calls, wait, p.logged)
+	}
+}
+
+func (p *tableCopyProbe) row(columns, want string) {
+	p.t.Helper()
+	var got string
+	if err := p.database.Pool.QueryRow(p.t.Context(), `select concat_ws(' ', `+columns+`) from table_copies where copy = 'probe'`).Scan(&got); err != nil {
+		p.t.Fatal(err)
+	}
+	if got != want {
+		p.t.Fatalf("%s of the copy is %q, want %q", columns, got, want)
+	}
+}
+
+const isCompared = `compared_at is not null`
+
+func TestATableCopyFillsThenComparesAndThenComparesEachDay(t *testing.T) {
+	t.Parallel()
+	probe := newTableCopyProbe(t)
+	probe.fill = func(ctx context.Context, tx pgx.Tx, place string) (string, int, bool, error) {
+		batch := map[string]int{"": 1, "1": 2, "2": 3}[place]
+		_, err := tx.Exec(ctx, `insert into probe select generate_series($1::int, $2::int)`, batch*10_000, batch*10_000+5_999)
+		return fmt.Sprint(batch), 6_000, batch == 3, err
+	}
+	rowsKnown := func(want int) {
+		t.Helper()
+		var known int
+		if err := probe.database.Pool.QueryRow(t.Context(), `select reltuples::int from pg_class where oid = 'probe'::regclass`).Scan(&known); err != nil {
+			t.Fatal(err)
+		}
+		if known != want {
+			t.Fatalf("PostgreSQL knows of %d rows in the new table, want %d", known, want)
+		}
+	}
+	probe.job.budget = 0
+	probe.tick("the first batch", blockIndexStep, "fill ")
+	rowsKnown(-1)
+	probe.row(`copy_started_at is not null, copied_at is null`, "t t")
+	probe.now.Advance(time.Minute)
+	probe.tick("the batch that passes 10,000 texts", blockIndexStep, "fill 1")
+	rowsKnown(12_000)
+	probe.tick("the last batch", blockIndexStep, "fill 2")
+	rowsKnown(18_000)
+	probe.row(`copied_at - copy_started_at, compare_started_at is null`, "00:01:00 t")
+
+	probe.job.budget = tableCopyTickBudget
+	probe.compare = func(place string) (store.TableCopyCompared, error) {
+		return store.TableCopyCompared{Next: json.RawMessage(`7`), Done: place == "7", Counts: map[string]int64{"texts": 2, "skipped": 1}}, nil
+	}
+	probe.tick("the first comparison, which begins as the fill ends", BlockIndexReconcileInterval, "compare ", "compare 7")
+	probe.row(isCompared+`, counts`, `t {"texts": 4, "skipped": 2}`)
+	probe.now.Advance(tableCopyCompareEvery - time.Second)
+	probe.tick("within the day", BlockIndexReconcileInterval)
+	probe.now.Advance(time.Second)
+	probe.tick("a day later", BlockIndexReconcileInterval, "compare ", "compare 7")
+	probe.row(isCompared+`, counts`, `t {"texts": 4, "skipped": 2}`)
+
+	probe.exec(`update table_copies set compared_at = null`)
+	probe.tick("just after a comparison, once a release emptied compared_at", BlockIndexReconcileInterval)
+	probe.now.Advance(tableCopyCompareAgain)
+	probe.tick("a while after it", BlockIndexReconcileInterval, "compare ", "compare 7")
+	probe.row(isCompared, "t")
+}
+
+func TestATableCopyIsEqualOnlyAfterAWholePassWithNothingOpen(t *testing.T) {
+	t.Parallel()
+	comment := func(id string) store.OpenTableCopyItem {
+		return store.OpenTableCopyItem{Kind: "comment", ID: id, Detail: "words"}
+	}
+	for _, test := range []struct {
+		name    string
+		batches [2]store.TableCopyCompared
+		before  string
+		equal   bool
+		open    string
+	}{
+		{name: "both sides are the same", equal: true},
+		{name: "a text differs in the first batch", batches: [2]store.TableCopyCompared{{Differs: []store.OpenTableCopyItem{comment("c1")}}}, open: "c1 differs words"},
+		{name: "a text has to be read again", batches: [2]store.TableCopyCompared{{Waits: true}}},
+		{name: "a save failed meanwhile", before: "c2 failed", open: "c2 failed 42703"},
+		{name: "a text that differed is the same by now", before: "c1 differs", equal: true,
+			batches: [2]store.TableCopyCompared{{}, {Equal: []store.OpenTableCopyItem{comment("c1")}}}},
+		{name: "a text that is to be done again is no equal one", before: "c1 to_build", open: "c1 to_build 42703",
+			batches: [2]store.TableCopyCompared{{}, {Equal: []store.OpenTableCopyItem{comment("c1")}}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			probe := newTableCopyProbe(t)
+			if id, why, found := strings.Cut(test.before, " "); found {
+				probe.exec(`insert into table_copy_open (copy, kind, id, why, detail) values ('probe', 'comment', $1, $2, '42703')`, id, why)
+			}
+			probe.exec(`update table_copies set copied_at = now(), compared_at = now()`)
+			probe.compare = func(place string) (store.TableCopyCompared, error) {
+				compared := test.batches[len(place)]
+				compared.Next, compared.Done = json.RawMessage(`1`), place == "1"
+				return compared, nil
+			}
+			probe.job.tick(t.Context())
+			probe.row(isCompared, map[bool]string{true: "t", false: "f"}[test.equal])
+			var open string
+			if err := probe.database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(concat_ws(' ', id, why, detail), ', '), '') from table_copy_open`).Scan(&open); err != nil {
+				t.Fatal(err)
+			}
+			if open != test.open {
+				t.Errorf("open are %q, want %q", open, test.open)
+			}
+		})
+	}
+}
+
+func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
+	t.Parallel()
+	probe := newTableCopyProbe(t)
+	for id, why := range map[string]string{"c1": "failed", "c2": "to_build", "c3": "differs", "c4": "to_build"} {
+		probe.exec(`insert into table_copy_open (copy, kind, id, why, detail) values ('probe', 'comment', $1, $2, '')`, id, why)
+	}
+	probe.again = func(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) error {
+		if item.ID == "c1" {
+			_, err := tx.Exec(ctx, `select 'the secret words of a person'::int`)
+			return fmt.Errorf("copy the text: %w", err)
+		}
+		return store.CloseTableCopyOpen(ctx, tx, "probe", item)
+	}
+	batches := 0
+	probe.fill = func(context.Context, pgx.Tx, string) (string, int, bool, error) {
+		batches++
+		probe.now.Advance(BlockIndexReconcileInterval / 2)
+		return `1`, 1, batches == 3, nil
+	}
+	probe.job.budget = time.Hour
+	probe.compare = func(string) (store.TableCopyCompared, error) {
+		return store.TableCopyCompared{Done: true, Waits: true}, nil
+	}
+	probe.tick("one tick", BlockIndexReconcileInterval,
+		"again c1", "again c2", "again c4", "fill ", "fill 1", "again c1", "fill 1", "compare ")
+	if logged := probe.logged.String(); !strings.Contains(logged, "22P02") || !strings.Contains(logged, "comment c1") || strings.Contains(logged, "secret") {
+		t.Errorf("the log has to name the text and the code of its error, and no word of it:\n%s", logged)
+	}
+}
+
+func TestATableCopyThatCannotRunWaits(t *testing.T) {
+	t.Parallel()
+	t.Run("another process runs a step", func(t *testing.T) {
+		t.Parallel()
+		probe := newTableCopyProbe(t)
+		if err := pgx.BeginFunc(t.Context(), probe.database.Pool, func(tx pgx.Tx) error {
+			_, err := store.HoldTableCopy(t.Context(), tx, "probe")
+			probe.tick("beside another process", BlockIndexReconcileInterval)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		probe.tick("once it is done", BlockIndexReconcileInterval, "fill ", "compare ")
+	})
+	t.Run("the copy has no row", func(t *testing.T) {
+		t.Parallel()
+		probe := newTableCopyProbe(t)
+		probe.exec(`delete from table_copies`)
+		probe.tick("without the row", BlockIndexReconcileInterval)
+		if probe.logged.Len() > 0 {
+			t.Errorf("the job logs a copy that ended: %s", probe.logged)
+		}
+	})
+	t.Run("a batch fails", func(t *testing.T) {
+		t.Parallel()
+		probe := newTableCopyProbe(t)
+		probe.exec(`update table_copies set place = '{"fill": 4}'`)
+		probe.fill = func(ctx context.Context, tx pgx.Tx, _ string) (string, int, bool, error) {
+			_, err := tx.Exec(ctx, `select 'the secret words of a person'::int`)
+			return `5`, 1, true, err
+		}
+		probe.tick("the failing batch", BlockIndexReconcileInterval, "fill 4")
+		probe.fill = func(context.Context, pgx.Tx, string) (string, int, bool, error) {
+			return `5`, 1, true, errors.New("no place")
+		}
+		probe.tick("the same batch again", BlockIndexReconcileInterval, "fill 4")
+		probe.row(`place, copied_at is null`, `{"fill": 4} t`)
+		if logged := probe.logged.String(); !strings.Contains(logged, "22P02") || !strings.Contains(logged, "no place") || strings.Contains(logged, "secret") {
+			t.Errorf("the log has to hold the code of the database's error and the job's own error, and no word of a text:\n%s", logged)
+		}
+	})
+}

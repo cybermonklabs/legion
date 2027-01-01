@@ -90,6 +90,7 @@ go_library(
         "target_texts.go",
         "testhooks.go",
         "testhooks_stored_comments.go",
+        "text_owner_walk.go",
         "typed_facts.go",
         "version_nodes.go",
         "version_texts.go",

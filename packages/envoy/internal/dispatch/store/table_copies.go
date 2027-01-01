@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -108,4 +109,16 @@ func ClearTableCopyOpen(ctx context.Context, tx pgx.Tx, name, why string) error 
 		return fmt.Errorf("clear the open items of the copy %s: %w", name, err)
 	}
 	return nil
+}
+
+// TableCopyCompared is what one batch of the comparison of a copy found. Next is where the next batch
+// goes on. Differs are the texts that are not the same on both sides, and Equal those that stand in
+// table_copy_open as different and are the same by now. Waits says that the comparison leaves a text
+// out that it has to read again later, so that this pass proves nothing. Counts are added up over a
+// pass. Done says that the batch was the last one of its pass.
+type TableCopyCompared struct {
+	Next           json.RawMessage
+	Differs, Equal []OpenTableCopyItem
+	Waits, Done    bool
+	Counts         map[string]int64
 }
