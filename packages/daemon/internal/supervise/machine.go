@@ -672,7 +672,7 @@ type Machine struct {
 	storeFaultTold        time.Time
 	podRoundWaiting       bool
 	podRoundWakeOwed      bool
-	podRoundWakeIssue     string
+	podRoundWakeDue       bool
 	awaitsPod             *podRoundWait
 	credentialWaits       int
 	credentialSince       time.Time
@@ -2062,10 +2062,10 @@ func (m *Machine) unlock() {
 }
 
 func (m *Machine) unlockAndWakePodRound() {
-	issue := m.podRoundWakeIssue
-	m.podRoundWakeIssue = ""
+	due, issue := m.podRoundWakeDue, m.claim.Issue
+	m.podRoundWakeDue = false
 	m.mu.Unlock()
-	if issue != "" {
+	if due {
 		m.deps.PodRoundWanted(issue)
 	}
 }
@@ -3118,7 +3118,7 @@ func (m *Machine) rowWritten(state ClaimState) {
 	m.rowState = state
 	if m.podRoundWakeOwed {
 		m.podRoundWakeOwed = false
-		m.podRoundWakeIssue = m.claim.Issue
+		m.podRoundWakeDue = true
 	}
 }
 
