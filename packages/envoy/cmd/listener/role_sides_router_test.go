@@ -245,20 +245,27 @@ func TestOneFailedReadStopsNoRoleOnAHubWithoutARoleService(t *testing.T) {
 
 func TestTheAnswerToALaterReadCountsWhicheverComesFirst(t *testing.T) {
 	t.Parallel()
-	rig := newRouterRig(t, onSide(roles.GroupListener, 1), onSide(roles.GroupListener, 1))
-	rig.lookAll(t)
-	inner := rig.read
-	rig.read = func(ctx context.Context, key string) (rolestore.GroupRead, error) {
-		rig.read = inner
-		early, err := inner(ctx, key)
-		rig.clock.Advance(time.Second)
-		rig.answers[key] = onSide(roles.GroupService, 2)
-		_ = rig.look(ctx, key)
-		return early, err
+	for name, early := range map[string]keyAnswer{
+		"the earlier one finds an older record":             onSide(roles.GroupListener, 1),
+		"the earlier one finds a record of a later release": {read: nobodyRead(roles.StopNewer, roles.GroupGood, roles.GroupNewer)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRouterRig(t, onSide(roles.GroupListener, 1), onSide(roles.GroupListener, 1))
+			rig.lookAll(t)
+			inner := rig.read
+			rig.read = func(ctx context.Context, key string) (rolestore.GroupRead, error) {
+				rig.read = inner
+				rig.clock.Advance(time.Second)
+				rig.answers[key] = onSide(roles.GroupService, 2)
+				_ = rig.look(ctx, key)
+				return early.read, early.err
+			}
+			rig.clock.Advance(time.Second)
+			_ = rig.look(t.Context(), bus.RoleGroupRest)
+			rig.require(t, "once the earlier read is answered too", sidesRole, roles.GroupService, roleAtService)
+		})
 	}
-	rig.clock.Advance(time.Second)
-	_ = rig.look(t.Context(), bus.RoleGroupRest)
-	rig.require(t, "once the earlier read is answered too", sidesRole, roles.GroupService, roleAtService)
 }
 
 func TestTheHigherNumberOfTwoReadsAtOnceStands(t *testing.T) {

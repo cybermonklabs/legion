@@ -306,10 +306,10 @@ func TestAnOlderRecordInBothStoresGivesNoRoleBackAlsoRightAfterAChangeOfTheConne
 				}
 			}
 			refused := 0
-			staysAway := func(when string, last uint64) {
+			staysAway := func(when string, side roles.GroupSide, last uint64) {
 				t.Helper()
 				rig.looksAgain(t, bus.RoleGroupRest)
-				sideIs(when, roles.GroupService, last)
+				sideIs(when, side, last)
 				for _, bucket := range groupStores {
 					if !rig.storeSays(bus.RoleGroupRest, bucket, "older") {
 						t.Errorf("%s the metrics do not say that %s has an older record:\n%s", when, bucket, strings.Join(metricSamples(rig.metrics(), "envoy_listener_role_group_store{"), "\n"))
@@ -331,12 +331,12 @@ func TestAnOlderRecordInBothStoresGivesNoRoleBackAlsoRightAfterAChangeOfTheConne
 			}
 
 			putRest(t, rig.admin, numbered(onListener(), 9))
-			staysAway("with an older record in both stores", 10)
+			staysAway("with an older record in both stores", roles.GroupService, 10)
 
 			noted := numbered(onListener(), 5)
 			row.note(&noted, time.Now().Truncate(time.Millisecond))
 			putRest(t, rig.admin, noted)
-			staysAway("with "+row.name+" under a lower number", 10)
+			staysAway("with "+row.name+" under a lower number", roles.GroupMoving, 0)
 			before := rig.harness.client.Connection()
 			before.Close()
 			testwait.Eventually(t, "the listener to have another connection", func() bool {
@@ -345,7 +345,7 @@ func TestAnOlderRecordInBothStoresGivesNoRoleBackAlsoRightAfterAChangeOfTheConne
 			})
 			rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Connection(), time.Now)
 			rig.deps.delivery.known = rig.deps.known
-			staysAway("on the next connection", 10)
+			staysAway("on the next connection", roles.GroupMoving, 0)
 
 			back := noted
 			back.Number = 11

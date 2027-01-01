@@ -293,7 +293,7 @@ func TestAReleaseThatTheServiceDoesNotSettleMayHaveBeenCarriedOut(t *testing.T) 
 
 func TestTheRemovalOfASessionsInterestsDropsTheKeptListOfItsRoles(t *testing.T) {
 	t.Parallel()
-	rig := onlyService(t)
+	rig := newSidesRig(t, onListener(sidesSmall), onService())
 	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
 	rig.takes(t, token, sidesHolder, sidesSmall)
 	rig.takes(t, token, sidesHolder, sidesRole)
