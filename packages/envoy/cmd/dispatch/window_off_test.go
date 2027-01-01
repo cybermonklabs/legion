@@ -180,8 +180,8 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 				coalesce(subject.head_sha = $3 and subject.github_readiness @> jsonb_build_object(
 					'head', $3::text, 'base', $2::text, 'base_ref', 'main', 'review', 'APPROVED',
 					'conflict', 'MERGEABLE', 'head_approvals', 1, 'all_approvals_current', true, 'merge_commit', $7::text,
+					'repository_id', 1, 'pull_id', 9007199254740993,
 					'rules', '{"ref":"main","required":["gate"],"checks":{"CheckApps":{"gate":[15368]},"MergeQueue":true}}'::jsonb)
-					and not (subject.github_readiness ?| array['repository_id', 'pull_id'])
 					and subject.github_readiness->'head_checks' = jsonb_build_object('commit', $3::text,
 						'contexts', jsonb_build_array(
 							jsonb_build_object('name', 'gate', 'app', 15368, 'run', 7001, 'state', 'COMPLETED',
