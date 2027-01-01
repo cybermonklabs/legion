@@ -261,7 +261,6 @@
 ["TestMigrationKeepsAProjectsOneSourceAndItsComponents"]	1800
 ["TestMigrationKeepsTheAnswerOfItsSecondWhoseReadBeganLater"]	1800
 ["TestMigrationLetsAnIssueNameAnyRepository"]	1800
-["TestMigrationLockFixtureKeepsSQLChangesPending"]	1800
 ["TestMigrationMarksNoStoredHeadAndAWriteOfTheReleaseBeforeTakesTheMarkAway"]	1800
 ["TestMigrationOrdersTheAnswersOfASecondByThePlaceOfTheirReads"]	1800
 ["TestMigrationOwesAReadWhereAnOlderAnswerReplacesANewerUnmarkedRow"]	1800
@@ -459,7 +458,6 @@
 ["TestTheVersionCountEqualsTheLiveCountAfterEveryWriter"]	1800
 ["TestTheVersionCountMigrationsApplyBesideWritesInBothLockOrders"]	1800
 ["TestTheVersionCountMigrationsLockOneTableEach"]	1800
-["TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrites"]	1800
 ["TestTheVersionRowShapeRefusesEveryInvalidDelta"]	1800
 ["TestTheVersionTextFunctionsAreParallelSafe"]	1800
 ["TestTheWorkspaceMigrationsWayBackLeavesTheSchemaAsTheNeedsMigrationLeftIt"]	1800

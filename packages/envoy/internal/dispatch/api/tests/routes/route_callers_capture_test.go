@@ -290,14 +290,17 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	if *captureCallerMounts != "" {
 		table.BaseCommit, table.Command = commit, callerMountsCommand([]string{*captureCallerMounts})
 		table.recorded(recording, callerOwed(mounts)).Write(t)
-		return
+	} else {
+		if problems := callerUnadmittedProblems(run.got, mounts); len(problems) > 0 {
+			t.Errorf("the table is not written: %s", strings.Join(problems, "\n"))
+			return
+		}
+		table.BaseCommit, table.Command = commit, callerCaptureCommand(*captureCallerModule)
+		table.Write(t, recording, *captureCallerModule)
 	}
-	if problems := callerUnadmittedProblems(run.got, mounts); len(problems) > 0 {
-		t.Errorf("the table is not written: %s", strings.Join(problems, "\n"))
-		return
+	if rows, routes := recording.gone(callerOwed(mounts), *captureCallerModule); len(routes) > 0 {
+		t.Logf("the capture deleted the %d rows of %d routes that are gone: %s", rows, len(routes), strings.Join(routes, ", "))
 	}
-	table.BaseCommit, table.Command = commit, callerCaptureCommand(*captureCallerModule)
-	table.Write(t, recording, *captureCallerModule)
 }
 
 func namedCallerMounts(mounts []callerfixture.CallerMount, names string) ([]callerfixture.CallerMount, error) {
