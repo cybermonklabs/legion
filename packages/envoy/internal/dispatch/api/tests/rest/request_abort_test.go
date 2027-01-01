@@ -698,7 +698,7 @@ func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 func backendsOf(t *testing.T, database *store.Store, where string, arg any) []int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select pid::bigint from pg_stat_activity
-		where datname = current_database() and pid <> pg_backend_pid() and `+where, arg)
+		where datname = current_database() and `+where, arg)
 	if err != nil {
 		t.Fatalf("read the server's sessions: %v", err)
 	}

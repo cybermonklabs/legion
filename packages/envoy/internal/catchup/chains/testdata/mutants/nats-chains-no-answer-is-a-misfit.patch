@@ -1,0 +1,14 @@
+# nats-chains-no-answer-is-a-misfit: a get without an answer sends the session to the reader.
+# package: ./internal/catchup/chains/
+# must fail: TestNoAnswerAsksNobody
+--- a/packages/envoy/internal/catchup/chains/page.go
++++ b/packages/envoy/internal/catchup/chains/page.go
+@@ -126,7 +126,7 @@
+ 	}
+ 	ended := c.reads[c.fit]
+ 	switch {
+-	case ended.found == "" || ended.found == NoAnswer:
++	case ended.found == "":
+ 		return Run{Stop: Waits, Why: ForCopy}
+ 	case behind && (whole || listed[c.fit] == s.Reach) && !ended.storedAt.IsZero() && w.Clock.Now().Sub(ended.storedAt) < rowWithin:
+ 		return Run{Stop: Waits, Why: ForRow}

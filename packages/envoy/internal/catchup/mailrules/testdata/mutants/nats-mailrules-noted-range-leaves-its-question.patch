@@ -1,0 +1,14 @@
+# nats-mailrules-noted-range-leaves-its-question: a noted range goes with the place although one of its numbers is still asked for, and the next receipt takes that question.
+# package: ./internal/catchup/mailrules/
+# must fail: TestANotedRangeStaysWhileOneOfItsNumbersIsAskedFor
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -281,7 +281,7 @@
+ 		return slices.ContainsFunc(record.MustAsk, func(asked CopyQuestion) bool { return each.From <= asked.Seq && asked.Seq <= each.To })
+ 	}
+ 	for _, older := range record.NotedLost {
+-		if older.To > place || f.First <= place || restsOn(older) || askedFor(older) {
++		if older.To > place || f.First <= place || restsOn(older) {
+ 			noted = append(noted, older)
+ 		}
+ 	}

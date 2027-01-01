@@ -76,6 +76,29 @@ test("another mailbox lets the reads that name one wait, and the first read of a
   expect(again(undefined)).toContain(FIRST);
 });
 
+test("`other_mailbox` to a receipt without a newer answer may count for nothing after two minutes too", () => {
+  const unasked = "calls: no read of another mailbox goes at once";
+  for (const age of [119_999, 120_000]) {
+    const b = behind();
+    b.answer(b.send(named()), page([copy(5)]));
+    b.host = { ...b.host, handled: new Set([ID(1), ID(5)]) };
+    const first = b.send(receipt(5));
+    b.now += age;
+    b.judge.answered(
+      first,
+      {
+        request_id: first.toString(16).padStart(32, "0"),
+        refusal: { code: "other_mailbox", mailbox_id: OTHER },
+      },
+      receipt(5),
+      [],
+      b.seen
+    );
+    b.judge.rests(b.seen);
+    expect(b.judge.faults.includes(unasked)).toBe(age < 120_000);
+  }
+});
+
 test("`other_mailbox` to an older try of a receipt asks for a read for two minutes, and may count for nothing then", () => {
   const unasked = "calls: no read of another mailbox goes at once";
   for (const age of [119_999, 120_000]) {
