@@ -734,6 +734,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/logform",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions/filltest",
         "//packages/envoy/internal/dispatch/upkeep",
@@ -787,11 +788,15 @@ go_test(
     timeout = "short",  # keep
     srcs = [
         "broker_token_test.go",
+        "default_logger_test.go",
         "references_access_scalars_test.go",
         "sight_calls_test.go",
     ],
     embed = [":apitest"],
-    deps = ["//packages/envoy/internal/testwait"],
+    deps = [
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+    ],
 )
 
 # keep
