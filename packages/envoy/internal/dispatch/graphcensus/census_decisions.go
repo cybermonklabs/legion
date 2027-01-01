@@ -55,7 +55,7 @@ func placedLinks(kinds string) string {
 		(held.kind = '` + graphstore.TuplePartOf + `' and not held.states_document and (
 			select first.source_event <> ` + strconv.FormatInt(graphstore.NoEvent, 10) + ` and coalesce((
 				select stated.seq > first.seq and (stated.to_id = '` + graphstore.StateGone + `'
-				       or stated.to_id <> '` + graphstore.StateLive + `')
+				       or stated.to_id <> '` + graphstore.StateLive + `' and stated.source_event = 0)
 				from graph_tuples stated
 				where stated.from_kind = '` + refs.BlockNodeKind + `' and stated.from_id = n.id
 				  and stated.to_kind = '` + graphstore.KindValue + `' and stated.kind = '` + graphstore.AttributeState + `'
